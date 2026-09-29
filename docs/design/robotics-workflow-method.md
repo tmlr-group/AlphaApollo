@@ -4,8 +4,8 @@ This implements the [Workflow simplification review](https://github.com/tmlr-gro
 and the related ownership suggestions in [Aboriginer’s review](https://github.com/tmlr-group/AlphaApollo/pull/583#issuecomment-5868404999).
 The existing Controller/Backend split and persisted evidence contracts remain
 authoritative. Related work includes #513, #521, #528 and the earlier #549 spec
-consolidation. Open #585 changes the LIBERO harness boundary and #578 adds
-RoboDojo; this change does not modify those backend implementations.
+consolidation. Merged #585 changes the LIBERO harness boundary and open #578 adds
+RoboDojo; neither integration is migrated by the review fixes below.
 
 ## Execution and ownership
 
@@ -72,27 +72,58 @@ Native/external stage tests now exercise this session directly.
 | Change | Review relationship | Boundary |
 | --- | --- | --- |
 | Feedback image projection | Aboriginer #11 | Move proposal/overlay interpretation to existing projection code; Environment keeps budgets, loading timing and failure handling. |
-| Resolved composition records | Aboriginer #7 | Pass validated method/deployment records into construction and identity; keep existing identity values and defaults. |
+| Resolved composition records | Aboriginer #7 | Pass validated method/deployment records into construction and identity; resolve effective Runtime options once and use the Session implementation's defaults. |
 | Independent episode/tool session | Flylemon; episode portion of #8 | One catalog and per-episode lifetime shared by the single-Agent adapter and the direct Workflow method. |
 | Direct Workflow method | Flylemon | Remove the private whole-graph Runtime adapter and its reverse binding; retain shared executor and evidence aggregation. |
 | Controller phase extraction | Aboriginer #9 | Private interactive/decision helpers preserve exception-stage attribution, attempt recording and finalization order; no new state-machine framework. |
 
-The global MCP fallback resolver (#8 outside the episode path), persisted-record
-field deduplication (#10), and backend/image-helper consolidation (#12) have
-independent consumers and failure boundaries. They are separate follow-ups, not
-prerequisites for removing the graph Runtime. Runtime-default consolidation must
-also preserve existing identity digests and is separate from reusing resolved
-method specs. Unused-code and legacy-path decisions remain documented in the
-[robotics path audit](robotics-path-audit.md).
+The remaining review items are implemented as separate changes over the direct
+Workflow method:
+
+- **#7 — Runtime resolution:** construction and identity consume the same resolved
+  Runtime record. Session defaults are owned by the actual Session classes. An
+  omitted external session model inherits the Runtime model in both single-Agent
+  and Workflow composition; conflicting explicit models fail before acquisition.
+  Raw configuration hashes retain their meaning. The Codex app-server identity's
+  omitted timeout is corrected from 600 to its actual 7200-second default, so that
+  affected method identity changes deliberately; identity fields are unchanged.
+  The external fake Workflow Session has no timeout and now records `null` rather
+  than an invented 600-second limit. These corrections do not alter ordinary
+  Workflow configuration digests or v4 resume compatibility. Robotics evaluator
+  source identity also changes with source edits, as before.
+- **#8 — MCP catalog ownership:** entry points select and validate one immutable
+  `ResolvedMCPTools` snapshot. Registration consumes it without catalog discovery;
+  the standalone local bridge uses the same selected specs. Environment catalogs,
+  including explicitly empty catalogs, remain authoritative. Public workspace
+  defaults and the legacy Math fallback remain supported. The static robotics
+  fallback is removed: a custom robotics Environment must publish its actual
+  `tool_specs()` or supply explicit specs when no catalog endpoint exists.
+- **#10 — Record projection:** the writer and verified reader share the pure
+  Episode-to-RunRecord field mapping. Plan-derived readback expectations are carried
+  by one validated immutable context behind the unchanged public keyword API.
+  Evidence validation, byte hashing, and strict bool/int comparisons remain
+  independent checks; result and episode schema versions are unchanged.
+- **#12 — Backend reuse:** deployment and no-deployment composition share native
+  backend binding while preserving lazy construction and resource cleanup order.
+  Structural Backend checks have one owner in the protocol module and do not
+  evaluate live-state properties. LIBERO and RoboCasa share PNG encoding and
+  scalar depth access. Their distinct camera discovery and depth-map refresh
+  semantics stay with each backend; existing identity fields are preserved.
+
+The independent robotics entry-point proposal in
+[the architecture discussion](https://github.com/tmlr-group/AlphaApollo/pull/583#issuecomment-5886551761)
+is still awaiting discussion and is not implemented here. Unused-code and
+legacy-path decisions remain documented in the [robotics path audit](robotics-path-audit.md).
 
 ## Regression evidence
 
 The existing Workflow, native/external Runtime, ensemble, controller and memory
 suites cover state continuity, role grants, early success, method/action budgets,
 partial evidence and persistence ordering. Composition tests verify that the
-validated method/deployment records are reused; this refactor preserves the
-identity serialization fields and defaults. The original identity-digest fixture
-checks ran before the later test-consolidation commits removed those fixtures.
+validated method/deployment records are reused. The later Runtime consolidation
+also checks execution/identity agreement for effective defaults. The original
+identity-digest fixture checks ran before the later test-consolidation commits
+removed those fixtures.
 
 The opt-in `test_robotics_workflow_libero.py` uses the direct method with a real
 LIBERO simulator and scripted model/policy actions. It validates shared physical
@@ -145,8 +176,8 @@ built-in RoboCasa constructor, and the unused CALVIN chain-scoring module.
 Single-Agent Runtime composition, generic ordinary LIBERO/MCP/remote/fake
 Environments, the scored RoboCasa evaluator/backend and CALVIN data preparation
 remain current consumers. The [path audit](robotics-path-audit.md) records their
-boundaries and migrations. The other independent refactors listed above remain
-outside this cleanup.
+boundaries and migrations. The independent refactors listed above were completed
+after this cleanup; the following measurements describe the earlier revision.
 
 ### Integrated validation after cleanup (2026-09-29)
 
@@ -175,3 +206,61 @@ in Learning. The native count overlaps the core suite. No live model-quality,
 real RoboCasa simulator, or distributed GPU-training qualification was performed
 in this cleanup. Shared RoboCasa evaluation retains its existing contract tests
 in the full core run. The repository's submodule revisions are unchanged.
+
+## Remaining review completion (2026-09-29)
+
+The code for #7, #8, #10 and #12 is committed in `dcf65805`, `253da973`,
+`bdf2b8f0` and `a9c1eaaa`, respectively. The measurements below use `a9c1eaaa`;
+the following documentation update only records contracts and results.
+
+The isolated A100 test directory received a 1,395-file snapshot verified against
+the local worktree by SHA-256. Its test Git index records the original gitlinks;
+the original Git history and credentials were not copied. Pinned third-party
+sources and existing environments were reused without modifying their tracked
+contents. Source/test/configuration files remained identical during validation.
+
+| Command / check | Observed result |
+| --- | --- |
+| `python -m pytest -q -ra --import-mode=importlib --ignore=tests/learning tests` | 5,125 passed, 57 skipped; 197.43 s, A100 Python 3.11.14, CUDA disabled. |
+| `python -m pytest -q -ra --import-mode=importlib tests/learning` | 157 passed, 1 skipped; 34.59 s, A100 Python 3.12.13, CUDA disabled. |
+| The two explicitly enabled native LIBERO test files shown above | 15 passed; 43.56 s, A100 Python 3.11.14 with EGL and real local MCP transport. |
+| `python -m pytest -q -ra --import-mode=importlib tests/examples/robotics/test_openpi_server_launcher.py` | 6 passed, 5 skipped; 0.23 s. The staging directory's dependency symlinks do not satisfy the strict submodule-initialization check. |
+| Local affected-boundary command below | 2,623 passed, 135 skipped; 62.81 s, macOS Python 3.14.6. |
+| `ruff check alphaapollo tests requirements demo` | Passed with Ruff 0.15.6. |
+| `ruff format --check alphaapollo tests requirements demo` | Passed; 797 Python files. |
+| `python -m alphaapollo._schema_export` | Passed; no generated changes. |
+| `python -m compileall -q alphaapollo tests` | Passed. |
+| `git diff --check a3be42c1 HEAD` and `git diff --check 1d41d146 HEAD` | Passed. |
+| Compare `third_party` with `1d41d146` | No gitlink changes. |
+
+The local affected-boundary command was:
+
+```bash
+python -m pytest -q -ra --import-mode=importlib \
+  tests/reasoning/runtime tests/workflows tests/common/environment \
+  tests/common/execution/robotics \
+  tests/common/execution/tools/test_mcp.py \
+  tests/common/execution/tools/test_robot_action_compatibility.py \
+  tests/common/generation tests/reasoning/robotics tests/examples/robotics tests/demo
+```
+
+The local full non-Learning attempt returned 4,973 passed, 173 skipped and
+36 failed. Of those failures, 31 require the missing local `scanpy` dependency;
+the remaining five reproduce identically on both `1d41d146` and `a9c1eaaa` under
+Python 3.14.6: two tarfile compatibility-fixture failures, two deep-JSON error
+expectations and one exact floating-point comparison. These were not changed
+as part of this review follow-up. The local integration skips cover unavailable
+optional dependencies, platform-specific behavior and explicit live-test opt-ins.
+
+Native outputs are scripted: the tests verify real simulator state, action
+semantics, policy/method budgets and single reset/close ownership, not model
+quality. Native and core counts overlap: four native cases skipped by the core
+command are covered by the explicit native run. Five OpenPI launcher cases stay
+skipped because the fresh staging repository uses dependency symlinks; its
+gitlink and the actual OpenPI HEAD were independently verified equal, but the
+strict initialization check was not bypassed. Other core skips require optional
+packages/data, live CLI/model services, Podman or Node/TypeScript support. The
+launcher check also overlaps the core count. The Learning skip is the optional
+`megatron.bridge` converter. Real RoboCasa simulation, live model-quality runs,
+a new wheel build and distributed GPU training were not repeated for these
+review fixes.
