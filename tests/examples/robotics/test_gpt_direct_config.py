@@ -137,7 +137,7 @@ def test_direct_identity_records_prompt_role_and_explicit_policy_mode(
         identity = resources.method
         runner = resources.evaluation_method._runner
         assert runner._image_frame == (image_frame or "upright")
-        assert runner._gpt6_review is False
+        assert runner._vla_review is False
         assert ("image_frame" in identity) == (image_frame is not None)
         if image_frame is not None:
             assert identity["image_frame"] == image_frame
