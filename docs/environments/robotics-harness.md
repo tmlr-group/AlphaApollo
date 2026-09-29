@@ -91,8 +91,11 @@ datasets must be regenerated.
 The existing evaluation CLI is `python -m alphaapollo.workflows.main`.
 Run it inside the image with your resolved YAML configuration and an external
 RoboCasa OpenPI service. This integration supports the Direct and Agent drivers
-of the robotics evaluation workflow. The generic single-task Workflow entry
-does not bind sampled RoboCasa instructions and rejects these task payloads. The Direct and Agent recipe leaves are:
+of the robotics evaluation workflow. Ordinary `execution.mode: workflow` with
+the built-in `backend.type: robocasa` is retired: validation rejects it before
+resource acquisition because this route cannot bind instructions sampled at
+reset. Use `execution.mode: robotics_evaluation` and the supported prepared
+OpenPI task streams. The Direct and Agent recipe leaves are:
 
 - `examples/robotics/configs/runs/robocasa365_openpi_pi05_direct.yaml`
 - `examples/robotics/configs/runs/robocasa365_openpi_pi05_agentic.yaml`

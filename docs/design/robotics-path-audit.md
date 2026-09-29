@@ -2,9 +2,9 @@
 
 Scope: main `a3be42c14780a252b15e3eb492ad4f03c52eab6c` compared with PR head
 `405b5c00d68e3041bc9eb74be5d4218d03e4778d`, plus the review fixes described below.
-This audit records consumers and migration boundaries before the subsequent
-Workflow ownership refactor. It does not authorize changing ordinary Math
-Workflows, public result schemas, or the single shared Episode contract.
+The inventory is updated through the direct Workflow refactor and its final
+integration/retirement pass. Ordinary Math Workflows, public result schemas,
+and the single shared Episode contract are preserved.
 
 ## The two retained execution contracts
 
@@ -38,7 +38,7 @@ consumer rather than a second evaluator merely kept for compatibility.
 | `backends/libero.py` | Ordinary `_libero_robot_backend` and evaluation backend factories; current LIBERO/LIBERO-Pro run presets. | Retain one backend, including native reset identity, live controller facts, and recorded action evidence. |
 | `backends/remote.py` | `_remote_robot_backend` ordinary Environment composition constructs `RemoteBackend` with `HttpRobotRpcTransport`. | Retain generic RPC/backend boundary; it is not replaced by the harness-specific session protocol. Generic remote backends do not yet publish the optional native capability contract. |
 | `backends/recording.py` | LIBERO and RoboCasa backends create `EpisodeRecorder`; inspection and video workflows consume its files. | Retain per-native-step recording. Agent transcripts cannot reconstruct all steps inside one tool call. |
-| Ordinary Workflow `backend.type: robocasa` constructor branch | No executable current task: the backend requires `protocol: openpi`, while ordinary Environment rejects that task stream because its instruction is only known after reset. These guards are already present on the audited head. | Retire this unreachable branch in a separately approved cleanup; this patch records the decision without changing accepted configuration syntax. Current users must select `robotics_evaluation` and regenerate old fixed-scene data. Evaluation retains the shared RoboCasa backend. |
+| Ordinary Workflow `backend.type: robocasa` constructor branch | Prepared OpenPI task streams require instructions sampled at reset, which the ordinary task-owned Environment cannot bind. The evaluation composer already supplies the supported lifecycle. | Removed during final cleanup. Ordinary validation and construction reject this built-in route before acquisition with migration guidance: use `execution.mode: robotics_evaluation` and regenerate old fixed-scene data. Evaluation retains `_robocasa_robot_backend` and `RoboCasaBackend`; generic fake/remote benchmark metadata is not retired. |
 | Old monolithic `backends/robocasa.py` | Replaced by `backends/robocasa/`, which implements the pinned harness task-stream protocol and keeps `RoboCasaBackend` as the canonical public name. | Old implementation already removed. Reprepare fixed-scene data for the harness and use `robotics_evaluation`; old fixed-scene rows and ordinary OpenPI task-stream execution are explicitly rejected. See [harness migration](../environments/robotics-harness.md). |
 | `common/execution/tools/robotics/{vla,perception,inspection,primitives}.py` and exports | Common `build_robotics_tool_executors` serves ordinary Environment and Agentic evaluation tools; VLA, perception, geometry and direct primitives have active grants/config consumers. | Retain tool semantics under one builder. Do not replace world-frame primitives with a same-width but differently framed action layout. |
 | `common/execution/tools/robotics/mcp.py` | Ordinary VLA and perception factories; evaluation perception binding. | Retain provider adapters and owned transport. MCP VLA now accepts explicit validated action semantics. Built-in backend compositions with a VLA grant require them; live matching remains before the handler. |
@@ -52,15 +52,25 @@ consumer rather than a second evaluator merely kept for compatibility.
 | `services/{sam3_server,sam3_hf_server}.py` | `sam3_hf_server.py` delegates to the packaged SAM3 service; `sam3_server.py` is a documented transport-only fixture with no detections. Evaluation/ordinary perception consumers remain. | Retain distinct launch modes; perception is not replaced by the VLA deployment. |
 | `demo/adapters/vla_view.py` and bundled VLA cases | Demo content/visualization consumers. | Retain presentation artifacts; they do not execute a second robotics pipeline. |
 
-## Adjacent unfinished work
+## Retired branch-local APIs and unused scoring
 
-`reasoning/robotics/chain_metrics.py` was added by this PR, not inherited from
-main. Only its own unit test imports it; no current CALVIN backend, evaluator or
-report produces/consumes `ChainOutcome`. It should be removed in the next cleanup
-patch unless integrated with an actual CALVIN execution/reporting consumer.
-This review-fix patch leaves that scoring deletion for the agreed cleanup phase.
-CALVIN data preparation is separate: its CLI produces provenance-bearing data
-and must not be described as working CALVIN evaluation.
+`WorkflowAgentEpisodeRunner` was introduced by this PR, not inherited from main.
+After direct Workflow composition replaced its whole-graph binding, only stage
+tests and facade exports referenced it. The final cleanup removes that class,
+its `_agentic/workflow_runner.py` module and the obsolete exports. The tests use
+`WorkflowEpisodeSession` directly; `RuntimeAgentEpisodeRunner` remains the active
+single-Agent adapter. Branch-local Python callers must migrate to an explicit
+`with session.episode(interaction) as episode:` scope and complete the resulting
+trajectory with `episode.complete(result)`, or use configured Workflow composition.
+No serialized record or configuration field changes with this retirement.
+
+`reasoning/robotics/chain_metrics.py` was also added by this PR. Only its own
+unit tests imported it; no current CALVIN backend, evaluator, CLI or report
+produced/consumed `ChainOutcome` or its scoring records. The unused module and
+its isolated tests are removed rather than presenting a second, unconnected
+scoring API. CALVIN evaluation remains deferred under the existing roadmap;
+there is no substitute scorer to migrate to. The data preparation CLI, private
+preparer, provenance, and pinned sources remain supported independently.
 
 The subsequent [direct Workflow method refactor](robotics-workflow-method.md)
 removes the whole-graph `AgentRuntime` wrapper. It preserves phase evidence,
@@ -68,7 +78,7 @@ budget distinctions, early success, failure latches, thread-affine cleanup, and
 memory finalization. Its focused commits also extract controller phases and
 feedback image projection, reuse resolved composition records, and resolve the
 episode tool catalog once. The validation below records the earlier review-fix
-baseline; final refactor results are recorded in the linked design and PR.
+baseline; final refactor and cleanup results are recorded in the linked design and PR.
 
 ## Regression baseline
 

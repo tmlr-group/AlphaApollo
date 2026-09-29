@@ -97,7 +97,9 @@ C enables two call sites:
 1. Forward the optional facts through the controller-owned Agent attachment and
    construct its `RoboticsToolExecutor` with
    capability checking when the backend publishes the optional contract.
-   Ordinary Workflow enables it for the built-in LIBERO and RoboCasa backends.
+   Ordinary Workflow enables it for the built-in LIBERO backend; built-in
+   RoboCasa execution uses `robotics_evaluation` after the ordinary constructor's
+   retirement (see the [path audit](robotics-path-audit.md)).
 2. After reset and legal settling, call
    `DirectEvaluationMethod.validate_action_capabilities()` before the first
    Direct inference or policy action.
