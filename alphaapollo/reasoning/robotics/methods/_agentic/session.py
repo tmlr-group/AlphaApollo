@@ -148,8 +148,11 @@ class AgentEpisodeSession:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         if type(vla_review) is not bool:
             raise TypeError("vla_review must be a boolean")
-        if vla_review and set(self._tool_ids) != {"control_arm", "vla_act"}:
-            raise ValueError("VLA review requires exactly control_arm and vla_act")
+        if vla_review and set(self._tool_ids) not in (
+            {"control_arm", "vla_act"},
+            {"control_arm", "control_body", "vla_act"},
+        ):
+            raise ValueError("VLA review requires control_arm and vla_act, optionally control_body")
         self._vla_review = vla_review
         self._arm_names = arm_names
         self._image_frame = image_frame
@@ -251,7 +254,7 @@ class AgentEpisodeSession:
                 reviewed_control_specs,
             )
 
-            return reviewed_control_specs()
+            return reviewed_control_specs(body_control="control_body" in self._tool_ids)
 
         from alphaapollo.common.execution.tools.robotics import (
             ROBOTICS_TOOL_SPECS,
@@ -426,7 +429,7 @@ class AgentEpisode:
         )
         self._provider = provider
 
-        # The review protocol owns one proposal cache shared by its two tools.
+        # All reviewed tools share one proposal cache, including body corrections.
         # The common builder owns all ordinary tool-family bindings and limits.
         overrides: dict[str, ToolExecutor] = {}
         if self._resources._vla_review:
@@ -443,6 +446,8 @@ class AgentEpisode:
                 poison=poison,
             )
             overrides.update(control_arm=reviewed, vla_act=reviewed)
+            if "control_body" in self._tool_ids:
+                overrides["control_body"] = reviewed
         executors = build_robotics_tool_executors(
             episode=episode,
             tool_ids=self._resources._tool_ids,

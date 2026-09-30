@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 
 from alphaapollo.common.execution.robotics import RobotAction, RobotEpisode, is_robot_episode
+from alphaapollo.common.execution.robotics.body import BODY_COMMAND_FIELDS, body_command
 from alphaapollo.common.execution.robotics.evidence import (
     actions_from_occurrence,
     current_execution_parent,
@@ -34,6 +35,7 @@ from alphaapollo.common.execution.tools.robotics._shared import (
     public_observation_payload,
     runtime_failure,
 )
+from alphaapollo.common.execution.tools.robotics.control_body import CONTROL_BODY_SPEC
 from alphaapollo.common.execution.tools.robotics.vla import VLAProvider, VLARequest
 
 _EXECUTION_STATUSES = ("not_started", "progressing", "failed", "uncertain", "recovered")
@@ -47,8 +49,8 @@ _ASSESSMENT_TEXT = (
 )
 
 
-def reviewed_control_specs() -> tuple[ToolSpec, ToolSpec]:
-    """Two existing tool names, with an explicit propose/review/execute contract."""
+def reviewed_control_specs(*, body_control: bool = False) -> tuple[ToolSpec, ...]:
+    """Publish only granted corrections under one propose/review/execute contract."""
     text = {"type": "string"}
     progress = object_schema(
         {
@@ -99,7 +101,7 @@ def reviewed_control_specs() -> tuple[ToolSpec, ToolSpec]:
         },
         required=(*arm, "mode"),
     )
-    return (
+    specs = (
         ToolSpec(
             tool_id="vla_act",
             source="AlphaApollo reviewed VLA control",
@@ -120,8 +122,37 @@ def reviewed_control_specs() -> tuple[ToolSpec, ToolSpec]:
             "delta_position/delta_rotation_vector/gripper. Do not include the other mode's fields. "
             "Offsets and corrected targets relative to each measured EEF are bounded to "
             "0.05 m/0.35 rad. Zero offsets with keep replay the native proposal unchanged. "
-            "Uncertainty alone is insufficient.",
+            "Uncertainty alone is insufficient. edit requires a world-frame target preview; "
+            "for mobile_commands use eef replacement (neutral body) or control_body.",
             parameters=arm_schema,
+        ),
+    )
+    if not body_control:
+        return specs
+    return (
+        *specs,
+        ToolSpec(
+            tool_id="control_body",
+            source="AlphaApollo reviewed VLA control",
+            description=(
+                CONTROL_BODY_SPEC.description.replace("1–10", "1–5")
+                + " Consume a fresh proposal_id with "
+                "assessment and reason, only for observed execution failure or misaligned "
+                "next intent. Execute 1–5 correction steps, replacing the student arm/body "
+                "commands; the arm follows the body with zero arm increments. Propose again "
+                "afterward. Uncertainty alone does not permit correction."
+            ),
+            parameters=object_schema(
+                {
+                    **common,
+                    "steps": {"type": "integer", "minimum": 1, "maximum": 5},
+                    **{
+                        name: CONTROL_BODY_SPEC.parameters["properties"][name]
+                        for name in BODY_COMMAND_FIELDS
+                    },
+                },
+                required=(*common, "steps", *BODY_COMMAND_FIELDS),
+            ),
         ),
     )
 
@@ -237,12 +268,38 @@ class ReviewedVLAControl:
             "gripper_closed": value["gripper_closed"],
         }
 
+    @staticmethod
+    def _mobile_preview_step(value: Mapping[str, Any]) -> dict[str, Any]:
+        fields = {"arm_command", "base_command", "torso_command", "base_mode", "gripper_closed"}
+        if not isinstance(value, Mapping) or set(value) != fields:
+            raise ValueError("mobile preview requires the complete named controller commands")
+        base = value["base_command"]
+        if not isinstance(base, Mapping) or set(base) != {"x", "y", "yaw"}:
+            raise ValueError("mobile preview base_command requires x/y/yaw")
+        if any(type(value[key]) is not bool for key in ("base_mode", "gripper_closed")):
+            raise ValueError("mobile preview gripper and base_mode must be boolean")
+        return {
+            "arm_command": vector(value["arm_command"], 6, "arm_command").tolist(),
+            "base_command": dict(
+                zip(
+                    ("x", "y", "yaw"),
+                    vector([base[key] for key in ("x", "y", "yaw")], 3, "base_command").tolist(),
+                    strict=True,
+                )
+            ),
+            "torso_command": float(vector([value["torso_command"]], 1, "torso_command")[0]),
+            "base_mode": value["base_mode"],
+            "gripper_closed": value["gripper_closed"],
+        }
+
     def _targets(self, args: Mapping[str, Any], proposal: _Proposal) -> list[dict[str, Any]]:
         if args["mode"] == "eef":
             target = self._target(
                 {key: args[key] for key in ("position", "quaternion_xyzw", "gripper_closed")}
             )
             return [target] * args["steps"]
+        if proposal.preview["kind"] == "mobile_commands":
+            raise ValueError("edit requires a world target preview; use eef or control_body")
         delta = vector(args["delta_position"], 3, "delta_position")
         rotation = vector(args["delta_rotation_vector"], 3, "delta_rotation_vector")
         angle = float(np.linalg.norm(rotation))
@@ -297,14 +354,18 @@ class ReviewedVLAControl:
                 ) from self._fatal
             args = request.arguments
             is_propose = request.tool_id == "vla_act" and args.get("operation") == "propose"
-            correction = request.tool_id == "control_arm"
+            arm_correction = request.tool_id == "control_arm"
+            body_correction = request.tool_id == "control_body"
+            correction = arm_correction or body_correction
             fields = (
                 {"operation", "episode_steps_used"}
                 if is_propose
                 else {"proposal_id", "episode_steps_used", "steps", "assessment", "reason"}
             )
             if not is_propose:
-                if correction:
+                if body_correction:
+                    fields |= set(BODY_COMMAND_FIELDS)
+                elif arm_correction:
                     fields |= {"mode"}
                     if args.get("mode") == "eef":
                         fields |= {"position", "quaternion_xyzw", "gripper_closed"}
@@ -316,7 +377,7 @@ class ReviewedVLAControl:
                     fields |= {"operation"}
                 else:
                     raise ToolArgumentError(
-                        "expected vla_act propose/execute or control_arm eef/edit"
+                        "expected vla_act propose/execute, control_arm eef/edit or control_body"
                     )
             if set(args) != fields:
                 raise ToolArgumentError("provide exactly the arguments declared for this operation")
@@ -376,18 +437,25 @@ class ReviewedVLAControl:
                 preview = json_mapping(self.preview_actions(prediction.actions), path="$.preview")
                 if (
                     set(preview) != {"kind", "frame", "steps", "limitations"}
-                    or preview.get("kind") not in ("controller_targets", "robot_fk")
-                    or preview.get("frame") != "world"
+                    or preview.get("kind")
+                    not in ("controller_targets", "robot_fk", "mobile_commands")
+                    or preview.get("frame")
+                    != ("robot_base" if preview.get("kind") == "mobile_commands" else "world")
                     or not isinstance(preview.get("steps"), list)
                     or len(preview["steps"]) != len(prediction.actions)
                     or not isinstance(preview.get("limitations"), str)
                     or not preview["limitations"].strip()
                 ):
                     raise ValueError(
-                        "preview must provide one world controller target per proposed action "
-                        "and limitations"
+                        "preview must provide one declared target or mobile command per "
+                        "proposed action, with the matching frame and limitations"
                     )
-                preview["steps"] = [self._target(target) for target in preview["steps"]]
+                if preview["kind"] == "mobile_commands":
+                    preview["steps"] = [
+                        self._mobile_preview_step(step) for step in preview["steps"]
+                    ]
+                else:
+                    preview["steps"] = [self._target(target) for target in preview["steps"]]
                 if self._snapshot()[:2] != (before, fingerprint):
                     raise RuntimeError("observation changed while preparing the proposal")
                 if deadline is not None and time.monotonic() >= deadline:
@@ -438,15 +506,22 @@ class ReviewedVLAControl:
                     raise ToolArgumentError("reason must be nonempty and at most 1000 characters")
                 assessment = self._assessment(args["assessment"], before, correction=correction)
                 try:
-                    targets = self._targets(args, proposal) if correction else []
+                    body = (
+                        {name: args[name] for name in BODY_COMMAND_FIELDS}
+                        if body_correction
+                        else {}
+                    )
+                    if body_correction:
+                        body_command(body)
+                    targets = self._targets(args, proposal) if arm_correction else []
                     unchanged_edit = (
-                        correction
+                        arm_correction
                         and args["mode"] == "edit"
                         and not any(args["delta_position"])
                         and not any(args["delta_rotation_vector"])
                         and args["gripper"] == "keep"
                     )
-                    if correction and not unchanged_edit:
+                    if arm_correction and not unchanged_edit:
                         self._check_target(targets[0])
                 except (ValueError, TypeError, KeyError) as exc:
                     raise ToolArgumentError(str(exc)) from exc
@@ -458,7 +533,18 @@ class ReviewedVLAControl:
                         if used == 0:
                             raise TimeoutError("reviewed control timed out before execution")
                         break
-                    if correction and not unchanged_edit:
+                    if body_correction:
+                        action = RobotAction(
+                            kind="body_command",
+                            arguments=body,
+                            provenance={
+                                "provider": "direct_body",
+                                "tool": "control_body",
+                                "reason": args["reason"],
+                                "proposal_id": proposal.proposal_id,
+                            },
+                        )
+                    elif arm_correction and not unchanged_edit:
                         self._check_target(targets[used])
                         action = RobotAction(
                             kind="eef_pose",
@@ -498,7 +584,7 @@ class ReviewedVLAControl:
                         break
                 payload = {
                     "phase": "executed",
-                    "mode": args.get("mode", "student"),
+                    "mode": "body" if body_correction else args.get("mode", "student"),
                     "proposal_id": proposal.proposal_id,
                     "reason": args["reason"],
                     "assessment": assessment,
@@ -509,7 +595,11 @@ class ReviewedVLAControl:
                     "vla_inference_calls": 0,
                     "action_chunks": 0 if correction else 1,
                     "inference_metadata": [],
-                    "source": "gpt_eef" if correction else "student",
+                    "source": "gpt_body"
+                    if body_correction
+                    else "gpt_eef"
+                    if correction
+                    else "student",
                     "discarded_proposal_steps": len(proposal.actions)
                     - (0 if correction and not unchanged_edit else used),
                 }

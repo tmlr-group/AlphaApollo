@@ -110,7 +110,7 @@ def test_explicit_review_requires_the_two_tool_contract(
     monkeypatch.setenv("ALPHAAPOLLO_PI_PROVIDER", "openai")
     mapping = compose_config_mapping(_RUNS / "libero_openpi_pi05_pi_reviewed.yaml")
     mapping["runtimes"]["robot_agent"]["options"]["tools"] = tools
-    with pytest.raises(ConfigError, match="exactly control_arm and vla_act"):
+    with pytest.raises(ConfigError, match="control_arm and vla_act"):
         validate_composition_config(parse_run_config(mapping))
 
 

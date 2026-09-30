@@ -1,4 +1,4 @@
-"""Arm pose control and read-only previews through the official Gym action layout."""
+"""Arm/body control and read-only previews through the official Gym action layout."""
 
 from __future__ import annotations
 
@@ -6,13 +6,84 @@ from collections.abc import Mapping, Sequence
 from numbers import Integral
 from typing import Any
 
+from alphaapollo.common.execution.robotics.body import BODY_COMMAND_ACTION, body_command
 from alphaapollo.common.execution.robotics.protocol import RobotProtocolError
 from alphaapollo.common.execution.robotics.schemas import RobotAction
 
 
 class Control:
+    def _body_proprioception(self) -> dict[str, list[float]]:
+        """Read only the torso's own slide-joint sensors on the simulator thread."""
+        import numpy as np
+
+        robots = getattr(self._native, "robots", ())
+        if len(robots) != 1:
+            return {}
+        composite = getattr(robots[0], "composite_controller", None)
+        torso = getattr(composite, "part_controllers", {}).get("torso")
+        sim = getattr(torso, "sim", None)
+        if sim is None:
+            return {}
+        indices = np.asarray(torso.joint_index)
+        if indices.shape != (1,) or np.any(sim.model.jnt_type[indices] != 2):
+            raise ValueError("body control requires one measured torso slide joint")
+        if not np.all(sim.model.jnt_limited[indices]):
+            raise ValueError("body control requires a bounded torso joint")
+        position = np.asarray(sim.data.qpos[torso.qpos_index], dtype=float)
+        limits = np.asarray(sim.model.jnt_range[indices], dtype=float).reshape(-1)
+        if (
+            position.shape != (1,)
+            or limits.shape != (2,)
+            or not np.isfinite(position).all()
+            or not np.isfinite(limits).all()
+            or limits[0] >= limits[1]
+        ):
+            raise ValueError("body control requires finite torso position and limits")
+        return {
+            "torso_joint_positions_m": position.tolist(),
+            "torso_joint_limits_m": limits.tolist(),
+        }
+
+    def _body_action_values(self, action: RobotAction) -> tuple[float, ...]:
+        """Map body commands in mobile mode; never reinterpret them as EEF targets."""
+        import numpy as np
+
+        x, y, yaw, delta, closed = body_command(action.arguments)
+        robot, composite, arm, gripper, parts, splits = self._arm_control_layout()
+        state = self._body_proprioception()
+        if not state:
+            raise ValueError("control_body requires measured torso position and limits")
+        for name in ("base", "torso"):
+            if not np.all(np.asarray(parts[name].input_min) == -1) or not np.all(
+                np.asarray(parts[name].input_max) == 1
+            ):
+                raise ValueError("control_body requires normalized [-1, 1] controller inputs")
+        current = state["torso_joint_positions_m"][0]
+        lower, upper = state["torso_joint_limits_m"]
+        target = current + delta * float(np.asarray(parts["torso"].output_max).reshape(-1)[0])
+        # MuJoCo permits tiny contact/limit overshoots. Neutral or inward motion
+        # remains available for recovery, but outward targets are refused.
+        if delta and not min(current, lower) - 1e-9 <= target <= max(current, upper) + 1e-9:
+            raise ValueError("torso_command would exceed the measured torso joint limits")
+        commands = {
+            arm: np.zeros(6),
+            gripper: np.array([1.0 if closed else -1.0]),
+            "base": np.array([x, y, yaw]),
+            "torso": np.array([delta]),
+            "base_mode": 1,
+        }
+        values = robot.create_action_vector(commands)
+        expected = np.zeros(self._native.action_dim)
+        for part, (start, end) in splits.items():
+            expected[start:end] = commands[part]
+        expected[-1] = 1
+        if np.shape(values) != expected.shape or not np.allclose(values, expected):
+            raise ValueError("control_body named action mapping changed body commands")
+        # The official Gym wrapper converts 0/1 gripper and mode to native +/-1.
+        return (0.0,) * 6 + (float(closed), x, y, yaw, delta, 1.0)
+
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
-        """Read arm-only nominal targets without stepping or updating the composite controller."""
+        """Read arm targets or mobile commands without stepping or changing controllers."""
         with self._lock:
             # Fail with the closed-backend error before the executor, which
             # would otherwise reject the submission with a scheduler error.
@@ -20,7 +91,7 @@ class Control:
             return self._executor.submit(self._preview_actions_bound, actions).result()
 
     def _preview_actions_bound(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
-        from alphaapollo.common.execution.robotics.pose import osc_target_preview
+        from alphaapollo.common.execution.robotics.pose import osc_action_layout, osc_target_preview
         from alphaapollo.common.execution.robotics.schemas import to_public_robot_observation
 
         self._active("preview_actions")
@@ -36,13 +107,38 @@ class Control:
         ):
             raise ValueError("preview_actions requires 1..50 RobotAction values")
         _, _, arm, _, parts, _ = self._arm_control_layout()
+        values_list = [self._action_values(action) for action in actions]
+        if any(any(v != 0 for v in values[7:11]) or values[11] >= 0.5 for values in values_list):
+            osc_action_layout(parts[arm], goal_update_mode="achieved")
+            if getattr(parts[arm], "input_ref_frame", "world") != "base":
+                raise ValueError("mobile preview requires the robot-base OSC input frame")
+            return {
+                "kind": "mobile_commands",
+                "frame": "robot_base",
+                "steps": [
+                    {
+                        "arm_command": list(values[:6]),
+                        "base_command": dict(zip(("x", "y", "yaw"), values[7:10], strict=True)),
+                        "torso_command": values[10],
+                        "gripper_closed": values[6] >= 0.5,
+                        "base_mode": values[11] >= 0.5,
+                    }
+                    for values in values_list
+                ],
+                "limitations": (
+                    "Decoded controller inputs, not a world-frame EEF trajectory or physics "
+                    "rollout. Arm inputs are normalized controller deltas; base x/y/yaw are "
+                    "local-base velocity inputs; torso is a joint-position increment each step. "
+                    "base_mode selects desired-pose arm goals when true, achieved-pose goals "
+                    "when false. Values are shown before native controller clipping/scaling. "
+                    "The base frame moves; no future world EEF pose, object motion, contact or "
+                    "success is predicted. Use measured feedback after short execution segments. "
+                    "Arm edit offsets require an arm-only controller_targets preview; use eef "
+                    "or body replacement for this proposal."
+                ),
+            }
         arm_actions = []
-        for action in actions:
-            values = self._action_values(action)
-            if any(value != 0 for value in values[7:11]):
-                raise ValueError("RoboCasa preview requires neutral base and torso commands")
-            if values[11] >= 0.5:
-                raise ValueError("RoboCasa preview requires achieved-pose arm mode (<0.5)")
+        for values in values_list:
             arm_actions.append([*values[:6], 1.0 if values[6] >= 0.5 else -1.0])
         proprio = to_public_robot_observation(self._observation).proprioception
         if proprio is None or proprio.end_effector_frame != "world":
@@ -191,9 +287,12 @@ class Control:
             robot_ids=("primary",),
             end_effector_ids=(arm,),
         )
+        semantic_actions = {"eef_pose.world_m.quaternion_xyzw.gripper_closed_bool.v1"}
+        if self._body_proprioception():
+            semantic_actions.add(BODY_COMMAND_ACTION)
         return RobotActionCapabilities(
             native_layout=layout,
-            semantic_actions=frozenset({"eef_pose.world_m.quaternion_xyzw.gripper_closed_bool.v1"}),
+            semantic_actions=frozenset(semantic_actions),
         )
 
     def _pose_action_values(self, action: RobotAction) -> tuple[float, ...]:

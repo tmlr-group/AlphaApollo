@@ -293,6 +293,8 @@ class PublicRobotProprioception:
     end_effector_quaternion_xyzw: tuple[float, float, float, float] | Sequence[float] | None = None
     base_position_m: tuple[float, float, float] | Sequence[float] | None = None
     base_quaternion_xyzw: tuple[float, float, float, float] | Sequence[float] | None = None
+    torso_joint_positions_m: tuple[float] | Sequence[float] | None = None
+    torso_joint_limits_m: tuple[float, float] | Sequence[float] | None = None
     end_effector_position_in_base_m: tuple[float, float, float] | Sequence[float] | None = None
     end_effector_quaternion_in_base_xyzw: (
         tuple[float, float, float, float] | Sequence[float] | None
@@ -309,6 +311,8 @@ class PublicRobotProprioception:
             "end_effector_quaternion_xyzw": 4,
             "base_position_m": 3,
             "base_quaternion_xyzw": 4,
+            "torso_joint_positions_m": 1,
+            "torso_joint_limits_m": 2,
             "end_effector_position_in_base_m": 3,
             "end_effector_quaternion_in_base_xyzw": 4,
         }
@@ -660,6 +664,8 @@ def to_public_robot_observation(
         "end_effector_quaternion_xyzw": ("robot0_eef_quat", "eef_quat"),
         "base_position_m": ("robot0_base_pos", "base_pos"),
         "base_quaternion_xyzw": ("robot0_base_quat", "base_quat"),
+        "torso_joint_positions_m": ("torso_joint_positions_m",),
+        "torso_joint_limits_m": ("torso_joint_limits_m",),
         "end_effector_position_in_base_m": (
             "robot0_base_to_eef_pos",
             "base_to_eef_pos",

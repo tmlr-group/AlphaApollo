@@ -114,6 +114,8 @@ def public_proprioception_payload(
             "end_effector_quaternion_xyzw",
             "base_position_m",
             "base_quaternion_xyzw",
+            "torso_joint_positions_m",
+            "torso_joint_limits_m",
             "end_effector_position_in_base_m",
             "end_effector_quaternion_in_base_xyzw",
         )

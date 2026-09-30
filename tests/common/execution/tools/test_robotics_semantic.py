@@ -1640,7 +1640,11 @@ def test_environment_step_allowance_clamps_vla_end_to_end() -> None:
         benchmark="fake",
         tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
         catalog=ToolCatalog(
-            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+            tuple(
+                spec
+                for spec in ROBOTICS_TOOL_SPECS
+                if spec.tool_id not in {"control_arm", "control_body"}
+            )
         ),
         max_episode_steps=1,
         load_artifact=lambda _ref: b"camera-frame",

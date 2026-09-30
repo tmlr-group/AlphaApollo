@@ -13,6 +13,9 @@ Codex Agent preset with GPT-6-only VLA proposal review and the generic
 For the opt-in C2 VLA-first prompt candidate and its evaluation limitations,
 see [C2 VLA-first policy](C2_VLA_FIRST.md). Existing run defaults are unchanged.
 
+For Agent-only RoboCasa arm, mobile-base and torso control without VLA, see
+[RoboCasa direct control](ROBOCASA_DIRECT.md).
+
 For RoboCasa365 with the v24 four-tool Agent and metric-depth segmentation,
 see [RoboCasa v24](ROBOCASA_V24.md) and
 `configs/runs/robocasa365_openpi_pi05_v24.yaml`.

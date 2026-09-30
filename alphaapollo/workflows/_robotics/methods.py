@@ -110,8 +110,8 @@ def _resolve_review_policy(
         raise ConfigError("driver.options.vla_review must be a boolean")
     if not enabled:
         return resolved, runtime, False
-    if set(tools) != {"control_arm", "vla_act"}:
-        raise ConfigError("VLA review grants exactly control_arm and vla_act")
+    if set(tools) not in ({"control_arm", "vla_act"}, {"control_arm", "control_body", "vla_act"}):
+        raise ConfigError("VLA review grants control_arm and vla_act, optionally control_body")
     if runtime.type == "external" and runtime.options.get("agent") not in {
         "pi",
         "codex_app_server",
@@ -185,9 +185,11 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
     }:
         raise ConfigError("pixel-based tools require image_frame='upright'")
     if config.deployment is None and config.policy is None and "vla_act" in granted:
-        raise ConfigError("granting vla_act requires deployment")
+        raise ConfigError("granting vla_act requires deployment or policy")
+    if "control_body" in granted and config.evaluation_profile.benchmark != "robocasa":
+        raise ConfigError("control_body currently requires the RoboCasa mobile-body backend")
     if config.deployment is None and config.policy is None and "max_vla_actions" in driver_options:
-        raise ConfigError("driver.options.max_vla_actions requires deployment")
+        raise ConfigError("driver.options.max_vla_actions requires deployment or policy")
     granted_perception = sorted(set(granted) & frozenset(PERCEPTION_TOOL_IDS))
     if granted_perception and perception is None:
         raise ConfigError(
@@ -747,7 +749,11 @@ def _agent_method_identity(
             "max_vla_steps": 15,
             "max_correction_steps": 5,
             "candidate_reuse": False,
-            "preview": "controller_targets",
+            "preview": (
+                "controller_targets_or_mobile_commands"
+                if config.evaluation_profile.benchmark == "robocasa"
+                else "controller_targets"
+            ),
         }
     if config.deployment is None and config.policy is None:
         method["max_vla_actions"] = None

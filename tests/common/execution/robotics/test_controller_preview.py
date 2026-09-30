@@ -178,8 +178,19 @@ def test_mobile_body_motion_and_desired_tracking_are_not_predicted(casa_preview,
     native, _, episode = casa_preview
     values = _casa_action()
     values[index] = value
-    with pytest.raises(ValueError, match="neutral base|achieved-pose arm mode"):
-        episode.preview_actions([_action(values)])
+    result = episode.preview_actions([_action(values)])
+    assert result["kind"] == "mobile_commands"
+    assert result["frame"] == "robot_base"
+    assert result["steps"] == [
+        {
+            "arm_command": values[:6],
+            "gripper_closed": values[6] >= 0.5,
+            "base_command": dict(zip(("x", "y", "yaw"), values[7:10], strict=True)),
+            "torso_command": values[10],
+            "base_mode": values[11] >= 0.5,
+        }
+    ]
+    assert "not a world-frame EEF trajectory" in result["limitations"]
     assert native.steps == 0 and native.actions == []
 
 
@@ -189,6 +200,16 @@ def test_preview_rejects_layouts_the_official_gym_cannot_represent(casa_preview)
     native.action_dim = 11
     with pytest.raises(ValueError, match="HYBRID_MOBILE_BASE"):
         episode.preview_actions([_action(_casa_action())])
+
+
+def test_mobile_preview_never_labels_world_arm_commands_as_base_frame(casa_preview):
+    native, _, episode = casa_preview
+    native.composite.part_controllers["right"].input_ref_frame = "world"
+    values = _casa_action()
+    values[7] = 0.1
+    with pytest.raises(ValueError, match="robot-base OSC input frame"):
+        episode.preview_actions([_action(values)])
+    assert native.actions == []
 
 
 @pytest.mark.parametrize("gripper,closed", [(0, False), (0.49, False), (0.5, True), (1, True)])
