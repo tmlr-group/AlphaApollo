@@ -43,6 +43,7 @@ class CapturedArtifactConfig(_StrictConfig):
 class FoundationBundleConfig(_StrictConfig):
     image: str = Field(pattern=_IMAGE)
     response_manifest: CapturedArtifactConfig
+    response_matrix: CapturedArtifactConfig
     pathway_profile: CapturedArtifactConfig | None = None
     candidate_column: str = Field(min_length=1)
     cell_context_column: str = Field(min_length=1)
@@ -90,6 +91,9 @@ class ToolBundleConfig(_StrictConfig):
                 raise ValueError("pathway_enrich requires differential_expression in this run")
             if self.foundation is None or self.foundation.pathway_profile is None:
                 raise ValueError("pathway_enrich requires a bound pathway profile")
+        if tools & (ANALYSIS_TOOLS - {"response_matrix_inspect"}):
+            if self.foundation is None or self.foundation.pathway_profile is None:
+                raise ValueError("the existing analysis suite requires a bound pathway profile")
         return self
 
 
@@ -113,7 +117,7 @@ class ResolvedToolBundle(_StrictConfig):
         public.pop("requested_tool_ids")
         public["effective_tool_ids"] = list(self.effective_tool_ids)
         for group, fields in (
-            ("foundation", ("response_manifest", "pathway_profile")),
+            ("foundation", ("response_manifest", "response_matrix", "pathway_profile")),
             ("retrieval", ("snapshot",)),
         ):
             if public[group] is not None:

@@ -83,6 +83,7 @@ def test_pathway_requires_same_run_de_and_bound_reference():
     raw["foundation"] = {
         "image": "localhost/vc@sha256:" + "a" * 64,
         "response_manifest": {"path": "response.json", "digest": "sha256:" + "b" * 64},
+        "response_matrix": {"path": "matrix.h5ad", "digest": "sha256:" + "f" * 64},
         "candidate_column": "candidate",
         "cell_context_column": "cell_type",
         "control_label": "control",

@@ -539,16 +539,25 @@ the separate engineering composition's grants and captured artifact digests.
 It reports `configuration_validated` with `runtime_acceptance: not_run`; this
 does not launch an Agent or certify the six tools. Configuration lives in
 `tool_bundle_config.py`; existing experiment defaults and scored grants are unchanged.
-`tool_bundle_runtime.run_retrieval_episode` composes the retrieval-only selection
+`tool_bundle_runtime.run_tool_bundle_episode` composes the selected phase-A tools
 through `ExternalAgentRuntime` and a task-local canonical Bio Environment. The
 runtime owns the socket; the child does not construct another Bio executor. It
 returns the canonical `AgentResult` and retains artifact bytes under the run root.
 The function requires a new run directory and a registered external session.
+`run_retrieval_episode` remains an alias for callers of the earlier draft.
+Foundation bindings supply both a captured `response_manifest` and a
+`response_matrix` (each with `path` and `digest`). The manifest must name the
+matrix's content ID and preserve the configured candidate order/count. The
+existing analysis suite also requires a captured `pathway_profile`, even for
+a subset of its operations. Matrix decoding remains inside the sandbox.
+The initial AgentTask receives the validated manifest ID and candidate IDs;
+enrichment receives the DE artifact ID returned by the preceding tool call.
 
 The bundle declares a bounded observation-stream budget (default 2 MiB) so typed
 scientific JSON can reach the model intact. Other Environments retain their 1 KiB
 default. Socket/Environment tests use a backend double and a test session; they
-are not real-model acceptance evidence. Foundation runtime composition is rejected
-until its manifest/reference checks and bindings are implemented. Per-tool native,
+are not real-model acceptance evidence. Six-tool socket tests cover the chained
+DE-to-enrichment call, foreign DE refusal, forged endpoint credentials, and
+post-termination refusal before another backend call. Per-tool native,
 actual-image, real-model, and scientific replay gates remain pending for the bundle.
 Retrieval reuses the source commits from #320; neither PR is merged by this integration.

@@ -22,6 +22,7 @@ def check_config(path: Path) -> ResolvedToolBundle:
     bindings = []
     if bundle.config.foundation is not None:
         bindings.append(bundle.config.foundation.response_manifest)
+        bindings.append(bundle.config.foundation.response_matrix)
         if bundle.config.foundation.pathway_profile is not None:
             bindings.append(bundle.config.foundation.pathway_profile)
     if bundle.config.retrieval is not None:

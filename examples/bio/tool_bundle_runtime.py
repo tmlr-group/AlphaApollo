@@ -1,11 +1,8 @@
-"""Task-local Environment composition for the first runnable bundle lane.
-
-Retrieval is wired here first. Foundation composition is refused until response
-manifest/reference validation is implemented; it must not silently lose grants.
-"""
+"""Task-local canonical Environment composition for the six-tool bundle."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from alphaapollo.common.environment.bio import build_bio_environment
@@ -13,14 +10,18 @@ from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.execution.sandbox.manager import SandboxManager
 from alphaapollo.common.execution.tools.bio import (
     BioScientificToolExecutor,
+    create_analysis_sandbox_suite,
+    create_response_matrix_sandbox,
     create_retrieval_sandbox,
 )
+from alphaapollo.common.execution.tools.bio.analysis_sandbox import ANALYSIS_TOOL_IDS
 from alphaapollo.common.execution.tools.bio.retrieval import EvidenceSnapshot
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external import session_factory
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 
 from .tool_bundle_config import ResolvedToolBundle
+from .tool_bundle_inputs import read_bound_bytes, stage_foundation_inputs
 from .tool_bundle_smoke import check_config
 
 
@@ -37,33 +38,39 @@ def build_bundle_environment(
 ):
     """Return a fresh, uninitialized canonical Environment with exact resolved grants."""
 
-    if bundle.effective_tool_ids != ("bio_retrieve",):
-        raise ValueError("foundation runtime composition is not implemented yet")
-    binding = bundle.config.retrieval
-    assert binding is not None
-    payload = (config_dir / binding.snapshot.path).read_bytes()
-    # Parsing is separate from byte identity: neither check substitutes for the other.
-    snapshot = EvidenceSnapshot.from_jsonl(
-        payload,
-        provider=binding.provider,
-        revision=binding.snapshot_revision,
-        digest=binding.snapshot.digest,
-        query_digest=binding.query_digest,
-    )
-    if len(snapshot) != binding.record_count:
-        raise ValueError("retrieval snapshot record count does not match its binding")
-    sandbox = create_retrieval_sandbox(
-        image=binding.image,
-        artifact_store=artifact_store,
-        snapshot_payload=payload,
-        provider=binding.provider,
-        snapshot_revision=binding.snapshot_revision,
-        query_digest=binding.query_digest,
-        expected_digest=binding.snapshot.digest,
-        expected_record_count=binding.record_count,
-        manager=manager,
-        captured=True,
-    )
+    granted = ()
+    suite = None
+    inspection = None
+    foundation = bundle.config.foundation
+    if foundation is not None:
+        manifest, matrix, profile = stage_foundation_inputs(
+            foundation,
+            root=config_dir,
+            store=artifact_store,
+            candidate_ids=bundle.config.candidate_ids,
+        )
+        granted = (manifest, matrix)
+        if set(bundle.effective_tool_ids) & ANALYSIS_TOOL_IDS:
+            if profile is None:
+                raise ValueError("the existing analysis suite requires a pathway profile")
+            suite = create_analysis_sandbox_suite(
+                image=foundation.image,
+                artifact_store=artifact_store,
+                pathway_profile=profile,
+                candidate_column=foundation.candidate_column,
+                cell_context_column=foundation.cell_context_column,
+                control_label=foundation.control_label,
+                manager=manager,
+                captured=True,
+            )
+        if "response_matrix_inspect" in bundle.effective_tool_ids:
+            inspection = create_response_matrix_sandbox(
+                image=foundation.image,
+                artifact_store=artifact_store,
+                manager=manager,
+                captured=True,
+            )
+    sandbox = _retrieval_binding(bundle, config_dir, artifact_store, manager)
     executor = BioScientificToolExecutor(
         artifact_store=artifact_store,
         state_predictor=_unavailable,
@@ -72,6 +79,9 @@ def build_bundle_environment(
         benchmark_revision="not-granted",
         frozen_candidate_ids=bundle.config.candidate_ids,
         allowed_tool_ids=bundle.effective_tool_ids,
+        granted_artifacts=granted,
+        analysis_sandbox_suite=suite,
+        response_matrix_sandbox=inspection,
         retrieval_sandbox=sandbox,
     )
     return build_bio_environment(
@@ -83,7 +93,36 @@ def build_bundle_environment(
     )
 
 
-def run_retrieval_episode(
+def _retrieval_binding(bundle, config_dir, artifact_store, manager):
+    binding = bundle.config.retrieval
+    if binding is None:
+        return None
+    payload = read_bound_bytes(binding.snapshot, config_dir, max_bytes=256 * 1024 * 1024)
+    # Parsing is separate from byte identity: neither check substitutes for the other.
+    snapshot = EvidenceSnapshot.from_jsonl(
+        payload,
+        provider=binding.provider,
+        revision=binding.snapshot_revision,
+        digest=binding.snapshot.digest,
+        query_digest=binding.query_digest,
+    )
+    if len(snapshot) != binding.record_count:
+        raise ValueError("retrieval snapshot record count does not match its binding")
+    return create_retrieval_sandbox(
+        image=binding.image,
+        artifact_store=artifact_store,
+        snapshot_payload=payload,
+        provider=binding.provider,
+        snapshot_revision=binding.snapshot_revision,
+        query_digest=binding.query_digest,
+        expected_digest=binding.snapshot.digest,
+        expected_record_count=binding.record_count,
+        manager=manager,
+        captured=True,
+    )
+
+
+def run_tool_bundle_episode(
     config_path: Path,
     *,
     run_root: Path,
@@ -98,17 +137,20 @@ def run_retrieval_episode(
     """
 
     bundle = check_config(config_path)
-    if bundle.effective_tool_ids != ("bio_retrieve",):
-        raise ValueError("foundation runtime composition is not implemented yet")
     factory = session_factory(agent)
     run_root.mkdir(parents=True, exist_ok=False)
     environment = build_bundle_environment(
         bundle, config_dir=config_path.parent, artifact_store=ArtifactStore(run_root / "artifacts")
     )
+    public_inputs = {"candidate_ids": list(bundle.config.candidate_ids)}
+    if bundle.config.foundation is not None:
+        public_inputs["response_manifest_artifact_id"] = (
+            bundle.config.foundation.response_manifest.digest.removeprefix("sha256:")
+        )
     task = AgentTask(
         task_id=bundle.config.task_id,
         system="Use only the granted scientific tools and cite the returned records.",
-        prompt=prompt,
+        prompt=prompt + "\nTask-bound public inputs:\n" + json.dumps(public_inputs, sort_keys=True),
         model=model,
         tools=bundle.effective_tool_ids,
         metadata={"tool_bundle_config_digest": bundle.config_digest},
@@ -131,3 +173,7 @@ def run_retrieval_episode(
         return runtime.run(task)
     finally:
         runtime.close()
+
+
+# Preserve the callable introduced by the retrieval-only draft.
+run_retrieval_episode = run_tool_bundle_episode
