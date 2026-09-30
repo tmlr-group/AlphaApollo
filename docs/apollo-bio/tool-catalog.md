@@ -20,12 +20,12 @@ not admission of a biological task or proof of scientific understanding.
 
 | Required tool | Native reference | Actual image | Two-run scientific replay | Captured task | Real model call | Release status |
 | --- | --- | --- | --- | --- | --- | --- |
-| `response_matrix_inspect` | Passed (constructed) | Passed | Passed | Pending | Not run | Not ready |
-| `feature_lookup` | Passed (constructed) | Passed | Passed | Pending | Not run | Not ready |
-| `anndata_qc` | Passed (constructed) | Passed | Passed | Pending | Not run | Not ready |
-| `differential_expression` | Passed (constructed) | Passed | Passed | Pending | Not run | Not ready |
-| `pathway_enrich` | Passed (constructed, same-run DE) | Passed | Passed | Pending | Not run | Not ready |
-| `bio_retrieve` | Passed (constructed); captured component evidence in #320 | Passed | Passed | Bundle capture pending | Not run | Not ready |
+| `response_matrix_inspect` | Passed (constructed) | Passed | Passed | Pending | Blocked: account quota | Not ready |
+| `feature_lookup` | Passed (constructed) | Passed | Passed | Pending | Blocked: account quota | Not ready |
+| `anndata_qc` | Passed (constructed) | Passed | Passed | Pending | Blocked: account quota | Not ready |
+| `differential_expression` | Passed (constructed) | Passed | Passed | Pending | Blocked: account quota | Not ready |
+| `pathway_enrich` | Passed (constructed, same-run DE) | Passed | Passed | Pending | Blocked: account quota | Not ready |
+| `bio_retrieve` | Passed (constructed); captured component evidence in #320 | Passed | Passed | Bundle capture pending | Blocked: account quota | Not ready |
 
 Actual-image checks ran on a rootless Linux deployment at implementation revision
 `6f7270c1`: six tools executed twice, followed by direct NumPy/Scanpy/SciPy reference
@@ -39,7 +39,10 @@ Reproduce with `tests/examples/bio/test_tool_bundle_real.py` and the instruction
 - Retrieval image: `sha256:1280067a8a05cbefec589c00947baeb94143f6a5dd9243e4b468d49275bf442b`.
 - Deployment: isolated Podman 5.8.0, matching crun/conmon, file locking, unchanged
   networkless sandbox profile. No containers remained after the first acceptance run.
-- Real-model calls were deferred at the user's request. No approved retained STATE
+- A real-model attempt discovered all six MCP tools, but the provider rejected
+  inference because the configured account's credits were exhausted. No scientific
+  tool call ran in that attempt. Alternative authentication was deferred by the user.
+  No approved retained STATE
   capture was located in the scoped project trees; constructed bytes are not substituted
   for that gate. The documented `BIO_TOOL_BUNDLE_CONFIG` input supports a later capture.
 
