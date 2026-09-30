@@ -74,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
                         raise ValueError("model-visible scientific content differs from execution")
                     successful.add(response.get("tool_id"))
             passed = (
-                result.termination_reason == "final"
+                result.termination_reason in {"final", "model_output"}
                 and bool(required_tools)
                 and set(required_tools) <= successful
             )

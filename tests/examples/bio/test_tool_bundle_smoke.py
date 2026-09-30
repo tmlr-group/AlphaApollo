@@ -33,16 +33,19 @@ def test_malformed_yaml_returns_failure_without_private_paths(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(
-    ("truncated", "required_tools", "status"),
+    ("truncated", "required_tools", "status", "termination"),
     [
-        (False, ("bio_retrieve",), "model_execution_passed"),
-        (True, ("bio_retrieve",), "model_execution_failed"),
+        (False, ("bio_retrieve",), "model_execution_passed", "final"),
+        (False, ("bio_retrieve",), "model_execution_passed", "model_output"),
+        (False, ("bio_retrieve",), "model_execution_incomplete", "external_error"),
+        (False, ("bio_retrieve",), "model_execution_incomplete", "max_steps"),
+        (True, ("bio_retrieve",), "model_execution_failed", "final"),
         # The YAML has been narrowed after the invocation; its original grants win.
-        (False, ("bio_retrieve", "anndata_qc"), "model_execution_incomplete"),
+        (False, ("bio_retrieve", "anndata_qc"), "model_execution_incomplete", "final"),
     ],
 )
 def test_model_cli_requires_complete_model_visible_science(
-    tmp_path, capsys, monkeypatch, truncated, required_tools, status
+    tmp_path, capsys, monkeypatch, truncated, required_tools, status, termination
 ):
     from examples.bio import tool_bundle_runtime
 
@@ -58,7 +61,7 @@ def test_model_cli_requires_complete_model_visible_science(
         observation="<tool_response>\n" + json.dumps(visible) + "\n</tool_response>",
     )
     result = SimpleNamespace(
-        termination_reason="final",
+        termination_reason=termination,
         turns=[SimpleNamespace(environment_transition=transition)],
         metadata={"effective_tool_ids": required_tools},
     )
