@@ -970,7 +970,7 @@ def test_the_retrieval_image_carries_no_analysis_or_chemistry_dependency() -> No
     for absent in ("rdkit", "scanpy", "anndata", "numpy", "BASE_IMAGE"):
         assert absent not in containerfile, absent
     for absent in ("retrieval.py", "retrieval_operation.py"):
-        assert absent not in (examples / "build_tool_image.sh").read_text(), absent
+        assert absent not in (examples / "build_vc_image.sh").read_text(), absent
 
 
 def test_the_bound_interpreter_is_the_one_the_retrieval_image_ships(tmp_path: Path) -> None:
