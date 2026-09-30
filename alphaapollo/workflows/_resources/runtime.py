@@ -908,24 +908,14 @@ def _effective_workflow_config(
 
 
 def _build_runtime(
-    name: str,
-    resource: ResourceConfig,
+    resolved: _ResolvedRuntime,
     *,
     environment_factory: Any,
     verifier_formats: Mapping[str, str],
     tools: Sequence[Mapping[str, Any]],
-    tool_ids: Sequence[str] = (),
-    resolved: _ResolvedRuntime | None = None,
 ) -> tuple[object, object | None]:
-    if resolved is None:
-        resolved = _bind_runtime_tools(
-            name,
-            _validate_runtime_resource(name, resource),
-            tool_ids,
-            environment_backed=environment_factory is not None,
-        )
     options = _thaw_json(resolved.options)
-    if resource.type == "external":
+    if resolved.resource.type == "external":
         return (
             _build_external_runtime(
                 resolved,

@@ -460,8 +460,8 @@ def test_gpt_direct_does_not_change_agent_vla_composition(
         runner_arguments.append(kwargs)
         return original_runner(**kwargs)
 
-    def build_runtime(name, resource, **kwargs):
-        runtime_arguments.append((name, resource, kwargs))
+    def build_runtime(resolved, **kwargs):
+        runtime_arguments.append((resolved.resource, kwargs))
         return _UnstartedRuntime(), None
 
     monkeypatch.setattr(robotics, "RuntimeAgentEpisodeRunner", capture_runner)
@@ -513,14 +513,14 @@ def test_gpt_direct_does_not_change_agent_vla_composition(
         "libero_policy",
         "upright",
     ]
-    assert runtime_arguments[0][1] == runtime_arguments[2][1]
-    assert runtime_arguments[0][2]["tools"] == runtime_arguments[2][2]["tools"]
-    assert runtime_arguments[1][1].options["agent"] == "codex_app_server"
-    assert runtime_arguments[1][1].options["session"]["reasoning_effort"] == "low"
-    assert [tool["function"]["name"] for tool in runtime_arguments[1][2]["tools"]] == [
+    assert runtime_arguments[0][0] == runtime_arguments[2][0]
+    assert runtime_arguments[0][1]["tools"] == runtime_arguments[2][1]["tools"]
+    assert runtime_arguments[1][0].options["agent"] == "codex_app_server"
+    assert runtime_arguments[1][0].options["session"]["reasoning_effort"] == "low"
+    assert [tool["function"]["name"] for tool in runtime_arguments[1][1]["tools"]] == [
         "control_arm"
     ]
-    normal_options = runtime_arguments[0][1].options
+    normal_options = runtime_arguments[0][0].options
     assert "reasoning_effort" not in normal_options.get("session", {})
     if normal_options.get("agent") == "pi":
         assert normal_options["session"]["image_history_messages"] == 2

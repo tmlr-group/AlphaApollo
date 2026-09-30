@@ -476,15 +476,12 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
         verifier_formats = verifier_resources._fake_verifier_formats(verifier_specs)
         for name in sorted(needed_runtime_keys):
             runtime, backend = runtime_resources._build_runtime(
-                name,
-                config.runtimes[name],
+                resolved.runtimes[name],
                 environment_factory=(
                     None if config.environment.type == "none" else environment_factory
                 ),
                 verifier_formats=verifier_formats.get(name, {}),
                 tools=_runtime_tool_schemas(config, verifier_specs, name),
-                tool_ids=runtime_resources._runtime_tool_ids(config, verifier_specs, name),
-                resolved=resolved.runtimes[name],
             )
             owned.extend((backend, runtime))
             runtimes[name] = runtime

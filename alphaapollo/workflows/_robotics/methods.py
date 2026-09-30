@@ -54,7 +54,6 @@ _PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
 
 @dataclass(frozen=True, slots=True)
 class _AgentMethodSpec:
-    runtime_name: str
     runtime_spec: runtime_resources._ResolvedRuntime
     system_prompt: str
     max_vla_actions: int
@@ -220,7 +219,6 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
         runtime_name, runtime_spec, granted, environment_backed=True
     )
     spec = _AgentMethodSpec(
-        runtime_name=runtime_name,
         runtime_spec=runtime_spec,
         system_prompt=driver_options["system_prompt"],
         max_vla_actions=max_vla_actions,
@@ -563,8 +561,6 @@ def _build_agent_method(
         RuntimeAgentEpisodeRunner,
     )
 
-    runtime_name = spec.runtime_name
-    runtime_resource = spec.runtime
     runtime_max_turns = spec.runtime_max_turns
     granted_tools = spec.tool_ids
     perception_provider = spec.perception.build() if spec.perception is not None else None
@@ -594,13 +590,10 @@ def _build_agent_method(
     # given is the schema the handler enforces.
     catalog = ToolCatalog(bridge.tool_specs())
     runtime, owned_generation_backend = runtime_resources._build_runtime(
-        runtime_name,
-        runtime_resource,
+        spec.runtime_spec,
         environment_factory=bridge.environment_factory,
         verifier_formats={},
         tools=tuple(spec.to_openai_tool() for spec in catalog.list_specs()),
-        tool_ids=granted_tools,
-        resolved=spec.runtime_spec,
     )
     if owned_generation_backend is not None:
         owned.append(owned_generation_backend)
@@ -841,13 +834,10 @@ def _build_robotics_workflow_method(
     for name in sorted(runtime_resources._needed_runtime_keys(config, verifier_specs)):
         selected = runtime_resources._runtime_tool_ids(config, verifier_specs, name)
         runtime, backend = runtime_resources._build_runtime(
-            name,
-            config.runtimes[name],
+            spec.runtimes[name],
             environment_factory=session.environment_factory,
             verifier_formats=formats.get(name, {}),
             tools=tuple(specs[tool].to_openai_tool() for tool in selected),
-            tool_ids=selected,
-            resolved=spec.runtimes[name],
         )
         owned.extend((backend, runtime))
         runtimes[name] = runtime
