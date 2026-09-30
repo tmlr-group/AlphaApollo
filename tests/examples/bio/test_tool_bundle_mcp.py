@@ -25,6 +25,22 @@ def test_bio_specs_require_the_environment_socket_catalog():
         _tool_specs(("bio_retrieve",))
 
 
+def test_unknown_external_grant_fails_before_session_creation(monkeypatch):
+    from alphaapollo.reasoning.runtime import external
+    from alphaapollo.workflows.config import ConfigError, ResourceConfig
+    from alphaapollo.workflows.resources import validate_external_runtime_config
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("invalid grants must not construct an external session")
+
+    monkeypatch.setattr(external, "session_factory", unexpected)
+    resource = ResourceConfig(type="external", options={"agent": "claude_code", "model": "test"})
+    with pytest.raises(ConfigError, match="unknown tool"):
+        validate_external_runtime_config(
+            resource, tool_ids=("unregistered_tool",), environment_backed=True
+        )
+
+
 def test_mcp_child_discovers_and_calls_runtime_owned_bio_environment(tmp_path):
     mcp = pytest.importorskip("mcp")
     from mcp.client.stdio import stdio_client

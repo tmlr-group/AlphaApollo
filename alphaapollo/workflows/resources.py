@@ -79,6 +79,15 @@ def validate_external_runtime_config(
         raise ConfigError("tool_ids must be a sequence of unique names")
     if any(not isinstance(tool, str) or not tool.strip() for tool in tool_ids):
         raise ConfigError("tool_ids must contain nonblank names")
+    if tool_ids:
+        from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+            resolve_bridge_tool_specs,
+        )
+
+        try:
+            resolve_bridge_tool_specs(tool_ids, include_bio=environment_backed)
+        except KeyError as exc:
+            raise ConfigError("unknown tool in external Environment grants") from exc
     session = runtime_resources._external_session_options(
         resource, tool_ids, where=where, environment_backed=environment_backed
     )

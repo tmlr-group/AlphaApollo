@@ -62,6 +62,9 @@ from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME as SERVER_NAME,
 )
+from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+    resolve_bridge_tool_specs as _tool_specs,
+)
 
 __all__ = ["SERVER_NAME", "build_server", "main"]
 
@@ -251,20 +254,6 @@ def _clear_proxy_environment() -> None:
         "http_proxy",
     ):
         os.environ.pop(name, None)
-
-
-def _tool_specs(tool_ids: Sequence[str], *, include_bio: bool = False) -> tuple[ToolSpec, ...]:
-    """Resolve selected specs; Bio requires a runtime-owned Environment binding."""
-
-    from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
-
-    bio_specs = ()
-    if include_bio:
-        from alphaapollo.common.execution.tools.bio import BIO_TOOL_SPECS
-
-        bio_specs = BIO_TOOL_SPECS
-    catalog = ToolCatalog((*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS, *bio_specs))
-    return tuple(catalog.get(tool_id) for tool_id in tool_ids)
 
 
 if __name__ == "__main__":  # pragma: no cover - process entry point
