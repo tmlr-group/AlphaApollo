@@ -18,6 +18,8 @@ from alphaapollo.common.execution.tools.bio.analysis_sandbox import ANALYSIS_TOO
 from alphaapollo.common.execution.tools.bio.retrieval import EvidenceSnapshot
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.workflows.config import ResourceConfig
+from alphaapollo.workflows.data import IncrementalWorkflowRecorder
+from alphaapollo.workflows.records import StepResult
 from alphaapollo.workflows.resources import (
     compose_external_runtime,
     validate_external_runtime_config,
@@ -154,6 +156,7 @@ def run_tool_bundle_episode(
         resource, tool_ids=bundle.effective_tool_ids, environment_backed=True
     )
     run_root.mkdir(parents=True, exist_ok=False)
+    recorder = IncrementalWorkflowRecorder(run_root / "trajectory")
     environment = build_bundle_environment(
         bundle, config_dir=config_path.parent, artifact_store=ArtifactStore(run_root / "artifacts")
     )
@@ -181,7 +184,18 @@ def run_tool_bundle_episode(
         runtime = compose_external_runtime(
             resource, tool_ids=bundle.effective_tool_ids, environment_factory=environment_for
         )
-        return runtime.run(task)
+        result = runtime.run(task)
+        recorder.record(
+            StepResult(
+                input_id=task.task_id,
+                step_id="scientific-tools",
+                role="scientist",
+                iteration=1,
+                branch_index=0,
+                output=result,
+            )
+        )
+        return result
     finally:
         if runtime is not None:
             runtime.close()

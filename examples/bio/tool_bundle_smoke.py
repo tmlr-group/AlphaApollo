@@ -1,39 +1,36 @@
-"""Preflight the opt-in scientific tool bundle; runtime acceptance is not implemented yet.
+"""Preflight, replay, or run an opt-in scientific tool bundle.
 
 Run `python -m examples.bio.tool_bundle_smoke --check-config bundle.yaml`.
 Relative artifact paths are relative to the YAML file. This command checks bytes
-and grants only; it does not launch a model or certify scientific-tool readiness.
+and grants only. --check-tools executes a scripted two-run replay without a model.
+Only --run-model launches the explicitly selected external agent.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import yaml
 
 from .tool_bundle_config import ResolvedToolBundle, load_tool_bundle
+from .tool_bundle_inputs import verify_bound_file
 
 
 def check_config(path: Path) -> ResolvedToolBundle:
     bundle = load_tool_bundle(path)
     bindings = []
     if bundle.config.foundation is not None:
-        bindings.append(bundle.config.foundation.response_manifest)
-        bindings.append(bundle.config.foundation.response_matrix)
+        bindings.append((bundle.config.foundation.response_manifest, 16 * 1024 * 1024))
+        bindings.append((bundle.config.foundation.response_matrix, 16 * 1024 * 1024 * 1024))
         if bundle.config.foundation.pathway_profile is not None:
-            bindings.append(bundle.config.foundation.pathway_profile)
+            bindings.append((bundle.config.foundation.pathway_profile, 16 * 1024 * 1024))
     if bundle.config.retrieval is not None:
-        bindings.append(bundle.config.retrieval.snapshot)
-    for binding in bindings:
-        digest = hashlib.sha256()
-        with (path.parent / binding.path).open("rb") as source:
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                digest.update(chunk)
-        if "sha256:" + digest.hexdigest() != binding.digest:
-            raise ValueError("bound artifact does not match its declared digest")
+        bindings.append((bundle.config.retrieval.snapshot, 256 * 1024 * 1024))
+    for binding, max_bytes in bindings:
+        verify_bound_file(binding, path.parent, max_bytes=max_bytes)
     return bundle
 
 
@@ -42,8 +39,51 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-config", type=Path)
     mode.add_argument("--check-tools", type=Path)
+    mode.add_argument("--run-model", type=Path)
     parser.add_argument("--run-dir", type=Path)
+    parser.add_argument("--agent", choices=("claude_code", "pi", "codex_via_pi"))
+    parser.add_argument("--model")
+    parser.add_argument("--prompt-file", type=Path)
     args = parser.parse_args(argv)
+    if args.run_model is not None:
+        if args.run_dir is None or not args.agent or not args.model or args.prompt_file is None:
+            parser.error("--run-model requires --run-dir, --agent, --model and --prompt-file")
+        from .tool_bundle_runtime import run_tool_bundle_episode
+
+        try:
+            result = run_tool_bundle_episode(
+                args.run_model,
+                run_root=args.run_dir,
+                agent=args.agent,
+                model=args.model,
+                prompt=args.prompt_file.read_text(encoding="utf-8"),
+            )
+            bundle = load_tool_bundle(args.run_model)
+            successful = set()
+            for turn in result.turns:
+                metadata = turn.environment_transition.metadata
+                response = metadata.get("tool_response")
+                if isinstance(response, Mapping) and response.get("exit_code") == 0:
+                    successful.add(response.get("tool_id"))
+            passed = (
+                result.termination_reason == "final"
+                and set(bundle.effective_tool_ids) <= successful
+            )
+        except (OSError, ValueError, RuntimeError, yaml.YAMLError) as exc:
+            print(
+                json.dumps({"status": "model_execution_failed", "error_type": type(exc).__name__})
+            )
+            return 2
+        print(
+            json.dumps(
+                {
+                    "status": "model_execution_passed" if passed else "model_execution_incomplete",
+                    "tool_ids": sorted(successful),
+                    "scientific_readiness": "not_certified",
+                }
+            )
+        )
+        return 0 if passed else 2
     if args.check_tools is not None:
         if args.run_dir is None:
             parser.error("--check-tools requires --run-dir")

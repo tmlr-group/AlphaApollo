@@ -114,15 +114,25 @@ def test_all_six_tools_share_environment_and_dynamic_de_lineage(tmp_path):
         env.close()
 
 
-@pytest.mark.parametrize("change", ["matrix_digest", "candidate_order", "profile_digest"])
+@pytest.mark.parametrize(
+    "change", ["matrix_digest", "candidate_order", "profile_digest", "profile_shape"]
+)
 def test_bad_foundation_bindings_fail_before_sandbox(tmp_path, change):
     raw = captured_config(tmp_path)
     if change == "matrix_digest":
         raw["foundation"]["response_matrix"]["digest"] = "sha256:" + "f" * 64
     elif change == "candidate_order":
         raw["candidate_ids"].reverse()
-    else:
+    elif change == "profile_digest":
         raw["foundation"]["pathway_profile"]["digest"] = "sha256:" + "e" * 64
+    else:
+        profile = _profile().to_payload()
+        profile["universe_gene_ids"] = "AB"
+        encoded = json.dumps(profile).encode()
+        (tmp_path / "profile.json").write_bytes(encoded)
+        raw["foundation"]["pathway_profile"]["digest"] = (
+            "sha256:" + hashlib.sha256(encoded).hexdigest()
+        )
     backend = BundleBackend()
     with pytest.raises(ValueError):
         build_bundle_environment(

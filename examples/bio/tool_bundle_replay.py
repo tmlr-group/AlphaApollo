@@ -63,10 +63,16 @@ def scientific_projection(tool, observation, store, *, expected_inputs, image):
     envelope = envelopes[0]
     if envelope.provenance.tool_id != tool or envelope.data != data:
         raise ValueError("sandbox envelope disagrees with the model-visible scientific result")
+    if envelope.kind != f"{tool}_evidence" or envelope.artifacts:
+        raise ValueError("unexpected sandbox envelope kind or output artifact")
     if envelope.sandbox_receipt.model_dump(mode="json") != receipt:
         raise ValueError("model-visible receipt disagrees with the retained receipt")
     if receipt["image_digest"] != image.split("@", 1)[1]:
         raise ValueError("receipt image differs from the task binding")
+    if receipt["exit_code"] != 0 or receipt["timed_out"]:
+        raise ValueError("sandbox receipt does not attest successful execution")
+    if envelope.provenance.backend_digest != receipt["image_digest"]:
+        raise ValueError("envelope backend identity differs from the receipt")
     if receipt["output_digest"] != _digest({"data": data, "outputs": []}):
         raise ValueError("receipt output digest does not cover the scientific content")
     if tuple(envelope.provenance.input_artifact_ids) != tuple(expected_inputs):
@@ -77,6 +83,13 @@ def scientific_projection(tool, observation, store, *, expected_inputs, image):
         "policy_digest": receipt["policy_digest"],
         "output_digest": receipt["output_digest"],
         "captured": envelope.provenance.captured,
+        "kind": envelope.kind,
+        "revision": envelope.revision,
+        "source": envelope.provenance.source,
+        "backend_revision": envelope.provenance.backend_revision,
+        "coverage": None
+        if envelope.coverage is None
+        else envelope.coverage.model_dump(mode="json"),
         "inputs": list(expected_inputs.values()),
     }
 

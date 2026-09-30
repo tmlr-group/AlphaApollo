@@ -2,9 +2,24 @@
 
 import hashlib
 import json
+import os
+
+import pytest
 
 from examples.bio.tool_bundle_smoke import main
 from tests.examples.bio.test_tool_bundle_config import config_payload
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO check requires POSIX")
+def test_preflight_rejects_fifo_without_waiting_for_a_writer(tmp_path, capsys):
+    pipe = tmp_path / "snapshot.pipe"
+    os.mkfifo(pipe)
+    raw = config_payload()
+    raw["retrieval"]["snapshot"]["path"] = str(pipe)
+    config = tmp_path / "bundle.json"
+    config.write_text(json.dumps(raw))
+    assert main(["--check-config", str(config)]) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "configuration_failed"
 
 
 def test_malformed_yaml_returns_failure_without_private_paths(tmp_path, capsys):
