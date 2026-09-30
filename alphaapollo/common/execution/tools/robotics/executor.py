@@ -35,6 +35,10 @@ from alphaapollo.common.execution.tools.robotics.control_arm import (
     CONTROL_ARM_ACTION_REQUIREMENTS,
     DirectPoseTool,
 )
+from alphaapollo.common.execution.tools.robotics.control_body import (
+    CONTROL_BODY_ACTION_REQUIREMENTS,
+    DirectBodyTool,
+)
 from alphaapollo.common.execution.tools.robotics.inspection import InspectionTools
 from alphaapollo.common.execution.tools.robotics.perception import (
     PerceptionCapabilities,
@@ -313,8 +317,12 @@ def build_robotics_tool_executors(
         supplied.update({tool_id: primitives for tool_id in primitive_ids})
     if "control_arm" in pending:
         supplied["control_arm"] = DirectPoseTool(episode=episode)
+    if "control_body" in pending:
+        supplied["control_body"] = DirectBodyTool(episode=episode)
     bound = {tool_id: supplied[tool_id] for tool_id in granted if tool_id in supplied}
     action_requirements: dict[str, RobotActionRequirements] = {}
+    if "control_body" in bound:
+        action_requirements["control_body"] = CONTROL_BODY_ACTION_REQUIREMENTS
     for tool_id in primitive_ids | (
         set(supplied)
         & {

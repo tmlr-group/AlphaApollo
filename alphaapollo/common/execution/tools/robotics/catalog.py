@@ -2,6 +2,7 @@
 
 from alphaapollo.common.execution.tools.base import ToolSpec
 from alphaapollo.common.execution.tools.robotics.control_arm import CONTROL_ARM_SPEC
+from alphaapollo.common.execution.tools.robotics.control_body import CONTROL_BODY_SPEC
 from alphaapollo.common.execution.tools.robotics.inspection import (
     BACK_PROJECT_SPEC,
     VIEW_CAMERA_META_SPEC,
@@ -46,6 +47,7 @@ FINISH_SPEC = ToolSpec(
 
 ROBOTICS_EXECUTABLE_SPECS = (
     CONTROL_ARM_SPEC,
+    CONTROL_BODY_SPEC,
     VLA_ACT_SPEC,
     SEGMENT_SPEC,
     DETECT_OBJECTS_SPEC,

@@ -252,7 +252,7 @@ def direct_pose_proprioception(observation: PublicRobotObservation) -> dict[str,
         or proprio.end_effector_quaternion_xyzw is None
     ):
         raise ValueError("control_arm requires measured EEF position and orientation in feedback")
-    return {
+    result = {
         "end_effector_position_m": list(proprio.end_effector_position_m),
         "end_effector_quaternion_xyzw": list(proprio.end_effector_quaternion_xyzw),
         "end_effector_frame": proprio.end_effector_frame,
@@ -262,6 +262,16 @@ def direct_pose_proprioception(observation: PublicRobotObservation) -> dict[str,
             else list(proprio.gripper_joint_positions_m)
         ),
     }
+    for name in (
+        "base_position_m",
+        "base_quaternion_xyzw",
+        "torso_joint_positions_m",
+        "torso_joint_limits_m",
+    ):
+        value = getattr(proprio, name)
+        if value is not None:
+            result[name] = list(value)
+    return result
 
 
 def agent_tool_response_payload(
@@ -382,6 +392,8 @@ _PUBLIC_PROPRIO_FIELDS = frozenset(
         "end_effector_frame",
         "base_position_m",
         "base_quaternion_xyzw",
+        "torso_joint_positions_m",
+        "torso_joint_limits_m",
         "end_effector_position_in_base_m",
         "end_effector_quaternion_in_base_xyzw",
     }
@@ -440,7 +452,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
     if output is None:
         return {}
 
-    if tool_id in {_VLA_TOOL_ID, "control_arm"}:
+    if tool_id in {_VLA_TOOL_ID, "control_arm", "control_body"}:
         if output.get("review_protocol") == "gpt6_vla_review_v1":
             return _project_review_result(output)
         return _copy_fields(

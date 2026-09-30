@@ -92,7 +92,11 @@ def test_observation_tools_reach_continuation_without_acting(tool_id, arguments)
         backend=backend,
         tool_bridge=bridge,
         catalog=ToolCatalog(
-            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+            tuple(
+                spec
+                for spec in ROBOTICS_TOOL_SPECS
+                if spec.tool_id not in {"control_arm", "control_body"}
+            )
         ),
         load_artifact=lambda _: _png_bytes(),
         event_sink=sink,
@@ -192,7 +196,11 @@ def test_segment_overlay_reaches_agent_then_next_turn_returns_to_raw_rgb(instanc
         backend=backend,
         tool_bridge=ScriptedBridge([result, _ok_result()]),
         catalog=ToolCatalog(
-            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+            tuple(
+                spec
+                for spec in ROBOTICS_TOOL_SPECS
+                if spec.tool_id not in {"control_arm", "control_body"}
+            )
         ),
         load_artifact=load,
     )
@@ -252,7 +260,11 @@ def test_history_captures_action_boundaries_and_replays_old_camera():
         backend=backend,
         tool_bridge=MovingBridge(),
         catalog=ToolCatalog(
-            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+            tuple(
+                spec
+                for spec in ROBOTICS_TOOL_SPECS
+                if spec.tool_id not in {"control_arm", "control_body"}
+            )
         ),
         load_artifact=load,
     )
@@ -308,7 +320,11 @@ def test_observation_request_survives_expired_current_frame(tool_id, observation
         backend=backend,
         tool_bridge=bridge,
         catalog=ToolCatalog(
-            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+            tuple(
+                spec
+                for spec in ROBOTICS_TOOL_SPECS
+                if spec.tool_id not in {"control_arm", "control_body"}
+            )
         ),
         load_artifact=load,
     )
@@ -852,7 +868,11 @@ def test_the_shipped_robotics_catalog_is_accepted_with_the_default_finish_id() -
         backend=FakeRobotBackend(),
         tool_bridge=ScriptedBridge([]),
         catalog=ToolCatalog(
-            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+            tuple(
+                spec
+                for spec in ROBOTICS_TOOL_SPECS
+                if spec.tool_id not in {"control_arm", "control_body"}
+            )
         ),
     )
 
@@ -867,7 +887,11 @@ def test_the_shipped_catalog_still_rejects_a_finish_id_naming_an_executable_tool
             backend=FakeRobotBackend(),
             tool_bridge=ScriptedBridge([]),
             catalog=ToolCatalog(
-                tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+                tuple(
+                    spec
+                    for spec in ROBOTICS_TOOL_SPECS
+                    if spec.tool_id not in {"control_arm", "control_body"}
+                )
             ),
             finish_tool_id="vla_act",
         )
@@ -2056,7 +2080,11 @@ def test_malformed_prose_finish_and_local_handlers_have_distinct_evidence():
     env = _environment(
         backend=FakeRobotBackend(),
         tool_bridge=ScriptedBridge([]),
-        catalog=ToolCatalog(tuple(s for s in ROBOTICS_TOOL_SPECS if s.tool_id != "control_arm")),
+        catalog=ToolCatalog(
+            tuple(
+                s for s in ROBOTICS_TOOL_SPECS if s.tool_id not in {"control_arm", "control_body"}
+            )
+        ),
     )
     env.init(_context())
     env.step(_tool_call("vla_act", "invalid-json"))

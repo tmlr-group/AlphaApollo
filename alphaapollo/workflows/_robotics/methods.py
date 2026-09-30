@@ -180,6 +180,8 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
         raise ConfigError("pixel-based tools require image_frame='upright'")
     if config.deployment is None and "vla_act" in granted:
         raise ConfigError("granting vla_act requires deployment")
+    if "control_body" in granted and config.evaluation_profile.benchmark != "robocasa":
+        raise ConfigError("control_body currently requires the RoboCasa mobile-body backend")
     if config.deployment is None and "max_vla_actions" in driver_options:
         raise ConfigError("driver.options.max_vla_actions requires deployment")
     granted_perception = sorted(set(granted) & frozenset(PERCEPTION_TOOL_IDS))

@@ -92,7 +92,26 @@ def _move(**overrides):
     }
 
 
-@pytest.mark.parametrize("catalog", [_DIRECT_CATALOG, ToolCatalog(ROBOTICS_TOOL_SPECS)])
+def test_body_grant_refuses_non_mobile_episode_at_initialization():
+    from alphaapollo.common.execution.robotics.protocol import ActionCapabilityError
+    from alphaapollo.common.execution.tools.robotics.control_body import CONTROL_BODY_SPEC
+
+    env, native, context = _environment(catalog=ToolCatalog((CONTROL_BODY_SPEC,)))
+    try:
+        with pytest.raises(ActionCapabilityError, match="control_body"):
+            env.init(context)
+        assert native.actions == []
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize(
+    "catalog",
+    [
+        _DIRECT_CATALOG,
+        ToolCatalog(tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_body")),
+    ],
+)
 def test_direct_start_and_handoff_expose_measured_pose_and_budget(catalog):
     env, _, context = _environment(max_turns=3, catalog=catalog)
     try:
@@ -172,7 +191,13 @@ def test_direct_native_success_reports_remaining_budget_without_another_action()
     "catalog",
     [
         None,
-        ToolCatalog(tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")),
+        ToolCatalog(
+            tuple(
+                spec
+                for spec in ROBOTICS_TOOL_SPECS
+                if spec.tool_id not in {"control_arm", "control_body"}
+            )
+        ),
     ],
 )
 def test_non_direct_catalog_preserves_normal_observation_boundary(catalog):
