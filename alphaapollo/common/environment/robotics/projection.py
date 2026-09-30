@@ -605,7 +605,18 @@ def _project_review_result(output: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(preview, Mapping):
         result["preview"] = _copy_fields(preview, {"kind", "frame", "limitations"})
         result["preview"]["steps"] = [
-            _copy_fields(step, {"position", "quaternion_xyzw", "gripper_closed"})
+            _copy_fields(
+                step,
+                {
+                    "position",
+                    "quaternion_xyzw",
+                    "gripper_closed",
+                    "arm_command",
+                    "base_command",
+                    "torso_command",
+                    "base_mode",
+                },
+            )
             for step in preview.get("steps", ())
             if isinstance(step, Mapping)
         ]

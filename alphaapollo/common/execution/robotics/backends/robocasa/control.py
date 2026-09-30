@@ -1,4 +1,4 @@
-"""Arm/body control and arm-only previews through the official Gym action layout."""
+"""Arm/body control and read-only previews through the official Gym action layout."""
 
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ class Control:
         return (0.0,) * 6 + (float(closed), x, y, yaw, delta, 1.0)
 
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
-        """Read arm-only nominal targets without stepping or updating the composite controller."""
+        """Read arm targets or mobile commands without stepping or changing controllers."""
         with self._lock:
             # Fail with the closed-backend error before the executor, which
             # would otherwise reject the submission with a scheduler error.
@@ -91,7 +91,7 @@ class Control:
             return self._executor.submit(self._preview_actions_bound, actions).result()
 
     def _preview_actions_bound(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
-        from alphaapollo.common.execution.robotics.pose import osc_target_preview
+        from alphaapollo.common.execution.robotics.pose import osc_action_layout, osc_target_preview
         from alphaapollo.common.execution.robotics.schemas import to_public_robot_observation
 
         self._active("preview_actions")
@@ -107,13 +107,38 @@ class Control:
         ):
             raise ValueError("preview_actions requires 1..50 RobotAction values")
         _, _, arm, _, parts, _ = self._arm_control_layout()
+        values_list = [self._action_values(action) for action in actions]
+        if any(any(v != 0 for v in values[7:11]) or values[11] >= 0.5 for values in values_list):
+            osc_action_layout(parts[arm], goal_update_mode="achieved")
+            if getattr(parts[arm], "input_ref_frame", "world") != "base":
+                raise ValueError("mobile preview requires the robot-base OSC input frame")
+            return {
+                "kind": "mobile_commands",
+                "frame": "robot_base",
+                "steps": [
+                    {
+                        "arm_command": list(values[:6]),
+                        "base_command": dict(zip(("x", "y", "yaw"), values[7:10], strict=True)),
+                        "torso_command": values[10],
+                        "gripper_closed": values[6] >= 0.5,
+                        "base_mode": values[11] >= 0.5,
+                    }
+                    for values in values_list
+                ],
+                "limitations": (
+                    "Decoded controller inputs, not a world-frame EEF trajectory or physics "
+                    "rollout. Arm inputs are normalized controller deltas; base x/y/yaw are "
+                    "local-base velocity inputs; torso is a joint-position increment each step. "
+                    "base_mode selects desired-pose arm goals when true, achieved-pose goals "
+                    "when false. Values are shown before native controller clipping/scaling. "
+                    "The base frame moves; no future world EEF pose, object motion, contact or "
+                    "success is predicted. Use measured feedback after short execution segments. "
+                    "Arm edit offsets require an arm-only controller_targets preview; use eef "
+                    "or body replacement for this proposal."
+                ),
+            }
         arm_actions = []
-        for action in actions:
-            values = self._action_values(action)
-            if any(value != 0 for value in values[7:11]):
-                raise ValueError("RoboCasa preview requires neutral base and torso commands")
-            if values[11] >= 0.5:
-                raise ValueError("RoboCasa preview requires achieved-pose arm mode (<0.5)")
+        for values in values_list:
             arm_actions.append([*values[:6], 1.0 if values[6] >= 0.5 else -1.0])
         proprio = to_public_robot_observation(self._observation).proprioception
         if proprio is None or proprio.end_effector_frame != "world":

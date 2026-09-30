@@ -103,8 +103,8 @@ def _resolve_review_policy(
         raise ConfigError("driver.options.vla_review must be a boolean")
     if not enabled:
         return resolved, runtime, False
-    if set(tools) != {"control_arm", "vla_act"}:
-        raise ConfigError("VLA review grants exactly control_arm and vla_act")
+    if set(tools) not in ({"control_arm", "vla_act"}, {"control_arm", "control_body", "vla_act"}):
+        raise ConfigError("VLA review grants control_arm and vla_act, optionally control_body")
     if runtime.type == "external" and runtime.options.get("agent") not in {
         "pi",
         "codex_app_server",
@@ -739,7 +739,11 @@ def _agent_method_identity(
             "max_vla_steps": 15,
             "max_correction_steps": 5,
             "candidate_reuse": False,
-            "preview": "controller_targets",
+            "preview": (
+                "controller_targets_or_mobile_commands"
+                if config.evaluation_profile.benchmark == "robocasa"
+                else "controller_targets"
+            ),
         }
     if config.deployment is None:
         method["max_vla_actions"] = None
