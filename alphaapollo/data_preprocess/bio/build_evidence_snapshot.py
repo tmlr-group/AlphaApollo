@@ -105,7 +105,13 @@ def _identifiers(search: Any, *, candidate_id: str) -> list[str]:
     ids = result["idlist"]
     if not isinstance(ids, Sequence) or isinstance(ids, (str, bytes)):
         raise RuntimeError(f"public source returned a malformed idlist for {candidate_id!r}")
-    return [str(value) for value in ids]
+    if any(
+        not isinstance(value, str) or not value.isascii() or not value.isdecimal() for value in ids
+    ):
+        raise RuntimeError(f"public source returned an invalid PMID for {candidate_id!r}")
+    if len(set(ids)) != len(ids):
+        raise RuntimeError(f"public source repeated a PMID for {candidate_id!r}")
+    return list(ids)
 
 
 def fetch_records(request: SnapshotRequest, *, timeout: float = 30.0) -> tuple[dict[str, Any], ...]:
@@ -124,27 +130,32 @@ def fetch_records(request: SnapshotRequest, *, timeout: float = 30.0) -> tuple[d
             timeout=timeout,
         )
         ids = _identifiers(search, candidate_id=candidate_id)
+        time.sleep(_MIN_REQUEST_INTERVAL_S)
         if not ids:
             continue
-        time.sleep(_MIN_REQUEST_INTERVAL_S)
         summary = _get_json(
             PUBMED_SUMMARY,
             {"db": "pubmed", "id": ",".join(ids)},
             timeout=timeout,
         )
-        result = summary.get("result", {})
+        result = summary.get("result") if isinstance(summary, Mapping) else None
         if not isinstance(result, Mapping) or not result:
             raise RuntimeError(f"public source returned no summaries for {candidate_id!r}")
         for rank, pmid in enumerate(ids):
             entry = result.get(pmid)
             if not isinstance(entry, Mapping):
                 raise RuntimeError(f"public source omitted a summary for PMID {pmid}")
+            if entry.get("error") or entry.get("ERROR"):
+                raise RuntimeError(f"public source failed to summarize PMID {pmid}")
+            title = entry.get("title")
+            if not isinstance(title, str) or not title.strip():
+                raise RuntimeError(f"public source returned no title for PMID {pmid}")
             records.append(
                 {
                     "record_id": f"PMID:{pmid}",
                     "candidate_id": candidate_id,
                     "evidence_kind": request.evidence_kind,
-                    "title": str(entry.get("title") or f"PubMed {pmid}")[:300],
+                    "title": title[:300],
                     "summary": _summary_text(entry, pmid=pmid),
                     "source_id": f"pubmed:{pmid}",
                     "source_url": PUBMED_ARTICLE_URL.format(pmid=pmid),

@@ -122,3 +122,29 @@ def test_preparation_exports_retain_both_snapshot_and_perturbhd_contracts():
     assert bio.build_snapshot is builder.build_snapshot
     assert bio.PerturbHDTaskContract is perturbhd.PerturbHDTaskContract
     assert bio.TASK_PACKAGE_SCHEMA_VERSION == 2
+
+
+@pytest.mark.parametrize("entry", [{"error": "unavailable"}, {}, {"title": None}, {"title": 42}])
+def test_bad_summary_is_not_published_as_evidence(source, tmp_path, entry):
+    source([{"esearchresult": {"idlist": ["123"]}}, {"result": {"123": entry}}])
+    output = tmp_path / "snapshot.jsonl"
+    with pytest.raises(RuntimeError, match="public source"):
+        builder.main(["--candidate", "STAT1", "--out", str(output)])
+    assert not output.exists()
+    assert not output.with_suffix(".provenance.json").exists()
+
+
+@pytest.mark.parametrize("ids", [[None], [123], ["bad"], ["123", "123"]])
+def test_bad_identifiers_fail_before_summary_fetch(source, ids):
+    source([{"esearchresult": {"idlist": ids}}])
+    with pytest.raises(RuntimeError, match="PMID"):
+        builder.build_snapshot(builder.SnapshotRequest(candidate_ids=("STAT1",)))
+
+
+def test_empty_searches_still_observe_request_spacing(source, monkeypatch):
+    source([{"esearchresult": {"idlist": []}}] * 2)
+    sleeps = []
+    monkeypatch.setattr(builder.time, "sleep", sleeps.append)
+    with pytest.raises(builder.EmptyCaptureUnsupported):
+        builder.build_snapshot(builder.SnapshotRequest(candidate_ids=("A", "B")))
+    assert sleeps == [builder._MIN_REQUEST_INTERVAL_S] * 2
