@@ -698,6 +698,22 @@ def test_a_hidden_or_incomplete_argument_is_refused(tmp_path: Path, arguments) -
     assert _error_code(response) == "invalid_arguments"
 
 
+@pytest.mark.parametrize(
+    "field",
+    ["record_id", "candidate_id", "title", "summary", "source_id", "source_url", "published_at"],
+)
+@pytest.mark.parametrize("value", [42, {"error": "missing"}, ["not text"]])
+def test_wrong_snapshot_field_types_are_backend_failures(tmp_path: Path, field, value) -> None:
+    rows = _snapshot_lines()
+    rows[0][field] = value
+    fixture = _model_setup(tmp_path, payload=_payload(rows))
+
+    response = _call(fixture, {"candidate_ids": ["PERT_A"], "evidence_kinds": ["gene"]})
+
+    assert response.exit_code != 0
+    assert _error_code(response) == "backend_failure"
+
+
 def test_a_corrupt_snapshot_is_a_backend_failure_not_a_no_match(tmp_path: Path) -> None:
     """The most important distinction in this tool: unsearched is not searched-and-empty."""
 

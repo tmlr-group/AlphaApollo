@@ -254,25 +254,18 @@ def _record_from_snapshot(raw: Mapping[str, Any], *, line: int) -> RetrievalReco
         raise SnapshotUnavailableError(f"snapshot line {line} has a non-finite retrieval_score")
     try:
         return RetrievalRecord(
-            record_id=str(raw["record_id"]),
-            candidate_id=str(raw["candidate_id"]),
+            record_id=raw["record_id"],
+            candidate_id=raw["candidate_id"],
             evidence_kind=raw["evidence_kind"],
-            title=str(raw["title"]),
-            summary=str(raw["summary"]),
-            source_id=str(raw["source_id"]),
-            source_url=_optional_text(raw.get("source_url")),
-            published_at=_optional_text(raw.get("published_at")),
+            title=raw["title"],
+            summary=raw["summary"],
+            source_id=raw["source_id"],
+            source_url=raw.get("source_url"),
+            published_at=raw.get("published_at"),
             retrieval_score=float(score),
         )
     except ValueError as exc:
         raise SnapshotUnavailableError(f"snapshot line {line} is not a valid record") from exc
-
-
-def _optional_text(value: Any) -> str | None:
-    if value is None:
-        return None
-    text = str(value)
-    return text if text.strip() else None
 
 
 # --- the bound retriever ------------------------------------------------------------
