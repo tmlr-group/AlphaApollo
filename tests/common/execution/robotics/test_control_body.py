@@ -56,6 +56,60 @@ def request(**overrides):
     )
 
 
+def test_reviewed_session_binds_body_to_the_same_proposal_owner(mobile, monkeypatch):
+    from alphaapollo.common.execution.robotics import RobotResetResult
+    from alphaapollo.common.execution.tools import robotics as tools
+    from alphaapollo.common.execution.tools.robotics.review import ReviewedVLAControl
+    from alphaapollo.reasoning.robotics import EpisodeInteraction, RuntimeAgentEpisodeRunner
+    from alphaapollo.reasoning.robotics.methods._agentic.session import AgentEpisode
+
+    _, backend, _ = mobile
+    robot_task, reset_context = task(), context()
+    # The fixture already reset episode 0; the task stream must not reset it twice.
+    reset = RobotResetResult(observation=backend.observe())
+    interaction = EpisodeInteraction(
+        backend=backend,
+        task=robot_task,
+        reset_context=reset_context,
+        reset=reset,
+        observation=reset.observation,
+        policy_horizon=4,
+    )
+    session = RuntimeAgentEpisodeRunner(
+        adapter=SimpleNamespace(infer=lambda **kwargs: None),
+        load_artifact=lambda ref: b"",
+        system_prompt="Review the proposal before correcting the mobile body.",
+        prediction_horizon=50,
+        replan_steps=5,
+        max_vla_actions=15,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        quarantine=None,
+        tool_ids=("control_arm", "control_body", "vla_act"),
+        vla_review=True,
+    )
+    assert {spec.tool_id for spec in session.tool_specs()} == {
+        "control_arm",
+        "control_body",
+        "vla_act",
+    }
+    build = tools.build_robotics_tool_executors
+    owners = {}
+
+    def capture(**kwargs):
+        owners.update(kwargs["overrides"])
+        return build(**kwargs)
+
+    monkeypatch.setattr(tools, "build_robotics_tool_executors", capture)
+    stage = AgentEpisode(session, interaction)
+    try:
+        stage._build_environment()
+        assert isinstance(owners["control_body"], ReviewedVLAControl)
+        assert owners["control_body"] is owners["control_arm"] is owners["vla_act"]
+    finally:
+        stage.close()
+
+
 def test_body_maps_all_axes_and_mode_on_owner_thread_and_exposes_measurements(mobile):
     native, backend, episode = mobile
     assert BODY_COMMAND_ACTION in episode.action_capabilities().semantic_actions
