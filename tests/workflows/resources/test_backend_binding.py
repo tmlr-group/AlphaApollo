@@ -106,7 +106,16 @@ def test_native_backend_binding_is_lazy_and_preserves_profile_identity_and_owner
         "enable_depth": True,
     }
     if benchmark == "libero":
-        expected_identity["native_horizon"] = 39  # max policy 37 + settling 1 + final step.
+        from alphaapollo.common.execution.robotics.backends.harness import REVISION
+
+        expected_identity.update(
+            native_horizon=39,  # max policy 37 + settling 1 + final step.
+            adapter="harness",
+            harness_revision=REVISION,
+            diagnostic_only=False,
+            assets_verified=False,
+            verification_stage="reset",
+        )
     elif deployment:
         from alphaapollo.common.execution.robotics.backends.harness import REVISION
 

@@ -1,0 +1,472 @@
+"""Constructed native peers exercise preparation -> shared evaluation -> export.
+
+These tests don't certify Isaac Sim. The separate recorded live smoke exercises
+the same entry point with the pinned native worker and checkpoint.
+"""
+
+import copy
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from alphaapollo.common.execution.robotics.backends.robodojo_protocol import (
+    GENERALIZATION_TASKS,
+    ROBODOJO_REVISION,
+    TASK_HORIZONS,
+)
+from alphaapollo.data_preprocess import OutputFormat, read_records
+from alphaapollo.data_preprocess.robotics import prepare_robodojo
+from alphaapollo.reasoning.robotics.evaluator import FatalRoboticsEvaluationError
+from alphaapollo.workflows._robotics import robodojo
+from alphaapollo.workflows.config import ConfigError, compose_config_mapping, parse_run_config
+from alphaapollo.workflows.data import load_prepared_inputs
+from alphaapollo.workflows.resources import validate_composition_config
+from alphaapollo.workflows.robotics import build_robotics_episode_plan, run_robotics_evaluation
+from tests.common.execution.robotics.test_robodojo_backend import NativeRPC, Policy
+
+
+@pytest.fixture
+def prepared(tmp_path, monkeypatch):
+    cases = []
+    source = tmp_path / "native"
+    tasks = source / "task/RoboDojo/tasks"
+    tasks.mkdir(parents=True)
+    for index, (task, horizon) in enumerate(TASK_HORIZONS.items()):
+        for rollout in range(6):
+            random = task in GENERALIZATION_TASKS and rollout >= 3
+            layout = rollout % 3 if task in GENERALIZATION_TASKS else rollout
+            variant = "random" if random else "standard"
+            native = task + ("_random" if random else "")
+            (tasks / f"{native}.py").write_text(
+                "class Task:\n    step_lim = 0\n    def init(self):\n"
+                f"        self.step_lim = {horizon}\n"
+            )
+            cases.append(
+                dict(
+                    case_id=f"{task}__{variant}__g0__l{layout}",
+                    task=task,
+                    runtime_task=native,
+                    variant=variant,
+                    replica_id=index,
+                    rollout_index=rollout,
+                    eval_seed=0,
+                    layout_id=layout,
+                    reset_seed=layout,
+                    simulator_initial_seed=0,
+                    policy_rng_seed=0,
+                    layout={"path": f"Assets/{native}_{layout}.json", "sha256": "b" * 64},
+                    native_support_trajectories=[],
+                )
+            )
+    panel = dict(
+        panel_id="constructed",
+        panel_sha256="a" * 64,
+        eval_seed=0,
+        native_source_commit=ROBODOJO_REVISION,
+        cases=cases,
+    )
+    monkeypatch.setattr(prepare_robodojo, "native_panel", lambda **kw: copy.deepcopy(panel))
+    monkeypatch.setattr(robodojo, "native_panel", lambda **kw: copy.deepcopy(panel))
+    dataset = prepare_robodojo.prepare(
+        source_checkout=tmp_path / "source",
+        native_checkout=source,
+        output_root=tmp_path / "data",
+        output_format=OutputFormat.JSONL,
+    )
+    env = {
+        "APOLLO_GPT_AS_POLICY_CHECKOUT": str(tmp_path / "source"),
+        "APOLLO_ROBODOJO_CHECKOUT": str(source),
+        "ALPHAAPOLLO_ROBODOJO_DATASET": str(dataset.root),
+        "ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT": str(tmp_path / "artifacts"),
+        "ALPHAAPOLLO_ROBOTICS_RUN_DIR": str(tmp_path / "run"),
+        "APOLLO_ROBODOJO_WORKER_LAUNCHER": "/prepared/worker",
+        "APOLLO_ROBODOJO_POLICY_LAUNCHER": "/prepared/policy",
+        "APOLLO_ROBODOJO_CHECKPOINT": "/prepared/checkpoint",
+        "APOLLO_ROBODOJO_CHECKPOINT_SHA256": "a" * 64,
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_pi05_direct.yaml"))
+    raw["dataset"].update(
+        path=str(dataset.public_splits["test"]),
+        format="jsonl",
+        task_payload_path=str(dataset.private_splits["test"]),
+    )
+    raw["execution"]["coverage"].update(tasks=["robodojo:6:build_tower"], rollouts=[0, 1])
+    return SimpleNamespace(dataset=dataset, panel=panel, raw=raw)
+
+
+def test_standard_preparation_and_profile_plan(prepared):
+    public = read_records(prepared.dataset.public_splits["test"])
+    assert len(public) == 60
+    assert all("env_payload" not in row and "case" not in row for row in public)
+    raw = copy.deepcopy(prepared.raw)
+    raw["execution"]["coverage"].update(tasks="all", rollouts="all")
+    config = parse_run_config(raw)
+    validate_composition_config(config)
+    plan = build_robotics_episode_plan(config, load_prepared_inputs(config), driver_identity="test")
+    assert len(plan) == 60
+    assert [s.initial_state_index for s in plan[18:24]] == [0, 1, 2, 0, 1, 2]
+    assert plan[21].task.backend_metadata["native_task"] == "arrange_largest_number_random"
+    assert plan[36].policy_horizon == 1050
+    assert all(s.settling_steps == 0 and s.reset_seed == 0 and not s.formal_scope for s in plan)
+
+
+@pytest.mark.parametrize("kind", ["concurrency", "resume", "formal", "bad_port", "worker_override"])
+def test_invalid_configuration_precedes_native_start(prepared, kind):
+    raw = copy.deepcopy(prepared.raw)
+    if kind == "concurrency":
+        raw["execution"][kind] = 2
+    elif kind == "resume":
+        raw["execution"][kind] = True
+    elif kind == "formal":
+        raw["execution"]["scope"] = "formal"
+    elif kind == "bad_port":
+        raw["deployment"]["options"]["port"] = 19113
+    else:
+        raw["environment"]["options"]["backend"]["options"]["worker_command"] = [
+            "worker",
+            "--task",
+            "other",
+        ]
+    with pytest.raises(ConfigError):
+        validate_composition_config(parse_run_config(raw))
+
+
+@pytest.fixture
+def peers(monkeypatch):
+    state = SimpleNamespace(
+        workers=[],
+        policies=[],
+        launched=[],
+        killed=[],
+        native_failure=None,
+        startup_failure=False,
+        policy_failure=False,
+        fail_finish=False,
+        native_success=True,
+    )
+
+    class Worker(NativeRPC):
+        def __init__(self, output, case):
+            super().__init__()
+            self.output, self.case = output, case
+            output.mkdir(parents=True)
+
+        def request(self, op, **kwargs):
+            if op == "metadata":
+                return {**super().request(op, **kwargs), "max_episode_steps": 1050}
+            if op == "reset":
+                assert kwargs["seed"] == self.case["case"]["layout_id"]
+                if state.native_failure:
+                    self.write_outcome("invalid_native_layout", False)
+                    raise RuntimeError("UnStableError: native layout")
+                return dict(
+                    episode_id="native",
+                    step_id=0,
+                    instruction="build the tower",
+                    metadata=dict(
+                        eval_seed=0, layout_id=kwargs["seed"], evaluation_case=self.case["identity"]
+                    ),
+                )
+            if op == "finish_pilot":
+                if state.fail_finish:
+                    raise RuntimeError("finish ACK missing")
+                complete = self.tick == 3
+                self.write_outcome("native_completed" if complete else "budget_censored", complete)
+            if op == "chunk_step":
+                reply = super().request(op, **kwargs)
+                reply["steps"][0]["success"] = self.tick == 3 and state.native_success
+                return reply
+            return super().request(op, **kwargs)
+
+        def write_outcome(self, status, complete):
+            (self.output / "evaluation_outcome.json").write_text(
+                json.dumps(
+                    dict(
+                        status=status,
+                        complete=complete,
+                        valid_for_success_rate=complete,
+                        native_success=state.native_success if complete else None,
+                        native_control_steps=self.tick,
+                        native_step_limit=1050,
+                    )
+                )
+            )
+
+    class PolicyPeer(Policy):
+        def __init__(self):
+            super().__init__()
+            self.closed = False
+            self._ws = self
+
+        def close(self):
+            self.closed = True
+
+        def get_server_metadata(self):
+            return {**super().get_server_metadata(), "policy_rng_seed": 0}
+
+        def infer(self, inputs):
+            if state.policy_failure:
+                raise RuntimeError("policy inference failed")
+            return super().infer(inputs)
+
+    class Process:
+        def __init__(self, argv, **kwargs):
+            self.pid = 10000 + len(state.launched)
+            self.returncode = None
+            state.launched.append(self)
+            if argv[0] == "/prepared/worker":
+                output = Path(argv[argv.index("--output") + 1])
+                case = json.loads(Path(argv[argv.index("--case-file") + 1]).read_text())
+                state.workers.append(Worker(output, case))
+            else:
+                state.policies.append(PolicyPeer())
+
+        def poll(self):
+            return 1 if state.startup_failure else None
+
+        def wait(self, timeout):
+            self.returncode = -15
+            return -15
+
+    monkeypatch.setattr(
+        robodojo,
+        "subprocess",
+        SimpleNamespace(
+            Popen=Process,
+            DEVNULL=subprocess.DEVNULL,
+            STDOUT=subprocess.STDOUT,
+            TimeoutExpired=subprocess.TimeoutExpired,
+        ),
+    )
+
+    def killpg(pid, sig):
+        if sig == 0:
+            raise ProcessLookupError
+        state.killed.append(pid)
+
+    monkeypatch.setattr(robodojo.os, "killpg", killpg)
+    monkeypatch.setattr(robodojo, "connect_robodojo", lambda **kw: state.workers[-1])
+    monkeypatch.setattr(robodojo, "connect_robodojo_policy", lambda **kw: state.policies[-1])
+    return state
+
+
+def result_rows(config):
+    return [
+        json.loads(p.read_text())
+        for p in sorted(Path(config.output.directory).glob("episodes/*/episode.json"))
+    ]
+
+
+def test_two_episodes_acquire_distinct_services_and_export_native_evidence(prepared, peers):
+    config = parse_run_config(prepared.raw)
+    report = run_robotics_evaluation(config)
+    rows = result_rows(config)
+    assert len(rows) == 2
+    assert len(peers.workers) == len(peers.policies) == 2
+    assert all(p.closed and p.index == 1 for p in peers.policies)
+    assert all(w.closed and w.tick == 3 for w in peers.workers)
+    assert len(peers.killed) == 4
+    assert report["coverage"]["valid_success"] == 2
+    assert report["coverage"]["rejected"] == 0
+    assert all(row["result"]["validity"] == "VALID" for row in rows)
+    assert all(row["result"]["outcome"] == "SUCCESS" for row in rows)
+    assert all(
+        row["execution"]["boundaries"]["robodojo"]["native_outcome"]["status"] == "native_completed"
+        for row in rows
+    )
+
+
+def test_short_budget_is_censored_not_native_completion(prepared, peers):
+    raw = prepared.raw
+    raw["evaluation_profile"]["profile_id"] = "robodojo_smoke"
+    raw["evaluation_profile"]["suites"][0]["policy_horizon"] = 1
+    config = parse_run_config(raw)
+    report = run_robotics_evaluation(config)
+    rows = result_rows(config)
+    assert len(rows) == 2
+    assert all("budget_censored" in json.dumps(row) for row in rows)
+    assert all(row["result"]["validity"] == "EVIDENCE_INVALID" for row in rows)
+    assert all(row["result"]["outcome"] is None for row in rows)
+    assert all(w.tick == 1 and w.closed for w in peers.workers)
+    assert "native_completed" not in json.dumps(report)
+    assert report["coverage"]["invalid"] == 2
+    assert report["coverage"]["rejected"] == 0
+
+
+def test_native_terminal_failure_remains_a_measured_failure(prepared, peers):
+    peers.native_success = False
+    report = run_robotics_evaluation(parse_run_config(prepared.raw))
+    assert report["coverage"]["valid_failure"] == 2
+    assert report["coverage"]["rejected"] == 0
+
+
+@pytest.mark.parametrize("failure", ["native_failure", "startup_failure", "fail_finish"])
+def test_failed_episode_releases_services_and_preserves_invalid_record(prepared, peers, failure):
+    setattr(peers, failure, True)
+    config = parse_run_config(prepared.raw)
+    run_robotics_evaluation(config)
+    assert len(result_rows(config)) == 2
+    assert len(peers.killed) == len(peers.launched)
+    assert all(w.closed for w in peers.workers) if failure != "startup_failure" else True
+    assert all("INVALID" in json.dumps(row) for row in result_rows(config))
+
+
+def test_policy_failure_stops_after_persisting_and_releasing_the_first_episode(prepared, peers):
+    peers.policy_failure = True
+    config = parse_run_config(prepared.raw)
+    with pytest.raises(FatalRoboticsEvaluationError, match="quarantined"):
+        run_robotics_evaluation(config)
+    rows = result_rows(config)
+    assert len(rows) == 1
+    assert rows[0]["result"]["validity"] == "SYSTEM_INVALID"
+    assert len(peers.launched) == len(peers.killed) == 2
+    assert all(p.closed for p in peers.policies)
+    assert peers.workers[0].closed
+
+
+def test_agent_recipe_publishes_dual_arm_tools_and_rejects_single_arm_review(prepared, monkeypatch):
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "local-vision-model")
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_pi05_agentic.yaml"))
+    validate_composition_config(parse_run_config(raw))
+    runtime = raw["runtimes"]["robot_agent"]["options"]
+    runtime["model"] = "gpt-6-astra"
+    validate_composition_config(parse_run_config(raw))
+    runtime["tools"] = ["control_arm", "vla_act"]
+    raw["driver"]["options"]["vla_review"] = True
+    with pytest.raises(ConfigError, match="single-arm reviewed"):
+        validate_composition_config(parse_run_config(raw))
+
+
+def test_next_episode_can_reuse_a_retired_worker_port(prepared, peers):
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        listener.listen()
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            accepted, _ = listener.accept()
+            accepted.close()
+            assert client.recv(1) == b""
+    prepared.raw["environment"]["options"]["backend"]["options"]["port"] = port
+    report = run_robotics_evaluation(parse_run_config(prepared.raw))
+    assert report["coverage"]["valid_success"] == 2
+
+
+def test_cleanup_kills_descendant_when_launcher_exits_first(tmp_path):
+    marker = tmp_path / "descendant-finished"
+    child_code = (
+        "import signal,time,pathlib;signal.signal(signal.SIGTERM,signal.SIG_IGN);"
+        "print('ready',flush=True);time.sleep(2);"
+        f"pathlib.Path({str(marker)!r}).touch()"
+    )
+    parent_code = (
+        "import subprocess,sys,time;"
+        f"p=subprocess.Popen([sys.executable,'-c',{child_code!r}],stdout=subprocess.PIPE,text=True);"
+        "print(p.stdout.readline(),flush=True);time.sleep(10)"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", parent_code],
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        assert process.stdout.readline().strip() == "ready"
+        runtime = object.__new__(robodojo.RoboDojoEvaluationRuntime)
+        runtime._backend = runtime._policy = runtime._provider = None
+        runtime._processes = [("worker", process)]
+        runtime.policy = {"shutdown_timeout_s": 0.1}
+        runtime._release()
+        # Waiting here exposes a live child instead of only checking its parent.
+        import time
+
+        time.sleep(2.1)
+        assert not marker.exists()
+        assert process.returncode is not None
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=3)
+
+
+def test_slow_worker_startup_preserves_the_rpc_budget(prepared, peers, monkeypatch):
+    prepared.raw["execution"]["coverage"]["rollouts"] = [0]
+    worker = prepared.raw["environment"]["options"]["backend"]["options"]
+    worker.update(startup_timeout_s=300, timeout_s=300)
+    clock = iter((0.0, 299.0))
+    monkeypatch.setattr(
+        robodojo,
+        "time",
+        SimpleNamespace(monotonic=lambda: next(clock, 299.0), sleep=lambda _: None),
+    )
+    connections = []
+
+    def connect(**kwargs):
+        connections.append(kwargs)
+        return peers.workers[-1]
+
+    monkeypatch.setattr(robodojo, "connect_robodojo", connect)
+    report = run_robotics_evaluation(parse_run_config(prepared.raw))
+    assert report["coverage"]["valid_success"] == 1
+    assert connections[0]["connect_timeout_s"] == 1
+    assert connections[0]["timeout_s"] == 300
+
+
+def test_agent_composition_reuses_resolved_runtime_and_publishes_both_arms(prepared, monkeypatch):
+    from alphaapollo.workflows._resources import runtime as runtime_resources
+    from alphaapollo.workflows._robotics import methods
+    from alphaapollo.workflows.resources import compose_robotics_evaluation_resources
+
+    raw = copy.deepcopy(prepared.raw)
+    raw["driver"] = {
+        "type": "agent",
+        "options": {"runtime": "robot_agent", "system_prompt": "Control both arms."},
+    }
+    raw["runtimes"] = {
+        "robot_agent": {
+            "type": "alphaapollo",
+            "options": {
+                "backend": {"type": "fake", "options": {}},
+                "model": "fixture-model",
+                "tools": ["control_arm", "vla_act", "finish"],
+            },
+        }
+    }
+    resolved = []
+    constructed = []
+    validate = methods._validate_agent_method_options
+    build = runtime_resources._build_runtime
+
+    def capture_validation(config):
+        spec = validate(config)
+        resolved.append(spec)
+        return spec
+
+    def capture_construction(spec, **kwargs):
+        constructed.append((spec, kwargs["tools"]))
+        return build(spec, **kwargs)
+
+    monkeypatch.setattr(methods, "_validate_agent_method_options", capture_validation)
+    monkeypatch.setattr(runtime_resources, "_build_runtime", capture_construction)
+    with compose_robotics_evaluation_resources(parse_run_config(raw)):
+        assert len(resolved) == len(constructed) == 1
+        spec, tools = constructed[0]
+        assert spec is resolved[0].runtime_spec
+        control = next(
+            tool["function"] for tool in tools if tool["function"]["name"] == "control_arm"
+        )
+        targets = control["parameters"]["properties"]["targets"]
+        assert set(targets["properties"]) == {"left", "right"}
+        assert set(targets["required"]) == {"left", "right"}

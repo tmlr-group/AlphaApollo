@@ -383,6 +383,44 @@ def test_robocasa_stream_expands_one_task_into_ordered_unseeded_resets():
     assert all(spec.task.backend_metadata["max_episode_steps"] == 12 for spec in plan)
 
 
+def _libero_stream_request(**metadata_changes):
+    profile = _profile(initial_state_selection="task_stream", rollouts_per_task=3)
+    metadata = dict(_row(0).backend_metadata)
+    metadata.pop("initial_state_index")
+    metadata.update(protocol="openpi", action_format="libero_7d", initial_state_count=50)
+    metadata.update(metadata_changes)
+    row = replace(_row(0), backend_metadata=metadata)
+    return _request((row,), profile=profile)
+
+
+def test_libero_stream_expands_one_task_using_profile_horizon():
+    plan = build_episode_plan(_libero_stream_request())
+    assert [spec.initial_state_index for spec in plan] == [0, 1, 2]
+    assert [spec.policy_horizon for spec in plan] == [20, 20, 20]
+    assert all("initial_state_index" not in spec.task.backend_metadata for spec in plan)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "initial_state_index",
+        "max_episode_steps",
+        "policy_horizon",
+        "settling_action",
+        "settling_steps",
+        "simulator_seed",
+    ],
+)
+def test_libero_stream_rejects_legacy_or_profile_owned_fields(field):
+    with pytest.raises(PreparedRobotRowError):
+        build_episode_plan(_libero_stream_request(**{field: 0}))
+
+
+def test_libero_stream_requires_enough_initial_states():
+    with pytest.raises(PreparedRobotRowError, match="initial_state_count"):
+        build_episode_plan(_libero_stream_request(initial_state_count=2))
+
+
 @pytest.mark.parametrize("rollouts", [(1,), (0, 2)])
 def test_robocasa_stream_rejects_skipped_resets(rollouts):
     request = _robocasa_stream_request()
@@ -478,4 +516,15 @@ def test_robocasa_requires_official_task_stream_and_no_settling():
         {"initial_state_selection": "rollout_index"},
     ):
         with pytest.raises(ProfileError):
+            replace(profile, **changes)
+
+
+def test_libero_task_stream_requires_task_scoped_seed_and_no_retries():
+    profile = _profile(initial_state_selection="task_stream")
+    assert profile.initial_state_selection == "task_stream"
+    for changes in (
+        {"simulator_seed_scope": "episode"},
+        {"invalid_episode_retries": 1},
+    ):
+        with pytest.raises(ProfileError, match="task_stream"):
             replace(profile, **changes)

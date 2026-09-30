@@ -14,7 +14,7 @@ Implemented domains:
   robotics    Robotics simulator and evaluator environments
 
 Examples:
-  bash requirements/install.sh robotics --env libero
+  bash requirements/install.sh robotics --env libero --root /data/robotics-runtime
   bash requirements/install.sh robotics --help
 EOF
 }

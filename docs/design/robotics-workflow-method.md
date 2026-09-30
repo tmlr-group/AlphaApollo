@@ -327,3 +327,69 @@ qualified. No live model-quality, real RoboCasa simulator, wheel build or
 Learning/distributed-training run was performed for this integration. Earlier
 Learning results above apply to their recorded revisions, not the newer verl
 pin in this merge.
+
+
+## Latest demo/robotics integration (2026-09-30)
+
+This integration merges `demo/robotics` at `864736e0` into PR #583 at
+`42ce088d`, retaining main `d10ccafb` and its verl pin. It includes #585
+(LIBERO/Pro harness boundary and packaged catalogs) and #578 (RoboDojo native
+evaluation and dual-arm tools). It preserves the earlier PR fixes for resolved
+Runtime composition, shared episode ownership, dynamic tool catalogs and
+Math/Bio compatibility. No additional architecture proposal is implemented.
+
+Conflict resolution carries RoboDojo's native completion and censored-outcome
+semantics into the extracted controller phases, passes the resolved RoboDojo
+method into composition once, and specializes both arms through the shared
+episode session. LIBERO/Pro preparation now produces v2 task streams; regenerate
+old prepared data and use controller-owned evaluation. The harness image
+installer replaces the retired host simulator lockfile and source gitlinks.
+The old ordinary-task native MCP test was migrated to a controller-owned
+session; a separate test confirms task-stream rejection before acquisition.
+
+| Command / check | Observed result |
+| --- | --- |
+| A100 `python -m pytest -q -ra --tb=short -p no:cacheprovider --ignore=tests/learning tests` | 5,559 passed, 86 skipped, 5 warnings; 265.69 s, Python 3.11.14 with CUDA disabled. Includes Math, Bio, robotics and shared contracts. |
+| A100 `ALPHAAPOLLO_RUN_LIBERO_WORKFLOW_SMOKE=1 ALPHAAPOLLO_RUN_LIBERO_MCP_SMOKE=1 python -m pytest -q -ra --tb=short -p no:cacheprovider tests/workflows/test_robotics_mcp_actions.py tests/workflows/test_robotics_workflow_libero.py tests/common/execution/robotics/test_libero_protocol.py` | 24 passed, 12 upstream warnings; 124.90 s, native LIBERO with EGL. Checks real MCP transport, action mismatch before inference, reset/close ownership, Workflow episodes and harness protocol behavior. |
+| Local affected-domain command below | 2,974 passed, 238 skipped; 85.11 s, Python 3.14.6. |
+| Local Math/Bio command below | 106 passed, 5 skipped; 3.72 s. |
+| `ruff check alphaapollo tests requirements demo` | Passed. |
+| `ruff format --check alphaapollo tests requirements demo` | Passed; 833 Python files. |
+| `python -m alphaapollo._schema_export` | Passed; no generated changes. |
+| `python -m compileall -q alphaapollo requirements tests` | Passed. |
+| `git diff --check` and `git diff --cached --check` | Passed. |
+| Wheel build, isolated installation and fresh-directory imports | Passed; packaged 130 LIBERO and 160 LIBERO-Pro task entries, adjacent schemas and RoboDojo profile are present. |
+
+```bash
+python -m pytest -q -ra --tb=short --import-mode=importlib \
+  tests/workflows tests/reasoning/runtime tests/reasoning/robotics \
+  tests/common/environment tests/common/execution/robotics \
+  tests/common/generation/vla tests/common/execution/tools/test_mcp.py \
+  tests/common/execution/tools/test_robot_action_compatibility.py \
+  tests/installation tests/data_preprocess/robotics tests/examples/robotics
+
+python -m pytest -q -ra --tb=short --import-mode=importlib \
+  tests/examples/bio/test_agent.py tests/examples/bio/test_drug_evolution.py \
+  tests/common/execution/bio/test_evolution.py tests/common/execution/tools/math \
+  tests/workflows/resources/test_math_tool_compatibility.py \
+  tests/workflows/test_external_verifier_compatibility.py
+```
+
+The A100 core snapshot contained 1,456 tracked regular files verified by SHA-256.
+Production code is unchanged since that run; only the MCP test migration and
+documentation changed afterward. The final native run validates the migrated
+MCP test including the additional task-stream rejection case. The first native
+attempt exposed the intentionally retired task-owned reset route; the next
+exposed a missing total-turn budget in the new test fixture. Both were corrected
+in the test setup without relaxing the native protocol or assertions. Counts
+overlap and must not be summed.
+
+The A100 core skips include optional packages, benchmark assets, live services,
+platform checks, native simulator opt-ins and initialized-submodule checks.
+The latter remain strict: staging reuses independently verified pinned harness
+and OpenPI sources through symlinks. Local skips additionally reflect missing
+optional integrations. Native tests use pinned external LIBERO sources and
+scripted actions, not a new container-image build or a model-quality evaluation.
+No new full LIBERO-Pro dataset run, real RoboDojo Isaac Sim/model run, real Math
+container run, Learning run or distributed training was performed. Earlier
+research reports included by #585 describe their own recorded revisions.

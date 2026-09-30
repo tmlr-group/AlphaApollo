@@ -843,10 +843,11 @@ def test_prepared_robocasa_horizon_reaches_backend_and_environment() -> None:
         episode.close()
 
 
+@pytest.mark.parametrize("benchmark", ["libero", "liberopro", "robocasa"])
 @pytest.mark.parametrize("nested", [False, True])
-def test_robocasa_task_stream_requires_evaluation_before_backend_start(monkeypatch, nested):
+def test_task_stream_requires_evaluation_before_backend_start(monkeypatch, benchmark, nested):
     task = _robot_task()
-    task.task_payload["benchmark"] = "robocasa"
+    task.task_payload["benchmark"] = benchmark
     if nested:
         task.task_payload["backend_metadata"] = {"protocol": "openpi"}
     else:
@@ -857,5 +858,5 @@ def test_robocasa_task_stream_requires_evaluation_before_backend_start(monkeypat
         pytest.fail("task-stream protocol must be rejected before resource acquisition")
 
     monkeypatch.setattr(robot_backend_resources, "_fake_robot_backend", unexpected)
-    with pytest.raises(ConfigError, match="robotics_evaluation.*sampled reset instruction"):
+    with pytest.raises(ConfigError, match="robotics_evaluation.*contiguous resets"):
         robot_environment._robotics_environment(task, options)

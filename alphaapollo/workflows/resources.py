@@ -282,6 +282,27 @@ def _resolve_composition_config(config: RunConfig) -> _ResolvedComposition:
     _validate_math_memory_composition(config)
     if config.execution.mode == "workflow":
         _validate_environment_resource(config.environment)
+        if (
+            config.environment.type == "robotics"
+            and config.environment.options["backend"]["type"] == "robodojo"
+        ):
+            if (
+                config.execution.samples != 1
+                or config.execution.limit != 1
+                or config.execution.concurrency != 1
+                or config.execution.resume
+            ):
+                raise ConfigError(
+                    "RoboDojo native worker requires samples=1, limit=1, "
+                    "concurrency=1, resume=false and a fresh worker for each run"
+                )
+            if (
+                config.workflow is None
+                or len(config.workflow.steps) != 1
+                or config.workflow.steps[0].kind != "agent"
+                or config.workflow.transitions
+            ):
+                raise ConfigError("RoboDojo diagnostic workflow must contain one agent step")
     for name, resource in config.verifiers.items():
         verifier_resources._validate_verifier_resource(name, resource, config)
 
@@ -557,20 +578,7 @@ def _runtime_tool_schemas(
     common_specs = (*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS)
 
     if config.environment.type == "robotics":
-        from alphaapollo.common.execution.tools.robotics import (
-            ROBOTICS_TOOL_SPECS,
-            PerceptionCapabilities,
-            perception_tool_spec,
-        )
-        from alphaapollo.workflows._robotics.providers import _perception_spec
-
-        configured = config.environment.options.get("providers", {}).get("perception")
-        capabilities = (
-            PerceptionCapabilities()
-            if configured is None
-            else _perception_spec(configured).capabilities
-        )
-        specs = tuple(perception_tool_spec(spec, capabilities) for spec in ROBOTICS_TOOL_SPECS)
+        specs = robot_environment._robotics_tool_specs(config.environment.options)
         catalog = ToolCatalog((*common_specs, *specs))
     elif _thaw_json(config.environment.options).get("tool_executor") == "regina":
         catalog = ToolCatalog(REGINA_TOOL_SPECS)

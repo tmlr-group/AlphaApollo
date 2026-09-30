@@ -1,8 +1,8 @@
-"""Prepare native LIBERO-Pro rows from a pinned published asset checkout.
+"""Prepare harness-backed LIBERO-Pro rows from pinned published assets.
 
-The native profile consumes files already downloaded from one immutable
-Hugging Face revision. It never imports a packaged LIBERO-Pro distribution or
-generates assets while preparing/scoring.
+Task order comes from AlphaApollo's verified packaged catalog. Task inputs come
+from one immutable Hugging Face revision. Preparation never imports a simulator
+checkout or generates assets while preparing or scoring.
 """
 
 from __future__ import annotations
@@ -19,6 +19,15 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 from urllib.request import urlopen
 
+from alphaapollo.common.execution.robotics.backends.libero.runtime import (
+    LIBEROPRO_ASSET_REVISION,
+    LIBEROPRO_REVISION,
+    LIBEROPRO_SUITES,
+)
+from alphaapollo.common.execution.robotics.backends.libero.runtime import (
+    published_instruction as _instruction,
+)
+from alphaapollo.common.execution.robotics.sources import VERSIONS
 from alphaapollo.data_preprocess.core import (
     BuildRequest,
     ExistingPolicy,
@@ -30,37 +39,38 @@ from alphaapollo.data_preprocess.core import (
     task_uid,
 )
 from alphaapollo.data_preprocess.io import default_root
-from alphaapollo.data_preprocess.robotics._prepare_libero.checkout import benchmark_api
-from alphaapollo.data_preprocess.robotics._prepare_libero.provenance import verify_pinned_source
+from alphaapollo.data_preprocess.robotics._prepare_libero.catalog import (
+    LIBEROPRO_SNAPSHOT_PATH,
+    liberopro_task_names,
+)
 
 __all__ = [
     "LIBEROPRO_SUITES",
     "LIBEROPRO_UNAVAILABLE_SUITES",
+    "LIBEROPRO_ENVIRONMENT_VERSION",
     "LIBEROPRO_SOURCE_REVISION",
     "prepare",
     "prepare_assets",
 ]
 
 BUILDER_NAME = "liberopro"
-BUILDER_VERSION = "1"
+BUILDER_VERSION = "4"
 LIBEROPRO_SOURCE_URI = "https://github.com/Zxy-MLlab/LIBERO-PRO"
-LIBEROPRO_SOURCE_REVISION = "13613f0cc90e3869b157d34f7a88e7d6041cd423"
-LIBEROPRO_HF_REVISION = "c86fc3b8293185a6f373677018ff3e37f8391602"
+LIBEROPRO_SOURCE_REVISION = LIBEROPRO_REVISION
+LIBEROPRO_HF_REVISION = LIBEROPRO_ASSET_REVISION
+LIBEROPRO_ENVIRONMENT_VERSION = (
+    f"liberopro-{LIBEROPRO_SOURCE_REVISION}+assets-{LIBEROPRO_HF_REVISION}"
+)
 # SHA-256 of the canonical ``path\tblob_oid\n`` mapping returned by the
 # pinned HF tree API.  This makes the offline snapshot cache independently
 # verifiable instead of trusting a caller-edited manifest or cache.
-LIBEROPRO_HF_TREE_SHA256 = "a85649d768217f0c661e1dae255800d95781257ad933f4dd206f560f77ff49e1"
-LIBEROPRO_ROLLOUTS_PER_TASK = 50
-_BASE_SUITES = ("libero_goal", "libero_spatial", "libero_10", "libero_object")
-_PUBLISHED_PERTURBATIONS = ("object", "swap", "lan", "task")
+LIBEROPRO_HF_TREE_SHA256 = VERSIONS["liberopro-asset-tree-sha256"]
 _UNPUBLISHED_PERTURBATIONS = ("env",)
-LIBEROPRO_SUITES = tuple(
-    f"{suite}_{kind}" for suite in _BASE_SUITES for kind in _PUBLISHED_PERTURBATIONS
-)
 LIBEROPRO_UNAVAILABLE_SUITES = tuple(
-    f"{suite}_{kind}" for suite in _BASE_SUITES for kind in _UNPUBLISHED_PERTURBATIONS
+    f"{suite}_{kind}"
+    for suite in ("libero_goal", "libero_spatial", "libero_10", "libero_object")
+    for kind in _UNPUBLISHED_PERTURBATIONS
 )
-LIBEROPRO_CHECKOUT = Path(__file__).resolve().parents[3] / "third_party" / "liberopro"
 
 
 def _sha256(path: Path) -> str:
@@ -69,14 +79,6 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def _instruction(path: Path) -> str:
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"\(:language\s+(?:\"([^\"]+)\"|([^\)]+))\)", text, re.IGNORECASE)
-    if not match:
-        raise ValueError(f"LIBERO-Pro BDDL has no (:language ...) instruction: {path}")
-    return (match.group(1) or match.group(2) or "").strip()
 
 
 def _initial_state_count(path: Path) -> int:
@@ -101,6 +103,11 @@ def _trusted_asset_manifest(asset_root: Path) -> tuple[str, dict[str, str]]:
     """Load the revision-specific manifest shipped beside an HF snapshot."""
 
     path = asset_root / "manifest.json"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(
+            f"LIBERO-Pro asset snapshot must include a regular manifest at {path}; "
+            "run this module with --asset-root <snapshot> --prepare-assets first"
+        )
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -115,14 +122,30 @@ def _trusted_asset_manifest(asset_root: Path) -> tuple[str, dict[str, str]]:
         raise ValueError("LIBERO-Pro asset manifest must contain a non-empty files mapping")
     normalized: dict[str, str] = {}
     for relative, digest in files.items():
-        if not isinstance(relative, str) or not isinstance(digest, str):
-            raise ValueError("LIBERO-Pro asset manifest entries must be string path/digest pairs")
+        candidate = Path(relative) if isinstance(relative, str) else None
+        if (
+            not isinstance(relative, str)
+            or not relative
+            or relative != relative.strip()
+            or candidate is None
+            or candidate.is_absolute()
+            or not candidate.parts
+            or ".." in candidate.parts
+            or not isinstance(digest, str)
+            or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+        ):
+            raise ValueError(
+                "LIBERO-Pro asset manifest entries must be safe paths with SHA-256 digests"
+            )
         normalized[relative] = digest
-    manifest_id = raw.get("manifest_id")
-    if not isinstance(manifest_id, str) or not manifest_id.strip():
-        manifest_id = hashlib.sha256(
-            "".join(f"{key}\t{normalized[key]}\n" for key in sorted(normalized)).encode()
-        ).hexdigest()
+    manifest_id = hashlib.sha256(
+        "".join(f"{key}\t{normalized[key]}\n" for key in sorted(normalized)).encode()
+    ).hexdigest()
+    declared_id = raw.get("manifest_id")
+    if declared_id is not None and declared_id != manifest_id:
+        raise ValueError(
+            "LIBERO-Pro declared manifest_id disagrees with its canonical files mapping"
+        )
     return manifest_id, normalized
 
 
@@ -279,28 +302,12 @@ def prepare_assets(*, asset_root: Path) -> Path:
     return manifest_path
 
 
-def _official_task_names(suite: str) -> tuple[str, ...]:
-    """Return task names in the order exposed by the pinned Pro registry."""
-
-    verify_pinned_source(LIBEROPRO_CHECKOUT, LIBEROPRO_SOURCE_REVISION)
-    with benchmark_api(LIBEROPRO_CHECKOUT) as get_benchmark_dict:
-        benchmarks = get_benchmark_dict()
-        factory = next(
-            (value for name, value in benchmarks.items() if str(name).lower() == suite.lower()),
-            None,
-        )
-        if not callable(factory):
-            raise ValueError(f"LIBERO-Pro suite {suite!r} is not registered in the pinned checkout")
-        benchmark = factory(0)
-        return tuple(benchmark.get_task(index).name for index in range(benchmark.get_num_tasks()))
-
-
 def _normalizer(*, suite: str, output_version: str):
     def normalize(raw: dict[str, Any], context: Any) -> PreparedExample:
         payload = {
             "benchmark": "liberopro",
             "environment_version": output_version,
-            "source_kind": "official_checkout",
+            "source_kind": "packaged_harness_task_catalog",
             "source_revision": LIBEROPRO_SOURCE_REVISION,
             "asset_manifest_id": raw["asset_manifest_id"],
             "suite": raw["suite"],
@@ -319,7 +326,8 @@ def _normalizer(*, suite: str, output_version: str):
             "asset_bddl_sha256": raw["bddl_sha256"],
             "asset_init_states_sha256": raw["init_states_sha256"],
             "initial_state_count": raw["initial_state_count"],
-            "initial_state_index": raw["initial_state_index"],
+            "protocol": "openpi",
+            "action_format": "libero_7d",
         }
         return PreparedExample(
             task_uid=task_uid(context.source_id, raw["source_record_id"]),
@@ -357,13 +365,22 @@ def prepare(
     output_root: Path | None = None,
     output_format: OutputFormat | str = OutputFormat.PARQUET,
     if_exists: ExistingPolicy | str = ExistingPolicy.REUSE,
-    environment_version: str = "liberopro_native_v1",
+    environment_version: str | None = None,
+    dataset_version: str = "v2",
 ) -> PreparedDataset:
     if suite not in LIBEROPRO_SUITES and suite not in LIBEROPRO_UNAVAILABLE_SUITES:
         raise ValueError(f"unsupported LIBERO-Pro suite {suite!r}")
-    base, perturbation = suite.rsplit("_", 1)
+    if dataset_version != "v2":
+        raise ValueError("LIBERO-Pro task-row datasets require dataset_version='v2'")
+    _base, perturbation = suite.rsplit("_", 1)
     if perturbation == "env":
         raise ValueError("LIBERO-Pro env assets are not published in the pinned HF revision")
+    if environment_version is not None and environment_version != LIBEROPRO_ENVIRONMENT_VERSION:
+        raise ValueError(
+            "LIBERO-Pro environment_version is derived from the pinned source and assets; "
+            f"expected {LIBEROPRO_ENVIRONMENT_VERSION!r}"
+        )
+    environment_version = LIBEROPRO_ENVIRONMENT_VERSION
     bddl_root = Path(asset_root) / "bddl_files" / suite
     init_root = Path(asset_root) / "init_files" / suite
     if not bddl_root.is_dir() or not init_root.is_dir():
@@ -373,7 +390,12 @@ def prepare(
     manifest_id, trusted_files = _trusted_asset_manifest(Path(asset_root))
     upstream_files = _hf_file_oids(Path(asset_root))
     rows: list[dict[str, Any]] = []
-    for index, task_name in enumerate(_official_task_names(suite)):
+    task_names, catalog_digest = liberopro_task_names(suite)
+    if len(task_names) != 10:
+        raise ValueError(
+            f"LIBERO-Pro suite {suite} must contain exactly 10 tasks, found {len(task_names)}"
+        )
+    for index, task_name in enumerate(task_names):
         bddl = bddl_root / f"{task_name}.bddl"
         if not bddl.is_file():
             raise ValueError(
@@ -388,35 +410,34 @@ def prepare(
         _verify_trusted_asset(Path(asset_root), init_relative, trusted_files, upstream_files)
         count = _initial_state_count(init)
         instruction = _instruction(bddl)
-        for initial_state_index in range(LIBEROPRO_ROLLOUTS_PER_TASK):
-            rows.append(
-                {
-                    "source_record_id": f"{suite}:{index}:{initial_state_index}",
-                    "asset_manifest_id": manifest_id,
-                    "suite": suite,
-                    "perturbation": perturbation,
-                    "task_index": index,
-                    "task_name": bddl.stem,
-                    "problem_folder": suite,
-                    "bddl_file": bddl_relative,
-                    "init_states_file": init_relative,
-                    "instruction": instruction,
-                    "initial_state_count": count,
-                    "initial_state_index": initial_state_index,
-                    "bddl_sha256": _sha256(bddl),
-                    "init_states_sha256": _sha256(init),
-                }
-            )
-    expected_rows = 10 * LIBEROPRO_ROLLOUTS_PER_TASK
-    if len(rows) != expected_rows:
+        rows.append(
+            {
+                "source_record_id": f"{suite}:{index}:{bddl.stem}",
+                "asset_manifest_id": manifest_id,
+                "suite": suite,
+                "perturbation": perturbation,
+                "task_index": index,
+                "task_name": bddl.stem,
+                "problem_folder": suite,
+                "bddl_file": bddl_relative,
+                "init_states_file": init_relative,
+                "instruction": instruction,
+                "initial_state_count": count,
+                "bddl_sha256": _sha256(bddl),
+                "init_states_sha256": _sha256(init),
+            }
+        )
+    if len(rows) != 10:
         raise ValueError(
-            f"LIBERO-Pro suite {suite} must contain exactly {expected_rows} indexed rows, "
-            f"found {len(rows)}"
+            f"LIBERO-Pro suite {suite} must contain exactly 10 task rows, found {len(rows)}"
         )
     request = BuildRequest(
         dataset_name=suite,
-        dataset_version="v1",
-        data_source=f"{LIBEROPRO_SOURCE_URI}/tree/{LIBEROPRO_SOURCE_REVISION}",
+        dataset_version=dataset_version,
+        data_source=(
+            f"liberopro://catalog/{LIBEROPRO_SNAPSHOT_PATH.name}/{suite}"
+            f"+assets/{LIBEROPRO_HF_REVISION}"
+        ),
         revision=LIBEROPRO_SOURCE_REVISION,
         splits=("test",),
         output_root=output_root or default_root(),
@@ -429,7 +450,8 @@ def prepare(
         builder_name=BUILDER_NAME,
         builder_version=BUILDER_VERSION,
         build_options={
-            "source_mode": "published-hf-assets",
+            "source_mode": "packaged-harness-task-catalog+published-hf-assets",
+            "catalog_sha256": catalog_digest,
             "environment_version": environment_version,
             "hf_revision": LIBEROPRO_HF_REVISION,
             "source_revision": LIBEROPRO_SOURCE_REVISION,
@@ -450,6 +472,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="verify downloaded cells and create their input manifest and offline tree metadata",
     )
     parser.add_argument("--output-root", type=Path, default=default_root())
+    parser.add_argument("--dataset-version", default="v2")
     parser.add_argument(
         "--format", choices=[item.value for item in OutputFormat], default="parquet"
     )
@@ -463,6 +486,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             suite=args.suite,
             output_root=args.output_root,
             output_format=args.format,
+            dataset_version=args.dataset_version,
         ).root
     )
     return 0

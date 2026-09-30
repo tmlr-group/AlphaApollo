@@ -45,9 +45,10 @@ a simulator. Node.js 24 is also needed for browser and external-agent bridge tes
 already satisfied; it does not provide a whole-repository test environment.
 
 The command above covers non-Learning tests. The `tests/learning` directory
-runs separately on Python 3.12 in CI's `torch-contract` job. Real simulator
-installation runs in `robotics-install` on Python 3.11. Live model, GPU training, and container checks
-still require their documented runtimes. Use `-ra` to report skipped tests and
+runs separately on Python 3.12 in CI's `torch-contract` job. The
+`robotics-boundary` job checks harness recipes, preparation and installation
+contracts on Python 3.11. Real simulator, live model, GPU training and container
+checks still require their documented runtimes. Use `-ra` to report skipped tests and
 record those gaps; a passing CPU suite does not certify those integrations.
 Unqualified `python -m pytest -q` still selects every test and requires all of
 the corresponding optional dependencies.
@@ -109,15 +110,20 @@ tensors (Hebe performs this at its export boundary).
 
 ## Robotics
 
-The Robotics evaluator has a separate, locked Python 3.11 environment because
-its simulator stack is not compatible with every AlphaApollo domain runtime:
+The Robotics evaluator uses a separate harness image because its simulator
+stack is not compatible with every AlphaApollo domain runtime:
 
 ```bash
-bash requirements/install.sh robotics --env libero
+git submodule update --init --depth 1 third_party/vla-evaluation-harness
+bash requirements/install.sh robotics \
+  --env libero \
+  --root /absolute/path/to/robotics-runtime
 ```
 
-This installs only the LIBERO evaluator and lightweight OpenPI client. The
-OpenPI JAX/CUDA server remains process- and environment-separated. See
+This puts LIBERO and the lightweight OpenPI client inside the image; it does not
+install either on the host. LIBERO-Pro uses its own image because the two
+simulators share a Python namespace. The OpenPI JAX/CUDA server remains
+process- and environment-separated. See
 [`docs/environments/robotics.md`](docs/environments/robotics.md) for system
 prerequisites, verification, and environment ownership.
 

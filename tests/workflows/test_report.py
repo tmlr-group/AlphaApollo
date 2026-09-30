@@ -704,3 +704,7 @@ def test_robotics_report_rejects_mixed_record_and_method_identity(mismatch):
         message = "method identities"
     with pytest.raises(ValueError, match=message):
         _robot_report([robot, other])
+
+
+def test_no_validated_robotics_records_is_not_a_successful_run() -> None:
+    assert every_run_failed({"type": "robotics_evaluation", "status": "no_validated_records"})

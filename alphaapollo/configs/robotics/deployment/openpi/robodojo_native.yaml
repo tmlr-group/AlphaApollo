@@ -1,0 +1,11 @@
+# The launcher ends in exec ... python -m hybrid_rollout.robodojo.pi05_server.server "$@".
+# Checkpoint and endpoint arguments are appended by the episode resource owner.
+type: robodojo_native
+options:
+  command: ["${oc.env:APOLLO_ROBODOJO_POLICY_LAUNCHER}"]
+  checkpoint: ${oc.env:APOLLO_ROBODOJO_CHECKPOINT}
+  checkpoint_sha256: ${oc.env:APOLLO_ROBODOJO_CHECKPOINT_SHA256}
+  port: 18830
+  startup_timeout_s: 180
+  infer_timeout_s: 300
+  shutdown_timeout_s: 20

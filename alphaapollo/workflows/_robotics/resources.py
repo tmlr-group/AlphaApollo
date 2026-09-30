@@ -87,6 +87,7 @@ class _RoboticsEvaluationSpec:
     backend: ResourceConfig
     method: methods._AgentMethodSpec | methods._WorkflowMethodSpec | None = None
     deployment: deployment_resources._OpenPIDeploymentSpec | None = None
+    robodojo_services: tuple[dict[str, Any], dict[str, Any]] | None = None
 
 
 def _validate_robotics_evaluation_config(config: RunConfig) -> _RoboticsEvaluationSpec:
@@ -104,6 +105,7 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> _RoboticsEvaluati
         # eval builds envs through the GR00T-convention gym wrapper, which
         # hardcodes 256x256 (UPSTREAM.md records the adjudication).
         "robocasa": (256, 256),
+        "robodojo": (480, 640),
     }.get(profile.benchmark)
     if official_resolution is None:
         raise ConfigError(
@@ -114,7 +116,7 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> _RoboticsEvaluati
         raise ConfigError(
             "robotics evaluation cannot enact a custom render resolution; "
             f"evaluation_profile.camera_height and camera_width for benchmark "
-            f"{profile.benchmark!r} must both be {official_resolution[0]}"
+            f"{profile.benchmark!r} must be {official_resolution[0]}x{official_resolution[1]}"
         )
     if config.environment.type != "robotics":
         raise ConfigError("robotics_evaluation requires environment.type='robotics'")
@@ -130,6 +132,24 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> _RoboticsEvaluati
     assert config.driver is not None
     driver_type = config.driver.type
     backend = _nested_resource(options["backend"], where="environment.options.backend")
+    if profile.benchmark == "robodojo" or backend.type == "robodojo":
+        from alphaapollo.workflows._robotics.robodojo import validate_config
+
+        if options.get("artifact_root") is None:
+            raise ConfigError("RoboDojo evaluation requires artifact_root")
+        worker, policy, method = validate_config(config)
+        return _RoboticsEvaluationSpec(
+            backend=backend, method=method, robodojo_services=(worker, policy)
+        )
+    if (
+        backend.type == "libero"
+        and profile.benchmark in {"libero", "liberopro"}
+        and profile.initial_state_selection != "task_stream"
+    ):
+        raise ConfigError(
+            "harness-backed LIBERO evaluations require "
+            "evaluation_profile.initial_state_selection='task_stream'"
+        )
     if driver_type == "fake":
         methods._fake_evaluation_method_spec(config.driver)
         if backend.type != "fake":
@@ -228,6 +248,7 @@ class RobotEvaluationResources:
     _fatal_adapter: RunScopedVLAAdapter | None = None
     _backend: object | None = None
     _closed: bool = False
+    finish_episode: Callable | None = None
 
     @property
     def backend(self) -> object:
@@ -307,6 +328,17 @@ def _native_backend_binding(
         **native_options,
     }
 
+    if backend.type == "libero":
+        from alphaapollo.common.execution.robotics.backends.harness import REVISION
+
+        identity.update(
+            adapter="harness",
+            harness_revision=REVISION,
+            diagnostic_only=False,
+            assets_verified=False,
+            verification_stage="reset",
+        )
+
     def build_backend() -> object:
         return builder(
             config.environment.options["backend"],
@@ -343,6 +375,20 @@ def compose_robotics_evaluation_resources(
     pi_configured_default, pi_runner_version = methods._probe_agent_runtime(
         method_spec if isinstance(method_spec, methods._AgentMethodSpec) else None
     )
+    if backend_resource.type == "robodojo":
+        from alphaapollo.workflows._robotics.robodojo import compose
+
+        assert spec.robodojo_services is not None
+        return compose(
+            config,
+            services=spec.robodojo_services,
+            root=root,
+            method_spec=method_spec,
+            verifier_specs=verifier_specs,
+            workflow_replica_index=workflow_replica_index,
+            pi_configured_default=pi_configured_default,
+            pi_runner_version=pi_runner_version,
+        )
     if config.driver.type == "fake":
         evaluation_method, method = methods._build_fake_evaluation_method(config.driver)
         backend_options = _thaw_json(backend_resource.options)

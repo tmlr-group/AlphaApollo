@@ -65,6 +65,7 @@ class EpisodeFailureStage(str, Enum):
     DRIVER = "driver"
     POLICY = "policy"
     HORIZON = "horizon"
+    FINALIZATION = "finalization"
 
 
 class DriverStopReason(str, Enum):
@@ -161,9 +162,9 @@ class EpisodeSpec:
             _non_negative_int(getattr(self, name), path=f"$.{name}")
         for name in ("prediction_horizon", "replan_steps", "policy_horizon"):
             _positive_int(getattr(self, name), path=f"$.{name}")
-        if isinstance(self.task, RobotTask) and self.task.benchmark == "robocasa":
+        if isinstance(self.task, RobotTask) and self.task.benchmark in {"robocasa", "robodojo"}:
             if type(self.settling_steps) is not int or self.settling_steps != 0:
-                raise ValueError("robocasa requires settling_steps=0")
+                raise ValueError(f"{self.task.benchmark} requires settling_steps=0")
         else:
             _positive_int(self.settling_steps, path="$.settling_steps")
         if self.replan_steps > self.prediction_horizon:
@@ -425,7 +426,7 @@ class _MethodPhaseState:
 
 
 def _instruction(task: RobotTask, observation: RobotObservation) -> str:
-    if task.benchmark != "robocasa":
+    if task.benchmark not in {"robocasa", "robodojo"}:
         return task.instruction
     state = observation.state
     instruction = state.get("instruction") if isinstance(state, Mapping) else None
@@ -576,7 +577,11 @@ def run_robot_episode(
 
         interaction = EpisodeInteraction(
             backend=backend,
-            task=replace(spec.task, instruction=_instruction(spec.task, reset.observation)),
+            task=replace(
+                spec.task,
+                instruction=_instruction(spec.task, reset.observation),
+                backend_metadata=spec.task.to_dict()["backend_metadata"],
+            ),
             reset_context=reset_context,
             reset=reset,
             observation=observation,
@@ -699,6 +704,11 @@ def _run_interactive_phase(
         if backend.success is True:
             phase.outcome = EpisodeOutcome.SUCCESS
             phase.terminal_reason = backend.termination_reason or "task_success"
+        elif spec.task.benchmark == "robodojo" and (backend.terminated or backend.truncated):
+            # Native completion can be a measured failure; the episode owner
+            # verifies the flushed native result during finalization.
+            phase.outcome = EpisodeOutcome.FAILURE
+            phase.terminal_reason = backend.termination_reason or "native_terminal"
         elif (backend.terminated or backend.truncated) and not (
             spec.task.benchmark == "robocasa"
             and interaction.horizon_exhausted
@@ -829,6 +839,10 @@ def _run_decision_phase(
                     phase.outcome = EpisodeOutcome.SUCCESS
                     phase.terminal_reason = transition.termination_reason or "task_success"
                     break
+                if transition.done and spec.task.benchmark == "robodojo":
+                    phase.outcome = EpisodeOutcome.FAILURE
+                    phase.terminal_reason = transition.termination_reason or "native_terminal"
+                    break
                 if transition.done and not (
                     spec.task.benchmark == "robocasa"
                     and interaction.horizon_exhausted
@@ -855,7 +869,7 @@ def _run_decision_phase(
                     error=attempt_error,
                 )
             )
-        if phase.outcome is EpisodeOutcome.SUCCESS:
+        if phase.terminal_reason is not None:
             break
 
 

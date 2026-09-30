@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from alphaapollo.common.execution.robotics.backends import imaging
-from alphaapollo.common.execution.robotics.backends.libero import _encode_png
+from alphaapollo.common.execution.robotics.backends.libero.observation import _encode_png
 
 
 @pytest.mark.parametrize("encoder", [imaging.encode_png, _encode_png], ids=["robocasa", "libero"])

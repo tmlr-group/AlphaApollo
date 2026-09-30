@@ -21,11 +21,12 @@ from alphaapollo.common.execution.tools.robotics import VLAResult
 from alphaapollo.common.generation import GenerationResponse, ToolCall
 from alphaapollo.data_preprocess import OutputFormat
 from alphaapollo.data_preprocess.core import BuildRequest, prepare_dataset
-from alphaapollo.data_preprocess.robotics._prepare_libero.provenance import (
-    PINNED_LIBERO_REVISION,
-)
 from alphaapollo.data_preprocess.robotics._prepare_libero.rows import (
     canonical_normalizer,
+)
+from alphaapollo.data_preprocess.robotics.prepare_libero import (
+    LIBERO_ENVIRONMENT_VERSION,
+    PINNED_LIBERO_REVISION,
 )
 from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
 from alphaapollo.workflows.resources import validate_composition_config
@@ -37,7 +38,7 @@ RUN_CONFIGS = Path("examples/robotics/configs/runs")
 def _prepare_offline_libero_split(tmp_path: Path) -> Path:
     rows = [
         {
-            "source_record_id": f"libero_spatial:0:0:task_0:{state_index}",
+            "source_record_id": "libero_spatial:0:0:task_0",
             "suite": "libero_spatial",
             "task_order_index": 0,
             "task_index": 0,
@@ -46,14 +47,13 @@ def _prepare_offline_libero_split(tmp_path: Path) -> Path:
             "problem_folder": "libero_spatial",
             "bddl_file": "task_0.bddl",
             "init_states_file": "task_0.init",
-            "initial_state_index": state_index,
+            "initial_state_count": 50,
         }
-        for state_index in range(50)
     ]
     prepared = prepare_dataset(
         BuildRequest(
             dataset_name="libero_spatial",
-            dataset_version="v1",
+            dataset_version="v2",
             data_source="libero://offline-cli-test/libero_spatial/0",
             revision=PINNED_LIBERO_REVISION,
             splits=("test",),
@@ -62,14 +62,14 @@ def _prepare_offline_libero_split(tmp_path: Path) -> Path:
         ),
         canonical_normalizer(
             suite="libero_spatial",
-            environment_version="libero-offline-test-v1",
+            environment_version=LIBERO_ENVIRONMENT_VERSION,
             source_revision=PINNED_LIBERO_REVISION,
             dataset_license="test-only",
             original_content_owner="test-only",
             original_content_license="test-only",
         ),
         builder_name="offline-cli-test",
-        builder_version="1",
+        builder_version="9",
         build_options={"suite": "libero_spatial", "task_order_index": 0},
         source_rows={"test": rows},
     )
@@ -291,7 +291,7 @@ def test_real_diagnostic_run_configs_complete_canonical_cli_offline_slice(
         monkeypatch
     )
     config_path = RUN_CONFIGS / filename
-    dataset = tmp_path / "prepared/libero_spatial/v1"
+    dataset = tmp_path / "prepared/libero_spatial/v2"
 
     exit_code = run_cli(
         [
@@ -402,7 +402,7 @@ def test_agentic_cli_slice_carries_one_episode_outcome_into_the_next(
     """
 
     _install_offline_robotics_resources(monkeypatch)
-    dataset = tmp_path / "prepared/libero_spatial/v1"
+    dataset = tmp_path / "prepared/libero_spatial/v2"
     # `memory` is null in the composition root, so `--set` cannot descend into
     # it; a recipe declares the block the way a deployment would.
     recipe = RUN_CONFIGS / "libero_openpi_pi05_agentic_memory.yaml"

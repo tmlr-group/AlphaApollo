@@ -2,7 +2,7 @@
 
 The default tests use constructed backends and MCP clients. Set
 ALPHAAPOLLO_RUN_LIBERO_MCP_SMOKE=1 in the robotics environment to additionally
-exercise native LIBERO and a real local Streamable HTTP MCP session. Its policy
+exercise a controller-owned native LIBERO episode and a real local MCP session. Its policy
 returns scripted actions; it does not test model inference or task success.
 """
 
@@ -207,14 +207,98 @@ def test_mcp_semantics_checked_before_prediction_in_ordinary_workflow(
     assert clients[0].closed
 
 
+def test_harness_task_stream_rejects_task_owned_reset_before_acquisition(tmp_path, monkeypatch):
+    from tests.workflows.test_robotics_workflow_libero import _episode_spec
+
+    task = _robot_task(tools=("vla_act",))
+    spec = _episode_spec(4)
+    task.task_payload = {
+        "benchmark": spec.task.benchmark,
+        "environment_version": spec.task.environment_version,
+        "backend_metadata": dict(spec.task.backend_metadata),
+    }
+    monkeypatch.setattr(backends, "_libero_robot_backend", _unexpected)
+    monkeypatch.setattr(mcp, "StreamableHTTPMCPClient", _unexpected)
+    with pytest.raises(ConfigError, match="schedule contiguous resets"):
+        with _composed_environment(tmp_path, _options(tmp_path), task):
+            pytest.fail("a task-owned Environment must not reset a harness task stream")
+
+
+def _controlled_mcp_action(tmp_path, options):
+    """Use the controller-owned episode required by the harness task stream."""
+    from alphaapollo.common.execution.tools.robotics import VLARequest
+    from alphaapollo.common.execution.workspace import ArtifactStore
+    from alphaapollo.reasoning.robotics import EpisodeValidity, run_robot_episode
+    from alphaapollo.reasoning.robotics.methods.agentic import (
+        AgenticRunOutcome,
+        WorkflowEpisodeSession,
+    )
+    from tests.workflows.test_robotics_workflow_libero import (
+        _episode_spec,
+        _ObservedLiberoBackend,
+    )
+
+    provider = providers._mcp_vla_provider(options["providers"]["vla"])
+    store = ArtifactStore(tmp_path / "artifacts")
+    backend = _ObservedLiberoBackend(artifact_store=store, camera_height=256, camera_width=256)
+    transitions = []
+
+    class Adapter:
+        action_layout = provider.action_layout
+
+        def infer(self, *, observation, prompt):
+            return provider.predict(VLARequest(prompt, observation, max_actions=1))
+
+    session = WorkflowEpisodeSession(
+        adapter=Adapter(),
+        load_artifact=store.get,
+        system_prompt="Run one MCP action.",
+        prediction_horizon=1,
+        replan_steps=1,
+        max_vla_actions=1,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        quarantine=None,
+        tool_ids=("vla_act",),
+    )
+
+    class Method:
+        def run_episode(self, interaction):
+            with session.episode(interaction) as episode:
+                task = episode.task
+                owned = episode.environment_factory(task)
+                try:
+                    owned.init(
+                        EnvironmentContext(
+                            session_id="mcp-action-contract",
+                            actor="solver",
+                            task_id=task.task_id,
+                            user_prompt=task.prompt,
+                            task_payload=task.task_payload,
+                        )
+                    )
+                    transitions.append(_act(owned))
+                    return AgenticRunOutcome("completed", evidence=episode.completed_evidence())
+                finally:
+                    owned.close()
+
+    try:
+        result = run_robot_episode(_episode_spec(4), Method(), backend)
+        assert result.validity is EpisodeValidity.VALID, result.error
+        assert backend.reset_calls == 1
+        return transitions[0], result.policy_steps
+    finally:
+        backend.close()
+        provider.close()
+        assert backend.close_calls == 1
+
+
 @pytest.mark.skipif(
     os.environ.get("ALPHAAPOLLO_RUN_LIBERO_MCP_SMOKE") != "1",
     reason="requires explicitly enabled native LIBERO and MCP SDK",
 )
 @pytest.mark.parametrize("compatible", [True, False])
 def test_real_libero_with_local_mcp_action_service(tmp_path, compatible):
-    from tests.workflows.test_robotics_workflow_libero import _episode_spec
-
     # Bind only loopback. The short-lived child owns its transport independently
     # of the synchronous client and is retired even when simulator reset fails.
     with socket.socket() as reservation:
@@ -255,22 +339,12 @@ server.run(transport="streamable-http")
             provider["endpoint"] = f"http://127.0.0.1:{port}/mcp"
             if not compatible:
                 provider["action_layout"]["components"][0]["frame"] = "robot_base"
-            task = _robot_task(tools=("vla_act",))
-            spec = _episode_spec(4)
-            task.prompt = spec.task.instruction
-            task.task_payload = {
-                "benchmark": spec.task.benchmark,
-                "environment_version": spec.task.environment_version,
-                "backend_metadata": dict(spec.task.backend_metadata),
-                "initial_state_index": 0,
-            }
-            with _composed_environment(tmp_path, options, task) as owned:
-                transition = _act(owned)
-                payload = json.loads(transition.observation)
-                assert payload["tool"]["ok"] is compatible, payload
-                assert transition.metadata["episode_steps_used"] == int(compatible)
-                if not compatible:
-                    assert "robot_action_capability_mismatch" in payload["tool"]["error"]
+            transition, policy_steps = _controlled_mcp_action(tmp_path, options)
+            payload = json.loads(transition.observation)
+            assert payload["tool"]["ok"] is compatible, payload
+            assert policy_steps == int(compatible)
+            if not compatible:
+                assert "robot_action_capability_mismatch" in payload["tool"]["error"]
             calls = calls_path.read_text().splitlines() if calls_path.exists() else []
             assert len(calls) == int(compatible)
             print(

@@ -1,0 +1,82 @@
+[
+  {
+    "suite": "libero_spatial_task",
+    "task_uid": "libero_spatial_task:0:pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate",
+    "rollout_index": 0
+  },
+  {
+    "suite": "libero_spatial_task",
+    "task_uid": "libero_spatial_task:0:pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate",
+    "rollout_index": 1
+  },
+  {
+    "suite": "libero_spatial_task",
+    "task_uid": "libero_spatial_task:1:pick_up_the_black_bowl_next_to_the_ramekin_and_place_it_on_the_plate",
+    "rollout_index": 0
+  },
+  {
+    "suite": "libero_spatial_task",
+    "task_uid": "libero_spatial_task:1:pick_up_the_black_bowl_next_to_the_ramekin_and_place_it_on_the_plate",
+    "rollout_index": 1
+  },
+  {
+    "suite": "libero_object_swap",
+    "task_uid": "libero_object_swap:0:pick_up_the_alphabet_soup_and_place_it_in_the_basket",
+    "rollout_index": 0
+  },
+  {
+    "suite": "libero_object_swap",
+    "task_uid": "libero_object_swap:0:pick_up_the_alphabet_soup_and_place_it_in_the_basket",
+    "rollout_index": 1
+  },
+  {
+    "suite": "libero_object_swap",
+    "task_uid": "libero_object_swap:1:pick_up_the_cream_cheese_and_place_it_in_the_basket",
+    "rollout_index": 0
+  },
+  {
+    "suite": "libero_object_swap",
+    "task_uid": "libero_object_swap:1:pick_up_the_cream_cheese_and_place_it_in_the_basket",
+    "rollout_index": 1
+  },
+  {
+    "suite": "libero_goal_object",
+    "task_uid": "libero_goal_object:0:open_the_middle_drawer_of_the_cabinet",
+    "rollout_index": 0
+  },
+  {
+    "suite": "libero_goal_object",
+    "task_uid": "libero_goal_object:0:open_the_middle_drawer_of_the_cabinet",
+    "rollout_index": 1
+  },
+  {
+    "suite": "libero_goal_object",
+    "task_uid": "libero_goal_object:1:put_the_bowl_on_the_stove",
+    "rollout_index": 0
+  },
+  {
+    "suite": "libero_goal_object",
+    "task_uid": "libero_goal_object:1:put_the_bowl_on_the_stove",
+    "rollout_index": 1
+  },
+  {
+    "suite": "libero_10_lan",
+    "task_uid": "libero_10_lan:0:LIVING_ROOM_SCENE2_put_both_the_alphabet_soup_and_the_tomato_sauce_in_the_basket",
+    "rollout_index": 0
+  },
+  {
+    "suite": "libero_10_lan",
+    "task_uid": "libero_10_lan:0:LIVING_ROOM_SCENE2_put_both_the_alphabet_soup_and_the_tomato_sauce_in_the_basket",
+    "rollout_index": 1
+  },
+  {
+    "suite": "libero_10_lan",
+    "task_uid": "libero_10_lan:1:LIVING_ROOM_SCENE2_put_both_the_cream_cheese_box_and_the_butter_in_the_basket",
+    "rollout_index": 0
+  },
+  {
+    "suite": "libero_10_lan",
+    "task_uid": "libero_10_lan:1:LIVING_ROOM_SCENE2_put_both_the_cream_cheese_box_and_the_butter_in_the_basket",
+    "rollout_index": 1
+  }
+]

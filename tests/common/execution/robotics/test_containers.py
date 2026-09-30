@@ -1,5 +1,6 @@
 """Container lifecycle contracts against the actual pinned harness recipes."""
 
+import hashlib
 import json
 import shlex
 import signal
@@ -44,11 +45,35 @@ def test_render_retains_verified_sources(name):
     assert changes
     for key in container.CATALOG[name]["pins"]:
         assert f"ARG {key}" in recipe
-    assert "numpy==1.26.4" not in recipe
+    if name in {"libero", "liberopro"}:
+        assert "numpy==1.26.4 mujoco==2.3.7" in recipe
+        assert "numpy==1.22.4" not in recipe
+        assert "Physical-Intelligence/openpi.git" in recipe
+        assert container.VERSIONS["openpi"] in recipe
+    else:
+        assert "numpy==1.26.4" not in recipe
     assert '"pyarrow>=15,<26"' in recipe
 
 
-@pytest.mark.parametrize("name,count", [("robocasa", 2)])
+@pytest.mark.parametrize("name", container.CATALOG)
+def test_compat_layer_installs_native_agent_generation_dependency(name):
+    # OpenAICompatibleGenerationBackend imports openai lazily at client
+    # construction; without the package in the image the native Agent
+    # example fails with ModuleNotFoundError before its first request.
+    checkout = container.project() / "third_party/vla-evaluation-harness"
+    container.check(checkout)
+    recipe, _ = container.render(checkout, name)
+    assert '"openai>=1.23.6,<3"' in recipe
+
+
+def test_recipe_rejects_unexpected_upstream_change():
+    with pytest.raises(ValueError, match="upstream recipe changed"):
+        container.replace("python=3.9", "python=3.8", "python=3.11")
+    with pytest.raises(ValueError, match="2 occurrences"):
+        container.replace("one", "one", "two", count=2)
+
+
+@pytest.mark.parametrize("name,count", [("libero", 1), ("liberopro", 1), ("robocasa", 2)])
 def test_every_pinned_fetch_has_transport_timeout_without_source_edits(name, count):
     checkout = container.project() / "third_party/vla-evaluation-harness"
     spec = container.CATALOG[name]
@@ -506,6 +531,55 @@ def asset_cache(tmp_path):
     return source
 
 
+@pytest.fixture
+def liberopro_asset_cache(tmp_path, monkeypatch):
+    source = tmp_path / "liberopro-assets"
+    files = {}
+    oids = {}
+    for relative, contents in (
+        ("bddl_files/libero_goal_object/task.bddl", b"bddl"),
+        ("init_files/libero_goal_object/task.pruned_init", b"states"),
+    ):
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(contents)
+        files[relative] = hashlib.sha256(contents).hexdigest()
+        oids[relative] = hashlib.sha1(
+            f"blob {len(contents)}\0".encode("ascii") + contents
+        ).hexdigest()
+    revision = container.VERSIONS["liberopro-assets"]
+    cache = source / ".cache" / "huggingface" / "trees" / f"{revision}.json"
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps({"files": {key: {"blob_id": oid} for key, oid in oids.items()}}))
+    tree_digest = hashlib.sha256(
+        "".join(f"{key}\t{oids[key]}\n" for key in sorted(oids)).encode("utf-8")
+    ).hexdigest()
+    monkeypatch.setattr(
+        container,
+        "LIBEROPRO_ASSET_SCRIPT",
+        container.LIBEROPRO_ASSET_SCRIPT.replace(
+            container.VERSIONS["liberopro-asset-tree-sha256"], tree_digest
+        ),
+    )
+    (source / "manifest.json").write_text(
+        json.dumps(
+            {
+                "hf_revision": "c86fc3b8293185a6f373677018ff3e37f8391602",
+                "files": files,
+            }
+        )
+    )
+    return source
+
+
+def _measure_liberopro_assets(source: Path) -> dict:
+    output = subprocess.check_output(
+        [sys.executable, "-I", "-S", "-c", container.LIBEROPRO_ASSET_SCRIPT, str(source)],
+        text=True,
+    )
+    return {**json.loads(output), "benchmark": "liberopro"}
+
+
 def test_asset_digest_covers_content_and_names(asset_cache):
     original = container.assets(str(asset_cache))
     file = asset_cache / "objects/payload.bin"
@@ -516,6 +590,79 @@ def test_asset_digest_covers_content_and_names(asset_cache):
     assert container.assets(str(asset_cache))["sha256"] != changed["sha256"]
     assert original["files"] == 4
     assert original["path"] == str(asset_cache)
+
+
+def test_liberopro_asset_digest_binds_manifest_and_payload(liberopro_asset_cache):
+    original = _measure_liberopro_assets(liberopro_asset_cache)
+    assert original["benchmark"] == "liberopro"
+    assert original["files"] == 2
+
+    manifest = liberopro_asset_cache / "manifest.json"
+    value = json.loads(manifest.read_text())
+    value["snapshot_note"] = "published-snapshot-1"
+    manifest.write_text(json.dumps(value))
+    assert _measure_liberopro_assets(liberopro_asset_cache)["sha256"] != original["sha256"]
+
+
+def test_liberopro_asset_cache_rejects_forged_declared_manifest_id(
+    liberopro_asset_cache,
+):
+    manifest = liberopro_asset_cache / "manifest.json"
+    value = json.loads(manifest.read_text())
+    value["manifest_id"] = "a" * 64
+    manifest.write_text(json.dumps(value))
+
+    with pytest.raises(subprocess.CalledProcessError):
+        _measure_liberopro_assets(liberopro_asset_cache)
+
+
+def test_liberopro_asset_cache_rejects_forged_published_file(liberopro_asset_cache):
+    path = liberopro_asset_cache / "bddl_files/libero_goal_object/task.bddl"
+    path.write_bytes(b"forged bddl")
+    manifest = liberopro_asset_cache / "manifest.json"
+    value = json.loads(manifest.read_text())
+    value["files"]["bddl_files/libero_goal_object/task.bddl"] = hashlib.sha256(
+        path.read_bytes()
+    ).hexdigest()
+    manifest.write_text(json.dumps(value))
+
+    with pytest.raises(subprocess.CalledProcessError):
+        _measure_liberopro_assets(liberopro_asset_cache)
+
+
+def test_liberopro_asset_cache_requires_pinned_tree(liberopro_asset_cache):
+    cache = (
+        liberopro_asset_cache
+        / ".cache/huggingface/trees"
+        / f"{container.VERSIONS['liberopro-assets']}.json"
+    )
+    cache.unlink()
+    with pytest.raises(subprocess.CalledProcessError):
+        _measure_liberopro_assets(liberopro_asset_cache)
+
+
+def test_liberopro_asset_copy_keeps_verified_manifest(liberopro_asset_cache, tmp_path):
+    destination = tmp_path / "copied"
+    record = _measure_liberopro_assets(liberopro_asset_cache)
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            container.LIBEROPRO_ASSET_SCRIPT,
+            str(liberopro_asset_cache),
+            str(destination),
+            record["sha256"],
+        ],
+        check=True,
+    )
+    assert (destination / "manifest.json").read_bytes() == (
+        liberopro_asset_cache / "manifest.json"
+    ).read_bytes()
+    assert (destination / "bddl_files/libero_goal_object/task.bddl").read_bytes() == b"bddl"
+    tree = Path(".cache/huggingface/trees") / f"{container.VERSIONS['liberopro-assets']}.json"
+    assert (destination / tree).read_bytes() == (liberopro_asset_cache / tree).read_bytes()
 
 
 @pytest.mark.parametrize("invalid", ["relative", "missing", "empty", "link", "fifo", "file"])
@@ -551,7 +698,15 @@ def test_asset_cache_rejects_volume_separators(value):
 def test_assets_reject_unsupported_builds_before_side_effects(inputs, benchmark, engine):
     args, _ = inputs
     args.env, args.engine, args.assets = benchmark, engine, "/absent"
-    with pytest.raises(ValueError, match="only by RoboCasa Podman"):
+    with pytest.raises(ValueError, match="only by RoboCasa/LIBERO-Pro Podman"):
+        container.build(args)
+    assert not (Path(args.root) / "builds").exists()
+
+
+def test_liberopro_build_requires_prepared_assets_before_side_effects(inputs):
+    args, _ = inputs
+    args.command, args.env, args.assets = "build", "liberopro", None
+    with pytest.raises(ValueError, match="require --assets"):
         container.build(args)
     assert not (Path(args.root) / "builds").exists()
 
@@ -575,6 +730,26 @@ def test_assets_build_mount_digest_and_receipt(inputs, asset_cache, monkeypatch)
     assert proof["runtime_verified"] is False
     assert f"{asset_cache}:/opt/alphaapollo/asset-cache:ro" in commands[0]
     assert f"ROBOCASA_ASSETS_SHA256={proof['assets']['sha256']}" in commands[0]
+
+
+def test_liberopro_build_mounts_pinned_snapshot(inputs, liberopro_asset_cache, monkeypatch):
+    args, _ = inputs
+    args.command, args.env, args.assets = "build", "liberopro", str(liberopro_asset_cache)
+    actual = subprocess.run
+    commands = []
+
+    def execute(command, **kwargs):
+        if command[0] == "git" or command[0] == sys.executable:
+            return actual(command, **kwargs)
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(container.subprocess, "run", execute)
+    container.build(args)
+    proof = json.loads((Path(args.root) / "liberopro.json").read_text())
+    assert proof["assets"] == container.assets(str(liberopro_asset_cache), "liberopro")
+    assert f"{liberopro_asset_cache}:/opt/alphaapollo/asset-cache:ro" in commands[0]
+    assert f"LIBEROPRO_ASSETS_SHA256={proof['assets']['sha256']}" in commands[0]
 
 
 @pytest.mark.parametrize("representation", ["source", "rendered"])
@@ -630,6 +805,23 @@ def test_asset_copy_verifies_actual_payload_and_preserves_tracked_source(
     failed = subprocess.run(command, capture_output=True, text=True)
     assert failed.returncode != 0
     assert "changed after build planning" in failed.stderr
+
+
+def test_robocasa_asset_branch_follows_dependency_layers_and_keeps_default_downloader():
+    checkout = container.project() / "third_party/vla-evaluation-harness"
+    rendered, _ = container.render(checkout, "robocasa")
+    original = (checkout / "docker/Dockerfile.robocasa365").read_text()
+    assert rendered.index("ARG ROBOCASA_ASSETS_SHA256") > rendered.index("uv pip install")
+    assert 'else echo "y" | python robocasa/scripts/download_kitchen_assets.py; fi' in rendered
+    assert rendered.count("python robocasa/scripts/setup_macros.py") == 1
+    assert "ARG ROBOCASA_ASSETS_SHA256" not in original
+
+
+@pytest.mark.parametrize("benchmark", ["calvin", "robomme"])
+def test_cli_rejects_unrelated_benchmarks(benchmark):
+    with pytest.raises(SystemExit) as error:
+        container.main(["build", "--env", benchmark, "--root", "/data/containers"])
+    assert error.value.code == 2
 
 
 def test_exec_requires_an_explicit_command(inputs):

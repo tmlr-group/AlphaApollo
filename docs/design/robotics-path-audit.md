@@ -3,7 +3,8 @@
 Scope: main `a3be42c14780a252b15e3eb492ad4f03c52eab6c` compared with PR head
 `405b5c00d68e3041bc9eb74be5d4218d03e4778d`, plus the review fixes described below.
 The inventory is updated through the direct Workflow refactor and its final
-integration/retirement pass. Ordinary Math Workflows, public result schemas,
+integration/retirement pass and the latest `demo/robotics` integration (#585 and
+#578). Ordinary Math Workflows, public result schemas,
 and the single shared Episode contract are preserved.
 
 ## The two retained execution contracts
@@ -12,6 +13,15 @@ and the single shared Episode contract are preserved.
 | --- | --- | --- |
 | Ordinary Workflow with `environment.type: robotics` | `workflows.resources.compose_resources` binds its task-owned Environment factory to native/external runtimes. `_robotics/environment.py` acquires only providers granted by that task; supports operator-owned MCP policy/perception services, direct semantic tools without a VLA deployment, and the generic remote backend. | Retain as the generic task-owned Environment integration. It does not require an evaluation profile or the OpenPI deployment protocol, and is not an evaluator implementation. The native/external runtime consumers and ordinary resource-composition regressions remain active. |
 | `execution.mode: robotics_evaluation` | `workflows.main` dispatches to `workflows.robotics`; `_robotics/resources.py` assembles `RoboticsEvaluator`, controller, and Direct/Agentic/Workflow methods. Current runnable LIBERO/RoboCasa configurations use this path. | Retain as the canonical scored robotics run. Controller owns reset/settling, authority, action budgets, evidence, and stage-shared Episode lifetime. |
+
+LIBERO/Pro's #585 migration replaces legacy episode rows with v2 task streams.
+Their resets are now scheduled by the evaluator, and the ordinary task composer
+rejects those stream rows before resource acquisition. Regenerate prepared data
+and use the evaluation presets. The generic remote/custom MCP route remains;
+real LIBERO/MCP integration is tested with an explicit Controller-owned session.
+RoboDojo #578 adds fresh worker/policy ownership per evaluated episode, plus a
+separate single-task diagnostic recipe; a budget cutoff is censored evidence,
+not native task failure. Its dual-arm tool catalog is preserved in both routes.
 
 The first path cannot stand in for the second: creating an Environment for each
 Agent task does not establish a shared physical Episode across stages. Conversely,
@@ -35,7 +45,7 @@ consumer rather than a second evaluator merely kept for compatibility.
 | `common/environment/robotics/{environment,projection}.py` | Ordinary task factory; controller-owned Agentic/Workflow stage Environment; observation/tool feedback and finalization. | Retain the common Environment and projection contract. Evaluation stages borrow an existing Episode; ordinary tasks own their Episode. |
 | `common/execution/robotics/{protocol,schemas,geometry}.py` | All backends, `BackendRobotEpisode`, controller/interaction, semantic tools and observation projection. Geometry is consumed by live LIBERO and RoboCasa grounding. | Retain canonical records/protocols and geometry, shared by both execution paths. |
 | `backends/fake.py` | Offline config composition and deterministic controller, tool, cleanup and failure-path regressions. | Retain a deliberately constructed backend; do not report its results as native validation. |
-| `backends/libero.py` | Ordinary `_libero_robot_backend` and evaluation backend factories; current LIBERO/LIBERO-Pro run presets. | Retain one backend, including native reset identity, live controller facts, and recorded action evidence. |
+| `backends/libero/` | Ordinary `_libero_robot_backend` and evaluation backend factories; current LIBERO/LIBERO-Pro run presets. | Retain one harness-backed adapter, including native reset identity, live controller facts, and recorded action evidence. Source/task binding, protocol checks and observation projection have separate owners within the package. |
 | `backends/remote.py` | `_remote_robot_backend` ordinary Environment composition constructs `RemoteBackend` with `HttpRobotRpcTransport`. | Retain generic RPC/backend boundary; it is not replaced by the harness-specific session protocol. Generic remote backends do not yet publish the optional native capability contract. |
 | `backends/recording.py` | LIBERO and RoboCasa backends create `EpisodeRecorder`; inspection and video workflows consume its files. | Retain per-native-step recording. Agent transcripts cannot reconstruct all steps inside one tool call. |
 | Ordinary Workflow `backend.type: robocasa` constructor branch | Prepared OpenPI task streams require instructions sampled at reset, which the ordinary task-owned Environment cannot bind. The evaluation composer already supplies the supported lifecycle. | Removed during final cleanup. Ordinary validation and construction reject this built-in route before acquisition with migration guidance: use `execution.mode: robotics_evaluation` and regenerate old fixed-scene data. Evaluation retains `_robocasa_robot_backend` and `RoboCasaBackend`; generic fake/remote benchmark metadata is not retired. |

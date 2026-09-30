@@ -98,23 +98,28 @@ class Session:
 
     @property
     def terminated(self) -> bool:
-        return self.status().terminated
+        with self._lock:
+            return self._state.terminated
 
     @property
     def truncated(self) -> bool:
-        return self.status().truncated
+        with self._lock:
+            return self._state.truncated
 
     @property
     def success(self) -> bool | None:
-        return self.status().success
+        with self._lock:
+            return self._state.success
 
     @property
     def termination_reason(self) -> str | None:
-        return self.status().termination_reason
+        with self._lock:
+            return self._state.termination_reason
 
     @property
     def steps_used(self) -> int:
-        return self.status().episode_steps_used
+        with self._lock:
+            return self._state.episode_steps_used
 
     def close(self) -> None:
         with self._lock:

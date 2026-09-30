@@ -1,7 +1,7 @@
 # Copyright 2026 TMLR Group
 # Licensed under the Apache License, Version 2.0.
 
-"""Build the harness-derived RoboCasa image and execute explicit commands.
+"""Build harness-derived robotics images and execute explicit commands.
 
 The pinned upstream Dockerfile owns simulator dependencies. This module records
 the small compatibility edits, keeps real Git identities, and owns containers.
@@ -26,6 +26,22 @@ VERSIONS = json.loads(Path(__file__).with_name("versions.json").read_text(encodi
 REVISION = VERSIONS["vla-evaluation-harness"]
 SOURCES = "/opt/alphaapollo/sources"
 CATALOG = {
+    "libero": {
+        "recipe": "libero",
+        "conda": "libero",
+        "pins": {"LIBERO_REF": VERSIONS["libero"]},
+        "sources": {"libero": "/app/libero"},
+        "mirrors": {
+            "LIBERO_REF": ("libero", "https://github.com/Lifelong-Robot-Learning/LIBERO.git")
+        },
+    },
+    "liberopro": {
+        "recipe": "libero_pro",
+        "conda": "libero",
+        "pins": {"LIBERO_PRO_REF": VERSIONS["liberopro"]},
+        "sources": {"liberopro": "/app/libero-pro"},
+        "mirrors": {"LIBERO_PRO_REF": ("liberopro", "https://github.com/Zxy-MLlab/LIBERO-PRO.git")},
+    },
     "robocasa": {
         "recipe": "robocasa365",
         "conda": "robocasa365",
@@ -40,6 +56,8 @@ CATALOG = {
         },
     },
 }
+
+LIBEROPRO_ASSETS = "/opt/alphaapollo/liberopro-assets"
 
 
 # One stdlib program measures the host cache and verifies the bytes copied in
@@ -109,16 +127,135 @@ print(json.dumps(result))
 """
 
 
-def assets(value: str) -> dict:
+LIBEROPRO_ASSET_SCRIPT = r"""
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1])
+if not source.is_absolute() or source.resolve() != source or not source.is_dir():
+    raise ValueError("--assets must be an existing absolute directory without symlinks")
+manifest_path = source / "manifest.json"
+if (
+    manifest_path.is_symlink()
+    or not manifest_path.is_file()
+    or manifest_path.resolve() != manifest_path
+):
+    raise ValueError("LIBERO-Pro manifest must be a regular file inside --assets")
+manifest_bytes = manifest_path.read_bytes()
+manifest = json.loads(manifest_bytes)
+if not isinstance(manifest, dict) or manifest.get("hf_revision") != "__LIBEROPRO_ASSET_REVISION__":
+    raise ValueError("LIBERO-Pro manifest does not use the pinned HF revision")
+files = manifest.get("files")
+if not isinstance(files, dict) or not files:
+    raise ValueError("LIBERO-Pro manifest requires a nonempty files mapping")
+tree_relative = Path(".cache/huggingface/trees/__LIBEROPRO_ASSET_REVISION__.json")
+tree_path = source / tree_relative
+if tree_path.is_symlink() or not tree_path.is_file() or tree_path.resolve() != tree_path:
+    raise ValueError("LIBERO-Pro assets require the verified pinned HF tree cache")
+tree_bytes = tree_path.read_bytes()
+cached = json.loads(tree_bytes)
+cached_files = cached.get("files") if isinstance(cached, dict) else None
+if not isinstance(cached_files, dict) or not cached_files:
+    raise ValueError("LIBERO-Pro HF tree cache has no files mapping")
+oids = {}
+for relative, entry in cached_files.items():
+    candidate = Path(relative) if isinstance(relative, str) else None
+    oid = entry.get("blob_id") if isinstance(entry, dict) else None
+    if (
+        candidate is None or candidate.is_absolute() or not candidate.parts
+        or ".." in candidate.parts or "\\" in relative
+        or not isinstance(oid, str) or not oid
+    ):
+        raise ValueError("LIBERO-Pro HF tree cache contains an invalid path or blob identity")
+    oids[relative] = oid
+tree_digest = hashlib.sha256(
+    "".join(f"{key}\t{oids[key]}\n" for key in sorted(oids)).encode("utf-8")
+).hexdigest()
+if tree_digest != "__LIBEROPRO_TREE_SHA256__":
+    raise ValueError("LIBERO-Pro HF tree cache disagrees with the pinned published tree")
+destination = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+tree = hashlib.sha256()
+tree.update(b"manifest.json\0" + hashlib.sha256(manifest_bytes).digest())
+tree.update(os.fsencode(tree_relative.as_posix()) + b"\0" + hashlib.sha256(tree_bytes).digest())
+size = 0
+roots = set()
+selected_suites = set()
+for relative, expected in sorted(files.items()):
+    if (
+        not isinstance(relative, str)
+        or not relative
+        or relative != relative.strip()
+        or not isinstance(expected, str)
+        or len(expected) != 64
+        or any(character not in "0123456789abcdef" for character in expected)
+    ):
+        raise ValueError("LIBERO-Pro manifest entries must be path/digest strings")
+    candidate = Path(relative)
+    if candidate.is_absolute() or not candidate.parts or ".." in candidate.parts:
+        raise ValueError(f"unsafe LIBERO-Pro asset path: {relative}")
+    roots.add(candidate.parts[0])
+    if len(candidate.parts) >= 3 and candidate.parts[0] in {"bddl_files", "init_files"}:
+        selected_suites.add(candidate.parts[1])
+    path = source / candidate
+    if path.is_symlink() or not path.is_file() or path.resolve() != path:
+        raise ValueError(f"missing or linked LIBERO-Pro asset: {relative}")
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != expected:
+        raise ValueError(f"LIBERO-Pro asset digest mismatch: {relative}")
+    oid = hashlib.sha1(f"blob {len(data)}\0".encode("ascii") + data).hexdigest()
+    if oids.get(relative) != oid:
+        raise ValueError(f"LIBERO-Pro asset differs from the pinned HF tree: {relative}")
+    tree.update(os.fsencode(candidate.as_posix()) + b"\0" + bytes.fromhex(digest))
+    size += path.stat().st_size
+    if destination is not None:
+        target = destination / candidate
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+manifest_id = hashlib.sha256(
+    "".join(f"{key}\t{files[key]}\n" for key in sorted(files)).encode()
+).hexdigest()
+if manifest.get("manifest_id") not in (None, manifest_id):
+    raise ValueError("LIBERO-Pro manifest_id disagrees with its canonical files mapping")
+if not {"bddl_files", "init_files"} <= roots:
+    raise ValueError("LIBERO-Pro assets require bddl_files/ and init_files/")
+for suite in selected_suites:
+    for folder, extension in (("bddl_files", ".bddl"), ("init_files", ".pruned_init")):
+        prefix = f"{folder}/{suite}/"
+        published = {path for path in oids if path.startswith(prefix) and path.endswith(extension)}
+        included = {path for path in files if path.startswith(prefix) and path.endswith(extension)}
+        if not published or included != published:
+            raise ValueError(f"LIBERO-Pro cell {suite} is incomplete in {folder}/")
+result = {"path": str(source), "sha256": tree.hexdigest(), "files": len(files), "bytes": size}
+if destination is not None:
+    if result["sha256"] != sys.argv[3]:
+        raise ValueError("LIBERO-Pro assets changed after build planning")
+    (destination / "manifest.json").write_bytes(manifest_bytes)
+    target_cache = destination / tree_relative
+    target_cache.parent.mkdir(parents=True, exist_ok=True)
+    target_cache.write_bytes(tree_bytes)
+print(json.dumps(result))
+""".replace("__LIBEROPRO_ASSET_REVISION__", VERSIONS["liberopro-assets"]).replace(
+    "__LIBEROPRO_TREE_SHA256__", VERSIONS["liberopro-asset-tree-sha256"]
+)
+
+
+def assets(value: str, benchmark: str = "robocasa") -> dict:
     """Validate and hash every cache file before invoking the image builder."""
+    if benchmark not in {"robocasa", "liberopro"}:
+        raise ValueError(f"unsupported robotics asset cache: {benchmark!r}")
     path = Path(value)
     if any(char in value for char in (":", "\n", "\r")):
         raise ValueError("--assets path cannot contain Podman volume separators or newlines")
-    return json.loads(
-        subprocess.check_output(
-            [sys.executable, "-I", "-S", "-c", ASSET_SCRIPT, str(path)], text=True
-        )
+    script = LIBEROPRO_ASSET_SCRIPT if benchmark == "liberopro" else ASSET_SCRIPT
+    record = json.loads(
+        subprocess.check_output([sys.executable, "-I", "-S", "-c", script, str(path)], text=True)
     )
+    record["benchmark"] = benchmark
+    return record
 
 
 def project() -> Path:
@@ -152,26 +289,58 @@ def render(checkout: Path, environment: str) -> tuple[str, list[str]]:
     spec = CATALOG[environment]
     source = (checkout / f"docker/Dockerfile.{spec['recipe']}").read_text()
     recipe, changes = source, []
-    for location in ("/app/robosuite/.git", "/app/robocasa365/.git"):
+    if environment in {"libero", "liberopro"}:
+        recipe = replace(recipe, "python=3.8", "python=3.11")
+        recipe = replace(
+            recipe,
+            "numpy==1.22.4 mujoco==3.2.3",
+            "numpy==1.26.4 mujoco==2.3.7",
+        )
+        changes.append("Use the Python 3.11, NumPy 1.26 and MuJoCo 2.3 LIBERO runtime")
+    for location in {
+        "libero": ("/app/libero/.git",),
+        "liberopro": ("/app/libero-pro/.git",),
+        "robocasa": ("/app/robosuite/.git", "/app/robocasa365/.git"),
+    }[environment]:
         recipe = replace(recipe, f"rm -rf {location}", "true")
     changes.append("Retain the simulator repositories' original .git directories")
-    download = (
-        "RUN cd /app/robocasa365 \\\n"
-        "    && python robocasa/scripts/setup_macros.py \\\n"
-        '    && echo "y" | python robocasa/scripts/download_kitchen_assets.py'
-    )
-    script = shlex.quote(f"exec({ASSET_SCRIPT!r})")
-    cached = (
-        "ARG ROBOCASA_ASSETS_SHA256\n"
-        "RUN cd /app/robocasa365 \\\n"
-        "    && python robocasa/scripts/setup_macros.py \\\n"
-        '    && if [ -n "$ROBOCASA_ASSETS_SHA256" ]; then \\\n'
-        f"        python -c {script} /opt/alphaapollo/asset-cache \\\n"
-        '            /app/robocasa365/robocasa/models/assets "$ROBOCASA_ASSETS_SHA256"; \\\n'
-        '       else echo "y" | python robocasa/scripts/download_kitchen_assets.py; fi'
-    )
-    recipe = replace(recipe, download, cached)
-    changes.append("Allow a read-only, content-verified RoboCasa asset cache for Podman builds")
+    if environment == "robocasa":
+        download = (
+            "RUN cd /app/robocasa365 \\\n"
+            "    && python robocasa/scripts/setup_macros.py \\\n"
+            '    && echo "y" | python robocasa/scripts/download_kitchen_assets.py'
+        )
+        script = shlex.quote(f"exec({ASSET_SCRIPT!r})")
+        cached = (
+            "ARG ROBOCASA_ASSETS_SHA256\n"
+            "RUN cd /app/robocasa365 \\\n"
+            "    && python robocasa/scripts/setup_macros.py \\\n"
+            '    && if [ -n "$ROBOCASA_ASSETS_SHA256" ]; then \\\n'
+            f"        python -c {script} /opt/alphaapollo/asset-cache \\\n"
+            '            /app/robocasa365/robocasa/models/assets "$ROBOCASA_ASSETS_SHA256"; \\\n'
+            '       else echo "y" | python robocasa/scripts/download_kitchen_assets.py; fi'
+        )
+        recipe = replace(recipe, download, cached)
+        changes.append("Allow a read-only, content-verified RoboCasa asset cache")
+    elif environment == "liberopro":
+        recipe = replace(
+            recipe,
+            "/app/libero-pro/libero/libero/bddl_files",
+            f"{LIBEROPRO_ASSETS}/bddl_files",
+        )
+        recipe = replace(
+            recipe,
+            "/app/libero-pro/libero/libero/init_files",
+            f"{LIBEROPRO_ASSETS}/init_files",
+        )
+        script = shlex.quote(f"exec({LIBEROPRO_ASSET_SCRIPT!r})")
+        recipe += (
+            "\nARG LIBEROPRO_ASSETS_SHA256\n"
+            f"RUN python -c {script} /opt/alphaapollo/asset-cache "
+            f'{LIBEROPRO_ASSETS} "$LIBEROPRO_ASSETS_SHA256"\n'
+            f"ENV ALPHAAPOLLO_LIBEROPRO_ASSETS={LIBEROPRO_ASSETS}\n"
+        )
+        changes.append("Install only LIBERO-Pro assets verified against the pinned HF tree")
     recipe = replace(
         recipe,
         "git fetch -q --depth 1 origin",
@@ -190,6 +359,19 @@ def render(checkout: Path, environment: str) -> tuple[str, list[str]]:
     recipe = replace(recipe, commands[0], "")
     sources = {**spec["sources"], "vla-evaluation-harness": "/workspace"}
     links = " && ".join(f"ln -s {path} {SOURCES}/{name}" for name, path in sources.items())
+    if environment == "robocasa":
+        openpi_client = (
+            "RUN uv pip install --no-cache-dir "
+            "'openpi-client @ git+https://github.com/robocasa-benchmark/openpi.git@"
+            f"{VERSIONS['robocasa-openpi']}"
+            "#subdirectory=packages/openpi-client' 'numpy==2.2.5'\n"
+        )
+    else:
+        openpi_client = (
+            "RUN uv pip install --no-cache-dir "
+            "'openpi-client @ git+https://github.com/Physical-Intelligence/openpi.git@"
+            f"{VERSIONS['openpi']}#subdirectory=packages/openpi-client'\n"
+        )
     recipe += (
         "\n# Thin AlphaApollo compatibility layer; upstream owns simulator dependencies.\n"
         "COPY . /workspace/\n"
@@ -199,10 +381,8 @@ def render(checkout: Path, environment: str) -> tuple[str, list[str]]:
         '"hydra-core>=1.3,<2" "omegaconf>=2.3,<3" "pyyaml>=6,<7" "pillow>=10,<12" '
         '"openai>=1.23.6,<3"\n'
         'RUN uv pip install --no-cache-dir "pyarrow>=15,<26"\n'
-        "RUN uv pip install --no-cache-dir "
-        f"'openpi-client @ git+https://github.com/robocasa-benchmark/openpi.git@{VERSIONS['robocasa-openpi']}"
-        "#subdirectory=packages/openpi-client' 'numpy==2.2.5'\n"
-        f"RUN mkdir -p {SOURCES} && {links}\n"
+        + openpi_client
+        + f"RUN mkdir -p {SOURCES} && {links}\n"
         f"ENV ALPHAAPOLLO_ROBOTICS_SOURCES={SOURCES} PYTHONPATH=/opt/alphaapollo "
         "PYTHONDONTWRITEBYTECODE=1\n"
         f"ENV LD_LIBRARY_PATH=/opt/conda/envs/{spec['conda']}/lib:${{LD_LIBRARY_PATH}}\n"
@@ -406,9 +586,11 @@ def build(args: argparse.Namespace) -> None:
     if mirror and args.engine != "podman":
         raise ValueError("--mirror is currently supported only by Podman builds")
     cache = getattr(args, "assets", None)
-    if cache is not None and (args.env != "robocasa" or args.engine != "podman"):
-        raise ValueError("--assets is supported only by RoboCasa Podman builds")
-    asset_record = assets(cache) if cache is not None else None
+    if cache is not None and (args.env not in {"robocasa", "liberopro"} or args.engine != "podman"):
+        raise ValueError("--assets is supported only by RoboCasa/LIBERO-Pro Podman builds")
+    if args.env == "liberopro" and cache is None:
+        raise ValueError("LIBERO-Pro builds require --assets with a prepared pinned snapshot")
+    asset_record = assets(cache, args.env) if cache is not None else None
     mirror_path, mirror_records = mirrors(mirror, directory, args.env) if mirror else (None, [])
     checkout = project() / "third_party/vla-evaluation-harness"
     check(checkout)
@@ -455,12 +637,15 @@ def build(args: argparse.Namespace) -> None:
             ]
         )
     if asset_record is not None:
+        asset_argument = (
+            "LIBEROPRO_ASSETS_SHA256" if args.env == "liberopro" else "ROBOCASA_ASSETS_SHA256"
+        )
         invocation.extend(
             [
                 "--volume",
                 f"{asset_record['path']}:/opt/alphaapollo/asset-cache:ro",
                 "--build-arg",
-                f"ROBOCASA_ASSETS_SHA256={asset_record['sha256']}",
+                f"{asset_argument}={asset_record['sha256']}",
             ]
         )
     for key, value in CATALOG[args.env]["pins"].items():
@@ -652,9 +837,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--mirror", help="Podman build-only bare Git mirrors under ROOT/builds/mirrors"
     )
-    parser.add_argument(
-        "--assets", help="RoboCasa Podman build-only absolute asset cache directory"
-    )
+    parser.add_argument("--assets", help="RoboCasa/LIBERO-Pro Podman build-only asset snapshot")
     values = list(sys.argv[1:] if argv is None else argv)
     separator = values.index("--") if "--" in values else len(values)
     args = parser.parse_args(values[:separator])

@@ -4,27 +4,6 @@ Third-party source dependencies are pinned and reviewed at the repository
 boundary. Do not modify code inside a submodule; update its recorded revision in
 a dedicated dependency change with licensing and regression evidence.
 
-## Official LIBERO
-
-- Path: `third_party/libero`
-- Upstream: `https://github.com/Lifelong-Robot-Learning/LIBERO.git`
-- Code license: MIT (`third_party/libero/LICENSE`)
-- Pinned revision: `8f1084e3132a39270c3a13ebe37270a43ece2a01`
-
-Initialize and verify the checkout from the repository root:
-
-```bash
-git submodule update --init --depth 1 third_party/libero
-test "$(git -C third_party/libero rev-parse HEAD)" = \
-  "8f1084e3132a39270c3a13ebe37270a43ece2a01"
-```
-
-The LIBERO simulator remains an optional robotics dependency. Its dedicated
-runtime environment must put this checkout on `PYTHONPATH`, provide a
-non-interactive `LIBERO_CONFIG_PATH`, and install the MuJoCo/robosuite stack.
-The submodule contains source and benchmark assets, not demonstration datasets.
-LIBERO-Pro remains a separate `rpent-liberopro==0.1.1` package dependency.
-
 ## Official OpenPI
 
 - `openpi/` pins Physical Intelligence's OpenPI at
@@ -51,13 +30,16 @@ LIBERO-Pro remains a separate `rpent-liberopro==0.1.1` package dependency.
   tail-truncation and streaming accumulation behavior to Python; no Pi runtime
   dependency is vendored.
 
-## VLA evaluation harness for RoboCasa
+## VLA evaluation harness for RoboCasa, LIBERO and LIBERO-Pro
 
 `vla-evaluation-harness` is pinned at
 `5cf77e86884d3efa2a398c55343338dd6701c748` from
 https://github.com/allenai/vla-evaluation-harness. Initialize it with
 `git submodule update --init third_party/vla-evaluation-harness`.
-RoboCasa reuses its benchmark and Dockerfile, with simulator sources installed
-inside the image. Keep the submodule clean; AlphaApollo protocol adaptation
-lives outside it. Existing benchmark submodules keep their original pins.
+All three benchmarks reuse its benchmark adapters and Dockerfiles, with pinned
+simulator sources installed inside separate images. Standard and Pro LIBERO use
+different images because both own the same Python import namespace. Host-side
+dataset preparation reads packaged task catalogs rather than simulator
+submodules. Keep the harness submodule clean; AlphaApollo protocol adaptation
+lives outside it.
 See [integration boundaries](../docs/environments/robotics-harness.md).
