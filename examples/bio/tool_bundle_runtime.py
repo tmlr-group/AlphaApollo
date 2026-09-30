@@ -17,6 +17,7 @@ from alphaapollo.common.execution.tools.bio import (
 from alphaapollo.common.execution.tools.bio.analysis_sandbox import ANALYSIS_TOOL_IDS
 from alphaapollo.common.execution.tools.bio.retrieval import EvidenceSnapshot
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.bridge.mcp_config import BRIDGE_SERVER_NAME
 from alphaapollo.workflows.config import ResourceConfig
 from alphaapollo.workflows.data import IncrementalWorkflowRecorder
 from alphaapollo.workflows.records import StepResult
@@ -142,6 +143,17 @@ def run_tool_bundle_episode(
     """
 
     bundle = check_config(config_path)
+    session_options = {"timeout_s": 600.0}
+    if agent == "claude_code":
+        # Enable only the task's MCP tools; native tools and inherited settings
+        # are disabled by the canonical Environment-backed session composer.
+        session_options.update(
+            safe_mode=False,
+            extra_args=(
+                "--allowedTools",
+                *(f"mcp__{BRIDGE_SERVER_NAME}__{tool}" for tool in bundle.effective_tool_ids),
+            ),
+        )
     resource = ResourceConfig(
         type="external",
         options={
@@ -149,7 +161,7 @@ def run_tool_bundle_episode(
             "model": model,
             "workspace_root": str(run_root / "workspace"),
             "keep_workspaces": True,
-            "session": {"timeout_s": 600.0},
+            "session": session_options,
         },
     )
     validate_external_runtime_config(
