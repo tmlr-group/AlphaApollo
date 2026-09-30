@@ -53,3 +53,26 @@ Robotics emits its own `RoboticsRecord` envelope at result schema version 8. Its
 Episode readback can relocate evidence only through its explicit read-only relocation contract; resume remains strict. Reports retain rejected/missing evidence and undefined rates. Memory learns only from the durable episode outcome after persistence, and read-only diagnostics never settle pending writes. Partial construction, cancellation and normal completion unwind run-owned resources; stages cannot close shared policy/backend ownership.
 
 Live benchmark quality and checkpoint qualification are separate from regression success. Native LIBERO smoke tests exercise reset/actions/cleanup; mocked policy and external-agent fixtures do not establish RoboCasa/RoboDojo or model performance.
+
+## Validation of the application migration (2026-10-01)
+
+Production code is `48793d5e`; full CPU candidate `ac30cfd7` additionally scopes a fake-backend bridge fixture to supported tools. Merge `c11db31e` preserves concurrent PR update `c1c8bdbd` and adds its body-control regression; production code and examples are identical to the full-suite candidate. Latest integrated main is `d10ccafb`, demo/robotics is `4d8f0c80`. The VERL pin and other gitlinks are unchanged by this follow-up.
+
+Manual checks used macOS Python 3.14.6 locally and the existing Python 3.11.14 dev/Bio/harness and native environments on A100. The server snapshot matched all 1,470 candidate source files by SHA-256; pinned harness/OpenPI dependencies were verified. CPU tests disabled CUDA. Native tests used LIBERO/EGL and a local MCP service with scripted model/policy output.
+
+| Check | Result |
+| --- | --- |
+| `python -m pytest -q -ra --tb=short -p no:cacheprovider --ignore=tests/learning tests` | 5,534 passed, 86 skipped; 245.48 s, A100 |
+| `ALPHAAPOLLO_RUN_LIBERO_WORKFLOW_SMOKE=1 ALPHAAPOLLO_RUN_LIBERO_MCP_SMOKE=1 python -m pytest -q -ra tests/workflows/test_robotics_mcp_actions.py tests/workflows/test_robotics_workflow_libero.py tests/common/execution/robotics/test_libero_protocol.py` | 18 passed; 128.81 s, A100 native |
+| `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=third_party/vla-evaluation-harness/src python -m pytest -q --tb=short -p no:cacheprovider --import-mode=importlib tests/workflows tests/examples/robotics tests/reasoning/robotics tests/common/execution/robotics tests/common/execution/tools tests/common/environment tests/common/generation/vla --ignore=tests/common/execution/tools/bio` | 2,796 passed, 233 skipped; 67.93 s, local |
+| `python -m pytest -q --tb=short -p no:cacheprovider --import-mode=importlib tests/reasoning/runtime/test_external_bridge.py tests/reasoning/runtime/test_gpt6_review_episode.py` | 50 passed, 4 skipped; 5.61 s, local |
+| `python -m pytest -q tests/common/execution/robotics/test_control_body.py` after concurrent merge | 14 passed; 0.41 s, local |
+| `ruff check alphaapollo tests examples/robotics` and `ruff format --check alphaapollo tests examples/robotics` | Passed; 835 Python files |
+| `python -m alphaapollo._schema_export` | Passed; no generated changes |
+| `python -m compileall -q alphaapollo tests` | Passed |
+| `python -m pip wheel --no-deps --no-build-isolation .` and isolated extracted-wheel CLI/config/result/profile smoke | Passed |
+| `git diff --check origin/main HEAD`; main/demo ancestry and gitlink checks | Passed |
+
+Counts from overlapping suites must not be added. CPU skips require optional packages/data, live external agents/services, containers or native integrations; the four opt-in LIBERO/MCP cases passed in the native run. Local socket tests required execution outside the network-restricted sandbox. Earlier failures in `--set` migration, reviewed-body session ownership and stale bridge-fixture grants were corrected before the final results above.
+
+Not rerun: Learning/distributed training, real RoboCasa/RoboDojo simulation, live model quality or formal checkpoint qualification. Native smoke validates transport, reset, actions, evidence and cleanup rather than benchmark performance. Historical checkpoint counts apply only to their documented revisions.
