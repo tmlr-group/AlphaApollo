@@ -999,12 +999,24 @@ class BioScientificToolExecutor:
         result = body.get("result")
         if not isinstance(result, Mapping):
             raise ValueError("retrieval sandbox response has no typed result")
+        expected_binding = {
+            "provider": sandbox.provider,
+            "snapshot_revision": sandbox.snapshot_revision,
+            "snapshot_digest": sandbox.snapshot_artifact.hash,
+            "query_digest": sandbox.query_digest,
+            "max_records_per_candidate": parsed.max_records_per_candidate,
+        }
+        if any(result.get(key) != value for key, value in expected_binding.items()):
+            return self._error(request, "backend_failure", exit_code=1)
         _ensure_no_host_paths(result, path=f"$.{RETRIEVAL_TOOL_ID}")
-        self._require_retrieval_coverage(
-            result,
-            candidate_ids=tuple(parsed.candidate_ids),
-            evidence_kinds=tuple(parsed.evidence_kinds),
-        )
+        try:
+            self._require_retrieval_coverage(
+                result,
+                candidate_ids=tuple(parsed.candidate_ids),
+                evidence_kinds=tuple(parsed.evidence_kinds),
+            )
+        except ValueError:
+            return self._error(request, "backend_failure", exit_code=1)
         receipt = BioSandboxReceipt.model_validate(body.get("sandbox_receipt"))
         evidence_id = body.get("evidence_artifact_id")
         evidence_ref = next((ref for ref in response.artifacts if ref.id == evidence_id), None)

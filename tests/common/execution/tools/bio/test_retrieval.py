@@ -733,6 +733,25 @@ def test_a_corrupt_snapshot_is_a_backend_failure_not_a_no_match(tmp_path: Path) 
     assert response.stdout == ""
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("provider", "wrong-provider"),
+        ("snapshot_revision", "wrong-revision"),
+        ("snapshot_digest", "wrong-digest"),
+        ("query_digest", "wrong-query"),
+        ("max_records_per_candidate", 20),
+    ],
+)
+def test_backend_cannot_relabel_the_bound_request(tmp_path, monkeypatch, field, value):
+    fixture = _model_setup(tmp_path)
+    original = fixture.backend._run
+    monkeypatch.setattr(fixture.backend, "_run", lambda request: original(request) | {field: value})
+    response = _call(fixture, {"candidate_ids": ["PERT_A"], "evidence_kinds": ["gene"]})
+    assert _error_code(response) == "backend_failure"
+    assert response.stdout == ""
+
+
 def test_a_backend_that_fails_returns_a_typed_error(tmp_path: Path) -> None:
     fixture = _model_setup(tmp_path, fail=True)
 
