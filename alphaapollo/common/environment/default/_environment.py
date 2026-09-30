@@ -31,7 +31,11 @@ from alphaapollo.common.environment.default.outcome import (
     _runtime_tool_metadata,
     _tool_validity,
 )
-from alphaapollo.common.environment.default.projection import FEEDBACK_MODES, FeedbackMode
+from alphaapollo.common.environment.default.projection import (
+    FEEDBACK_MODES,
+    MAX_OBSERVATION_STREAM_BYTES,
+    FeedbackMode,
+)
 from alphaapollo.common.execution import ToolError
 from alphaapollo.common.execution.workspace import WorkspaceLease, WorkspaceProvider
 from alphaapollo.common.grader import (
@@ -75,7 +79,7 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         workspace_provider: WorkspaceProvider | None = None,
         feedback_mode: FeedbackMode = "differentiated",
         grader_id: str | None = None,
-        max_observation_stream_bytes: int = 1024,
+        max_observation_stream_bytes: int = MAX_OBSERVATION_STREAM_BYTES,
     ) -> None:
         if max_steps is not None and (
             isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1

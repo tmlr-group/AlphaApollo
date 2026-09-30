@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -29,6 +30,46 @@ def test_malformed_yaml_returns_failure_without_private_paths(tmp_path, capsys):
     report = capsys.readouterr().out
     assert json.loads(report)["status"] == "configuration_failed"
     assert str(tmp_path) not in report
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_model_cli_requires_complete_model_visible_science(
+    tmp_path, capsys, monkeypatch, truncated
+):
+    from examples.bio import tool_bundle_runtime
+
+    config = tmp_path / "bundle.json"
+    config.write_text(json.dumps(config_payload()))
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("Use the granted tools.")
+    science = json.dumps({"result": {"record_count": 0}})
+    payload = {"stdout": science, "exit_code": 0, "tool_id": "bio_retrieve"}
+    visible = dict(payload, stdout="truncated" if truncated else science)
+    transition = SimpleNamespace(
+        metadata={"tool_response": payload},
+        observation="<tool_response>\n" + json.dumps(visible) + "\n</tool_response>",
+    )
+    result = SimpleNamespace(
+        termination_reason="final", turns=[SimpleNamespace(environment_transition=transition)]
+    )
+    monkeypatch.setattr(tool_bundle_runtime, "run_tool_bundle_episode", lambda *_a, **_k: result)
+    assert main(
+        [
+            "--run-model",
+            str(config),
+            "--run-dir",
+            str(tmp_path / "run"),
+            "--agent",
+            "claude_code",
+            "--model",
+            "test",
+            "--prompt-file",
+            str(prompt),
+        ]
+    ) == (2 if truncated else 0)
+    assert json.loads(capsys.readouterr().out)["status"] == (
+        "model_execution_failed" if truncated else "model_execution_passed"
+    )
 
 
 def test_preflight_verifies_relative_bytes_and_reports_its_limit(tmp_path, capsys):

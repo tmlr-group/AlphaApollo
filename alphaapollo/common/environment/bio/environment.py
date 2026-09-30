@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from alphaapollo.common.environment import DefaultEnvironment, ExecutorToolBridge
+from alphaapollo.common.environment.default import MAX_OBSERVATION_STREAM_BYTES
 from alphaapollo.common.execution.tools.bio import BioScientificToolExecutor
 
 
@@ -32,7 +33,7 @@ def build_bio_environment(
     max_tool_calls: int | None = None,
     max_steps: int | None = None,
     tool_timeout_s: float | None = None,
-    max_observation_stream_bytes: int = 1024,
+    max_observation_stream_bytes: int = MAX_OBSERVATION_STREAM_BYTES,
 ) -> DefaultEnvironment:
     """Compose one STATE-based evolution turn with shared environment policy."""
 

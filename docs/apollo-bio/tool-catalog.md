@@ -12,6 +12,42 @@ Apollo runs upstream libraries as fixed, task-bound backends. It does not expose
 
 Public tool IDs name biological tasks, not packages. The catalog keeps four decisions apart: task, backend, execution class, and replay profile. A package may add or replace a backend without changing the model request.
 
+## Phase-A engineering readiness (2026-09-30)
+
+Tracked by #507 and PR #590; owner: @ZYM66. These results cover the opt-in bundle,
+not registered evaluation grants. `Passed (constructed)` is execution evidence,
+not admission of a biological task or proof of scientific understanding.
+
+| Required tool | Native reference | Actual image | Two-run scientific replay | Captured task | Real model call | Release status |
+| --- | --- | --- | --- | --- | --- | --- |
+| `response_matrix_inspect` | Passed (constructed) | Passed | Passed | Pending | Not run | Not ready |
+| `feature_lookup` | Passed (constructed) | Passed | Passed | Pending | Not run | Not ready |
+| `anndata_qc` | Passed (constructed) | Passed | Passed | Pending | Not run | Not ready |
+| `differential_expression` | Passed (constructed) | Passed | Passed | Pending | Not run | Not ready |
+| `pathway_enrich` | Passed (constructed, same-run DE) | Passed | Passed | Pending | Not run | Not ready |
+| `bio_retrieve` | Passed (constructed); captured component evidence in #320 | Passed | Passed | Bundle capture pending | Not run | Not ready |
+
+Actual-image checks ran on a rootless Linux deployment at implementation revision
+`6f7270c1`: six tools executed twice, followed by direct NumPy/Scanpy/SciPy reference
+comparisons (numeric `rtol=1e-6`, `atol=1e-8`). The check passed in 34.71 seconds;
+an earlier run passed in 35.41 seconds. Both used explicitly constructed inputs.
+The test retains original observations/receipts/artifacts and writes `checks.json`.
+Reproduce with `tests/examples/bio/test_tool_bundle_real.py` and the instructions in
+[the Bio example README](../../examples/bio/README.md#build-and-verify-without-a-model).
+
+- Analysis image: `sha256:45bafc0c84f13f194b2f8c26520645fc8ec83e767b51f1b49518b27335fa7732`.
+- Retrieval image: `sha256:1280067a8a05cbefec589c00947baeb94143f6a5dd9243e4b468d49275bf442b`.
+- Deployment: isolated Podman 5.8.0, matching crun/conmon, file locking, unchanged
+  networkless sandbox profile. No containers remained after the first acceptance run.
+- Real-model calls were deferred at the user's request. No approved retained STATE
+  capture was located in the scoped project trees; constructed bytes are not substituted
+  for that gate. The documented `BIO_TOOL_BUNDLE_CONFIG` input supports a later capture.
+
+Phases B–F remain deferred under @ZYM66: each needs a task, accepted source/reference,
+recipe, dependency/license disposition, and its own evidence before implementation.
+Chemistry remains outside the six-tool first-release requirement. The research-protocol
+lane is separate; neither this table nor a tool execution grants scored evaluation use.
+
 ## 1. Upstream capability review
 
 - [Scanpy](https://github.com/scverse/scanpy) exposes APIs for preprocessing, QC, dimensionality reduction, neighborhood graphs, Leiden clustering, marker discovery, gene-set scoring, label ingestion, PAGA, and diffusion pseudotime. Its official [tool API](https://scanpy.readthedocs.io/en/latest/api/tools.html) defines the main deterministic backend reference.

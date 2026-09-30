@@ -64,12 +64,20 @@ def main(argv: list[str] | None = None) -> int:
                 metadata = turn.environment_transition.metadata
                 response = metadata.get("tool_response")
                 if isinstance(response, Mapping) and response.get("exit_code") == 0:
+                    observation = turn.environment_transition.observation
+                    text = observation if isinstance(observation, str) else observation.content
+                    prefix, suffix = "<tool_response>\n", "\n</tool_response>"
+                    if not text.startswith(prefix) or not text.endswith(suffix):
+                        raise ValueError("successful tool call has no model-visible JSON payload")
+                    visible = json.loads(text[len(prefix) : -len(suffix)])
+                    if json.loads(visible["stdout"]) != json.loads(response["stdout"]):
+                        raise ValueError("model-visible scientific content differs from execution")
                     successful.add(response.get("tool_id"))
             passed = (
                 result.termination_reason == "final"
                 and set(bundle.effective_tool_ids) <= successful
             )
-        except (OSError, ValueError, RuntimeError, yaml.YAMLError) as exc:
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, yaml.YAMLError) as exc:
             print(
                 json.dumps({"status": "model_execution_failed", "error_type": type(exc).__name__})
             )
@@ -91,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             report = run_replay_check(args.check_tools, args.run_dir)
-        except (OSError, ValueError, RuntimeError, yaml.YAMLError) as exc:
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, yaml.YAMLError) as exc:
             print(
                 json.dumps({"status": "execution_replay_failed", "error_type": type(exc).__name__})
             )
@@ -104,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         bundle = check_config(args.check_config)
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
         # Keep trusted paths out of the public report, including exception strings.
         print(json.dumps({"status": "configuration_failed", "error_type": type(exc).__name__}))
         return 2
