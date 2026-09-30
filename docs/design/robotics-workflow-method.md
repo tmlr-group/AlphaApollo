@@ -264,3 +264,66 @@ launcher check also overlaps the core count. The Learning skip is the optional
 `megatron.bridge` converter. Real RoboCasa simulation, live model-quality runs,
 a new wheel build and distributed GPU training were not repeated for these
 review fixes.
+
+
+## Math, Bio and robotics integration with main (2026-09-30)
+
+Tested code revision: `6f29e8e5`, merging PR head `4a731c03` with main
+`d10ccafb`. This resolves the 19 conflicting files while retaining main's Math
+`final_response_with_tools` mode, Runtime-owned tool endpoint, raw/guided MCP
+feedback, cancellation, cumulative Codex token deltas and partial-usage evidence.
+The robotics dynamic catalog, multimodal observations, confined Environment
+lifecycle and post-termination cancellation remain active. Tool grants resolved
+during composition now reach the tool-endpoint factory, including every public
+Math tool. The pending architecture proposals in the PR discussion are not
+implemented by this merge.
+
+The A100 staging directory received 1,410 tracked regular files. SHA-256 checks
+confirmed their identity before testing; the only subsequent non-documentation
+change was the separately validated robotics lock metadata. It adds main's
+AnyIO requirements without changing any of the 103 locked package versions or
+sources. The staging Git index records the merged gitlinks; the four reused
+robotics dependencies were checked against those pins. The merge preserves
+main's newer verl pin rather than restoring the older robotics baseline.
+
+| Command / check | Observed result |
+| --- | --- |
+| `python -m pytest -q -ra --tb=short -p no:cacheprovider --ignore=tests/learning tests` | 5,468 passed, 62 skipped; 257.15 s, A100 Python 3.11.14 with CUDA disabled. Includes Math, Bio and robotics plus shared Runtime, MCP, Workflow, evidence and cleanup contracts. |
+| `ALPHAAPOLLO_RUN_LIBERO_WORKFLOW_SMOKE=1 ALPHAAPOLLO_RUN_LIBERO_MCP_SMOKE=1 python -m pytest -q -ra --tb=short -p no:cacheprovider tests/workflows/test_robotics_mcp_actions.py tests/workflows/test_robotics_workflow_libero.py` | 15 passed; 57.13 s, A100 locked robotics environment with EGL. Four cases use real LIBERO; two of those use the local MCP action service. Outputs remain scripted. |
+| Local focused compatibility command below | 164 passed, 61 skipped. Checks resolved tool grants, MCP endpoints, raw/guided feedback and external-verifier integration. 57 skips require local SkyDiscover; four require opt-in live containers. |
+| `ruff check alphaapollo tests requirements demo` | Passed. |
+| `ruff format --check alphaapollo tests requirements demo` | Passed; 808 Python files. |
+| `python -m alphaapollo._schema_export` | Passed; no generated changes. |
+| `python -m compileall -q alphaapollo tests` | Passed. |
+| `uv lock --offline --project requirements/robotics --check` | Passed on A100; 103 packages. |
+| `git diff --check` and `git diff --cached --check` before commit | Passed. |
+
+```bash
+python -m pytest -q -ra --tb=short --maxfail=5 --import-mode=importlib \
+  tests/workflows/resources/test_math_tool_compatibility.py \
+  tests/workflows/test_external_verifier_compatibility.py \
+  tests/workflows/memory/test_math_external_tools.py \
+  tests/common/execution/tools/test_mcp.py \
+  tests/workflows/resources/test_runtime_resolution.py
+```
+
+A larger local Python 3.14 run returned 3,337 passed, 288 skipped and five
+failures. Three Math assertions (deep-JSON rejection twice and exact Steiner
+floating-point equality) reproduce on main. One robotics failure requires the
+locally absent VLA harness. One MCP partial-input shutdown timed out: six
+subsequent runs of the four lifecycle tests passed on the integrated version;
+main failed once across the same six runs. The A100 Python 3.11 full run passes
+all of these tests. These observations are recorded rather than changing
+unrelated baseline behavior or relaxing assertions.
+
+The 62 core skips include optional Bio RDKit chemistry, Math Regina, external
+benchmark/data assets, model-backed CLI runs, real Podman cases, Node/TypeScript
+support, optional optimization/memory packages and platform-specific cases.
+The four LIBERO skips are covered separately; core and native counts overlap.
+Five OpenPI launcher cases require initialized submodules, while this staging
+checkout uses verified dependency symlinks. The current A100 user has rootless
+Podman but no cached container images, so real Math container execution was not
+qualified. No live model-quality, real RoboCasa simulator, wheel build or
+Learning/distributed-training run was performed for this integration. Earlier
+Learning results above apply to their recorded revisions, not the newer verl
+pin in this merge.
