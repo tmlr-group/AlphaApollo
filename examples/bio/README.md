@@ -138,6 +138,23 @@ The builder returns PubMed bibliographic metadata, not abstracts or full text.
 Malformed identifiers, failed summaries, and invalid snapshot field types are errors,
 not evidence. The broader six-tool integration is tracked separately in #507.
 
+For real-image acceptance, set `BIO_RETRIEVAL_IMAGE` to the built digest reference
+and run `python -m pytest -q tests/common/execution/tools/bio/test_retrieval.py`.
+This includes two native-content comparisons and three corrupt-capture cases.
+
+On the tested Ubuntu 22.04 rootless deployment, system Podman 3.4.4 lacks the
+container `ImageDigest` inspection field used by the shared backend. An isolated
+Podman 5.8.0 installation supplies that interface. Its shared-memory locking path
+stalled during exec cleanup on that host; a fresh isolated store using
+`[engine] lock_type = "file"` in a scoped `CONTAINERS_CONF` resolved the stall.
+The tested configuration uses `cgroup_manager = "cgroupfs"`, `events_logger = "file"`,
+and the matching distribution's crun/conmon binaries. It retains the canonical
+no-network, capability, memory, and process limits; no timeout increase is needed.
+Use separate storage/runroot/tmp directories for such a deployment test. Do not
+switch an existing store's lock type without following the
+[Podman configuration instructions](https://github.com/containers/common/blob/main/docs/containers.conf.5.md)
+or change the shared system installation for this test.
+
 Both the Apollo loop and VC-only baseline run STATE through the Bio VC runtime. Inputs
 are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
 and the complete baked model identity is reverified inside the container before
