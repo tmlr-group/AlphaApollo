@@ -63,7 +63,11 @@ class AdaptiveVCBudget:
             raise ValueError("total_candidate_cells cannot cover scout plus one batch per round")
         if cells_per_candidate > self.max_cells_per_candidate:
             raise ValueError("max_cells_per_candidate cannot cover one inference quantum")
-        remaining_capacity = len(candidates) * (self.max_cells_per_candidate - cells_per_candidate)
+        remaining_capacity = (
+            len(candidates)
+            * ((self.max_cells_per_candidate - cells_per_candidate) // cells_per_candidate)
+            * cells_per_candidate
+        )
         if remaining_capacity < required_followups * cells_per_candidate:
             raise ValueError("per-candidate caps cannot cover one batch per Agent round")
 
@@ -226,6 +230,14 @@ class AdaptiveVCBudgetLedger:
                     "sampled_cells": len(values) * self._quantum,
                 }
         used = self._used_cells(calls)
+        remaining_cells = self._budget.total_candidate_cells - used
+        remaining_calls = self._budget.max_state_calls - len(calls)
+        charged = self._candidate_cells(calls)
+        capacity = {
+            candidate: self._budget.max_cells_per_candidate - charged[candidate]
+            for candidate in self._candidates
+        }
+        eligible = [candidate for candidate, cells in capacity.items() if cells >= self._quantum]
         return {
             "schema_version": 1,
             "evidence": evidence,
@@ -233,10 +245,15 @@ class AdaptiveVCBudgetLedger:
             "budget": {
                 "cells_per_candidate_per_call": self._quantum,
                 "used_candidate_cells": used,
-                "remaining_candidate_cells": self._budget.total_candidate_cells - used,
+                "remaining_candidate_cells": remaining_cells,
                 "used_state_calls": len(calls),
-                "remaining_state_calls": self._budget.max_state_calls - len(calls),
+                "remaining_state_calls": remaining_calls,
                 "max_cells_per_candidate": self._budget.max_cells_per_candidate,
+                "remaining_cells_by_candidate": capacity,
+                "eligible_candidate_ids": eligible,
+                "max_candidates_next_call": min(len(eligible), remaining_cells // self._quantum)
+                if remaining_calls > 0
+                else 0,
             },
         }
 

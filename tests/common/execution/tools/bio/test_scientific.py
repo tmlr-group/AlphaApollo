@@ -107,6 +107,74 @@ def test_specs_are_strict_apollo_bio_catalog_without_test_evaluator() -> None:
     )
 
 
+@pytest.mark.parametrize("question", [None, "Does the boundary change under another seed?", "   "])
+def test_state_question_is_recorded_and_validated_before_inference(tmp_path, question):
+    store, _, state, _, executor, context = _setup(tmp_path)
+    arguments = {"candidate_ids": ["G1", "G2"]}
+    if question is not None:
+        arguments["question"] = question
+    response = executor.execute(_request("state_predict", arguments), context)
+    if question == "   ":
+        assert response.exit_code != 0
+        assert not state.calls
+    else:
+        body = _stdout(response)
+        assert body["result"].get("experiment_question") == question
+        manifest = json.loads(store.get(response.artifacts[0]))
+        assert manifest["data"].get("experiment_question") == question
+
+
+@pytest.mark.parametrize("retain_counts", [True, False])
+def test_captured_coverage_counts_all_candidates_and_keeps_unknown_counts_absent(
+    tmp_path, retain_counts
+):
+    captured = json.loads(
+        (Path(__file__).parent / "fixtures/k562_adaptive_coverage.json").read_text()
+    )
+    cumulative = captured["cumulative_evidence"]
+    if not retain_counts:
+        cumulative = {gene: {} for gene in cumulative}
+    store, basal, state, validator, _, context = _setup(tmp_path)
+    executor = BioScientificToolExecutor(
+        artifact_store=store,
+        state_predictor=state,
+        benchmark_validator=validator,
+        state_revision="captured",
+        benchmark_revision="unused",
+        state_basal_artifact=basal,
+        frozen_candidate_ids=tuple(cumulative),
+    )
+    ref = store.ref(
+        store.put(
+            json.dumps(
+                {
+                    "kind": "state_response",
+                    "data": {
+                        "effects": captured["effects"],
+                        "cumulative_evidence": cumulative,
+                    },
+                }
+            ).encode(),
+            type_=STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE,
+            created_by="captured-fixture",
+        )
+    )
+    executor.grant_artifact(ref)
+    body = _stdout(
+        executor.execute(
+            _request("response_analyze", {"response_artifact_id": ref.id}),
+            context,
+        )
+    )
+    assert body["result"]["coverage"] == {
+        "frozen_candidate_count": 76,
+        "latest_candidate_count": 20,
+        "cumulative_candidate_count": 76,
+        "single_observation_candidate_count": 56 if retain_counts else None,
+        "repeated_candidate_count": 20 if retain_counts else None,
+    }
+
+
 def test_state_analysis_ranking_and_validation_are_artifact_backed(tmp_path) -> None:
     store, basal_ref, state, validator, executor, context = _setup(tmp_path)
 

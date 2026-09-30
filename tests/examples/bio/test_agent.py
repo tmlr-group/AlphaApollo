@@ -433,6 +433,63 @@ def test_yaml_prompts_reach_the_external_agent(tmp_path: Path) -> None:
     assert "The aggregate metric is meaningful only" not in tasks[0].prompt
 
 
+@pytest.mark.parametrize(
+    "refs,tool_id,error",
+    [
+        (["scout"], None, None),
+        (["analysis"], "response_analyze", None),
+        ([], None, "must cite"),
+        (["invented"], None, "unavailable artifacts"),
+        (["analysis"], "not_granted", "unavailable artifacts"),
+        (["scout", "scout"], None, "invalid schema"),
+    ],
+)
+def test_proposal_citations_are_bound_to_visible_evidence(tmp_path, refs, tool_id, error):
+    traces = []
+    tasks = []
+
+    class CaptureSession(FakeExternalSession):
+        def run(self, task, *, workspace):
+            tasks.append(task)
+            return super().run(task, workspace=workspace)
+
+    runtime = ExternalAgentRuntime(
+        lambda: CaptureSession(
+            answer=json.dumps(
+                {"ranking": ["G1", "G2"], "rationale": "retain order", "evidence_refs": refs}
+            ),
+            tool_id=tool_id,
+            tool_result=json.dumps({"artifact": {"id": "analysis"}}),
+        ),
+        agent="fake-scientist",
+        model="fake-model",
+        workspace_root=tmp_path,
+    )
+    proposer = ExternalAgentRankingProposer(
+        runtime,
+        candidates=("G1", "G2"),
+        tool_ids=("response_analyze",),
+        require_tool_use=False,
+        require_evidence_refs=True,
+        trace_sink=traces.append,
+    )
+    context = ProposalContext(
+        accepted_head=RankingStrategy(strategy_id="seed", ranking=("G1", "G2"), revision=0),
+        gold_free_artifact_refs=("scout",),
+    )
+    try:
+        if error:
+            with pytest.raises(ValueError, match=error):
+                proposer(context)
+            assert not traces
+        else:
+            proposer(context)
+            assert traces[0].cited_artifact_refs == tuple(refs)
+            assert "evidence_refs must be a non-empty JSON array" in tasks[0].prompt
+    finally:
+        runtime.close()
+
+
 def test_external_agent_proposer_records_only_granted_tool_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

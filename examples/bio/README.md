@@ -301,6 +301,42 @@ The executor receives both the scout manifest and matrix grants, allowing analys
 before the first Agent-selected STATE call. All inference failures remain charged;
 an incomplete/failed STATE episode is not sent to the evaluator.
 
+### Adaptive Agent decisions
+
+The Agent owns the tool loop: read the task and scout, choose a question and action,
+inspect the response, then continue or answer. It may use analysis before or after
+STATE. There is no required sequence of tools. Hidden evaluation runs after its final
+answer and never supplies feedback during this evidence-only episode.
+
+The default window is 64 cells per candidate. The default per-candidate cap is now
+256, leaving room for the scout and three follow-ups; the total cell budget still
+limits allocations. `vc_evidence.budget` and STATE `remaining_budget` expose
+`remaining_cells_by_candidate`, `eligible_candidate_ids`, and `max_candidates_next_call`.
+A zero maximum means no further batch is affordable, even if call slots remain.
+
+For an important STATE experiment, supply a concise `question`. The response manifest
+and trajectory retain it. Omission remains supported by legacy callers. Analysis of
+the same predicted matrix shares its evidence source; it is not a second biological
+observation. Enable the task-bound analysis tools above when their image and reference
+bindings are ready. Broader tool delivery remains tracked in
+[PR #590](https://github.com/tmlr-group/AlphaApollo/pull/590).
+
+Adaptive answers contain `ranking`, `rationale`, and a non-empty `evidence_refs` array.
+Cite artifact IDs next to the conclusions they support, explain conflicts and why
+investigation stopped. The coordinator rejects missing, duplicate, or unavailable
+IDs. Reports retain `cited_artifact_refs` separately from all returned artifacts.
+This checks evidence availability, **not** whether every interpretation is correct.
+`response_analyze` also reports full cumulative coverage and the counts of candidates
+with one or repeated observations. Missing observation counts remain null. A batch
+shift in resampled candidates does not establish the behavior of untested candidates.
+Legacy/fixed and Agent-only callers may omit citations. Adaptive report version 5
+adds these citation records; the stored budget ledger remains version 1 because the
+new capacity fields are derived, not persisted.
+
+Compare allocation policies under one frozen scorer and maximum cell budget. A
+same-evidence automatic ranking measures reranking only; it does not isolate allocation
+benefits. Record actual cells, early stops, failures and independent policy arms.
+
 ### Agent-only solution completion
 
 `examples/bio/configs/agent_only.yaml` is the separate public-task entry point:

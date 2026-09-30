@@ -40,6 +40,14 @@ class _AgentProposal(BaseModel):
     ranking: tuple[str, ...]
     rationale: str
     scratchpad: str | None = None
+    evidence_refs: tuple[str, ...] = ()
+
+    @field_validator("evidence_refs")
+    @classmethod
+    def _valid_evidence_refs(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)) or any(not ref.strip() for ref in value):
+            raise ValueError("evidence_refs must contain unique non-empty artifact IDs")
+        return value
 
     @field_validator("rationale", mode="before")
     @classmethod
@@ -86,6 +94,7 @@ class AgentProposalTrace:
     rationale: str
     tool_evidence: tuple[AgentToolEvidence, ...]
     termination_reason: str
+    cited_artifact_refs: tuple[str, ...] = ()
 
 
 def bio_external_runtime_config(
@@ -164,6 +173,7 @@ class ExternalAgentRankingProposer:
         aggregate_history_window: int | None = None,
         prompts: BioPromptConfig | None = None,
         require_tool_use: bool = True,
+        require_evidence_refs: bool = False,
         solution_only: bool = False,
         audit_directory: Path | None = None,
     ) -> None:
@@ -196,6 +206,7 @@ class ExternalAgentRankingProposer:
         if solution_only and "state_predict" in selected:
             raise ValueError("Agent-only solution mode cannot grant state_predict")
         self._require_tool_use = require_tool_use
+        self._require_evidence_refs = require_evidence_refs
         self._solution_only = solution_only
         self._task_prefix = task_prefix
         try:
@@ -271,6 +282,7 @@ class ExternalAgentRankingProposer:
             self._aggregate_history_window,
             prompts=self._prompts,
             solution_only=self._solution_only,
+            require_evidence_refs=self._require_evidence_refs,
         )
         if self._audit_directory is not None:
             self._audit_directory.mkdir(parents=True, exist_ok=True)
@@ -300,10 +312,6 @@ class ExternalAgentRankingProposer:
         if result.termination_reason != "final":
             raise RuntimeError("external agent did not complete a proposal")
         proposal = _parse_proposal(result.final_text, solution_only=self._solution_only)
-        if self._scratchpad_sink is not None:
-            if proposal.scratchpad is None:
-                raise ValueError("full memory profile requires a scratchpad in the proposal")
-            self._scratchpad_sink(proposal.scratchpad, result.task_id)
         if self._proposal_top_k is None:
             if len(proposal.ranking) != len(self._candidates) or set(proposal.ranking) != set(
                 self._candidates
@@ -331,6 +339,17 @@ class ExternalAgentRankingProposer:
                 )
             )
         )
+        if self._require_evidence_refs and not proposal.evidence_refs:
+            raise ValueError("external agent proposal must cite supporting evidence_refs")
+        unknown_refs = set(proposal.evidence_refs).difference(evidence_refs)
+        if unknown_refs:
+            raise ValueError(
+                f"external agent cited unavailable artifacts: {sorted(unknown_refs)!r}"
+            )
+        if self._scratchpad_sink is not None:
+            if proposal.scratchpad is None:
+                raise ValueError("full memory profile requires a scratchpad in the proposal")
+            self._scratchpad_sink(proposal.scratchpad, result.task_id)
         attempt_suffix = "" if context.attempt_index == 1 else f"-a{context.attempt_index}"
         strategy = RankingStrategy(
             strategy_id=f"{context.accepted_head.strategy_id}-r{revision}{attempt_suffix}",
@@ -348,6 +367,7 @@ class ExternalAgentRankingProposer:
                     rationale=strategy.rationale,
                     tool_evidence=evidence,
                     termination_reason=result.termination_reason,
+                    cited_artifact_refs=proposal.evidence_refs,
                 )
             )
         return strategy
@@ -420,6 +440,7 @@ def _proposal_prompt(
     *,
     prompts: BioPromptConfig | None = None,
     solution_only: bool = False,
+    require_evidence_refs: bool = False,
 ) -> str:
     prompts = prompts if prompts is not None else BioPromptConfig.from_mapping()
     history = context.aggregate_history
@@ -462,9 +483,18 @@ def _proposal_prompt(
     if not solution_only:
         output_contract += (
             " Return exactly one JSON object with keys ranking and rationale, "
-            "plus scratchpad when requested. scratchpad must be a JSON string, never an object. "
+            + ("and evidence_refs, " if require_evidence_refs else "")
+            + "plus scratchpad when requested. scratchpad must be a JSON string, never an object. "
             "rationale may be a string or a non-empty JSON object. "
             "Before submitting, check ranking length, uniqueness, and candidate membership."
+        )
+    if require_evidence_refs:
+        output_contract += (
+            " evidence_refs must be a non-empty JSON array of unique artifact IDs from "
+            "gold_free_artifact_refs or granted tool results. Cite those IDs in the rationale "
+            "beside the conclusions they support. Explain unresolved conflicts and "
+            "why you stopped. "
+            "An available artifact ID proves access, not the truth of your interpretation."
         )
     memory_contract = (
         "The reasoning_memory entries are coordinator-verified prior experiments. Treat each "

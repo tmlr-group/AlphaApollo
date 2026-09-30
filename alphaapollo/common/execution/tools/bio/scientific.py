@@ -61,6 +61,10 @@ class StatePredictInput(BaseModel):
     model_config = _STRICT
 
     candidate_ids: list[str] = Field(min_length=1)
+    question: str = Field(
+        default="",
+        description=("Brief question this candidate batch addresses; recorded with the response."),
+    )
 
 
 class ResponseAnalyzeInput(BaseModel):
@@ -180,7 +184,9 @@ _TOOL_DEFINITIONS = (
         "Obtain STATE responses for selected frozen candidates. Check execution_mode: "
         "fresh_inference runs the model; cached_response only reads existing predictions. "
         "Returns response_manifest_artifact_id for analysis, scores with score_direction, "
-        "and allocation/remaining_budget when inference is budgeted.",
+        "and allocation/remaining_budget when inference is budgeted. Supply a brief question "
+        "for the experiment. Respect eligible_candidate_ids and max_candidates_next_call; "
+        "a new forward tests sampling variation, not independent biological validity.",
         StatePredictInput,
     ),
     (
@@ -646,6 +652,8 @@ class BioScientificToolExecutor:
         self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
     ) -> ToolResponse:
         parsed = StatePredictInput.model_validate(arguments)
+        if parsed.question and not parsed.question.strip():
+            raise ValueError("STATE experiment question must contain non-whitespace text")
         if len(parsed.candidate_ids) != len(set(parsed.candidate_ids)):
             raise ValueError("candidate ids must be unique")
         if not set(parsed.candidate_ids).issubset(self._frozen_candidates):
@@ -674,6 +682,7 @@ class BioScientificToolExecutor:
             "predicted_cells_media_type",
             "response_manifest_artifact_id",
             "sandbox_receipt",
+            "experiment_question",
         }
         if reserved.intersection(result):
             raise ValueError("state predictor data contains executor-owned fields")
@@ -683,6 +692,8 @@ class BioScientificToolExecutor:
             predicted_cells_artifact_id=matrix_ref.id,
             predicted_cells_media_type=PREDICTED_CELLS_ARTIFACT_TYPE,
         )
+        if parsed.question:
+            result["experiment_question"] = parsed.question
         receipt = None
         if prediction.sandbox_receipt is not None:
             receipt = BioSandboxReceipt.model_validate(prediction.sandbox_receipt)
@@ -844,11 +855,36 @@ class BioScientificToolExecutor:
         ):
             if key in data:
                 analysis[key] = data[key]
+        cumulative = data.get("cumulative_evidence")
+        counts = (
+            [
+                row.get("observations") if isinstance(row, Mapping) else None
+                for row in cumulative.values()
+            ]
+            if isinstance(cumulative, Mapping)
+            else []
+        )
+        known_counts = bool(counts) and all(
+            isinstance(count, int) and not isinstance(count, bool) and count > 0 for count in counts
+        )
+        analysis["coverage"] = {
+            "frozen_candidate_count": len(self._frozen_candidates),
+            "latest_candidate_count": len(normalized),
+            "cumulative_candidate_count": len(cumulative)
+            if isinstance(cumulative, Mapping)
+            else None,
+            "single_observation_candidate_count": sum(count == 1 for count in counts)
+            if known_counts
+            else None,
+            "repeated_candidate_count": sum(count > 1 for count in counts)
+            if known_counts
+            else None,
+        }
         return self._store_result(
             request,
             context,
             kind="response_analysis",
-            revision="apollo-bio-response-analyze-v1",
+            revision="apollo-bio-response-analyze-v2",
             input_ids=(response_ref.id,),
             data=analysis,
         )

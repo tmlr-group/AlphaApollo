@@ -91,6 +91,57 @@ def test_budget_requires_one_unique_seed_per_call() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "total,cap,max_calls,expected",
+    [(40, 16, 3, 2), (23, 16, 3, 0), (40, 15, 3, 0), (40, 16, 1, 0)],
+)
+def test_snapshot_reports_affordable_batches_after_charged_scout(
+    tmp_path, total, cap, max_calls, expected
+):
+    budget = AdaptiveVCBudget(total, max_calls, cap, tuple(range(max_calls)), call_policy="up_to")
+    ledger = AdaptiveVCBudgetLedger(
+        tmp_path / "budget.json", budget=budget, candidates=("G1", "G2"), cells_per_candidate=8
+    )
+    ledger.initialize()
+    ledger.reserve("scout", ("G1", "G2"))
+    ledger.fail("scout")  # Failed/reserved work consumes capacity even without an observation.
+    visible = ledger.snapshot()["budget"]
+    assert visible["remaining_cells_by_candidate"] == {"G1": cap - 8, "G2": cap - 8}
+    assert visible["eligible_candidate_ids"] == (["G1", "G2"] if cap >= 16 else [])
+    assert visible["max_candidates_next_call"] == expected
+    if expected:
+        ledger.reserve("followup", ("G1", "G2")[:expected])
+    else:
+        with pytest.raises(RuntimeError, match="budget.*exhausted"):
+            ledger.reserve("followup", ("G1",))
+
+
+def test_exact_policy_cannot_pool_unusable_per_candidate_cell_remainders():
+    with pytest.raises(ValueError, match="per-candidate caps"):
+        AdaptiveVCBudget(100, 2, 15, (42, 43)).validate_episode(
+            candidates=("G1", "G2"), cells_per_candidate=8, state_rounds=2
+        )
+
+
+def test_packaged_budget_leaves_room_for_agent_selected_state(tmp_path):
+    import yaml
+
+    config = yaml.safe_load(Path("examples/bio/configs/gene_discovery.yaml").read_text())
+    raw = config["inference_budget"]
+    budget = AdaptiveVCBudget(**{**raw, "seed_schedule": tuple(raw["seed_schedule"])})
+    quantum = config["inputs"]["cells_per_perturbation"]
+    ledger = AdaptiveVCBudgetLedger(
+        tmp_path / "budget.json",
+        budget=budget,
+        candidates=("G1", "G2"),
+        cells_per_candidate=quantum,
+    )
+    ledger.initialize()
+    ledger.reserve("scout", ("G1", "G2"))
+    assert ledger.snapshot()["budget"]["max_candidates_next_call"] == 2
+    ledger.reserve("agent", ("G2",))
+
+
 def test_up_to_needs_only_scout_capacity_but_enforces_cell_budget(tmp_path):
     budget = AdaptiveVCBudget(16, 3, 8, (42, 43, 44), call_policy="up_to")
     budget.validate_episode(candidates=("G1", "G2"), cells_per_candidate=8, state_rounds=3)

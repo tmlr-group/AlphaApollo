@@ -763,7 +763,15 @@ def _run_adaptive_prepared_demo(
         ranking=seed.ranking,
         revision=0,
         rationale="VC scout effect descending; candidate id ascending for ties.",
-        state_evidence_refs=(scout_call["evidence_artifact_id"],),
+        state_evidence_refs=tuple(
+            ref
+            for ref in (
+                scout_call["evidence_artifact_id"],
+                scout_call["predicted_cells_artifact_id"],
+                scout_manifest_id,
+            )
+            if ref is not None
+        ),
     )
     strategies = [head]
     proposer = ExternalAgentRankingProposer(
@@ -773,6 +781,7 @@ def _run_adaptive_prepared_demo(
         task_prefix=f"perturbhd-{prepared.dataset_id}-adaptive-state",
         audit_directory=run_dir / "agent-audit",
         require_tool_use=False,
+        require_evidence_refs=True,
         prompts=prompts,
         task_context={
             "dataset": prepared.dataset_id,
@@ -792,7 +801,6 @@ def _run_adaptive_prepared_demo(
             else "global mean absolute expression change; not target-specific",
             "scout_response_manifest_artifact_id": scout_manifest_id,
             "state_rounds_total": rounds,
-            "state_rounds_remaining": rounds - len(ledger.snapshot()["calls"]),
             "state_call_policy": ledger.call_policy,
             "state_execution_mode": "fresh_inference",
             "input_summary": {
@@ -839,7 +847,7 @@ def _run_adaptive_prepared_demo(
     final_evaluation = compared["agent_adaptive"]
     initial_evaluation = compared["vc_scout"]
     payload = {
-        "schema_version": 4,
+        "schema_version": 5,
         "kind": "state_gene_discovery_demo",
         "run_id": f"gene-adaptive-{uuid.uuid4().hex[:10]}",
         "task": {
@@ -963,6 +971,7 @@ def _adaptive_round_records(
                 "status": "final" if metrics else "proposed",
                 "reason": "hidden evaluation" if metrics else "evaluation withheld",
                 "rationale": strategy.rationale,
+                "cited_artifact_refs": [] if trace is None else list(trace.cited_artifact_refs),
                 "ranking_top10": list(strategy.ranking[:10]),
                 "metrics": metrics,
                 "tool_evidence": []
@@ -972,6 +981,7 @@ def _adaptive_round_records(
                         "tool": item.tool_id,
                         "call_id": item.call_id,
                         "queried_candidates": list(item.arguments.get("candidate_ids", ())),
+                        "question": item.arguments.get("question"),
                         "artifact_refs": list(item.artifact_refs),
                         "top_effects": _top_effects(item.observation),
                         "proposal_effects": _proposal_effects(
