@@ -32,9 +32,17 @@ def test_malformed_yaml_returns_failure_without_private_paths(tmp_path, capsys):
     assert str(tmp_path) not in report
 
 
-@pytest.mark.parametrize("truncated", [False, True])
+@pytest.mark.parametrize(
+    ("truncated", "required_tools", "status"),
+    [
+        (False, ("bio_retrieve",), "model_execution_passed"),
+        (True, ("bio_retrieve",), "model_execution_failed"),
+        # The YAML has been narrowed after the invocation; its original grants win.
+        (False, ("bio_retrieve", "anndata_qc"), "model_execution_incomplete"),
+    ],
+)
 def test_model_cli_requires_complete_model_visible_science(
-    tmp_path, capsys, monkeypatch, truncated
+    tmp_path, capsys, monkeypatch, truncated, required_tools, status
 ):
     from examples.bio import tool_bundle_runtime
 
@@ -50,7 +58,9 @@ def test_model_cli_requires_complete_model_visible_science(
         observation="<tool_response>\n" + json.dumps(visible) + "\n</tool_response>",
     )
     result = SimpleNamespace(
-        termination_reason="final", turns=[SimpleNamespace(environment_transition=transition)]
+        termination_reason="final",
+        turns=[SimpleNamespace(environment_transition=transition)],
+        metadata={"effective_tool_ids": required_tools},
     )
     monkeypatch.setattr(tool_bundle_runtime, "run_tool_bundle_episode", lambda *_a, **_k: result)
     assert main(
@@ -66,10 +76,8 @@ def test_model_cli_requires_complete_model_visible_science(
             "--prompt-file",
             str(prompt),
         ]
-    ) == (2 if truncated else 0)
-    assert json.loads(capsys.readouterr().out)["status"] == (
-        "model_execution_failed" if truncated else "model_execution_passed"
-    )
+    ) == (0 if status == "model_execution_passed" else 2)
+    assert json.loads(capsys.readouterr().out)["status"] == status
 
 
 def test_preflight_verifies_relative_bytes_and_reports_its_limit(tmp_path, capsys):

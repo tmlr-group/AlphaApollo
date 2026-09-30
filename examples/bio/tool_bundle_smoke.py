@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
                 model=args.model,
                 prompt=args.prompt_file.read_text(encoding="utf-8"),
             )
-            bundle = load_tool_bundle(args.run_model)
+            required_tools = result.metadata["effective_tool_ids"]
             successful = set()
             for turn in result.turns:
                 metadata = turn.environment_transition.metadata
@@ -75,7 +75,8 @@ def main(argv: list[str] | None = None) -> int:
                     successful.add(response.get("tool_id"))
             passed = (
                 result.termination_reason == "final"
-                and set(bundle.effective_tool_ids) <= successful
+                and bool(required_tools)
+                and set(required_tools) <= successful
             )
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, yaml.YAMLError) as exc:
             print(

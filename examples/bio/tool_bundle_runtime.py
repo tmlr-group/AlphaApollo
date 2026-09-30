@@ -171,7 +171,10 @@ def run_tool_bundle_episode(
         prompt=prompt + "\nTask-bound public inputs:\n" + json.dumps(public_inputs, sort_keys=True),
         model=model,
         tools=bundle.effective_tool_ids,
-        metadata={"tool_bundle_config_digest": bundle.config_digest},
+        metadata={
+            "tool_bundle_config_digest": bundle.config_digest,
+            "effective_tool_ids": bundle.effective_tool_ids,
+        },
     )
 
     def environment_for(received: AgentTask):
