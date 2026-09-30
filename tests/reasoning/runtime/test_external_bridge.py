@@ -1511,7 +1511,11 @@ def _canary_robot_environment() -> tuple[Any, Any]:
         benchmark="fake",
         tool_bridge=_ToolBridge(),
         catalog=ToolCatalog(
-            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+            tuple(
+                spec
+                for spec in ROBOTICS_TOOL_SPECS
+                if spec.tool_id not in {"control_arm", "control_body"}
+            )
         ),
     )
     return environment, backend
