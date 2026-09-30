@@ -531,12 +531,24 @@ The provider name must match Pi's registration. A conflicting provider for
 
 Explicit `proposal_top_k` values must fit the candidate set. Report hydration
 verifies stored bytes against their artifact ID and fails on a hash mismatch.
-# Scientific tool bundle (#507, in development)
+
+## Scientific tool bundle (#507, in development)
 
 `python -m examples.bio.tool_bundle_smoke --check-config bundle.yaml` validates
 the separate engineering composition's grants and captured artifact digests.
 It reports `configuration_validated` with `runtime_acceptance: not_run`; this
 does not launch an Agent or certify the six tools. Configuration lives in
 `tool_bundle_config.py`; existing experiment defaults and scored grants are unchanged.
-Runtime Environment/socket integration, per-tool native/image/model-call evidence,
-and scientific replay remain pending. Retrieval depends on PR #320.
+`tool_bundle_runtime.run_retrieval_episode` composes the retrieval-only selection
+through `ExternalAgentRuntime` and a task-local canonical Bio Environment. The
+runtime owns the socket; the child does not construct another Bio executor. It
+returns the canonical `AgentResult` and retains artifact bytes under the run root.
+The function requires a new run directory and a registered external session.
+
+The bundle declares a bounded observation-stream budget (default 2 MiB) so typed
+scientific JSON can reach the model intact. Other Environments retain their 1 KiB
+default. Socket/Environment tests use a backend double and a test session; they
+are not real-model acceptance evidence. Foundation runtime composition is rejected
+until its manifest/reference checks and bindings are implemented. Per-tool native,
+actual-image, real-model, and scientific replay gates remain pending for the bundle.
+Retrieval reuses the source commits from #320; neither PR is merged by this integration.

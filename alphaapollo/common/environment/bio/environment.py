@@ -32,6 +32,7 @@ def build_bio_environment(
     max_tool_calls: int | None = None,
     max_steps: int | None = None,
     tool_timeout_s: float | None = None,
+    max_observation_stream_bytes: int = 1024,
 ) -> DefaultEnvironment:
     """Compose one STATE-based evolution turn with shared environment policy."""
 
@@ -39,4 +40,5 @@ def build_bio_environment(
         tool_bridge=build_bio_tool_bridge(executor, max_tool_calls=max_tool_calls),
         max_steps=max_steps,
         tool_timeout_s=tool_timeout_s,
+        max_observation_stream_bytes=max_observation_stream_bytes,
     )

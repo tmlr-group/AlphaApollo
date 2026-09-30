@@ -68,6 +68,7 @@ class ToolBundleConfig(_StrictConfig):
     max_tool_calls: int = Field(default=12, gt=0, le=100)
     max_steps: int = Field(default=16, gt=0, le=100)
     tool_timeout_s: float = Field(default=120.0, gt=0, le=600)
+    max_observation_stream_bytes: int = Field(default=2 * 1024 * 1024, gt=0, le=2 * 1024 * 1024)
 
     @model_validator(mode="after")
     def validate_grants(self):
@@ -97,6 +98,15 @@ class ResolvedToolBundle(_StrictConfig):
 
     config: ToolBundleConfig
     effective_tool_ids: tuple[str, ...]
+
+    @model_validator(mode="after")
+    def enforce_resolved_grants(self):
+        expected = tuple(
+            tool for tool in FIRST_RELEASE_TOOL_IDS if tool in self.config.requested_tool_ids
+        )
+        if self.effective_tool_ids != expected:
+            raise ValueError("effective tools must match the canonical resolution")
+        return self
 
     def public_projection(self) -> dict:
         public = self.config.model_dump(mode="json")

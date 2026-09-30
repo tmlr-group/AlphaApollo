@@ -69,6 +69,14 @@ def test_private_path_does_not_enter_public_identity():
     assert resolve(raw).config_digest != first.config_digest
 
 
+def test_direct_resolved_construction_cannot_override_grants():
+    from examples.bio.tool_bundle_config import ResolvedToolBundle
+
+    bundle = resolve(config_payload())
+    with pytest.raises(ValueError, match="canonical resolution"):
+        ResolvedToolBundle(config=bundle.config, effective_tool_ids=("state_predict",))
+
+
 def test_pathway_requires_same_run_de_and_bound_reference():
     raw = config_payload()
     raw["requested_tool_ids"] = ["pathway_enrich", "bio_retrieve"]
