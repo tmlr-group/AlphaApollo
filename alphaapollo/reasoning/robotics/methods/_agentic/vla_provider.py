@@ -20,7 +20,10 @@ from alphaapollo.common.execution.robotics import RobotActionLayout
 from alphaapollo.common.generation.vla.base import PublicVLAAdapter
 
 if TYPE_CHECKING:
-    from alphaapollo.common.execution.tools.robotics.vla import VLARequest, VLAResult
+    from alphaapollo.common.execution.tools.robotics.vla import (
+        VLARequest,
+        VLAResult,
+    )
 from alphaapollo.reasoning.robotics.methods._agentic.outcome import _positive_int
 
 
@@ -89,7 +92,11 @@ class AgenticVLAProvider:
         return tuple(deepcopy(item) for item in self._evidence)
 
     def predict(self, request: VLARequest) -> VLAResult:
-        from alphaapollo.common.execution.tools.robotics.vla import VLARequest, VLAResult
+        from alphaapollo.common.execution.tools.robotics.vla import (
+            PolicyPredictionError,
+            VLARequest,
+            VLAResult,
+        )
 
         if not isinstance(request, VLARequest):
             raise TypeError("request must be a VLARequest")
@@ -103,7 +110,13 @@ class AgenticVLAProvider:
                 result = self._infer_with_timeout(request)
                 if not isinstance(result, VLAResult):
                     raise TypeError("adapter.infer() must return VLAResult")
-                if len(result.actions) != self._prediction_horizon:
+                if not (
+                    len(result.actions) == self._prediction_horizon
+                    or (
+                        getattr(self._adapter, "allows_partial_chunks", False) is True
+                        and 0 < len(result.actions) < self._prediction_horizon
+                    )
+                ):
                     raise ValueError(
                         "adapter native action chunk does not match prediction_horizon: "
                         f"expected {self._prediction_horizon}, got {len(result.actions)}"
@@ -172,7 +185,8 @@ class AgenticVLAProvider:
                         path="$.agentic_vla_failure_evidence",
                     )
                     self._evidence.append(deepcopy(failure_evidence))
-                self._latch_fatal(exc)
+                if not isinstance(exc, PolicyPredictionError):
+                    self._latch_fatal(exc)
                 raise
         finally:
             self._inference_lock.release()

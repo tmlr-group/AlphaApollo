@@ -33,7 +33,7 @@ _PACKAGE_MODULES = (
     "alphaapollo.workflows.memory.unified",
     "alphaapollo.workflows.memory.bio",
     "alphaapollo.workflows.memory.robotics",
-    "alphaapollo.workflows.memory.episode",
+    "alphaapollo.workflows._robotics.memory",
     "alphaapollo.workflows.memory.verification",
     "alphaapollo.workflows.memory._journal",
     "alphaapollo.workflows.memory.math",

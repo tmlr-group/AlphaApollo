@@ -5,10 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.workflows.records import (
-    RoboticsRunManifest,
-    write_robotics_run_manifest,
-)
+from alphaapollo.workflows._robotics.records import RoboticsRunManifest, write_robotics_run_manifest
 
 
 def _manifest(**changes: object) -> RoboticsRunManifest:
@@ -56,7 +53,7 @@ def test_run_manifest_write_is_idempotent_and_conflict_safe(tmp_path: Path) -> N
 def test_artifact_integrity_distinguishes_unavailable_missing_and_corrupt(tmp_path):
     import hashlib
 
-    from alphaapollo.workflows.records import robotics_artifact_coverage
+    from alphaapollo.workflows._robotics.records import robotics_artifact_coverage
 
     content = b"constructed artifact bytes"
     digest = hashlib.sha256(content).hexdigest()
@@ -76,7 +73,7 @@ def test_artifact_integrity_distinguishes_unavailable_missing_and_corrupt(tmp_pa
 
 
 def _saved_episode(tmp_path):
-    from alphaapollo.workflows.records import read_robotics_episode_plan
+    from alphaapollo.workflows._robotics.records import read_robotics_episode_plan
     from tests.workflows.test_robotics_report import _run
 
     root, _ = _run(tmp_path)
@@ -85,7 +82,7 @@ def _saved_episode(tmp_path):
 
 
 def _load_episode_cache(root, manifest, entry, *, evaluator=True, **expected_changes):
-    from alphaapollo.workflows.records import load_run_record
+    from alphaapollo.workflows._robotics.records import load_run_record
 
     expected = {
         "expected_problem_index": entry["index"],
@@ -118,7 +115,7 @@ def test_record_evaluator_must_match_evidence_without_an_expected_evaluator(tmp_
 def test_relocated_episode_readback_does_not_relax_resume_paths(tmp_path):
     import shutil
 
-    from alphaapollo.workflows.records import read_episode
+    from alphaapollo.workflows._robotics.records import read_episode
 
     root, manifest, entry = _saved_episode(tmp_path)
     moved = tmp_path / "moved"
@@ -136,7 +133,7 @@ def test_relocated_episode_readback_does_not_relax_resume_paths(tmp_path):
 
 @pytest.mark.parametrize("unreadable", ["result", "evidence"])
 def test_unreadable_episode_files_are_not_reported_as_missing(tmp_path, monkeypatch, unreadable):
-    from alphaapollo.workflows.records import read_episode
+    from alphaapollo.workflows._robotics.records import read_episode
 
     root, manifest, entry = _saved_episode(tmp_path)
     target = (root / entry[unreadable]).resolve()
@@ -162,7 +159,7 @@ def test_unreadable_episode_files_are_not_reported_as_missing(tmp_path, monkeypa
 
 @pytest.mark.parametrize("field", ["seed_base", "memory", "decoding"])
 def test_saved_plan_requires_explicit_manifest_bound_settings(tmp_path, field):
-    from alphaapollo.workflows.records import read_robotics_episode_plan
+    from alphaapollo.workflows._robotics.records import read_robotics_episode_plan
 
     root, _, _ = _saved_episode(tmp_path)
     path = root / "episode_plan.json"
@@ -180,12 +177,12 @@ def test_episode_record_serialization_and_readback_keep_the_scoring_contract(tmp
 
     from alphaapollo.reasoning.robotics.controller import DriverDecision, run_robot_episode
     from alphaapollo.reasoning.robotics.manifests import robot_episode_fingerprint
-    from alphaapollo.workflows.records import (
+    from alphaapollo.workflows._robotics.records import (
         load_run_record,
+        robotics_episode_to_run_record,
         write_robot_episode_evidence,
         write_run_record,
     )
-    from alphaapollo.workflows.scoring import robotics_episode_to_run_record
     from tests.reasoning.robotics.test_controller import _action, _backend, _Driver, _transition
     from tests.reasoning.robotics.test_manifests import _reset_failure
 
@@ -283,7 +280,7 @@ def test_episode_record_serialization_and_readback_keep_the_scoring_contract(tmp
         error=result.error,
     )
     expected.update(
-        result_schema_version=7,
+        result_schema_version=8,
         config_digest="b" * 64,
         problem_fingerprint=fingerprint,
         evaluator_identity="test-evaluator",
@@ -343,7 +340,7 @@ def test_episode_cache_does_not_coerce_expected_context_types(tmp_path, changes)
     ],
 )
 def test_episode_record_rejects_bool_int_substitution_in_cache_and_report(tmp_path, field, value):
-    from alphaapollo.workflows.records import read_episode
+    from alphaapollo.workflows._robotics.records import read_episode
 
     root, manifest, entry = _saved_episode(tmp_path)
     path = root / entry["result"]
@@ -362,7 +359,7 @@ def test_episode_record_rejects_bool_int_substitution_in_cache_and_report(tmp_pa
 
 
 def test_episode_readback_hashes_and_validates_one_read_of_each_file(tmp_path, monkeypatch):
-    from alphaapollo.workflows.records import read_episode
+    from alphaapollo.workflows._robotics.records import read_episode
 
     root, manifest, entry = _saved_episode(tmp_path)
     reads = {root / entry["result"]: 0, root / entry["evidence"]: 0}

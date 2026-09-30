@@ -69,6 +69,10 @@ class RunScopedVLAAdapter:
         return self._fatal_error
 
     @property
+    def allows_partial_chunks(self) -> bool:
+        return getattr(self._adapter, "allows_partial_chunks", False) is True
+
+    @property
     def action_layout(self):
         """Preserve the wrapped adapter's optional contract through run ownership."""
         return getattr(self._adapter, "action_layout", None)
@@ -84,7 +88,10 @@ class RunScopedVLAAdapter:
                 prompt=prompt,
             )
         except Exception as exc:
-            self.quarantine(exc)
+            from alphaapollo.common.execution.tools.robotics.vla import PolicyPredictionError
+
+            if not isinstance(exc, PolicyPredictionError):
+                self.quarantine(exc)
             raise
 
     def quarantine(self, error: BaseException) -> None:

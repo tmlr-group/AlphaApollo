@@ -8,8 +8,8 @@ import alphaapollo.common.execution.workspace as workspace
 import alphaapollo.common.generation.vla as vla
 from alphaapollo.common.generation.vla import ROBOCASA_OPENPI_ADAPTER_IDENTITY
 from alphaapollo.workflows._robotics import backends, methods
-from alphaapollo.workflows.config import parse_run_config
-from alphaapollo.workflows.resources import compose_robotics_evaluation_resources
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
+from alphaapollo.workflows._robotics.resources import compose_robotics_evaluation_resources
 from tests.workflows.test_robotics_resources import (
     _agent_raw_config,
     _CloseSpy,

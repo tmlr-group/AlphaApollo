@@ -20,8 +20,8 @@ from alphaapollo.reasoning.robotics import EpisodeOutcome, EpisodeValidity, run_
 from alphaapollo.reasoning.robotics.controller import InteractiveRoboticsEvaluationMethod
 from alphaapollo.reasoning.runtime import AgentRuntime
 from alphaapollo.reasoning.runtime.evidence import json_value
-from alphaapollo.workflows import resources as resources_module
-from alphaapollo.workflows.config import parse_run_config
+from alphaapollo.workflows._robotics import resources as resources_module
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
 from tests.reasoning.robotics.methods.test_workflow_session import _Adapter, _Backend
 from tests.reasoning.robotics.test_controller import _spec
 from tests.workflows.test_robotics_workflow_config import _workflow_raw_config
@@ -35,7 +35,7 @@ def _compose(
     for resource in raw["runtimes"].values():
         resource["options"].update(backend={"type": "fake", "options": {}}, tools=[], max_turns=4)
     config = parse_run_config(raw)
-    verifier_specs = resources_module._validate_composition_config(config)
+    verifier_specs = resources_module._resolve_composition_config(config)[1]
     requests = []
     counts = {"execute": 0, "review": 0}
     original = runtime_resources._FakeBackend._generate_one
@@ -399,7 +399,7 @@ def test_stage_requests_handlers_and_native_actions_share_persisted_causal_links
     tmp_path, monkeypatch
 ):
     from alphaapollo.reasoning.robotics.accounting import project_robotics_accounting
-    from alphaapollo.workflows.records import write_robot_episode_evidence
+    from alphaapollo.workflows._robotics.records import write_robot_episode_evidence
 
     method, _, backend, _, owned = _compose(tmp_path, monkeypatch)
     try:

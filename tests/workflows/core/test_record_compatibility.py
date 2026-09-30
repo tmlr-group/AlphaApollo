@@ -51,7 +51,7 @@ def test_main_v4_capture_resumes_without_constructing_a_model(tmp_path, monkeypa
     assert resumed.prompt_tokens == captured["prompt_tokens"] == 16
     assert resumed.completion_tokens == captured["completion_tokens"] == 5
     assert resumed.output_truncated is captured["output_truncated"] is False
-    assert resumed.evaluation is None
+    assert not hasattr(resumed, "evaluation")
     # Reading an old result does not invent a new robotics evidence contract.
     assert json.loads(path.read_text())["result_schema_version"] == 4
 
@@ -68,7 +68,7 @@ def test_ordinary_record_reader_accepts_unchanged_measurements(tmp_path, version
         fingerprint=row["problem_fingerprint"],
     )
     assert result is not None
-    assert result.resumed and result.evaluation is None
+    assert result.resumed and not hasattr(result, "evaluation")
     assert result.prompt_tokens == row["prompt_tokens"]
 
 
@@ -107,7 +107,7 @@ def test_main_capture_still_requires_identity_and_measured_fields(tmp_path, chan
 
 @pytest.mark.parametrize("version", [4, 5, 6])
 def test_old_robotics_rows_remain_rejected_by_cache_and_report(tmp_path, version):
-    from tests.workflows.core.test_records import _load_episode_cache, _saved_episode
+    from tests.workflows.test_robotics_records import _load_episode_cache, _saved_episode
 
     root, manifest, entry = _saved_episode(tmp_path)
     path = root / entry["result"]
@@ -115,7 +115,9 @@ def test_old_robotics_rows_remain_rejected_by_cache_and_report(tmp_path, version
     row["result_schema_version"] = version
     path.write_text(json.dumps(row))
     assert _load_episode_cache(root, manifest, entry) is None
-    result = records.read_episode(
+    from alphaapollo.workflows._robotics import records as robot_records
+
+    result = robot_records.read_episode(
         root,
         entry,
         manifest_digest=entry["episode"]["run_manifest_digest"],

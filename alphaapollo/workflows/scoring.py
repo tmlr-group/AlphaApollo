@@ -68,7 +68,6 @@ from alphaapollo.workflows.records import (
     _failure_record,
     _load_record,
     _problem_fingerprint,
-    _robot_episode_record_fields,
     _write_result,
 )
 from alphaapollo.workflows.run import run_workflow
@@ -676,35 +675,3 @@ def _final_output_verification(outcome: WorkflowResult) -> VerificationResult | 
         ):
             return verification
     return None
-
-
-def robotics_episode_to_run_record(
-    result: object,
-    *,
-    problem_index: int,
-    suite_task_count: int,
-    rollouts_per_task: int,
-    formal_suites: Sequence[str],
-    evidence_digest: str,
-    trajectory_location: str | Path,
-    wall_seconds: float,
-) -> RunRecord:
-    """Adapt a common robot Episode result to Apollo's canonical score row."""
-
-    from alphaapollo.reasoning.robotics.manifests import project_episode_result
-
-    projection = project_episode_result(result)  # type: ignore[arg-type]
-    evidence = projection.evaluation_evidence(
-        suite_task_count=suite_task_count,
-        rollouts_per_task=rollouts_per_task,
-        formal_suites=tuple(formal_suites),
-        evidence_digest=evidence_digest,
-    )
-    return RunRecord(
-        **_robot_episode_record_fields(projection),
-        problem_index=problem_index,
-        wall_seconds=wall_seconds,
-        trajectory_location=str(Path(trajectory_location).resolve()),
-        resumed=False,
-        evaluation=evidence,
-    )

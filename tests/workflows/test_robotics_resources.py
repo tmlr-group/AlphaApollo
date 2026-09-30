@@ -17,7 +17,7 @@ import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows._resources.runtime as runtime_resources
 import alphaapollo.workflows._robotics.backends as robot_backends
 import alphaapollo.workflows._robotics.deployment as robot_deployment
-import alphaapollo.workflows.resources as resources_module
+import alphaapollo.workflows._robotics.resources as resources_module
 from alphaapollo.common.execution.robotics import PublicRobotObservation
 from alphaapollo.common.execution.robotics.backends.harness import REVISION as HARNESS_REVISION
 from alphaapollo.common.execution.tools.robotics import VLARequest, VLAResult
@@ -28,13 +28,14 @@ from alphaapollo.reasoning.robotics import (
     RunScopedVLAAdapter,
 )
 from alphaapollo.reasoning.runtime.external.agents.pi import PiConfiguredDefaultIdentity
-from alphaapollo.workflows.config import ConfigError, parse_run_config
-from alphaapollo.workflows.records import RoboticsRunManifest
-from alphaapollo.workflows.resources import compose_robotics_evaluation_resources
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
+from alphaapollo.workflows._robotics.records import RoboticsRunManifest
+from alphaapollo.workflows._robotics.resources import compose_robotics_evaluation_resources
+from alphaapollo.workflows.config import ConfigError
 
 
 def test_profile_owned_option_keys_keep_reasoning_as_the_single_authority() -> None:
-    assert resources_module.PROFILE_OWNED_OPTION_KEYS is PROFILE_OWNED_OPTION_KEYS
+    assert resources_module._PROFILE_OWNED_OPTION_KEYS is PROFILE_OWNED_OPTION_KEYS
 
 
 def _profile() -> dict[str, object]:
@@ -96,7 +97,7 @@ def _raw_config(
             shutdown_timeout_s=1,
         )
     return {
-        "version": 1,
+        "version": 2,
         "workflow": None,
         "dataset": {"path": str(tmp_path / "unused.jsonl")},
         "runtimes": {},
@@ -112,7 +113,6 @@ def _raw_config(
         "driver": {"type": "direct", "options": {}},
         "output": {"directory": str(tmp_path / "output")},
         "execution": {
-            "mode": "robotics_evaluation",
             "scope": "diagnostic",
             "run_id": "resource-test",
             "concurrency": 1,

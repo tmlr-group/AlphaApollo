@@ -638,7 +638,7 @@ def test_withheld_finish_cannot_stop_before_environment_or_budget(
     assert generation.calls == 2
     assert result.validity is EpisodeValidity.VALID
     assert result.outcome.value == ("SUCCESS" if backend_success else "FAILURE")
-    from alphaapollo.workflows.records import write_robot_episode_evidence
+    from alphaapollo.workflows._robotics.records import write_robot_episode_evidence
 
     path = tmp_path / "episode.json"
     write_robot_episode_evidence(path, result, evaluator_identity="test")

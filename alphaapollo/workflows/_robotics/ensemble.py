@@ -15,9 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.grader.declared import declared_answer_key, extract_declared_answer
-from alphaapollo.workflows.config import ConfigError, RunConfig, _thaw_json, config_digest
-from alphaapollo.workflows.records import WorkflowInput, load_run_record
-from alphaapollo.workflows.report import format_report_markdown
+from alphaapollo.workflows._robotics.config import RoboticsRunConfig
+from alphaapollo.workflows._robotics.config import robotics_config_digest as config_digest
+from alphaapollo.workflows._robotics.records import load_run_record
+from alphaapollo.workflows._robotics.report import format_report_markdown
+from alphaapollo.workflows.config import ConfigError, _thaw_json
+from alphaapollo.workflows.records import WorkflowInput
 from alphaapollo.workflows.selection import majority_vote
 
 
@@ -37,7 +40,7 @@ def _vote_key(output: Mapping[str, Any], selection_key: str) -> object | None:
     return None if answer is None else (f"{kind}-answer", declared_answer_key(answer))
 
 
-def _replica_config(config: RunConfig, index: int, root: Path) -> RunConfig:
+def _replica_config(config: RoboticsRunConfig, index: int, root: Path) -> RoboticsRunConfig:
     assert config.workflow is not None
     options = _thaw_json(config.environment.options)
     options["artifact_root"] = str(Path(options["artifact_root"]) / f"replica-{index}")
@@ -102,7 +105,7 @@ def _replica_episodes(root: Path) -> list[dict[str, Any]]:
 
 
 def run_robotics_ensemble(
-    config: RunConfig,
+    config: RoboticsRunConfig,
     *,
     inputs: Sequence[WorkflowInput] | None,
     workdir: str | Path | None,

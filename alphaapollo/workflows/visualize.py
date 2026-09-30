@@ -42,7 +42,7 @@ def export_robotics_bundle(
     Native action boundaries supply execution events once, not a second copy of
     the controller action ledger. Full evidence retains observations and links.
     """
-    from alphaapollo.workflows.records import (
+    from alphaapollo.workflows._robotics.records import (
         read_episode,
         read_robotics_episode_plan,
         robotics_artifact_coverage,

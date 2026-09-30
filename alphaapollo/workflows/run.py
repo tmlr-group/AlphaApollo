@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
+    _apply_override,
     coerce_config,
     compose_config_mapping,
     config_digest,
@@ -70,10 +71,6 @@ from alphaapollo.workflows.resources import (
     compose_resources,
     validate_composition_config,
 )
-from alphaapollo.workflows.robotics import (
-    build_robotics_episode_plan,
-    run_robotics_evaluation,
-)
 
 if TYPE_CHECKING:
     from alphaapollo.workflows.memory.adapter import WorkflowMemoryAdapter
@@ -82,9 +79,7 @@ __all__ = [
     "load_prepared_inputs",
     "main",
     "read_config_mapping",
-    "build_robotics_episode_plan",
     "run",
-    "run_robotics_evaluation",
     "run_workflow",
 ]
 
@@ -124,15 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
-        if config.execution.mode == "robotics_evaluation":
-            if namespace.shard is not None or namespace.reverse:
-                raise ConfigError("robotics_evaluation does not support --shard or --reverse")
-            report = run_robotics_evaluation(
-                config,
-                workdir=namespace.workdir,
-                resume=config.execution.resume and not namespace.no_resume,
-            )
-        elif _needs_repeated_run(config):
+        if _needs_repeated_run(config):
             shard = _parse_shard(namespace.shard)
             total_inputs = len(load_prepared_inputs(config))
             if config.execution.limit is not None:
@@ -176,37 +163,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"workflow failed: {exc}", file=sys.stderr)
         return 1
 
-    if (
-        report is not None
-        and report.get("type") == "robotics_ensemble"
-        and report.get("status") in {"NO_SELECTION", "PARTIAL_SELECTION"}
-    ):
-        print(
-            "robotics ensemble selection incomplete: "
-            f"{len(report['abstentions'])} scheduled Episode(s) have no eligible "
-            "candidates; valid replica results are preserved; see abstentions "
-            "in the ensemble report",
-            file=sys.stderr,
-        )
-        return 1
-
     # A run in which nothing ran is not a run that scored zero. Every cell ending
     # in a typed error is how an unreachable server or an unserved model name
     # arrives here, and exiting 0 beside a report of 0.000 hands that back as a
     # measurement. The report is still written: it holds the evidence.
     if report is not None and every_run_failed(report):
-        if report.get("type") == "robotics_evaluation":
-            message = (
-                "robotics evaluation failed: every Episode was invalid, so the report "
-                "contains no scoreable measurement; see invalid_episodes and the "
-                "referenced episode evidence"
-            )
-        else:
-            message = (
-                "workflow failed: all runs ended in a typed error and none produced an "
-                "answer, so the report's rates measure nothing; see the per-cell "
-                "result.json error field"
-            )
+        message = (
+            "workflow failed: all runs ended in a typed error and none produced an "
+            "answer, so the report's rates measure nothing; see the per-cell "
+            "result.json error field"
+        )
         print(message, file=sys.stderr)
         return 1
     return 0
@@ -239,8 +205,6 @@ def run(
     """
 
     normalized = coerce_config(config)
-    if normalized.execution.mode == "robotics_evaluation":
-        return run_robotics_evaluation(normalized, inputs=inputs)
     if not _needs_repeated_run(normalized):
         return run_workflow(normalized, inputs=inputs)
     if inputs is not None:
@@ -436,37 +400,6 @@ def _parse_shard(value: str | None) -> tuple[int, int] | None:
     if count < 1 or not 0 <= index < count:
         raise ConfigError(f"invalid shard {value!r}: need 0 <= I < N")
     return shard
-
-
-def _apply_override(raw: dict[str, Any], expression: str) -> None:
-    if "=" not in expression:
-        raise ConfigError(f"override {expression!r} must use a.b=value syntax")
-    dotted, encoded = expression.split("=", 1)
-    parts = dotted.split(".")
-    if any(not part or not part.isidentifier() for part in parts):
-        raise ConfigError(f"override path {dotted!r} must contain dotted identifiers")
-    value = _parse_override_value(encoded)
-    cursor: dict[str, Any] = raw
-    for part in parts[:-1]:
-        child = cursor.get(part)
-        if not isinstance(child, dict):
-            raise ConfigError(f"override path {dotted!r} crosses non-mapping key {part!r}")
-        cursor = child
-    cursor[parts[-1]] = value
-
-
-def _parse_override_value(encoded: str) -> Any:
-    try:
-        import yaml
-    except ImportError:
-        try:
-            return json.loads(encoded)
-        except json.JSONDecodeError:
-            return encoded
-    try:
-        return yaml.safe_load(encoded)
-    except Exception as exc:
-        raise ConfigError(f"could not parse override value {encoded!r}: {exc}") from exc
 
 
 ProgressFn = Callable[["RunRecord"], None]

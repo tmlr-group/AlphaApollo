@@ -44,7 +44,7 @@ from benchmark names.
 New evaluations persist `episode_plan.json` before the first reset. The existing
 RunManifest binds its complete Episode specifications and schedule. Report
 coverage therefore includes whole missing tasks, invalid/rejected evidence and
-unplanned or duplicate record files. `workflows.records.read_episode`
+unplanned or duplicate record files. `workflows._robotics.records.read_episode`
 (exposed from `workflows.robotics`) is the shared validated readback contract for
 the report and viewer exporter. It checks the Episode semantics, exact evidence
 digest and RunRecord projection; it never resolves legacy absolute paths.
@@ -52,12 +52,12 @@ digest and RunRecord projection; it never resolves legacy absolute paths.
 Run:
 
 ```bash
-python -m alphaapollo.workflows.report RUN_DIRECTORY --output REPORT_DIRECTORY
+python -m alphaapollo.workflows.robotics report RUN_DIRECTORY --output REPORT_DIRECTORY
 ```
 
-The existing `workflows.report` module owns the command-line entry point,
+The dedicated `workflows.robotics report` entry calls `_robotics.report`, which owns
 `build_report_from_directory`, and the shared `format_report_markdown` renderer.
-`records.read_robotics_episode_plan` lives beside `read_episode` so exporters can
+`_robotics.records.read_robotics_episode_plan` lives beside `read_episode` so exporters can
 validate stored files without importing report rendering. `load_run_record` and
 `read_episode` share one reader: each result and evidence file is read once,
 the original evidence bytes supply both the digest and decoded value, and its
@@ -65,9 +65,7 @@ validated projection is reused for the RunRecord consistency check. Resume keeps
 strict path matching and maps rejections to cache misses. Episode readback
 explicitly enables relocation and returns rejection details.
 
-The unmerged `workflows.robotics_report`, `_robotics.report`, and
-`_robotics.readback` modules are removed. Use the existing `records` and `report`
-modules above; the `workflows.robotics` Episode readback exports remain supported.
+Robotics records and reports are independent of ordinary Workflow results. New Robotics envelopes use version 8; the verified reader also accepts historical version 7 Robotics envelopes. See [application migration](robotics-application.md).
 
 Optional `--artifact-root ARTIFACT_DIRECTORY` verifies content-addressed references
 in a relocated ArtifactStore. The command neither starts model/simulator resources
@@ -76,7 +74,7 @@ valid Episode exits 1 and renders an unavailable rate; malformed/missing plans
 exit 2. A zero-success run with valid failures remains a defined zero success rate.
 Partial coverage remains explicit and existing formal-scope rejection is retained.
 
-Memory diagnostics are interpreted in `memory.episode` beside their writer,
+Memory diagnostics are interpreted in `_robotics.memory` beside their writer,
 using the existing `memory._journal.read_journal_records`. A torn final UTF-8
 append retains complete records; malformed complete records reject journal diagnostics. No recovery or
 settlement occurs. Successful writes must join existing intent/commit records;

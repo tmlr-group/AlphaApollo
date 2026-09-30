@@ -18,8 +18,8 @@ from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
     EnvironmentSocketToolBridge,
 )
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalEvent, ExternalRunOutcome
-from alphaapollo.workflows import resources as resources_module
-from alphaapollo.workflows.config import parse_run_config
+from alphaapollo.workflows._robotics import resources as resources_module
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
 from tests.reasoning.robotics.methods.test_workflow_session import _Adapter, _Backend
 from tests.reasoning.robotics.test_controller import _spec
 from tests.workflows.test_robotics_workflow import _evidence, _run
@@ -122,7 +122,7 @@ def _compose(
 
     monkeypatch.setattr(external_module, "session_factory", session_factory)
     config = parse_run_config(raw)
-    specs = resources_module._validate_composition_config(config)
+    specs = resources_module._resolve_composition_config(config)[1]
     policy = _Adapter()
     infer = policy.infer
 

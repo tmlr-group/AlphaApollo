@@ -14,20 +14,21 @@ import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows._robotics.backends as robot_backends
 import alphaapollo.workflows._robotics.deployment as robot_deployment
 import alphaapollo.workflows._robotics.methods as robot_methods
+import alphaapollo.workflows._robotics.resources as resources_module
 import alphaapollo.workflows._robotics.run as run_module
-import alphaapollo.workflows.resources as resources_module
 from alphaapollo.common.execution.robotics.sources import VERSIONS
 from alphaapollo.common.generation.vla import (
     LIBERO_OPENPI_ADAPTER_IDENTITY,
     ROBOCASA_OPENPI_ADAPTER_IDENTITY,
 )
 from alphaapollo.reasoning.robotics import DriverDecision, DriverStopReason
-from alphaapollo.workflows.config import ConfigError, parse_run_config
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
+from alphaapollo.workflows._robotics.resources import validate_composition_config
+from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.data import InputDataError
-from alphaapollo.workflows.main import main as run_cli
 from alphaapollo.workflows.records import WorkflowInput
-from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.robotics import build_robotics_episode_plan, run_robotics_evaluation
+from alphaapollo.workflows.robotics import main as run_cli
 
 
 def _profile() -> dict[str, object]:
@@ -80,7 +81,7 @@ def _raw_config(tmp_path: Path) -> dict[str, object]:
         },
     ]
     return {
-        "version": 1,
+        "version": 2,
         "workflow": None,
         "dataset": {"path": str(tmp_path / "unused.jsonl")},
         "runtimes": {},
@@ -110,7 +111,6 @@ def _raw_config(tmp_path: Path) -> dict[str, object]:
         },
         "output": {"directory": str(tmp_path / "output")},
         "execution": {
-            "mode": "robotics_evaluation",
             "run_id": "test-run",
             "scope": "diagnostic",
             "concurrency": 1,
@@ -1018,7 +1018,7 @@ def test_compose_wires_the_robocasa_client_revision_gate(
     """
 
     from alphaapollo.common.generation.vla.openpi import _validate_expected_identity
-    from alphaapollo.workflows.resources import compose_robotics_evaluation_resources
+    from alphaapollo.workflows._robotics.resources import compose_robotics_evaluation_resources
     from tests.workflows.test_robotics_resources import _install_healthy_policy
 
     raw = _real_robocasa_config(tmp_path, prediction_horizon=50)
@@ -1137,7 +1137,7 @@ def test_accounting_duration_overflow_does_not_abort_resumed_report(tmp_path, fi
     "profile_id", ["openpi_pi05_libero_v1", "libero_lifelong_v1", "liberopro_native_v1"]
 )
 def test_canonical_libero_profiles_use_task_level_reset_streams(profile_id) -> None:
-    from alphaapollo.workflows.config import _canonical_robot_evaluation_profile
+    from alphaapollo.workflows._robotics.config import _canonical_robot_evaluation_profile
 
     profile = _canonical_robot_evaluation_profile(profile_id)
     assert profile.benchmark in {"libero", "liberopro"}

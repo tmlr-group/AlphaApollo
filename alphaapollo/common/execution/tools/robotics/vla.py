@@ -135,6 +135,14 @@ def vla_act_spec(*, max_actions_limit: int = MAX_ACTIONS_LIMIT) -> ToolSpec:
     return replace(VLA_ACT_SPEC, parameters=parameters)
 
 
+class PolicyPredictionError(RuntimeError):
+    """A synchronous operator-policy failure that executed no robot action.
+
+    The caller may make a new tool request. A timed-out or still-running call
+    never uses this exception: those retain the fatal quarantine contract.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class VLARequest:
     instruction: str

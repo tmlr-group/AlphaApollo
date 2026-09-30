@@ -1,7 +1,7 @@
 # RoboDojo in Apollo
 
 RoboDojo supports standard dataset preparation and the shared
-`robotics_evaluation` entry point for Direct VLA and a single Agent. Each
+dedicated Robotics entry point for Direct VLA and a single Agent. Each
 episode acquires a fresh native worker and Pi0.5 server, verifies the native
 outcome, and releases both before the next case. This targets GPT-as-Policy's
 60-case panel; it does not claim a certified leaderboard score.
@@ -132,7 +132,7 @@ export APOLLO_ROBODOJO_CHECKPOINT=/path/to/checkpoint/59999
 export APOLLO_ROBODOJO_CHECKPOINT_SHA256='<native checkpoint identity digest>'
 export ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT=/path/to/fresh/artifacts
 export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/path/to/fresh/run
-python -m alphaapollo.workflows.main \
+python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/robodojo_pi05_direct.yaml
 ```
 
@@ -151,10 +151,13 @@ a distinct Profile ID and a matching prepared dataset.
 
 ## Lifecycle, evidence and limitations
 
-Concurrency is 1, resume is false and invalid retries are 0. Workflow graphs,
-formal scope, single-arm reviewed VLA tools, SAM3 and unsupported motion
-tools fail at preflight. The older `robodojo_gpt_hybrid.yaml` ordinary-Workflow
-pilot still accepts one externally owned worker; it is a separate entry point.
+Concurrency is 1, resume is false and invalid retries are 0. The managed panel route rejects Workflow graphs, formal scope, single-arm
+reviewed VLA tools, SAM3 and unsupported motion tools at preflight.
+`robodojo_gpt_hybrid.yaml` uses the same dedicated Robotics CLI with an
+operator-owned worker and policy. It selects a controller-owned Workflow episode
+from standard prepared `statement` / `task_uid` rows. Set
+`APOLLO_ROBODOJO_TASK_ID` and optionally `APOLLO_ROBODOJO_ROLLOUT_INDEX` (default 0).
+See the [application migration](../../docs/design/robotics-application.md).
 
 Each case starts a fresh policy at inference index 0. Worker startup, policy
 connection/metadata, inference and shutdown have deadlines. The worker's

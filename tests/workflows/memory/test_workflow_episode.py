@@ -16,9 +16,9 @@ from alphaapollo.reasoning.robotics.evaluator import (
     RoboticsEvaluator,
 )
 from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.workflows._robotics.memory import RoboticsEpisodeMemory
 from alphaapollo.workflows.config import MemoryConfig
 from alphaapollo.workflows.memory import WORKFLOW_MEMORY_HEADER, WorkflowMemorySession
-from alphaapollo.workflows.memory.episode import RoboticsEpisodeMemory
 from tests.reasoning.robotics.test_controller import _spec
 from tests.reasoning.robotics.test_evaluator import _Backend, _result
 from tests.workflows import test_robotics_workflow as workflow_tests

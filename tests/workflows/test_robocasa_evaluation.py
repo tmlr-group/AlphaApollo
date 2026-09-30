@@ -22,7 +22,8 @@ from alphaapollo.reasoning.robotics.controller import (
     EpisodeValidity,
     run_robot_episode,
 )
-from alphaapollo.workflows.config import ConfigError, parse_run_config
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
+from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.data import InputDataError, WorkflowInput
 from alphaapollo.workflows.robotics import build_robotics_episode_plan, run_robotics_evaluation
 from tests.workflows.test_robotics_evaluation import _raw_config

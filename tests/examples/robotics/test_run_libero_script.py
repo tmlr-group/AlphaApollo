@@ -174,7 +174,8 @@ def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
         launcher,
         "import json, sys\n"
         "from pathlib import Path\n"
-        "from alphaapollo.workflows.config import compose_config_mapping, parse_run_config\n"
+        "from alphaapollo.workflows.config import compose_config_mapping\n"
+        "from alphaapollo.workflows.robotics import parse_robotics_run_config as parse_run_config\n"
         "path = Path(sys.argv[sys.argv.index('--config') + 1])\n"
         "raw = compose_config_mapping(path)\n"
         "parse_run_config(raw, base_dir=path.parent)\n"
@@ -483,7 +484,7 @@ def test_dry_run_needs_only_stdlib_and_writes_nothing(
 
     assert completed.returncode == 0, completed.stderr
     argv = shlex.split(completed.stdout)
-    assert argv[:4] == ["python", "-m", "alphaapollo.workflows.main", "--config"]
+    assert argv[:4] == ["python", "-m", "alphaapollo.workflows.robotics", "--config"]
     assert _overrides(argv) == []
     assert set(checkout.rglob("*")) == before
     assert not (tmp_path / "run").exists()

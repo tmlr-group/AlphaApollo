@@ -9,13 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.workflows import records, resources, robotics
+from alphaapollo.workflows import resources, robotics
 from alphaapollo.workflows._resources import lifecycle
-from alphaapollo.workflows._robotics import ensemble, run
+from alphaapollo.workflows._robotics import ensemble, records, run
 from alphaapollo.workflows._robotics import (
     resources as robot_resources,
 )
-from alphaapollo.workflows.config import ConfigError, parse_run_config
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
+from alphaapollo.workflows.config import ConfigError
 from tests.workflows.test_robotics_resources import _raw_config
 from tests.workflows.test_robotics_workflow_config import _workflow_raw_config
 
@@ -142,7 +143,7 @@ def test_evaluator_identity_resolves_git_from_the_repository_root(tmp_path, monk
 
 def test_public_resource_classes_keep_their_canonical_identity() -> None:
     assert resources.ExecutionResources is lifecycle.ExecutionResources
-    assert resources.RobotEvaluationResources is robot_resources.RobotEvaluationResources
+    assert robot_resources.RobotEvaluationResources is robot_resources.RobotEvaluationResources
 
 
 def test_execution_resources_preserves_positional_arguments() -> None:
@@ -181,7 +182,7 @@ def test_robot_evaluation_resources_preserves_positional_arguments() -> None:
     backend_identity = {"type": "fake"}
     factory = object()
     owned = [driver]
-    owner = resources.RobotEvaluationResources(
+    owner = robot_resources.RobotEvaluationResources(
         driver,
         method,
         adapter_identity,
@@ -215,12 +216,10 @@ def test_public_evaluation_constructor_validates_before_acquisition(
     raw = _raw_config(tmp_path)
     raw["environment"]["options"]["camera_height"] = 128
     config = parse_run_config(raw)
-    monkeypatch.setattr(
-        robot_resources, "compose_robotics_evaluation_resources", _unexpected_acquisition
-    )
+    monkeypatch.setattr(robot_resources, "_compose_resources", _unexpected_acquisition)
 
     with pytest.raises(ConfigError, match="Profile is the only authority"):
-        resources.compose_robotics_evaluation_resources(config)
+        robot_resources.compose_robotics_evaluation_resources(config)
 
 
 @pytest.mark.parametrize("replica", [None, -1, 2, True, "0"])
@@ -230,13 +229,13 @@ def test_public_replica_guard_precedes_validation_and_acquisition(
     raw = _workflow_raw_config(tmp_path)
     raw["workflow"]["ensemble"] = {"replicas": 2, "strategy": "first"}
     config = parse_run_config(raw)
-    monkeypatch.setattr(resources, "_validate_composition_config", _unexpected_acquisition)
-    monkeypatch.setattr(
-        robot_resources, "compose_robotics_evaluation_resources", _unexpected_acquisition
-    )
+    monkeypatch.setattr(robot_resources, "_resolve_composition_config", _unexpected_acquisition)
+    monkeypatch.setattr(robot_resources, "_compose_resources", _unexpected_acquisition)
 
     message = (
         "compose one Robotics ensemble replica" if replica is None else "workflow_replica_index"
     )
     with pytest.raises(ConfigError, match=message):
-        resources.compose_robotics_evaluation_resources(config, workflow_replica_index=replica)
+        robot_resources.compose_robotics_evaluation_resources(
+            config, workflow_replica_index=replica
+        )

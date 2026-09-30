@@ -1,5 +1,7 @@
 # Direct Robotics Workflow execution
 
+> Historical design/checkpoint. The [independent Robotics application](robotics-application.md) supersedes its entry-point, config and persistence ownership; historical validation below applies only to the original revision.
+
 This implements the [Workflow simplification review](https://github.com/tmlr-group/AlphaApollo/pull/583#issuecomment-5866599763)
 and the related ownership suggestions in [Aboriginer’s review](https://github.com/tmlr-group/AlphaApollo/pull/583#issuecomment-5868404999).
 The existing Controller/Backend split and persisted evidence contracts remain

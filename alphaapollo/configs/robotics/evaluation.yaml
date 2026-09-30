@@ -8,7 +8,7 @@ defaults:
   - /environment@environment: none
   - _self_
 
-version: 1
+version: 2
 workflow: null
 runtimes: {}
 verifiers: {}
@@ -16,7 +16,6 @@ deployment: null
 driver: ???
 
 execution:
-  mode: robotics_evaluation
   # Scope is an explicit claim. Runnable leaves must choose diagnostic or
   # formal; the evaluator never upgrades or downgrades it implicitly.
   scope: ???

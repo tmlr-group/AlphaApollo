@@ -22,7 +22,7 @@ from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.workflows import scoring as scoring_module
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.main import main as run_cli
-from alphaapollo.workflows.records import EvaluationEvidence, RunRecord, ScoredTask
+from alphaapollo.workflows.records import RunRecord, ScoredTask
 from alphaapollo.workflows.report import (
     build_report,
     every_run_failed,
@@ -638,73 +638,3 @@ def test_cache_over_reported_event_gap_is_rerun(
     result_path.write_text(json.dumps(result))
 
     assert run_batch(config, workdir=tmp_path, problems=_problems()[:1])[0].resumed is False
-
-
-def _robot_record(
-    *,
-    suite: str,
-    task_index: int,
-    rollout_index: int,
-    correct: bool | None,
-    validity: str = "VALID",
-    driver_identity: str = "method-v1",
-    formal_scope: bool = True,
-    suite_task_count: int = 1,
-    rollouts_per_task: int = 2,
-    formal_suites: tuple[str, ...] = ("suite_a", "suite_b"),
-    requested_scope: str | None = None,
-    run_manifest_digest: str = "f" * 64,
-) -> RunRecord:
-    if requested_scope is None:
-        requested_scope = "formal" if formal_suites else "diagnostic"
-    return replace(
-        _rec(f"{suite}:{task_index}:{rollout_index}", "robotics_evaluation", 7, correct),
-        evaluation=EvaluationEvidence(
-            profile_id="profile-v1",
-            profile_digest="d" * 64,
-            suite=suite,
-            task_uid=f"{suite}:{task_index}:task",
-            task_index=task_index,
-            rollout_index=rollout_index,
-            initial_state_index=rollout_index,
-            driver_identity=driver_identity,
-            requested_scope=requested_scope,
-            run_manifest_digest=run_manifest_digest,
-            validity=validity,
-            invalid_reason=None if validity == "VALID" else "protocol",
-            formal_scope=formal_scope,
-            suite_task_count=suite_task_count,
-            rollouts_per_task=rollouts_per_task,
-            formal_suites=formal_suites,
-            evidence_digest="e" * 64,
-        ),
-    )
-
-
-def _robot_report(records, *, schedule=None, k=2):
-    return build_report(
-        records, model="m", config_digest="c", seed_base=0, k=k, robotics_schedule=schedule
-    )
-
-
-@pytest.mark.parametrize("mismatch", ["workflow", "driver_identity", "run_manifest_digest"])
-def test_robotics_report_rejects_mixed_record_and_method_identity(mismatch):
-    robot = _robot_record(suite="suite_a", task_index=0, rollout_index=0, correct=True)
-    if mismatch == "workflow":
-        other = _rec("plain", "no_tool", 0, True)
-        message = "mix Workflow"
-    else:
-        other = _robot_record(
-            suite="suite_a",
-            task_index=0,
-            rollout_index=1,
-            correct=True,
-            **{mismatch: "a" * 64},
-        )
-        message = "method identities"
-    with pytest.raises(ValueError, match=message):
-        _robot_report([robot, other])
-
-
-def test_no_validated_robotics_records_is_not_a_successful_run() -> None:
-    assert every_run_failed({"type": "robotics_evaluation", "status": "no_validated_records"})

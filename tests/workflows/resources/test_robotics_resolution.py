@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.workflows import resources
-from alphaapollo.workflows._robotics import deployment, methods
-from alphaapollo.workflows.config import parse_run_config
+from alphaapollo.workflows._robotics import deployment, methods, resources
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
 from tests.workflows.test_robotics_resources import (
     _agent_raw_config,
     _install_healthy_policy,

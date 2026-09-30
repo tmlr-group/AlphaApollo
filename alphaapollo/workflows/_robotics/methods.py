@@ -32,11 +32,12 @@ from alphaapollo.reasoning.robotics.methods.agentic import (
 from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows._resources import verifier as verifier_resources
 from alphaapollo.workflows._robotics import providers
+from alphaapollo.workflows._robotics.config import RoboticsRunConfig
+from alphaapollo.workflows._robotics.memory import build_robotics_episode_memory
 from alphaapollo.workflows.config import (
     ConfigError,
     MemoryConfig,
     ResourceConfig,
-    RunConfig,
     _closed_options,
     _jsonable,
     _non_empty_string,
@@ -45,7 +46,6 @@ from alphaapollo.workflows.config import (
     _positive_int,
     _thaw_json,
 )
-from alphaapollo.workflows.memory.episode import build_robotics_episode_memory
 from alphaapollo.workflows.records import Workflow
 
 _PI_CONFIGURED_DEFAULT_LABEL = "pi-configured-default"
@@ -122,7 +122,7 @@ def _resolve_review_policy(
     return resolved, runtime, True
 
 
-def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
+def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpec:
     """Validate a single-Agent method before any evaluation resource is acquired."""
 
     assert config.driver is not None
@@ -184,9 +184,9 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
         "finish",
     }:
         raise ConfigError("pixel-based tools require image_frame='upright'")
-    if config.deployment is None and "vla_act" in granted:
+    if config.deployment is None and config.policy is None and "vla_act" in granted:
         raise ConfigError("granting vla_act requires deployment")
-    if config.deployment is None and "max_vla_actions" in driver_options:
+    if config.deployment is None and config.policy is None and "max_vla_actions" in driver_options:
         raise ConfigError("driver.options.max_vla_actions requires deployment")
     granted_perception = sorted(set(granted) & frozenset(PERCEPTION_TOOL_IDS))
     if granted_perception and perception is None:
@@ -322,7 +322,7 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
 
 
 def _validate_robotics_workflow_options(
-    config: RunConfig,
+    config: RoboticsRunConfig,
     verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
     *,
     runtime_specs: Mapping[str, runtime_resources._ResolvedRuntime] | None = None,
@@ -496,7 +496,7 @@ def _probe_agent_runtime(spec: _AgentMethodSpec | None) -> tuple[bool, str | Non
 
 
 def _build_evaluation_method(
-    config: RunConfig,
+    config: RoboticsRunConfig,
     *,
     method_spec: _AgentMethodSpec | _WorkflowMethodSpec | None,
     root: Path | None,
@@ -541,7 +541,7 @@ def _build_evaluation_method(
 
 
 def _build_agent_method(
-    config: RunConfig,
+    config: RoboticsRunConfig,
     *,
     spec: _AgentMethodSpec,
     root: Path | None,
@@ -611,7 +611,7 @@ def _build_agent_method(
 
 
 def _agent_method_identity(
-    config: RunConfig,
+    config: RoboticsRunConfig,
     *,
     spec: _AgentMethodSpec,
     pi_configured_default: bool,
@@ -749,7 +749,7 @@ def _agent_method_identity(
             "candidate_reuse": False,
             "preview": "controller_targets",
         }
-    if config.deployment is None:
+    if config.deployment is None and config.policy is None:
         method["max_vla_actions"] = None
         if "control_arm" in spec.tool_ids:
             method["policy_mode"] = "gpt_direct"
@@ -783,7 +783,7 @@ def _agent_method_identity(
 
 
 def _build_robotics_workflow_method(
-    config: RunConfig,
+    config: RoboticsRunConfig,
     *,
     spec: _WorkflowMethodSpec,
     root: Path | None = None,
@@ -819,7 +819,7 @@ def _build_robotics_workflow_method(
         max_vla_actions=spec.max_vla_actions,
         tool_timeout_s=spec.tool_timeout_s,
         runtime_max_turns=spec.max_turns,
-        quarantine=adapter.quarantine,
+        quarantine=None if adapter is None else adapter.quarantine,
         memory=build_robotics_episode_memory(config, root=root),
         tool_ids=tool_ids,
         perception_provider=perception_provider,

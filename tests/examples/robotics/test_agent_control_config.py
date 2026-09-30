@@ -11,15 +11,16 @@ import pytest
 from alphaapollo.reasoning.runtime import AgentRuntime
 from alphaapollo.reasoning.runtime.external.agents.codex_app_server import CodexAppServerSession
 from alphaapollo.workflows._robotics import methods
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
 from alphaapollo.workflows._robotics.methods import (
     _build_agent_method,
     _validate_agent_method_options,
 )
-from alphaapollo.workflows.config import ConfigError, compose_config_mapping, parse_run_config
-from alphaapollo.workflows.resources import (
+from alphaapollo.workflows._robotics.resources import (
     compose_robotics_evaluation_resources,
     validate_composition_config,
 )
+from alphaapollo.workflows.config import ConfigError, compose_config_mapping
 from tests.examples.robotics.test_robotics_evaluation_runs import (
     _install_offline_robotics_resources,
 )

@@ -15,9 +15,10 @@ from alphaapollo.common.execution.robotics import (
 )
 from alphaapollo.common.execution.tools.robotics import VLAResult
 from alphaapollo.common.generation import ToolCall
-from alphaapollo.workflows import run as workflow_run
-from alphaapollo.workflows.config import ConfigError, parse_run_config
-from alphaapollo.workflows.report import format_report_markdown
+from alphaapollo.workflows import robotics as workflow_run
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
+from alphaapollo.workflows._robotics.report import format_report_markdown
+from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.robotics import run_robotics_evaluation
 from tests.reasoning.robotics.methods.test_workflow_session import _Backend
 from tests.workflows.test_robotics_resources import _install_healthy_policy
@@ -435,7 +436,7 @@ def test_cli_reports_missing_selections_without_discarding_valid_replica_outcome
     calls = []
 
     def evaluate(config, **kwargs):
-        assert config.execution.mode == "robotics_evaluation"
+        assert isinstance(config, workflow_run.RoboticsRunConfig)
         assert config.workflow.ensemble.replicas == 2
         calls.append(config)
         return report
@@ -450,6 +451,6 @@ def test_cli_reports_missing_selections_without_discarding_valid_replica_outcome
         assert "valid replica results are preserved" in stderr
         assert "see abstentions in the ensemble report" in stderr
         assert "workflow failed" not in stderr
-        assert "every Episode was invalid" not in stderr
+        assert "no complete validated measurement" not in stderr
     else:
         assert stderr == ""

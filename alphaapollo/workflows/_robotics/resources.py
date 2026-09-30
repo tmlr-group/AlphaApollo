@@ -19,7 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -29,19 +29,19 @@ from alphaapollo.reasoning.robotics.profile import (
 )
 from alphaapollo.workflows._resources import lifecycle as lifecycle_resources
 from alphaapollo.workflows._resources import verifier as verifier_resources
-from alphaapollo.workflows._robotics import backends, methods
+from alphaapollo.workflows._robotics import backends, methods, providers
 from alphaapollo.workflows._robotics import deployment as deployment_resources
+from alphaapollo.workflows._robotics.config import RoboticsRunConfig
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
-    RunConfig,
     _closed_options,
     _nested_resource,
     _thaw_json,
 )
 
 
-def _validate_evaluation_profile_ownership(config: RunConfig) -> None:
+def _validate_evaluation_profile_ownership(config: RoboticsRunConfig) -> None:
     """Reject Profile-owned values outside the Profile before any constructor runs."""
 
     conflicts: list[str] = []
@@ -69,7 +69,7 @@ def _validate_evaluation_profile_ownership(config: RunConfig) -> None:
             f"runtimes.{name}.options",
             runtime_options=True,
         )
-    for name in ("deployment", "driver"):
+    for name in ("deployment", "driver", "policy"):
         resource = getattr(config, name)
         if resource is not None:
             visit(_thaw_json(resource.options), f"{name}.options")
@@ -90,7 +90,7 @@ class _RoboticsEvaluationSpec:
     robodojo_services: tuple[dict[str, Any], dict[str, Any]] | None = None
 
 
-def _validate_robotics_evaluation_config(config: RunConfig) -> _RoboticsEvaluationSpec:
+def _validate_robotics_evaluation_config(config: RoboticsRunConfig) -> _RoboticsEvaluationSpec:
     _validate_evaluation_profile_ownership(config)
     profile = config.evaluation_profile
     assert profile is not None
@@ -107,6 +107,10 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> _RoboticsEvaluati
         "robocasa": (256, 256),
         "robodojo": (480, 640),
     }.get(profile.benchmark)
+    if official_resolution is None and config.environment.options.get("backend", {}).get(
+        "type"
+    ) in {"remote", "fake"}:
+        official_resolution = (profile.camera_height, profile.camera_width)
     if official_resolution is None:
         raise ConfigError(
             f"robotics evaluation has no official render resolution for benchmark "
@@ -132,7 +136,9 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> _RoboticsEvaluati
     assert config.driver is not None
     driver_type = config.driver.type
     backend = _nested_resource(options["backend"], where="environment.options.backend")
-    if profile.benchmark == "robodojo" or backend.type == "robodojo":
+    if (
+        profile.benchmark == "robodojo" or backend.type == "robodojo"
+    ) and "worker_command" in backend.options:
         from alphaapollo.workflows._robotics.robodojo import validate_config
 
         if options.get("artifact_root") is None:
@@ -158,12 +164,15 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> _RoboticsEvaluati
             raise ConfigError("fake robotics evaluation can only request diagnostic scope")
         return _RoboticsEvaluationSpec(backend=backend)
 
-    if backend.type not in {"libero", "robocasa"}:
+    if backend.type not in {"libero", "robocasa", "remote", "fake", "robodojo"}:
         raise ConfigError(
             f"robotics evaluation {driver_type} driver requires a LIBERO or RoboCasa "
             f"Backend, got {backend.type!r}"
         )
-    if backend.type == "robocasa" and config.execution.scope != "diagnostic":
+    if (
+        backend.type in {"robocasa", "remote", "fake", "robodojo"}
+        and config.execution.scope != "diagnostic"
+    ):
         raise ConfigError(
             "RoboCasa harness runtime/assets require verification; use diagnostic scope"
         )
@@ -173,7 +182,11 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> _RoboticsEvaluati
             "evaluation_profile.invalid_episode_retries=0 because the current Backend "
             "cannot replay the same seeded task environment for an invalid retry"
         )
-    adapter_identity = deployment_resources._openpi_adapter_for_benchmark(profile.benchmark)[0]
+    adapter_identity = (
+        deployment_resources._openpi_adapter_for_benchmark(profile.benchmark)[0]
+        if config.deployment is not None
+        else None
+    )
     if (
         config.deployment is not None
         and profile.prediction_horizon != adapter_identity.native_action_chunk_size
@@ -201,13 +214,35 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> _RoboticsEvaluati
             "rollout coverage"
         )
     if config.deployment is None:
-        if driver_type != "agent" or config.workflow is not None:
-            raise ConfigError(f"robotics evaluation {driver_type} driver requires deployment")
+        if (
+            backend.type == "robodojo"
+            and config.policy is not None
+            and config.policy.type != "robodojo_openpi"
+        ):
+            raise ConfigError("RoboDojo requires the native dual-arm policy adapter")
         if config.execution.scope != "diagnostic":
-            raise ConfigError("robotics evaluation without VLA deployment is diagnostic-only")
-        return _RoboticsEvaluationSpec(
-            backend=backend, method=methods._validate_agent_method_options(config)
-        )
+            raise ConfigError("Robotics without verified VLA deployment is diagnostic-only")
+        if config.policy is not None:
+            providers._validate_robotics_provider(_thaw_resource(config.policy), kind="vla")
+            if (
+                backend.type in {"libero", "robocasa"}
+                and providers._vla_action_layout(config.policy.options) is None
+            ):
+                raise ConfigError(
+                    "policy.options.action_layout must declare native action semantics"
+                )
+        if driver_type == "direct":
+            if config.policy is None:
+                raise ConfigError("direct execution requires deployment or policy")
+            _closed_options(
+                config.driver.options, allowed=set(), required=set(), where="driver.options"
+            )
+            method = None
+        elif config.workflow is not None:
+            method = None  # Resolve the shared graph after its verifiers.
+        else:
+            method = methods._validate_agent_method_options(config)
+        return _RoboticsEvaluationSpec(backend=backend, method=method)
     deployment = deployment_resources._openpi_deployment_spec(
         config.deployment, adapter_identity=adapter_identity
     )
@@ -221,7 +256,7 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> _RoboticsEvaluati
         )
         return _RoboticsEvaluationSpec(backend=backend, deployment=deployment)
 
-    if driver_type != "agent":  # RunConfig normally rejects this first.
+    if driver_type != "agent":  # RoboticsRunConfig normally rejects this first.
         raise ConfigError("robotics evaluation driver.type must be fake, direct, or agent")
     if config.workflow is not None:
         # Workflow method resolution follows the shared Verifier validation.
@@ -293,7 +328,7 @@ class RobotEvaluationResources:
 
 
 def _native_backend_binding(
-    config: RunConfig,
+    config: RoboticsRunConfig,
     backend: ResourceConfig,
     *,
     artifact_store: object,
@@ -314,10 +349,37 @@ def _native_backend_binding(
     elif backend.type == "robocasa":
         builder = backends._robocasa_robot_backend
         native_options = {}
-    else:
-        raise ConfigError(
-            f"robotics evaluation composes LIBERO and RoboCasa backends only, got {backend.type!r}"
+    elif backend.type == "robodojo":
+        return (
+            {
+                "type": "robodojo",
+                "diagnostic_only": True,
+                "config_sha256": hashlib.sha256(
+                    json.dumps(_thaw_json(backend.options), sort_keys=True).encode()
+                ).hexdigest(),
+            },
+            lambda: backends._robodojo_robot_backend(
+                config.environment.options["backend"], artifact_store=artifact_store
+            ),
         )
+    elif backend.type in {"remote", "fake"}:
+        builder = (
+            backends._remote_robot_backend
+            if backend.type == "remote"
+            else backends._fake_robot_backend
+        )
+        return (
+            {
+                "type": backend.type,
+                "diagnostic_only": True,
+                "config_sha256": hashlib.sha256(
+                    json.dumps(_thaw_json(backend.options), sort_keys=True).encode()
+                ).hexdigest(),
+            },
+            lambda: builder(config.environment.options["backend"]),
+        )
+    else:
+        raise ConfigError(f"unsupported Robotics backend {backend.type!r}")
     identity = {
         "type": backend.type,
         "benchmark_revision": profile.benchmark_revision,
@@ -351,8 +413,8 @@ def _native_backend_binding(
     return identity, build_backend
 
 
-def compose_robotics_evaluation_resources(
-    config: RunConfig,
+def _compose_resources(
+    config: RoboticsRunConfig,
     *,
     spec: _RoboticsEvaluationSpec,
     root: Path | None = None,
@@ -375,7 +437,7 @@ def compose_robotics_evaluation_resources(
     pi_configured_default, pi_runner_version = methods._probe_agent_runtime(
         method_spec if isinstance(method_spec, methods._AgentMethodSpec) else None
     )
-    if backend_resource.type == "robodojo":
+    if backend_resource.type == "robodojo" and spec.robodojo_services is not None:
         from alphaapollo.workflows._robotics.robodojo import compose
 
         assert spec.robodojo_services is not None
@@ -421,13 +483,40 @@ def compose_robotics_evaluation_resources(
         store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
         owned: list[object] = []
         try:
+            adapter = None
+            policy_identity = {"type": "none"}
+            if config.policy is not None:
+                policy_resource = _thaw_resource(config.policy)
+                if config.policy.type == "robodojo_openpi":
+                    policy_resource["options"]["replan_steps"] = (
+                        config.evaluation_profile.replan_steps
+                    )
+                provider = providers._robotics_vla_provider(
+                    policy_resource, load_artifact=store.get
+                )
+                owned.append(provider)
+                adapter = RunScopedVLAAdapter(
+                    providers.PolicyProviderAdapter(
+                        provider,
+                        prediction_horizon=config.evaluation_profile.prediction_horizon,
+                        recoverable_errors=config.policy.type in {"mcp", "fake"},
+                    ),
+                    close_policy=provider.close,
+                )
+                policy_identity = {
+                    "type": config.policy.type,
+                    "config_sha256": hashlib.sha256(
+                        json.dumps(_thaw_json(config.policy.options), sort_keys=True).encode()
+                    ).hexdigest(),
+                    "checkpoint_identity_verified": False,
+                }
             evaluation_method, method = methods._build_evaluation_method(
                 config,
                 method_spec=method_spec,
                 root=root,
                 workflow_replica_index=workflow_replica_index,
                 verifier_specs=verifier_specs,
-                adapter=None,
+                adapter=adapter,
                 load_artifact=store.get,
                 owned=owned,
                 pi_configured_default=pi_configured_default,
@@ -440,12 +529,13 @@ def compose_robotics_evaluation_resources(
             return RobotEvaluationResources(
                 driver=evaluation_method,
                 method=method,
-                adapter_identity={"type": "none"},
+                adapter_identity=policy_identity,
                 deployment_identity={"type": "none"},
                 backend_identity=backend_identity,
                 checkpoint_identity_verified=False,
                 _backend_factory=backend_factory,
                 _owned=owned,
+                _fatal_adapter=adapter,
             )
         except BaseException:
             lifecycle_resources._shutdown_resources(owned)
@@ -532,3 +622,70 @@ def compose_robotics_evaluation_resources(
     except BaseException:
         lifecycle_resources._shutdown_resources(owned)
         raise
+
+
+def _resolve_composition_config(config):
+    if not isinstance(config, RoboticsRunConfig):
+        raise TypeError("config must be a RoboticsRunConfig")
+    spec = _validate_robotics_evaluation_config(config)
+    if config.workflow is None:
+        return spec, {}
+    for name, resource in config.verifiers.items():
+        verifier_resources._validate_verifier_resource(name, resource, config)
+    verifiers = verifier_resources._resolve_verifier_specs(config)
+    verifier_resources._fake_verifier_formats(verifiers)
+    method = methods._validate_robotics_workflow_options(config, verifiers)
+    if "vla_act" in method.tool_ids and config.deployment is None and config.policy is None:
+        raise ConfigError("Workflow vla_act requires deployment or policy")
+    if "vla_act" not in method.tool_ids and config.policy is not None:
+        raise ConfigError("policy is configured but no Workflow stage grants vla_act")
+    return replace(spec, method=method), verifiers
+
+
+def validate_composition_config(config):
+    _resolve_composition_config(config)
+
+
+def compose_robotics_evaluation_resources(
+    config: RoboticsRunConfig,
+    *,
+    root: Path | None = None,
+    workflow_replica_index: int | None = None,
+) -> RobotEvaluationResources:
+    """Acquire one run-scoped robotics method without resetting the simulator.
+
+    ``root`` is the run root the caller resolved, which a ``workdir`` argument
+    can move off ``output.directory``. Only memory reads it, and only so its
+    journal stays with the run whose Episodes it describes.
+    """
+
+    if (
+        config.workflow is not None
+        and config.workflow.ensemble is not None
+        and workflow_replica_index is None
+    ):
+        raise ConfigError(
+            "compose one Robotics ensemble replica at a time; use "
+            "run_robotics_evaluation for ensemble orchestration"
+        )
+    if workflow_replica_index is not None and (
+        isinstance(workflow_replica_index, bool)
+        or not isinstance(workflow_replica_index, int)
+        or config.workflow is None
+        or config.workflow.ensemble is None
+        or not 0 <= workflow_replica_index < config.workflow.ensemble.replicas
+    ):
+        raise ConfigError("workflow_replica_index must select a configured ensemble replica")
+
+    resolved, verifier_specs = _resolve_composition_config(config)
+    return _compose_resources(
+        config,
+        spec=resolved,
+        verifier_specs=verifier_specs,
+        root=root,
+        workflow_replica_index=workflow_replica_index,
+    )
+
+
+def _thaw_resource(resource):
+    return {"type": resource.type, "options": _thaw_json(resource.options)}

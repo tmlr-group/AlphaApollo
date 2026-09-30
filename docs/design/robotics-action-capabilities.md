@@ -114,23 +114,16 @@ Accounting validates their ancestry and treats a completed pre-handler refusal
 as zero handler entries, rather than an uninstrumented dispatch. Old third-party
 backends without the optional interface retain their existing evaluation path.
 
-## Ordinary Workflow MCP policy binding
+## Dedicated Robotics MCP policy binding
 
-`execution.mode: workflow` with `environment.type: robotics` retains the
-per-task Environment contract and may call an operator-owned MCP policy service.
-It does not produce the controller-owned evaluation evidence or promise that
-multiple stages share one physical Episode. Use `robotics_evaluation` for those
-requirements (see the [path audit](robotics-path-audit.md)).
-
-After the harness migration in #585, built-in LIBERO and LIBERO-Pro accept
-prepared task streams, which the ordinary task composer rejects because each
-task cannot independently reset the stream. Run those datasets through
-`robotics_evaluation`; operator-owned MCP providers can also be injected into a
-controller-owned episode session through the Python API. The generic remote
-and custom task-owned Environment contracts remain separate.
+The independent Robotics application accepts operator-owned MCP services through
+top-level `policy` in diagnostic runs. The old task-owned general Workflow route
+is removed. Native task streams, generic remote backends and provider-free
+Workflows all use controller-owned episodes through the same application.
+See the [migration contract](robotics-application.md).
 
 An MCP policy used with native action capability checking must declare its
-`action_layout`. The ordinary provider configuration parses the declaration into
+`action_layout`. The Robotics policy configuration parses the declaration into
 the canonical `RobotActionLayout` and rejects malformed keys or component widths
 before resource acquisition. Native semantics are available only after reset,
 so the shared matcher compares the layout against the live controller before
@@ -139,60 +132,57 @@ no policy action.
 
 For a service that actually emits the LIBERO OpenPI 7-D convention, the VLA
 provider declaration below describes those semantics; it is not a complete
-ordinary LIBERO run recipe:
+complete LIBERO run recipe:
 
 ```yaml
-providers:
-  vla:
-    type: mcp
-    options:
-      endpoint: http://127.0.0.1:8000/mcp
-      provider: operator-owned-libero-policy
-      action_layout:
-        layout_id: openpi_libero_osc_7d.v1
-        action_kind: continuous
-        controller_type: osc_pose
-        control_mode: delta_achieved_goal
-        robot_ids: [primary]
-        end_effector_ids: [primary]
-        components:
-          - name: position
-            width: 3
-            representation: delta_xyz
-            unit: normalized_command
-            frame: world
-            value_range: [-1, 1]
-          - name: rotation
-            width: 3
-            representation: axis_angle_delta
-            unit: normalized_command
-            frame: world
-            value_range: [-1, 1]
-          - name: gripper
-            width: 1
-            representation: binary_close_positive
-            unit: normalized_command
-            frame: gripper
-            value_range: [-1, 1]
+policy:
+  type: mcp
+  options:
+    endpoint: http://127.0.0.1:8000/mcp
+    provider: operator-owned-libero-policy
+    action_layout:
+      layout_id: openpi_libero_osc_7d.v1
+      action_kind: continuous
+      controller_type: osc_pose
+      control_mode: delta_achieved_goal
+      robot_ids: [primary]
+      end_effector_ids: [primary]
+      components:
+        - name: position
+          width: 3
+          representation: delta_xyz
+          unit: normalized_command
+          frame: world
+          value_range: [-1, 1]
+        - name: rotation
+          width: 3
+          representation: axis_angle_delta
+          unit: normalized_command
+          frame: world
+          value_range: [-1, 1]
+        - name: gripper
+          width: 1
+          representation: binary_close_positive
+          unit: normalized_command
+          frame: gripper
+          value_range: [-1, 1]
 ```
 
 This is an operator declaration about the selected service, not service identity
 verification. Confirm its emitted action convention before copying the example;
 neither the provider name nor a seven-value vector proves those semantics.
 There is no automatic LIBERO default and no adaptation of mismatched vectors.
-LIBERO/Pro and RoboCasa task streams require `robotics_evaluation`; adding a
+LIBERO/Pro and RoboCasa task streams require the dedicated Robotics application; adding a
 layout does not make their old task-owned execution paths valid.
 The optional `dimensions` field, when supplied, must equal the component sum.
 Python callers can supply a `RobotActionLayout` directly to `MCPVLAProvider`.
 The declaration remains optional for callers on the existing unchecked fake or
 third-party backend path; this change does not claim those backends publish
-native capability evidence. An unused configured MCP provider needs no layout,
-but a malformed explicitly configured layout is always rejected.
+native capability evidence. A malformed explicitly configured layout is rejected before acquisition.
 
 Regression coverage lives in `tests/workflows/test_robotics_mcp_actions.py`:
-constructed ordinary backends accept matching semantics, reject a different
-frame even with the same width, and close their resources. A separate assertion
-rejects harness task rows before the ordinary composer acquires a backend.
+composition and native sessions accept matching semantics, reject a different
+frame even with the same width, and close their resources.
 The real LIBERO/local MCP test uses one Controller-owned episode and checks
 single reset/close ownership. Run it in the installed
 Robotics environment with its renderer and assets configured:

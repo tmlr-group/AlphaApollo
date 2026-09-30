@@ -23,25 +23,15 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.environment.base import EnvironmentInitResult, EnvironmentTransition
-from alphaapollo.reasoning.robotics.profile import (
-    PROFILE_OWNED_OPTION_KEYS as PROFILE_OWNED_OPTION_KEYS,
-)
 from alphaapollo.reasoning.runtime.external_agent_runtime import FINAL_RESPONSE_MODES
 from alphaapollo.workflows._resources import environment as environment_resources
 from alphaapollo.workflows._resources import lifecycle as lifecycle_resources
 from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows._resources import verifier as verifier_resources
 from alphaapollo.workflows._resources.lifecycle import ExecutionResources as ExecutionResources
-from alphaapollo.workflows._robotics import environment as robot_environment
-from alphaapollo.workflows._robotics import methods as robot_methods
-from alphaapollo.workflows._robotics import resources as robot_resources
-from alphaapollo.workflows._robotics.resources import (
-    RobotEvaluationResources as RobotEvaluationResources,
-)
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
@@ -52,10 +42,7 @@ from alphaapollo.workflows.records import Workflow
 
 __all__ = [
     "ExecutionResources",
-    "RobotEvaluationResources",
-    "PROFILE_OWNED_OPTION_KEYS",
     "compose_resources",
-    "compose_robotics_evaluation_resources",
     "validate_composition_config",
 ]
 
@@ -255,7 +242,6 @@ def _validate_math_memory_composition(config: RunConfig) -> None:
 @dataclass(frozen=True, slots=True)
 class _ResolvedComposition:
     verifier_specs: dict[str, verifier_resources._AgentVerifierSpec | None]
-    robotics: robot_resources._RoboticsEvaluationSpec | None = None
     runtimes: Mapping[str, runtime_resources._ResolvedRuntime] = field(default_factory=dict)
 
 
@@ -270,39 +256,12 @@ def _validate_composition_config(
 def _resolve_composition_config(config: RunConfig) -> _ResolvedComposition:
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
-    robotics = None
-    if config.execution.mode == "robotics_evaluation":
-        robotics = robot_resources._validate_robotics_evaluation_config(config)
-        if config.workflow is None:
-            return _ResolvedComposition(verifier_specs={}, robotics=robotics)
     runtimes = {
         name: runtime_resources._validate_runtime_resource(name, resource)
         for name, resource in config.runtimes.items()
     }
     _validate_math_memory_composition(config)
-    if config.execution.mode == "workflow":
-        _validate_environment_resource(config.environment)
-        if (
-            config.environment.type == "robotics"
-            and config.environment.options["backend"]["type"] == "robodojo"
-        ):
-            if (
-                config.execution.samples != 1
-                or config.execution.limit != 1
-                or config.execution.concurrency != 1
-                or config.execution.resume
-            ):
-                raise ConfigError(
-                    "RoboDojo native worker requires samples=1, limit=1, "
-                    "concurrency=1, resume=false and a fresh worker for each run"
-                )
-            if (
-                config.workflow is None
-                or len(config.workflow.steps) != 1
-                or config.workflow.steps[0].kind != "agent"
-                or config.workflow.transitions
-            ):
-                raise ConfigError("RoboDojo diagnostic workflow must contain one agent step")
+    _validate_environment_resource(config.environment)
     for name, resource in config.verifiers.items():
         verifier_resources._validate_verifier_resource(name, resource, config)
 
@@ -312,14 +271,7 @@ def _resolve_composition_config(config: RunConfig) -> _ResolvedComposition:
     verifier_resources._fake_verifier_formats(resolved)
     _validate_environment_requirement(config, resolved)
     runtimes = _validate_tool_composition(config, resolved, runtimes)
-    if robotics is not None:
-        robotics = replace(
-            robotics,
-            method=robot_methods._validate_robotics_workflow_options(
-                config, resolved, runtime_specs=runtimes
-            ),
-        )
-    return _ResolvedComposition(verifier_specs=resolved, robotics=robotics, runtimes=runtimes)
+    return _ResolvedComposition(verifier_specs=resolved, runtimes=runtimes)
 
 
 def _validate_environment_requirement(
@@ -391,25 +343,6 @@ def _validate_tool_composition(
         )
     ):
         raise ConfigError("tools require environment.type='default'")
-    if config.environment.type == "robotics":
-        for name in runtime_names:
-            tool_ids = runtime_resources._runtime_tool_ids(config, verifier_specs, name)
-            if config.execution.mode == "workflow":
-                robot_environment._robotics_provider_names(
-                    config.environment.options, tool_ids, where=f"runtime {name!r}"
-                )
-            else:
-                # Evaluation providers belong to driver/deployment configuration.
-                # Their own resolver validates the dependencies of the role union.
-                from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
-
-                allowed = {spec.tool_id for spec in ROBOTICS_TOOL_SPECS}
-                unsupported = sorted(set(tool_ids) - allowed)
-                if unsupported:
-                    raise ConfigError(
-                        f"runtime {name!r} grants non-robotics tools to RobotEnvironment: "
-                        f"{unsupported}"
-                    )
     if _thaw_json(config.environment.options).get("tool_executor") == "regina":
         from alphaapollo.common.execution.tools.math import REGINA_TOOL_SPECS
 
@@ -527,12 +460,9 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
 
 
 def _validate_environment_resource(resource: ResourceConfig) -> None:
-    if resource.type == "robotics":
-        robot_environment._validate_robotics_environment_options(resource.options)
-        return
     if resource.type not in {"circle_packing", "default", "text_only", "none"}:
         raise ConfigError(
-            "environment.type must be 'circle_packing', 'default', 'robotics', "
+            "environment.type must be 'circle_packing', 'default', "
             "'text_only', or 'none', "
             f"got {resource.type!r}"
         )
@@ -543,23 +473,16 @@ def _environment_factory(resource: ResourceConfig) -> Any:
     options = _thaw_json(resource.options)
 
     def create(task: object) -> environment_resources._OwnedEnvironment:
-        if resource.type == "robotics":
-            environment = robot_environment._robotics_environment(task, options)
-        else:
-            environment = environment_resources._build_environment(resource.type, options, task)
-            if resource.type == "circle_packing":
-                metadata = getattr(task, "metadata", {})
-                projection = (
-                    metadata.get("math_mutation_projection")
-                    if isinstance(metadata, Mapping)
-                    else None
-                )
-                if projection is not None:
-                    if not isinstance(projection, Mapping):
-                        raise ConfigError(
-                            "math_mutation_projection task metadata must be a mapping"
-                        )
-                    environment = _MathDiffEnvironment(environment, projection)
+        environment = environment_resources._build_environment(resource.type, options, task)
+        if resource.type == "circle_packing":
+            metadata = getattr(task, "metadata", {})
+            projection = (
+                metadata.get("math_mutation_projection") if isinstance(metadata, Mapping) else None
+            )
+            if projection is not None:
+                if not isinstance(projection, Mapping):
+                    raise ConfigError("math_mutation_projection task metadata must be a mapping")
+                environment = _MathDiffEnvironment(environment, projection)
         return environment_resources._OwnedEnvironment(environment)
 
     return create
@@ -577,10 +500,7 @@ def _runtime_tool_schemas(
 
     common_specs = (*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS)
 
-    if config.environment.type == "robotics":
-        specs = robot_environment._robotics_tool_specs(config.environment.options)
-        catalog = ToolCatalog((*common_specs, *specs))
-    elif _thaw_json(config.environment.options).get("tool_executor") == "regina":
+    if _thaw_json(config.environment.options).get("tool_executor") == "regina":
         catalog = ToolCatalog(REGINA_TOOL_SPECS)
     else:
         catalog = ToolCatalog(common_specs)
@@ -588,46 +508,4 @@ def _runtime_tool_schemas(
         catalog,
         runtime_resources._runtime_tool_ids(config, verifier_specs, runtime_name),
         runtime_name=runtime_name,
-    )
-
-
-def compose_robotics_evaluation_resources(
-    config: RunConfig,
-    *,
-    root: Path | None = None,
-    workflow_replica_index: int | None = None,
-) -> RobotEvaluationResources:
-    """Acquire one run-scoped robotics method without resetting the simulator.
-
-    ``root`` is the run root the caller resolved, which a ``workdir`` argument
-    can move off ``output.directory``. Only memory reads it, and only so its
-    journal stays with the run whose Episodes it describes.
-    """
-
-    if (
-        config.workflow is not None
-        and config.workflow.ensemble is not None
-        and workflow_replica_index is None
-    ):
-        raise ConfigError(
-            "compose one Robotics ensemble replica at a time; use "
-            "run_robotics_evaluation for ensemble orchestration"
-        )
-    if workflow_replica_index is not None and (
-        isinstance(workflow_replica_index, bool)
-        or not isinstance(workflow_replica_index, int)
-        or config.workflow is None
-        or config.workflow.ensemble is None
-        or not 0 <= workflow_replica_index < config.workflow.ensemble.replicas
-    ):
-        raise ConfigError("workflow_replica_index must select a configured ensemble replica")
-
-    resolved = _resolve_composition_config(config)
-    assert resolved.robotics is not None
-    return robot_resources.compose_robotics_evaluation_resources(
-        config,
-        spec=resolved.robotics,
-        verifier_specs=resolved.verifier_specs,
-        root=root,
-        workflow_replica_index=workflow_replica_index,
     )

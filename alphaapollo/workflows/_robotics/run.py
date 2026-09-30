@@ -45,31 +45,26 @@ from alphaapollo.reasoning.robotics.planning import (
     PreparedRobotRowError,
     build_episode_plan,
 )
-from alphaapollo.workflows.config import (
-    ConfigError,
-    RunConfig,
-    evaluation_profile_digest,
-)
-from alphaapollo.workflows.data import (
-    InputDataError,
-    load_prepared_inputs,
-)
-from alphaapollo.workflows.data import validate_inputs as _validate_injected_inputs
-from alphaapollo.workflows.records import (
-    RunRecord,
-    WorkflowInput,
+from alphaapollo.workflows._robotics.config import RoboticsRunConfig, evaluation_profile_digest
+from alphaapollo.workflows._robotics.records import (
+    RoboticsRecord,
     load_run_record,
     write_robot_episode_evidence,
     write_robotics_run_manifest,
     write_run_record,
 )
-from alphaapollo.workflows.resources import (
-    compose_robotics_evaluation_resources,
+from alphaapollo.workflows._robotics.resources import compose_robotics_evaluation_resources
+from alphaapollo.workflows.config import ConfigError
+from alphaapollo.workflows.data import (
+    InputDataError,
+    load_prepared_inputs,
 )
+from alphaapollo.workflows.data import validate_inputs as _validate_injected_inputs
+from alphaapollo.workflows.records import WorkflowInput
 
 
 def build_robotics_episode_plan(
-    config: RunConfig,
+    config: RoboticsRunConfig,
     inputs: Sequence[WorkflowInput],
     *,
     driver_identity: str,
@@ -78,8 +73,6 @@ def build_robotics_episode_plan(
 ) -> tuple[EpisodeSpec, ...]:
     """Adapt Workflow inputs and delegate Episode scheduling to Reasoning."""
 
-    if config.execution.mode != "robotics_evaluation":
-        raise ConfigError("robotics Episode planning requires execution.mode=robotics_evaluation")
     profile = config.evaluation_profile
     coverage = config.execution.coverage
     run_id = config.execution.run_id
@@ -235,7 +228,7 @@ def _materialized_robotics_input_digest(inputs: Sequence[WorkflowInput]) -> str:
     )
 
 
-def _prepared_dataset_root(config: RunConfig) -> Path:
+def _prepared_dataset_root(config: RoboticsRunConfig) -> Path:
     paths = [config.dataset.path.resolve()]
     if config.dataset.task_payload_path is not None:
         paths.append(config.dataset.task_payload_path.resolve())
@@ -257,7 +250,7 @@ def _prepared_dataset_root(config: RunConfig) -> Path:
 
 
 def _robotics_dataset_identity(
-    config: RunConfig,
+    config: RoboticsRunConfig,
     inputs: Sequence[WorkflowInput],
     *,
     injected: bool,
@@ -266,9 +259,14 @@ def _robotics_dataset_identity(
 
     materialized_digest = _materialized_robotics_input_digest(inputs)
     assert config.driver is not None
-    if config.driver.type == "fake":
+    if config.driver.type == "fake" or config.environment.options["backend"]["type"] in {
+        "fake",
+        "remote",
+    }:
         return {
-            "type": "diagnostic_fixture",
+            "type": "diagnostic_fixture"
+            if config.environment.options["backend"]["type"] == "fake"
+            else "operator_diagnostic",
             "input_mode": "injected" if injected else "configured",
             "rows": len(inputs),
             "materialized_sha256": materialized_digest,
@@ -354,7 +352,7 @@ def _robotics_schedule(
 
 
 def _robotics_schedule_identity(
-    config: RunConfig,
+    config: RoboticsRunConfig,
     episodes: Sequence[EpisodeSpec],
 ) -> dict[str, Any]:
     coverage = config.execution.coverage
@@ -404,7 +402,7 @@ def _reject_existing_real_robotics_artifacts(root: Path, *, report_name: str) ->
 
 
 def _run_robotics_evaluation_replica(
-    normalized: RunConfig,
+    normalized: RoboticsRunConfig,
     *,
     inputs: Sequence[WorkflowInput] | None = None,
     workdir: str | Path | None = None,
@@ -503,7 +501,7 @@ def _run_robotics_evaluation_replica(
             episode_root = root / "episodes" / cache_key
             return suite, fingerprint, episode_root / "result.json", episode_root / "episode.json"
 
-        def load_cached(index: int, spec: EpisodeSpec) -> RunRecord | None:
+        def load_cached(index: int, spec: EpisodeSpec) -> RoboticsRecord | None:
             suite, fingerprint, result_path, evidence_path = episode_cache_context(index, spec)
             if not should_resume:
                 return None
@@ -525,8 +523,8 @@ def _run_robotics_evaluation_replica(
             spec: EpisodeSpec,
             result: object,
             elapsed_seconds: Callable[[], float],
-        ) -> RunRecord:
-            from alphaapollo.workflows.scoring import robotics_episode_to_run_record
+        ) -> RoboticsRecord:
+            from alphaapollo.workflows._robotics.records import robotics_episode_to_run_record
 
             suite, fingerprint, result_path, evidence_path = episode_cache_context(index, spec)
             evidence_digest = write_robot_episode_evidence(
@@ -555,7 +553,7 @@ def _run_robotics_evaluation_replica(
             return record
 
         # Save the complete schedule before execution so an absent task is visible offline.
-        from alphaapollo.workflows.records import write_robotics_episode_plan
+        from alphaapollo.workflows._robotics.records import write_robotics_episode_plan
 
         plan_entries = []
         for index, spec in enumerate(episodes):
@@ -574,7 +572,7 @@ def _run_robotics_evaluation_replica(
             )
         write_robotics_episode_plan(root, plan_entries, manifest)
 
-        records = RoboticsEvaluator[RunRecord](
+        records = RoboticsEvaluator[RoboticsRecord](
             method=resources.evaluation_method,  # type: ignore[arg-type]
             activate_backend=resources.activate_backend,  # type: ignore[arg-type]
             load_cached=load_cached,
@@ -585,7 +583,10 @@ def _run_robotics_evaluation_replica(
             finish_episode=resources.finish_episode,
         ).evaluate(episodes)
 
-    from alphaapollo.workflows.report import build_report_from_directory, format_report_markdown
+    from alphaapollo.workflows._robotics.report import (
+        build_report_from_directory,
+        format_report_markdown,
+    )
 
     report = build_report_from_directory(
         root, resumed_episode_ids={record.problem_id for record in records if record.resumed}

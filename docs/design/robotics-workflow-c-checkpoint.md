@@ -1,5 +1,7 @@
 # Robotics Workflow C boundary checkpoint
 
+> Historical design/checkpoint. The [independent Robotics application](robotics-application.md) supersedes its entry-point, config and persistence ownership; historical validation below applies only to the original revision.
+
 This checkpoint covers the Workflow/composition responsibilities in
 [#513](https://github.com/tmlr-group/AlphaApollo/issues/513), against
 `demo/robotics` at `55d994cf` plus the bounded cleanup change described below.

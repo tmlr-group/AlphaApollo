@@ -12,10 +12,11 @@ import yaml
 
 import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows._robotics.deployment as robot_deployment
-import alphaapollo.workflows.resources as resources_module
+import alphaapollo.workflows._robotics.resources as resources_module
 from alphaapollo.common.prompts import resolve_prompt
-from alphaapollo.workflows.config import ConfigError, parse_run_config, parse_workflow_config
-from alphaapollo.workflows.resources import validate_composition_config
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
+from alphaapollo.workflows._robotics.resources import validate_composition_config
+from alphaapollo.workflows.config import ConfigError, parse_workflow_config
 from tests.workflows.test_robotics_resources import _agent_raw_config
 
 

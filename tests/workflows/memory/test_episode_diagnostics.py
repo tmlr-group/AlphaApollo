@@ -9,12 +9,13 @@ import pytest
 
 from alphaapollo.reasoning.robotics import EpisodeOutcome, EpisodeValidity
 from alphaapollo.reasoning.runtime import AgentResult
-from alphaapollo.workflows.config import MemoryConfig, parse_run_config
-from alphaapollo.workflows.memory import WorkflowMemorySession
-from alphaapollo.workflows.memory.episode import (
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
+from alphaapollo.workflows._robotics.memory import (
     RoboticsEpisodeMemory,
     build_robotics_episode_memory,
 )
+from alphaapollo.workflows.config import MemoryConfig
+from alphaapollo.workflows.memory import WorkflowMemorySession
 from tests.reasoning.robotics.test_controller import _spec
 from tests.reasoning.robotics.test_evaluator import _result
 from tests.workflows.memory.test_episode import _agent_config, _terminal_result

@@ -193,7 +193,7 @@ export ALPHAAPOLLO_OPENPI_CHECKPOINT=gs://openpi-assets/checkpoints/pi05_libero
 export ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY=openpi-assets/pi05_libero
 export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/direct
 
-python -m alphaapollo.workflows.main \
+python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/libero_openpi_pi05_direct.yaml \
   --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
   --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/direct'
@@ -209,7 +209,7 @@ dataset overrides are required because the shipped leaf names both the Parquet
 format and its two files:
 
 ```bash
-python -m alphaapollo.workflows.main \
+python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/libero_openpi_pi05_direct.yaml \
   --set "dataset.format=jsonl" \
   --set "dataset.path=${ALPHAAPOLLO_LIBERO_DATASET}/public/test.jsonl" \
@@ -225,7 +225,7 @@ export ALPHAAPOLLO_AGENT_API_KEY=EMPTY
 export ALPHAAPOLLO_AGENT_MODEL=served-model
 export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/agentic
 
-python -m alphaapollo.workflows.main \
+python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/libero_openpi_pi05_agentic.yaml \
   --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
   --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/agentic'
@@ -234,7 +234,7 @@ python -m alphaapollo.workflows.main \
 For a JSONL build, use the same three dataset overrides on the Agentic leaf:
 
 ```bash
-python -m alphaapollo.workflows.main \
+python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/libero_openpi_pi05_agentic.yaml \
   --set "dataset.format=jsonl" \
   --set "dataset.path=${ALPHAAPOLLO_LIBERO_DATASET}/public/test.jsonl" \
@@ -251,7 +251,7 @@ Run it through the canonical CLI, with fresh output and recording directories:
 export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/workflow
 export ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT=/absolute/path/to/run/workflow-artifacts
 
-python -m alphaapollo.workflows.main \
+python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml \
   --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
   --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/workflow'
@@ -441,7 +441,7 @@ controller still owns the Episode.
 The shell locates the adjacent `run_libero.py` and forwards its arguments.
 That standard-library-only entry locates this checkout and the adjacent
 `configs/runs` recipes itself, then constructs overrides for
-`python -m alphaapollo.workflows.main`. The Workflow CLI owns complete
+`python -m alphaapollo.workflows.robotics`. The Robotics CLI owns complete
 configuration validation, resource construction, evaluation, and result semantics.
 Run the resulting command inside the matching harness image. Dry-run loads no
 optional Workflow/model dependencies and writes no temporary configuration.
@@ -518,7 +518,7 @@ deployment:
       checkpoint_identity: <the label that server publishes>
 YAML
 
-python -m alphaapollo.workflows.main \
+python -m alphaapollo.workflows.robotics \
   --config examples/robotics/configs/runs/local_agentic.yaml
 ```
 

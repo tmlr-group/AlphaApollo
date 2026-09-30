@@ -9,12 +9,13 @@ import pytest
 
 from alphaapollo.common.environment.base import EnvironmentTransition
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
-from alphaapollo.workflows.config import ConfigError, MemoryConfig, parse_run_config
-from alphaapollo.workflows.memory import WORKFLOW_MEMORY_HEADER, WorkflowMemorySession
-from alphaapollo.workflows.memory.episode import (
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
+from alphaapollo.workflows._robotics.memory import (
     RoboticsEpisodeMemory,
     build_robotics_episode_memory,
 )
+from alphaapollo.workflows.config import ConfigError, MemoryConfig
+from alphaapollo.workflows.memory import WORKFLOW_MEMORY_HEADER, WorkflowMemorySession
 from tests.workflows.test_robotics_evaluation import _raw_config
 
 
@@ -59,7 +60,7 @@ def test_evaluation_without_memory_builds_no_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing_journal: bool
 ) -> None:
     """No memory block means no session or journal recovery, even with old output."""
-    from alphaapollo.workflows.memory import episode as episode_module
+    from alphaapollo.workflows._robotics import memory as episode_module
 
     config = parse_run_config(_agent_config(tmp_path), base_dir=tmp_path)
     journal = tmp_path / "workflow-memory.jsonl"
@@ -227,12 +228,12 @@ def test_a_rejected_episode_is_never_stored(tmp_path: Path) -> None:
 def test_memory_diagnostics_join_committed_writes_and_keep_missing_unavailable(
     tmp_path, monkeypatch
 ):
-    from alphaapollo.workflows.config import MemoryConfig
-    from alphaapollo.workflows.memory import WorkflowMemorySession
-    from alphaapollo.workflows.memory.episode import (
+    from alphaapollo.workflows._robotics.memory import (
         RoboticsEpisodeMemory,
         read_episode_memory_diagnostics,
     )
+    from alphaapollo.workflows.config import MemoryConfig
+    from alphaapollo.workflows.memory import WorkflowMemorySession
     from tests.workflows.memory.test_episode import _terminal_result
 
     path = tmp_path / "workflow-memory.jsonl"
@@ -269,7 +270,7 @@ def test_memory_diagnostics_join_committed_writes_and_keep_missing_unavailable(
 
 @pytest.mark.parametrize("tail", [b"", b"\xe4", b'{"incomplete":'])
 def test_memory_unconfirmed_write_is_preserved_and_reporting_is_read_only(tmp_path, tail):
-    from alphaapollo.workflows.memory.episode import read_episode_memory_diagnostics
+    from alphaapollo.workflows._robotics.memory import read_episode_memory_diagnostics
 
     path = tmp_path / "journal.jsonl"
     event = {

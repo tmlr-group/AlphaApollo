@@ -121,7 +121,7 @@ python -m alphaapollo.common.execution.robotics.containers exec \
   --root "$ROBOTICS_ROOT" \
   --gpu 5 \
   --network host \
-  -- python -m alphaapollo.workflows.main \
+  -- python -m alphaapollo.workflows.robotics \
        --config "$ROBOTICS_ROOT/data/resolved-libero-run.yaml"
 ```
 

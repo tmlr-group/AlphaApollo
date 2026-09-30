@@ -25,9 +25,10 @@ from alphaapollo.data_preprocess import OutputFormat, read_records
 from alphaapollo.data_preprocess.robotics import prepare_robodojo
 from alphaapollo.reasoning.robotics.evaluator import FatalRoboticsEvaluationError
 from alphaapollo.workflows._robotics import robodojo
-from alphaapollo.workflows.config import ConfigError, compose_config_mapping, parse_run_config
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
+from alphaapollo.workflows._robotics.resources import validate_composition_config
+from alphaapollo.workflows.config import ConfigError, compose_config_mapping
 from alphaapollo.workflows.data import load_prepared_inputs
-from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.robotics import build_robotics_episode_plan, run_robotics_evaluation
 from tests.common.execution.robotics.test_robodojo_backend import NativeRPC, Policy
 
@@ -427,7 +428,7 @@ def test_slow_worker_startup_preserves_the_rpc_budget(prepared, peers, monkeypat
 def test_agent_composition_reuses_resolved_runtime_and_publishes_both_arms(prepared, monkeypatch):
     from alphaapollo.workflows._resources import runtime as runtime_resources
     from alphaapollo.workflows._robotics import methods
-    from alphaapollo.workflows.resources import compose_robotics_evaluation_resources
+    from alphaapollo.workflows._robotics.resources import compose_robotics_evaluation_resources
 
     raw = copy.deepcopy(prepared.raw)
     raw["driver"] = {
@@ -470,3 +471,40 @@ def test_agent_composition_reuses_resolved_runtime_and_publishes_both_arms(prepa
         targets = control["parameters"]["properties"]["targets"]
         assert set(targets["properties"]) == {"left", "right"}
         assert set(targets["required"]) == {"left", "right"}
+
+
+def test_operator_hybrid_recipe_uses_independent_config_and_shared_episode(prepared, monkeypatch):
+    from alphaapollo.common.generation.vla.adapters.robodojo_openpi import ACTION_LAYOUT
+    from alphaapollo.workflows._resources import runtime
+    from alphaapollo.workflows._robotics import providers
+    from alphaapollo.workflows._robotics.config import RoboticsRunConfig
+    from alphaapollo.workflows.robotics import compose_robotics_evaluation_resources
+
+    monkeypatch.setenv("APOLLO_ROBODOJO_PUBLIC_TASK", str(prepared.dataset.public_splits["test"]))
+    monkeypatch.setenv("APOLLO_ROBODOJO_PRIVATE_TASK", str(prepared.dataset.private_splits["test"]))
+    monkeypatch.setenv("APOLLO_ROBODOJO_TASK_ID", "robodojo:6:build_tower")
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_gpt_hybrid.yaml"))
+    config = parse_run_config(raw)
+    assert isinstance(config, RoboticsRunConfig)
+    validate_composition_config(config)
+    plan = build_robotics_episode_plan(
+        config, load_prepared_inputs(config), driver_identity="hybrid-fixture"
+    )
+    assert len(plan) == 1
+    closed = []
+    monkeypatch.setattr(
+        providers,
+        "_robotics_vla_provider",
+        lambda *a, **k: SimpleNamespace(
+            action_layout=ACTION_LAYOUT,
+            close=lambda: closed.append(True),
+        ),
+    )
+    monkeypatch.setattr(
+        runtime, "_build_runtime", lambda *a, **k: (SimpleNamespace(close=lambda: None), None)
+    )
+    with compose_robotics_evaluation_resources(config) as owned:
+        assert set(owned.method["tools"]) == {"control_arm", "vla_act"}
+        assert owned.checkpoint_identity_verified is False
+        assert owned.backend_identity["type"] == "robodojo"
+    assert closed == [True]

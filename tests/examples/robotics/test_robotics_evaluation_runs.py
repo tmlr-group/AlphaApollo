@@ -28,9 +28,10 @@ from alphaapollo.data_preprocess.robotics.prepare_libero import (
     LIBERO_ENVIRONMENT_VERSION,
     PINNED_LIBERO_REVISION,
 )
-from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
-from alphaapollo.workflows.resources import validate_composition_config
-from alphaapollo.workflows.run import main as run_cli
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
+from alphaapollo.workflows._robotics.resources import validate_composition_config
+from alphaapollo.workflows.config import compose_config_mapping
+from alphaapollo.workflows.robotics import main as run_cli
 
 RUN_CONFIGS = Path("examples/robotics/configs/runs")
 

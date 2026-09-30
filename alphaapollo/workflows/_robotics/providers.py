@@ -110,18 +110,18 @@ class _ScriptedPerceptionProvider:
 
 
 def _fake_vla_provider(value: object) -> _ScriptedVLAProvider:
-    resource = _nested_resource(value, where="environment.options.providers.vla")
+    resource = _nested_resource(value, where="policy")
     if resource.type != "fake":
-        raise ConfigError("environment.options.providers.vla.type currently must be 'fake'")
+        raise ConfigError("policy.type currently must be 'fake'")
     options = _closed_options(
         resource.options,
         allowed={"actions", "provider", "model"},
         required={"actions"},
-        where="environment.options.providers.vla.options",
+        where="policy.options",
     )
     actions = options["actions"]
     if isinstance(actions, (str, bytes)) or not isinstance(actions, Sequence):
-        raise ConfigError("environment.options.providers.vla.options.actions must be a sequence")
+        raise ConfigError("policy.options.actions must be a sequence")
     if any(not isinstance(action, Mapping) for action in actions):
         raise ConfigError("environment fake VLA actions must contain mappings")
     return _ScriptedVLAProvider(
@@ -301,7 +301,7 @@ def _validate_robotics_provider(
     where: str | None = None,
     require_model: bool = False,
 ) -> None:
-    where = where or f"environment.options.providers.{kind}"
+    where = where or ("policy" if kind == "vla" else "driver.options.perception")
     if kind == "perception":
         _perception_spec(value, where=where, require_model=require_model)
         return
@@ -350,7 +350,7 @@ def _validate_robotics_provider(
 def _vla_action_layout(
     options: Mapping[str, Any],
     *,
-    where: str = "environment.options.providers.vla.options.action_layout",
+    where: str = "policy.options.action_layout",
 ) -> RobotActionLayout | None:
     """Parse an explicit service binding; never infer semantics from vector width."""
 
@@ -411,14 +411,14 @@ def _mcp_vla_provider(value: object) -> object:
     )
 
     _validate_robotics_provider(value, kind="vla")
-    resource = _nested_resource(value, where="environment.options.providers.vla")
+    resource = _nested_resource(value, where="policy")
     if resource.type != "mcp":
-        raise ConfigError("environment.options.providers.vla.type must be 'mcp'")
+        raise ConfigError("policy.type must be 'mcp'")
     options = _closed_options(
         resource.options,
         allowed={"endpoint", "provider", "model", "tool_name", "timeout_s", "action_layout"},
         required={"endpoint", "provider"},
-        where="environment.options.providers.vla.options",
+        where="policy.options",
     )
     action_layout = _vla_action_layout(options)
     timeout = options.get("timeout_s")
@@ -446,7 +446,7 @@ def _robodojo_vla_options(value: object) -> dict:
             value,
             allowed={"host", "port", "checkpoint_sha256", "replan_steps", "startup_timeout_s"},
             required={"host", "port", "checkpoint_sha256"},
-            where="environment.options.providers.vla.options",
+            where="policy.options",
         )
     )
     _non_empty_string(options["host"], "RoboDojo policy host")
@@ -476,6 +476,7 @@ class _RoboDojoVLAProvider:
 
         if not callable(load_artifact):
             raise ConfigError("RoboDojo pi05 requires an artifact loader")
+        self._closed = False
         self._policy = connect_robodojo_policy(
             host=options["host"],
             port=options["port"],
@@ -487,6 +488,7 @@ class _RoboDojoVLAProvider:
                 load_artifact=load_artifact,
                 checkpoint_sha256=options["checkpoint_sha256"],
             )
+            self.action_layout = getattr(adapter, "action_layout", None)
             self._provider = AgenticVLAProvider(
                 adapter=adapter,
                 prediction_horizon=50,
@@ -502,11 +504,13 @@ class _RoboDojoVLAProvider:
 
     def close(self):
         # The pinned native client has no public close(), matching upstream Pi05Client.
-        self._policy._ws.close()
+        if not self._closed:
+            self._closed = True
+            self._policy._ws.close()
 
 
 def _robotics_vla_provider(value: object, *, load_artifact=None) -> object:
-    resource = _nested_resource(value, where="environment.options.providers.vla")
+    resource = _nested_resource(value, where="policy")
     if resource.type == "fake":
         return _fake_vla_provider(value)
     if resource.type == "mcp":
@@ -514,3 +518,33 @@ def _robotics_vla_provider(value: object, *, load_artifact=None) -> object:
     if resource.type == "robodojo_openpi":
         return _RoboDojoVLAProvider(_robodojo_vla_options(resource.options), load_artifact)
     raise ConfigError(f"unsupported VLA provider type {resource.type!r}")
+
+
+class PolicyProviderAdapter:
+    """Adapt an operator-owned provider to the controller's policy protocol."""
+
+    allows_partial_chunks = True
+
+    def __init__(self, provider, *, prediction_horizon, recoverable_errors=True):
+        self.provider = provider
+        self.prediction_horizon = prediction_horizon
+        self.recoverable_errors = recoverable_errors
+
+    @property
+    def action_layout(self):
+        return getattr(self.provider, "action_layout", None)
+
+    def infer(self, *, observation, prompt):
+        from alphaapollo.common.execution.tools.robotics import VLARequest
+        from alphaapollo.common.execution.tools.robotics.vla import PolicyPredictionError
+
+        try:
+            return self.provider.predict(
+                VLARequest(prompt, observation, max_actions=self.prediction_horizon)
+            )
+        except TimeoutError:
+            raise
+        except Exception as exc:
+            if not self.recoverable_errors:
+                raise
+            raise PolicyPredictionError(str(exc)) from exc

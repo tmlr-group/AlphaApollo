@@ -1,6 +1,8 @@
-# Single-episode integration pilot. This is an ordinary Workflow, not a formal
-# robotics_evaluation profile or the single-arm GPT proposal-review recipe.
-version: 1
+# Operator-owned worker/policy diagnostic; never a formal benchmark score.
+defaults:
+  - robotics/profiles@evaluation_profile: robodojo/panel60_v1
+  - _self_
+version: 2
 workflow:
   version: 1
   name: robodojo_gpt_hybrid_pilot
@@ -50,9 +52,9 @@ workflow:
 dataset:
   path: ${oc.env:APOLLO_ROBODOJO_PUBLIC_TASK}
   format: jsonl
-  input_key: instruction
-  id_key: task_id
-  metadata_keys: []
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [domain, group_id]
   task_payload_path: ${oc.env:APOLLO_ROBODOJO_PRIVATE_TASK}
   task_payload_key: env_payload
   task_payload_envelope: robot_task
@@ -79,9 +81,6 @@ environment:
   type: robotics
   options:
     artifact_root: ${oc.env:ALPHAAPOLLO_ROBOTICS_RUN_DIR}/artifacts
-    max_episode_steps: ${oc.decode:${oc.env:APOLLO_ROBODOJO_STEP_BUDGET}}
-    max_turns: 300
-    tool_timeout_s: 300
     backend:
       type: robodojo
       options:
@@ -89,18 +88,28 @@ environment:
         host: 127.0.0.1
         port: 19113
         timeout_s: 300
-    providers:
-      vla:
-        type: robodojo_openpi
-        options:
-          host: 127.0.0.1
-          port: 8000
-          checkpoint_sha256: ${oc.env:APOLLO_ROBODOJO_CHECKPOINT_SHA256}
-          replan_steps: 10
-          startup_timeout_s: 30
+policy:
+  type: robodojo_openpi
+  options:
+    host: 127.0.0.1
+    port: 8000
+    checkpoint_sha256: ${oc.env:APOLLO_ROBODOJO_CHECKPOINT_SHA256}
+    startup_timeout_s: 30
+driver:
+  type: agent
+  options:
+    max_turns: 300
+    tool_timeout_s: 300
+    max_vla_actions: 100
+scoring:
+  type: robotics_episode
 execution:
-  samples: 1
-  limit: 1
+  run_id: robodojo-gpt-hybrid-diagnostic
+  scope: diagnostic
+  coverage:
+    suites: [robodojo]
+    tasks: ["${oc.env:APOLLO_ROBODOJO_TASK_ID}"]
+    rollouts: ["${oc.decode:${oc.env:APOLLO_ROBODOJO_ROLLOUT_INDEX,0}}"]
   concurrency: 1
   resume: false
 output:

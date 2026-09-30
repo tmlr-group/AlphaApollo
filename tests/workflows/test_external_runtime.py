@@ -396,7 +396,7 @@ class TestEnvironmentRequirement:
         mapping["environment"] = {"type": "sandboxed", "options": {}}
         with pytest.raises(
             ConfigError,
-            match="'circle_packing', 'default', 'robotics', 'text_only', or 'none'",
+            match="'circle_packing', 'default', 'text_only', or 'none'",
         ):
             workflow_resources._validate_composition_config(
                 parse_run_config(mapping, base_dir=tmp_path)

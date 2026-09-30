@@ -4,7 +4,6 @@ from importlib import import_module
 from pathlib import Path
 
 import alphaapollo.common.execution.robotics as common_robotics
-import alphaapollo.workflows.robotics as workflow_robotics
 import alphaapollo.workflows.run as workflow_run
 from alphaapollo.reasoning import robotics
 from alphaapollo.reasoning.robotics.methods import agentic
@@ -52,8 +51,8 @@ def test_common_facade_does_not_reexport_evaluation_policy() -> None:
 
 
 def test_run_module_reexports_the_workflow_robotics_composition_entrypoints() -> None:
-    assert workflow_run.build_robotics_episode_plan is workflow_robotics.build_robotics_episode_plan
-    assert workflow_run.run_robotics_evaluation is workflow_robotics.run_robotics_evaluation
+    assert not hasattr(workflow_run, "build_robotics_episode_plan")
+    assert not hasattr(workflow_run, "run_robotics_evaluation")
 
 
 def test_agentic_facade_reexports_split_implementations() -> None:

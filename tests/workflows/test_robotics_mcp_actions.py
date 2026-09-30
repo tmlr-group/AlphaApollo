@@ -1,10 +1,4 @@
-"""MCP action declarations through ordinary Workflow resource composition.
-
-The default tests use constructed backends and MCP clients. Set
-ALPHAAPOLLO_RUN_LIBERO_MCP_SMOKE=1 in the robotics environment to additionally
-exercise a controller-owned native LIBERO episode and a real local MCP session. Its policy
-returns scripted actions; it does not test model inference or task success.
-"""
+"""MCP policy semantics through the dedicated Robotics composition and native episodes."""
 
 from __future__ import annotations
 
@@ -14,64 +8,42 @@ import socket
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
 
 import pytest
 
 from alphaapollo.common.environment.base import EnvironmentContext
-from alphaapollo.common.execution.robotics import RobotActionCapabilities
 from alphaapollo.common.execution.tools.robotics import mcp
 from alphaapollo.common.generation.vla.adapters.libero_openpi import LIBERO_OPENPI_ACTION_LAYOUT
-from alphaapollo.workflows import resources
-from alphaapollo.workflows._robotics import backends, environment, providers
-from alphaapollo.workflows.config import ConfigError, parse_run_config
-from tests.workflows.test_robotics import _robot_task, _robotics_options, _run_mapping
+from alphaapollo.workflows._robotics import providers, resources
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config
+from alphaapollo.workflows.config import ConfigError
+from tests.workflows.test_robotics_resources import _agent_raw_config
 
 
 def _options(tmp_path):
-    options = _robotics_options()
-    options["backend"] = {"type": "libero", "options": {}}
-    options["artifact_root"] = str(tmp_path / "artifacts")
-    options["providers"] = {
-        "vla": {
-            "type": "mcp",
-            "options": {
-                "endpoint": "http://fixture.invalid/mcp",
-                "provider": "scripted-mcp-fixture",
-                "action_layout": LIBERO_OPENPI_ACTION_LAYOUT.to_dict(),
-            },
+    return {
+        "providers": {
+            "vla": {
+                "type": "mcp",
+                "options": {
+                    "endpoint": "http://fixture.invalid/mcp",
+                    "provider": "scripted-mcp-fixture",
+                    "action_layout": LIBERO_OPENPI_ACTION_LAYOUT.to_dict(),
+                },
+            }
         }
     }
-    return options
 
 
-def _config(tmp_path, options, *, tools=("vla_act",)):
-    raw = _run_mapping(tmp_path)
-    raw["workflow"]["roles"][0]["tools"] = list(tools)
-    raw["environment"] = {"type": "robotics", "options": options}
-    return parse_run_config(raw, base_dir=tmp_path)
+def _config(tmp_path, options):
+    raw = _agent_raw_config(tmp_path, ["vla_act"])
+    raw["deployment"] = None
+    raw["policy"] = options["providers"]["vla"]
+    return parse_robotics_run_config(raw)
 
 
-@contextmanager
-def _composed_environment(tmp_path, options, task):
-    composition = resources.compose_resources(_config(tmp_path, options, tools=task.tools))
-    try:
-        owned = composition.environment_factory(task)
-        try:
-            owned.init(
-                EnvironmentContext(
-                    session_id="mcp-action-contract",
-                    actor="solver",
-                    task_id=task.task_id,
-                    user_prompt=task.prompt,
-                    task_payload=task.task_payload,
-                )
-            )
-            yield owned
-        finally:
-            owned.close()
-    finally:
-        composition.close()
+def _unexpected(*args, **kwargs):
+    pytest.fail("configuration must fail before resource acquisition")
 
 
 def _act(owned):
@@ -91,42 +63,6 @@ def _act(owned):
     )
 
 
-def _unexpected(*args, **kwargs):
-    raise AssertionError("invalid composition acquired a resource")
-
-
-def test_missing_action_declaration_fails_before_acquisition(tmp_path, monkeypatch):
-    options = _options(tmp_path)
-    del options["providers"]["vla"]["options"]["action_layout"]
-    monkeypatch.setattr(backends, "_libero_robot_backend", _unexpected)
-    monkeypatch.setattr(mcp, "StreamableHTTPMCPClient", _unexpected)
-    with pytest.raises(ConfigError, match=r"requires .*vla.options.action_layout"):
-        resources.compose_resources(_config(tmp_path, options))
-    with pytest.raises(ConfigError, match=r"requires .*vla.options.action_layout"):
-        environment._robotics_environment(_robot_task(tools=("vla_act",)), options)
-    # A configured but unused provider needs no action declaration or transport.
-    resources.validate_composition_config(_config(tmp_path, options, tools=("finish",)))
-
-
-@pytest.mark.parametrize("tools", [("finish",), ("vla_act",)])
-def test_ordinary_robocasa_requires_evaluation_before_any_acquisition(tmp_path, monkeypatch, tools):
-    from alphaapollo.workflows._resources import runtime as runtime_resources
-
-    options = _options(tmp_path)
-    options["backend"]["type"] = "robocasa"
-    del options["providers"]["vla"]["options"]["action_layout"]
-    monkeypatch.setattr(backends, "_robocasa_robot_backend", _unexpected)
-    monkeypatch.setattr(mcp, "StreamableHTTPMCPClient", _unexpected)
-    monkeypatch.setattr(runtime_resources, "_build_runtime", _unexpected)
-    message = "RoboCasa backend requires execution.mode='robotics_evaluation'"
-    with pytest.raises(ConfigError, match=message):
-        resources.compose_resources(_config(tmp_path, options, tools=tools))
-    task = _robot_task(tools=tools)
-    with pytest.raises(ConfigError, match=message):
-        environment._robotics_environment(task, options)
-    assert not (tmp_path / "artifacts").exists()
-
-
 @pytest.mark.parametrize(
     "change,message",
     [
@@ -144,84 +80,9 @@ def test_invalid_action_declaration_fails_before_transport(tmp_path, monkeypatch
     provider["options"]["action_layout"].update(change)
     monkeypatch.setattr(mcp, "StreamableHTTPMCPClient", _unexpected)
     with pytest.raises(ConfigError, match=message):
-        resources.compose_resources(_config(tmp_path, options))
+        resources.compose_robotics_evaluation_resources(_config(tmp_path, options))
     with pytest.raises(ConfigError, match=message):
         providers._mcp_vla_provider(provider)
-
-
-@pytest.mark.parametrize("compatible", [True, False])
-def test_mcp_semantics_checked_before_prediction_in_ordinary_workflow(
-    tmp_path, monkeypatch, compatible
-):
-    options = _options(tmp_path)
-    if not compatible:
-        # The same vector width still cannot substitute a different frame.
-        options["providers"]["vla"]["options"]["action_layout"]["components"][0]["frame"] = (
-            "robot_base"
-        )
-    options["providers"]["perception"] = {
-        "type": "fake",
-        "options": {"capabilities": {"point_prompts": False, "cameras": ["fixed_camera"]}},
-    }
-    backend = backends._fake_robot_backend(_robotics_options()["backend"])
-
-    def capabilities():
-        assert backend.task is not None, "native capabilities must be read after reset"
-        return RobotActionCapabilities(native_layout=LIBERO_OPENPI_ACTION_LAYOUT)
-
-    backend.action_capabilities = capabilities
-    monkeypatch.setattr(backends, "_libero_robot_backend", lambda *args, **kwargs: backend)
-    clients = []
-
-    class Client:
-        def __init__(self, endpoint, *, default_timeout_s):
-            self.calls = 0
-            self.closed = False
-            clients.append(self)
-
-        def call_tool(self, name, arguments, *, timeout_s=None):
-            self.calls += 1
-            assert name == "vla_act"
-            assert arguments["max_actions"] == 1
-            return {"actions": [{"kind": "continuous", "arguments": {"values": [0] * 7}}]}
-
-        def close(self):
-            self.closed = True
-
-    monkeypatch.setattr(mcp, "StreamableHTTPMCPClient", Client)
-    task = _robot_task(tools=("vla_act", "segment"))
-    with _composed_environment(tmp_path, options, task) as owned:
-        # The owned wrapper must expose the same capability-shaped catalog
-        # consumed by external runtimes, not substitute the static defaults.
-        segment = next(spec for spec in owned.tool_specs() if spec.tool_id == "segment")
-        assert tuple(segment.parameters["properties"]["camera"]["enum"]) == ("fixed_camera",)
-        assert "point" not in segment.parameters["properties"]
-        transition = _act(owned)
-        payload = json.loads(transition.observation)
-        assert payload["tool"]["ok"] is compatible
-        assert len(backend.actions) == int(compatible)
-        assert clients[0].calls == int(compatible)
-        if not compatible:
-            assert "robot_action_capability_mismatch" in payload["tool"]["error"]
-            assert transition.metadata["episode_steps_used"] == 0
-    assert clients[0].closed
-
-
-def test_harness_task_stream_rejects_task_owned_reset_before_acquisition(tmp_path, monkeypatch):
-    from tests.workflows.test_robotics_workflow_libero import _episode_spec
-
-    task = _robot_task(tools=("vla_act",))
-    spec = _episode_spec(4)
-    task.task_payload = {
-        "benchmark": spec.task.benchmark,
-        "environment_version": spec.task.environment_version,
-        "backend_metadata": dict(spec.task.backend_metadata),
-    }
-    monkeypatch.setattr(backends, "_libero_robot_backend", _unexpected)
-    monkeypatch.setattr(mcp, "StreamableHTTPMCPClient", _unexpected)
-    with pytest.raises(ConfigError, match="schedule contiguous resets"):
-        with _composed_environment(tmp_path, _options(tmp_path), task):
-            pytest.fail("a task-owned Environment must not reset a harness task stream")
 
 
 def _controlled_mcp_action(tmp_path, options):

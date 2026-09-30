@@ -9,6 +9,8 @@ import pytest
 
 from alphaapollo.workflows import resources
 from alphaapollo.workflows._resources import runtime as runtime_resources
+from alphaapollo.workflows._robotics import resources as robot_resources
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from tests.workflows.test_robotics_resources import _agent_raw_config, _install_healthy_policy
 from tests.workflows.test_robotics_workflow_config import _workflow_raw_config
@@ -62,9 +64,9 @@ def test_external_identity_uses_the_constructed_session_settings(
 ):
     raw, name = _external_config(tmp_path, workflow=workflow, agent=agent, timeout=timeout)
     _install_healthy_policy(monkeypatch)
-    config = parse_run_config(raw)
+    config = parse_robotics_run_config(raw)
     built = _capture_runtimes(monkeypatch, config)
-    with resources.compose_robotics_evaluation_resources(config) as owned:
+    with robot_resources.compose_robotics_evaluation_resources(config) as owned:
         session = built[name]._session_factory()
         try:
             identity = (
@@ -94,9 +96,9 @@ def test_model_is_inherited_when_omitted_but_conflicts_fail_before_acquisition(
 ):
     raw, name = _external_config(tmp_path, workflow=workflow, agent=agent, model_in_session=False)
     _install_healthy_policy(monkeypatch)
-    config = parse_run_config(raw)
+    config = parse_robotics_run_config(raw)
     built = _capture_runtimes(monkeypatch, config)
-    with resources.compose_robotics_evaluation_resources(config):
+    with robot_resources.compose_robotics_evaluation_resources(config):
         session = built[name]._session_factory()
         try:
             assert session._model == "test-model"
@@ -105,7 +107,7 @@ def test_model_is_inherited_when_omitted_but_conflicts_fail_before_acquisition(
     built.clear()
     raw["runtimes"][name]["options"]["session"]["model"] = "different-model"
     with pytest.raises(ConfigError, match="must match"):
-        resources.compose_robotics_evaluation_resources(parse_run_config(raw))
+        robot_resources.compose_robotics_evaluation_resources(parse_robotics_run_config(raw))
     assert not built
 
 
@@ -120,7 +122,7 @@ def test_composition_resolves_each_runtime_and_session_once(tmp_path, monkeypatc
         compose = resources.compose_resources
     else:
         raw, _ = _external_config(tmp_path, workflow=route == "workflow", agent="codex_app_server")
-        compose = resources.compose_robotics_evaluation_resources
+        compose = robot_resources.compose_robotics_evaluation_resources
         _install_healthy_policy(monkeypatch)
     runtime_calls, session_calls = Counter(), Counter()
     validate = runtime_resources._validate_runtime_resource
@@ -136,7 +138,11 @@ def test_composition_resolves_each_runtime_and_session_once(tmp_path, monkeypatc
 
     monkeypatch.setattr(runtime_resources, "_validate_runtime_resource", validate_once)
     monkeypatch.setattr(runtime_resources, "_external_session_options", bind_once)
-    with compose(parse_run_config(raw, base_dir=tmp_path)):
+    with compose(
+        (parse_run_config if route == "ordinary" else parse_robotics_run_config)(
+            raw, base_dir=tmp_path
+        )
+    ):
         assert runtime_calls == {name: 1 for name in raw["runtimes"]}
         assert session_calls == {"fake" if route == "ordinary" else "codex_app_server": 1}
 
@@ -150,9 +156,9 @@ def test_fake_external_identity_does_not_invent_a_session_timeout(tmp_path, monk
         "options": {"agent": "fake", "model": "scripted", "session": {}},
     }
     _install_healthy_policy(monkeypatch)
-    config = parse_run_config(raw)
+    config = parse_robotics_run_config(raw)
     built = _capture_runtimes(monkeypatch, config)
-    with resources.compose_robotics_evaluation_resources(config) as owned:
+    with robot_resources.compose_robotics_evaluation_resources(config) as owned:
         assert owned.method["runtimes"]["planner"]["session_timeout_s"] is None
         session = built["planner"]._session_factory()
         try:
@@ -165,10 +171,10 @@ def test_fake_external_identity_does_not_invent_a_session_timeout(tmp_path, monk
 def test_single_agent_does_not_mislabel_delegated_model_selection(tmp_path, monkeypatch, model):
     raw, name = _external_config(tmp_path, workflow=False, agent="codex", model_in_session=False)
     raw["runtimes"][name]["options"]["model"] = model
-    config = parse_run_config(raw)
+    config = parse_robotics_run_config(raw)
     built = _capture_runtimes(monkeypatch, config)
     with pytest.raises(ConfigError, match="requires an explicit model"):
-        resources.compose_robotics_evaluation_resources(config)
+        robot_resources.compose_robotics_evaluation_resources(config)
     assert not built
 
 
@@ -192,9 +198,9 @@ def test_native_identity_matches_actual_runtime_and_generation_settings(
 
     monkeypatch.setattr(runtime_resources, "_canonical_openai_backend_type", lambda: Backend)
     _install_healthy_policy(monkeypatch)
-    config = parse_run_config(raw)
+    config = parse_robotics_run_config(raw)
     built = _capture_runtimes(monkeypatch, config)
-    with resources.compose_robotics_evaluation_resources(config) as owned:
+    with robot_resources.compose_robotics_evaluation_resources(config) as owned:
         runtime = built["robot_agent"]
         sampling = owned.method["sampling"]
         assert sampling["temperature"] == runtime._sampling.temperature

@@ -15,12 +15,8 @@ import logging
 from pathlib import Path
 
 from alphaapollo.reasoning.robotics.controller import EpisodeResult
-from alphaapollo.workflows.config import (
-    ConfigError,
-    MemoryConfig,
-    RunConfig,
-    evaluation_profile_digest,
-)
+from alphaapollo.workflows._robotics.config import RoboticsRunConfig, evaluation_profile_digest
+from alphaapollo.workflows.config import ConfigError, MemoryConfig
 from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.memory._journal import JournalDecodeError, read_journal_records
 from alphaapollo.workflows.records import WorkflowInput
@@ -202,7 +198,7 @@ class RoboticsEpisodeMemory:
 
 
 def build_robotics_episode_memory(
-    config: RunConfig,
+    config: RoboticsRunConfig,
     *,
     root: Path | None = None,
 ) -> RoboticsEpisodeMemory | None:

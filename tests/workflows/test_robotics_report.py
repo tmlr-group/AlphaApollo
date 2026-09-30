@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 
 import pytest
 
@@ -15,10 +16,21 @@ from alphaapollo.reasoning.robotics.manifests import (
     project_episode_evidence,
     robot_episode_fingerprint,
 )
-from alphaapollo.workflows.config import parse_run_config
-from alphaapollo.workflows.records import read_robotics_episode_plan
-from alphaapollo.workflows.report import build_report_from_directory, format_report_markdown, main
+from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
+from alphaapollo.workflows._robotics.records import (
+    EvaluationEvidence,
+    RoboticsRecord,
+    read_robotics_episode_plan,
+)
+from alphaapollo.workflows._robotics.report import (
+    build_report,
+    build_report_from_directory,
+    every_run_failed,
+    format_report_markdown,
+    main,
+)
 from alphaapollo.workflows.robotics import run_robotics_evaluation
+from tests.workflows.test_report import _rec
 from tests.workflows.test_robotics_evaluation import (
     _input,
     _raw_config,
@@ -44,7 +56,8 @@ def test_report_module_cli_reads_persisted_run(tmp_path, state, exit_code):
         [
             sys.executable,
             "-m",
-            "alphaapollo.workflows.report",
+            "alphaapollo.workflows.robotics",
+            "report",
             str(root),
             "--output",
             str(output),
@@ -184,7 +197,7 @@ def test_legacy_missing_extension_remains_scoreable_with_unknown_model_cost(tmp_
 def test_offline_report_does_not_construct_execution_resources_or_read_disabled_memory(
     tmp_path, monkeypatch
 ):
-    import alphaapollo.workflows.memory.episode as memory_episode
+    import alphaapollo.workflows._robotics.memory as memory_episode
 
     root, _ = _run(tmp_path)
 
@@ -396,3 +409,78 @@ def test_bundle_lists_all_recordings_without_a_unique_persisted_join(tmp_path):
     unmatched.append("invalid/episode.json")
     bundle = export_robotics_bundle(root, tmp_path / "bundle", recording_root=recording_root)
     assert bundle["unassociated_recordings"] == sorted(unmatched)
+
+
+def _robot_record(
+    *,
+    suite: str,
+    task_index: int,
+    rollout_index: int,
+    correct: bool | None,
+    validity: str = "VALID",
+    driver_identity: str = "method-v1",
+    formal_scope: bool = True,
+    suite_task_count: int = 1,
+    rollouts_per_task: int = 2,
+    formal_suites: tuple[str, ...] = ("suite_a", "suite_b"),
+    requested_scope: str | None = None,
+    run_manifest_digest: str = "f" * 64,
+) -> RoboticsRecord:
+    if requested_scope is None:
+        requested_scope = "formal" if formal_suites else "diagnostic"
+    return replace(
+        RoboticsRecord(
+            **_rec(
+                f"{suite}:{task_index}:{rollout_index}", "robotics_evaluation", 7, correct
+            ).to_json(),
+            resumed=False,
+        ),
+        evaluation=EvaluationEvidence(
+            profile_id="profile-v1",
+            profile_digest="d" * 64,
+            suite=suite,
+            task_uid=f"{suite}:{task_index}:task",
+            task_index=task_index,
+            rollout_index=rollout_index,
+            initial_state_index=rollout_index,
+            driver_identity=driver_identity,
+            requested_scope=requested_scope,
+            run_manifest_digest=run_manifest_digest,
+            validity=validity,
+            invalid_reason=None if validity == "VALID" else "protocol",
+            formal_scope=formal_scope,
+            suite_task_count=suite_task_count,
+            rollouts_per_task=rollouts_per_task,
+            formal_suites=formal_suites,
+            evidence_digest="e" * 64,
+        ),
+    )
+
+
+def _robot_report(records, *, schedule=None, k=2):
+    return build_report(
+        records, model="m", config_digest="c", seed_base=0, k=k, robotics_schedule=schedule
+    )
+
+
+@pytest.mark.parametrize("mismatch", ["workflow", "driver_identity", "run_manifest_digest"])
+def test_robotics_report_rejects_mixed_record_and_method_identity(mismatch):
+    robot = _robot_record(suite="suite_a", task_index=0, rollout_index=0, correct=True)
+    if mismatch == "workflow":
+        other = _rec("plain", "no_tool", 0, True)
+        message = "mix Workflow"
+    else:
+        other = _robot_record(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=1,
+            correct=True,
+            **{mismatch: "a" * 64},
+        )
+        message = "method identities"
+    with pytest.raises(ValueError, match=message):
+        _robot_report([robot, other])
+
+
+def test_no_validated_robotics_records_is_not_a_successful_run() -> None:
+    assert every_run_failed({"type": "robotics_evaluation", "status": "no_validated_records"})

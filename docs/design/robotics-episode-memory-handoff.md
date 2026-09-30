@@ -83,8 +83,8 @@ can later be recovered and committed; the historical diagnostic is not rewritten
 
 ## D integration and remaining boundaries
 
-`workflows.memory.episode.read_episode_memory_diagnostics` interprets diagnostics
-beside the Episode memory writer; `workflows.report` consumes the projection.
+`workflows._robotics.memory.read_episode_memory_diagnostics` interprets diagnostics
+beside the Episode memory writer; `workflows._robotics.report` consumes the projection.
 It reuses `memory._journal.read_journal_records`
 for JSONL framing: it preserves complete records before a torn final append,
 including a partial UTF-8 character, and rejects malformed complete records.
