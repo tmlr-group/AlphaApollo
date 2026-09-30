@@ -83,6 +83,7 @@ runtimes:
         - sage_execute
         - regina_inspect
         - regina_propose_or_apply
+      tool_result_feedback: guided
       session:
         model: gpt-5.6-sol
         sandbox: workspace-write
@@ -115,6 +116,26 @@ legacy Environment); invalid native configurations fail before a model call.
 Do not add a second `session.mcp_servers.alphaapollo` declaration. A runtime
 grant and a manually declared server would create two authorities and is
 rejected.
+
+### Raw versus guided result feedback
+
+External runtimes may set `options.tool_result_feedback` to one of two modes:
+
+| Mode | Agent observation |
+| --- | --- |
+| `raw` | Canonical result fields only: stdout/stderr, exit code, artifacts, and the typed error |
+| `guided` | The same canonical result plus bounded deterministic `guidance` on failures (default) |
+
+This switch changes presentation after execution. It does not rerun the tool,
+change scoring, hide raw fields, or turn guidance into Verifier feedback. An
+explicit feedback mode requires at least one AlphaApollo tool; omit the option
+when `tools: []` is the no-Apollo-tool arm.
+
+For a controlled feedback comparison, freeze the descriptions, tool selection,
+model, tasks, harness, repeats, and budgets, and vary only this key. For a tool
+availability comparison, freeze the feedback mode and vary only `tools`. Record
+any native tools that the harness still exposes; `tools: []` means no
+AlphaApollo tools, not necessarily no tools of any kind.
 
 ## Discovery
 
@@ -257,13 +278,21 @@ A rejected schema, allowlist, policy, or sandbox-acquisition request has
 distinction in trajectories and must not convert missing dependencies into
 mathematically invalid candidates.
 
-Failed MCP results for the Math tools also include a deterministic `guidance`
-field. Budget, timeout, and cancellation codes first select a shared retry rule;
-other failures use tool-specific guidance explaining arguments or runtime
-setup—for example, use a complete Regina state/digest, set
+For new runs, direct external-Agent calls are also projected into the durable
+evaluation ledger as one `ToolCalled` or `ToolFailed` event per normalized call.
+Reports therefore count namespaced AlphaApollo MCP calls, public
+`python_execute` failures/repairs, and external-provider token aliases. Earlier
+trajectory ledgers that omitted these events cannot be repaired retroactively;
+rerun an experiment before comparing its tool-cost fields with this contract.
+
+In the default `guided` mode, failed MCP results for the Math tools also include
+a deterministic `guidance` field. Budget, timeout, and cancellation codes first
+select a shared retry rule; other failures use tool-specific guidance explaining
+arguments or runtime setup—for example, use a complete Regina state/digest, set
 `ALPHAAPOLLO_SAGE_COMMAND`, install the matching MATLAB Engine, build the CGAL
 image, or verify rootless Podman. This field is added only on failure and does
-not hide the original stage, code, stderr, exit code, or attempted flag.
+not hide the original stage, code, stderr, exit code, or attempted flag. In
+`raw` mode the same failure omits only `guidance`.
 
 ## Tool-specific setup
 

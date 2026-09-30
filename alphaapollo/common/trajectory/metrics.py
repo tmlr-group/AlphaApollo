@@ -40,6 +40,8 @@ from alphaapollo.common.trajectory.schemas import (
 # execution aggregate would allocate platform-specific sandbox dependencies at
 # evaluation import time; the on-disk value is deliberately the stable string.
 INTERNAL_PYTHON_TOOL_ID = "python"
+PUBLIC_PYTHON_TOOL_ID = "python_execute"
+PYTHON_TOOL_IDS = frozenset({INTERNAL_PYTHON_TOOL_ID, PUBLIC_PYTHON_TOOL_ID})
 
 __all__ = [
     "METRICS_EVIDENCE_COMPLETE",
@@ -56,7 +58,7 @@ __all__ = [
 ]
 
 
-METRICS_REDUCER_VERSION = 2
+METRICS_REDUCER_VERSION = 3
 # How much of a row's real cost the ledger can prove. ``complete`` means every event
 # the run produced is present; ``partial`` means the counts are real but are a lower
 # bound; ``unavailable`` means the ledger cannot be reduced at all. These live here,
@@ -256,13 +258,13 @@ def reduce_trajectory_evidence(path: Path) -> tuple[TrajectoryMetrics, tuple[str
         counts[f"{role}_tool_calls"] += 1
         if failed:
             counts[f"{role}_tool_failures"] += 1
-            if tool_id == INTERNAL_PYTHON_TOOL_ID:
+            if tool_id in PYTHON_TOOL_IDS:
                 counts[f"{role}_python_tool_failures"] += 1
         invocation = invocation_counts[(branch_id, role, round_index)]
         interactions[(branch_id, role, round_index, invocation, tool_id)].append(not failed)
 
     for (_branch_id, role, _round_index, _invocation, tool_id), outcomes in interactions.items():
-        if tool_id != INTERNAL_PYTHON_TOOL_ID:
+        if tool_id not in PYTHON_TOOL_IDS:
             continue
         counts[f"{role}_python_tool_repairs"] += sum(
             1

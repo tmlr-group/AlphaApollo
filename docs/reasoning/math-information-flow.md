@@ -70,6 +70,14 @@ private result is final-only.
    `alphaapollo/workflows/_resources/runtime.py::_external_session_options`;
    returned tool observations remain in the Agent runtime's turn record and can
    influence its candidate. Tool availability does not come from benchmark metadata.
+   For external agents, the provider's tool call and result are first retained
+   as normalized `ExternalEvent` records. `workflows/data.py::_external_tool_event_payloads`
+   interprets the structured AlphaApollo result envelope only for explicitly
+   namespaced `alphaapollo.*` / `mcp__alphaapollo__*` calls. Native shell output
+   and third-party MCP output—including JSON containing `tool_id`, `ok`, or
+   `error`—remain opaque content and use the provider's own execution status.
+   This prevents ordinary application data from becoming a false `ToolFailed`
+   event or changing the candidate outcome.
 6. **Candidate submission.** At a Verifier step,
    `WorkflowExecutor._verification_request` binds the latest Agent text and its
    `candidate_ref` to the original problem and provenance metadata in a
@@ -192,6 +200,35 @@ captures CLI inputs and provider turn records in addition to the deterministic
 fixture above. It identified the resume sandbox regression, verifies the fix,
 and includes actual prompt sizes, source changes, scores, and final-only
 evaluation evidence.
+
+## External result, feedback, and lifecycle boundaries
+
+The external-agent path has three deliberately separate information channels:
+
+1. The MCP result contains the canonical tool execution fields. In `guided`
+   mode it may add bounded deterministic recovery guidance; `raw` removes only
+   that supplementary field. Neither mode changes stdout, stderr, exit status,
+   artifacts, or the authoritative Verifier result.
+2. The provider conversation receives the tool observation through its native
+   continuation mechanism. With `reuse_session=true`, Codex resumes the same
+   provider conversation; with `reuse_workspace=true`, later rounds reuse the
+   same task workspace. The Workflow does not synthesize a second Verifier
+   message from ordinary tool output.
+3. The durable trajectory projection records one model interaction and one
+   matched `ToolCalled`/`ToolFailed` event per external call. Environment-owned
+   transitions take precedence over direct external evidence, so a candidate's
+   authoritative evaluation remains separate from tool observations. Duplicate,
+   orphaned, or missing call/result pairs are reported as evidence errors.
+
+The MCP bridge owns the lifetime of its child executors. Normal EOF and SIGTERM
+unwind through `bridge.close()`; Python sandboxes are started with auto-removal.
+Workspace/session reuse therefore preserves state only for the configured scope,
+and does not turn a terminated bridge or a stale container into a later-round
+observation. Regression coverage is in
+`tests/workflows/test_external_result_envelopes.py`,
+`tests/reasoning/runtime/test_external_mcp_lifecycle.py`,
+`tests/reasoning/runtime/test_external_agent_runtime.py`, and
+`tests/workflows/test_repeated_run.py`.
 
 ## ALE-Bench verification routing
 

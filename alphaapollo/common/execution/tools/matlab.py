@@ -28,13 +28,12 @@ MATLAB_EXECUTE_TOOL_ID = "matlab_execute"
 MATLAB_EXECUTE_SPEC = ToolSpec(
     tool_id=MATLAB_EXECUTE_TOOL_ID,
     description=(
-        "Run MATLAB source in one lazy, serialized, persistent Engine session in the "
-        "external Agent "
-        "workspace. MATLAB variables and workspace files persist across calls in this Agent "
-        "session; those files are not visible to python_execute's separate sandbox. Read "
-        "stdout, stderr, and exit_code for bounded execution evidence or explicit startup, "
-        "license, evaluation, and timeout failures. Exit 0 means MATLAB ran the source, not "
-        "that the Verifier accepted its mathematical result. Example: "
+        "Use for MATLAB syntax, existing .m files, or toolbox-dependent numerical work. "
+        "Requires a licensed MATLAB installation and its matching Engine for Python. Source "
+        "runs in one lazy, serialized, persistent Engine session in the external Agent "
+        "workspace; variables and workspace files persist across calls but are not visible to "
+        "python_execute. Read stdout, stderr, and exit_code as bounded execution evidence; "
+        "exit 0 is not acceptance by the Verifier. Example: "
         'code="disp(det([1 2; 3 4]))".'
     ),
     parameters={

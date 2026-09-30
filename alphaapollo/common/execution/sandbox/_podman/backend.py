@@ -465,7 +465,7 @@ class PodmanBackend:
                     type(exc).__name__,
                 )
             result = remove_container(self._name, runner=self._runner)
-            if result.exit_code != 0:
+            if result.exit_code != 0 and not _container_was_auto_removed(result):
                 raise PodmanBackendError(
                     f"failed to remove Podman container {self._name!r}: "
                     f"exit={result.exit_code} stderr={result.stderr!r}"
@@ -478,3 +478,10 @@ class PodmanBackend:
             )
             raise
         self._released = True
+
+
+def _container_was_auto_removed(result: PodmanResult) -> bool:
+    """Recognize only Podman's explicit missing-container result after --rm."""
+
+    message = f"{result.stdout}\n{result.stderr}".lower()
+    return "no such container" in message or "no container with name or id" in message

@@ -394,11 +394,12 @@ _MOVE_SCHEMA: dict[str, Any] = {
 REGINA_INSPECT_SPEC = ToolSpec(
     tool_id=REGINA_INSPECT_TOOL_ID,
     description=(
-        "Inspect one complete serialized Regina knot diagram of at most 16 crossings in a "
-        "fresh bounded worker process. Calls keep no hidden interpreter or file state: copy "
-        "the returned complete state/digest into subsequent Regina calls. Read stdout as "
-        "structured diagnostics; successful inspection does not simplify, score, accept, or "
-        "retain a candidate. Start with the complete state supplied by the task or Verifier."
+        "Use only to validate and inspect one complete serialized knot diagram of at most 16 "
+        "crossings. Requires Regina's Python bindings from the math-regina extra and runs in a "
+        "fresh bounded worker process. Calls keep no hidden interpreter or file state: copy the "
+        "returned complete state and digest into later Regina calls. Structured diagnostics do "
+        "not simplify, score, accept, or retain a candidate. Start with the complete state "
+        "supplied by the task or Verifier."
     ),
     parameters={
         "type": "object",
@@ -412,13 +413,13 @@ REGINA_INSPECT_SPEC = ToolSpec(
 REGINA_PROPOSE_OR_APPLY_SPEC = ToolSpec(
     tool_id=REGINA_PROPOSE_OR_APPLY_TOOL_ID,
     description=(
-        "Enumerate bounded legal Reidemeister moves for a complete state, or apply one exact "
-        "returned state-local locator in a fresh worker process. Use enumerate first, then "
-        "apply a locator without inventing indices, and pass each complete returned state and "
-        "digest into the next call. Read stdout as the structured move/state result. Exit 0 "
-        "proves execution only: authoritative replay, cumulative exploration bounds, scoring, "
-        "acceptance, and retention belong to the task Verifier. Example sequence: enumerate "
-        "with a small limit, apply one returned locator, then submit that exact receipt/state."
+        "Use only to enumerate bounded legal Reidemeister moves or apply one exact returned "
+        "state-local locator. Requires Regina's Python bindings from the math-regina extra and "
+        "uses a fresh worker process. Enumerate first; never invent indices. Pass each complete "
+        "returned state and digest into the next call. The structured move/state result is "
+        "execution evidence only: replay, scoring, acceptance, and retention belong to the task "
+        "Verifier. Example: enumerate with a small limit, apply one returned locator, then "
+        "submit that exact receipt and state."
     ),
     parameters={
         "type": "object",

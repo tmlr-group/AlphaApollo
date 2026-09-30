@@ -43,8 +43,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 import anyio
@@ -53,6 +55,7 @@ from mcp.server.stdio import stdio_server
 from alphaapollo.common.environment.default import RoutedToolBridge, ToolBridge
 from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
+    TOOL_RESULT_FEEDBACK_MODES,
     ExecutionContext,
     ToolSpec,
     list_tool_specs,
@@ -79,6 +82,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         help=(
             "comma-separated tool ids or preset-math-* names to advertise and permit "
             "(default: every public built-in tool)"
+        ),
+    )
+    parser.add_argument(
+        "--tool-result-feedback",
+        choices=TOOL_RESULT_FEEDBACK_MODES,
+        default="guided",
+        help=(
+            "raw returns only canonical execution fields; guided adds bounded deterministic "
+            "recovery guidance on failures (default: guided)"
         ),
     )
     parser.add_argument("--session-id", default=None, help="execution session id")
@@ -131,17 +143,45 @@ def main(argv: Sequence[str] | None = None) -> None:
         context,
         tool_ids=tool_ids,
         specs=specs,
-        failure_guidance=math_tool_failure_guidance(tool_ids),
+        failure_guidance=(
+            math_tool_failure_guidance(tool_ids) if args.tool_result_feedback == "guided" else None
+        ),
+        tool_result_feedback=args.tool_result_feedback,
     )
 
     async def serve() -> None:
         async with stdio_server() as (read_stream, write_stream):
             await server.run(read_stream, write_stream, server.create_initialization_options())
 
+    termination_signals: list[int] = []
     try:
-        anyio.run(serve)
+        with _interrupt_on_sigterm() as termination_signals:
+            anyio.run(serve)
+    except KeyboardInterrupt:
+        if not termination_signals:
+            raise
     finally:
         bridge.close()
+    if termination_signals:
+        raise SystemExit(128 + termination_signals[-1])
+
+
+@contextmanager
+def _interrupt_on_sigterm() -> Iterator[list[int]]:
+    """Turn client SIGTERM into stack unwinding so owned tools are released."""
+
+    received: list[int] = []
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def interrupt(signum: int, _frame: object) -> None:
+        received.append(signum)
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield received
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _local_tool_bridge(

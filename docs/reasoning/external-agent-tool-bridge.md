@@ -164,6 +164,7 @@ runtimes:
         - sage_execute
         - regina_inspect
         - regina_propose_or_apply
+      tool_result_feedback: guided
       session:
         sandbox: workspace-write
 ```
@@ -176,7 +177,10 @@ explicit allowlist before this bridge is declared, so only selected schemas
 reach the Agent. Each Agent invocation starts one stdio server for the whole
 selection; tools do not allocate separate network ports, and optional vendor
 runtimes remain lazy until called. Failed Math calls retain their original
-typed result and add deterministic recovery guidance for the next Agent turn.
+typed result. `tool_result_feedback: guided` adds deterministic recovery
+guidance for the next Agent turn; `raw` omits only that supplementary field.
+An explicit mode without any AlphaApollo tool is rejected rather than accepted
+as an experiment setting that changes nothing.
 
 For a Codex model bounded by an Environment, use
 `examples/aime/configs/external_codex_via_pi_environment_smoke.yaml`. Its

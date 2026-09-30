@@ -26,15 +26,13 @@ PYTHON_EXECUTE_TOOL_ID = "python_execute"
 PYTHON_EXECUTE_SPEC = ToolSpec(
     tool_id=PYTHON_EXECUTE_TOOL_ID,
     description=(
-        "Run one bounded Python program in AlphaApollo's separate networkless sandbox. "
-        "Each call starts a fresh interpreter; files may persist between sandbox-tool calls "
-        "in this session, but this sandbox cannot see the external Agent workspace used by "
-        "CGAL, MATLAB, or SageMath. Common standard-library modules are pre-imported. The "
-        "wrapper prints a final expression; when the last line is neither an expression nor "
-        "print(...), it also prints the most recent simple assignment, even if earlier code "
-        "already printed. "
-        "Use stdout, stderr, and exit_code as execution evidence: exit 0 means the program "
-        "ran, not that a mathematical answer was accepted by the Verifier. Example: "
+        "Use for general numerical or symbolic calculation and bounded search expressible in "
+        "Python. Run one program in AlphaApollo's separate networkless sandbox. Requires "
+        "rootless Podman and the configured Python image. Each call starts a fresh interpreter; "
+        "sandbox files may persist across calls, but are not the external Agent workspace used "
+        "by CGAL, MATLAB, or SageMath. Print needed values; the wrapper also echoes a final "
+        "expression or most recent simple assignment. Treat stdout, stderr, and exit_code as "
+        "execution evidence: exit 0 is not acceptance by the Verifier. Example: "
         'code="print(sum(range(10)))".'
     ),
     parameters={

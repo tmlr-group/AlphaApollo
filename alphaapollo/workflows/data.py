@@ -71,6 +71,10 @@ __all__ = [
 _WORKFLOW_RESULT_SCHEMA_VERSION = 1
 _AGENT_TRAJECTORY_SCHEMA_VERSION = 1
 _INCREMENTAL_STEP_SCHEMA_VERSION = 1
+_TOKEN_COUNT_KEYS = {
+    "prompt_tokens": ("prompt_tokens", "input_tokens", "input"),
+    "completion_tokens": ("completion_tokens", "output_tokens", "output"),
+}
 
 
 class InputDataError(ValueError):
@@ -999,11 +1003,19 @@ def write_trajectory_projection(
             continue
         branch_id = f"branch-{step.branch_index}"
         round_index = step.iteration - 1
-        for turn in agent.turns:
+        external_usage_once = agent.metadata.get("policy_source") == "external_agent"
+        for turn_position, turn in enumerate(agent.turns):
             raw_usage = getattr(turn.generation_response, "usage", None)
             usage = raw_usage if isinstance(raw_usage, Mapping) else {}
-            prompt_tokens, prompt_error = _token_count(usage, "prompt_tokens")
-            completion_tokens, completion_error = _token_count(usage, "completion_tokens")
+            usage_expected = not (
+                external_usage_once and turn_position < len(agent.turns) - 1 and not usage
+            )
+            if usage_expected:
+                prompt_tokens, prompt_error = _token_count(usage, "prompt_tokens")
+                completion_tokens, completion_error = _token_count(usage, "completion_tokens")
+            else:
+                prompt_tokens = completion_tokens = 0
+                prompt_error = completion_error = None
             usage_errors = [
                 error for error in (prompt_error, completion_error) if error is not None
             ]
@@ -1032,14 +1044,13 @@ def write_trajectory_projection(
                     payload=payload,
                 )
             )
-            tool_event = _tool_event_payload(
-                turn.environment_transition,
+            tool_events = _tool_event_payloads(
+                turn,
                 role=role,
                 round_index=round_index,
                 turn_index=turn.index,
             )
-            if tool_event is not None:
-                event_type, payload = tool_event
+            for event_type, payload in tool_events:
                 events.append(
                     _trajectory_event(
                         session_id=session_id,
@@ -1081,15 +1092,50 @@ def _trajectory_event(
 
 
 def _token_count(usage: Mapping[str, Any], key: str) -> tuple[int, str | None]:
-    if key not in usage:
+    candidates = _TOKEN_COUNT_KEYS.get(key, (key,))
+    present = [(name, usage[name]) for name in candidates if name in usage]
+    if not present:
         return 0, f"model_usage.{key}: provider did not report this count"
-    value = usage[key]
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return value, None
-    return 0, f"model_usage.{key}: provider returned an invalid count"
+    invalid = [name for name, value in present if not _is_token_count(value)]
+    if invalid:
+        return 0, f"model_usage.{key}: provider returned invalid fields {invalid}"
+    values = {int(value) for _, value in present}
+    if len(values) != 1:
+        names = [name for name, _ in present]
+        return 0, f"model_usage.{key}: provider returned conflicting fields {names}"
+    return values.pop(), None
 
 
-def _tool_event_payload(
+def _is_token_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _tool_event_payloads(
+    turn: AgentTurn,
+    *,
+    role: str,
+    round_index: int,
+    turn_index: int,
+) -> tuple[tuple[TrajectoryEventType, dict[str, Any]], ...]:
+    """Project Environment-owned or external-Agent tool evidence without mixing them."""
+
+    environment_event = _environment_tool_event_payload(
+        turn.environment_transition,
+        role=role,
+        round_index=round_index,
+        turn_index=turn_index,
+    )
+    if environment_event is not None:
+        return (environment_event,)
+    return _external_tool_event_payloads(
+        turn,
+        role=role,
+        round_index=round_index,
+        turn_index=turn_index,
+    )
+
+
+def _environment_tool_event_payload(
     transition: object,
     *,
     role: str,
@@ -1132,3 +1178,129 @@ def _tool_event_payload(
         TrajectoryEventType.TOOL_FAILED if failed else TrajectoryEventType.TOOL_CALLED,
         payload,
     )
+
+
+def _external_tool_event_payloads(
+    turn: AgentTurn,
+    *,
+    role: str,
+    round_index: int,
+    turn_index: int,
+) -> tuple[tuple[TrajectoryEventType, dict[str, Any]], ...]:
+    """Bind normalized direct external-Agent results to their emitted calls."""
+
+    calls = tuple(getattr(turn.generation_response, "tool_calls", ()))
+    metadata = getattr(turn.environment_transition, "metadata", {})
+    external = metadata.get("external") if isinstance(metadata, Mapping) else None
+    raw_results = external.get("tool_result_events", ()) if isinstance(external, Mapping) else ()
+    if not calls and not raw_results:
+        return ()
+    if isinstance(raw_results, (str, bytes)) or not isinstance(raw_results, Sequence):
+        raise TrajectoryEvidenceError("external tool_result_events must be a sequence")
+
+    results_by_call: dict[str, Mapping[str, Any]] = {}
+    for result in raw_results:
+        if not isinstance(result, Mapping):
+            raise TrajectoryEvidenceError("external tool_result_events must contain objects")
+        call_id = result.get("call_id")
+        if not isinstance(call_id, str) or not call_id:
+            raise TrajectoryEvidenceError("external tool result has no call_id")
+        if call_id in results_by_call:
+            raise TrajectoryEvidenceError(f"duplicate external tool result for {call_id!r}")
+        results_by_call[call_id] = result
+
+    call_ids = {call.id for call in calls}
+    if len(call_ids) != len(calls):
+        raise TrajectoryEvidenceError("external generation contains duplicate tool call ids")
+    orphaned = sorted(set(results_by_call) - call_ids)
+    if orphaned:
+        raise TrajectoryEvidenceError(
+            f"external tool results have no matching generation call: {orphaned}"
+        )
+
+    projected: list[tuple[TrajectoryEventType, dict[str, Any]]] = []
+    for call in calls:
+        result = results_by_call.get(call.id)
+        tool_id = _external_tool_id(call.name)
+        response: dict[str, Any] | None = None
+        failed = result is None
+        stage = code = None
+        attempted: bool | None = None
+        if result is None:
+            stage = "external_tool"
+            code = "missing_tool_result"
+            attempted = True
+        else:
+            failed_value = result.get("failed")
+            if not isinstance(failed_value, bool):
+                raise TrajectoryEvidenceError(
+                    f"external tool result {call.id!r} failed must be a bool"
+                )
+            failed = failed_value
+            content = result.get("content")
+            if not isinstance(content, str):
+                raise TrajectoryEvidenceError(
+                    f"external tool result {call.id!r} content must be a string"
+                )
+            # Only the known AlphaApollo MCP namespace establishes this protocol.
+            # Native/third-party JSON is application data, including unqualified
+            # names that might also exist in our catalog (for example Pi bash).
+            if not call.name.startswith(("alphaapollo.", "mcp__alphaapollo__")):
+                response = {"content": content}
+            else:
+                try:
+                    decoded = json.loads(content)
+                except json.JSONDecodeError:
+                    response = {"content": content}
+                else:
+                    response = decoded if isinstance(decoded, dict) else {"content": decoded}
+                response_tool_id = response.get("tool_id") if response is not None else None
+                if (
+                    isinstance(response_tool_id, str)
+                    and _external_tool_id(response_tool_id) != tool_id
+                ):
+                    raise TrajectoryEvidenceError(
+                        f"external tool result {call.id!r} names {response_tool_id!r}, "
+                        f"expected {tool_id!r}"
+                    )
+                if response is not None and response.get("ok") is False:
+                    failed = True
+                error = response.get("error") if response is not None else None
+                if isinstance(error, Mapping):
+                    stage = error.get("stage")
+                    code = error.get("code")
+                    attempted_value = error.get("attempted")
+                    attempted = attempted_value if isinstance(attempted_value, bool) else None
+
+        payload: dict[str, Any] = {
+            "role": role,
+            "round": round_index,
+            "turn": turn_index,
+            "request": {
+                "call_id": call.id,
+                "tool_id": tool_id,
+                "arguments": call.arguments,
+                "source": "external_agent",
+            },
+            "tool_id": tool_id,
+            "response": response,
+        }
+        if failed:
+            payload.update(stage=stage, code=code, attempted=attempted)
+        projected.append(
+            (
+                TrajectoryEventType.TOOL_FAILED if failed else TrajectoryEventType.TOOL_CALLED,
+                payload,
+            )
+        )
+    return tuple(projected)
+
+
+def _external_tool_id(name: str) -> str:
+    """Remove Codex/Claude MCP server prefixes while retaining the canonical id."""
+
+    if name.startswith("mcp__alphaapollo__"):
+        return name.removeprefix("mcp__alphaapollo__")
+    if name.startswith("alphaapollo."):
+        return name.removeprefix("alphaapollo.")
+    return name

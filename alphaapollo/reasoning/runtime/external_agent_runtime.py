@@ -267,6 +267,19 @@ def _transition(
             "tool_results": len(draft.observations),
         }
     }
+    tool_result_events = [
+        {
+            "kind": event.kind,
+            "content": event.content,
+            "call_id": event.call_id,
+            "tool_id": event.tool_id,
+            "failed": event.failed,
+        }
+        for event in draft.observations
+        if event.kind == "tool_result"
+    ]
+    if tool_result_events:
+        metadata["external"]["tool_result_events"] = tool_result_events
     if raw_events:
         metadata["external"]["raw"] = raw_events
     return EnvironmentTransition(
