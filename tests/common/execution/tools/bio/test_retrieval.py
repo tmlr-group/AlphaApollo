@@ -1050,7 +1050,12 @@ def test_the_container_entrypoint_registers_the_retrieval_operation(tmp_path: Pa
     not os.environ.get("BIO_RETRIEVAL_IMAGE"),
     reason="needs a digest-pinned tool image; set BIO_RETRIEVAL_IMAGE to a RepoDigest ref",
 )
-def test_the_captured_snapshot_is_queried_inside_a_real_sandbox(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "capture", ["valid", "replay", "broken_json", "wrong_type", "missing_field"]
+)
+def test_the_captured_snapshot_is_queried_inside_a_real_sandbox(
+    tmp_path: Path, capture: str
+) -> None:
     """Acceptance: the captured public corpus, queried by rootless Podman with no network.
 
     Opt-in because it needs a built image. Run:
@@ -1059,6 +1064,15 @@ def test_the_captured_snapshot_is_queried_inside_a_real_sandbox(tmp_path: Path) 
     """
 
     payload = CAPTURED_SNAPSHOT.read_bytes()
+    if capture == "broken_json":
+        payload = b'{"record_id":\n'
+    elif capture in {"wrong_type", "missing_field"}:
+        rows = [json.loads(line) for line in payload.splitlines()]
+        if capture == "wrong_type":
+            rows[0]["title"] = {"error": "invalid text"}
+        else:
+            del rows[0]["title"]
+        payload = _payload(rows)
     store = ArtifactStore(tmp_path / "artifacts")
     sandbox = create_retrieval_sandbox(
         image=os.environ["BIO_RETRIEVAL_IMAGE"],
@@ -1067,8 +1081,8 @@ def test_the_captured_snapshot_is_queried_inside_a_real_sandbox(tmp_path: Path) 
         provider="pubmed-eutils",
         snapshot_revision="apollo-bio-pubmed-v1",
         query_digest=f"sha256:{'c' * 64}",
-        expected_digest=CAPTURED_SNAPSHOT_DIGEST,
-        expected_record_count=6,
+        expected_digest=_digest(payload),
+        expected_record_count=len(payload.splitlines()),
         captured=True,
     )
     executor = BioScientificToolExecutor(
@@ -1084,7 +1098,7 @@ def test_the_captured_snapshot_is_queried_inside_a_real_sandbox(tmp_path: Path) 
 
     response = executor.execute(
         ToolRequest(
-            call_id="real-sandbox-call",
+            call_id=f"real-sandbox-{capture}",
             tool_id=RETRIEVAL_TOOL_ID,
             arguments={
                 "candidate_ids": ["STAT1", "IRF1"],
@@ -1093,8 +1107,13 @@ def test_the_captured_snapshot_is_queried_inside_a_real_sandbox(tmp_path: Path) 
             },
             source="test-model",
         ),
-        ExecutionContext("real-session"),
+        ExecutionContext(f"real-session-{capture}"),
     )
+
+    if capture not in {"valid", "replay"}:
+        assert response.exit_code != 0
+        assert _error_code(response) == "backend_failure"
+        return
 
     assert response.exit_code == 0, response.stderr
     result = json.loads(response.stdout)["result"]
@@ -1108,10 +1127,27 @@ def test_the_captured_snapshot_is_queried_inside_a_real_sandbox(tmp_path: Path) 
 
     stored = json.loads(store.get(response.artifacts[0]))
     receipt = stored["sandbox_receipt"]
-    assert receipt["image_digest"].startswith("sha256:")
+    assert receipt["image_digest"] == os.environ["BIO_RETRIEVAL_IMAGE"].split("@", 1)[1]
     assert receipt["policy_digest"].startswith("sha256:")
     assert receipt["exit_code"] == 0 and receipt["timed_out"] is False
     assert stored["provenance"]["input_artifact_ids"] == [sandbox.snapshot_artifact.id]
+    # Compare scientific content only; retain the transport IDs and receipt unchanged.
+    # Both successful runs must match the same native projection despite new call IDs.
+    assert _digest(payload) == CAPTURED_SNAPSHOT_DIGEST
+    native = EvidenceRetriever(
+        EvidenceSnapshot.from_jsonl(
+            payload,
+            provider="pubmed-eutils",
+            revision="apollo-bio-pubmed-v1",
+            digest=sandbox.snapshot_artifact.hash,
+            query_digest=f"sha256:{'c' * 64}",
+        )
+    ).retrieve(
+        candidate_ids=["STAT1", "IRF1"],
+        evidence_kinds=["literature", "gene"],
+        max_records_per_candidate=2,
+    )
+    assert stored["data"] == native
 
 
 def test_the_tool_cannot_be_allowed_without_its_snapshot_binding(tmp_path: Path) -> None:
