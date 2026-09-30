@@ -17,8 +17,11 @@ from alphaapollo.common.execution.tools.bio import (
 from alphaapollo.common.execution.tools.bio.analysis_sandbox import ANALYSIS_TOOL_IDS
 from alphaapollo.common.execution.tools.bio.retrieval import EvidenceSnapshot
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.external import session_factory
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+from alphaapollo.workflows.config import ResourceConfig
+from alphaapollo.workflows.resources import (
+    compose_external_runtime,
+    validate_external_runtime_config,
+)
 
 from .tool_bundle_config import ResolvedToolBundle
 from .tool_bundle_inputs import read_bound_bytes, stage_foundation_inputs
@@ -137,7 +140,19 @@ def run_tool_bundle_episode(
     """
 
     bundle = check_config(config_path)
-    factory = session_factory(agent)
+    resource = ResourceConfig(
+        type="external",
+        options={
+            "agent": agent,
+            "model": model,
+            "workspace_root": str(run_root / "workspace"),
+            "keep_workspaces": True,
+            "session": {"timeout_s": 600.0},
+        },
+    )
+    validate_external_runtime_config(
+        resource, tool_ids=bundle.effective_tool_ids, environment_backed=True
+    )
     run_root.mkdir(parents=True, exist_ok=False)
     environment = build_bundle_environment(
         bundle, config_dir=config_path.parent, artifact_store=ArtifactStore(run_root / "artifacts")
@@ -161,18 +176,16 @@ def run_tool_bundle_episode(
             raise ValueError("task identity or grants do not match the resolved bundle")
         return environment
 
-    runtime = ExternalAgentRuntime(
-        factory,
-        agent=agent,
-        model=model,
-        workspace_root=run_root / "workspace",
-        keep_workspaces=True,
-        environment_factory=environment_for,
-    )
+    runtime = None
     try:
+        runtime = compose_external_runtime(
+            resource, tool_ids=bundle.effective_tool_ids, environment_factory=environment_for
+        )
         return runtime.run(task)
     finally:
-        runtime.close()
+        if runtime is not None:
+            runtime.close()
+        environment.close()
 
 
 # Preserve the callable introduced by the retrieval-only draft.

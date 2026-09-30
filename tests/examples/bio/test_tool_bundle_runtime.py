@@ -156,9 +156,21 @@ def test_external_runtime_owns_socket_and_uses_resolved_grants(tmp_path, monkeyp
         def close(self):
             pass
 
-    monkeypatch.setattr(composition, "session_factory", lambda _agent: Session)
+    from alphaapollo.reasoning.runtime import external
+
+    def factory(agent, options):
+        assert agent == "claude_code"
+        assert options["tools"] == [] or options["tools"] == ()
+        assert "--environment-socket" in options["mcp_servers"]["alphaapollo"]["args"]
+        return Session
+
+    monkeypatch.setattr(external, "session_factory", factory)
     result = composition.run_retrieval_episode(
-        config, run_root=tmp_path / "run", agent="fake", model="test", prompt="Find evidence."
+        config,
+        run_root=tmp_path / "run",
+        agent="claude_code",
+        model="test",
+        prompt="Find evidence.",
     )
     assert result.final_text == "Evidence received."
     assert backend.requests

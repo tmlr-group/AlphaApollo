@@ -62,7 +62,9 @@ __all__ = [
 ]
 
 
-def validate_external_runtime_config(resource: ResourceConfig) -> None:
+def validate_external_runtime_config(
+    resource: ResourceConfig, *, tool_ids: Sequence[str] = (), environment_backed: bool = False
+) -> None:
     """Probe the standalone session contract before a coordinator acquires data."""
     where = "external runtime"
     if resource.type != "external":
@@ -71,15 +73,33 @@ def validate_external_runtime_config(resource: ResourceConfig) -> None:
     options = _thaw_json(resource.options)
     if options.get("tools"):
         raise ConfigError("catalog tools require compose_resources")
-    session = runtime_resources._external_session_options(resource, (), where=where)
+    if tool_ids and not environment_backed:
+        raise ConfigError("standalone tool grants require an Environment factory")
+    if isinstance(tool_ids, (str, bytes)) or len(set(tool_ids)) != len(tool_ids):
+        raise ConfigError("tool_ids must be a sequence of unique names")
+    if any(not isinstance(tool, str) or not tool.strip() for tool in tool_ids):
+        raise ConfigError("tool_ids must contain nonblank names")
+    session = runtime_resources._external_session_options(
+        resource, tool_ids, where=where, environment_backed=environment_backed
+    )
     runtime_resources._probe_external_session(options["agent"], session, where=where)
 
 
-def compose_external_runtime(resource: ResourceConfig) -> ExternalAgentRuntime:
+def compose_external_runtime(
+    resource: ResourceConfig, *, tool_ids: Sequence[str] = (), environment_factory: Any = None
+) -> ExternalAgentRuntime:
     """Build a standalone runtime; its caller owns cleanup and MCP tool policy."""
-    validate_external_runtime_config(resource)
+    if environment_factory is not None and not callable(environment_factory):
+        raise TypeError("environment_factory must be callable")
+    validate_external_runtime_config(
+        resource, tool_ids=tool_ids, environment_backed=environment_factory is not None
+    )
     return runtime_resources._build_external_runtime(
-        resource, _thaw_json(resource.options), (), where="external runtime"
+        resource,
+        _thaw_json(resource.options),
+        tool_ids,
+        environment_factory=environment_factory,
+        where="external runtime",
     )
 
 

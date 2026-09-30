@@ -109,7 +109,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     tool_ids = expand_math_tool_ids(
         tuple(part.strip() for part in args.tools.split(",") if part.strip())
     )
-    specs = _tool_specs(tool_ids)
+    specs = _tool_specs(tool_ids, include_bio=args.environment_socket is not None)
     context = ExecutionContext(
         session_id=args.session_id or f"mcp-bridge-{uuid.uuid4().hex[:12]}",
         timeout_s=args.timeout_s,
@@ -253,12 +253,17 @@ def _clear_proxy_environment() -> None:
         os.environ.pop(name, None)
 
 
-def _tool_specs(tool_ids: Sequence[str]) -> tuple[ToolSpec, ...]:
-    """Resolve built-ins and every public Math tool through one catalog."""
+def _tool_specs(tool_ids: Sequence[str], *, include_bio: bool = False) -> tuple[ToolSpec, ...]:
+    """Resolve selected specs; Bio requires a runtime-owned Environment binding."""
 
     from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
 
-    catalog = ToolCatalog((*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS))
+    bio_specs = ()
+    if include_bio:
+        from alphaapollo.common.execution.tools.bio import BIO_TOOL_SPECS
+
+        bio_specs = BIO_TOOL_SPECS
+    catalog = ToolCatalog((*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS, *bio_specs))
     return tuple(catalog.get(tool_id) for tool_id in tool_ids)
 
 
