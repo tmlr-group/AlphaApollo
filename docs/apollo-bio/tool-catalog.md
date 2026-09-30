@@ -18,7 +18,13 @@ Tracked by #507 and PR #590; owner: @ZYM66. These results cover the opt-in bundl
 not registered evaluation grants. `Passed (constructed)` is execution evidence,
 not admission of a biological task or proof of scientific understanding.
 
-| Required tool | Native reference | Actual image | Two-run scientific replay | Captured task | Real model call | Release status |
+Supplemental result: an [experimental local-Codex/remote-Harness check](local-codex-remote-check.md)
+subsequently completed all six real model-issued tool calls in 55.54 seconds.
+It used constructed inputs and an isolated transport prototype. The registered
+session/captured-task release gate below remains separate; its quota limitation
+must not be generalized to mean that every model route failed.
+
+| Required tool | Native reference | Actual image | Two-run scientific replay | Captured task | Registered-session model gate | Release status |
 | --- | --- | --- | --- | --- | --- | --- |
 | `response_matrix_inspect` | Passed (constructed) | Passed | Passed | Pending | Blocked: account quota | Not ready |
 | `feature_lookup` | Passed (constructed) | Passed | Passed | Pending | Blocked: account quota | Not ready |
