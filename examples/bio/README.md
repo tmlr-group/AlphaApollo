@@ -492,3 +492,12 @@ The provider name must match Pi's registration. A conflicting provider for
 
 Explicit `proposal_top_k` values must fit the candidate set. Report hydration
 verifies stored bytes against their artifact ID and fails on a hash mismatch.
+# Scientific tool bundle (#507, in development)
+
+`python -m examples.bio.tool_bundle_smoke --check-config bundle.yaml` validates
+the separate engineering composition's grants and captured artifact digests.
+It reports `configuration_validated` with `runtime_acceptance: not_run`; this
+does not launch an Agent or certify the six tools. Configuration lives in
+`tool_bundle_config.py`; existing experiment defaults and scored grants are unchanged.
+Runtime Environment/socket integration, per-tool native/image/model-call evidence,
+and scientific replay remain pending. Retrieval depends on PR #320.
