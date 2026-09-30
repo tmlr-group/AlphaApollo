@@ -134,8 +134,9 @@ The snapshot format requires at least one record. If acquisition returns zero re
 the preparation CLI exits 2 with `empty_capture_unsupported` on stderr and leaves the
 output files unchanged. An absent candidate/kind in a nonempty snapshot remains
 `no_match`; provider failures do not use either outcome.
-The [Phase-A implementation plan](../../docs/apollo-bio/phase-a-implementation.md)
-tracks retrieval integration and the six tools' separate acceptance gates under #507.
+The builder returns PubMed bibliographic metadata, not abstracts or full text.
+Malformed identifiers, failed summaries, and invalid snapshot field types are errors,
+not evidence. The broader six-tool integration is tracked separately in #507.
 
 Both the Apollo loop and VC-only baseline run STATE through the Bio VC runtime. Inputs
 are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
