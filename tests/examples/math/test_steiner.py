@@ -430,7 +430,11 @@ class EuclideanSteinerScaleTests(unittest.TestCase):
         for published_case in payload["cases"]:
             case = suite_cases[published_case["id"]]
             terminals = generate_terminals(case)
-            self.assertEqual(published_case["terminals"], [list(point) for point in terminals])
+            # The generator uses libm; replay coordinates can differ by a few
+            # ulps across platforms. Keep point count, dimension and order exact.
+            for published, generated in zip(published_case["terminals"], terminals, strict=True):
+                for actual, expected in zip(published, generated, strict=True):
+                    self.assertAlmostEqual(actual, expected, delta=1e-15)
             solutions = published_case["solutions"]
             self.assertEqual(len(solutions), _round_budget() + 1)
             self.assertEqual(solutions[0]["status"], "unanswered")

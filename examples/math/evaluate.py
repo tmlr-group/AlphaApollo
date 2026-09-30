@@ -11,7 +11,7 @@ import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -312,7 +312,7 @@ def execute(
         raise ConfigError("selected benchmark catalog is empty")
     mapping = catalog_rows(catalog)
     manifest = [mapping[index] for index in selected]
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_dir = request.output_root / f"{request.benchmark}-{stamp}-{uuid.uuid4().hex[:12]}"
     run_dir.mkdir(parents=True, exist_ok=False)
     print(f"Evaluation artifacts: {run_dir}", flush=True)

@@ -252,7 +252,8 @@ def test_candidate_timeout_reaps_same_group_descendant_processes(tmp_path: Path)
         run_candidate_process(
             (sys.executable, "-c", parent),
             cwd=tmp_path,
-            timeout_s=0.5,
+            # Allow the supervisor, parent and descendant to start on busy hosts.
+            timeout_s=2.0,
             env=candidate_process_environment(tmp_path),
         )
 

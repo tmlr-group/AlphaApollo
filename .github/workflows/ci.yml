@@ -1,6 +1,7 @@
 name: Architecture foundation
 
 on:
+  workflow_dispatch:
   push:
     branches: [main, refactor/architecture-vnext, demo/robotics]
   pull_request:
@@ -18,11 +19,10 @@ jobs:
         python-version: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@v4
-      - name: Verify pinned runtime submodules
+      - name: Verify pinned LIBERO source
         if: matrix.python-version == '3.10'
         run: |
-          git submodule update --init --depth 1 third_party/verl third_party/libero
-          test "$(git -C third_party/verl rev-parse HEAD)" = "74cebc50d424d91a0de967291cf070907c05a47b"
+          git submodule update --init --depth 1 third_party/libero
           test "$(git -C third_party/libero rev-parse HEAD)" = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
       - name: Verify pinned OpenPI server source
         if: matrix.python-version == '3.10'
@@ -38,7 +38,7 @@ jobs:
         with:
           node-version: "24"
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install -e ".[dev]"
+      - run: python -m pip install -e ".[dev,bio]"
       - name: Install the pinned lightweight evaluation harness
         run: |
           git submodule update --init --depth 1 third_party/vla-evaluation-harness
@@ -48,9 +48,10 @@ jobs:
 
           resolve("vla_eval.benchmarks.robocasa365.benchmark", "RoboCasa365Benchmark")
           PYTHON
+      - run: python -m pip check
       - run: ruff check alphaapollo requirements tests
       - run: ruff format --check alphaapollo requirements tests
-      - run: python -m pytest -q
+      - run: python -m pytest -q -ra --ignore=tests/learning tests
       - run: python -m alphaapollo._schema_export
       - run: python -m compileall -q alphaapollo requirements tests
       - name: Verify the pinned lightweight OpenPI client after the common suite
@@ -69,31 +70,34 @@ jobs:
       - uses: actions/checkout@v4
       - name: Initialize the pinned verl contract dependency
         run: |
-          git submodule update --init --depth 1 third_party/verl
-          test "$(git -C third_party/verl rev-parse HEAD)" = "74cebc50d424d91a0de967291cf070907c05a47b"
+          git submodule update --init --recursive --depth 1 third_party/verl
+          test "$(git -C third_party/verl rev-parse HEAD)" = "1876b06d0a3e4e71e06230be10af14492ca8a75b"
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: "3.12"
       - run: python -m pip install --upgrade pip
       - name: Install CPU torch and contract test dependencies
         run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-          python -m pip install -e ".[learning,test]" packaging
+          # SPIN comes from verl's recipe gitlink; the trainer and pretraining
+          # registry import these optional packages even for CPU contracts.
+          python -m pip install -e ".[learning,test]" -e third_party/verl \
+            fastapi==0.142.2 cachetools==7.2.0 megatron-core==0.18.0 triton==3.8.0
+          python -m pip check
       - name: Exercise Generation-to-Learning tensor and runtime contracts
         run: |
           python -c "import torch; print(torch.__version__)"
+          # Probe the registry in a fresh interpreter: an earlier optional engine
+          # import can otherwise leave partially imported Megatron modules cached.
+          python -c "from alphaapollo.learning.off_policy.pretrain.archs import ARCHS; print(tuple(ARCHS.names()))"
           PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" \
             python -c "from verl.protocol import DataProto; print(DataProto.__name__)"
-          PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" python -m pytest -q \
+          PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" python -m pytest -q -ra \
             tests/common/generation/test_base.py \
             tests/common/generation/test_openai_compatible.py \
             tests/common/generation/test_review_hardening.py \
             tests/common/generation/test_verl_llm_server.py \
-            tests/learning/test_dataproto_adapter.py \
-            tests/learning/test_real_verl_dataproto.py \
-            tests/learning/test_rollout_response_bridge.py \
-            tests/learning/test_rollout_tensors.py \
-            tests/learning/on_policy/test_runtime_contract.py
+            tests/learning
 
   robotics-install:
     runs-on: ubuntu-22.04

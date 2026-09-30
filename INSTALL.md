@@ -1,7 +1,9 @@
 # Installation
 
-The clean foundation is CPU-installable on Python 3.10+. Its only mandatory
-non-stdlib dependency is Pydantic v2 for compatible serialized contracts.
+The base package supports Python 3.10+ and installs on CPU. Its direct
+dependencies are Hydra, NumPy, OmegaConf, Pydantic v2, and PyYAML;
+[`pyproject.toml`](pyproject.toml) is the authority for version bounds.
+Installing the base package does not install Torch or a simulator.
 
 ```bash
 python -m pip install -e .
@@ -11,9 +13,66 @@ Install only the capability you are working on:
 
 ```bash
 python -m pip install -e ".[api]"   # OpenAI-compatible API transport
-python -m pip install -e ".[test]"  # Contract/Common test suite
-python -m pip install -e ".[dev]"   # API + tests + Ruff
+python -m pip install -e ".[test]"  # Shared test tools; domain extras remain separate
+python -m pip install -e ".[dev]"   # API + shared test tools + Ruff
 ```
+
+## CPU development and validation
+
+The CPU CI job targets Python **3.10 and 3.13**. Use a fresh environment
+for each version, then run the following commands from the repository root:
+
+```bash
+python -m venv .venv-dev
+source .venv-dev/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev,bio]"
+git submodule update --init --depth 1 third_party/vla-evaluation-harness
+python -m pip install -e third_party/vla-evaluation-harness
+python -m pip check
+ruff check alphaapollo requirements tests
+ruff format --check alphaapollo requirements tests
+python -m pytest -q -ra --ignore=tests/learning tests
+python -m alphaapollo._schema_export
+python -m compileall -q alphaapollo requirements tests
+git diff --check
+```
+
+The Bio extra supplies the matrix/data dependencies used by the CPU tests. The
+pinned evaluation harness supplies RoboCasa adapter contracts without installing
+a simulator. Node.js 24 is also needed for browser and external-agent bridge tests.
+`.[dev]` alone is sufficient only for tests whose optional dependencies are
+already satisfied; it does not provide a whole-repository test environment.
+
+The command above covers non-Learning tests. The `tests/learning` directory
+runs separately on Python 3.12 in CI's `torch-contract` job. Real simulator
+installation runs in `robotics-install` on Python 3.11. Live model, GPU training, and container checks
+still require their documented runtimes. Use `-ra` to report skipped tests and
+record those gaps; a passing CPU suite does not certify those integrations.
+Unqualified `python -m pytest -q` still selects every test and requires all of
+the corresponding optional dependencies.
+
+`installation.sh` currently verifies with unqualified `pytest -q`; its default
+`dev` extra does not satisfy that whole-suite command. For CPU development use
+the explicit setup above, or use `--extras dev,bio --skip-verify` to create the
+environment and then install the harness and run the listed checks.
+
+The workflow definition is [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+If Actions is disabled or unavailable, execute the applicable jobs manually
+before merge and record the candidate commit, OS/Python, install commands,
+check results, and skipped/unavailable checks in the PR. A disabled workflow or
+an edited workflow file is not evidence of a successful CI run.
+
+## Learning
+
+For CPU Learning checks, use the `torch-contract` installation and test commands
+in [the workflow](.github/workflows/ci.yml) in a separate Python 3.12 Linux
+environment. This selects all of `tests/learning` plus Generation bridge tests.
+Initialize verl's nested `recipe` submodule as well: the DPO parity tests import
+the pinned SPIN implementation. FastAPI/cachetools support the real trainer
+imports, and Megatron Core/Triton support the pretraining registry imports;
+these are separate from the base and general CPU-development environment.
+These checks do not exercise GPU kernels, distributed training, or checkpoints.
 
 The Learning runtime pins the unmodified official verl v0.9.1 release at
 `1876b06d0a3e4e71e06230be10af14492ca8a75b` from
@@ -48,6 +107,8 @@ The native HF exporter can still label FP32 tensors as BF16: consumers publishin
 full-weight checkpoints must validate their reload dtype against the saved
 tensors (Hebe performs this at its export boundary).
 
+## Robotics
+
 The Robotics evaluator has a separate, locked Python 3.11 environment because
 its simulator stack is not compatible with every AlphaApollo domain runtime:
 
@@ -59,3 +120,7 @@ This installs only the LIBERO evaluator and lightweight OpenPI client. The
 OpenPI JAX/CUDA server remains process- and environment-separated. See
 [`docs/environments/robotics.md`](docs/environments/robotics.md) for system
 prerequisites, verification, and environment ownership.
+
+RoboCasa365 uses a separate container-backed harness installation; follow
+[`docs/environments/robotics-harness.md`](docs/environments/robotics-harness.md).
+Neither Robotics installation is part of the base or development extras.

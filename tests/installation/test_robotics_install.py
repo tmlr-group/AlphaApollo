@@ -184,7 +184,7 @@ def _create_replacing_sync_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str
             shutil.rmtree(destination)
         else:
             raise SystemExit(f"unexpected uv command: {{sys.argv}}")
-        venv.EnvBuilder(with_pip=False).create(destination)
+        venv.EnvBuilder(with_pip=False, symlinks=True).create(destination)
         if command == "sync":
             site_packages = next(destination.glob("lib/python*/site-packages"))
             robosuite = site_packages / "robosuite"

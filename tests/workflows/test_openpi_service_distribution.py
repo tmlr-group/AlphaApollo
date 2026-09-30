@@ -225,7 +225,7 @@ def test_isolated_interpreter_checks_import_origin_before_gpu_or_policy_loading(
 ) -> None:
     service = offline_service
     runtime = service.run_directory / "isolated Python runtime"
-    venv.EnvBuilder(with_pip=False).create(runtime)
+    venv.EnvBuilder(with_pip=False, symlinks=True).create(runtime)
     python = runtime / "bin" / "python"
     site_packages = Path(
         subprocess.run(

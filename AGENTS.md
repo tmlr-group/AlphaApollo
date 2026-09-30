@@ -25,22 +25,32 @@ This file applies to the whole repository. Prefer the nearest nested `AGENTS.md`
 
 ## Validation
 
-Install development dependencies:
+Follow [INSTALL.md](INSTALL.md#cpu-development-and-validation) for environment
+setup and validation boundaries. The CPU suite is tested on Python 3.10 and 3.13;
+Learning contracts and real Robotics installation use separate environments.
 
 ```bash
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[dev,bio]"
+git submodule update --init --depth 1 third_party/vla-evaluation-harness
+python -m pip install -e third_party/vla-evaluation-harness
+python -m pip check
 ```
 
-Start with targeted tests, then run the relevant repository checks:
+Start with targeted tests, then run the CPU checks (Node.js 24 is needed for the
+browser and external-agent bridge tests):
 
 ```bash
-ruff check alphaapollo tests
-ruff format --check alphaapollo tests
-python -m pytest -q
+ruff check alphaapollo requirements tests
+ruff format --check alphaapollo requirements tests
+python -m pytest -q -ra --ignore=tests/learning tests
 python -m alphaapollo._schema_export
-python -m compileall -q alphaapollo tests
+python -m compileall -q alphaapollo requirements tests
 git diff --check
 ```
+
+Run the separate Learning/Robotics checks when the change affects those domains.
+If CI cannot run, record the candidate commit, environment, exact manual commands,
+results, and skipped checks in the PR; do not describe disabled CI as passing.
 
 Component schema changes must include regenerated adjacent JSON Schema artifacts. Changes that touch optional GPU, environment, or training integrations should document any checks that could not run locally.
 

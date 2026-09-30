@@ -1737,6 +1737,10 @@ def test_environment_proxy_close_unblocks_waiter_without_replaying_action(tmp_pa
             bridge.dispatch({"command": "single-attempt"}, CONTEXT)
         except (OSError, EOFError) as exc:
             errors.append(exc)
+        except ValueError as exc:
+            # A local shutdown can return EOF before any JSON newline is read.
+            assert str(exc) == "Environment bridge requires exactly one JSON line"
+            errors.append(exc)
 
     waiter = threading.Thread(target=dispatch)
     waiter.start()
