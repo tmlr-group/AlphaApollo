@@ -200,6 +200,8 @@ class RobotCameraRole(str, Enum):
     FIXED = "fixed_camera"
     WRIST = "wrist_camera"
     AUXILIARY = "auxiliary_camera"
+    LEFT_WRIST = "left_wrist_camera"
+    RIGHT_WRIST = "right_wrist_camera"
 
 
 class RobotImageOrientation(str, Enum):
@@ -326,6 +328,41 @@ class PublicRobotProprioception:
 
 
 @dataclass(frozen=True, slots=True)
+class PublicRobotArmState:
+    """One measured arm in its declared frame; opening is normalized, not metres."""
+
+    joint_positions_rad: tuple[float, ...]
+    end_effector_position_m: tuple[float, float, float]
+    end_effector_quaternion_xyzw: tuple[float, float, float, float]
+    gripper_opening: float
+    end_effector_frame: str = "world"
+
+    def __post_init__(self) -> None:
+        if self.end_effector_frame not in {"world", "environment_origin"}:
+            raise ValueError("unsupported end_effector_frame")
+        for name, length in (
+            ("joint_positions_rad", None),
+            ("end_effector_position_m", 3),
+            ("end_effector_quaternion_xyzw", 4),
+        ):
+            object.__setattr__(
+                self, name, _finite_vector(getattr(self, name), path=name, length=length)
+            )
+        if not self.joint_positions_rad:
+            raise ValueError("arm joint_positions_rad must not be empty")
+        if not math.isclose(
+            sum(v * v for v in self.end_effector_quaternion_xyzw), 1.0, abs_tol=1e-5
+        ):
+            raise ValueError("arm quaternion must have unit norm")
+        if (
+            isinstance(self.gripper_opening, bool)
+            or not isinstance(self.gripper_opening, (int, float))
+            or not 0 <= self.gripper_opening <= 1
+        ):
+            raise ValueError("gripper_opening must be finite in [0, 1], 0 closed / 1 open")
+
+
+@dataclass(frozen=True, slots=True)
 class PublicRobotObservation:
     """Provider-neutral observation safe for public robotics consumers.
 
@@ -337,6 +374,7 @@ class PublicRobotObservation:
     rgb_views: tuple[PublicRobotRGBView, ...] | Sequence[PublicRobotRGBView] = ()
     proprioception: PublicRobotProprioception | None = None
     observation_timestamp: str = ""
+    arms: Mapping[str, PublicRobotArmState] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.rgb_views, (str, bytes, bytearray)) or not isinstance(
@@ -356,6 +394,17 @@ class PublicRobotObservation:
         if not isinstance(self.observation_timestamp, str):
             raise TypeError("$.observation_timestamp must be a string")
         object.__setattr__(self, "rgb_views", views)
+        if not isinstance(self.arms, Mapping):
+            raise TypeError("arms must map arm names to PublicRobotArmState")
+        for name, state in self.arms.items():
+            _non_empty(name, path="arms.name")
+            if not isinstance(state, PublicRobotArmState):
+                raise TypeError("arms values must be PublicRobotArmState")
+        if self.arms and self.proprioception is not None:
+            raise ValueError(
+                "named arms and legacy single-arm proprioception are mutually exclusive"
+            )
+        object.__setattr__(self, "arms", MappingProxyType(dict(self.arms)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -503,7 +552,7 @@ def public_camera_name_map(observation: RobotObservation) -> dict[str, str]:
 
     mapping: dict[str, str] = {}
     claimed: set[str] = set()
-    for public_name in ("fixed_camera", "wrist_camera"):
+    for public_name in ("fixed_camera", "wrist_camera", "left_wrist_camera", "right_wrist_camera"):
         if public_name in keys:
             mapping[public_name] = public_name
             claimed.add(public_name)
@@ -585,6 +634,8 @@ def to_public_robot_observation(
             role = RobotCameraRole.FIXED
         elif public_name == RobotCameraRole.WRIST.value:
             role = RobotCameraRole.WRIST
+        elif public_name in (RobotCameraRole.LEFT_WRIST.value, RobotCameraRole.RIGHT_WRIST.value):
+            role = RobotCameraRole(public_name)
         else:
             role = RobotCameraRole.AUXILIARY
         views.append(
@@ -633,6 +684,12 @@ def to_public_robot_observation(
     return PublicRobotObservation(
         rgb_views=tuple(views),
         proprioception=public_proprioception,
+        arms={
+            name: PublicRobotArmState(**values)
+            for name, values in (
+                state.get("arms", {}) if isinstance(state, Mapping) else {}
+            ).items()
+        },
         observation_timestamp=observation.timestamp,
     )
 

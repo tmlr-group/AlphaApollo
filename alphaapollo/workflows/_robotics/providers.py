@@ -308,6 +308,9 @@ def _validate_robotics_provider(
     if resource.type == "fake":
         _fake_vla_provider(value)
         return
+    if resource.type == "robodojo_openpi":
+        _robodojo_vla_options(resource.options)
+        return
     if resource.type != "mcp":
         raise ConfigError(f"{where}.type must be 'fake' or 'mcp', got {resource.type!r}")
     allowed = {"endpoint", "provider", "model", "tool_name", "timeout_s"}
@@ -373,10 +376,79 @@ def _mcp_vla_provider(value: object) -> object:
         raise
 
 
-def _robotics_vla_provider(value: object) -> object:
+def _robodojo_vla_options(value: object) -> dict:
+    import re
+
+    options = dict(
+        _closed_options(
+            value,
+            allowed={"host", "port", "checkpoint_sha256", "replan_steps", "startup_timeout_s"},
+            required={"host", "port", "checkpoint_sha256"},
+            where="environment.options.providers.vla.options",
+        )
+    )
+    _non_empty_string(options["host"], "RoboDojo policy host")
+    if type(options["port"]) is not int or not 1 <= options["port"] <= 65535:
+        raise ConfigError("RoboDojo policy port must be in [1,65535]")
+    digest = options["checkpoint_sha256"]
+    if not isinstance(digest, str) or re.fullmatch("[0-9a-f]{64}", digest) is None:
+        raise ConfigError("RoboDojo checkpoint_sha256 must be an explicit SHA256 digest")
+    timeout = options.setdefault("startup_timeout_s", 30.0)
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+        raise ConfigError("RoboDojo startup_timeout_s must be finite and positive")
+    replan = options.setdefault("replan_steps", 10)
+    if type(replan) is not int or not 1 <= replan <= 15:
+        raise ConfigError("RoboDojo replan_steps must be in [1,15]")
+    return options
+
+
+class _RoboDojoVLAProvider:
+    """Own the native socket; reuse Apollo's bounded, no-retry inference lifecycle."""
+
+    def __init__(self, options, load_artifact):
+        from alphaapollo.common.generation.vla.adapters.robodojo_openpi import (
+            RoboDojoOpenPIAdapter,
+            connect_robodojo_policy,
+        )
+        from alphaapollo.reasoning.robotics.methods._agentic.vla_provider import AgenticVLAProvider
+
+        if not callable(load_artifact):
+            raise ConfigError("RoboDojo pi05 requires an artifact loader")
+        self._policy = connect_robodojo_policy(
+            host=options["host"],
+            port=options["port"],
+            startup_timeout_s=options["startup_timeout_s"],
+        )
+        try:
+            adapter = RoboDojoOpenPIAdapter(
+                policy=self._policy,
+                load_artifact=load_artifact,
+                checkpoint_sha256=options["checkpoint_sha256"],
+            )
+            self._provider = AgenticVLAProvider(
+                adapter=adapter,
+                prediction_horizon=50,
+                replan_steps=options["replan_steps"],
+                close_on_fatal=self.close,
+            )
+        except BaseException:
+            self.close()
+            raise
+
+    def predict(self, request):
+        return self._provider.predict(request)
+
+    def close(self):
+        # The pinned native client has no public close(), matching upstream Pi05Client.
+        self._policy._ws.close()
+
+
+def _robotics_vla_provider(value: object, *, load_artifact=None) -> object:
     resource = _nested_resource(value, where="environment.options.providers.vla")
     if resource.type == "fake":
         return _fake_vla_provider(value)
     if resource.type == "mcp":
         return _mcp_vla_provider(value)
+    if resource.type == "robodojo_openpi":
+        return _RoboDojoVLAProvider(_robodojo_vla_options(resource.options), load_artifact)
     raise ConfigError(f"unsupported VLA provider type {resource.type!r}")

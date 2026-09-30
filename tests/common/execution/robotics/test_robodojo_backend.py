@@ -1,0 +1,386 @@
+"""CPU contract tests for the native RPC boundary, not Isaac Sim validation."""
+
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from alphaapollo.common.execution.robotics import (
+    BackendRobotEpisode,
+    EpisodeResetContext,
+    RobotAction,
+    RobotTask,
+)
+from alphaapollo.common.execution.robotics.backends.robodojo import (
+    ROBODOJO_REVISION,
+    RoboDojoBackend,
+)
+from alphaapollo.common.execution.tools import ExecutionContext, ToolCatalog, ToolRequest
+from alphaapollo.common.execution.tools.robotics.control_arm import DirectPoseTool, control_arm_spec
+from alphaapollo.common.execution.workspace import ArtifactStore
+from alphaapollo.common.generation.vla.adapters.robodojo_openpi import (
+    ROBODOJO_POLICY_CONFIG,
+    RoboDojoOpenPIAdapter,
+)
+
+
+class NativeRPC:
+    def __init__(self):
+        self.calls, self.actions = [], []
+        self.tick = 0
+        self.closed = False
+        self.bad_ack = False
+        self.fail_step = False
+        self.positions = [[0.0, 0.0, 0.2], [0.3, 0.0, 0.2]]
+
+    def request(self, op, **kwargs):
+        self.calls.append((op, kwargs))
+        if op == "metadata":
+            return dict(
+                simulator="RoboDojo",
+                robot_adapter="dual_arx_x5",
+                action_dim=14,
+                action_horizon=50,
+                frame="environment_origin",
+                task="build_tower",
+                gripper_semantics="continuous_0_closed_1_open",
+            )
+        if op == "reset":
+            assert kwargs["seed"] == 3
+            return dict(
+                episode_id="native",
+                step_id=0,
+                instruction="build the tower",
+                metadata=dict(eval_seed=7, layout_id=3),
+            )
+        assert kwargs["episode_id"] == "native" and kwargs["step_id"] == self.tick
+        if op == "teacher_observation":
+            image = np.arange(18, dtype=np.uint8).reshape(2, 3, 3)
+            return dict(
+                states=np.arange(14, dtype=float) / 20,
+                eef_positions=np.asarray(self.positions),
+                eef_quaternions_wxyz=np.asarray([[1, 0, 0, 0], [1, 0, 0, 0]]),
+                cam_high=image,
+                cam_left_wrist=image + 20,
+                cam_right_wrist=image + 40,
+                instruction="build the tower",
+                private_goal="must not leak",
+            )
+        if op == "switch_control_source":
+            return dict(physical_steps=0, source=kwargs["source"])
+        if op == "eef_joint_target":
+            for target in kwargs["targets"].values():
+                assert target["quaternion_wxyz"] == [1, 0, 0, 0]
+            return dict(physical_steps=0, action=[0.0] * 14)
+        if op == "chunk_step":
+            self.actions.extend(kwargs["actions"])
+            self.tick += 1
+            if self.fail_step:
+                raise TimeoutError("ACK lost after motion")
+            done = self.tick == 3
+            return dict(
+                episode_id="native",
+                step_id=self.tick + int(self.bad_ack),
+                steps=[
+                    dict(
+                        valid=True,
+                        executed_action=np.asarray(kwargs["actions"][0], dtype=np.float32),
+                        step_id=self.tick,
+                        terminated=done,
+                        truncated=False,
+                        success=done,
+                    )
+                ],
+            )
+        if op == "finish_pilot":
+            return {}
+        raise AssertionError(op)
+
+    def close(self):
+        self.closed = True
+
+
+def task():
+    return RobotTask(
+        "tower-3", "robodojo", "build the tower", ROBODOJO_REVISION, {"native_task": "build_tower"}
+    )
+
+
+@pytest.fixture
+def setup(tmp_path):
+    rpc = NativeRPC()
+    store = ArtifactStore(tmp_path / "artifacts")
+    backend = RoboDojoBackend(client=rpc, artifact_store=store)
+    episode = BackendRobotEpisode(
+        backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
+    )
+    episode.reset()
+    yield SimpleNamespace(rpc=rpc, backend=backend, episode=episode, store=store)
+    episode.close()
+
+
+def targets():
+    return {
+        name: dict(position=p, quaternion_xyzw=[0, 0, 0, 1], gripper_closed=True)
+        for name, p in (("left", [0.01, 0, 0.2]), ("right", [0.31, 0, 0.2]))
+    }
+
+
+def test_dual_observation_and_control_preserve_identity_and_native_step_counts(setup):
+    observation = setup.episode.observe()
+    assert observation.observation_timestamp
+    assert observation.observation_timestamp == setup.backend.observe().timestamp
+    assert set(observation.arms) == {"left", "right"}
+    assert observation.proprioception is None
+    assert observation.arms["right"].gripper_opening == 0.65
+    assert observation.arms["left"].end_effector_frame == "environment_origin"
+    assert [v.name for v in observation.rgb_views] == [
+        "fixed_camera",
+        "left_wrist_camera",
+        "right_wrist_camera",
+    ]
+    assert "private_goal" not in repr(observation)
+    assert setup.episode.status().success is None
+    before = len(setup.rpc.calls)
+    setup.episode.observe()
+    assert len(setup.rpc.calls) == before
+    spec = control_arm_spec(("left", "right"))
+    ToolCatalog((spec,))
+    request = ToolRequest(
+        "move",
+        "control_arm",
+        dict(targets=targets(), steps=10, episode_steps_used=0, reason="approach with both arms"),
+    )
+    result = DirectPoseTool(setup.episode).execute(request, ExecutionContext(session_id="test"))
+    assert result.exit_code == 0, result.stdout
+    assert json.loads(result.stdout)["simulator_steps_executed"] == 3
+    assert setup.episode.status().success is True
+    assert len(setup.rpc.actions) == 3
+    assert sum(op == "eef_joint_target" for op, _ in setup.rpc.calls) == 3
+
+
+@pytest.mark.parametrize("change", ["missing_arm", "far_target", "non_unit", "stale"])
+def test_invalid_dual_tool_command_never_calls_worker(setup, change):
+    values = targets()
+    step = 0
+    if change == "missing_arm":
+        values.pop("right")
+    if change == "far_target":
+        values["left"]["position"][0] = 1
+    if change == "non_unit":
+        values["left"]["quaternion_xyzw"] = [0, 0, 0, 0]
+    if change == "stale":
+        step = 1
+    before = len(setup.rpc.calls)
+    result = DirectPoseTool(setup.episode).execute(
+        ToolRequest(
+            "move",
+            "control_arm",
+            dict(targets=values, steps=1, episode_steps_used=step, reason="test"),
+        ),
+        ExecutionContext(session_id="test"),
+    )
+    assert result.exit_code != 0
+    assert len(setup.rpc.calls) == before
+
+
+def test_direct_and_vla_switch_within_same_episode(setup):
+    setup.backend.execute(RobotAction("eef_pose", {"targets": targets()}))
+    values = [0.0] * 14
+    values[6], values[13] = 0.2, 0.8
+    setup.backend.execute(RobotAction("joint_position", {"values": values}))
+    assert setup.rpc.tick == 2
+    assert setup.rpc.actions[-1][6] == 0.2 and setup.rpc.actions[-1][13] == 0.8
+    assert [v["source"] for op, v in setup.rpc.calls if op == "switch_control_source"] == [
+        "gpt_eef",
+        "student",
+    ]
+    with pytest.raises(RuntimeError, match="fresh worker"):
+        setup.backend.reset(task(), context=EpisodeResetContext("again", 3, 7))
+
+
+def test_native_ik_uses_the_same_quaternion_normalization_as_the_tool(setup):
+    values = targets()
+    values["left"]["quaternion_xyzw"] = [0, 0, 0, 1.0005]
+    setup.backend.execute(RobotAction("eef_pose", {"targets": values}))
+    request = next(args for op, args in setup.rpc.calls if op == "eef_joint_target")
+    assert request["targets"]["left"]["quaternion_wxyz"] == [1, 0, 0, 0]
+
+
+@pytest.mark.parametrize("failure", ["bad_ack", "fail_step"])
+def test_motion_uncertainty_poisoned_without_retry(setup, failure):
+    setattr(setup.rpc, failure, True)
+    with pytest.raises((ValueError, TimeoutError)):
+        setup.backend.execute(RobotAction("joint_position", {"values": [0.0] * 14}))
+    with pytest.raises(RuntimeError):
+        setup.backend.execute(RobotAction("joint_position", {"values": [0.0] * 14}))
+    with pytest.raises(RuntimeError, match="uncertain"):
+        setup.backend.status()
+    assert setup.rpc.tick == 1 and setup.rpc.closed
+
+
+class Policy:
+    def __init__(self):
+        self.index = 0
+        self.inputs = None
+        self.bad_sequence = False
+
+    def get_server_metadata(self):
+        return dict(
+            checkpoint_sha256="a" * 64,
+            config=ROBODOJO_POLICY_CONFIG,
+            action_horizon=50,
+            action_dim=14,
+            backend="OpenPI/JAX",
+            inferences=0,
+        )
+
+    def infer(self, inputs):
+        self.inputs = inputs
+        actions = np.zeros((50, 14), np.float32)
+        actions[:, 6], actions[:, 13] = -0.2, 0.7
+        index = self.index
+        self.index += 1
+        return dict(
+            actions=actions,
+            policy_identity=dict(
+                checkpoint_sha256="a" * 64, inference_index=index + int(self.bad_sequence)
+            ),
+        )
+
+
+def test_policy_images_state_quaternion_and_continuous_grippers(setup):
+    policy = Policy()
+    adapter = RoboDojoOpenPIAdapter(
+        policy=policy, load_artifact=setup.store.get, checkpoint_sha256="a" * 64
+    )
+    result = adapter.infer(observation=setup.episode.observe(), prompt="build the tower")
+    assert len(result.actions) == 50
+    np.testing.assert_allclose(policy.inputs["state"], np.arange(14) / 20)
+    image = np.arange(18, dtype=np.uint8).reshape(2, 3, 3)
+    np.testing.assert_array_equal(policy.inputs["images"]["cam_high"], image.transpose(2, 0, 1))
+    assert set(policy.inputs) == {"state", "prompt", "images"}
+    assert result.actions[0].arguments["values"][6] == 0
+    assert result.actions[0].arguments["values"][13] == pytest.approx(0.7)
+    assert result.metadata["formal_provenance_verified"] is False
+    policy.bad_sequence = True
+    with pytest.raises(ValueError, match="sequence"):
+        adapter.infer(observation=setup.episode.observe(), prompt="build the tower")
+    with pytest.raises(RuntimeError, match="fresh server"):
+        adapter.infer(observation=setup.episode.observe(), prompt="build the tower")
+
+
+@pytest.mark.parametrize("field", ["instruction", "eval_seed", "layout_id"])
+def test_mismatched_reset_is_invalid_and_never_steps(tmp_path, field):
+    class WrongIdentity(NativeRPC):
+        def request(self, op, **kwargs):
+            reply = super().request(op, **kwargs)
+            if op == "reset":
+                if field == "instruction":
+                    reply["instruction"] = "a different task"
+                else:
+                    reply["metadata"][field] = 99
+            return reply
+
+    rpc = WrongIdentity()
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path))
+    with pytest.raises(ValueError):
+        backend.reset(task(), EpisodeResetContext("apollo", 3, 7))
+    assert rpc.closed and not rpc.actions
+    with pytest.raises(RuntimeError, match="fresh worker"):
+        backend.reset(task(), EpisodeResetContext("apollo", 3, 7))
+    backend.close()
+
+
+def test_modified_rpc_codec_is_rejected_before_import(tmp_path):
+    from alphaapollo.common.execution.robotics.backends.robodojo import connect_robodojo
+
+    path = tmp_path / "hybrid_rollout/robodojo/robodojo_server/protocol.py"
+    path.parent.mkdir(parents=True)
+    path.write_text("raise AssertionError('untrusted codec must not execute')")
+    with pytest.raises(ValueError, match="codec must match"):
+        connect_robodojo(source_checkout=str(tmp_path), host="127.0.0.1", port=1, timeout_s=1)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("config", "pi05_libero"),
+        ("inferences", 1),
+        ("checkpoint_sha256", "b" * 64),
+        ("action_dim", 7),
+    ],
+)
+def test_wrong_or_used_policy_server_rejected(setup, field, value):
+    class WrongPolicy(Policy):
+        def get_server_metadata(self):
+            return {**super().get_server_metadata(), field: value}
+
+    with pytest.raises(ValueError, match="fresh identified"):
+        RoboDojoOpenPIAdapter(
+            policy=WrongPolicy(), load_artifact=setup.store.get, checkpoint_sha256="a" * 64
+        )
+
+
+@pytest.mark.parametrize("connect_timeout", [None, 0.05])
+def test_connected_worker_uses_rpc_timeout_for_delayed_responses(
+    tmp_path, monkeypatch, connect_timeout
+):
+    import hashlib
+    import socket
+    import threading
+
+    from alphaapollo.common.execution.robotics.backends import robodojo
+
+    # Constructed codec reproducing the pinned client's socket ownership.
+    # This test measures transport deadlines, not RPC serialization or Isaac.
+    source = b"""
+import socket
+class RPCClient:
+    def __init__(self, host, port, timeout):
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(timeout)
+    def close(self):
+        self.sock.close()
+"""
+    path = tmp_path / "hybrid_rollout/robodojo/robodojo_server/protocol.py"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(source)
+    monkeypatch.setattr(robodojo, "_PROTOCOL_SHA256", hashlib.sha256(source).hexdigest())
+    connect_budgets = []
+    create_connection = socket.create_connection
+
+    def tracked_connect(address, *, timeout):
+        connect_budgets.append(timeout)
+        return create_connection(address, timeout=timeout)
+
+    monkeypatch.setattr(socket, "create_connection", tracked_connect)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        client = robodojo.connect_robodojo(
+            source_checkout=str(tmp_path),
+            host="127.0.0.1",
+            port=listener.getsockname()[1],
+            timeout_s=2,
+            connect_timeout_s=connect_timeout,
+        )
+        peer, _ = listener.accept()
+        release = threading.Event()
+
+        def respond():
+            release.wait(0.15)
+            peer.sendall(b"ready")
+
+        thread = threading.Thread(target=respond)
+        thread.start()
+        try:
+            assert client.sock.recv(5) == b"ready"
+            assert client.sock.gettimeout() == 2
+            assert connect_budgets == [2 if connect_timeout is None else connect_timeout]
+        finally:
+            release.set()
+            thread.join(timeout=3)
+            client.close()
+            peer.close()

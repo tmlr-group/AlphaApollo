@@ -400,12 +400,25 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
                 )
         else:
             semantic_metadata.pop("initial_state_index", None)
+        if profile.benchmark == "robodojo":
+            case = metadata.get("case")
+            if not isinstance(case, Mapping) or type(metadata.get("max_episode_steps")) is not int:
+                raise PreparedRobotRowError("RoboDojo requires a case and native horizon")
+            if (
+                case.get("eval_seed") != profile.simulator_seed
+                or case.get("rollout_index") != initial_state_index
+            ):
+                raise PreparedRobotRowError(
+                    "RoboDojo prepared layout group/rollout disagrees with Profile"
+                )
+            policy_horizon = min(policy_horizon, metadata["max_episode_steps"])
         # Formal planning validates task_order_index against the Profile, while
         # the LIBERO Backend still needs the prepared copy to resolve its Task.
         profile_owned = sorted(
             PROFILE_OWNED_OPTION_KEYS.difference(
                 {"task_order_index", "max_episode_steps"}
-                if task_stream and profile.benchmark == "robocasa"
+                if (task_stream and profile.benchmark == "robocasa")
+                or profile.benchmark == "robodojo"
                 else {"task_order_index"}
             ).intersection(semantic_metadata)
         )
@@ -431,6 +444,11 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
             ) from exc
 
         signature_metadata = dict(semantic_metadata)
+        if profile.benchmark == "robodojo":
+            # Cases 3..5 of three tasks use their native random variant. The
+            # per-case payload remains intact in RobotTask and the schedule.
+            for field_name in ("case", "native_task"):
+                signature_metadata.pop(field_name, None)
         signature = json.dumps(
             {
                 "instruction": row.instruction,
@@ -453,7 +471,11 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
             )
         groups[key][initial_state_index] = _PreparedEpisode(
             task=task,
-            initial_state_index=initial_state_index,
+            initial_state_index=(
+                metadata["case"]["layout_id"]
+                if profile.benchmark == "robodojo"
+                else initial_state_index
+            ),
             reset_seed=reset_seed,
             policy_horizon=policy_horizon,
         )

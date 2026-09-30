@@ -197,6 +197,7 @@ class RuntimeAgentEpisodeRunner:
         perception_provider_identity: Mapping[str, Any] | None = None,
         image_frame: str = "upright",
         vla_review: bool = False,
+        arm_names: tuple[str, ...] = (),
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         if type(vla_review) is not bool:
@@ -204,6 +205,7 @@ class RuntimeAgentEpisodeRunner:
         if vla_review and set(self._tool_ids) != {"control_arm", "vla_act"}:
             raise ValueError("VLA review requires exactly control_arm and vla_act")
         self._vla_review = vla_review
+        self._arm_names = arm_names
         self._image_frame = image_frame
         granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
         if perception_provider is not None:
@@ -329,6 +331,13 @@ class RuntimeAgentEpisodeRunner:
         published = tuple(
             narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted
         )
+        if self._arm_names:
+            from alphaapollo.common.execution.tools.robotics.control_arm import control_arm_spec
+
+            published = tuple(
+                control_arm_spec(self._arm_names) if spec.tool_id == "control_arm" else spec
+                for spec in published
+            )
         return tuple(
             perception_tool_spec(spec, self._perception_capabilities) for spec in published
         )

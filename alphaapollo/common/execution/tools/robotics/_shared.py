@@ -80,6 +80,22 @@ def public_observation_payload(observation: PublicRobotObservation) -> dict[str,
             for view in observation.rgb_views
         ],
         "proprioception": public_proprioception_payload(observation.proprioception),
+        **(
+            {
+                "arms": {
+                    name: {
+                        "joint_positions_rad": list(arm.joint_positions_rad),
+                        "end_effector_position_m": list(arm.end_effector_position_m),
+                        "end_effector_quaternion_xyzw": list(arm.end_effector_quaternion_xyzw),
+                        "end_effector_frame": arm.end_effector_frame,
+                        "gripper_opening": arm.gripper_opening,
+                    }
+                    for name, arm in observation.arms.items()
+                }
+            }
+            if observation.arms
+            else {}
+        ),
     }
 
 

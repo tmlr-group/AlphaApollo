@@ -574,6 +574,7 @@ def _build_agent_method(
             None if spec.perception is None else spec.perception.identity()
         ),
         vla_review=spec.vla_review,
+        arm_names=("left", "right") if profile.benchmark == "robodojo" else (),
     )
     # Same tuple the Environment publishes, so the schema the model is
     # given is the schema the handler enforces.

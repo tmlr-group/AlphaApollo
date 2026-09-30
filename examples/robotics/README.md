@@ -804,3 +804,10 @@ Use the `robocasa365_openpi_pi05_direct.yaml` or
 `robocasa365_openpi_pi05_agentic.yaml` run leaf. Existing fixed-scene prepared
 datasets must be rebuilt. Evaluation is serial; begin at rollout zero and do
 not resume a partially consumed task stream.
+
+## RoboDojo evaluation
+
+The [RoboDojo guide](ROBODOJO.md) describes standard panel preparation and
+shared Direct/Agent evaluation using `control_arm` and `vla_act`. Each episode
+owns a fresh native worker and Pi0.5 server. Budget-censored short tests are
+excluded from success rates; formal benchmark certification remains unsupported.

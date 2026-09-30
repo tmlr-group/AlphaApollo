@@ -27,6 +27,7 @@ from alphaapollo.common.execution.robotics.backends import (
     validate_libero_task,
     validate_robocasa_task,
 )
+from alphaapollo.common.execution.robotics.backends.robodojo_protocol import validate_robodojo_task
 from alphaapollo.reasoning.robotics import (
     EpisodeSpec,
     RoboticsEvaluator,
@@ -96,6 +97,7 @@ def build_robotics_episode_plan(
         task_validator = {
             "libero": validate_libero_task,
             "robocasa": validate_robocasa_task,
+            "robodojo": validate_robodojo_task,
         }.get(backend_type)
     try:
         rows = tuple(
@@ -580,6 +582,7 @@ def _run_robotics_evaluation_replica(
             fatal_error=lambda: resources.fatal_error,
             invalid_episode_retries=profile.invalid_episode_retries,
             numpy_seed=profile.numpy_seed,
+            finish_episode=resources.finish_episode,
         ).evaluate(episodes)
 
     from alphaapollo.workflows.report import build_report_from_directory, format_report_markdown

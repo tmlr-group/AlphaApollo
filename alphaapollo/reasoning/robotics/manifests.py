@@ -57,7 +57,7 @@ ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION = 5
 ROBOTICS_RUN_MANIFEST_SCHEMA_VERSION = 1
 
 _VALIDITIES = frozenset({"VALID", "EVIDENCE_INVALID", "PROTOCOL_INVALID", "SYSTEM_INVALID"})
-_FAILURE_STAGES = frozenset({"reset", "settling", "driver", "policy", "horizon"})
+_FAILURE_STAGES = frozenset({"reset", "settling", "driver", "policy", "horizon", "finalization"})
 _MANIFEST_SECTIONS = (
     "profile",
     "dataset",
@@ -863,7 +863,7 @@ def _action_attempt_metrics(attempts: list[object]) -> tuple[int, int, int] | No
 def _settling(episode: Mapping[str, Any]) -> bool:
     value = episode.get("settling_steps")
     task = episode.get("task")
-    if isinstance(task, Mapping) and task.get("benchmark") == "robocasa":
+    if isinstance(task, Mapping) and task.get("benchmark") in {"robocasa", "robodojo"}:
         return type(value) is int and value == 0
     return _is_positive_int(value)
 
@@ -884,7 +884,7 @@ def _driver_attempt_metrics(
     ):
         return None
     instruction = task.get("instruction")
-    if task.get("benchmark") == "robocasa" and isinstance(reset, Mapping):
+    if task.get("benchmark") in {"robocasa", "robodojo"} and isinstance(reset, Mapping):
         observation = reset.get("observation")
         state = observation.get("state") if isinstance(observation, Mapping) else None
         instruction = state.get("instruction") if isinstance(state, Mapping) else None
@@ -1159,6 +1159,15 @@ def _driver_stop_semantics_match(
     if any(index != len(attempts) - 1 for index, _attempt, _reason in stop_attempts):
         return False
 
+    if result.get("failure_stage") == "finalization":
+        # A resource owner can invalidate an otherwise completed controller
+        # result after flushing native evidence. That is not a Driver failure.
+        return (
+            result.get("validity") != "VALID"
+            and _is_non_empty_string(result.get("error"))
+            and not str(terminal_reason).startswith("driver_stop:")
+        )
+
     expected_stop_reason = {
         "driver_stop:completed": "completed",
         "driver_stop:method_budget_exhausted": "method_budget_exhausted",
@@ -1243,6 +1252,14 @@ def _interactive_terminal_result_is_grounded(
         return isinstance(transition, Mapping) and transition.get("success") is True
     if outcome == "FAILURE" and result.get("terminal_reason") == "policy_horizon_exhausted":
         return _projection_value_matches(result.get("policy_steps"), episode.get("policy_horizon"))
+    if outcome == "FAILURE" and episode.get("task", {}).get("benchmark") == "robodojo":
+        transition = actions[-1].get("transition") if actions else None
+        return (
+            isinstance(transition, Mapping)
+            and transition.get("success") is False
+            and (transition.get("terminated") is True or transition.get("truncated") is True)
+            and transition.get("termination_reason") == result.get("terminal_reason")
+        )
     return False
 
 

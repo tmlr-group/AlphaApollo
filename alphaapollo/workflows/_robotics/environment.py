@@ -89,6 +89,42 @@ def _validate_robotics_environment_options(value: object) -> None:
     )
     for kind, resource in providers.items():
         robot_providers._validate_robotics_provider(resource, kind=kind)
+    if "vla" in providers:
+        backend_type = _nested_resource(options["backend"], where="backend").type
+        provider_type = _nested_resource(providers["vla"], where="providers.vla").type
+        if (provider_type == "robodojo_openpi" and backend_type != "robodojo") or (
+            backend_type == "robodojo" and provider_type not in {"robodojo_openpi", "fake"}
+        ):
+            raise ConfigError(
+                "RoboDojo native pi05 provider must be paired with a RoboDojo backend"
+            )
+
+
+def _robotics_tool_specs(options: Mapping[str, Any]) -> tuple:
+    """One schema recipe for runtime advertising and Environment validation."""
+    from alphaapollo.common.execution.tools.robotics import (
+        ROBOTICS_TOOL_SPECS,
+        PerceptionCapabilities,
+        perception_tool_spec,
+        vla_act_spec,
+    )
+    from alphaapollo.common.execution.tools.robotics.control_arm import control_arm_spec
+
+    configured = options.get("providers", {}).get("perception")
+    capabilities = (
+        PerceptionCapabilities()
+        if configured is None
+        else robot_providers._perception_spec(configured).capabilities
+    )
+    backend = _nested_resource(options["backend"], where="environment.options.backend")
+    return tuple(
+        control_arm_spec(("left", "right"))
+        if backend.type == "robodojo" and spec.tool_id == "control_arm"
+        else vla_act_spec(max_actions_limit=10)
+        if backend.type == "robodojo" and spec.tool_id == "vla_act"
+        else perception_tool_spec(spec, capabilities)
+        for spec in ROBOTICS_TOOL_SPECS
+    )
 
 
 def _robotics_provider_names(
@@ -214,6 +250,8 @@ def _bind_robot_episode(task: object, options: Mapping[str, Any], backend: objec
     if initial_state_index is None:
         if benchmark_key in {"libero", "liberopro"}:
             raise ConfigError("LIBERO task_payload.initial_state_index is required")
+        if benchmark_key == "robodojo":
+            raise ConfigError("RoboDojo task_payload.initial_state_index (layout ID) is required")
         initial_state_index = 0
     initial_state_index = _robotics_nonnegative_int(
         initial_state_index,
@@ -288,11 +326,9 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     from alphaapollo.common.execution.tools import ToolCatalog
     from alphaapollo.common.execution.tools.robotics import (
         OBSERVATION_TOOL_SPECS,
-        ROBOTICS_TOOL_SPECS,
         PerceptionCapabilities,
         RoboticsToolExecutor,
         build_robotics_tool_executors,
-        perception_tool_spec,
     )
     from alphaapollo.common.execution.workspace import ArtifactStore
 
@@ -347,10 +383,14 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         if artifact_store is None:
             raise ConfigError("environment.options.artifact_root is required for a remote backend")
         backend = robot_backends._remote_robot_backend(options["backend"])
+    elif backend_resource.type == "robodojo":
+        backend = robot_backends._robodojo_robot_backend(
+            options["backend"], artifact_store=artifact_store
+        )
     else:  # validation normally catches this; keep the factory defensive for direct callers.
         raise ConfigError(
             "environment.options.backend.type must be 'fake', 'libero', 'remote', or "
-            f"'robocasa', got {backend_resource.type!r}"
+            f"'robocasa', or 'robodojo', got {backend_resource.type!r}"
         )
     resources: list[object] = [backend]
     try:
@@ -359,7 +399,10 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         providers = options.get("providers", {})
         vla_provider = None
         if "vla" in provider_names:
-            vla_provider = robot_providers._robotics_vla_provider(providers["vla"])
+            vla_provider = robot_providers._robotics_vla_provider(
+                providers["vla"],
+                load_artifact=None if artifact_store is None else artifact_store.get,
+            )
             resources.append(vla_provider)
         perception_provider = None
         if "perception" in provider_names:
@@ -376,6 +419,11 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
                     None if perception_spec is None else perception_spec.identity()
                 ),
                 episode=episode,
+                **(
+                    {"vla_default_max_actions": 10, "vla_max_actions_limit": 10}
+                    if backend_resource.type == "robodojo"
+                    else {}
+                ),
             ),
             enforce_action_capabilities=backend_resource.type in {"libero", "robocasa"},
         )
@@ -384,8 +432,8 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         # refusal. Local observation and direct-pose feedback require a grant.
         task_scoped_tool_ids = {spec.tool_id for spec in OBSERVATION_TOOL_SPECS} | {"control_arm"}
         environment_specs = tuple(
-            perception_tool_spec(spec, perception_capabilities)
-            for spec in ROBOTICS_TOOL_SPECS
+            spec
+            for spec in _robotics_tool_specs(options)
             if spec.tool_id not in task_scoped_tool_ids or spec.tool_id in allowed_tools
         )
         bridge = ExecutorToolBridge(

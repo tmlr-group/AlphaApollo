@@ -166,7 +166,7 @@ class RobotEvaluationProfile:
         ):
             _require_positive_int(getattr(self, name), f"evaluation_profile.{name}")
 
-        if self.benchmark == "robocasa":
+        if self.benchmark in {"robocasa", "robodojo"}:
             if type(self.settling_steps) is not int or self.settling_steps != 0:
                 raise ProfileError(f"{self.benchmark} requires settling_steps=0")
         else:
@@ -229,6 +229,19 @@ class RobotEvaluationProfile:
             )
         if self.success_metric != "backend_task_success":
             raise ProfileError("evaluation_profile.success_metric must be 'backend_task_success'")
+        if self.benchmark == "robodojo" and (
+            self.initial_state_selection != "rollout_index"
+            or self.simulator_seed_scope != "episode"
+            or self.simulator_seed not in (0, 1, 2)
+            or self.invalid_episode_retries != 0
+            or self.rollouts_per_task != 6
+            or self.prediction_horizon != 50
+            or self.replan_steps > 15
+        ):
+            raise ProfileError(
+                "RoboDojo requires six panel cases, an episode layout group 0..2, "
+                "50-action chunks, replan_steps<=15 and no retries"
+            )
 
         try:
             suites = tuple(self.suites)
