@@ -222,6 +222,7 @@ def test_initial_model_context_has_public_handles_and_feature_ids(tmp_path, monk
         def run(self, task):
             public = json.loads(task.prompt.split("Task-bound public inputs:\n", 1)[1])
             assert public["candidate_ids"] == raw["candidate_ids"]
+            assert public["input_origin"] == "constructed"
             assert public["suggested_feature_ids"] == ["GENE_A", "GENE_B"]
             assert (
                 public["response_manifest_artifact_id"]

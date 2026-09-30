@@ -16,8 +16,8 @@ def config_payload():
         "retrieval": {
             "image": "localhost/retrieval@sha256:" + "a" * 64,
             "snapshot": {"path": "/private/snapshot.jsonl", "digest": "sha256:" + "b" * 64},
-            "provider": "pubmed-eutils",
-            "snapshot_revision": "v1",
+            "provider": "constructed-fixture",
+            "snapshot_revision": "constructed-snapshot-v1",
             "query_digest": "sha256:" + "c" * 64,
             "record_count": 6,
         },

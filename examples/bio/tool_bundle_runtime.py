@@ -172,7 +172,10 @@ def run_tool_bundle_episode(
     environment = build_bundle_environment(
         bundle, config_dir=config_path.parent, artifact_store=ArtifactStore(run_root / "artifacts")
     )
-    public_inputs = {"candidate_ids": list(bundle.config.candidate_ids)}
+    public_inputs = {
+        "candidate_ids": list(bundle.config.candidate_ids),
+        "input_origin": bundle.config.input_origin,
+    }
     if bundle.config.foundation is not None:
         public_inputs["response_manifest_artifact_id"] = (
             bundle.config.foundation.response_manifest.digest.removeprefix("sha256:")
