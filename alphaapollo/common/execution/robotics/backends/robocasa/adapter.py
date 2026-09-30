@@ -369,12 +369,21 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
                 raise TypeError("action must be a RobotAction")
             if action.kind == "eef_pose":
                 return self._executor.submit(self._execute_pose, action).result()
+            if action.kind == "body_command":
+                return self._executor.submit(self._execute_body, action).result()
             values = self._action_values(action)
             return self._executor.submit(self._step, values).result()
 
     def _execute_pose(self, action: RobotAction) -> RobotTransition:
         try:
             values = self._pose_action_values(action)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise _Invalid(str(exc)) from exc
+        return self._step(values)
+
+    def _execute_body(self, action: RobotAction) -> RobotTransition:
+        try:
+            values = self._body_action_values(action)
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             raise _Invalid(str(exc)) from exc
         return self._step(values)
@@ -460,6 +469,7 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
         if not isinstance(raw, Mapping):
             raise RobotProtocolError("RoboCasa wrapper observation must be a mapping")
         projected, instruction = observations.project(raw)
+        projected.update(self._body_proprioception())
         self._refresh_cameras(self._native, projected)
         convert = self._convert_observation_after_step if after_step else self._convert_observation
         observation = convert(

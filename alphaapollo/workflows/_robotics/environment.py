@@ -444,7 +444,10 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         resources = [episode, executor]
         # Keep ordinary tools visible for the bridge's established permission
         # refusal. Local observation and direct-pose feedback require a grant.
-        task_scoped_tool_ids = {spec.tool_id for spec in OBSERVATION_TOOL_SPECS} | {"control_arm"}
+        task_scoped_tool_ids = {spec.tool_id for spec in OBSERVATION_TOOL_SPECS} | {
+            "control_arm",
+            "control_body",
+        }
         environment_specs = tuple(
             spec
             for spec in _robotics_tool_specs(options)

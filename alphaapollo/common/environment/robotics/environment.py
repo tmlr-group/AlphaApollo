@@ -234,7 +234,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         # Absolute pose control needs measured-pose feedback and an explicit
         # grant; keep the legacy default catalog's observation boundary intact.
         supplied = catalog or ToolCatalog(
-            tuple(spec for spec in ROBOTICS_EXECUTABLE_SPECS if spec.tool_id != "control_arm")
+            tuple(
+                spec
+                for spec in ROBOTICS_EXECUTABLE_SPECS
+                if spec.tool_id not in {"control_arm", "control_body"}
+            )
         )
         supplied_specs = supplied.list_specs(include_internal=True)
         if image_frame not in {"upright", "libero_policy"}:
@@ -252,7 +256,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         supplied_ids = {spec.tool_id for spec in supplied_specs}
         # Absolute targets must use a fresh measured pose after *any* tool,
         # especially when the planner switches from a VLA chunk to direct control.
-        self._direct_pose_feedback = "control_arm" in supplied_ids
+        self._direct_pose_feedback = bool({"control_arm", "control_body"} & supplied_ids)
+        self._body_control = "control_body" in supplied_ids
         shadowed = next(
             (spec for spec in supplied_specs if spec.tool_id == finish_tool_id),
             None,
@@ -377,6 +382,19 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             reset = self._episode.reset()
             if reset.status.done:
                 raise RuntimeError("robot episode reset returned an already-terminal status")
+            if self._body_control:
+                from alphaapollo.common.execution.robotics import read_robot_action_capabilities
+                from alphaapollo.common.execution.robotics.protocol import (
+                    require_action_capabilities,
+                )
+                from alphaapollo.common.execution.tools.robotics.control_body import (
+                    CONTROL_BODY_ACTION_REQUIREMENTS,
+                )
+
+                require_action_capabilities(
+                    CONTROL_BODY_ACTION_REQUIREMENTS,
+                    read_robot_action_capabilities(self._episode),
+                )
             self._steps_used = reset.status.episode_steps_used
             public_observation = reset.observation
             image_blocks = self._load_images(public_observation)
