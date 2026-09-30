@@ -13,10 +13,10 @@
 # limitations under the License.
 
 
-"""Validate complete configurations and compose shared or Robotics resources.
+"""Validate and compose resources for the general Workflow application.
 
 Resource families own their validation and construction; this public entry point
-selects the execution route and resolves cross-resource bindings before acquisition."""
+resolves cross-resource bindings before acquisition. Robotics composes its own resources."""
 
 from __future__ import annotations
 

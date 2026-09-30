@@ -170,8 +170,11 @@ def test_saved_plan_requires_explicit_manifest_bound_settings(tmp_path, field):
         read_robotics_episode_plan(root)
 
 
+@pytest.mark.parametrize("schema_version", [7, 8])
 @pytest.mark.parametrize("outcome", ["success", "failure", "invalid"])
-def test_episode_record_serialization_and_readback_keep_the_scoring_contract(tmp_path, outcome):
+def test_episode_record_serialization_and_readback_keep_the_scoring_contract(
+    tmp_path, outcome, schema_version
+):
     """Constructed controller results pin the stored fields independently of the mapper."""
     from dataclasses import replace
 
@@ -288,6 +291,9 @@ def test_episode_record_serialization_and_readback_keep_the_scoring_contract(tmp
     if invalid:
         expected["error"] = "RuntimeError: reset failed"
     assert json.loads(record_path.read_bytes()) == json.loads(json.dumps(expected))
+    if schema_version == 7:
+        expected["result_schema_version"] = 7
+        record_path.write_text(json.dumps(expected))
     assert load_run_record(
         record_path,
         problem_id=result.spec.episode_id,

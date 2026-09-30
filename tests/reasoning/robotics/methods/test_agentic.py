@@ -994,3 +994,28 @@ def test_agent_capability_failure_is_refused_inside_recorded_tool_boundary(broke
     )
     assert checks[0]["compatible"] is False
     assert not any(row["kind"] in {"handler", "provider", "native_action"} for row in rows)
+
+
+@pytest.mark.parametrize("body_control", [False, True])
+def test_reviewed_runner_binds_one_gate_to_all_motion_tools(monkeypatch, body_control):
+    from alphaapollo.common.execution.tools import robotics as tool_module
+
+    granted = ("control_arm", "vla_act", *(("control_body",) if body_control else ()))
+    runner = _runtime_runner(tool_ids=granted, vla_review=True, max_vla_actions=15)
+    assert {spec.tool_id for spec in runner.tool_specs()} == set(granted)
+    bindings = []
+    original = tool_module.build_robotics_tool_executors
+
+    def capture(**kwargs):
+        bindings.append(kwargs["overrides"])
+        return original(**kwargs)
+
+    monkeypatch.setattr(tool_module, "build_robotics_tool_executors", capture)
+    interaction = _interaction()
+    try:
+        with runner.episode(interaction) as episode:
+            episode.environment_factory(None)
+        assert set(bindings[0]) == set(granted)
+        assert len({id(handler) for handler in bindings[0].values()}) == 1
+    finally:
+        interaction._backend.close()

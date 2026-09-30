@@ -446,7 +446,7 @@ class AgentEpisode:
                 poison=poison,
             )
             overrides.update(control_arm=reviewed, vla_act=reviewed)
-            if "control_body" in self._tool_ids:
+            if "control_body" in self._resources._tool_ids:
                 overrides["control_body"] = reviewed
         executors = build_robotics_tool_executors(
             episode=episode,
