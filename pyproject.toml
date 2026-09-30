@@ -27,7 +27,8 @@ api = ["openai>=1.0"]
 # built on the same official SDK. Nothing on the native path imports it.
 # The upper bound is load-bearing: mcp 2.0 rewrote the low-level server and
 # dropped the decorator API and mcp.shared.memory that the bridge is built on.
-mcp = ["mcp>=1.27,<2"]
+# Cancellable stdio pipe reads use anyio.wait_readable (introduced in 4.7).
+mcp = ["mcp>=1.27,<2", "anyio>=4.7,<5"]
 test = [
     "pytest>=7.0",
     "pyarrow>=15,<26",
@@ -38,6 +39,7 @@ test = [
     "omegaconf>=2.3",
     "requests>=2.31",
     "mcp>=1.27,<2",
+    "anyio>=4.7,<5",
 ]
 dev = [
     "openai>=1.0",
@@ -51,6 +53,7 @@ dev = [
     "omegaconf>=2.3",
     "requests>=2.31",
     "mcp>=1.27,<2",
+    "anyio>=4.7,<5",
 ]
 learning = [
     "torch>=2.1",
@@ -158,6 +161,7 @@ search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
 # ``sam3_hf_server.py`` needs a transformers release that ships SAM3.
 robotics-services = [
     "mcp>=1.27,<2",
+    "anyio>=4.7,<5",
     "torch>=2.1",
     "transformers>=5.0,<6",
     "imageio>=2.31",

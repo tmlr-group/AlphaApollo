@@ -68,6 +68,7 @@ def alphaapollo_bridge(
     timeout_s: float | None = None,
     max_tool_calls: int | None = None,
     environment_socket: str | None = None,
+    tool_socket: str | None = None,
     tool_result_feedback: str = "guided",
 ) -> dict[str, Any]:
     """Return the stdio server declaration for AlphaApollo's own tool bridge.
@@ -79,6 +80,13 @@ def alphaapollo_bridge(
 
     if isinstance(tool_ids, (str, bytes)) or not tool_ids:
         raise ValueError("tool_ids must be a non-empty sequence of tool ids")
+    if tool_socket is not None:
+        if not isinstance(tool_socket, str) or not tool_socket.strip():
+            raise ValueError("tool_socket must be a non-empty string when provided")
+        if environment_socket is not None:
+            raise ValueError("tool_socket and environment_socket have different owners")
+        if timeout_s is not None or max_tool_calls is not None:
+            raise ValueError("Runtime-owned limits cannot also be declared on the MCP bridge")
     if tool_result_feedback not in TOOL_RESULT_FEEDBACK_MODES:
         raise ValueError(
             "tool_result_feedback must be one of "
@@ -102,6 +110,8 @@ def alphaapollo_bridge(
         if timeout_s is not None or max_tool_calls is not None:
             raise ValueError("Environment-owned limits cannot also be declared on the MCP bridge")
         args.extend(("--environment-socket", environment_socket))
+    if tool_socket is not None:
+        args.extend(("--tool-socket", tool_socket))
     return {
         "command": sys.executable,
         "args": args,

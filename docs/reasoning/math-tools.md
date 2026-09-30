@@ -215,12 +215,14 @@ tools.
 ## Configuration boundaries
 
 - External Agents use `runtime.options.tools`; the composition root creates one
-  MCP declaration and grants only those IDs. Mixed host-engine tools require
-  `environment.type: none`, which uses the direct external-Agent MCP bridge.
+  MCP declaration and grants only those IDs. Mixed host-engine tools use
+  `environment.type: none` for direct MCP, or Codex, Claude Code, or Pi with MathMemory and
+  `final_response_with_tools` for a Runtime-owned tool endpoint separate from
+  Circle Packing candidate evaluation.
 - External Agents may use `runtime.options.tool_result_feedback: raw|guided`.
   It controls only supplementary MCP failure guidance and has no effect on
   execution, result fields, Environment feedback, or Verifier feedback.
-- An Environment-backed external Agent routes every call through that
+- A `tool_loop` Environment-backed external Agent routes every call through that
   Environment. The default Environment supports sandbox tools such as
   `python_execute`, but cannot safely bind CGAL, MATLAB, SageMath, or generic
   Regina host execution to the Agent workspace; those invalid grants are
