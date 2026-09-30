@@ -154,6 +154,13 @@ def run_tool_bundle_episode(
                 *(f"mcp__{BRIDGE_SERVER_NAME}__{tool}" for tool in bundle.effective_tool_ids),
             ),
         )
+    elif agent in {"pi", "codex_via_pi"}:
+        session_options["extra_args"] = (
+            "--no-extensions",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-context-files",
+        )
     resource = ResourceConfig(
         type="external",
         options={

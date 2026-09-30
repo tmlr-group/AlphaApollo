@@ -210,7 +210,8 @@ def test_foreign_artifact_forged_endpoint_and_terminal_calls_are_refused(tmp_pat
             env.close()
 
 
-def test_initial_model_context_has_public_handles_and_feature_ids(tmp_path, monkeypatch):
+@pytest.mark.parametrize("agent", ["claude_code", "pi", "codex_via_pi"])
+def test_initial_model_context_has_public_handles_and_feature_ids(tmp_path, monkeypatch, agent):
     from alphaapollo.reasoning.runtime.agent_runtime import AgentResult
     from examples.bio import tool_bundle_runtime as composition
 
@@ -235,11 +236,21 @@ def test_initial_model_context_has_public_handles_and_feature_ids(tmp_path, monk
         def close(self):
             pass
 
-    monkeypatch.setattr(composition, "compose_external_runtime", lambda *_a, **_k: Runtime())
+    def compose(resource, **_kwargs):
+        if agent in {"pi", "codex_via_pi"}:
+            assert tuple(resource.options["session"]["extra_args"]) == (
+                "--no-extensions",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--no-context-files",
+            )
+        return Runtime()
+
+    monkeypatch.setattr(composition, "compose_external_runtime", compose)
     composition.run_tool_bundle_episode(
         config,
         run_root=tmp_path / "run",
-        agent="claude_code",
+        agent=agent,
         model="test",
         prompt="Check the tools.",
     )
