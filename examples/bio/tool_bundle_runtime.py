@@ -165,6 +165,15 @@ def run_tool_bundle_episode(
         public_inputs["response_manifest_artifact_id"] = (
             bundle.config.foundation.response_manifest.digest.removeprefix("sha256:")
         )
+        if bundle.config.foundation.pathway_profile is not None:
+            profile = json.loads(
+                read_bound_bytes(
+                    bundle.config.foundation.pathway_profile,
+                    config_path.parent,
+                    max_bytes=16 * 1024 * 1024,
+                )
+            )
+            public_inputs["suggested_feature_ids"] = sorted(set(profile["universe_gene_ids"]))[:2]
     task = AgentTask(
         task_id=bundle.config.task_id,
         system="Use only the granted scientific tools and cite the returned records.",

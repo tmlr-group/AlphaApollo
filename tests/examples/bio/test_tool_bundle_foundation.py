@@ -208,3 +208,37 @@ def test_foreign_artifact_forged_endpoint_and_terminal_calls_are_refused(tmp_pat
             owner.close()
         for env in environments:
             env.close()
+
+
+def test_initial_model_context_has_public_handles_and_feature_ids(tmp_path, monkeypatch):
+    from alphaapollo.reasoning.runtime.agent_runtime import AgentResult
+    from examples.bio import tool_bundle_runtime as composition
+
+    raw = captured_config(tmp_path)
+    config = tmp_path / "bundle.json"
+    config.write_text(json.dumps(raw))
+
+    class Runtime:
+        def run(self, task):
+            public = json.loads(task.prompt.split("Task-bound public inputs:\n", 1)[1])
+            assert public["candidate_ids"] == raw["candidate_ids"]
+            assert public["suggested_feature_ids"] == ["GENE_A", "GENE_B"]
+            assert (
+                public["response_manifest_artifact_id"]
+                == raw["foundation"]["response_manifest"]["digest"].split(":")[1]
+            )
+            assert str(tmp_path) not in task.prompt
+            assert task.tools == FIRST_RELEASE_TOOL_IDS
+            return AgentResult(task_id=task.task_id, final_text="test-only", metadata=task.metadata)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(composition, "compose_external_runtime", lambda *_a, **_k: Runtime())
+    composition.run_tool_bundle_episode(
+        config,
+        run_root=tmp_path / "run",
+        agent="claude_code",
+        model="test",
+        prompt="Check the tools.",
+    )
