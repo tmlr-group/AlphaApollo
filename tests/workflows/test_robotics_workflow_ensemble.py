@@ -389,7 +389,7 @@ def test_partially_selected_schedule_preserves_abstention_and_has_no_success_rat
             "problem_index": 1,
             "task_uid": report["selections"][0]["task_uid"],
             "rollout_index": 1,
-            "initial_state_index": 0,
+            "initial_state_index": 1,
             "reason": "no_eligible_candidates",
         }
     ]

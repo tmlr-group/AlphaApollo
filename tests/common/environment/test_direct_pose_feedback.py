@@ -122,7 +122,7 @@ def test_direct_start_and_handoff_expose_measured_pose_and_budget(catalog):
             "end_effector_position_m": [0.0, 0.1, 0.2],
             "end_effector_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
             "end_effector_frame": "world",
-            "gripper_joint_positions_m": None,
+            "gripper_joint_positions_m": [0.0, 0.0],
         }
         assert initial["remaining_steps"] == 5
         assert initial["remaining_calls"] == 3
