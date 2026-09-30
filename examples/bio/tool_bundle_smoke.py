@@ -39,8 +39,29 @@ def check_config(path: Path) -> ResolvedToolBundle:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check-config", required=True, type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check-config", type=Path)
+    mode.add_argument("--check-tools", type=Path)
+    parser.add_argument("--run-dir", type=Path)
     args = parser.parse_args(argv)
+    if args.check_tools is not None:
+        if args.run_dir is None:
+            parser.error("--check-tools requires --run-dir")
+        from .tool_bundle_replay import run_replay_check
+
+        try:
+            report = run_replay_check(args.check_tools, args.run_dir)
+        except (OSError, ValueError, RuntimeError, yaml.YAMLError) as exc:
+            print(
+                json.dumps({"status": "execution_replay_failed", "error_type": type(exc).__name__})
+            )
+            return 2
+        print(
+            json.dumps(
+                {key: value for key, value in report.items() if key != "tools"}, sort_keys=True
+            )
+        )
+        return 0
     try:
         bundle = check_config(args.check_config)
     except (OSError, ValueError, yaml.YAMLError) as exc:

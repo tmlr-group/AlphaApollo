@@ -64,14 +64,14 @@ def build_bundle_environment(
                 cell_context_column=foundation.cell_context_column,
                 control_label=foundation.control_label,
                 manager=manager,
-                captured=True,
+                captured=bundle.config.input_origin == "captured",
             )
         if "response_matrix_inspect" in bundle.effective_tool_ids:
             inspection = create_response_matrix_sandbox(
                 image=foundation.image,
                 artifact_store=artifact_store,
                 manager=manager,
-                captured=True,
+                captured=bundle.config.input_origin == "captured",
             )
     sandbox = _retrieval_binding(bundle, config_dir, artifact_store, manager)
     executor = BioScientificToolExecutor(
@@ -121,7 +121,7 @@ def _retrieval_binding(bundle, config_dir, artifact_store, manager):
         expected_digest=binding.snapshot.digest,
         expected_record_count=binding.record_count,
         manager=manager,
-        captured=True,
+        captured=bundle.config.input_origin == "captured",
     )
 
 

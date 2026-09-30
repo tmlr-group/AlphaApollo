@@ -10,6 +10,7 @@ from examples.bio.tool_bundle_config import ToolBundleConfig, load_tool_bundle, 
 def config_payload():
     return {
         "task_id": "captured-task",
+        "input_origin": "constructed",
         "candidate_ids": ["STAT1", "IRF1"],
         "requested_tool_ids": ["bio_retrieve"],
         "retrieval": {

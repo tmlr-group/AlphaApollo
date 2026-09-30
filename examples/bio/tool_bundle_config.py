@@ -61,6 +61,7 @@ class RetrievalBundleConfig(_StrictConfig):
 
 class ToolBundleConfig(_StrictConfig):
     schema_version: Literal[1] = 1
+    input_origin: Literal["captured", "constructed"] = "captured"
     task_id: str = Field(min_length=1)
     candidate_ids: tuple[str, ...] = Field(min_length=1)
     requested_tool_ids: tuple[str, ...] = Field(min_length=1)
