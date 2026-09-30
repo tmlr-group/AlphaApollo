@@ -148,3 +148,29 @@ def test_empty_searches_still_observe_request_spacing(source, monkeypatch):
     with pytest.raises(builder.EmptyCaptureUnsupported):
         builder.build_snapshot(builder.SnapshotRequest(candidate_ids=("A", "B")))
     assert sleeps == [builder._MIN_REQUEST_INTERVAL_S] * 2
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"candidate_ids": "IRF1"},
+        {"candidate_ids": (" ",)},
+        {"candidate_ids": (42,)},
+        {"records_per_candidate": True},
+        {"records_per_candidate": 1.5},
+        {"query_template": "{candidate} {undeclared}"},
+        {"evidence_kind": "unknown"},
+    ],
+)
+def test_invalid_capture_request_fails_before_acquisition(changes):
+    with pytest.raises(ValueError):
+        builder.SnapshotRequest(**({"candidate_ids": ("IRF1",)} | changes))
+
+
+def test_capture_candidate_sequence_cannot_mutate_after_binding():
+    candidates = ["IRF1"]
+    request = builder.SnapshotRequest(candidate_ids=candidates)
+    digest = request.query_digest
+    candidates.append("STAT1")
+    assert request.candidate_ids == ("IRF1",)
+    assert request.query_digest == digest

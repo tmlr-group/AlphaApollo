@@ -50,12 +50,26 @@ class SnapshotRequest:
     evidence_kind: str = "literature"
 
     def __post_init__(self) -> None:
-        if not self.candidate_ids or len(set(self.candidate_ids)) != len(self.candidate_ids):
+        if isinstance(self.candidate_ids, (str, bytes)):
+            raise ValueError("candidate_ids must be a sequence, not one string")
+        candidates = tuple(self.candidate_ids)
+        if (
+            not candidates
+            or any(not isinstance(value, str) or not value.strip() for value in candidates)
+            or len(set(candidates)) != len(candidates)
+        ):
             raise ValueError("candidate_ids must be unique and non-empty")
-        if "{candidate}" not in self.query_template:
+        object.__setattr__(self, "candidate_ids", candidates)
+        if not isinstance(self.query_template, str) or "{candidate}" not in self.query_template:
             raise ValueError("query_template must interpolate {candidate}")
-        if not 1 <= self.records_per_candidate <= 20:
+        try:
+            self.query_template.format(candidate=candidates[0])
+        except (KeyError, IndexError, ValueError) as exc:
+            raise ValueError("query_template has unsupported placeholders") from exc
+        if type(self.records_per_candidate) is not int or not 1 <= self.records_per_candidate <= 20:
             raise ValueError("records_per_candidate must be between 1 and 20")
+        if self.evidence_kind not in {"literature", "gene", "drug", "pathway"}:
+            raise ValueError("evidence_kind is not supported by the v1 snapshot")
 
     def query_for(self, candidate_id: str) -> str:
         return self.query_template.format(candidate=candidate_id)
