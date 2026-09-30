@@ -680,11 +680,20 @@ class TestRecordedToolStream:
                 "total": 0.001701,
             }
         )
+
+        assert outcome.usage["input"] == 1500
+        assert outcome.usage["output"] == 128
+        assert outcome.usage["totalTokens"] == 1628
+        assert outcome.usage["cost"]["total"] == pytest.approx(0.001701)
+        assert [usage["input"] for usage in outcome.provider_metadata["usage_by_message"]] == [
+            693,
+            807,
+        ]
         assert outcome.provider_metadata["provider"] == "openai-codex"
         assert outcome.provider_metadata["model"] == "gpt-5.4-mini"
 
     @pytest.mark.parametrize("usage", [None, {}, {"totalTokens": 0, "cost": {"total": 0}}])
-    def test_later_response_without_usage_preserves_consumed_tokens(
+    def test_later_response_without_usage_preserves_known_evidence(
         self, recorded_tool_stream: str, usage: dict[str, Any] | None
     ) -> None:
         # Construct a closing response with missing or zero usage after the capture.
@@ -708,8 +717,17 @@ class TestRecordedToolStream:
         outcome = parse_mode_json(stream)
 
         assert outcome.final_text == "Done"
-        assert outcome.usage["totalTokens"] == 1628
-        assert outcome.usage["cost"]["total"] == pytest.approx(0.001701)
+        if usage:
+            assert outcome.usage["totalTokens"] == 1628
+            assert outcome.usage["cost"]["total"] == pytest.approx(0.001701)
+        else:
+            assert outcome.usage["totalTokens"] is None
+            assert outcome.usage["cost"]["total"] is None
+        # Missing counters leave the total unknown; earlier consumed usage is
+        # still available as provider evidence, not silently replaced by zero.
+        messages = outcome.provider_metadata["usage_by_message"]
+        assert sum(item["totalTokens"] for item in messages[:-1]) == 1628
+        assert messages[-1] == usage
 
     def test_projection_yields_a_tool_turn_and_a_final_turn(
         self, recorded_tool_stream: str
@@ -977,3 +995,31 @@ def test_pi_extension_preserves_mcp_image_content() -> None:
     )
 
     assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize("missing_usage", [None, {}, {"input": True, "output": -1}])
+def test_incomplete_message_usage_does_not_become_a_complete_invocation(
+    missing_usage: object,
+) -> None:
+    records = [
+        {
+            "type": "message_end",
+            "message": {"role": "assistant", "content": "first", "usage": missing_usage},
+        },
+        {
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": "final",
+                "usage": {"input": 10, "output": 2},
+            },
+        },
+        {"type": "agent_settled"},
+    ]
+    outcome = parse_mode_json("\n".join(json.dumps(record) for record in records))
+    assert outcome.usage["input"] is None
+    assert outcome.usage["output"] is None
+    assert outcome.provider_metadata["usage_by_message"] == [
+        missing_usage,
+        {"input": 10, "output": 2},
+    ]

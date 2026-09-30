@@ -55,6 +55,7 @@ def test_run_container_argv_detached_named_no_network_no_mount() -> None:
     argv = r.last
     assert argv[:2] == ["podman", "run"]
     assert "-d" in argv
+    assert "--rm" in argv
     assert argv[argv.index("--name") + 1] == "box1"
     # security: no network by default
     assert "--network" in argv and argv[argv.index("--network") + 1] == "none"

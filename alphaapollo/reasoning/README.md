@@ -125,3 +125,9 @@ reads as ordinary model error.
 `robotics/accounting.py` validates optional execution statistics independently
 of the controller verdict. The evaluation report consumes its projection from
 persisted Episode evidence; old records keep unavailable values for new boundaries.
+
+`runtime/external/bridge/local_tools.py` owns catalog resolution and executor
+routing shared by direct MCP and the Runtime-owned tool endpoint.
+`tool_socket.py` owns the latter's execution and cleanup; `_action_socket.py`
+provides the authenticated serial transport shared with `environment_socket.py`.
+Only candidate responses reach the evaluator in `final_response_with_tools` mode.

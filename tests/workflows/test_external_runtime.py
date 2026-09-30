@@ -178,6 +178,21 @@ class TestRuntimeResourceValidation:
                 parse_run_config(mapping, base_dir=tmp_path)
             )
 
+    def test_tool_result_feedback_is_closed_and_requires_a_tool(self, tmp_path: Path) -> None:
+        unknown = _run_mapping(tmp_path)
+        unknown["runtimes"]["solver"]["options"]["tool_result_feedback"] = "verbose"
+        with pytest.raises(ConfigError, match="tool_result_feedback must be one of"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(unknown, base_dir=tmp_path)
+            )
+
+        unused = _run_mapping(tmp_path)
+        unused["runtimes"]["solver"]["options"]["tool_result_feedback"] = "raw"
+        with pytest.raises(ConfigError, match="requires at least one AlphaApollo tool"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(unused, base_dir=tmp_path)
+            )
+
     def test_reuse_workspace_is_accepted_and_composed(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["solver"]["options"]["reuse_workspace"] = True
@@ -513,6 +528,21 @@ class TestBridgedToolGrants:
             "alphaapollo.reasoning.runtime.external.bridge.mcp_server",
         ]
         assert server["args"][server["args"].index("--tools") + 1] == "bash"
+        assert server["args"][server["args"].index("--tool-result-feedback") + 1] == "guided"
+
+    def test_raw_tool_result_feedback_reaches_the_mcp_bridge(self, tmp_path: Path) -> None:
+        config = parse_run_config(
+            self._bridged(tmp_path, tools=["bash"], tool_result_feedback="raw"),
+            base_dir=tmp_path,
+        )
+        workflow_resources._validate_composition_config(config)
+
+        session = runtime_resources._external_session_options(
+            config.runtimes["solver"], ("bash",), where="runtimes.solver"
+        )
+
+        args = session["mcp_servers"]["alphaapollo"]["args"]
+        assert args[args.index("--tool-result-feedback") + 1] == "raw"
 
     def test_cgal_grant_uses_the_bounded_direct_bridge(self, tmp_path: Path) -> None:
         config = parse_run_config(

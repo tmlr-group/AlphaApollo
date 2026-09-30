@@ -17,6 +17,7 @@ from mcp.server.lowlevel import Server
 from alphaapollo.common.environment.default.environment import ToolBridge
 from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
+    TOOL_RESULT_FEEDBACK_MODES,
     ExecutionContext,
     ToolSpec,
     get_tool_spec,
@@ -99,6 +100,7 @@ def build_mcp_server(
     tool_ids: Sequence[str] = PUBLIC_TOOL_IDS,
     specs: Sequence[ToolSpec] | None = None,
     failure_guidance: Mapping[str, str] | None = None,
+    tool_result_feedback: str = "guided",
     name: str = "alphaapollo",
 ) -> Server:
     """Resolve the public workspace/default API, then register its selected tools."""
@@ -108,6 +110,7 @@ def build_mcp_server(
         context,
         tools=ResolvedMCPTools(tool_ids, specs=specs),
         failure_guidance=failure_guidance,
+        tool_result_feedback=tool_result_feedback,
         name=name,
     )
 
@@ -118,15 +121,23 @@ def build_resolved_mcp_server(
     *,
     tools: ResolvedMCPTools,
     failure_guidance: Mapping[str, str] | None = None,
+    tool_result_feedback: str = "guided",
     name: str = "alphaapollo",
 ) -> Server:
     """Register an already resolved catalog without probing or selecting tools."""
 
     if not isinstance(tools, ResolvedMCPTools):
         raise TypeError("tools must be a ResolvedMCPTools selection")
+    if tool_result_feedback not in TOOL_RESULT_FEEDBACK_MODES:
+        raise ValueError(
+            "tool_result_feedback must be one of "
+            f"{list(TOOL_RESULT_FEEDBACK_MODES)!r}, got {tool_result_feedback!r}"
+        )
     if failure_guidance is not None and not isinstance(failure_guidance, Mapping):
         raise TypeError("failure_guidance must be a mapping when provided")
     guidance_by_id = dict(failure_guidance or {})
+    if tool_result_feedback == "raw" and guidance_by_id:
+        raise ValueError("raw tool_result_feedback cannot include failure_guidance")
     if any(
         not isinstance(tool_id, str) or not isinstance(guidance, str) or not guidance.strip()
         for tool_id, guidance in guidance_by_id.items()
@@ -168,7 +179,11 @@ def build_resolved_mcp_server(
             server.request_context.lifespan_context, bridge, action, context
         )
         payload = result.observation_payload()
-        guidance = _failure_guidance(payload, tool_id, guidance_by_id)
+        guidance = (
+            _failure_guidance(payload, tool_id, guidance_by_id)
+            if tool_result_feedback == "guided"
+            else None
+        )
         if guidance is not None:
             payload["guidance"] = guidance
         return types.CallToolResult(

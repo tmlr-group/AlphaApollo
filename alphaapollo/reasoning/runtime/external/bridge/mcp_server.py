@@ -43,23 +43,29 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
+import stat
+import sys
 import uuid
-from collections.abc import Mapping, Sequence
-from pathlib import Path
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 
 import anyio
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from alphaapollo.common.environment.default import RoutedToolBridge, ToolBridge
+from alphaapollo.common.environment.default import ToolBridge
 from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
+    TOOL_RESULT_FEEDBACK_MODES,
     ExecutionContext,
     ToolSpec,
     list_tool_specs,
 )
 from alphaapollo.common.execution.tools.mcp import ResolvedMCPTools, build_resolved_mcp_server
-from alphaapollo.common.execution.tools.registry import ToolCatalog
+from alphaapollo.reasoning.runtime.external.bridge.local_tools import (
+    build_tool_bridge as _local_tool_bridge,
+)
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME as SERVER_NAME,
 )
@@ -72,6 +78,7 @@ def build_server(
     context: ExecutionContext,
     *,
     tool_ids: Sequence[str] = PUBLIC_TOOL_IDS,
+    tool_result_feedback: str = "guided",
     name: str = SERVER_NAME,
     environment_owned: bool = False,
     specs: Sequence[ToolSpec] | None = None,
@@ -93,6 +100,7 @@ def build_server(
         ),
         name=name,
         failure_guidance=failure_guidance,
+        tool_result_feedback=tool_result_feedback,
     )
 
 
@@ -136,6 +144,15 @@ def main(argv: Sequence[str] | None = None) -> None:
             "(default: every public built-in tool)"
         ),
     )
+    parser.add_argument(
+        "--tool-result-feedback",
+        choices=TOOL_RESULT_FEEDBACK_MODES,
+        default="guided",
+        help=(
+            "raw returns only canonical execution fields; guided adds bounded deterministic "
+            "recovery guidance on failures (default: guided)"
+        ),
+    )
     parser.add_argument("--session-id", default=None, help="execution session id")
     parser.add_argument(
         "--timeout-s",
@@ -149,12 +166,21 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=None,
         help="tool-call budget for this session (default: unbounded)",
     )
-    parser.add_argument(
+    endpoints = parser.add_mutually_exclusive_group()
+    endpoints.add_argument(
         "--environment-socket",
         default=None,
         help="forward calls using this Runtime-owned Environment endpoint file",
     )
+    endpoints.add_argument(
+        "--tool-socket",
+        default=None,
+        help="forward calls using this Runtime-owned tool endpoint file",
+    )
     args = parser.parse_args(argv)
+    endpoint = args.environment_socket or args.tool_socket
+    if endpoint is not None and (args.timeout_s is not None or args.max_tool_calls is not None):
+        parser.error("Runtime-owned limits cannot also be declared on the MCP bridge")
 
     from alphaapollo.common.execution.tools.math import (
         expand_math_tool_ids,
@@ -168,10 +194,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         session_id=args.session_id or f"mcp-bridge-{uuid.uuid4().hex[:12]}",
         timeout_s=args.timeout_s,
     )
-    if args.environment_socket is None:
+    if endpoint is None:
         resolved = _resolve_tools(tool_ids)
+        if "matlab_execute" in tool_ids:
+            _clear_proxy_environment()
         bridge = _local_tool_bridge(
-            resolved,
+            tool_ids,
+            specs=resolved.specs,
             max_tool_calls=args.max_tool_calls,
         )
     else:
@@ -179,116 +208,75 @@ def main(argv: Sequence[str] | None = None) -> None:
             EnvironmentSocketToolBridge,
         )
 
-        bridge = EnvironmentSocketToolBridge(args.environment_socket)
-        resolved = _resolve_tools(tool_ids, bridge=bridge, environment_owned=True)
+        bridge = EnvironmentSocketToolBridge(endpoint)
+        resolved = _resolve_tools(
+            tool_ids, bridge=bridge, environment_owned=args.environment_socket is not None
+        )
     server = build_resolved_mcp_server(
         bridge,
         context,
         tools=resolved,
-        failure_guidance=math_tool_failure_guidance(tool_ids),
+        failure_guidance=(
+            math_tool_failure_guidance(tool_ids) if args.tool_result_feedback == "guided" else None
+        ),
+        tool_result_feedback=args.tool_result_feedback,
     )
 
     async def serve() -> None:
-        async with stdio_server() as (read_stream, write_stream):
+        # The SDK's default pipe reader blocks an AnyIO worker on readline.
+        # Cancellation leaves that thread waiting for client EOF at process exit.
+        # Borrow the pipe without closing it, so SIGTERM can finish independently.
+        stdin = None
+        if os.name == "posix" and stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode):
+            stdin = _pipe_lines(sys.stdin.fileno())
+        async with stdio_server(stdin=stdin) as (read_stream, write_stream):
             await server.run(read_stream, write_stream, server.create_initialization_options())
 
+    termination_signals: list[int] = []
     try:
-        anyio.run(serve)
+        with _interrupt_on_sigterm() as termination_signals:
+            anyio.run(serve)
+    except KeyboardInterrupt:
+        if not termination_signals:
+            raise
     finally:
         bridge.close()
+    if termination_signals:
+        raise SystemExit(128 + termination_signals[-1])
 
 
-def _local_tool_bridge(
-    tools: ResolvedMCPTools,
-    *,
-    max_tool_calls: int | None,
-) -> RoutedToolBridge:
-    """Compose selected local tools without flattening their execution semantics."""
+async def _pipe_lines(fd: int) -> AsyncIterator[str]:
+    """Read UTF-8 protocol lines without retaining a blocked worker thread."""
+    pending = b""
+    while True:
+        await anyio.wait_readable(fd)
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            if pending:
+                yield pending.decode("utf-8", errors="replace")
+            return
+        pending += chunk
+        while b"\n" in pending:
+            line, pending = pending.split(b"\n", 1)
+            yield (line + b"\n").decode("utf-8", errors="replace")
 
-    from alphaapollo.common.environment.default import (
-        ExecutorToolBridge,
-        GatewayToolBridge,
-    )
-    from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
-    from alphaapollo.common.execution.tools.cgal import (
-        CGAL_SURFACE_REMESH_TOOL_ID,
-        CgalSurfaceRemeshTool,
-    )
-    from alphaapollo.common.execution.tools.math import (
-        PYTHON_EXECUTE_TOOL_ID,
-        REGINA_INSPECT_TOOL_ID,
-        REGINA_PROPOSE_OR_APPLY_TOOL_ID,
-        PythonExecuteTool,
-        ReginaToolExecutor,
-    )
-    from alphaapollo.common.execution.tools.matlab import (
-        MATLAB_EXECUTE_TOOL_ID,
-        MatlabExecuteTool,
-    )
-    from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_TOOL_ID, SageExecuteTool
 
-    tool_ids = tuple(spec.tool_id for spec in tools.specs)
-    routes: dict[str, ToolBridge] = {}
-    gateway_ids = tuple(
-        tool_id
-        for tool_id in tool_ids
-        if tool_id in PUBLIC_TOOL_IDS or tool_id == PYTHON_EXECUTE_TOOL_ID
-    )
-    if gateway_ids:
-        runtime = ExecutionRuntime(
-            catalog=ToolCatalog(spec for spec in tools.specs if spec.tool_id in gateway_ids),
-            additional_tools=(PythonExecuteTool(),)
-            if PYTHON_EXECUTE_TOOL_ID in gateway_ids
-            else (),
-        )
-        gateway = GatewayToolBridge(
-            ToolGateway(runtime=runtime),
-            allowed_tool_ids=gateway_ids,
-        )
-        routes.update({tool_id: gateway for tool_id in gateway_ids})
+@contextmanager
+def _interrupt_on_sigterm() -> Iterator[list[int]]:
+    """Turn client SIGTERM into stack unwinding so owned tools are released."""
 
-    if CGAL_SURFACE_REMESH_TOOL_ID in tool_ids:
-        bridge = ExecutorToolBridge(
-            CgalSurfaceRemeshTool(working_directory=Path.cwd()),
-            allowed_tool_ids=(CGAL_SURFACE_REMESH_TOOL_ID,),
-        )
-        routes[CGAL_SURFACE_REMESH_TOOL_ID] = bridge
+    received: list[int] = []
+    previous = signal.getsignal(signal.SIGTERM)
 
-    if MATLAB_EXECUTE_TOOL_ID in tool_ids:
-        _clear_proxy_environment()
-        bridge = ExecutorToolBridge(
-            MatlabExecuteTool(working_directory=Path.cwd()),
-            allowed_tool_ids=(MATLAB_EXECUTE_TOOL_ID,),
-        )
-        routes[MATLAB_EXECUTE_TOOL_ID] = bridge
+    def interrupt(signum: int, _frame: object) -> None:
+        received.append(signum)
+        raise KeyboardInterrupt
 
-    if SAGE_EXECUTE_TOOL_ID in tool_ids:
-        bridge = ExecutorToolBridge(
-            SageExecuteTool(
-                sage_command=os.environ.get("ALPHAAPOLLO_SAGE_COMMAND", "sage"),
-                working_directory=Path.cwd(),
-            ),
-            allowed_tool_ids=(SAGE_EXECUTE_TOOL_ID,),
-        )
-        routes[SAGE_EXECUTE_TOOL_ID] = bridge
-
-    regina_ids = tuple(
-        tool_id
-        for tool_id in tool_ids
-        if tool_id in {REGINA_INSPECT_TOOL_ID, REGINA_PROPOSE_OR_APPLY_TOOL_ID}
-    )
-    if regina_ids:
-        bridge = ExecutorToolBridge(
-            ReginaToolExecutor(),
-            allowed_tool_ids=regina_ids,
-        )
-        routes.update({tool_id: bridge for tool_id in regina_ids})
-
-    return RoutedToolBridge(
-        routes,
-        catalog=ToolCatalog(tools.specs),
-        max_tool_calls=max_tool_calls,
-    )
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield received
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _clear_proxy_environment() -> None:

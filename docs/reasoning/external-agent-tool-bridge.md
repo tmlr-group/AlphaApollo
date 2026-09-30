@@ -88,8 +88,9 @@ each child is acquired lazily on its first call. Deploy host-engine tools under
 a dedicated account whose filesystem permissions match the run's trust
 boundary. See `docs/reasoning/math-tools.md` for the capability matrix.
 
-That multi-engine route is direct and therefore requires
-`environment.type: none`. An Environment-backed external Agent sends every
+The direct multi-engine route requires `environment.type: none`. MathMemory
+may instead use the separate tool endpoint in `final_response_with_tools`
+mode. A `tool_loop` Environment-backed external Agent sends every
 call through the Runtime-owned Environment socket; the default Environment can
 execute sandbox tools but has no Agent-workspace binding for CGAL, MATLAB,
 SageMath, or generic Regina execution. Such configurations fail before the
@@ -124,6 +125,16 @@ the trajectory separates their activity from authoritative Environment transitio
 `openai-codex` provider and disables its built-ins, leaving only the Apollo
 extension. The trajectory records `agent=codex_via_pi` and `runner=pi` so this
 does not masquerade as a native Codex CLI run.
+
+MathMemory with Circle Packing also supports Codex, Claude Code, and Pi in
+`final_response_with_tools` mode. Its MCP client forwards selected calls to a
+separate Runtime-owned tool socket; the Environment evaluates only the final
+candidate. It shares the direct bridge's catalog and executor routing, including
+Math presets, workspace binding, call budgets, and recovery guidance. It does
+not enforce removal of native Codex tools. Claude uses no built-ins and exact
+MCP approvals; Pi uses `no_builtin` to keep Apollo's tool names unambiguous. See the
+[Circle Packing recipe](../../examples/circle_packing/EXTERNAL_AGENTS.md#apollo-tools-during-evolution)
+for invocation settings and the boundary between local tests and live acceptance.
 
 ## What bridging costs, per agent
 
@@ -212,6 +223,7 @@ runtimes:
         - sage_execute
         - regina_inspect
         - regina_propose_or_apply
+      tool_result_feedback: guided
       session:
         sandbox: workspace-write
 ```
@@ -224,7 +236,10 @@ explicit allowlist before this bridge is declared, so only selected schemas
 reach the Agent. Each Agent invocation starts one stdio server for the whole
 selection; tools do not allocate separate network ports, and optional vendor
 runtimes remain lazy until called. Failed Math calls retain their original
-typed result and add deterministic recovery guidance for the next Agent turn.
+typed result. `tool_result_feedback: guided` adds deterministic recovery
+guidance for the next Agent turn; `raw` omits only that supplementary field.
+An explicit mode without any AlphaApollo tool is rejected rather than accepted
+as an experiment setting that changes nothing.
 
 For a Codex model bounded by an Environment, use
 `examples/aime/configs/external_codex_via_pi_environment_smoke.yaml`. Its

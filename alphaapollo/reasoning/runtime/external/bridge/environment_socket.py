@@ -601,6 +601,7 @@ def normalize_environment_transition(value: Any) -> EnvironmentTransition:
             env_action_valid=metadata.get("env_action_valid", True),
             termination_reason=reason or ("completed" if done else None),
             metadata=dict(metadata),
+            executed_action=value.get("executed_action"),
         )
     required = (
         "observation",
@@ -623,6 +624,7 @@ def normalize_environment_transition(value: Any) -> EnvironmentTransition:
         env_action_valid=value.env_action_valid,
         termination_reason=value.termination_reason,
         metadata=dict(value.metadata),
+        executed_action=getattr(value, "executed_action", None),
     )
 
 

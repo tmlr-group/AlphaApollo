@@ -315,6 +315,7 @@ def run_workflow(
                         "memory_adapter injection cannot replace the configured MathMemory "
                         "search policy"
                     )
+                from alphaapollo.common.environment.circle_packing import DEFAULT_TIMEOUT_SECONDS
                 from alphaapollo.workflows.memory.math import MathMemorySession
 
                 entry_step = resources.workflow.get_step(resources.workflow.entry_step)
@@ -327,6 +328,9 @@ def run_workflow(
                     journal_path=config.output.directory / "workflow-memory.jsonl",
                     environment_factory=resources.environment_factory,
                     runtime=resources.runtimes[entry_role.target],
+                    evaluator_timeout_s=config.environment.options.get(
+                        "timeout_s", DEFAULT_TIMEOUT_SECONDS
+                    ),
                 )
             else:
                 memory = WorkflowMemorySession(

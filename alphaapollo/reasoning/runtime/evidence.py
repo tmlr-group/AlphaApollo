@@ -135,7 +135,7 @@ def generation_provenance_record(provenance: object | None) -> dict[str, Any] | 
 def environment_transition_record(transition: object) -> dict[str, Any]:
     """Project an Environment transition through its explicit durable fields."""
 
-    return {
+    record = {
         "observation": _environment_observation_record(transition.observation),
         "reward": json_value(transition.reward),
         "done": json_value(transition.done),
@@ -148,6 +148,10 @@ def environment_transition_record(transition: object) -> dict[str, Any]:
             where="EnvironmentTransition.metadata",
         ),
     }
+    executed_action = getattr(transition, "executed_action", None)
+    if executed_action is not None:
+        record["executed_action"] = json_value(executed_action)
+    return record
 
 
 def _environment_observation_record(observation: object) -> Any:

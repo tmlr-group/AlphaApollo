@@ -29,15 +29,16 @@ happens to have configured.
 ``docs/reasoning/external-agent-tool-bridge.md``).  Its tools reach the model as
 ``mcp__<server>__<tool>``, which ``--tools`` does not govern -- that flag
 selects built-ins -- so a run wanting *only* bridged tools passes ``tools=[]``
-and grants the MCP ones through ``permission_mode``.  ``--safe-mode`` disables
-MCP servers *including* the ones named on the command line, so the two cannot be
-combined; a bridged run sets ``--setting-sources ""`` instead, which is as much
-isolation as the CLI will still give back.
+and grants exact MCP names through ``mcp_auto_approve_tools``.  ``--safe-mode``
+disables MCP servers *including* the ones named on the command line, so the two
+cannot be combined; a bridged run sets ``--setting-sources ""`` instead, which
+is as much isolation as the CLI will still give back.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -61,6 +62,7 @@ __all__ = ["ClaudeCodeSession", "parse_stream_json"]
 
 #: Result subtypes that mean the agent stopped at a budget, not at an answer.
 _TRUNCATED_SUBTYPES = ("error_max_turns", "error_max_budget")
+_MCP_LITERAL_NAME = re.compile(r"[A-Za-z0-9_-]+\Z")
 
 
 class ClaudeCodeSession:
@@ -84,6 +86,7 @@ class ClaudeCodeSession:
         safe_mode: bool = True,
         max_budget_usd: float | None = None,
         mcp_servers: Mapping[str, Any] | None = None,
+        mcp_auto_approve_tools: Mapping[str, Sequence[str]] | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
@@ -115,6 +118,9 @@ class ClaudeCodeSession:
         self._safe_mode = safe_mode
         self._max_budget_usd = max_budget_usd
         self._mcp_servers = normalize_mcp_servers(mcp_servers)
+        self._mcp_allowed_tools = _normalize_mcp_approvals(
+            mcp_auto_approve_tools, declared_servers=self._mcp_servers
+        )
         if self._mcp_servers and safe_mode:
             raise ValueError(
                 "safe_mode disables MCP servers, including --mcp-config ones; "
@@ -150,6 +156,8 @@ class ClaudeCodeSession:
             # permission-rule isolation that --safe-mode cannot provide here.
             argv.extend(("--mcp-config", claude_mcp_config(self._mcp_servers)))
             argv.extend(("--strict-mcp-config", "--setting-sources", ""))
+        if self._mcp_allowed_tools:
+            argv.extend(("--allowedTools", ",".join(self._mcp_allowed_tools)))
         argv.extend(self._settings.extra_args)
         if self._tools is not None:
             # A variadic option must come last; "" is the CLI's "no built-in tools".
@@ -180,6 +188,39 @@ class ClaudeCodeSession:
 
     def close(self) -> None:
         self._closed = True
+
+
+def _normalize_mcp_approvals(
+    approvals: Mapping[str, Sequence[str]] | None,
+    *,
+    declared_servers: Mapping[str, Any],
+) -> tuple[str, ...]:
+    """Return exact Claude MCP names, refusing permission-rule syntax."""
+
+    if approvals is None:
+        return ()
+    if not isinstance(approvals, Mapping):
+        raise TypeError("mcp_auto_approve_tools must be a mapping")
+
+    allowed: list[str] = []
+    for server, tool_ids in approvals.items():
+        if not isinstance(server, str) or _MCP_LITERAL_NAME.fullmatch(server) is None:
+            raise ValueError("MCP approval server names must be non-empty literal names")
+        if isinstance(tool_ids, (str, bytes)) or not isinstance(tool_ids, Sequence):
+            raise TypeError(f"MCP approvals for {server!r} must be a sequence of tool ids")
+        if not tool_ids:
+            raise ValueError(f"MCP approvals for {server!r} must not be empty")
+        for tool_id in tool_ids:
+            if not isinstance(tool_id, str) or _MCP_LITERAL_NAME.fullmatch(tool_id) is None:
+                raise ValueError("MCP approval tool ids must be non-empty literal names")
+            allowed.append(f"mcp__{server}__{tool_id}")
+
+    unknown_servers = set(approvals) - set(declared_servers)
+    if unknown_servers:
+        raise ValueError(
+            f"mcp_auto_approve_tools names undeclared servers: {sorted(unknown_servers)}"
+        )
+    return tuple(allowed)
 
 
 def parse_stream_json(stdout: str) -> ExternalRunOutcome:

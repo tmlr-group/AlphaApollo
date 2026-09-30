@@ -28,6 +28,7 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
+from alphaapollo.common.execution.sandbox.base import CancellationToken
 from alphaapollo.common.execution.tools.base import ToolSpec
 from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
@@ -270,6 +271,7 @@ class GatewayToolBridge:
         *,
         max_tool_calls: int | None = None,
         allowed_tool_ids: Iterable[str] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> None:
         if not isinstance(gateway, ToolGateway):
             raise TypeError("GatewayToolBridge requires a resolved ToolGateway")
@@ -280,6 +282,7 @@ class GatewayToolBridge:
         ):
             raise ValueError("max_tool_calls must be a positive integer when provided")
         self._gateway = gateway
+        self._cancellation = cancellation
         self._max_tool_calls = max_tool_calls
         if isinstance(allowed_tool_ids, (str, bytes)):
             raise TypeError("allowed_tool_ids must be an iterable of tool ids")
@@ -333,7 +336,11 @@ class GatewayToolBridge:
 
         if self._session is None:
             self._session = self._gateway.open_session(context)
-        gateway_result = self._session.invoke(normalized, context)
+        gateway_result = (
+            self._session.invoke(normalized, context)
+            if self._cancellation is None
+            else self._session.invoke(normalized, context, cancellation=self._cancellation)
+        )
         if not isinstance(gateway_result, ToolGatewayResult):
             raise TypeError("ToolGateway.invoke must return ToolGatewayResult")
         outcome = gateway_result.outcome

@@ -39,6 +39,7 @@ rather than an empty successful answer.
 from __future__ import annotations
 
 import json
+import math
 import os
 import secrets
 import subprocess
@@ -542,7 +543,7 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     metadata: dict[str, Any] = {"agent": "pi"}
     extension_errors: list[dict[str, Any]] = []
     unhandled: list[str] = []
-    usage: dict[str, Any] = {}
+    usage_by_message: list[Any] = []
     seen_call_ids: set[str] = set()
     final_text = ""
     settled = False
@@ -596,9 +597,7 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
                     if text:
                         final_text = text
                     last_provider_error = None
-                raw_usage = message.get("usage")
-                if isinstance(raw_usage, Mapping):
-                    _accumulate_usage(usage, raw_usage)
+                usage_by_message.append(message.get("usage"))
                 provider = message.get("provider")
                 model = message.get("model")
                 if (
@@ -651,6 +650,11 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
         else:
             unhandled.append(str(record_type))
 
+    usage = _aggregate_usage(usage_by_message)
+    if usage_by_message:
+        # Keep the original counts so journals and reducers can audit every paid
+        # message, including missing fields that an aggregate cannot explain.
+        metadata["usage_by_message"] = usage_by_message
     has_content = any(event.kind in {"message", "tool_call"} for event in events)
     if not settled:
         metadata["missing_agent_settled"] = True
@@ -821,19 +825,25 @@ def _initial_content_document(blocks: Sequence[Mapping[str, Any]]) -> bytes:
     return bytes(document)
 
 
-def _accumulate_usage(total: dict[str, Any], current: Mapping[str, Any]) -> None:
-    """Sum per-message counters and nested costs; retain other provider fields."""
+def _aggregate_usage(usages: Sequence[Any], *, costs: bool = False) -> dict[str, Any]:
+    """Sum Pi's per-message counts; unavailable contributors remain explicit."""
 
-    for key, value in current.items():
-        previous = total.get(key)
-        if isinstance(value, Mapping):
-            nested = dict(previous) if isinstance(previous, Mapping) else {}
-            _accumulate_usage(nested, value)
-            total[key] = nested
-        elif isinstance(value, (int, float)) and not isinstance(value, bool):
-            total[key] = value + (previous if isinstance(previous, (int, float)) else 0)
-        else:
-            total[key] = value
+    records = [usage if isinstance(usage, Mapping) else {} for usage in usages]
+    totals: dict[str, Any] = {}
+    for key in sorted({key for record in records for key in record}):
+        values = [record.get(key) for record in records]
+        if key == "cost" and not costs:
+            totals[key] = _aggregate_usage(values, costs=True)
+            continue
+        valid = all(
+            isinstance(value, (int, float) if costs else int)
+            and not isinstance(value, bool)
+            and value >= 0
+            and (not isinstance(value, float) or math.isfinite(value))
+            for value in values
+        )
+        totals[key] = sum(values) if valid else None
+    return totals
 
 
 def _project_assistant(

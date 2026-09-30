@@ -161,15 +161,18 @@ def test_public_python_schema_is_closed_and_legacy_python_stays_internal() -> No
 def test_agent_visible_math_specs_explain_runtime_and_verifier_boundaries() -> None:
     descriptions = {spec.tool_id: spec.description for spec in MATH_TOOL_SPECS}
 
+    assert all(description.startswith("Use ") for description in descriptions.values())
+    assert all("Requires " in description for description in descriptions.values())
+    assert all("Verifier" in description for description in descriptions.values())
     assert "fresh interpreter" in descriptions["python_execute"]
-    assert "cannot see the external Agent workspace" in descriptions["python_execute"]
+    assert "not the external Agent workspace" in descriptions["python_execute"]
     assert "most recent simple assignment" in descriptions["python_execute"]
-    assert "Workflow-composed Agent sessions" in descriptions["cgal_surface_remesh"]
-    assert "four total calls across all granted tools" in descriptions["cgal_surface_remesh"]
+    assert "alphaapollo-cgal-remesh:6.1.1" in descriptions["cgal_surface_remesh"]
+    assert "four total calls" in descriptions["cgal_surface_remesh"]
     assert "persistent Engine" in descriptions["matlab_execute"]
     assert "fresh Sage process" in descriptions["sage_execute"]
     assert "no hidden interpreter or file state" in descriptions["regina_inspect"]
-    assert "Use enumerate first" in descriptions["regina_propose_or_apply"]
+    assert "Enumerate first" in descriptions["regina_propose_or_apply"]
     assert all(
         "Example" in description or "Start with" in description
         for description in descriptions.values()

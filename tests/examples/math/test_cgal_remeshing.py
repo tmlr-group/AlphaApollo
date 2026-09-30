@@ -209,11 +209,13 @@ def test_agent_tool_spec_is_model_visible_and_has_closed_bounded_schema() -> Non
         "placement_policy",
     }
     properties = CGAL_SURFACE_REMESH_SPEC.parameters["properties"]
-    assert {key: properties["batch_faces"][key] for key in ("type", "minimum", "maximum")} == {
+    batch_faces = properties["batch_faces"]
+    assert {key: batch_faces[key] for key in ("type", "minimum", "maximum")} == {
         "type": "integer",
         "minimum": 100,
         "maximum": 4000,
     }
+    assert "not the output face count" in batch_faces["description"]
     assert CGAL_REMESH_SPEC.model_visible is False
     assert ToolCatalog((CGAL_REMESH_SPEC,)).list_specs() == ()
     assert ToolCatalog((CGAL_REMESH_SPEC,)).get(TOOL_ID) is CGAL_REMESH_SPEC

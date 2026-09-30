@@ -38,12 +38,17 @@ data-parquet = [
     { name = "pyarrow" },
 ]
 mcp = [
+    { name = "anyio" },
     { name = "mcp" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "anndata", marker = "extra == 'bio'", specifier = ">=0.10" },
+    { name = "anyio", marker = "extra == 'dev'", specifier = ">=4.7,<5" },
+    { name = "anyio", marker = "extra == 'mcp'", specifier = ">=4.7,<5" },
+    { name = "anyio", marker = "extra == 'robotics-services'", specifier = ">=4.7,<5" },
+    { name = "anyio", marker = "extra == 'test'", specifier = ">=4.7,<5" },
     { name = "chromadb", marker = "extra == 'memory'", specifier = ">=1.5.9,<2" },
     { name = "datasets", marker = "extra == 'data'", specifier = ">=2.16,<6" },
     { name = "datasets", marker = "extra == 'learning'", specifier = ">=2.16,<6" },
