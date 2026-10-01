@@ -182,17 +182,26 @@ single-word module names when the corresponding responsibility needs a file:
 | `runtime.py` | Verify simulator versions and imported source locations. |
 | `tasks.py` | Resolve task registries and initial states, when this outgrows `adapter.py`. |
 
-RoboCasa implements the first four modules under `execution/robotics/backends/robocasa/`.
-Its public import remains `alphaapollo.common.execution.robotics.backends.robocasa.RoboCasaBackend`.
-The existing LIBERO backend already contains these responsibilities in one file;
-its implementation stays unchanged until its separate harness migration. Do not
-create empty modules just to match the layout.
+LIBERO, RoboCasa and RoboDojo implement these responsibilities under their
+respective `execution/robotics/backends/<benchmark>/` packages. Their public
+Backend imports remain stable. `control.py` contains motion conversion where
+it is substantial; do not create empty modules to match a layout.
 
-Shared `backends/harness.py` loads the pinned harness and owns simulator-thread
-lifetime. `robotics/sources.py` reads the shared `robotics/versions.json` manifest
-and locates sources when requested; benchmark-specific validation
-belongs in each `runtime.py`. `robotics/containers.py` owns the isolated image.
-See [RoboCasa installation and scope](../../docs/environments/robotics-harness.md).
+Shared `backends/harness.py` verifies the pinned harness and owns the MuJoCo
+simulator thread. RoboDojo uses the same verified harness loader, with
+`robodojo/worker.py` and `session.py` owning one isolated Isaac worker per case.
+Its `rpc.py` retains the pinned native codec, while `protocol.py` enforces the
+frozen-layout reset and exact native termination semantics. `contracts.py`
+owns its task/action catalog; `robodojo_protocol.py` only preserves old imports.
+`robotics/services.py` owns bounded process-group cleanup; policy serving lives
+in `generation/vla/serving/robodojo.py`, independently of evaluation methods.
+
+`robotics/sources.py` reads the shared `robotics/versions.json` manifest and
+locates sources when requested; benchmark-specific validation belongs in
+`runtime.py`. `robotics/containers.py` owns the supported MuJoCo images;
+RoboDojo uses the operator's existing Isaac and policy environments.
+See [harness installation](../../docs/environments/robotics-harness.md) and
+[RoboDojo setup and scope](../../examples/robotics/ROBODOJO.md).
 
 Robotics `execution/robotics/evidence.py` records context-local execution boundaries
 for the existing Episode and Environment snapshots; see the

@@ -25,11 +25,30 @@ flowchart TD
   Evidence --> Report[Shared episode.json and report.json]
 ```
 
-- `backends/robodojo.py`: simulator RPC, measured observations and capabilities.
-- `backends/robodojo_protocol.py`: pinned task catalog and native action layout.
-- `vla/adapters/robodojo_openpi.py`: policy input/output transformation.
-- `workflows/_robotics/robodojo.py`: process acquisition, deadlines and cleanup.
+- `backends/robodojo/adapter.py`, `control.py`, `observation.py`: the
+  RobotBackend, dual-arm motion and public observation conversion.
+- `backends/robodojo/protocol.py`: fixed-layout semantics over the pinned
+  harness benchmark; `rpc.py` preserves the native wire codec.
+- `backends/robodojo/runtime.py`, `contracts.py`: source/asset verification
+  and task contracts. Source pins live in the shared `robotics/versions.json`.
+- `backends/robodojo/session.py`, `worker.py`: simulator process acquisition,
+  native RPC launch and cleanup, in Common Execution.
+- `vla/serving/robodojo.py`, `vla/adapters/robodojo_openpi.py`: policy process
+  lifecycle, bounded inference and policy input/output transformation.
+- `reasoning/robotics/robodojo.py`: reconcile native evidence with the shared
+  Episode result. Workflows validates configuration and composes the shared
+  evaluator and method; it does not own simulator or policy processes.
 - The common controller owns all physical steps and the step budget.
+
+Like LIBERO and RoboCasa, RoboDojo has a benchmark package and a protocol
+adapter loaded through `harness.resolve`. Isaac requires a fresh isolated
+process per case; its serialized RPC server is the simulator owner instead
+of the MuJoCo backends' in-process owner thread. The pinned native launcher
+still constructs Isaac and the pinned RPC session still records native
+results and initializes reward/support-arm evaluation. All RPC reset and
+motion calls cross the harness protocol adapter. It never invokes the
+harness default layout-skipping reset, and it reads native termination
+without evaluating native rewards a second time.
 
 `control_arm` retains its generic name. Its dual-arm schema requires
 `targets.left` and `targets.right`, each with `position`, `quaternion_xyzw`
@@ -115,8 +134,16 @@ Apollo owns these per-episode arguments:
 
 | Launcher | Native module | Appended arguments |
 |---|---|---|
-| worker | `hybrid_rollout.robodojo.robodojo_server.server` | task, eval-seed, output, port, eval-manifest, case-file |
+| worker | `alphaapollo.common.execution.robotics.backends.robodojo.worker` | task, eval-seed, output, port, eval-manifest, case-file |
 | policy | `hybrid_rollout.robodojo.pi05_server.server` | checkpoint, host, port, identity-output |
+
+The worker environment also needs Apollo and the clean pinned
+`vla-evaluation-harness` checkout installed on its Python path. Use the
+shared `ALPHAAPOLLO_ROBOTICS_SOURCES` root when the checkout is outside
+Apollo's `third_party`; its `vla-evaluation-harness` entry may be a symlink.
+Update existing worker launchers to the Apollo module above. Evaluated cases
+reject workers that do not report the pinned harness revision; the older
+externally managed pilot remains compatible with its native worker.
 
 Workers must see the same sources, assets and output paths inside the
 container. Git is required for native source verification. The tested

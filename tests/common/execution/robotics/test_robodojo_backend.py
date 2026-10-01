@@ -347,7 +347,7 @@ class RPCClient:
     path = tmp_path / "hybrid_rollout/robodojo/robodojo_server/protocol.py"
     path.parent.mkdir(parents=True)
     path.write_bytes(source)
-    monkeypatch.setattr(robodojo, "_PROTOCOL_SHA256", hashlib.sha256(source).hexdigest())
+    monkeypatch.setattr(robodojo.rpc, "_PROTOCOL_SHA256", hashlib.sha256(source).hexdigest())
     connect_budgets = []
     create_connection = socket.create_connection
 
