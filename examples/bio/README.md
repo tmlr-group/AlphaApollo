@@ -9,17 +9,26 @@ out of Git.
 | Entry point | Implementation | Responsibility |
 | --- | --- | --- |
 | `patch_cell_load.py` | Image build only | Honor named/categorical source cell indices |
-| `gene_discovery.py` | `_gene_discovery/run.py` | Prepare, compose, execute, evaluate |
+| `gene_discovery.py` | `_gene_discovery/run.py` | Compose and execute fixed or adaptive runs |
+| `gene_discovery.py` | `_gene_discovery/preparation.py` | Freeze the TRAIN readout and retain diagnostics |
 | `gene_discovery.py` | `_gene_discovery/report.py` | Render retained evidence |
-| `adaptive_vc.py` | `_adaptive_vc/budget.py` | Reserve and settle inference budget |
-| `adaptive_vc.py` | `_adaptive_vc/predictor.py` | Execute STATE and bind its evidence |
+| `adaptive_vc.py` | `alphaapollo/common/execution/bio/inference_budget.py` | Reserve and settle inference budget |
+| `adaptive_vc.py` | `alphaapollo/common/execution/tools/bio/adaptive_vc.py` | Execute STATE and bind its evidence |
+| `gene_discovery.py` | `alphaapollo/common/grader/bio/ranking_evaluator.py` | Build the protected evaluator and grade rankings |
+| `tool_bundle_smoke.py` | `tool_bundle_inputs.py` | Load grants and verify bound input files |
+| `tool_bundle_smoke.py` | `tool_bundle_runtime.py` | Compose the Environment and external Agent |
+| `tool_bundle_smoke.py` | `tool_bundle_replay.py` | Compare retained scientific results across replays |
 | `vcc2025_frozen_vc_analog.py` | `_vcc2025/preflight.py` | Inspect assets and runtime identity |
 | `vcc2025_frozen_vc_analog.py` | `_vcc2025/acquisition.py` | Acquire pinned assets |
 | `vcc2025_frozen_vc_analog.py` | `_vcc2025/cli.py` | Dispatch protocol stages |
 
 Public imports keep their identity. Private tests patch the implementation owner.
-`TargetScoringConfig` belongs to `alphaapollo.data_preprocess.bio.target_scoring`;
-`tool_config.py` retains its old import as a compatibility export.
+`TargetScoringConfig`, fitting, coefficient export, and scoring belong to
+`alphaapollo.common.execution.bio.target_scoring`. The preparation module and
+`tool_config.py` retain their established imports as compatibility exports.
+`adaptive_vc.py` owns task configuration assembly. Its budget and predictor
+exports refer directly to the shared execution owners. Tool runtime and replay
+use the input module's preflight; the smoke command delegates to those modules.
 
 Bio runtime composition uses `workflows.resources.compose_external_runtime`.
 The domain adapter owns exclusive Bio tool grants. The shared composer validates
@@ -36,9 +45,9 @@ Frozen target mappings now require schema 2. Refit older mappings. The mapper re
 the actual ordered TRAIN features; equal feature counts alone do not establish identity.
 STATE validates the mapper before inference and verifies the returned matrix before scoring.
 
-See [the repair report and current workflow](REPAIR_REPORT.md) for failure handling,
+See [the repair report and current workflow](../../docs/apollo-bio/repair-report.md) for failure handling,
 DeepSeek V4.1 smoke results, and validation limits. The earlier structural changes
-are recorded in [the optimization record](OPTIMIZATION.md).
+are recorded in [the optimization record](../../docs/apollo-bio/structure-optimization-plan.md).
 
 ## Run the current demo
 
@@ -202,7 +211,7 @@ An allocation beyond a call, total-cell or per-candidate cap returns
 `state_budget_exceeded` before inference or charging. The Agent can reduce an
 allocation if capacity remains. This differs from a failed, already charged forward.
 
-See [the optimization and validation report](OPTIMIZATION_REPORT.md) for measured behavior and limitations.
+See [the optimization and validation report](../../docs/apollo-bio/structure-optimization-report.md) for measured behavior and limitations.
 
 The workflow is: validate inputs and freeze the task → charge the shared scout →
 give the Agent the input summary, evidence and budget → let it choose analysis,

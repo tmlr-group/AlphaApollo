@@ -15,6 +15,7 @@ from alphaapollo.common.execution.bio.state import (
     load_state_inference_receipt,
 )
 from alphaapollo.common.execution.bio.state_model import (
+    STATE_CONTROL_PERTURBATION,
     StateModelBinding,
     load_state_model_binding,
     load_state_public_mapping,
@@ -28,7 +29,7 @@ DATASET_ID = "replogle_k562_essential_full"
 PHENOTYPE = "HALLMARK_TNFA_SIGNALING_VIA_NFKB"
 SPLIT_COLUMN = "split-3"
 SPLIT_NAME = "val"
-CONTROL = "non-targeting"
+CONTROL = STATE_CONTROL_PERTURBATION
 PERTURBHD_REVISION = "36620ca45f18fb088dd894cea5336744524dff0a"
 DEFAULT_STATE_MODEL_BINDING = (
     Path(__file__).resolve().parents[2] / "configs/bio/state/models/state-fewshot-k562.yaml"
@@ -303,7 +304,12 @@ def load_gene_discovery_evidence(
 
     import pandas as pd
 
-    from .target_scoring import TargetScoringConfig, fit_train_mapping, freeze_mapping, score_matrix
+    from alphaapollo.common.execution.bio.target_scoring import (
+        TargetScoringConfig,
+        fit_train_mapping,
+        freeze_mapping,
+        score_matrix,
+    )
 
     if not prepared.state_output.is_file():
         raise FileNotFoundError(f"STATE output is missing: {prepared.state_output}")
@@ -363,7 +369,7 @@ def load_gene_discovery_evidence(
 
 
 def _mean_by_label(adata: Any, labels: Any) -> dict[str, Any]:
-    from .target_scoring import mean_by_label
+    from alphaapollo.common.execution.bio.target_scoring import mean_by_label
 
     return mean_by_label(adata, labels)
 

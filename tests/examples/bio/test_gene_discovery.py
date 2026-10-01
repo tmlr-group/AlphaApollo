@@ -30,7 +30,6 @@ from examples.bio._gene_discovery.run import (
     _memory_task_id,
     _pi_network_environment,
     _run_prepared_demo,
-    build_evaluator_image,
     create_state_only_executor,
     write_state_bridge_config,
 )
@@ -172,24 +171,6 @@ def test_memory_task_identity_includes_dataset() -> None:
     rpe1 = _memory_task_id("gene", "replogle_rpe1_essential_full", ("G1", "G2"), PHENOTYPE)
 
     assert k562 != rpe1
-
-
-def test_evaluator_image_build_disables_network(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[list[str]] = []
-
-    def run(argv: list[str], **_: object) -> SimpleNamespace:
-        calls.append(argv)
-        stdout = f"sha256:{'c' * 64}\n" if argv[1:3] == ["image", "inspect"] else ""
-        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
-
-    monkeypatch.setattr("examples.bio._gene_discovery.run.subprocess.run", run)
-
-    build_evaluator_image(_prepared(tmp_path))
-
-    assert calls[0][0:4] == ["podman", "build", "--network=none", "--pull=false"]
 
 
 def test_gene_discovery_cli_imports_the_current_worktree() -> None:

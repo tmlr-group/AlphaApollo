@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+import alphaapollo.configs
 from alphaapollo.common.execution.bio.state_model import (
     StateModelSpec,
     load_state_model_binding,
@@ -197,8 +198,10 @@ def test_packaged_k562_binding_loads() -> None:
 
 
 def _inventory_bindings() -> list[Path]:
-    repo_root = Path(__file__).resolve().parents[4]
-    return sorted((repo_root / "alphaapollo/configs/bio/state/models").glob("state-*.yaml"))
+    config_root = Path(alphaapollo.configs.__file__).resolve().parent
+    bindings = sorted((config_root / "bio/state/models").glob("state-*.yaml"))
+    assert bindings, "STATE model binding inventory is missing from the imported package"
+    return bindings
 
 
 @pytest.mark.parametrize("binding_path", _inventory_bindings(), ids=lambda p: p.stem)

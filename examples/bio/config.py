@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from alphaapollo.common.execution.bio.state_model import load_state_model_binding
+from alphaapollo.common.execution.bio.target_scoring import TargetScoringConfig
 from alphaapollo.common.grader.bio import (
     BioGradingConfig,
     load_packaged_bio_grading_config,
@@ -27,7 +28,6 @@ from alphaapollo.data_preprocess.bio.prepare_gene_discovery import (
     validate_gene_discovery_binding,
     validate_gene_discovery_dataset,
 )
-from alphaapollo.data_preprocess.bio.target_scoring import TargetScoringConfig
 from alphaapollo.evolving.memory import MemoryMode
 from alphaapollo.evolving.memory_profile import NAMED_PROFILES
 from alphaapollo.workflows.config import compose_config_mapping

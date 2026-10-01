@@ -52,7 +52,7 @@ MCP 列表封装、提前拒绝非法配置，以及单轮运行和自定义限�
 Pi 使用隔离配置目录，只开放 `state_predict`，禁用内置工具。
 STATE 返回构造效应 `G1=0.0`、`G2=1.0`，不读取真实患者或实验数据。
 验收要求：有效完整排名、成功工具调用、保留 artifact ID，报告效应与对应 artifact 一致。
-脱敏结果见 [deepseek_v41_smoke.json](deepseek_v41_smoke.json)。
+脱敏结果见 [deepseek_v41_smoke.json](../../examples/bio/deepseek_v41_smoke.json)。
 
 真实调用发现并验证了 `artifacts` 列表解析缺陷。单元测试保留此返回格式作为回归输入。
 密钥未写入代码、模型配置、报告或 Git。测试没有修改用户的全局 Pi 配置。
@@ -113,7 +113,7 @@ flowchart TD
 
 高层真实烟测：`run_agent_only.run → Pi → DeepSeek V4.1`，构造公开效应输入，
 返回 `G2 → G1` 和 `termination=solution`。该测试不调用 STATE 或隐藏标签评测。
-Provider 注册及 `.env` 加载方式见 [README](README.md#external-agent-and-provider)。
+Provider 注册及 `.env` 加载方式见 [示例 README](../../examples/bio/README.md#external-agent-and-provider)。
 
 本轮共享回归：2296 项通过、133 项跳过，4 条已有 tar 弃用警告。
 Ruff、格式检查、Schema 导出、编译和空白检查通过。未新增生产依赖。

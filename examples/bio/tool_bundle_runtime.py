@@ -27,8 +27,7 @@ from alphaapollo.workflows.resources import (
 )
 
 from .tool_bundle_config import ResolvedToolBundle
-from .tool_bundle_inputs import read_bound_bytes, stage_foundation_inputs
-from .tool_bundle_smoke import check_config
+from .tool_bundle_inputs import check_config, read_bound_bytes, stage_foundation_inputs
 
 
 def _unavailable(**_kwargs):

@@ -1,4 +1,4 @@
-"""Budgeted STATE evidence acquisition for the Gene Discovery harness."""
+"""Reserve and settle the candidate-cell budget of one STATE episode."""
 
 from __future__ import annotations
 

@@ -20,9 +20,8 @@ from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
 )
 
 from .tool_bundle_config import FIRST_RELEASE_TOOL_IDS
-from .tool_bundle_inputs import read_bound_bytes
+from .tool_bundle_inputs import check_config, read_bound_bytes
 from .tool_bundle_runtime import build_bundle_environment
-from .tool_bundle_smoke import check_config
 
 PROJECTION_REVISION = "bio-tool-bundle-science-v1"
 

@@ -6,10 +6,10 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from alphaapollo.common.execution.tools.bio import PathwayEnrichmentProfile
-from alphaapollo.data_preprocess.bio.target_scoring import (
+from alphaapollo.common.execution.bio.target_scoring import (
     TargetScoringConfig as TargetScoringConfig,
 )
+from alphaapollo.common.execution.tools.bio import PathwayEnrichmentProfile
 
 ANALYSIS_TOOLS = frozenset(
     {

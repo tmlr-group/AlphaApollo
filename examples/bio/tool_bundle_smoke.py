@@ -15,23 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from .tool_bundle_config import ResolvedToolBundle, load_tool_bundle
-from .tool_bundle_inputs import verify_bound_file
-
-
-def check_config(path: Path) -> ResolvedToolBundle:
-    bundle = load_tool_bundle(path)
-    bindings = []
-    if bundle.config.foundation is not None:
-        bindings.append((bundle.config.foundation.response_manifest, 16 * 1024 * 1024))
-        bindings.append((bundle.config.foundation.response_matrix, 16 * 1024 * 1024 * 1024))
-        if bundle.config.foundation.pathway_profile is not None:
-            bindings.append((bundle.config.foundation.pathway_profile, 16 * 1024 * 1024))
-    if bundle.config.retrieval is not None:
-        bindings.append((bundle.config.retrieval.snapshot, 256 * 1024 * 1024))
-    for binding, max_bytes in bindings:
-        verify_bound_file(binding, path.parent, max_bytes=max_bytes)
-    return bundle
+from .tool_bundle_inputs import check_config as check_config
 
 
 def _successful_model_tools(result) -> set[str]:

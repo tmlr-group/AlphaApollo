@@ -84,8 +84,11 @@ _CURRENT_LAYOUT = {
     # Stable facades delegate execution, rendering, and acquisition to these owners.
     "examples/bio/_gene_discovery/run.py",
     "examples/bio/_gene_discovery/report.py",
-    "examples/bio/_adaptive_vc/budget.py",
-    "examples/bio/_adaptive_vc/predictor.py",
+    "examples/bio/_gene_discovery/preparation.py",
+    "alphaapollo/common/execution/bio/target_scoring.py",
+    "alphaapollo/common/grader/bio/ranking_evaluator.py",
+    "alphaapollo/common/execution/bio/inference_budget.py",
+    "alphaapollo/common/execution/tools/bio/adaptive_vc.py",
     "examples/bio/_vcc2025/preflight.py",
     "examples/bio/_vcc2025/acquisition.py",
     "examples/bio/_vcc2025/cli.py",
@@ -111,6 +114,9 @@ _CURRENT_LAYOUT = {
     "examples/bio/README.md",
 }
 _LEGACY_PATHS = {
+    # Budget and prediction have shared owners; do not restore private copies.
+    "examples/bio/_adaptive_vc/budget.py",
+    "examples/bio/_adaptive_vc/predictor.py",
     "examples/bio/ui",
     "examples/bio/Containerfile.state",
     "examples/bio/Containerfile.tools",
@@ -212,13 +218,28 @@ def test_run_view_refuses_a_directory_without_a_manifest(tmp_path) -> None:
         ),
         (
             "examples.bio.adaptive_vc",
-            "examples.bio._adaptive_vc.budget",
+            "alphaapollo.common.execution.bio.inference_budget",
             ("AdaptiveVCBudget", "AdaptiveVCBudgetLedger"),
         ),
         (
             "examples.bio.adaptive_vc",
-            "examples.bio._adaptive_vc.predictor",
-            ("AdaptiveVCPredictor", "create_adaptive_state_executor"),
+            "alphaapollo.common.execution.tools.bio.adaptive_vc",
+            ("AdaptiveVCPredictor",),
+        ),
+        (
+            "alphaapollo.data_preprocess.bio.target_scoring",
+            "alphaapollo.common.execution.bio.target_scoring",
+            ("TargetScoringConfig", "fit_train_mapping", "freeze_mapping", "score_matrix"),
+        ),
+        (
+            "examples.bio.gene_discovery",
+            "alphaapollo.common.grader.bio.ranking_evaluator",
+            ("SandboxedRankingClient",),
+        ),
+        (
+            "examples.bio.tool_bundle_smoke",
+            "examples.bio.tool_bundle_inputs",
+            ("check_config",),
         ),
         (
             "examples.bio.vcc2025_frozen_vc_analog",
@@ -232,7 +253,7 @@ def test_run_view_refuses_a_directory_without_a_manifest(tmp_path) -> None:
         ),
         (
             "examples.bio.tool_config",
-            "alphaapollo.data_preprocess.bio.target_scoring",
+            "alphaapollo.common.execution.bio.target_scoring",
             ("TargetScoringConfig",),
         ),
     ],
@@ -243,3 +264,28 @@ def test_public_bio_facades_preserve_object_identity(facade, owner, names):
     public, implementation = import_module(facade), import_module(owner)
     for name in names:
         assert getattr(public, name) is getattr(implementation, name)
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "alphaapollo.common.execution.bio.inference_budget",
+        "alphaapollo.common.execution.bio.target_scoring",
+        "alphaapollo.common.execution.tools.bio.adaptive_vc",
+        "alphaapollo.common.grader.bio.ranking_evaluator",
+    ],
+)
+def test_shared_bio_owners_do_not_import_application_layers(module_name):
+    import ast
+    from importlib import import_module
+
+    source = inspect.getsource(import_module(module_name))
+    forbidden = ("examples", "demo", "alphaapollo.workflows", "alphaapollo.data_preprocess")
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom):
+            names = [node.module or ""]
+        elif isinstance(node, ast.Import):
+            names = [item.name for item in node.names]
+        else:
+            continue
+        assert not any(name.startswith(forbidden) for name in names)

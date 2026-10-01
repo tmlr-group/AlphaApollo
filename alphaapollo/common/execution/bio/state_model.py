@@ -18,6 +18,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 STATE_MODEL_DIRECTORY = "/models/state-model"
+STATE_CONTROL_PERTURBATION = "non-targeting"
 
 _SCHEMA_VERSION = 1
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
