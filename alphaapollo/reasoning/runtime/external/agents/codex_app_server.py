@@ -100,7 +100,11 @@ def _content_items(blocks: Sequence[Mapping[str, Any]], *, initial: bool = False
 
 
 class CodexAppServerSession:
-    """Persistent episode context, explicitly granted tools, bounded recovery."""
+    """Persistent episode context, explicitly granted tools, bounded recovery.
+
+    Constructor tools bound the runtime capabilities. Each task grants a subset;
+    only that subset is advertised to Codex and accepted for dispatch.
+    """
 
     # Constructor and composition share the defaults recorded in run identity.
     CONFIG_DEFAULTS = {
@@ -146,7 +150,8 @@ class CodexAppServerSession:
         self._settings = CliSettings(cli=cli, timeout_s=timeout_s, env=env)
         if not math.isfinite(self._settings.timeout_s):
             raise ValueError("timeout_s must be finite")
-        self._model, self._effort, self._tools = model, reasoning_effort, tuple(tools)
+        self._model, self._effort = model, reasoning_effort
+        self._allowed_tools = frozenset(tools)
         self._sandbox = sandbox
         self._max_continuations, self._network_retries = max_continuations, network_retries
         self._factory = transport_factory or _StdioTransport
@@ -182,8 +187,9 @@ class CodexAppServerSession:
             raise RuntimeError("CodexAppServerSession is single-use and is already used or closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
-        if set(task.tools) != set(self._tools):
-            raise ValueError("task tools must match the session's explicit Environment grants")
+        tools = tuple(task.tools)
+        if set(tools) - self._allowed_tools:
+            raise ValueError("task tools exceed the session's allowed Environment capabilities")
         if task.model is not None and task.model != self._model:
             raise ValueError("task model differs from the configured Codex model")
         workspace = workspace.resolve()
@@ -237,7 +243,7 @@ class CodexAppServerSession:
             if specs is None:
                 raise ValueError("codex_app_server requires an Environment-owned tool catalog")
             catalog = {spec.tool_id: spec for spec in specs}
-            if set(self._tools) - catalog.keys():
+            if set(tools) - catalog.keys():
                 raise ValueError("configured tools are missing from the Environment catalog")
             dynamic = [
                 {
@@ -246,7 +252,7 @@ class CodexAppServerSession:
                     "description": catalog[name].description,
                     "inputSchema": catalog[name].to_openai_tool()["function"]["parameters"],
                 }
-                for name in self._tools
+                for name in tools
             ]
             self._transport = self._factory(self.argv(), workspace, env=self._settings.env)
 
@@ -299,7 +305,7 @@ class CodexAppServerSession:
                 thread_id, _content_items(initial, initial=True), deadline, cancelled
             )
             return self._run_episode(
-                bridge, thread_id, turn_id, events, metadata, deadline, cancelled
+                bridge, thread_id, turn_id, events, metadata, deadline, cancelled, tools=tools
             )
         except Exception as exc:
             reason = (
@@ -354,6 +360,8 @@ class CodexAppServerSession:
         metadata: dict[str, Any],
         deadline: float,
         cancel: threading.Event,
+        *,
+        tools: tuple[str, ...],
     ) -> ExternalRunOutcome:
         call_ids: set[str] = set()
         completed_items: set[str] = set()
@@ -385,7 +393,7 @@ class CodexAppServerSession:
                 call_ids.add(call_id)
                 tool, arguments = params.get("tool"), params.get("arguments")
                 if (
-                    tool not in self._tools
+                    tool not in tools
                     or not isinstance(arguments, Mapping)
                     or params.get("namespace")
                 ):

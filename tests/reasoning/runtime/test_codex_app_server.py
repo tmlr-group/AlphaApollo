@@ -592,3 +592,51 @@ time.sleep(60)
             if thread.ident is not None:
                 thread.join(timeout=3)
         transport.close()
+
+
+def test_task_subset_is_the_only_published_and_executable_grant(monkeypatch, tmp_path, task):
+    transport = ScriptedTransport([tool_call()])
+    bridge = Bridge([Result(terminal=True)])
+    monkeypatch.setattr(module, "EnvironmentSocketToolBridge", lambda *a, **kw: bridge)
+    agent = CodexAppServerSession(
+        model=task.model,
+        tools=("control_arm", "view_env_state"),
+        transport_factory=lambda *a, **kw: transport,
+    )
+    outcome = agent.run(task, workspace=tmp_path)
+    assert outcome.termination_reason == "final"
+    assert [t["name"] for t in dict(transport.requests)["thread/start"]["dynamicTools"]] == [
+        "control_arm"
+    ]
+    assert len(bridge.actions) == 1 and transport.closed
+
+
+@pytest.mark.parametrize("grants", [("control_arm",), ()])
+def test_allowed_but_ungranted_tools_are_not_exposed_or_dispatched(
+    monkeypatch, tmp_path, task, grants
+):
+    transport = ScriptedTransport([tool_call(tool="view_env_state")])
+    bridge = Bridge([])
+    monkeypatch.setattr(module, "EnvironmentSocketToolBridge", lambda *a, **kw: bridge)
+    agent = CodexAppServerSession(
+        model=task.model,
+        tools=("control_arm", "view_env_state"),
+        transport_factory=lambda *a, **kw: transport,
+    )
+    outcome = agent.run(replace(task, tools=grants), workspace=tmp_path)
+    assert outcome.termination_reason == "external_error"
+    assert "ungranted" in outcome.provider_metadata["error"]
+    assert [t["name"] for t in dict(transport.requests)["thread/start"]["dynamicTools"]] == list(
+        grants
+    )
+    assert not bridge.actions and transport.closed
+
+
+def test_task_grant_outside_runtime_capabilities_fails_before_transport(
+    monkeypatch, tmp_path, task
+):
+    transport, bridge = ScriptedTransport(), Bridge([])
+    agent = session(monkeypatch, transport, bridge)
+    with pytest.raises(ValueError, match="exceed.*allowed Environment capabilities"):
+        agent.run(replace(task, tools=("view_env_state",)), workspace=tmp_path)
+    assert not transport.requests and not bridge.actions

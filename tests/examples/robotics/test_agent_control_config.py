@@ -158,7 +158,7 @@ def test_codex_agentic_composition_exposes_both_actions_to_one_actual_session(
             runtime = method._runner._runtime
             session = runtime._session_factory()
             assert isinstance(session, CodexAppServerSession)
-            assert session._tools == _TOOLS
+            assert session._allowed_tools == frozenset(_TOOLS)
             assert session._model == "gpt-6-astra"
             assert session._effort == reasoning_effort
             assert session._settings.timeout_s == 7200
