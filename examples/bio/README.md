@@ -558,8 +558,10 @@ scientific JSON can reach the model intact. Other Environments retain their 1 Ki
 default. Socket/Environment tests use a backend double and a test session; they
 are not real-model acceptance evidence. Six-tool socket tests cover the chained
 DE-to-enrichment call, foreign DE refusal, forged endpoint credentials, and
-post-termination refusal before another backend call. Per-tool native,
-actual-image, real-model, and scientific replay gates remain pending for the bundle.
+post-termination refusal before another backend call. Constructed-input native,
+actual-image, replay and registered DeepSeek/Pi checks are recorded in
+[the review validation record](../../docs/apollo-bio/tool-bundle-review-validation.md).
+Captured-task admission remains pending.
 Retrieval reuses the source commits from #320; neither PR is merged by this integration.
 
 ### Build and verify without a model
@@ -621,4 +623,12 @@ tool isolation through the existing Workflow resource owner. It retains the full
 Agent trajectory with `IncrementalWorkflowRecorder` under `trajectory/`. A final
 answer without successful calls to every selected tool returns an incomplete status,
 not a model-execution pass. No command here claims scientific understanding or
-automatically changes the capability-readiness table.
+automatically changes the capability-readiness table. When one model reply contains
+several calls, acceptance checks each retained Environment step, including its
+model-visible JSON; the last call does not stand in for the earlier calls.
+
+For DeepSeek through Pi, register the provider using Pi's supported model configuration
+and select it with `--agent pi --model <provider>/<model>`. Keep authentication in
+the process environment. Pi model files use an environment reference such as
+`"apiKey": "$OPENAI_API_KEY"`, never the literal key or a bare variable name.
+The tool-bundle CLI does not implicitly load `.env`.

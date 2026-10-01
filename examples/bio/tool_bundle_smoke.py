@@ -34,6 +34,37 @@ def check_config(path: Path) -> ResolvedToolBundle:
     return bundle
 
 
+def _successful_model_tools(result) -> set[str]:
+    """Check every retained tool step, including calls grouped into one model turn."""
+
+    successful = set()
+    for turn in result.turns:
+        transition = turn.environment_transition
+        parallel = transition.metadata.get("external_environment", {}).get("transitions")
+        steps = (
+            parallel
+            if parallel is not None
+            else ({"metadata": transition.metadata, "observation": transition.observation},)
+        )
+        for step in steps:
+            response = step["metadata"].get("tool_response")
+            if not isinstance(response, Mapping) or response.get("exit_code") != 0:
+                continue
+            observation = step["observation"]
+            if isinstance(observation, Mapping):
+                text = observation["content"]
+            else:
+                text = observation if isinstance(observation, str) else observation.content
+            prefix, suffix = "<tool_response>\n", "\n</tool_response>"
+            if not text.startswith(prefix) or not text.endswith(suffix):
+                raise ValueError("successful tool call has no model-visible JSON payload")
+            visible = json.loads(text[len(prefix) : -len(suffix)])
+            if json.loads(visible["stdout"]) != json.loads(response["stdout"]):
+                raise ValueError("model-visible scientific content differs from execution")
+            successful.add(response["tool_id"])
+    return successful
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -59,20 +90,7 @@ def main(argv: list[str] | None = None) -> int:
                 prompt=args.prompt_file.read_text(encoding="utf-8"),
             )
             required_tools = result.metadata["effective_tool_ids"]
-            successful = set()
-            for turn in result.turns:
-                metadata = turn.environment_transition.metadata
-                response = metadata.get("tool_response")
-                if isinstance(response, Mapping) and response.get("exit_code") == 0:
-                    observation = turn.environment_transition.observation
-                    text = observation if isinstance(observation, str) else observation.content
-                    prefix, suffix = "<tool_response>\n", "\n</tool_response>"
-                    if not text.startswith(prefix) or not text.endswith(suffix):
-                        raise ValueError("successful tool call has no model-visible JSON payload")
-                    visible = json.loads(text[len(prefix) : -len(suffix)])
-                    if json.loads(visible["stdout"]) != json.loads(response["stdout"]):
-                        raise ValueError("model-visible scientific content differs from execution")
-                    successful.add(response.get("tool_id"))
+            successful = _successful_model_tools(result)
             passed = (
                 result.termination_reason in {"final", "model_output"}
                 and bool(required_tools)

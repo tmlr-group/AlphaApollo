@@ -102,3 +102,38 @@ def test_preflight_verifies_relative_bytes_and_reports_its_limit(tmp_path, capsy
     (tmp_path / "snapshot.jsonl").write_bytes(b"changed")
     assert main(["--check-config", str(config)]) == 2
     assert json.loads(capsys.readouterr().out)["status"] == "configuration_failed"
+
+
+@pytest.mark.parametrize("truncate_first", [False, True])
+def test_parallel_calls_validate_every_model_visible_result(truncate_first):
+    from alphaapollo.common.environment.base import EnvironmentTransition
+    from alphaapollo.reasoning.runtime.external_agent_runtime import (
+        _aggregate_environment_transitions,
+    )
+    from examples.bio.tool_bundle_smoke import _successful_model_tools
+
+    transitions = []
+    for index, tool in enumerate(("feature_lookup", "anndata_qc")):
+        science = json.dumps({"result": {"tool": tool}})
+        response = {"tool_id": tool, "exit_code": 0, "stdout": science}
+        visible = dict(response)
+        if truncate_first and index == 0:
+            visible["stdout"] = "truncated"
+        transitions.append(
+            EnvironmentTransition(
+                reward=0.0,
+                done=False,
+                observation="<tool_response>\n" + json.dumps(visible) + "\n</tool_response>",
+                metadata={"tool_response": response},
+            )
+        )
+    result = SimpleNamespace(
+        turns=[
+            SimpleNamespace(environment_transition=_aggregate_environment_transitions(transitions))
+        ]
+    )
+    if truncate_first:
+        with pytest.raises(ValueError):
+            _successful_model_tools(result)
+    else:
+        assert _successful_model_tools(result) == {"feature_lookup", "anndata_qc"}

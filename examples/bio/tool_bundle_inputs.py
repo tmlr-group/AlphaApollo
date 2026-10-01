@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import stat
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -19,7 +20,11 @@ from alphaapollo.common.execution.tools.bio import (
 from .tool_bundle_config import CapturedArtifactConfig, FoundationBundleConfig
 
 
-def verify_bound_file(binding: CapturedArtifactConfig, root: Path, *, max_bytes: int) -> None:
+def _bound_chunks(
+    binding: CapturedArtifactConfig, root: Path, *, max_bytes: int
+) -> Iterator[bytes]:
+    """Read one regular file, enforcing its bound before callers publish the bytes."""
+
     descriptor = os.open(root / binding.path, os.O_RDONLY | os.O_NONBLOCK)
     digest = hashlib.sha256()
     total = 0
@@ -31,21 +36,18 @@ def verify_bound_file(binding: CapturedArtifactConfig, root: Path, *, max_bytes:
             if total > max_bytes:
                 raise ValueError("captured artifact exceeds its byte limit")
             digest.update(chunk)
+            yield chunk
     if "sha256:" + digest.hexdigest() != binding.digest:
         raise ValueError("captured artifact digest mismatch")
 
 
+def verify_bound_file(binding: CapturedArtifactConfig, root: Path, *, max_bytes: int) -> None:
+    for _ in _bound_chunks(binding, root, max_bytes=max_bytes):
+        pass
+
+
 def read_bound_bytes(binding: CapturedArtifactConfig, root: Path, *, max_bytes: int) -> bytes:
-    descriptor = os.open(root / binding.path, os.O_RDONLY | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as source:
-        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-            raise ValueError("captured artifact must be a regular file")
-        payload = source.read(max_bytes + 1)
-    if len(payload) > max_bytes:
-        raise ValueError("captured artifact exceeds its byte limit")
-    if "sha256:" + hashlib.sha256(payload).hexdigest() != binding.digest:
-        raise ValueError("captured artifact digest mismatch")
-    return payload
+    return b"".join(_bound_chunks(binding, root, max_bytes=max_bytes))
 
 
 def stage_foundation_inputs(
@@ -97,20 +99,11 @@ def stage_foundation_inputs(
 
     # put_file copies into the canonical content-addressed store; verify the copied
     # identity rather than trusting an earlier hash of a mutable source path.
-    descriptor = os.open(root / binding.response_matrix.path, os.O_RDONLY | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as source, NamedTemporaryFile(dir=store.root) as snapshot:
-        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-            raise ValueError("captured matrix must be a regular file")
-        total = 0
-        digest = hashlib.sha256()
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            total += len(chunk)
-            if total > 16 * 1024 * 1024 * 1024:
-                raise ValueError("captured matrix exceeds the sandbox input limit")
-            digest.update(chunk)
+    with NamedTemporaryFile(dir=store.root) as snapshot:
+        for chunk in _bound_chunks(
+            binding.response_matrix, root, max_bytes=16 * 1024 * 1024 * 1024
+        ):
             snapshot.write(chunk)
-        if digest.hexdigest() != matrix_digest:
-            raise ValueError("captured matrix digest mismatch")
         snapshot.flush()
         matrix = store.ref(
             store.put_file(
