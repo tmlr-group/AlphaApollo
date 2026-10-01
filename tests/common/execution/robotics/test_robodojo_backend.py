@@ -347,7 +347,7 @@ class RPCClient:
     path = tmp_path / "hybrid_rollout/robodojo/robodojo_server/protocol.py"
     path.parent.mkdir(parents=True)
     path.write_bytes(source)
-    monkeypatch.setattr(robodojo, "_PROTOCOL_SHA256", hashlib.sha256(source).hexdigest())
+    monkeypatch.setattr(robodojo.rpc, "_PROTOCOL_SHA256", hashlib.sha256(source).hexdigest())
     connect_budgets = []
     create_connection = socket.create_connection
 
@@ -384,3 +384,40 @@ class RPCClient:
             thread.join(timeout=3)
             client.close()
             peer.close()
+
+
+def test_external_panel_worker_preserves_native_rpc_compatibility(tmp_path):
+    from dataclasses import replace
+
+    from alphaapollo.common.execution.robotics.backends.robodojo.contracts import PROTOCOL
+
+    class PanelRPC(NativeRPC):
+        def request(self, op, **kwargs):
+            reply = super().request(op, **kwargs)
+            if op == "metadata":
+                reply["max_episode_steps"] = 1050
+            if op == "reset":
+                reply["metadata"]["evaluation_case"] = {
+                    "case_id": "external-case",
+                    "panel_sha256": "a" * 64,
+                }
+            return reply
+
+    rpc = PanelRPC()
+    value = replace(
+        task(),
+        backend_metadata={
+            "native_task": "build_tower",
+            "protocol": PROTOCOL,
+            "max_episode_steps": 1050,
+            "case": {"case_id": "external-case"},
+            "panel_sha256": "a" * 64,
+        },
+    )
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "artifacts"))
+    try:
+        result = backend.reset(value, EpisodeResetContext("external", 3, 7))
+        assert result.observation.state["instruction"] == "build the tower"
+        assert any(op == "reset" for op, _ in rpc.calls)
+    finally:
+        backend.close()

@@ -25,6 +25,9 @@ from alphaapollo.common.execution.robotics.sources import source
         "robocasa",
         "robosuite",
         "vla-evaluation-harness",
+        "robodojo",
+        "gpt-as-policy",
+        "robodojo-openpi",
     ],
 )
 def test_explicit_source_root_is_lazy_and_never_falls_back(monkeypatch, tmp_path, name):
@@ -160,3 +163,22 @@ def test_runtime_build_and_metadata_select_the_same_versions():
     recipe = (root / "third_party/vla-evaluation-harness/docker/Dockerfile.robocasa365").read_text()
     for argument, revision in containers.CATALOG["robocasa"]["pins"].items():
         assert f"ARG {argument}={revision}" in recipe
+
+
+def test_robodojo_public_imports_preserve_identity_and_shared_pins():
+    from alphaapollo.common.execution.robotics.backends import robodojo, robodojo_protocol
+    from alphaapollo.common.execution.robotics.backends.robodojo import (
+        adapter,
+        contracts,
+        rpc,
+        runtime,
+    )
+    from alphaapollo.common.execution.robotics.sources import VERSIONS
+
+    assert robodojo.RoboDojoBackend is adapter.RoboDojoBackend
+    assert robodojo.connect_robodojo is rpc.connect_robodojo
+    assert robodojo_protocol.native_panel is runtime.native_panel
+    assert robodojo_protocol.validate_robodojo_task is contracts.validate_robodojo_task
+    assert contracts.ROBODOJO_REVISION == VERSIONS["robodojo"]
+    assert contracts.GPT_AS_POLICY_REVISION == VERSIONS["gpt-as-policy"]
+    assert contracts.OPENPI_REVISION == VERSIONS["robodojo-openpi"]

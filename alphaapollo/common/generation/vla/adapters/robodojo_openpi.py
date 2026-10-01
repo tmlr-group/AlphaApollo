@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image
 
 from alphaapollo.common.execution.robotics import RobotAction, RobotImageOrientation
-from alphaapollo.common.execution.robotics.backends.robodojo_protocol import ACTION_LAYOUT
+from alphaapollo.common.execution.robotics.backends.robodojo.contracts import ACTION_LAYOUT
 from alphaapollo.common.generation.vla.result import VLAResult
 
 ROBODOJO_POLICY_CONFIG = "pi05_base_aloha_full_sim_arx-x5_seed_0"
@@ -65,7 +65,7 @@ def connect_robodojo_policy(*, host: str, port: int, startup_timeout_s: float):
                         max_size=None,
                         open_timeout=remaining(),
                         # Native inference blocks the server event loop during
-                        # first JAX compilation. AgenticVLAProvider owns its deadline.
+                        # first JAX compilation. RoboDojoPolicy owns its deadline.
                         ping_timeout=None,
                     )
                 except ConnectionRefusedError:

@@ -7,13 +7,13 @@ import ast
 import json
 from pathlib import Path
 
-from alphaapollo.common.execution.robotics.backends.robodojo_protocol import (
+from alphaapollo.common.execution.robotics.backends.robodojo.contracts import (
     GPT_AS_POLICY_REVISION,
     PROTOCOL,
     ROBODOJO_REVISION,
     TASK_HORIZONS,
-    native_panel,
 )
+from alphaapollo.common.execution.robotics.backends.robodojo.runtime import native_panel
 from alphaapollo.data_preprocess.core import (
     BuildRequest,
     ExistingPolicy,

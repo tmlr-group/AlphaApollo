@@ -1,0 +1,175 @@
+"""RobotBackend over one fresh RoboDojo worker, with no motion replay."""
+
+from alphaapollo.common.execution.robotics.schemas import (
+    EpisodeResetContext,
+    RobotEpisodeStatus,
+    RobotResetResult,
+    RobotTask,
+)
+
+from .contracts import PROTOCOL, ROBODOJO_REVISION
+from .control import Control
+from .observation import Observation
+from .rpc import _PROTOCOL_SHA256
+
+
+class RoboDojoBackend(Control, Observation):
+    def __init__(self, *, client, artifact_store, expected_harness_revision=None):
+        self._expected_harness_revision = expected_harness_revision
+        self._client = client
+        self._store = artifact_store
+        self._episode_id = None
+        self._reset_attempted = False
+        self._closed = False
+        self._poisoned = False
+        self._observation = None
+        self._status = RobotEpisodeStatus(False, False, None, None, 0)
+        self._source = None
+        self._finished = False
+
+    def _request(self, op, **args):
+        if self._closed or self._poisoned:
+            raise RuntimeError("RoboDojo connection closed or uncertain; motion cannot be replayed")
+        try:
+            return self._client.request(op, **args)
+        except BaseException:
+            self._poisoned = True
+            self._client.close()
+            raise
+
+    def _active_request(self, op, **args):
+        if self._episode_id is None:
+            raise RuntimeError("RoboDojo episode has not reset")
+        return self._request(op, episode_id=self._episode_id, step_id=self.steps_used, **args)
+
+    def reset(self, task: RobotTask, context: EpisodeResetContext) -> RobotResetResult:
+        if self._reset_attempted:
+            raise RuntimeError(
+                "RoboDojo requires a fresh worker for each episode; reset cannot repeat"
+            )
+        if task.benchmark != "robodojo" or task.environment_version != ROBODOJO_REVISION:
+            raise ValueError("RoboDojo task must declare the pinned benchmark/environment revision")
+        native_task = task.backend_metadata.get("native_task")
+        if not isinstance(native_task, str) or not native_task.strip():
+            raise ValueError("RoboDojo task.backend_metadata.native_task is required")
+        self._reset_attempted = True
+        try:
+            meta = self._request("metadata")
+            expected = {
+                "simulator": "RoboDojo",
+                "robot_adapter": "dual_arx_x5",
+                "action_dim": 14,
+                "action_horizon": 50,
+                "frame": "environment_origin",
+                "gripper_semantics": "continuous_0_closed_1_open",
+                "task": native_task,
+            }
+            if any(meta.get(k) != v for k, v in expected.items()):
+                raise ValueError("RoboDojo worker task/embodiment metadata does not match")
+            evaluated = task.backend_metadata.get("protocol") == PROTOCOL
+            if (
+                self._expected_harness_revision is not None
+                and meta.get("harness_revision") != self._expected_harness_revision
+            ):
+                raise ValueError(
+                    "RoboDojo evaluation requires the Apollo harness worker; update worker_command"
+                )
+            if (
+                evaluated
+                and meta.get("max_episode_steps") != task.backend_metadata["max_episode_steps"]
+            ):
+                raise ValueError("RoboDojo native horizon differs from the prepared catalog")
+            reply = self._request(
+                "reset",
+                seed=context.initial_state_index,
+                source="student",
+                policy_version="apollo-diagnostic",
+            )
+            self._episode_id = reply["episode_id"]
+            if (
+                not isinstance(self._episode_id, str)
+                or not self._episode_id
+                or reply["step_id"] != 0
+            ):
+                raise ValueError("Invalid RoboDojo reset identity")
+            reset_meta = reply["metadata"]
+            if (
+                reset_meta.get("eval_seed") != context.simulator_seed
+                or reset_meta.get("layout_id") != context.initial_state_index
+            ):
+                raise ValueError("RoboDojo eval_seed/layout_id differs from the prepared task")
+            raw = self._active_request("teacher_observation")
+            if not isinstance(raw["instruction"], str) or not raw["instruction"].strip():
+                raise ValueError("RoboDojo requires a native task instruction")
+            if raw["instruction"] != reply["instruction"] or (
+                not evaluated and raw["instruction"] != task.instruction
+            ):
+                raise ValueError("RoboDojo native instruction differs from the public task prompt")
+            if evaluated:
+                identity = reset_meta.get("evaluation_case", {})
+                if (
+                    identity.get("case_id") != task.backend_metadata["case"]["case_id"]
+                    or identity.get("panel_sha256") != task.backend_metadata["panel_sha256"]
+                ):
+                    raise ValueError("RoboDojo worker did not verify the prepared evaluation case")
+            self._source = "student"
+            self._observation = self._convert_observation(raw)
+            return RobotResetResult(
+                self._observation,
+                info={
+                    "native_reset": reply,
+                    "rpc_codec_sha256": _PROTOCOL_SHA256,
+                    "remote_source_revision_verified": False,
+                    "apollo_episode_id": context.episode_id,
+                },
+            )
+        except BaseException:
+            self._poisoned = True
+            self._client.close()
+            raise
+
+    def observe(self):
+        if self._observation is None or self._poisoned or self._closed:
+            raise RuntimeError("No valid RoboDojo observation")
+        return self._observation
+
+    def status(self):
+        if self._poisoned:
+            raise RuntimeError("RoboDojo state is uncertain; episode is invalid")
+        return self._status
+
+    @property
+    def steps_used(self):
+        return self._status.episode_steps_used
+
+    @property
+    def terminated(self):
+        return self._status.terminated
+
+    @property
+    def truncated(self):
+        return self._status.truncated
+
+    @property
+    def success(self):
+        return self._status.success
+
+    @property
+    def termination_reason(self):
+        return self._status.termination_reason
+
+    def close(self):
+        if self._closed:
+            return
+        try:
+            self.finish(reason="apollo_close")
+        finally:
+            self._closed = True
+            self._client.close()
+
+    def finish(self, *, reason):
+        if self._episode_id is not None and not self._poisoned and not self._finished:
+            result = self._active_request("finish_pilot", reason=reason)
+            self._finished = True
+            return result
+        return None

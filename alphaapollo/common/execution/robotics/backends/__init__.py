@@ -17,7 +17,10 @@ from alphaapollo.common.execution.robotics.backends.robocasa import (
     RoboCasaBackend,
     validate_robocasa_task,
 )
-from alphaapollo.common.execution.robotics.backends.robodojo import RoboDojoBackend
+from alphaapollo.common.execution.robotics.backends.robodojo import (
+    RoboDojoBackend,
+    validate_robodojo_task,
+)
 
 __all__ = [
     "EpisodeRecorder",
@@ -32,4 +35,5 @@ __all__ = [
     "RobotRpcTransport",
     "validate_libero_task",
     "validate_robocasa_task",
+    "validate_robodojo_task",
 ]

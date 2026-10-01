@@ -26,8 +26,8 @@ from typing import Any
 from alphaapollo.common.execution.robotics.backends import (
     validate_libero_task,
     validate_robocasa_task,
+    validate_robodojo_task,
 )
-from alphaapollo.common.execution.robotics.backends.robodojo_protocol import validate_robodojo_task
 from alphaapollo.reasoning.robotics import (
     EpisodeSpec,
     RoboticsEvaluator,

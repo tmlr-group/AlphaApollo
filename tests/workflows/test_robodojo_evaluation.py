@@ -16,15 +16,18 @@ from types import SimpleNamespace
 
 import pytest
 
+from alphaapollo.common.execution.robotics import services
+from alphaapollo.common.execution.robotics.backends.harness import REVISION
+from alphaapollo.common.execution.robotics.backends.robodojo import session as robodojo
 from alphaapollo.common.execution.robotics.backends.robodojo_protocol import (
     GENERALIZATION_TASKS,
     ROBODOJO_REVISION,
     TASK_HORIZONS,
 )
+from alphaapollo.common.generation.vla.serving import robodojo as serving
 from alphaapollo.data_preprocess import OutputFormat, read_records
 from alphaapollo.data_preprocess.robotics import prepare_robodojo
 from alphaapollo.reasoning.robotics.evaluator import FatalRoboticsEvaluationError
-from alphaapollo.workflows._robotics import robodojo
 from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
 from alphaapollo.workflows._robotics.resources import validate_composition_config
 from alphaapollo.workflows.config import ConfigError, compose_config_mapping
@@ -163,7 +166,11 @@ def peers(monkeypatch):
 
         def request(self, op, **kwargs):
             if op == "metadata":
-                return {**super().request(op, **kwargs), "max_episode_steps": 1050}
+                return {
+                    **super().request(op, **kwargs),
+                    "max_episode_steps": 1050,
+                    "harness_revision": REVISION,
+                }
             if op == "reset":
                 assert kwargs["seed"] == self.case["case"]["layout_id"]
                 if state.native_failure:
@@ -239,7 +246,7 @@ def peers(monkeypatch):
             return -15
 
     monkeypatch.setattr(
-        robodojo,
+        services,
         "subprocess",
         SimpleNamespace(
             Popen=Process,
@@ -254,9 +261,9 @@ def peers(monkeypatch):
             raise ProcessLookupError
         state.killed.append(pid)
 
-    monkeypatch.setattr(robodojo.os, "killpg", killpg)
+    monkeypatch.setattr(services.os, "killpg", killpg)
     monkeypatch.setattr(robodojo, "connect_robodojo", lambda **kw: state.workers[-1])
-    monkeypatch.setattr(robodojo, "connect_robodojo_policy", lambda **kw: state.policies[-1])
+    monkeypatch.setattr(serving, "connect_robodojo_policy", lambda **kw: state.policies[-1])
     return state
 
 
@@ -383,11 +390,9 @@ def test_cleanup_kills_descendant_when_launcher_exits_first(tmp_path):
     )
     try:
         assert process.stdout.readline().strip() == "ready"
-        runtime = object.__new__(robodojo.RoboDojoEvaluationRuntime)
-        runtime._backend = runtime._policy = runtime._provider = None
+        runtime = services.ManagedProcesses(shutdown_timeout_s=0.1)
         runtime._processes = [("worker", process)]
-        runtime.policy = {"shutdown_timeout_s": 0.1}
-        runtime._release()
+        runtime.close()
         # Waiting here exposes a live child instead of only checking its parent.
         import time
 
@@ -508,3 +513,28 @@ def test_operator_hybrid_recipe_uses_independent_config_and_shared_episode(prepa
         assert owned.checkpoint_identity_verified is False
         assert owned.backend_identity["type"] == "robodojo"
     assert closed == [True]
+
+
+def test_legacy_worker_is_rejected_before_native_reset(prepared, peers, monkeypatch):
+    original_connect = robodojo.connect_robodojo
+
+    def connect(**kwargs):
+        worker = original_connect(**kwargs)
+        request = worker.request
+
+        def legacy(op, **args):
+            reply = request(op, **args)
+            if op == "metadata":
+                reply.pop("harness_revision", None)
+            return reply
+
+        worker.request = legacy
+        return worker
+
+    monkeypatch.setattr(robodojo, "connect_robodojo", connect)
+    config = parse_run_config(prepared.raw)
+    report = run_robotics_evaluation(config)
+    assert report["coverage"]["invalid"] == 2
+    assert all(not any(op == "reset" for op, _ in worker.calls) for worker in peers.workers)
+    assert not peers.policies
+    assert all("Apollo harness worker" in json.dumps(row) for row in result_rows(config))

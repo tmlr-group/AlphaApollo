@@ -437,20 +437,6 @@ def _compose_resources(
     pi_configured_default, pi_runner_version = methods._probe_agent_runtime(
         method_spec if isinstance(method_spec, methods._AgentMethodSpec) else None
     )
-    if backend_resource.type == "robodojo" and spec.robodojo_services is not None:
-        from alphaapollo.workflows._robotics.robodojo import compose
-
-        assert spec.robodojo_services is not None
-        return compose(
-            config,
-            services=spec.robodojo_services,
-            root=root,
-            method_spec=method_spec,
-            verifier_specs=verifier_specs,
-            workflow_replica_index=workflow_replica_index,
-            pi_configured_default=pi_configured_default,
-            pi_runner_version=pi_runner_version,
-        )
     if config.driver.type == "fake":
         evaluation_method, method = methods._build_fake_evaluation_method(config.driver)
         backend_options = _thaw_json(backend_resource.options)
@@ -540,60 +526,121 @@ def _compose_resources(
         except BaseException:
             lifecycle_resources._shutdown_resources(owned)
             raise
-    adapter_identity, adapter_class = deployment_resources._openpi_adapter_for_benchmark(
-        config.evaluation_profile.benchmark
-    )
-    deployment = spec.deployment
-    assert deployment is not None
     owned: list[object] = []
+    finish_episode = None
     try:
-        api_key = deployment_resources._deployment_api_key(deployment)
-        managed = deployment_resources._start_managed_openpi(deployment)
-        if managed is not None:
-            owned.append(managed)
-        from alphaapollo.common.execution.workspace import ArtifactStore
-        from alphaapollo.common.generation.vla import OpenPIClientPolicy
-
-        policy_options: dict[str, Any] = {
-            "host": deployment.host,
-            "port": deployment.port,
-            "api_key": api_key,
-            "expected": deployment.expected,
-            # The client's own default accepts only the LIBERO fork pin; a
-            # RoboCasa deployment speaks the robocasa-benchmark fork, so the
-            # accepted set is the selected adapter's pin (which
-            # _openpi_deployment_spec already forced expected to match).
-            "accepted_source_revisions": (adapter_identity.openpi_source_revision,),
-            "startup_timeout_s": deployment.startup_timeout_s,
-            "infer_timeout_s": deployment.infer_timeout_s,
-        }
-        if managed is not None:
-            policy_options["startup_probe"] = managed.raise_if_exited
-        policy = OpenPIClientPolicy(
-            **policy_options,
-        )
-        owned.append(policy)
-        store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
-        adapter = adapter_class(policy=policy, load_artifact=store.get)
-        fatal_adapter = RunScopedVLAAdapter(adapter, close_policy=policy.close)
-        deployment_identity, verified = deployment_resources._resolved_openpi_identity(
-            policy, deployment, managed
-        )
-        if config.execution.scope == "formal" and not verified:
-            raise ConfigError(
-                "formal robotics evaluation requires a content-verified OpenPI checkpoint; "
-                "the current handshake reports checkpoint_identity_verified=false"
+        if spec.robodojo_services is not None:
+            from alphaapollo.common.execution.robotics.backends import harness
+            from alphaapollo.common.execution.robotics.backends.robodojo.contracts import (
+                ACTION_LAYOUT,
+                GPT_AS_POLICY_REVISION,
+                OPENPI_REVISION,
+                ROBODOJO_REVISION,
             )
-        backend_identity, backend_factory = _native_backend_binding(
-            config, backend_resource, artifact_store=store
-        )
-        if backend_resource.type == "robocasa":
-            from alphaapollo.common.execution.robotics.backends.harness import REVISION
-
-            # Preserve the deployment path's additional adapter provenance.
-            backend_identity.update(
-                adapter="harness", harness_revision=REVISION, diagnostic_only=True
+            from alphaapollo.common.execution.robotics.backends.robodojo.session import (
+                ManagedRoboDojoBackend,
             )
+            from alphaapollo.common.execution.workspace import ArtifactStore
+            from alphaapollo.common.generation.vla.serving.robodojo import RoboDojoPolicy
+            from alphaapollo.reasoning.robotics.robodojo import finalize_robodojo
+
+            worker, policy_options = spec.robodojo_services
+            store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
+            policy = RoboDojoPolicy(options=policy_options, load_artifact=store.get)
+            owned.append(policy)
+            backend = ManagedRoboDojoBackend(
+                worker=worker,
+                policy=policy,
+                root=root or config.output.directory,
+                artifact_root=config.environment.options["artifact_root"],
+                eval_seed=config.evaluation_profile.simulator_seed,
+            )
+            owned.append(backend)
+            backend_factory = lambda: backend  # noqa: E731
+            fatal_adapter = RunScopedVLAAdapter(policy, close_policy=policy.close_transport)
+            adapter_identity_dict = {
+                "type": "robodojo_native",
+                "action_layout": ACTION_LAYOUT.to_dict(),
+                "openpi_source_revision": OPENPI_REVISION,
+            }
+            deployment_identity = {
+                "type": "fresh_pair_per_episode",
+                "checkpoint_sha256": policy_options["checkpoint_sha256"],
+                "checkpoint_identity_verified": False,
+                "policy_rng_seed": 0,
+                "configuration_sha256": hashlib.sha256(
+                    json.dumps(
+                        {"worker": worker, "policy": policy_options}, sort_keys=True
+                    ).encode()
+                ).hexdigest(),
+            }
+            backend_identity = {
+                "type": "robodojo",
+                "adapter": "harness",
+                "harness_revision": harness.REVISION,
+                "benchmark_revision": ROBODOJO_REVISION,
+                "gpt_as_policy_revision": GPT_AS_POLICY_REVISION,
+                "panel_sha256": backend.panel["panel_sha256"],
+                "diagnostic_only": True,
+            }
+            verified = False
+
+            def finish_episode(result):
+                return finalize_robodojo(result, backend.finish_episode())
+        else:
+            adapter_identity, adapter_class = deployment_resources._openpi_adapter_for_benchmark(
+                config.evaluation_profile.benchmark
+            )
+            deployment = spec.deployment
+            assert deployment is not None
+            api_key = deployment_resources._deployment_api_key(deployment)
+            managed = deployment_resources._start_managed_openpi(deployment)
+            if managed is not None:
+                owned.append(managed)
+            from alphaapollo.common.execution.workspace import ArtifactStore
+            from alphaapollo.common.generation.vla import OpenPIClientPolicy
+
+            policy_options: dict[str, Any] = {
+                "host": deployment.host,
+                "port": deployment.port,
+                "api_key": api_key,
+                "expected": deployment.expected,
+                # The client's own default accepts only the LIBERO fork pin; a
+                # RoboCasa deployment speaks the robocasa-benchmark fork, so the
+                # accepted set is the selected adapter's pin (which
+                # _openpi_deployment_spec already forced expected to match).
+                "accepted_source_revisions": (adapter_identity.openpi_source_revision,),
+                "startup_timeout_s": deployment.startup_timeout_s,
+                "infer_timeout_s": deployment.infer_timeout_s,
+            }
+            if managed is not None:
+                policy_options["startup_probe"] = managed.raise_if_exited
+            policy = OpenPIClientPolicy(
+                **policy_options,
+            )
+            owned.append(policy)
+            store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
+            adapter = adapter_class(policy=policy, load_artifact=store.get)
+            fatal_adapter = RunScopedVLAAdapter(adapter, close_policy=policy.close)
+            deployment_identity, verified = deployment_resources._resolved_openpi_identity(
+                policy, deployment, managed
+            )
+            if config.execution.scope == "formal" and not verified:
+                raise ConfigError(
+                    "formal robotics evaluation requires a content-verified OpenPI checkpoint; "
+                    "the current handshake reports checkpoint_identity_verified=false"
+                )
+            backend_identity, backend_factory = _native_backend_binding(
+                config, backend_resource, artifact_store=store
+            )
+            if backend_resource.type == "robocasa":
+                from alphaapollo.common.execution.robotics.backends.harness import REVISION
+
+                # Preserve the deployment path's additional adapter provenance.
+                backend_identity.update(
+                    adapter="harness", harness_revision=REVISION, diagnostic_only=True
+                )
+            adapter_identity_dict = adapter_identity.to_dict()
 
         evaluation_method, method = methods._build_evaluation_method(
             config,
@@ -611,13 +658,14 @@ def _compose_resources(
         return RobotEvaluationResources(
             driver=evaluation_method,
             method=method,
-            adapter_identity=adapter_identity.to_dict(),
+            adapter_identity=adapter_identity_dict,
             deployment_identity=deployment_identity,
             backend_identity=backend_identity,
             checkpoint_identity_verified=verified,
             _backend_factory=backend_factory,
             _owned=owned,
             _fatal_adapter=fatal_adapter,
+            finish_episode=finish_episode,
         )
     except BaseException:
         lifecycle_resources._shutdown_resources(owned)
