@@ -1,5 +1,11 @@
 """Public preparation contracts for Apollo-Bio benchmark tasks."""
 
+from .build_evidence_snapshot import (
+    SNAPSHOT_PROVIDER,
+    SNAPSHOT_REVISION,
+    SnapshotRequest,
+    build_snapshot,
+)
 from .perturbhd import (
     PerturbHDCandidateIndex,
     PerturbHDEvaluatorBinding,
@@ -57,12 +63,16 @@ __all__ = [
     "PerturbHDTaskContract",
     "PreparedGeneDiscovery",
     "PreparedGeneDiscoveryInputs",
+    "SNAPSHOT_PROVIDER",
+    "SNAPSHOT_REVISION",
     "STATE_TAHOE_REVISION",
+    "SnapshotRequest",
     "StateDrugEvidence",
     "StateCompatibilityReport",
     "TASK_PACKAGE_SCHEMA_VERSION",
     "TAHOE_METADATA_SOURCE",
     "TaskPackage",
+    "build_snapshot",
     "check_state_compatibility",
     "load_gene_discovery_evidence",
     "prepare_gene_discovery_inputs",

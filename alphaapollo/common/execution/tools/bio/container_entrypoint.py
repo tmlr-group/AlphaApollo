@@ -182,6 +182,14 @@ def _register_packaged_operations() -> None:
             register(operation_id)(operation)
 
     try:
+        from retrieval_operation import OPERATIONS as retrieval_operations
+    except ImportError:
+        pass
+    else:
+        for operation_id, operation in retrieval_operations.items():
+            register(operation_id)(operation)
+
+    try:
         from response_matrix import inspect_matrix
     except ImportError:
         pass

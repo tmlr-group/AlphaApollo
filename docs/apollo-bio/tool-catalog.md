@@ -12,6 +12,52 @@ Apollo runs upstream libraries as fixed, task-bound backends. It does not expose
 
 Public tool IDs name biological tasks, not packages. The catalog keeps four decisions apart: task, backend, execution class, and replay profile. A package may add or replace a backend without changing the model request.
 
+## Phase-A engineering readiness (2026-10-01)
+
+Tracked by #507 and PR #590; owner: @ZYM66. These results cover the opt-in bundle,
+not registered evaluation grants. `Passed (constructed)` is execution evidence,
+not admission of a biological task or proof of scientific understanding.
+
+Supplemental result: an [experimental local-Codex/remote-Harness check](local-codex-remote-check.md)
+subsequently completed all six real model-issued tool calls in 55.54 seconds.
+It used constructed inputs and an isolated transport prototype. A subsequent registered Pi session using DeepSeek completed all six tools on
+constructed inputs; see [the review validation record](tool-bundle-review-validation.md).
+The captured-task release gate remains separate from model execution.
+
+| Required tool | Native reference | Actual image | Two-run scientific replay | Captured task | Registered-session model gate | Release status |
+| --- | --- | --- | --- | --- | --- | --- |
+| `response_matrix_inspect` | Passed (constructed) | Passed | Passed | Pending | Passed (DeepSeek/Pi; constructed) | Not ready |
+| `feature_lookup` | Passed (constructed) | Passed | Passed | Pending | Passed (DeepSeek/Pi; constructed) | Not ready |
+| `anndata_qc` | Passed (constructed) | Passed | Passed | Pending | Passed (DeepSeek/Pi; constructed) | Not ready |
+| `differential_expression` | Passed (constructed) | Passed | Passed | Pending | Passed (DeepSeek/Pi; constructed) | Not ready |
+| `pathway_enrich` | Passed (constructed, same-run DE) | Passed | Passed | Pending | Passed (DeepSeek/Pi; constructed) | Not ready |
+| `bio_retrieve` | Passed (constructed); captured component evidence in #320 | Passed | Passed | Bundle capture pending | Passed (DeepSeek/Pi; constructed) | Not ready |
+
+Actual-image checks ran on a rootless Linux deployment at implementation revision
+`6f7270c1`: six tools executed twice, followed by direct NumPy/Scanpy/SciPy reference
+comparisons (numeric `rtol=1e-6`, `atol=1e-8`). The check passed in 34.71 seconds;
+an earlier run passed in 35.41 seconds. Both used explicitly constructed inputs.
+The test retains original observations/receipts/artifacts and writes `checks.json`.
+Reproduce with `tests/examples/bio/test_tool_bundle_real.py` and the instructions in
+[the Bio example README](../../examples/bio/README.md#build-and-verify-without-a-model).
+
+- Analysis image: `sha256:45bafc0c84f13f194b2f8c26520645fc8ec83e767b51f1b49518b27335fa7732`.
+- Retrieval image: `sha256:1280067a8a05cbefec589c00947baeb94143f6a5dd9243e4b468d49275bf442b`.
+- Deployment: isolated Podman 5.8.0, matching crun/conmon, file locking, unchanged
+  networkless sandbox profile. No containers remained after the first acceptance run.
+- A real-model attempt discovered all six MCP tools, but the provider rejected
+  inference because the configured account's credits were exhausted. No scientific
+  tool call ran in that attempt. Alternative authentication was deferred by the user.
+  A later registered DeepSeek/Pi run passed on constructed inputs.
+- Existing STATE captures were located, but no complete admitted bundle with matching
+  manifest, expression gene axis and pathway reference was established. Constructed
+  bytes are not substituted for that gate. `BIO_TOOL_BUNDLE_CONFIG` supports a later capture.
+
+Phases B–F remain deferred under @ZYM66: each needs a task, accepted source/reference,
+recipe, dependency/license disposition, and its own evidence before implementation.
+Chemistry remains outside the six-tool first-release requirement. The research-protocol
+lane is separate; neither this table nor a tool execution grants scored evaluation use.
+
 ## 1. Upstream capability review
 
 - [Scanpy](https://github.com/scverse/scanpy) exposes APIs for preprocessing, QC, dimensionality reduction, neighborhood graphs, Leiden clustering, marker discovery, gene-set scoring, label ingestion, PAGA, and diffusion pseudotime. Its official [tool API](https://scanpy.readthedocs.io/en/latest/api/tools.html) defines the main deterministic backend reference.
@@ -335,6 +381,7 @@ A publishable tool call lets replay reconstruct the visible request, bound profi
 | --- | --- | --- | --- |
 | Foundation | prove a VC response is readable and obtain first biological evidence | `response_matrix_inspect`, `feature_lookup`, `anndata_qc`, `differential_expression`, `pathway_enrich` | current `BIO-PR-11/21` scope |
 | Drug chemistry | inspect task-visible structures without response labels | `compound_profile`, `compound_similarity` | current canonical sandbox implementation |
+| Public retrieval | obtain cited published evidence for task-visible candidates | `bio_retrieve` | current canonical sandbox implementation |
 | State structure | reveal response substructure and perturbation similarity | `cell_state_embed`, `cell_state_cluster`, `marker_genes`, `gene_set_score`, `response_similarity` | `BIO-PR-24`, after foundation acceptance |
 | Biological interpretation | turn state structure into cell-level mechanisms | `cell_type_annotate`, `cell_composition_compare`, `trajectory_infer`, `gene_program_discover`, `cell_cell_communication`, `regulatory_network_infer` | `BIO-PR-25`; the task grants tools by need |
 | Probabilistic model | use one pinned scvi-tools model where deterministic analysis is insufficient | `latent_state_encode`, plus a task-bound `scvi_bayes` backend for `differential_expression` | `BIO-PR-23` concrete specialist adapter |
@@ -422,6 +469,7 @@ All request objects reject unknown fields. The `ToolSpec` owns the defaults show
 | `pathway_enrich` | convert DE genes into pathway-level evidence | `differential_expression_artifact_id: str`; `top_n: int = 10` in 1–100 | ordered pathway rows with candidate, direction, score, adjusted p-value, leading-edge genes and dispositions; pathway artifact ref |
 | `compound_profile` | derive label-free chemical evidence for frozen candidates | unique `candidate_ids: list[str]` of length 1–100 | ordered resolved/missing/invalid dispositions plus bounded RDKit descriptors and fixed fingerprint metadata |
 | `compound_similarity` | compare a query compound with frozen references | `query_candidate_id: str`; unique `reference_candidate_ids: list[str]` of length 1–100 | ordered dispositions and Morgan radius-2, 2,048-bit Tanimoto similarities |
+| `bio_retrieve` | obtain bounded, cited public context before choosing or revising perturbations | unique task-visible `candidate_ids: list[str]`; unique `evidence_kinds: list[str]`; `max_records_per_candidate: int = 5` in 1–20 | deterministically ordered cited records plus a `matched|no_match` disposition for every candidate/kind pair, retrieval scores, and bound snapshot/query digests |
 
 Each run binds `differential_expression` to one backend. The first production backend is `scanpy_wilcoxon`. Constructed DE fixtures serve as test inputs, not as another backend. A future `scvi_bayes` binding will use a pinned scvi-tools model. The output records the backend name; the model cannot choose it. `pathway_enrich` binds its measured-gene universe and gene-set snapshot. It cannot derive the universe from returned top-DE rows.
 
