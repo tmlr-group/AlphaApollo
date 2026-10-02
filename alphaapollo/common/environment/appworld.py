@@ -28,7 +28,7 @@ from alphaapollo.common.environment.base import (
     EnvironmentTransition,
 )
 
-APPWORLD_VERSION = "0.1.3.post1"
+APPWORLD_VERSION = "0.2.0.dev0"
 _MAX_ACTION_CHARS = 65_536
 _CODE_BLOCK = re.compile(r"```(?P<label>[^\n`]*)\n(?P<code>.*?)```", re.DOTALL)
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -86,6 +86,7 @@ class _AppWorldSidecar:
         self._base_url = ""
         self._task_id: str | None = None
         self._closed = False
+        self.version: str | None = None
 
     def start(self) -> None:
         if self._process is not None:
@@ -127,9 +128,18 @@ class _AppWorldSidecar:
                 )
             try:
                 self._request("GET", "/")
-                return
+                schema = self._request("GET", "/openapi.json")
+                version = schema.get("info", {}).get("version")
+                self.version = version
             except AppWorldSidecarError:
                 time.sleep(0.05)
+                continue
+            if self.version != APPWORLD_VERSION:
+                self.close()
+                raise AppWorldSidecarError(
+                    f"expected tested AppWorld {APPWORLD_VERSION}, found {self.version!r}"
+                )
+            return
         self.close()
         raise AppWorldSidecarError(
             f"AppWorld sidecar did not become ready within {self._startup_timeout_s:g}s"
@@ -143,8 +153,6 @@ class _AppWorldSidecar:
         seed: int | None,
         max_steps: int = 40,
     ) -> dict[str, Any]:
-        # v0.1.3.post1's server schema accidentally rejects an explicit
-        # ``minimal`` value, while its validated default is still minimal.
         output = self._request(
             "POST",
             "/initialize",
@@ -153,8 +161,9 @@ class _AppWorldSidecar:
                 "experiment_name": experiment_name,
                 "max_interactions": max_steps,
                 "raise_on_unsafe_syntax": True,
-                "null_patch_unsafe_execution": True,
+                "raise_on_unsafe_execution": True,
                 "load_ground_truth": True,
+                "ground_truth_mode": "minimal",
                 "raise_on_failure": True,
                 "random_seed": seed,
                 "timeout_seconds": int(self._request_timeout_s),
@@ -342,7 +351,7 @@ class AppWorldEnvironment(BaseEnvironment[str, str]):
             raw_observation=instruction.strip(),
             metadata={
                 "environment_name": "appworld",
-                "appworld_version": APPWORLD_VERSION,
+                "appworld_version": sidecar.version,
                 "task_id": self._task_id,
                 "split": self._split,
                 "max_steps": self.max_steps,
@@ -457,13 +466,15 @@ class AppWorldEnvironment(BaseEnvironment[str, str]):
                 environment_valid = False
                 reason = "internal_error"
         self._active = False
-        success = bool(evaluation.get("success", False))
+        success = evaluation.get("success", False)
+        if not isinstance(success, bool):
+            raise AppWorldSidecarError("AppWorld evaluation success must be a bool")
         passes = _safe_requirement_records(evaluation.get("passes"))
         failures = _safe_requirement_records(evaluation.get("failures"))
         num_tests = evaluation.get("num_tests")
         metadata: dict[str, Any] = {
             "environment_name": "appworld",
-            "appworld_version": APPWORLD_VERSION,
+            "appworld_version": self._sidecar.version if self._sidecar is not None else None,
             "task_id": self._task_id,
             "split": self._split,
             "step": self._steps,

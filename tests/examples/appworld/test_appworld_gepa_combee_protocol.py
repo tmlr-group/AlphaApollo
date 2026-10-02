@@ -23,7 +23,7 @@ def _data(root: Path) -> Path:
     splits = {"train": 90, "dev": 2, "test_normal": 4}
     manifest: dict[str, object] = {
         "schema_version": 1,
-        "appworld_version": "0.1.3.post1",
+        "appworld_version": "0.2.0.dev0",
         "seed": 0,
         "splits": {},
     }

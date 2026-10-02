@@ -26,7 +26,7 @@ def _payload(train_count: int = 90) -> dict[str, object]:
         ]
 
     return {
-        "appworld_version": "0.1.3.post1",
+        "appworld_version": "0.2.0.dev0",
         "splits": {
             "train": rows("train", train_count),
             "dev": rows("dev", 2),
@@ -55,7 +55,7 @@ def test_prepare_writes_ordered_splits_and_checksums(
     )
 
     manifest = json.loads(manifest_path.read_text())
-    assert manifest["appworld_version"] == "0.1.3.post1"
+    assert manifest["appworld_version"] == "0.2.0.dev0"
     assert manifest["seed"] == 11
     assert manifest["splits"]["train"]["count"] == 90
     train_path = manifest_path.parent / "train.jsonl"

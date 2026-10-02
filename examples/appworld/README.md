@@ -1,15 +1,20 @@
 # AppWorld
 
-AlphaApollo runs AppWorld in an isolated Python environment because the supported
-AppWorld release and AlphaApollo require incompatible Pydantic majors. AppWorld
-is never imported by the AlphaApollo process.
+AlphaApollo runs AppWorld in an isolated Python environment so its dependencies
+and mutable REPL/database state remain outside the AlphaApollo process. This
+adapter is tested against the upstream `0.2.0.dev0` development version and
+records the version reported by the actual sidecar; it rejects an untested
+version rather than publishing misleading provenance. AppWorld is never
+imported by the AlphaApollo process.
 
 Create the sidecar environment and install the official data outside this
 repository:
 
 ```bash
 python3.12 -m venv /absolute/path/appworld-venv
-/absolute/path/appworld-venv/bin/pip install 'appworld==0.1.3.post1'
+# Use the upstream 0.2 development checkout tested with this adapter.
+# Install that checkout into the isolated environment (not Apollo's environment).
+/absolute/path/appworld-venv/bin/pip install /absolute/path/appworld-source
 APPWORLD_ROOT=/absolute/path/appworld-root \
   /absolute/path/appworld-venv/bin/appworld install
 APPWORLD_ROOT=/absolute/path/appworld-root \
@@ -36,6 +41,26 @@ state, or experiment outputs.
 `environment.type: appworld` starts one official loopback-only environment
 server per episode. The isolation is intentional: AppWorld owns mutable global
 database and Python-REPL state, so AlphaApollo keeps episode concurrency at one.
+
+## Optional live integration check
+
+With an existing installation and data, run:
+
+```bash
+APOLLO_APPWORLD_TEST_ROOT=/absolute/path/appworld-root \
+APOLLO_APPWORLD_TEST_PYTHON=/absolute/path/appworld-venv/bin/python \
+  python -m pytest -q tests/common/environment/test_appworld_live.py
+```
+
+This checks two official train/dev tasks, cross-turn REPL state, completion,
+official scoring, and cleanup. It uses scripted public actions, not a model or
+reference solution, so passing checks certify the integration, not task-solving
+accuracy. Mutable experiment outputs live in fresh test directories; existing
+data is reused without downloading or overwriting another experiment.
+
+GEPA/ComBEE optimization belongs in AlphaHebe. The legacy matched-experiment
+scripts below remain on this draft branch pending extraction; their experiment
+results are not a prerequisite for accepting the Apollo AppWorld integration.
 
 ## Issue #423 matched experiment
 

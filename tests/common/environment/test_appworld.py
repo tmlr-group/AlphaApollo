@@ -11,6 +11,7 @@ import pytest
 
 from alphaapollo.common.environment import EnvironmentContext, available_environments
 from alphaapollo.common.environment.appworld import (
+    APPWORLD_VERSION,
     AppWorldEnvironment,
     AppWorldSidecarError,
     extract_python_action,
@@ -18,6 +19,8 @@ from alphaapollo.common.environment.appworld import (
 
 
 class _FakeSidecar:
+    version = APPWORLD_VERSION
+
     def __init__(
         self,
         *,
@@ -164,6 +167,17 @@ def test_step_limit_evaluates_a_failure(tmp_path: Path) -> None:
     assert transition.success is False
     assert transition.termination_reason == "max_steps"
     assert transition.metadata["split"] == "dev"
+
+
+def test_official_success_must_be_boolean(tmp_path: Path) -> None:
+    sidecar = _FakeSidecar(completed=[True], evaluation={"success": "false"})
+    environment = _environment(tmp_path, sidecar)
+    try:
+        environment.init(_context())
+        with pytest.raises(AppWorldSidecarError, match="success must be a bool"):
+            environment.step("print(1)")
+    finally:
+        environment.close()
 
 
 def test_sidecar_failure_is_terminal_internal_error(tmp_path: Path) -> None:
