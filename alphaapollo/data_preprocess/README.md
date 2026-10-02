@@ -27,7 +27,7 @@ sources by benchmark:
 - `bio/prepare_gene_discovery.py` owns Replogle/PerturbHD normalization and
   post-inference calibration; it does not start STATE, run an Agent workflow,
   or render results. Frozen STATE process execution lives in
-  `common/execution/bio/state.py`.
+  `common/execution/bio/state_inference.py`.
 
 ## Prepare AIME
 

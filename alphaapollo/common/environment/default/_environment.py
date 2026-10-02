@@ -31,7 +31,11 @@ from alphaapollo.common.environment.default.outcome import (
     _runtime_tool_metadata,
     _tool_validity,
 )
-from alphaapollo.common.environment.default.projection import FEEDBACK_MODES, FeedbackMode
+from alphaapollo.common.environment.default.projection import (
+    FEEDBACK_MODES,
+    MAX_OBSERVATION_STREAM_BYTES,
+    FeedbackMode,
+)
 from alphaapollo.common.execution import ToolError
 from alphaapollo.common.execution.workspace import WorkspaceLease, WorkspaceProvider
 from alphaapollo.common.grader import (
@@ -75,6 +79,7 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         workspace_provider: WorkspaceProvider | None = None,
         feedback_mode: FeedbackMode = "differentiated",
         grader_id: str | None = None,
+        max_observation_stream_bytes: int = MAX_OBSERVATION_STREAM_BYTES,
     ) -> None:
         if max_steps is not None and (
             isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1
@@ -98,6 +103,13 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             # its first terminal step that the grader does not exist, or that it
             # is environment-graded and has no offline verdict to give.
             require_offline_grader(grader_id)
+        if (
+            isinstance(max_observation_stream_bytes, bool)
+            or not isinstance(max_observation_stream_bytes, int)
+            or not 1 <= max_observation_stream_bytes <= 2 * 1024 * 1024
+        ):
+            raise ValueError("max_observation_stream_bytes must be between 1 and 2097152")
+        self._max_observation_stream_bytes = max_observation_stream_bytes
         self._tool_bridge = tool_bridge
         self._events = event_sink or NullEnvironmentEventSink()
         self._max_steps = max_steps
@@ -529,7 +541,10 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             if failure is not None:
                 error_stage, error_code = failure
         sanitized_payload, contamination_flags, _ = sanitize_capture_value(
-            result.observation_payload(feedback_mode=self._feedback_mode)
+            result.observation_payload(
+                feedback_mode=self._feedback_mode,
+                max_stream_bytes=self._max_observation_stream_bytes,
+            )
         )
         if not isinstance(sanitized_payload, dict):
             raise TypeError("sanitized tool observation payload must remain an object")

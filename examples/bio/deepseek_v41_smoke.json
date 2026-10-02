@@ -1,0 +1,28 @@
+{
+  "model_id": "deepseek-flash",
+  "model_name": "DeepSeek-V4.1-Flash",
+  "provider": "DeepSeek",
+  "agent": "pi",
+  "ranking": [
+    "G2",
+    "G1"
+  ],
+  "tool_calls": 1,
+  "artifact_ref_count": 2,
+  "termination_reason": "final",
+  "fixture": "constructed STATE effects; no GPU inference",
+  "artifact_hydration_verified": true,
+  "passed": true,
+  "high_level_2026_09_29": {
+    "entry": "run_agent_only.run",
+    "model": "deepseek-flash",
+    "agent": "pi",
+    "provider": "bio-deepseek",
+    "ranking": [
+      "G2",
+      "G1"
+    ],
+    "termination": "solution",
+    "passed": true
+  }
+}

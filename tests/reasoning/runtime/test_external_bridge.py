@@ -313,6 +313,37 @@ def test_raw_tool_result_feedback_changes_only_the_supplementary_field() -> None
     assert guided_payload == raw_payload
 
 
+@pytest.mark.parametrize("max_stream_bytes", [None, 64])
+@pytest.mark.parametrize("feedback", ["raw", "guided"])
+def test_stream_limit_and_recovery_feedback_are_independent(max_stream_bytes, feedback):
+    stdout = "diagnostic output\n" * 40
+    response = ToolBridgeResult(
+        request=ToolRequest(call_id="c1", tool_id="bash", arguments={"command": "false"}),
+        response=ToolResponse(call_id="c1", tool_id="bash", stdout=stdout, exit_code=2),
+        record=ToolCallRecord(tool_id="bash", exit_code=2),
+    )
+    result = _call(
+        FakeToolBridge([response]),
+        "bash",
+        {"command": "false"},
+        tool_ids=("bash",),
+        max_stream_bytes=max_stream_bytes,
+        tool_result_feedback=feedback,
+        failure_guidance={"bash": "Reduce the command output before retrying."}
+        if feedback == "guided"
+        else None,
+    )
+    payload = result.structuredContent
+    assert result.isError is True
+    assert payload["error"]["code"] == "nonzero_exit"
+    assert ("guidance" in payload) == (feedback == "guided")
+    if max_stream_bytes is None:
+        assert payload["stdout"] == stdout
+    else:
+        assert len(payload["stdout"].encode()) < len(stdout.encode())
+        assert "[stdout truncated:" in payload["stdout"]
+
+
 def test_the_catalog_decides_what_is_a_valid_call_not_the_protocol() -> None:
     # MCP-side schema validation is off on purpose, so a wrongly typed argument
     # and an unknown name both have to arrive and be rejected by our gateway.

@@ -7,10 +7,11 @@ import os
 from dataclasses import asdict
 from pathlib import Path
 
-import pandas as pd
 import pytest
 
 from alphaapollo.data_preprocess.bio import prepare_drug_perturbation_task
+
+pd = pytest.importorskip("pandas", reason="needs the optional bio extra")
 
 
 def _inputs(tmp_path: Path) -> tuple[Path, Path, Path]:

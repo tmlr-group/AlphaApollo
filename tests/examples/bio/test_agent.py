@@ -34,6 +34,51 @@ from examples.bio.agent import (
     ExternalAgentRankingProposer,
     build_bio_external_agent_runtime,
 )
+from examples.bio.prompts import BioPromptConfig
+
+
+def test_parallel_tool_evidence_uses_call_ids_not_result_order():
+    from alphaapollo.common.generation.base import SamplingOptions, ToolCall
+    from alphaapollo.reasoning.runtime.external_agent_runtime import (
+        ExternalEvent,
+        ExternalRunOutcome,
+        project_outcome,
+    )
+
+    calls = (
+        ToolCall(
+            id="analysis", name="response_analyze", arguments='{"response_artifact_id":"state"}'
+        ),
+        ToolCall(id="read", name="artifact_get", arguments='{"artifact_id":"binary"}'),
+    )
+    events = (
+        *(ExternalEvent(kind="tool_call", tool_call=call) for call in calls),
+        ExternalEvent(
+            kind="tool_result",
+            call_id="read",
+            tool_id="artifact_get",
+            content='{"error":"invalid_tool_input"}',
+            failed=True,
+        ),
+        ExternalEvent(
+            kind="tool_result",
+            call_id="analysis",
+            tool_id="response_analyze",
+            content=json.dumps({"stdout": '{"artifact":{"id":"verified-analysis"}}'}),
+        ),
+        ExternalEvent(kind="message", content="final"),
+    )
+    result = project_outcome(
+        AgentTask(task_id="parallel", system="test", prompt="test"),
+        ExternalRunOutcome(final_text="final", events=events),
+        agent="pi",
+        model="fixture",
+        sampling=SamplingOptions(temperature=0.0, max_tokens=10),
+    )
+    evidence = agent_runtime._tool_evidence(result)
+    assert evidence[0].artifact_refs == ("verified-analysis",)
+    assert evidence[1].artifact_refs == ()
+    assert json.loads(evidence[1].observation) == {"error": "invalid_tool_input"}
 
 
 def _executor(tmp_path: Path) -> BioScientificToolExecutor:
@@ -132,17 +177,45 @@ def test_external_bridge_declaration_uses_bio_entrypoint(tmp_path: Path) -> None
     assert declaration["args"][declaration["args"].index("--max-tool-calls") + 1] == "4"
 
 
+def test_bio_unlimited_tools_preserve_all_result_rows(tmp_path: Path) -> None:
+    memory = pytest.importorskip("mcp.shared.memory")
+    executor = _executor(tmp_path)
+    store = executor._store
+    rows = [{"candidate_id": f"G{i // 100}", "gene": f"feature{i}"} for i in range(2500)]
+    ref = store.ref(
+        store.put(
+            json.dumps({"data": {"rows": rows}}).encode(),
+            type_="application/json",
+            created_by="constructed-test",
+        )
+    )
+    executor.grant_artifact(ref)
+    server, bridge = build_bio_mcp_server(executor, tool_ids=("artifact_get",))
+
+    async def exercise():
+        async with memory.create_connected_server_and_client_session(server) as client:
+            for _ in range(20):
+                result = await client.call_tool("artifact_get", {"artifact_id": ref.id})
+                assert not result.isError
+                content = json.loads(result.structuredContent["stdout"])["content"]
+                assert content["data"]["rows"] == rows
+
+    try:
+        anyio.run(exercise)
+    finally:
+        bridge.close()
+
+
 def test_runtime_builder_uses_registered_external_agent_session(
     monkeypatch, tmp_path: Path
 ) -> None:
     captured: dict[str, Any] = {}
-    session = FakeExternalSession(answer="done")
 
     def factory(agent: str, options: dict[str, Any]):
         captured.update(agent=agent, options=options)
-        return lambda: session
+        return lambda: FakeExternalSession(answer="done")
 
-    monkeypatch.setattr(agent_runtime, "registered_session_factory", factory)
+    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.session_factory", factory)
     runtime = build_bio_external_agent_runtime(
         agent="pi",
         model="test-model",
@@ -228,7 +301,7 @@ def test_runtime_builder_supports_codex_via_pi_with_exclusive_bio_tools(
         captured.update(agent=agent, options=options)
         return lambda: FakeExternalSession(answer="done")
 
-    monkeypatch.setattr(agent_runtime, "registered_session_factory", factory)
+    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.session_factory", factory)
     runtime = build_bio_external_agent_runtime(
         agent="codex_via_pi",
         model="gpt-5.4-mini",
@@ -242,7 +315,19 @@ def test_runtime_builder_supports_codex_via_pi_with_exclusive_bio_tools(
     assert captured["options"]["tool_mode"] == "no_builtin"
 
 
-def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "tool_result",
+    [
+        {"artifact": {"id": "response-ref"}, "effects": {"G1": 0.1, "G2": 0.9}},
+        {
+            "artifacts": [{"id": "response-ref"}, {"id": "cells-ref"}],
+            "stdout": '{"result":{"effects":{"G1":0.1,"G2":0.9}}}',
+        },
+    ],
+)
+def test_external_agent_proposer_returns_coordinator_owned_revision(
+    tmp_path: Path, tool_result: dict
+) -> None:
     answer = json.dumps({"ranking": ["G2", "G1"], "rationale": "STATE favors G2"})
     sessions: list[FakeExternalSession] = []
 
@@ -252,7 +337,7 @@ def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Pa
             reasoning="Call STATE, inspect effects, then revise the ranking.",
             tool_id="state_predict",
             tool_arguments={"candidate_ids": ["G1", "G2"]},
-            tool_result=json.dumps({"effects": {"G1": 0.1, "G2": 0.9}}),
+            tool_result=json.dumps(tool_result),
         )
         sessions.append(session)
         return session
@@ -288,9 +373,121 @@ def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Pa
     assert proposal.strategy_id == "seed-r1"
     assert proposal.parent_id == "seed"
     assert proposal.ranking == ("G2", "G1")
-    assert proposal.state_evidence_refs == ("state-artifact",)
+    assert proposal.state_evidence_refs[:2] == ("state-artifact", "response-ref")
+    if "artifacts" in tool_result:
+        assert proposal.state_evidence_refs[-1] == "cells-ref"
     assert ":propose-ranking:iteration-1" in sessions[0].calls[0]
     assert sessions[0].calls and sessions[0].closed is True
+
+
+def test_yaml_prompts_reach_the_external_agent(tmp_path: Path) -> None:
+    import yaml
+
+    path = tmp_path / "prompts.yaml"
+    path.write_text(
+        "system: Custom scientist role\n"
+        "evidence_only_instruction: Compare boundary uncertainty before allocating.\n"
+        "adaptive_tool_instruction: Choose a batch using the configured budget.\n"
+    )
+    prompts = BioPromptConfig.from_mapping(yaml.safe_load(path.read_text()))
+    tasks = []
+
+    class CaptureSession(FakeExternalSession):
+        def run(self, task, *, workspace):
+            tasks.append(task)
+            return super().run(task, workspace=workspace)
+
+    runtime = ExternalAgentRuntime(
+        lambda: CaptureSession(
+            answer='{"ranking":["G1","G2"],"rationale":"keep the boundary"}',
+            tool_id="state_predict",
+        ),
+        agent="fake-scientist",
+        model="fake-model",
+        workspace_root=tmp_path,
+    )
+    proposer = ExternalAgentRankingProposer(
+        runtime,
+        candidates=("G1", "G2"),
+        prompts=prompts,
+        task_context={
+            "feedback_mode": "evidence_only",
+            "tool_policy": prompts.adaptive_tool_instruction,
+        },
+    )
+    try:
+        proposer(
+            ProposalContext(
+                accepted_head=RankingStrategy(
+                    strategy_id="seed",
+                    ranking=("G1", "G2"),
+                    revision=0,
+                )
+            )
+        )
+    finally:
+        runtime.close()
+    assert tasks[0].system == "Custom scientist role"
+    assert "Compare boundary uncertainty before allocating." in tasks[0].prompt
+    assert "Choose a batch using the configured budget." in tasks[0].prompt
+    assert "The aggregate metric is meaningful only" not in tasks[0].prompt
+
+
+@pytest.mark.parametrize(
+    "refs,tool_id,error",
+    [
+        (["scout"], None, None),
+        (["analysis"], "response_analyze", None),
+        ([], None, "must cite"),
+        (["invented"], None, "unavailable artifacts"),
+        (["analysis"], "not_granted", "unavailable artifacts"),
+        (["scout", "scout"], None, "invalid schema"),
+    ],
+)
+def test_proposal_citations_are_bound_to_visible_evidence(tmp_path, refs, tool_id, error):
+    traces = []
+    tasks = []
+
+    class CaptureSession(FakeExternalSession):
+        def run(self, task, *, workspace):
+            tasks.append(task)
+            return super().run(task, workspace=workspace)
+
+    runtime = ExternalAgentRuntime(
+        lambda: CaptureSession(
+            answer=json.dumps(
+                {"ranking": ["G1", "G2"], "rationale": "retain order", "evidence_refs": refs}
+            ),
+            tool_id=tool_id,
+            tool_result=json.dumps({"artifact": {"id": "analysis"}}),
+        ),
+        agent="fake-scientist",
+        model="fake-model",
+        workspace_root=tmp_path,
+    )
+    proposer = ExternalAgentRankingProposer(
+        runtime,
+        candidates=("G1", "G2"),
+        tool_ids=("response_analyze",),
+        require_tool_use=False,
+        require_evidence_refs=True,
+        trace_sink=traces.append,
+    )
+    context = ProposalContext(
+        accepted_head=RankingStrategy(strategy_id="seed", ranking=("G1", "G2"), revision=0),
+        gold_free_artifact_refs=("scout",),
+    )
+    try:
+        if error:
+            with pytest.raises(ValueError, match=error):
+                proposer(context)
+            assert not traces
+        else:
+            proposer(context)
+            assert traces[0].cited_artifact_refs == tuple(refs)
+            assert "evidence_refs must be a non-empty JSON array" in tasks[0].prompt
+    finally:
+        runtime.close()
 
 
 def test_external_agent_proposer_records_only_granted_tool_evidence(
@@ -360,3 +557,76 @@ def test_external_agent_top_k_is_completed_from_the_accepted_head(tmp_path: Path
 
     assert proposal.ranking == ("G3", "G2", "G1")
     assert proposal.state_evidence_refs == ("state-ref",)
+
+
+@pytest.mark.parametrize("termination", ["final", "timeout"])
+def test_agent_audit_retains_full_observation_even_on_failure(tmp_path, termination):
+    observation = "evidence-row\n" * 3000
+    runtime = ExternalAgentRuntime(
+        lambda: FakeExternalSession(
+            answer='{"ranking":["G1","G2"],"rationale":"evidence"}',
+            tool_id="artifact_get",
+            tool_arguments={"artifact_id": "visible"},
+            tool_result=observation,
+            termination_reason=termination,
+        ),
+        agent="fake",
+        model="test-model",
+        workspace_root=tmp_path / "workspace",
+    )
+    audit = tmp_path / "audit"
+    proposer = ExternalAgentRankingProposer(
+        runtime,
+        candidates=("G1", "G2"),
+        tool_ids=("artifact_get",),
+        audit_directory=audit,
+    )
+    context = ProposalContext(
+        accepted_head=RankingStrategy(strategy_id="seed", ranking=("G1", "G2"), revision=0)
+    )
+    try:
+        if termination == "timeout":
+            with pytest.raises(RuntimeError, match="did not complete"):
+                proposer(context)
+        else:
+            proposer(context)
+    finally:
+        runtime.close()
+    saved = next(audit.glob("*.output.json")).read_text()
+    assert json.dumps(observation)[1:-1] in saved
+    assert json.loads(next(audit.glob("*.input.json")).read_text())["tools"] == ["artifact_get"]
+
+
+def test_bio_pi_disables_discovered_resources_but_keeps_explicit_bridge():
+    options = agent_runtime._bio_session_options(
+        agent="codex_via_pi",
+        bridge={"command": "python", "args": []},
+        supplied=None,
+    )
+    assert options["extra_args"] == (
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-context-files",
+    )
+    assert options["tool_mode"] == "no_builtin"
+    assert agent_runtime.BIO_BRIDGE_SERVER_NAME in options["mcp_servers"]
+
+
+def test_structured_final_rationale_is_lossless_and_does_not_change_ranking():
+    rationale = {
+        "basis": "signed cumulative score",
+        "scores": {"G2": 0.2},
+        "uncertainty": ["model bias", "limited cells"],
+    }
+    payload = {"ranking": ["G2", "G1"], "rationale": rationale}
+    for wrapped in (False, True):
+        parsed = agent_runtime._parse_proposal(
+            json.dumps({"solution": payload} if wrapped else payload), solution_only=wrapped
+        )
+        assert parsed.ranking == ("G2", "G1")
+        assert json.loads(parsed.rationale) == rationale
+    with pytest.raises(ValueError, match="invalid schema"):
+        agent_runtime._parse_proposal(json.dumps({"ranking": ["G2"], "rationale": {}}))
+    with pytest.raises(ValueError, match="invalid schema"):
+        agent_runtime._parse_proposal(json.dumps({"ranking": ["G2", "G2"], "rationale": rationale}))

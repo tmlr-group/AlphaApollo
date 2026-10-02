@@ -14,6 +14,7 @@ from mcp import types
 from mcp.server.lowlevel import Server
 
 from alphaapollo.common.environment.default.environment import ToolBridge
+from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
 from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
     TOOL_RESULT_FEEDBACK_MODES,
@@ -59,6 +60,7 @@ def build_mcp_server(
     failure_guidance: Mapping[str, str] | None = None,
     tool_result_feedback: str = "guided",
     name: str = "alphaapollo",
+    max_stream_bytes: int | None = MAX_OBSERVATION_STREAM_BYTES,
 ) -> Server:
     """Build an MCP server that dispatches selected canonical tools."""
 
@@ -133,7 +135,13 @@ def build_mcp_server(
         result = await _dispatch_in_worker(
             server.request_context.lifespan_context, bridge, action, context
         )
-        payload = result.observation_payload()
+        # Environment bridges already own serialization. Preserve their no-arg
+        # contract unless this server explicitly selects a stream limit.
+        payload = (
+            result.observation_payload()
+            if max_stream_bytes == MAX_OBSERVATION_STREAM_BYTES
+            else result.observation_payload(max_stream_bytes=max_stream_bytes)
+        )
         guidance = (
             _failure_guidance(payload, tool_id, guidance_by_id)
             if tool_result_feedback == "guided"

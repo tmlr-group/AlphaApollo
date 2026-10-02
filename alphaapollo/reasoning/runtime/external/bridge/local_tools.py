@@ -121,7 +121,6 @@ def build_tool_bridge(
 def tool_specs(tool_ids: Sequence[str]) -> tuple[ToolSpec, ...]:
     """Resolve built-ins and every public Math tool through one catalog."""
 
-    from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
+    from alphaapollo.reasoning.runtime.external.bridge.mcp_config import resolve_bridge_tool_specs
 
-    catalog = ToolCatalog((*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS))
-    return tuple(catalog.get(tool_id) for tool_id in tool_ids)
+    return resolve_bridge_tool_specs(tool_ids)
