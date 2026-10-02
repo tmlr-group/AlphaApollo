@@ -142,6 +142,79 @@ def test_workflow_validates_both_sources_of_merged_robotics_tool_grants(
         validate_composition_config(parse_run_config(raw))
 
 
+def _tool_grants_raw_config(tmp_path: Path, route: str, tools: list[str]) -> dict[str, Any]:
+    if route == "single-agent":
+        return _agent_raw_config(tmp_path, tools)
+    raw = _workflow_raw_config(tmp_path)
+    for runtime in raw["runtimes"].values():
+        runtime["options"]["tools"] = []
+    raw["workflow"]["roles"][1]["tools"] = tools if route == "workflow-role" else []
+    if route == "workflow-runtime":
+        raw["runtimes"]["executor"]["options"]["tools"] = tools
+    return raw
+
+
+@pytest.mark.parametrize("route", ["single-agent", "workflow-role", "workflow-runtime"])
+@pytest.mark.parametrize("benchmark", ["libero", "liberopro", "robocasa"])
+def test_body_control_capability_is_independent_of_orchestration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, benchmark: str
+) -> None:
+    raw = _tool_grants_raw_config(tmp_path, route, ["control_body", "finish"])
+    raw.pop("deployment")
+    raw["evaluation_profile"]["benchmark"] = benchmark
+    if benchmark == "robocasa":
+        raw["evaluation_profile"]["settling_steps"] = 0
+        raw["environment"]["options"]["backend"] = {
+            "type": "robocasa",
+            "options": {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"},
+        }
+    config = parse_run_config(raw)
+    if benchmark == "robocasa":
+        validate_composition_config(config)
+    else:
+
+        def unexpected_acquisition(*_args: object, **_kwargs: object) -> None:
+            pytest.fail("unsupported tools must fail before acquiring any run resources")
+
+        monkeypatch.setattr(resources_module, "_compose_resources", unexpected_acquisition)
+        with pytest.raises(ConfigError, match="control_body.*RoboCasa"):
+            resources_module.compose_robotics_evaluation_resources(config)
+
+
+@pytest.mark.parametrize("route", ["single-agent", "workflow-role", "workflow-runtime"])
+@pytest.mark.parametrize(
+    ("tools", "options", "error"),
+    [
+        (["vla_act", "finish"], {}, "vla_act requires deployment or policy"),
+        (["finish"], {"max_vla_actions": 5}, "max_vla_actions requires deployment or policy"),
+        (["segment", "finish"], {}, "requires driver.options.perception"),
+        (
+            ["finish"],
+            {"perception": {"type": "fake", "options": {}}},
+            "no perception tool is granted",
+        ),
+    ],
+)
+def test_agent_capability_dependencies_fail_before_resource_acquisition(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    tools: list[str],
+    options: dict[str, Any],
+    error: str,
+) -> None:
+    raw = _tool_grants_raw_config(tmp_path, route, tools)
+    raw.pop("deployment")
+    raw["driver"]["options"].update(options)
+
+    def unexpected_acquisition(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("invalid capabilities must fail before acquiring any run resources")
+
+    monkeypatch.setattr(resources_module, "_compose_resources", unexpected_acquisition)
+    with pytest.raises(ConfigError, match=error):
+        resources_module.compose_robotics_evaluation_resources(parse_run_config(raw))
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

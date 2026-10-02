@@ -53,13 +53,21 @@ _PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
 
 
 @dataclass(frozen=True, slots=True)
+class _AgentCapabilities:
+    """Robot tool bindings shared by single-Agent and Workflow execution."""
+
+    tool_ids: tuple[str, ...]
+    perception: providers._PerceptionSpec | None
+    arm_names: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class _AgentMethodSpec:
     runtime_spec: runtime_resources._ResolvedRuntime
     system_prompt: str
     max_vla_actions: int
     tool_timeout_s: int | float | None
-    tool_ids: tuple[str, ...]
-    perception: providers._PerceptionSpec | None
+    capabilities: _AgentCapabilities
     pi_configured_default: bool
     vla_review: bool
     # None preserves the omitted identity field; the runner uses upright.
@@ -81,8 +89,53 @@ class _WorkflowMethodSpec:
     max_turns: int
     max_vla_actions: int
     tool_timeout_s: int | float | None
-    tool_ids: tuple[str, ...]
-    perception: providers._PerceptionSpec | None
+    capabilities: _AgentCapabilities
+
+
+def _resolve_agent_capabilities(
+    config: RoboticsRunConfig, tools: Sequence[str], *, where: str
+) -> _AgentCapabilities:
+    """Resolve robot capabilities after grants are known and before acquiring resources."""
+
+    assert config.driver is not None and config.evaluation_profile is not None
+    try:
+        granted = validate_evaluation_tool_ids(tools)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{where} is invalid: {exc}") from exc
+    benchmark = config.evaluation_profile.benchmark
+    if "control_body" in granted and benchmark != "robocasa":
+        raise ConfigError("control_body currently requires the RoboCasa mobile-body backend")
+    if config.deployment is None and config.policy is None:
+        if "vla_act" in granted:
+            raise ConfigError("granting vla_act requires deployment or policy")
+        if "max_vla_actions" in config.driver.options:
+            raise ConfigError("driver.options.max_vla_actions requires deployment or policy")
+    perception = config.driver.options.get("perception")
+    granted_perception = sorted(set(granted).intersection(PERCEPTION_TOOL_IDS))
+    if granted_perception and perception is None:
+        raise ConfigError(
+            f"{where} grants {granted_perception}, which requires driver.options.perception"
+        )
+    if perception is not None and not granted_perception:
+        raise ConfigError(
+            "driver.options.perception is configured but no perception tool is granted; "
+            f"add one of {sorted(PERCEPTION_TOOL_IDS)} to {where} or remove the provider"
+        )
+    perception_spec = (
+        providers._perception_spec(
+            perception,
+            where="driver.options.perception",
+            require_model=True,
+            default_capabilities=PerceptionCapabilities(point_prompts=False),
+        )
+        if perception is not None
+        else None
+    )
+    return _AgentCapabilities(
+        tool_ids=granted,
+        perception=perception_spec,
+        arm_names=("left", "right") if benchmark == "robodojo" else (),
+    )
 
 
 def _agent_limits(options: Mapping[str, Any]) -> tuple[int, int | float | None]:
@@ -150,10 +203,10 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         raise ConfigError("robotics Agent runtime.type must be 'alphaapollo' or 'external'")
     runtime_spec = runtime_resources._validate_runtime_resource(runtime_name, runtime)
     tools = runtime_resources._configured_runtime_tools(runtime, where=f"runtime {runtime_name!r}")
-    try:
-        granted = validate_evaluation_tool_ids(tools)
-    except (TypeError, ValueError) as exc:
-        raise ConfigError(f"runtime {runtime_name!r}.options.tools is invalid: {exc}") from exc
+    capabilities = _resolve_agent_capabilities(
+        config, tools, where=f"runtime {runtime_name!r}.options.tools"
+    )
+    granted = capabilities.tool_ids
     driver_options, runtime, vla_review = _resolve_review_policy(driver_options, runtime, granted)
     if vla_review:
         max_vla_actions = driver_options["max_vla_actions"]
@@ -164,11 +217,6 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         raise ConfigError(
             "VLA review uses only current-episode history; remove cross-episode memory"
         )
-    # Perception is an Agent-method capability, not a shared evaluation
-    # service, so it is configured on the driver. Cross-check both directions
-    # here rather than at construction: a grant with no provider would
-    # otherwise fail at the first call, mid-episode.
-    perception = driver_options.get("perception")
     image_frame = driver_options.get("image_frame", "upright")
     if image_frame not in {"upright", "libero_policy"}:
         raise ConfigError("driver.options.image_frame must be 'upright' or 'libero_policy'")
@@ -184,35 +232,6 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         "finish",
     }:
         raise ConfigError("pixel-based tools require image_frame='upright'")
-    if config.deployment is None and config.policy is None and "vla_act" in granted:
-        raise ConfigError("granting vla_act requires deployment or policy")
-    if "control_body" in granted and config.evaluation_profile.benchmark != "robocasa":
-        raise ConfigError("control_body currently requires the RoboCasa mobile-body backend")
-    if config.deployment is None and config.policy is None and "max_vla_actions" in driver_options:
-        raise ConfigError("driver.options.max_vla_actions requires deployment or policy")
-    granted_perception = sorted(set(granted) & frozenset(PERCEPTION_TOOL_IDS))
-    if granted_perception and perception is None:
-        raise ConfigError(
-            f"runtime {runtime_name!r}.options.tools grants {granted_perception}, which "
-            "requires driver.options.perception"
-        )
-    if perception is not None:
-        if not granted_perception:
-            raise ConfigError(
-                "driver.options.perception is configured but no perception tool is granted; "
-                f"add one of {sorted(frozenset(PERCEPTION_TOOL_IDS))} to runtime "
-                f"{runtime_name!r}.options.tools or remove the provider"
-            )
-    perception_spec = (
-        providers._perception_spec(
-            perception,
-            where="driver.options.perception",
-            require_model=True,
-            default_capabilities=PerceptionCapabilities(point_prompts=False),
-        )
-        if perception is not None
-        else None
-    )
     configured_default = (
         runtime.type == "external"
         and runtime_resources._uses_pi_configured_default(runtime_options)
@@ -225,8 +244,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         system_prompt=driver_options["system_prompt"],
         max_vla_actions=max_vla_actions,
         tool_timeout_s=tool_timeout,
-        tool_ids=granted,
-        perception=perception_spec,
+        capabilities=capabilities,
         pi_configured_default=configured_default,
         vla_review=vla_review,
         image_frame=driver_options.get("image_frame"),
@@ -362,26 +380,8 @@ def _validate_robotics_workflow_options(
     tools = {
         tool for step in effective.config.steps for tool in effective.get_role(step.role).tools
     }
-    try:
-        granted = validate_evaluation_tool_ids(sorted(tools))
-    except (TypeError, ValueError) as exc:
-        raise ConfigError(f"Robotics Workflow tool grants are invalid: {exc}") from exc
-    perception = options.get("perception")
-    uses_perception = bool(set(granted).intersection(PERCEPTION_TOOL_IDS))
-    if uses_perception != (perception is not None):
-        raise ConfigError(
-            "Robotics Workflow perception grants and driver.options.perception "
-            "must be configured together"
-        )
-    perception_spec = (
-        providers._perception_spec(
-            perception,
-            where="driver.options.perception",
-            require_model=True,
-            default_capabilities=PerceptionCapabilities(point_prompts=False),
-        )
-        if perception is not None
-        else None
+    capabilities = _resolve_agent_capabilities(
+        config, sorted(tools), where="Robotics Workflow tool grants"
     )
     return _WorkflowMethodSpec(
         workflow=effective,
@@ -389,8 +389,7 @@ def _validate_robotics_workflow_options(
         max_turns=options["max_turns"],
         max_vla_actions=maximum,
         tool_timeout_s=tool_timeout,
-        tool_ids=granted,
-        perception=perception_spec,
+        capabilities=capabilities,
     )
 
 
@@ -564,8 +563,9 @@ def _build_agent_method(
     )
 
     runtime_max_turns = spec.runtime_max_turns
-    granted_tools = spec.tool_ids
-    perception_provider = spec.perception.build() if spec.perception is not None else None
+    capabilities = spec.capabilities
+    perception = capabilities.perception
+    perception_provider = perception.build() if perception is not None else None
     if perception_provider is not None:
         owned.append(perception_provider)
     bridge = RuntimeAgentEpisodeRunner(
@@ -580,14 +580,12 @@ def _build_agent_method(
         runtime_max_turns=runtime_max_turns,
         quarantine=None if adapter is None else adapter.quarantine,
         memory=build_robotics_episode_memory(config, root=root),
-        tool_ids=granted_tools,
+        tool_ids=capabilities.tool_ids,
         perception_provider=perception_provider,
-        perception_capabilities=(None if spec.perception is None else spec.perception.capabilities),
-        perception_provider_identity=(
-            None if spec.perception is None else spec.perception.identity()
-        ),
+        perception_capabilities=(None if perception is None else perception.capabilities),
+        perception_provider_identity=(None if perception is None else perception.identity()),
         vla_review=spec.vla_review,
-        arm_names=("left", "right") if profile.benchmark == "robodojo" else (),
+        arm_names=capabilities.arm_names,
     )
     # Same tuple the Environment publishes, so the schema the model is
     # given is the schema the handler enforces.
@@ -734,7 +732,7 @@ def _agent_method_identity(
         "runtime_type": runtime_resource.type,
         "model": runtime_options["model"],
         "system_prompt_digest": hashlib.sha256(spec.system_prompt.encode("utf-8")).hexdigest(),
-        "tools": list(spec.tool_ids),
+        "tools": list(spec.capabilities.tool_ids),
         "max_turns": spec.runtime_max_turns,
         "max_vla_actions": spec.max_vla_actions,
         "tool_timeout_s": spec.tool_timeout_s,
@@ -757,7 +755,7 @@ def _agent_method_identity(
         }
     if config.deployment is None and config.policy is None:
         method["max_vla_actions"] = None
-        if "control_arm" in spec.tool_ids:
+        if "control_arm" in spec.capabilities.tool_ids:
             method["policy_mode"] = "gpt_direct"
     if spec.image_frame is not None:
         method["image_frame"] = spec.image_frame
@@ -779,7 +777,8 @@ def _agent_method_identity(
     # only in which service answered are not the same method. Recorded
     # location- and credential-free: the endpoint says where the run
     # happened, not what it was.
-    perception_identity = spec.perception.identity() if spec.perception is not None else None
+    perception = spec.capabilities.perception
+    perception_identity = perception.identity() if perception is not None else None
     if perception_identity is not None:
         method["perception"] = perception_identity
     memory_identity = _robotics_memory_identity(config.memory)
@@ -810,8 +809,10 @@ def _build_robotics_workflow_method(
     profile = config.evaluation_profile
     assert profile is not None
     workflow = spec.workflow
-    tool_ids = spec.tool_ids
-    perception_provider = spec.perception.build() if spec.perception is not None else None
+    capabilities = spec.capabilities
+    tool_ids = capabilities.tool_ids
+    perception = capabilities.perception
+    perception_provider = perception.build() if perception is not None else None
     if perception_provider is not None:
         owned.append(perception_provider)
     session = WorkflowEpisodeSession(
@@ -829,10 +830,9 @@ def _build_robotics_workflow_method(
         memory=build_robotics_episode_memory(config, root=root),
         tool_ids=tool_ids,
         perception_provider=perception_provider,
-        perception_capabilities=(None if spec.perception is None else spec.perception.capabilities),
-        perception_provider_identity=(
-            None if spec.perception is None else spec.perception.identity()
-        ),
+        perception_capabilities=(None if perception is None else perception.capabilities),
+        perception_provider_identity=(None if perception is None else perception.identity()),
+        arm_names=capabilities.arm_names,
     )
     specs = {spec.tool_id: spec for spec in session.tool_specs()}
     runtimes: dict[str, Any] = {}
@@ -904,7 +904,7 @@ def _build_robotics_workflow_method(
         "tool_timeout_s": spec.tool_timeout_s,
         "tools": list(tool_ids),
     }
-    perception_identity = spec.perception.identity() if spec.perception is not None else None
+    perception_identity = perception.identity() if perception is not None else None
     if perception_identity is not None:
         method["perception"] = perception_identity
     memory_identity = _robotics_memory_identity(config.memory)

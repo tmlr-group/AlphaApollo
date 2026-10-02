@@ -127,7 +127,7 @@ def validate_config(config):
             raise ConfigError(
                 "RoboDojo does not support the single-arm reviewed VLA control method"
             )
-        unsupported = set(spec.tool_ids) - {
+        unsupported = set(spec.capabilities.tool_ids) - {
             "control_arm",
             "vla_act",
             "finish",

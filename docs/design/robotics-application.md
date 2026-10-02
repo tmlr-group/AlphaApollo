@@ -46,6 +46,15 @@ The old runners reject Robotics configuration; they do not forward execution. Fu
 
 A Workflow without `vla_act` needs no policy/deployment. Perception is selected through `driver.options.perception` and validated against tool grants. `control_arm` and VLA can share the same native RoboDojo episode. The migrated `robodojo_gpt_hybrid.yaml` additionally requires `APOLLO_ROBODOJO_TASK_ID`; `APOLLO_ROBODOJO_ROLLOUT_INDEX` defaults to zero.
 
+Single-Agent and Workflow methods resolve robot capabilities through the same
+`_resolve_agent_capabilities` function in `_robotics/methods.py`. It validates the
+effective grants, benchmark restrictions and provider dependencies before resource
+acquisition, and supplies both session builders with the tool IDs, perception
+specification and arm names used to specialize tool schemas. Workflow roles retain
+their individual tool subsets; changing orchestration does not grant a robot new
+capabilities. Reviewed-control and image-frame options remain single-Agent method
+contracts, and managed RoboDojo still rejects Workflow graphs.
+
 ## Persistence and compatibility
 
 Robotics emits its own `RoboticsRecord` envelope at result schema version 8. Its reader also accepts historical version 7 Robotics records with valid manifests, evidence and projections. Older envelopes cannot be used to bypass evidence validation. General `RunRecord` remains version 7 and retains historical ordinary-result reads. Configuration/digest changes invalidate incompatible resume identity rather than silently reusing a previous run.

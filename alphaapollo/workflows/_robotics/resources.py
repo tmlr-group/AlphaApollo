@@ -686,9 +686,7 @@ def _resolve_composition_config(config):
     verifiers = verifier_resources._resolve_verifier_specs(config)
     verifier_resources._fake_verifier_formats(verifiers)
     method = methods._validate_robotics_workflow_options(config, verifiers)
-    if "vla_act" in method.tool_ids and config.deployment is None and config.policy is None:
-        raise ConfigError("Workflow vla_act requires deployment or policy")
-    if "vla_act" not in method.tool_ids and config.policy is not None:
+    if "vla_act" not in method.capabilities.tool_ids and config.policy is not None:
         raise ConfigError("policy is configured but no Workflow stage grants vla_act")
     return replace(spec, method=method), verifiers
 
