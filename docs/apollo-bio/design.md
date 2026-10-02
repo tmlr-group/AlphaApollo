@@ -256,7 +256,7 @@ alphaapollo/
 │       │   ├── __init__.py                             [current]
 │       │   ├── evolution.py                            [current]  # revision/head/rollback/replay
 │       │   ├── schemas.py                              [current]  # shared public row identity
-│       │   ├── state.py                                [current]  # frozen STATE process execution
+│       │   ├── state_inference.py                      [current]  # frozen STATE process execution
 │       │   ├── strategy_evaluation.py                  [current]  # strategy → scientific tools
 │       │   ├── vc_baseline.py                          [current]  # deterministic VC-only ranking
 │       │   └── evaluation/                             [current]  # protected evaluation owner
@@ -272,11 +272,11 @@ alphaapollo/
 │           └── bio/
 │               ├── __init__.py                         [current]
 │               ├── mcp.py                              [current]  # optional stdio transport adapter
-│               ├── scientific.py                       [current]  # one catalog/dispatch authority
+│               ├── tool_executor.py                       [current]  # one catalog/dispatch authority
 │               ├── sandbox.py                          [BIO-PR-11] # isolated tool execution contract
 │               ├── vc.py                               [BIO-PR-11] # sandboxed STATE/VC predictor adapter
 │               ├── evidence.py                         [BIO-PR-11] # shared evidence rows/envelope
-│               ├── response_matrix.py                  [BIO-PR-11] # minimum matrix metadata tool
+│               ├── response_matrix_inspection.py                  [BIO-PR-11] # minimum matrix metadata tool
 │               ├── container_entrypoint.py             [BIO-PR-11] # fixed in-container operations
 │               ├── analysis.py                         [BIO-PR-21] # AnnData QC, DE, enrichment
 │               ├── retrieval.py                        [BIO-PR-22] # public Bio evidence retrieval
@@ -315,14 +315,14 @@ tests/
 ├── common/execution/bio/
 │   ├── evaluation/                                     [current]
 │   ├── test_evolution.py                               [current]
-│   ├── test_state.py                                   [current]
+│   ├── test_state_inference.py                                   [current]
 │   ├── test_strategy_evaluation.py                     [current]
 │   └── test_vc_baseline.py                             [current]
 ├── common/execution/tools/bio/
-│   ├── test_scientific.py                              [current]
+│   ├── test_tool_executor.py                              [current]
 │   ├── test_sandbox.py                                 [BIO-PR-11]
 │   ├── test_vc.py                                      [BIO-PR-11]
-│   ├── test_response_matrix.py                         [BIO-PR-11]
+│   ├── test_response_matrix_inspection.py                         [BIO-PR-11]
 │   ├── test_analysis.py                                [BIO-PR-21]
 │   ├── test_retrieval.py                               [BIO-PR-22]
 │   ├── test_specialist.py                              [BIO-PR-23]
@@ -519,7 +519,7 @@ not exposed as separate model tools.
 inspection tool. `BIO-PR-21/22/23` are owned by Yiming and build on that contract. Together they
 extend the existing catalog and executor; they do not introduce another MCP server, artifact store,
 dispatch path, candidate resolver, or ranking loop.
-`scientific.py` remains the single catalog/dispatch composition authority, while each planned module
+`tool_executor.py` remains the single catalog/dispatch composition authority, while each planned module
 owns its domain validation and backend adapter. No production dependency may be added without
 explicit approval; an optional dependency must stay behind the `bio` extra and must not be imported
 when its tool is not granted.
@@ -557,7 +557,7 @@ Canonical files:
 | `alphaapollo/common/execution/sandbox/` | add only generally reusable, reviewed copy-in/staging and Podman hardening primitives missing from current main |
 | `alphaapollo/common/execution/tools/bio/sandbox.py` | `BioSandboxToolBinding`, `BioSandboxRequest`, `BioSandboxReceipt`, and the fixed-binding `BioToolSandbox.execute` adapter |
 | `alphaapollo/common/execution/tools/bio/vc.py` | `SandboxedVCPredictor`: adapt the existing `state_predict` contract to sandboxed STATE/VC execution and validate the response manifest |
-| `alphaapollo/common/execution/tools/bio/response_matrix.py` | strict `response_matrix_inspect` request/result models and the matrix-dimension operation |
+| `alphaapollo/common/execution/tools/bio/response_matrix_inspection.py` | strict `response_matrix_inspect` request/result models and the matrix-dimension operation |
 | `alphaapollo/common/execution/tools/bio/container_entrypoint.py` | fixed internal operation dispatch used by the digest-pinned image; never accepts arbitrary Python or shell |
 | `tests/common/execution/tools/bio/test_{sandbox,vc,response_matrix}.py` | contracts, refusal paths, captured fixture, Podman smoke, and model round trip |
 
@@ -847,7 +847,7 @@ container entrypoint operation; it cannot supply an alternate launcher or sandbo
 #### 4.6.4 Analysis tools (`BIO-PR-21`)
 
 Yiming's complete implementation map is fixed below. These modules define domain request/result
-models and their fixed sandbox operations; `scientific.py` imports and registers them in the one
+models and their fixed sandbox operations; `tool_executor.py` imports and registers them in the one
 catalog/dispatch authority.
 
 An experimental `pathway_enrich` compatibility slice now implements hypergeometric
@@ -870,7 +870,7 @@ from a captured VC response before production acceptance.
 | `BIO-PR-23` · `alphaapollo/common/execution/tools/bio/specialist.py` | `specialist_model_run`: request the one task-bound sequence/chemistry/other model when VC and public evidence are insufficient | unique task-visible `candidate_ids: list[str]`; optional `evidence_artifact_ids: list[str]` returned by earlier tools | one `scored|unsupported` disposition per candidate, nullable finite score/uncertainty, reason code, bound operation/checkpoint/model/mapping revisions and digests |
 
 Each module also defines strict frozen Pydantic request/result types (`extra="forbid"`) and exports
-only the handler/binding symbols that `scientific.py` consumes. All successful payloads are wrapped
+only the handler/binding symbols that `tool_executor.py` consumes. All successful payloads are wrapped
 in the common evidence envelope and carry Ruiqiu's `sandbox_receipt`; matrices, raw papers, model
 stdout, paths, and secrets never enter model-visible `data`. Yiming does **not** implement or modify
 `state_predict`, `response_matrix_inspect`, `BioToolSandbox`, Podman policy, artifact grants,

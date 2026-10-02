@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.common.execution.bio.state_model import load_state_model_binding
+from alphaapollo.common.execution.bio.state_binding import load_state_model_binding
 from alphaapollo.data_preprocess.bio import (
     validate_gene_discovery_binding,
     validate_gene_discovery_dataset,

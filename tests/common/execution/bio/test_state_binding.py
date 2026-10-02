@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 import alphaapollo.configs
-from alphaapollo.common.execution.bio.state_model import (
+from alphaapollo.common.execution.bio.state_binding import (
     StateModelSpec,
     load_state_model_binding,
     load_state_public_mapping,

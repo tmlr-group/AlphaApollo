@@ -70,7 +70,7 @@ primitive. Their filenames are kept stable for import compatibility:
   Protected labels do not cross this grading boundary. Bio grading code imports
   this package directly; the former `execution/bio/evaluation/` compatibility
   package has been removed.
-- `execution/tools/bio/scientific.py` owns the STATE-facing ToolSpecs and typed
+- `execution/tools/bio/tool_executor.py` owns the STATE-facing ToolSpecs and typed
   executor. `environment/bio/environment.py` binds that executor to the shared
   `DefaultEnvironment` grant and budget policy.
 - `execution/tools/matlab.py` and `execution/tools/sage.py` own the optional,

@@ -10,7 +10,7 @@ def test_analysis_builder_has_no_checkpoint_or_retrieval_dependency():
     for module in (
         "analysis.py",
         "analysis_operation.py",
-        "response_matrix.py",
+        "response_matrix_inspection.py",
         "container_entrypoint.py",
     ):
         assert f"tools/bio/{module}" in builder

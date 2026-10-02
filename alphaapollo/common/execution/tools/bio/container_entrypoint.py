@@ -190,7 +190,7 @@ def _register_packaged_operations() -> None:
             register(operation_id)(operation)
 
     try:
-        from response_matrix import inspect_matrix
+        from response_matrix_inspection import inspect_matrix
     except ImportError:
         pass
     else:

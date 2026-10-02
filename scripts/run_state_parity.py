@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext
-from alphaapollo.common.execution.bio.state_model import load_state_model_binding
+from alphaapollo.common.execution.bio.state_binding import load_state_model_binding
 from alphaapollo.common.execution.bio.state_parity import run_state_parity
 
 

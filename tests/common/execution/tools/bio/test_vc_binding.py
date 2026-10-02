@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
-from alphaapollo.common.execution.bio.state_model import load_state_model_binding
+from alphaapollo.common.execution.bio.state_binding import load_state_model_binding
 from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE
 from alphaapollo.common.execution.tools.bio.vc import SandboxedVCPredictor
 

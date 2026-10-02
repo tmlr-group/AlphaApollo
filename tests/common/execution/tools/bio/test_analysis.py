@@ -1948,10 +1948,10 @@ def test_the_analysis_modules_reach_no_filesystem_or_process(tmp_path: Path) -> 
 def test_analysis_reuses_the_canonical_runner_and_receipt_types() -> None:
     """The analysis executor may import the shared types but must not redefine them."""
 
-    from alphaapollo.common.execution.tools.bio import analysis, evidence, sandbox, scientific
+    from alphaapollo.common.execution.tools.bio import analysis, evidence, sandbox, tool_executor
 
-    assert scientific.BioSandboxReceipt is evidence.BioSandboxReceipt
-    assert scientific.BioToolSandbox is sandbox.BioToolSandbox
-    for module in (analysis, scientific):
+    assert tool_executor.BioSandboxReceipt is evidence.BioSandboxReceipt
+    assert tool_executor.BioToolSandbox is sandbox.BioToolSandbox
+    for module in (analysis, tool_executor):
         assert "class BioSandboxReceipt" not in inspect.getsource(module)
         assert "class BioToolSandbox" not in inspect.getsource(module)

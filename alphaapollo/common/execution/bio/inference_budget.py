@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from alphaapollo.common.execution.tools.bio.scientific import StateBudgetExceeded
+from alphaapollo.common.execution.tools.bio.tool_executor import StateBudgetExceeded
 
 
 @dataclass(frozen=True, slots=True)

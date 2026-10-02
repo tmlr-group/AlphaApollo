@@ -10,15 +10,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from alphaapollo.common.execution.bio.state import (
-    STATE_INFERENCE_SEED,
-    load_state_inference_receipt,
-)
-from alphaapollo.common.execution.bio.state_model import (
+from alphaapollo.common.execution.bio.state_binding import (
     STATE_CONTROL_PERTURBATION,
     StateModelBinding,
     load_state_model_binding,
     load_state_public_mapping,
+)
+from alphaapollo.common.execution.bio.state_inference import (
+    STATE_INFERENCE_SEED,
+    load_state_inference_receipt,
 )
 from alphaapollo.data_preprocess.bio.perturbhd.contracts import (
     CELL_LINES,

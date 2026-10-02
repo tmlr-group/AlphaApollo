@@ -146,7 +146,7 @@ def test_evidence_loader_preserves_non_default_seed(tmp_path, monkeypatch):
     import json
     from dataclasses import asdict
 
-    from alphaapollo.common.execution.bio.state import (
+    from alphaapollo.common.execution.bio.state_inference import (
         StateInferenceReceipt,
         state_inference_receipt_path,
     )

@@ -547,7 +547,7 @@ This graph defines model-view closure. A visible upstream tool must produce each
 - Ruiqiu owns the shared sandbox contract, sandboxed `state_predict`, response manifest/matrix, and reference `response_matrix_inspect` binding.
 - Yiming owns the domain adapters and strict schemas in `inspection.py`, `analysis.py`, `structure.py`, `annotation.py`, `dynamics.py`, and the concrete scvi-tools adapter in `specialist.py`. These modules invoke Ruiqiu's fixed binding runner. Process and container launch stay outside these modules.
 - Yiming can develop `BIO-PR-21/22/23` schemas, algorithms, and deterministic fake-backed tests in parallel with `BIO-PR-11`. [`yiming-tool-handoff.md`](yiming-tool-handoff.md) defines the constructed H5AD, manifest, DE, retrieval, specialist, and negative-fixture contracts.
-- `scientific.py` remains the catalog, allowlist, and dispatch authority. The new modules do not own MCP registration, artifact grants, candidate resolution, or ranking acceptance.
+- `tool_executor.py` owns the catalog, allowlist, and dispatch. Domain modules provide their operations; the executor controls artifact grants, candidate resolution, and ranking acceptance.
 
 Each tool must pass strict-schema, model-view closure, artifact-kind/grant, candidate coverage, determinism, non-finite/duplicate output, missing dependency, timeout, provenance, sandbox receipt, and MCP round-trip tests. At least one external-model trace must call the tool from the initial context and prior visible results. A constructed fixture tests shape. Production acceptance requires a captured VC-derived artifact and a statement of the biological claims it cannot support.
 

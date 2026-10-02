@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.common.execution.bio import state as state_module
-from alphaapollo.common.execution.bio.state import (
+from alphaapollo.common.execution.bio import state_inference as state_module
+from alphaapollo.common.execution.bio.state_binding import load_state_model_binding
+from alphaapollo.common.execution.bio.state_inference import (
     load_state_inference_receipt,
     run_state_inference,
     run_state_sandbox_inference,
     state_inference_output_is_reusable,
 )
-from alphaapollo.common.execution.bio.state_model import load_state_model_binding
 from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE
 from alphaapollo.common.execution.sandbox.manager import SandboxManager
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord

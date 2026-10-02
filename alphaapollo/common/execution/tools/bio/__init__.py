@@ -20,7 +20,7 @@ from .chemistry import (
 )
 from .chemistry_sandbox import BioChemistrySandboxSuite, create_chemistry_sandbox_suite
 from .evidence import BioSandboxReceipt, EvidenceArtifact, EvidenceEnvelope
-from .response_matrix import ResponseMatrixInspectResult, create_response_matrix_sandbox
+from .response_matrix_inspection import ResponseMatrixInspectResult, create_response_matrix_sandbox
 from .retrieval import (
     EVIDENCE_KINDS,
     BioRetrieveResult,
@@ -35,7 +35,7 @@ from .retrieval_sandbox import (
     create_retrieval_sandbox,
 )
 from .sandbox import BioSandboxRequest, BioSandboxToolBinding, BioToolSandbox, StagedInput
-from .scientific import (
+from .tool_executor import (
     BIO_TOOL_IDS,
     BIO_TOOL_SOURCE,
     BIO_TOOL_SPECS,

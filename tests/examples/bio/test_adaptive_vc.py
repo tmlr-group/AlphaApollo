@@ -13,7 +13,9 @@ from alphaapollo.common.execution.bio.evolution import RankingStrategy, Revision
 from alphaapollo.common.execution.tools.bio import (
     PREDICTED_CELLS_ARTIFACT_TYPE,
     StatePrediction,
-    adaptive_vc,
+)
+from alphaapollo.common.execution.tools.bio import (
+    budgeted_state_predictor as predictor_module,
 )
 from alphaapollo.common.grader.bio import load_packaged_bio_grading_config
 from alphaapollo.data_preprocess.bio import PreparedGeneDiscovery
@@ -106,7 +108,7 @@ def test_adaptive_executor_charges_the_real_state_predictor_boundary(
                 sandbox_evidence_artifact=evidence,
             )
 
-    monkeypatch.setattr(adaptive_vc, "SandboxedVCPredictor", FakeSandboxedVCPredictor)
+    monkeypatch.setattr(predictor_module, "SandboxedVCPredictor", FakeSandboxedVCPredictor)
     binding = (
         Path(__file__).resolve().parents[3]
         / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
@@ -115,8 +117,8 @@ def test_adaptive_executor_charges_the_real_state_predictor_boundary(
     if target_scoring:
         from alphaapollo.common.execution.bio import target_scoring as scoring
 
-        axis = adaptive_vc.load_state_public_mapping(
-            adaptive_vc.load_state_model_binding(binding).model_spec
+        axis = predictor_module.load_state_public_mapping(
+            predictor_module.load_state_model_binding(binding).model_spec
         ).gene_axis
         target_mapping = {
             "schema_version": 2,
@@ -124,7 +126,9 @@ def test_adaptive_executor_charges_the_real_state_predictor_boundary(
             "coefficients": [1.0] * len(axis),
             "intercept": 0.0,
             "phenotype": "target",
-            "checkpoint_sha256": adaptive_vc.load_state_model_binding(binding).checkpoint_sha256,
+            "checkpoint_sha256": predictor_module.load_state_model_binding(
+                binding
+            ).checkpoint_sha256,
         }
         target_mapping["digest"] = hashlib.sha256(
             json.dumps(

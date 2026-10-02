@@ -12,19 +12,21 @@ from alphaapollo.common.execution.bio.inference_budget import AdaptiveVCBudget a
 from alphaapollo.common.execution.bio.inference_budget import (
     AdaptiveVCBudgetLedger as AdaptiveVCBudgetLedger,
 )
-from alphaapollo.common.execution.bio.state_model import load_state_model_binding
+from alphaapollo.common.execution.bio.state_binding import load_state_model_binding
 from alphaapollo.common.execution.tools.bio import (
     BioScientificToolExecutor,
     PathwayEnrichmentProfile,
     create_analysis_sandbox_suite,
     create_response_matrix_sandbox,
 )
-from alphaapollo.common.execution.tools.bio.adaptive_vc import (
-    AdaptiveVCPredictor as AdaptiveVCPredictor,
+from alphaapollo.common.execution.tools.bio.budgeted_state_predictor import (
+    BudgetedStatePredictor,
 )
 from alphaapollo.data_preprocess.bio import PERTURBHD_REVISION
 
 from .tool_config import AnalysisToolConfig, validate_adaptive_tools
+
+AdaptiveVCPredictor = BudgetedStatePredictor
 
 
 def create_adaptive_state_executor(config: Mapping[str, Any]) -> BioScientificToolExecutor:
@@ -52,7 +54,7 @@ def create_adaptive_state_executor(config: Mapping[str, Any]) -> BioScientificTo
         cells_per_candidate=int(config["cells_per_candidate"]),
     )
     store = ArtifactStore(Path(str(config["artifact_store"])))
-    predictor = AdaptiveVCPredictor(
+    predictor = BudgetedStatePredictor(
         artifact_store=store,
         basal_path=Path(str(config["basal_path"])),
         candidate_tsv=Path(str(config["candidate_tsv"])),

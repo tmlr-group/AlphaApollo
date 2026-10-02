@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
-from alphaapollo.common.execution.bio.state_model import (
+from alphaapollo.common.execution.bio.state_binding import (
     validate_digest_pinned_image_reference,
     validate_sha256_digest,
 )
@@ -23,7 +23,7 @@ from alphaapollo.common.execution.tools.bio.sandbox import (
     BioToolSandbox,
     StagedInput,
 )
-from alphaapollo.common.execution.tools.bio.scientific import (
+from alphaapollo.common.execution.tools.bio.tool_executor import (
     PREDICTED_CELLS_ARTIFACT_TYPE,
     StatePrediction,
 )

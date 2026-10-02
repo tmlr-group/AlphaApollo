@@ -21,7 +21,8 @@ _CURRENT_LAYOUT = {
     "alphaapollo/common/execution/bio/__init__.py",
     "alphaapollo/common/execution/bio/evolution.py",
     "alphaapollo/common/execution/bio/schemas.py",
-    "alphaapollo/common/execution/bio/state.py",
+    "alphaapollo/common/execution/bio/state_inference.py",
+    "alphaapollo/common/execution/bio/state_binding.py",
     "alphaapollo/common/execution/bio/strategy_evaluation.py",
     "alphaapollo/common/execution/bio/vc_baseline.py",
     "alphaapollo/common/grader/bio/__init__.py",
@@ -46,9 +47,9 @@ _CURRENT_LAYOUT = {
     "alphaapollo/common/execution/tools/bio/mcp.py",
     "alphaapollo/common/execution/tools/bio/container_entrypoint.py",
     "alphaapollo/common/execution/tools/bio/evidence.py",
-    "alphaapollo/common/execution/tools/bio/response_matrix.py",
+    "alphaapollo/common/execution/tools/bio/response_matrix_inspection.py",
     "alphaapollo/common/execution/tools/bio/sandbox.py",
-    "alphaapollo/common/execution/tools/bio/scientific.py",
+    "alphaapollo/common/execution/tools/bio/tool_executor.py",
     "alphaapollo/common/execution/tools/bio/retrieval.py",
     "alphaapollo/common/execution/tools/bio/retrieval_operation.py",
     "alphaapollo/common/execution/tools/bio/retrieval_sandbox.py",
@@ -88,7 +89,7 @@ _CURRENT_LAYOUT = {
     "alphaapollo/common/execution/bio/target_scoring.py",
     "alphaapollo/common/grader/bio/ranking_evaluator.py",
     "alphaapollo/common/execution/bio/inference_budget.py",
-    "alphaapollo/common/execution/tools/bio/adaptive_vc.py",
+    "alphaapollo/common/execution/tools/bio/budgeted_state_predictor.py",
     "examples/bio/_vcc2025/preflight.py",
     "examples/bio/_vcc2025/acquisition.py",
     "examples/bio/_vcc2025/cli.py",
@@ -200,6 +201,43 @@ def test_run_view_refuses_a_directory_without_a_manifest(tmp_path) -> None:
     "facade, owner, names",
     [
         (
+            "alphaapollo.common.execution.bio.state_model",
+            "alphaapollo.common.execution.bio.state_binding",
+            (
+                "StateModelSpec",
+                "StateModelBinding",
+                "load_state_model_binding",
+                "load_state_public_mapping",
+            ),
+        ),
+        (
+            "alphaapollo.common.execution.bio.state",
+            "alphaapollo.common.execution.bio.state_inference",
+            ("StateInferenceReceipt", "run_state_inference", "run_state_sandbox_inference"),
+        ),
+        (
+            "alphaapollo.common.execution.tools.bio.scientific",
+            "alphaapollo.common.execution.tools.bio.tool_executor",
+            (
+                "BioScientificToolExecutor",
+                "BIO_TOOL_SPECS",
+                "bio_tool_catalog",
+                "StateBudgetExceeded",
+                "BioSandboxReceipt",
+                "BioToolSandbox",
+            ),
+        ),
+        (
+            "alphaapollo.common.execution.tools.bio.response_matrix",
+            "alphaapollo.common.execution.tools.bio.response_matrix_inspection",
+            ("ResponseMatrixInspectResult", "inspect_matrix", "create_response_matrix_sandbox"),
+        ),
+        (
+            "alphaapollo.common.execution.tools.bio.adaptive_vc",
+            "alphaapollo.common.execution.tools.bio.budgeted_state_predictor",
+            ("AdaptiveVCPredictor", "BudgetedStatePredictor"),
+        ),
+        (
             "examples.bio.gene_discovery",
             "examples.bio._gene_discovery.run",
             (
@@ -223,7 +261,7 @@ def test_run_view_refuses_a_directory_without_a_manifest(tmp_path) -> None:
         ),
         (
             "examples.bio.adaptive_vc",
-            "alphaapollo.common.execution.tools.bio.adaptive_vc",
+            "alphaapollo.common.execution.tools.bio.budgeted_state_predictor",
             ("AdaptiveVCPredictor",),
         ),
         (
@@ -266,12 +304,21 @@ def test_public_bio_facades_preserve_object_identity(facade, owner, names):
         assert getattr(public, name) is getattr(implementation, name)
 
 
+def test_legacy_predictor_name_is_the_budgeted_state_predictor():
+    from alphaapollo.common.execution.tools.bio.budgeted_state_predictor import (
+        BudgetedStatePredictor,
+    )
+    from examples.bio.adaptive_vc import AdaptiveVCPredictor
+
+    assert AdaptiveVCPredictor is BudgetedStatePredictor
+
+
 @pytest.mark.parametrize(
     "module_name",
     [
         "alphaapollo.common.execution.bio.inference_budget",
         "alphaapollo.common.execution.bio.target_scoring",
-        "alphaapollo.common.execution.tools.bio.adaptive_vc",
+        "alphaapollo.common.execution.tools.bio.budgeted_state_predictor",
         "alphaapollo.common.grader.bio.ranking_evaluator",
     ],
 )

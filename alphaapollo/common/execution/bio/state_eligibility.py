@@ -17,7 +17,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from alphaapollo.common.execution.bio.state_model import (
+from alphaapollo.common.execution.bio.state_binding import (
     StateModelBinding,
     StateModelSpec,
     StatePublicMapping,

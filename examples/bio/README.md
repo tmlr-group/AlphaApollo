@@ -13,7 +13,7 @@ out of Git.
 | `gene_discovery.py` | `_gene_discovery/preparation.py` | Freeze the TRAIN readout and retain diagnostics |
 | `gene_discovery.py` | `_gene_discovery/report.py` | Render retained evidence |
 | `adaptive_vc.py` | `alphaapollo/common/execution/bio/inference_budget.py` | Reserve and settle inference budget |
-| `adaptive_vc.py` | `alphaapollo/common/execution/tools/bio/adaptive_vc.py` | Execute STATE and bind its evidence |
+| `adaptive_vc.py` | `alphaapollo/common/execution/tools/bio/budgeted_state_predictor.py` | Execute STATE and bind its evidence |
 | `gene_discovery.py` | `alphaapollo/common/grader/bio/ranking_evaluator.py` | Build the protected evaluator and grade rankings |
 | `tool_bundle_smoke.py` | `tool_bundle_inputs.py` | Load grants and verify bound input files |
 | `tool_bundle_smoke.py` | `tool_bundle_runtime.py` | Compose the Environment and external Agent |
@@ -306,7 +306,7 @@ five named placeholders in the packaged template; invalid templates or unknown
 keys fail during config loading. Resolved prompt text is included in the Gene
 run's configuration digest, so editing instructions changes the run identity.
 Tool descriptions and argument schemas currently remain in
-`alphaapollo/common/execution/tools/bio/scientific.py`: `_TOOL_DEFINITIONS` owns
+`alphaapollo/common/execution/tools/bio/tool_executor.py`: `_TOOL_DEFINITIONS` owns
 descriptions and the Pydantic input models generate `BIO_TOOL_SPECS`. YAML selects
 registered tools and their bindings; it cannot redefine executable argument types.
 Tool argument validation, candidate coverage, output parsing, and protected

@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.bio.state_model import (
+from alphaapollo.common.execution.bio.state_binding import (
     load_state_model_binding,
     load_state_public_mapping,
 )

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from alphaapollo.common.execution.bio.state_model import STATE_MODEL_DIRECTORY
+from alphaapollo.common.execution.bio.state_binding import STATE_MODEL_DIRECTORY
 
 
 class CompatibilityError(RuntimeError):

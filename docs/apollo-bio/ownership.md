@@ -172,8 +172,8 @@ Canonical new-file paths are frozen in the
 
 - `BIO-PR-10`: `drug_task.py`, `benchmarks/d1.md`, `test_drug_task.py`;
 - `BIO-PR-11`: `tools/bio/sandbox.py`, `tools/bio/vc.py`, `tools/bio/evidence.py`,
-  `tools/bio/response_matrix.py`, `tools/bio/container_entrypoint.py`, `test_sandbox.py`,
-  `test_vc.py`, `test_response_matrix.py`;
+  `tools/bio/response_matrix_inspection.py`, `tools/bio/container_entrypoint.py`, `test_sandbox.py`,
+  `test_vc.py`, `test_response_matrix_inspection.py`;
 - `BIO-PR-20`: extend `demo/adapters/bio_discovery.py`, `demo/ui/components.py`, and
   `tests/demo/test_workbench.py`; do not recreate `examples/bio/ui`;
 - `BIO-PR-21`: `tools/bio/analysis.py`, `test_analysis.py`;
@@ -259,12 +259,12 @@ copy or take over delayed extensions to manufacture apparent completion.
 | --- | --- | --- | --- |
 | Xuan → Yiming | versioned manifest, ordered events, artifact refs, captured/constructed flag | event/ref is missing; UI must show unavailable | Xuan: `demo/adapters/bio.py`; Yiming: extend `demo/adapters/bio_discovery.py` and shared `demo/ui/components.py` |
 | Xuan → Ruiqiu sandbox | latest-main canonical `SandboxManager`/`PodmanBackend`, `SandboxLifecycle.PER_CALL`, Bio `environment_factory`/socket binding; frozen candidate index; granted basal-cell and perturbation artifacts; checkpoint/model and logical accelerator grants; artifact store; bridge budget | stale pre-sync API, unknown grant/artifact/candidate/device, hidden field, missing manifest field, or incompatible schema | Xuan: orchestration, main sync, shared catalog/bridge/environment grants; Ruiqiu: VC sandbox staging/execution, measured GPU profile, response manifest, and matrix demo |
-| Ruiqiu sandbox → Yiming tools | versioned sandbox request/receipt and evidence schemas; reviewed digest-checked copy-in; per-call no-network, read-only-root, non-root, capability-dropped Podman profile; sandboxed `state_predict`; verified response manifest/matrix; `response_matrix_inspect`; captured VC fixture; EnvironmentTransition plus MCP/model trace | host VC fallback, alternate launcher/policy, host mount, unverified artifact, missing receipt/transition, matrix value/path leakage, evaluator mount, or sandbox smoke failure | Ruiqiu: `sandbox.py`, `vc.py`, `evidence.py`, `response_matrix.py`, `container_entrypoint.py`; Yiming: domain adapters only |
+| Ruiqiu sandbox → Yiming tools | versioned sandbox request/receipt and evidence schemas; reviewed digest-checked copy-in; per-call no-network, read-only-root, non-root, capability-dropped Podman profile; sandboxed `state_predict`; verified response manifest/matrix; `response_matrix_inspect`; captured VC fixture; EnvironmentTransition plus MCP/model trace | host VC fallback, alternate launcher/policy, host mount, unverified artifact, missing receipt/transition, matrix value/path leakage, evaluator mount, or sandbox smoke failure | Ruiqiu: `sandbox.py`, `vc.py`, `evidence.py`, `response_matrix_inspection.py`, `container_entrypoint.py`; Yiming: domain adapters only |
 | Yiming analysis → Agent | QC/DE/pathway artifacts with complete dispositions, method revisions, digests, cost, captured flag, and Ruiqiu sandbox receipt | duplicate/non-finite row, missing disposition/receipt, incompatible gene space/context, ungranted profile, or in-process execution | Yiming: `analysis.py`; Xuan: Agent/evolution composition |
 | Yiming retrieval → Agent | bounded cited evidence plus candidate/kind match status, snapshot/query digests, and Ruiqiu sandbox receipt | missing/corrupt index is reported as no-match, citation/receipt is missing, or content exposes labels/private paths | Yiming: `retrieval.py`; Xuan: Agent/evolution composition |
 | Yiming specialist → Agent | one disposition per requested candidate, model/checkpoint/mapping lineage, and Ruiqiu sandbox receipt | unresolved grant, arbitrary model/prompt/path, incomplete coverage, missing receipt, alternate launcher, or gateway has no concrete adapter | Yiming: `specialist.py`; Xuan: Agent/evolution composition |
 | Ruiqiu → D1 composition | public TaskPackage, ordered index, metric config, baseline; labels separately sealed | missing/extra/duplicate/NaN/index drift | Ruiqiu: `drug_task.py`; composition: `drug_demo.py` |
-| Xieyi → Ruiqiu | canonical compound-dose mapping, checkpoint/config/map digests, coverage, evidence artifact | unknown/ambiguous ID, incompatible context, nonzero exit | Xieyi: `common/execution/tools/bio/tahoe.py`; Xuan: shared `tools/bio/scientific.py` contract |
+| Xieyi → Ruiqiu | canonical compound-dose mapping, checkpoint/config/map digests, coverage, evidence artifact | unknown/ambiguous ID, incompatible context, nonzero exit | Xieyi: `common/execution/tools/bio/tahoe.py`; Xuan: shared `tools/bio/tool_executor.py` contract |
 | Xuan → Agent | typed evidence, coverage, cost, provenance; no hidden responses/labels | host path, ungranted tool, unreadable artifact, missing lineage | Xuan: Agent/evolution/composition |
 | Xuan → final demo | accepted PR digests, launch command, limitations, regression record | unaccepted PR or undocumented manual dependency | Xuan: release manifest |
 

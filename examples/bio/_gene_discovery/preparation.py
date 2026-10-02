@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any
 
-from alphaapollo.common.execution.bio.state_model import StateModelBinding
+from alphaapollo.common.execution.bio.state_binding import StateModelBinding
 from alphaapollo.common.execution.bio.target_scoring import TargetScoringConfig
 from alphaapollo.data_preprocess.bio import (
     CONTROL,
@@ -28,7 +28,7 @@ def prepare_target_mapping(
     """Fit on TRAIN, check the model axis, and retain one immutable readout."""
     import pandas as pd
 
-    from alphaapollo.common.execution.bio.state_model import load_state_public_mapping
+    from alphaapollo.common.execution.bio.state_binding import load_state_public_mapping
     from alphaapollo.common.execution.bio.target_scoring import fit_train_mapping, freeze_mapping
 
     calibration, train_ids, train_r2 = fit_train_mapping(

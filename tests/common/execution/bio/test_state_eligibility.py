@@ -9,6 +9,14 @@ import pytest
 from pydantic import ValidationError
 
 import alphaapollo.common.execution.bio.state_eligibility as eligibility_module
+from alphaapollo.common.execution.bio.state_binding import (
+    StateModelBinding,
+    StateModelSpec,
+    StatePublicMapping,
+    StatePublicSource,
+    StateRuntimeBinding,
+    StateSplitMembership,
+)
 from alphaapollo.common.execution.bio.state_eligibility import (
     EXPECTED_MODEL_IDS,
     ResolvedStateModelSpec,
@@ -22,14 +30,6 @@ from alphaapollo.common.execution.bio.state_eligibility import (
     load_reviewed_state_models,
     load_state_eligibility_report,
     write_state_eligibility_report,
-)
-from alphaapollo.common.execution.bio.state_model import (
-    StateModelBinding,
-    StateModelSpec,
-    StatePublicMapping,
-    StatePublicSource,
-    StateRuntimeBinding,
-    StateSplitMembership,
 )
 from alphaapollo.common.grader.bio.models import CandidateKey
 from alphaapollo.data_preprocess.bio.perturbhd import PerturbHDFreezeUnit, PerturbHDTask

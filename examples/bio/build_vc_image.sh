@@ -74,7 +74,7 @@ cp -a \
   "${repo_root}/alphaapollo/common/execution/tools/bio/analysis.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/analysis_operation.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/container_entrypoint.py" \
-  "${repo_root}/alphaapollo/common/execution/tools/bio/response_matrix.py" \
+  "${repo_root}/alphaapollo/common/execution/tools/bio/response_matrix_inspection.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/state_operation.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/state_image_identity.py" \
   "${repo_root}/examples/bio/patch_cell_load.py" \
