@@ -58,30 +58,15 @@ reference solution, so passing checks certify the integration, not task-solving
 accuracy. Mutable experiment outputs live in fresh test directories; existing
 data is reused without downloading or overwriting another experiment.
 
-GEPA/ComBEE optimization belongs in AlphaHebe. The legacy matched-experiment
-scripts below remain on this draft branch pending extraction; their experiment
-results are not a prerequisite for accepting the Apollo AppWorld integration.
+## Optimization ownership
 
-## Issue #423 matched experiment
+GEPA/ComBEE optimization belongs in AlphaHebe. AppWorld experiment planning,
+result projection, analysis and original-source migration records have moved to
+[AlphaHebe PR #25](https://github.com/tmlr-group/AlphaHebe/pull/25).
+The old Apollo-dependent optimization runner is no longer exposed here.
 
-After both verification commands pass, generate the frozen eight-arm protocol:
-
-```bash
-python -m examples.appworld.gepa_combee_protocol \
-  --root /absolute/protocol \
-  --data-dir /absolute/prepared-data \
-  --appworld-root /absolute/appworld-root \
-  --python-executable /absolute/appworld-venv/bin/python
-```
-
-Run one matched seed serially and then generate the machine-readable results and report:
-
-```bash
-python -m examples.appworld.run_protocol /absolute/protocol/run-sequence.tsv --seed 0
-python -m examples.appworld.analyze_results /absolute/protocol/run-sequence.tsv \
-  --output /absolute/protocol/report
-```
-
-The runner resumes only from persisted boundaries and returns exit code 75 for a detected
-subscription quota pause. AppWorld rollout/evaluation stays serial; only the six independent
-ComBEE Map calls in one proposal may run concurrently. No API key or local GPU is required.
+That extraction remains draft: the pinned Diana runtime has no AppWorld harness,
+so a real matched improvement experiment is not yet available through Hebe.
+Apollo retains the Environment, workflow composition and public dataset
+preparation. Its integration acceptance does not imply completion of the
+optimization experiment in issue #423.

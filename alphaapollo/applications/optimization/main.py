@@ -52,14 +52,6 @@ def main(
     """Optimize one Workflow prompt and return the gate's auditable result."""
 
     resolved = load_config(config) if isinstance(config, (str, Path)) else config
-    if resolved.search.evaluator_id == "appworld-official-v1":
-        from alphaapollo.applications.optimization.appworld import (
-            AppWorldOfficialScorer,
-            appworld_official_evidence,
-        )
-
-        search_score_result = search_score_result or AppWorldOfficialScorer()
-        promotion_evidence_builder = promotion_evidence_builder or appworld_official_evidence
     search_config = resolved.search.run_config
     promotion_config = resolved.promotion.run_config
     search_inputs = load_prepared_inputs(search_config)
