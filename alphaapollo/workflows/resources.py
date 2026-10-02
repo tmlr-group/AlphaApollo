@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from alphaapollo.common.environment.base import EnvironmentInitResult, EnvironmentTransition
+from alphaapollo.reasoning.runtime.external_agent_runtime import FINAL_RESPONSE_MODES
 from alphaapollo.workflows._resources import environment as environment_resources
 from alphaapollo.workflows._resources import lifecycle as lifecycle_resources
 from alphaapollo.workflows._resources import runtime as runtime_resources
@@ -312,9 +313,9 @@ def _validate_composition_config(
 ) -> dict[str, verifier_resources._AgentVerifierSpec | None]:
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
-    _validate_math_memory_composition(config)
     for name, resource in config.runtimes.items():
         runtime_resources._validate_runtime_resource(name, resource)
+    _validate_math_memory_composition(config)
     _validate_environment_resource(config.environment)
     for name, resource in config.verifiers.items():
         verifier_resources._validate_verifier_resource(name, resource, config)
@@ -344,7 +345,7 @@ def _validate_environment_requirement(
         resource = config.runtimes[name]
         if (
             resource.type != "external"
-            or resource.options.get("environment_mode") != "final_response"
+            or resource.options.get("environment_mode") not in FINAL_RESPONSE_MODES
         ):
             continue
         if (
@@ -433,7 +434,12 @@ def _validate_tool_composition(
         name: _runtime_tool_schemas(config, verifier_specs, name) for name in runtime_names
     }
     if config.environment.type in {"circle_packing", "text_only"} and any(
-        schemas_by_runtime[name] for name in runtime_names
+        schemas_by_runtime[name]
+        for name in runtime_names
+        if not (
+            config.runtimes[name].type == "external"
+            and config.runtimes[name].options.get("environment_mode") == "final_response_with_tools"
+        )
     ):
         raise ConfigError("tools require environment.type='default'")
     if config.environment.type == "robotics":
@@ -471,6 +477,12 @@ def _validate_tool_composition(
         }
         sandbox_bound_names = runtime_names if config.environment.type != "none" else native_names
         for name in sandbox_bound_names:
+            resource = config.runtimes[name]
+            if (
+                resource.type == "external"
+                and resource.options.get("environment_mode") == "final_response_with_tools"
+            ):
+                continue
             unsupported = sorted(
                 set(runtime_resources._runtime_tool_ids(config, verifier_specs, name)).intersection(
                     host_math_ids

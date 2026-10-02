@@ -27,9 +27,14 @@ import math
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from alphaapollo.reasoning.runtime import AlphaApolloAgentRuntime
+from alphaapollo.reasoning.runtime.external_agent_runtime import (
+    ENVIRONMENT_MODES,
+    FINAL_RESPONSE_MODES,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
@@ -46,6 +51,8 @@ from .lifecycle import _shutdown_resources, _terminate_resource
 
 if TYPE_CHECKING:
     from .verifier import _AgentVerifierSpec
+
+_MATH_TOOL_AGENTS = ("codex", "claude_code", "pi")
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,6 +310,7 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
             "reuse_session",
             "session",
             "tools",
+            "tool_result_feedback",
             "environment_mode",
         },
         required={"agent", "model"},
@@ -314,9 +322,14 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
             f"{where}.options.agent must be one of {sorted(_external_agents())}, got {agent!r}"
         )
     _non_empty_string(options["model"], f"{where}.options.model")
-    if options.get("environment_mode", "tool_loop") not in ("tool_loop", "final_response"):
+    if options.get("environment_mode", "tool_loop") not in ENVIRONMENT_MODES:
+        raise ConfigError(f"{where}.options.environment_mode must be one of {ENVIRONMENT_MODES}")
+    if (
+        options.get("environment_mode") == "final_response_with_tools"
+        and agent not in _MATH_TOOL_AGENTS
+    ):
         raise ConfigError(
-            f"{where}.options.environment_mode must be 'tool_loop' or 'final_response'"
+            f"{where} final_response_with_tools currently supports {_MATH_TOOL_AGENTS}"
         )
     _positive_int(options.get("concurrency", 1), f"{where}.options.concurrency")
     workspace_root = options.get("workspace_root")
@@ -336,6 +349,14 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
         )
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
+    from alphaapollo.common.execution.tools.base import TOOL_RESULT_FEEDBACK_MODES
+
+    tool_result_feedback = options.get("tool_result_feedback", "guided")
+    if tool_result_feedback not in TOOL_RESULT_FEEDBACK_MODES:
+        raise ConfigError(
+            f"{where}.options.tool_result_feedback must be one of "
+            f"{list(TOOL_RESULT_FEEDBACK_MODES)!r}"
+        )
     _configured_runtime_tools(resource, where=where)
 
 
@@ -377,16 +398,40 @@ def _external_session_options(
 
     options = _thaw_json(resource.options)
     session = dict(options.get("session", {}))
-    if options.get("environment_mode") == "final_response":
+    if "tool_result_feedback" in options and not tool_ids:
+        raise ConfigError(
+            f"{where}.options.tool_result_feedback requires at least one AlphaApollo tool"
+        )
+    tool_result_feedback = options.get("tool_result_feedback", "guided")
+    mode = options.get("environment_mode", "tool_loop")
+    if options.get("reuse_session", False):
+        if options["agent"] != "codex":
+            raise ConfigError(
+                f"{where}.options.reuse_session is currently verified only for agent 'codex'"
+            )
+        session["continuation"] = True
+    if mode in FINAL_RESPONSE_MODES:
         agent = options["agent"]
         if not environment_backed:
             raise ConfigError(f"{where} final_response mode requires an Environment")
         if agent not in {"codex", "claude_code", "pi", "codex_via_pi"}:
             raise ConfigError(f"{where} final_response mode requires a registered non-fake session")
-        if tool_ids:
+        if mode == "final_response" and tool_ids:
             raise ConfigError(
                 f"{where} final_response mode keeps native tools; AlphaApollo tools are unsupported"
             )
+        if mode == "final_response_with_tools":
+            from alphaapollo.common.execution.tools.base import PUBLIC_TOOL_IDS
+            from alphaapollo.common.execution.tools.math import MATH_TOOL_IDS
+
+            if agent not in _MATH_TOOL_AGENTS:
+                raise ConfigError(
+                    f"{where} final_response_with_tools currently supports {_MATH_TOOL_AGENTS}"
+                )
+            if not tool_ids or set(tool_ids) - set((*PUBLIC_TOOL_IDS, *MATH_TOOL_IDS)):
+                raise ConfigError(
+                    f"{where} final_response_with_tools requires explicit public Apollo tools"
+                )
         if session.get("extra_args"):
             raise ConfigError(
                 f"{where} final_response mode does not support session.extra_args; "
@@ -407,20 +452,41 @@ def _external_session_options(
                         f"{where} final_response config_overrides only support provider routing "
                         "and reasoning settings; model and native instructions/tools are fixed"
                     )
-        if (agent == "claude_code" and session.get("tools") is not None) or (
-            agent in {"pi", "codex_via_pi"}
-            and (session.get("tool_mode", "default") != "default" or session.get("tools"))
+        if mode == "final_response" and (
+            (agent == "claude_code" and session.get("tools") is not None)
+            or (
+                agent in {"pi", "codex_via_pi"}
+                and (session.get("tool_mode", "default") != "default" or session.get("tools"))
+            )
         ):
             raise ConfigError(
                 f"{where} final_response mode requires the native session tool defaults"
             )
+        if mode == "final_response_with_tools" and agent == "claude_code":
+            if session.get("safe_mode") is True:
+                raise ConfigError(f"{where} safe_mode disables the required Apollo MCP server")
+            if session.get("tools") not in (None, (), []):
+                raise ConfigError(
+                    f"{where} native tools must be empty in the Apollo Math tool mode"
+                )
+            session.setdefault("safe_mode", False)
+            session.setdefault("permission_mode", "dontAsk")
+            session["tools"] = ()
+        elif mode == "final_response_with_tools" and agent == "pi":
+            if session.get("tool_mode", "no_builtin") != "no_builtin" or session.get("tools"):
+                raise ConfigError(
+                    f"{where} tool_mode must be 'no_builtin' without native tool selections "
+                    "in the Apollo Math tool mode"
+                )
+            session["tool_mode"] = "no_builtin"
         if session.get("model") not in (None, options["model"]):
             raise ConfigError(
                 f"{where}.options.model and {where}.options.session.model must match "
                 "in final_response mode"
             )
         session["model"] = options["model"]
-        return session
+        if mode == "final_response":
+            return session
     agent = options["agent"]
     runtime_model = options["model"]
     session_model = session.get("model")
@@ -431,13 +497,7 @@ def _external_session_options(
         )
     if agent != "fake" and runtime_model not in {"default", "Codex CLI default"}:
         session["model"] = runtime_model
-    if options.get("reuse_session", False):
-        if agent != "codex":  # protected by semantic validation; defensive for direct calls
-            raise ConfigError(
-                f"{where}.options.reuse_session is currently verified only for agent 'codex'"
-            )
-        session["continuation"] = True
-    if environment_backed:
+    if environment_backed and mode == "tool_loop":
         agent = options["agent"]
         if agent == "codex":
             raise ConfigError(
@@ -479,7 +539,15 @@ def _external_session_options(
             f"{where}.options grants tools and also declares an "
             f"{BRIDGE_SERVER_NAME!r} MCP server; declare one or the other"
         )
-    if environment_backed:
+    if mode == "final_response_with_tools":
+        from alphaapollo.reasoning.runtime.external.bridge.tool_socket import TOOL_SOCKET_NAME
+
+        declared[BRIDGE_SERVER_NAME] = alphaapollo_bridge(
+            tool_ids=tool_ids,
+            tool_socket=TOOL_SOCKET_NAME,
+            tool_result_feedback=tool_result_feedback,
+        )
+    elif environment_backed:
         from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
             ENVIRONMENT_SOCKET_NAME,
         )
@@ -487,6 +555,7 @@ def _external_session_options(
         declared[BRIDGE_SERVER_NAME] = alphaapollo_bridge(
             tool_ids=tool_ids,
             environment_socket=ENVIRONMENT_SOCKET_NAME,
+            tool_result_feedback=tool_result_feedback,
         )
     else:
         from alphaapollo.common.execution.tools.math import math_bridge_limits
@@ -496,13 +565,16 @@ def _external_session_options(
             tool_ids=tool_ids,
             timeout_s=timeout_s,
             max_tool_calls=max_tool_calls,
+            tool_result_feedback=tool_result_feedback,
         )
         bridge["env"] = _merge_bridge_environment(
             bridge["env"],
             _math_bridge_environment(tool_ids),
         )
         declared[BRIDGE_SERVER_NAME] = bridge
-    if options["agent"] == "codex":
+    if options["agent"] == "codex" or (
+        options["agent"] == "claude_code" and mode == "final_response_with_tools"
+    ):
         approvals = dict(session.get("mcp_auto_approve_tools") or {})
         approvals[BRIDGE_SERVER_NAME] = list(tool_ids)
         session["mcp_auto_approve_tools"] = approvals
@@ -757,9 +829,13 @@ def _build_external_runtime(
     where: str,
 ) -> object:
     from alphaapollo.reasoning.runtime.external import session_factory
+    from alphaapollo.reasoning.runtime.external.bridge.tool_socket import open_runtime_tool_socket
     from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 
     agent = options["agent"]
+    tool_factory = None
+    if options.get("environment_mode") == "final_response_with_tools":
+        tool_factory = partial(open_runtime_tool_socket, tuple(tool_ids))
     return ExternalAgentRuntime(
         session_factory(
             agent,
@@ -779,6 +855,7 @@ def _build_external_runtime(
         concurrency=options.get("concurrency", 1),
         environment_factory=environment_factory,
         environment_mode=options.get("environment_mode", "tool_loop"),
+        tool_bridge_factory=tool_factory,
     )
 
 

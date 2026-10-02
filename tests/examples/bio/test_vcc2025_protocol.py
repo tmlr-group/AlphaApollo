@@ -4,10 +4,12 @@ import csv
 import json
 from pathlib import Path
 
-import h5py
 import numpy as np
+import pytest
 
 from examples.bio.vcc2025_protocol import ProtocolConfig, freeze_protocol
+
+h5py = pytest.importorskip("h5py", reason="needs the optional bio extra")
 
 
 def _write_h5ad_metadata(path: Path, target: str, genes: list[str]) -> None:

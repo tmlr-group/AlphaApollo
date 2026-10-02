@@ -174,7 +174,14 @@ class TestRecordedToolStream:
         outcome = parse_mode_json(recorded_tool_stream)
         assert outcome.termination_reason == "final"
         assert outcome.final_text == "Final answer: 204"
-        assert outcome.usage["totalTokens"] == 836
+        assert outcome.usage["input"] == 1500
+        assert outcome.usage["output"] == 128
+        assert outcome.usage["totalTokens"] == 1628
+        assert outcome.usage["cost"]["total"] == pytest.approx(0.001701)
+        assert [usage["input"] for usage in outcome.provider_metadata["usage_by_message"]] == [
+            693,
+            807,
+        ]
         assert outcome.provider_metadata["provider"] == "openai-codex"
         assert outcome.provider_metadata["model"] == "gpt-5.4-mini"
 
@@ -382,3 +389,31 @@ def test_live_pi_solves_a_tool_using_task(tmp_path: Path) -> None:
     assert result.termination_reason == "final"
     assert "204" in result.final_text
     assert all(turn.generation_response.is_trainable is False for turn in result.turns)
+
+
+@pytest.mark.parametrize("missing_usage", [None, {}, {"input": True, "output": -1}])
+def test_incomplete_message_usage_does_not_become_a_complete_invocation(
+    missing_usage: object,
+) -> None:
+    records = [
+        {
+            "type": "message_end",
+            "message": {"role": "assistant", "content": "first", "usage": missing_usage},
+        },
+        {
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": "final",
+                "usage": {"input": 10, "output": 2},
+            },
+        },
+        {"type": "agent_settled"},
+    ]
+    outcome = parse_mode_json("\n".join(json.dumps(record) for record in records))
+    assert outcome.usage["input"] is None
+    assert outcome.usage["output"] is None
+    assert outcome.provider_metadata["usage_by_message"] == [
+        missing_usage,
+        {"input": 10, "output": 2},
+    ]

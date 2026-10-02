@@ -45,7 +45,7 @@ The evaluator independently recomputes the radius sum. A valid result receives
 packing that exceeds the reference target receives a score above 1. Invalid programs receive zero.
 
 Return exactly one non-empty Python program inside <program>...</program>. The program runs once
-in an isolated no-network container with a 600-second default timeout. NumPy and SciPy are
+in an isolated no-network container with a {{timeout_s:g}}-second timeout. NumPy and SciPy are
 available; visualization is not part of evaluation.
 """
 
@@ -87,7 +87,7 @@ class CirclePackingEnvironment(BaseEnvironment[str, str]):
             raise RuntimeError("circle-packing environment cannot initialize in its current state")
         self._context = context
         self._active = True
-        observation = _TASK_PROMPT
+        observation = _TASK_PROMPT.format(timeout_s=self._timeout_s)
         if context.user_prompt.strip():
             observation += f"\nTask-specific instruction:\n{context.user_prompt.strip()}\n"
         return EnvironmentInitResult(

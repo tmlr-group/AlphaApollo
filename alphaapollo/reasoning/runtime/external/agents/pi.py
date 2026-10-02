@@ -39,6 +39,7 @@ rather than an empty successful answer.
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -218,7 +219,7 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     events: list[ExternalEvent] = []
     metadata: dict[str, Any] = {"agent": "pi"}
     unhandled: list[str] = []
-    usage: dict[str, Any] = {}
+    usage_by_message: list[Any] = []
     seen_call_ids: set[str] = set()
     final_text = ""
     settled = False
@@ -245,7 +246,7 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
                 text = _project_assistant(message, events, seen_call_ids)
                 if text:
                     final_text = text
-                usage = _usage(message) or usage
+                usage_by_message.append(message.get("usage"))
                 metadata.setdefault("model", message.get("model"))
                 metadata.setdefault("provider", message.get("provider"))
         elif record_type == "tool_execution_start":
@@ -278,6 +279,11 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
         else:
             unhandled.append(str(record_type))
 
+    usage = _aggregate_usage(usage_by_message)
+    if usage_by_message:
+        # Keep the original counts so journals and reducers can audit every paid
+        # message, including missing fields that an aggregate cannot explain.
+        metadata["usage_by_message"] = usage_by_message
     has_content = any(event.kind in {"message", "tool_call"} for event in events)
     if not settled:
         metadata["missing_agent_settled"] = True
@@ -303,9 +309,25 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     )
 
 
-def _usage(message: Mapping[str, Any]) -> dict[str, Any]:
-    raw = message.get("usage")
-    return dict(raw) if isinstance(raw, Mapping) else {}
+def _aggregate_usage(usages: Sequence[Any], *, costs: bool = False) -> dict[str, Any]:
+    """Sum Pi's per-message counts; unavailable contributors remain explicit."""
+
+    records = [usage if isinstance(usage, Mapping) else {} for usage in usages]
+    totals: dict[str, Any] = {}
+    for key in sorted({key for record in records for key in record}):
+        values = [record.get(key) for record in records]
+        if key == "cost" and not costs:
+            totals[key] = _aggregate_usage(values, costs=True)
+            continue
+        valid = all(
+            isinstance(value, (int, float) if costs else int)
+            and not isinstance(value, bool)
+            and value >= 0
+            and (not isinstance(value, float) or math.isfinite(value))
+            for value in values
+        )
+        totals[key] = sum(values) if valid else None
+    return totals
 
 
 def _project_assistant(

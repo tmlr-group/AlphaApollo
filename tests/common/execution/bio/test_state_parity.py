@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pytest
 
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
@@ -129,6 +128,7 @@ def test_manifest_rejects_reconstructed_or_oversized_batches(tmp_path):
 
 def _h5ad(rows, values, genes=("g1", "g2")):
     ad = pytest.importorskip("anndata")
+    pd = pytest.importorskip("pandas")
     obs = {"pert_cell_barcode": rows}
     return ad.AnnData(
         X=np.asarray(values, dtype=np.float32),

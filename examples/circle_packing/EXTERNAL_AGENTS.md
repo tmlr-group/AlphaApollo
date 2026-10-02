@@ -38,7 +38,70 @@ Agent session created from the same configured Agent and model. Those
 suggestions are recorded separately and are never evaluated as candidate
 programs.
 
+`environment.options.timeout_s` sets the candidate execution limit and the
+budget shown in the task, mutation, and AdaEvolve auxiliary prompts. The default
+is 600 seconds; the Agent session timeout is a separate limit. Set candidate
+count with `memory.options.candidate_budget`.
+
+## Apollo tools during evolution
+
+Use `environment_mode: final_response_with_tools` to let Codex, Claude Code, or Pi call
+selected Apollo tools while constructing a mutation. The minimal recipe grants
+only `bash` and evaluates two candidates:
+
+```bash
+python -m alphaapollo.workflows.main \
+  --config examples/circle_packing/configs/external_tools.yaml \
+  --workdir runs/math-external/topk-codex-tools
+```
+
+Set `ALPHAAPOLLO_MODEL` and install the same dependencies described below before
+running. For Claude Code, replace the recipe's Codex session settings:
+
+```bash
+python -m alphaapollo.workflows.main \
+  --config examples/circle_packing/configs/external_tools.yaml \
+  --set runtimes.solver.options.agent=claude_code \
+  --set 'runtimes.solver.options.session={"timeout_s":180}' \
+  --workdir runs/math-external/topk-claude-tools
+```
+
+For Pi, use `agent=pi` and a separate work directory. The session override replaces
+the whole mapping, removing Codex-only settings. Claude's Math tool mode disables
+built-ins, enables MCP, and adds exact `mcp__alphaapollo__<tool>` approvals with
+`permission_mode: dontAsk` by default. Pi uses `tool_mode: no_builtin` so its native
+`bash` cannot shadow Apollo's extension tool. Explicit settings that disable MCP
+or restore these built-ins are rejected. The original `final_response` mode keeps
+its native tool defaults; `codex_via_pi` is not enabled for this new mode.
+
+Add exact tool IDs to `workflow.roles[].tools`, or use
+`runtimes.solver.options.tools` to add a `preset-math-*` selection. All six Math
+IDs use the existing shared catalog and executor routing. Vendor runtimes must
+be installed separately; accepting a grant does not certify engine availability.
+
+The Runtime owns tool resources outside the Agent/MCP process group and closes
+them before evaluating the final candidate. Tools return working observations,
+not candidate rewards. Only the final SEARCH/REPLACE response enters the Circle
+Packing evaluator. Retained records include the materialized evaluated program.
+Codex's native tools remain available; this mode is not a tool-exclusive ablation.
+
+`bash` and `python_execute` share a separate sandbox filesystem. CGAL, MATLAB,
+and Sage use the Agent workspace; Regina carries explicit state in its arguments.
+Do not assume sandbox files are visible to host tools. Including CGAL retains
+the existing four-call global budget per invocation. Each invocation, including
+an auxiliary paradigm request or a resumed Codex turn, gets a fresh tool owner.
+
+Offline coverage includes all three adapters, Top-K/AdaEvolve orchestration,
+all Math tool schemas/routes, and failure/cleanup paths. Opt-in container tests
+run two rounds through pinned SkyDiscover, actual MCP, Apollo bash and the Circle
+Packing evaluator using script CLIs. Pi's test loads the bundled extension in a
+minimal Node host. These checks do not constitute live Claude/Pi CLI or model
+acceptance, or evidence for professional Math engines.
+
 ## Capability matrix
+
+This matrix concerns the original `final_response` mode and its retained model
+runs. It does not certify the Apollo tool mode described above.
 
 `supported` means the combination has retained real Circle Packing
 generation and evaluation evidence. `blocked` means its implementation path

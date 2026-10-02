@@ -82,6 +82,14 @@ not a mathematically invalid answer. For Math tools delivered through MCP, a
 failed result also carries deterministic `guidance` describing the valid usage
 or dependency correction; successful results never carry this field.
 
+Workflow evidence interprets this envelope only for Runtime-owned tool transitions
+or external calls in the known `alphaapollo.` / `mcp__alphaapollo__` namespace.
+Native and third-party output stays opaque content: application JSON keys such
+as `tool_id`, `ok`, or `error` do not override the provider's execution status.
+Unqualified names alone (including Pi `bash`) do not establish provenance;
+Runtime-owned Pi calls retain their canonical transition, while direct native
+calls use the normalized provider status and preserve the original content.
+
 ## Registration and routing
 
 `ToolCatalog` remains the generic schema authority. The Math catalog aggregates
@@ -129,6 +137,14 @@ construction, and MCP startup; unknown presets fail before an Agent starts.
 Only the expanded selected schemas enter `tools/list`. One Agent invocation
 starts one stdio MCP server, not one network port per tool, and heavyweight
 vendor resources remain lazy until their first actual call.
+
+External runtimes also own one presentation-only switch:
+`tool_result_feedback: guided` (the default) adds deterministic bounded guidance
+to failed MCP results, while `raw` returns only the canonical observation. Both
+modes execute the same tool and retain identical raw fields. The composition
+root rejects an explicit feedback mode when the runtime has no AlphaApollo tool,
+so a no-tool experiment cannot silently claim a feedback treatment that did
+nothing.
 
 The same MCP server accepts multiple sequential calls. Interpreter/Engine state
 follows the tool-specific rules below; a later Workflow round may reuse the
@@ -199,9 +215,14 @@ tools.
 ## Configuration boundaries
 
 - External Agents use `runtime.options.tools`; the composition root creates one
-  MCP declaration and grants only those IDs. Mixed host-engine tools require
-  `environment.type: none`, which uses the direct external-Agent MCP bridge.
-- An Environment-backed external Agent routes every call through that
+  MCP declaration and grants only those IDs. Mixed host-engine tools use
+  `environment.type: none` for direct MCP, or Codex, Claude Code, or Pi with MathMemory and
+  `final_response_with_tools` for a Runtime-owned tool endpoint separate from
+  Circle Packing candidate evaluation.
+- External Agents may use `runtime.options.tool_result_feedback: raw|guided`.
+  It controls only supplementary MCP failure guidance and has no effect on
+  execution, result fields, Environment feedback, or Verifier feedback.
+- A `tool_loop` Environment-backed external Agent routes every call through that
   Environment. The default Environment supports sandbox tools such as
   `python_execute`, but cannot safely bind CGAL, MATLAB, SageMath, or generic
   Regina host execution to the Agent workspace; those invalid grants are

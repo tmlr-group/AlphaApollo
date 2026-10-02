@@ -13,8 +13,6 @@ from dataclasses import dataclass
 from numbers import Integral
 from pathlib import Path
 
-import h5py
-
 from alphaapollo.common.execution.bio.state_binding import STATE_MODEL_DIRECTORY
 
 EXPERIMENT_ID = "vcc2025-frozen-vc-analog"
@@ -81,6 +79,8 @@ def _decode_strings(values: object) -> list[str]:
 
 def _read_h5ad_public_metadata(path: Path) -> dict[str, object]:
     """Read only public labels and axes; never resolve X or another response path."""
+
+    import h5py
 
     with h5py.File(path, "r") as handle:
         missing = [item for item in ALLOWED_HDF5_PATHS if item not in handle]

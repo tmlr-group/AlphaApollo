@@ -17,6 +17,7 @@ from alphaapollo.common.environment.default.environment import ToolBridge
 from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
 from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
+    TOOL_RESULT_FEEDBACK_MODES,
     ExecutionContext,
     ToolSpec,
     get_tool_spec,
@@ -57,6 +58,7 @@ def build_mcp_server(
     tool_ids: Sequence[str] = PUBLIC_TOOL_IDS,
     specs: Sequence[ToolSpec] | None = None,
     failure_guidance: Mapping[str, str] | None = None,
+    tool_result_feedback: str = "guided",
     name: str = "alphaapollo",
     max_stream_bytes: int | None = MAX_OBSERVATION_STREAM_BYTES,
 ) -> Server:
@@ -65,9 +67,16 @@ def build_mcp_server(
     if isinstance(tool_ids, (str, bytes)) or not tool_ids:
         raise ValueError("tool_ids must be a non-empty sequence of tool ids")
     requested_ids = tuple(str(tool_id) for tool_id in tool_ids)
+    if tool_result_feedback not in TOOL_RESULT_FEEDBACK_MODES:
+        raise ValueError(
+            "tool_result_feedback must be one of "
+            f"{list(TOOL_RESULT_FEEDBACK_MODES)!r}, got {tool_result_feedback!r}"
+        )
     if failure_guidance is not None and not isinstance(failure_guidance, Mapping):
         raise TypeError("failure_guidance must be a mapping when provided")
     guidance_by_id = dict(failure_guidance or {})
+    if tool_result_feedback == "raw" and guidance_by_id:
+        raise ValueError("raw tool_result_feedback cannot include failure_guidance")
     if any(
         not isinstance(tool_id, str) or not isinstance(guidance, str) or not guidance.strip()
         for tool_id, guidance in guidance_by_id.items()
@@ -133,7 +142,11 @@ def build_mcp_server(
             if max_stream_bytes == MAX_OBSERVATION_STREAM_BYTES
             else result.observation_payload(max_stream_bytes=max_stream_bytes)
         )
-        guidance = _failure_guidance(payload, tool_id, guidance_by_id)
+        guidance = (
+            _failure_guidance(payload, tool_id, guidance_by_id)
+            if tool_result_feedback == "guided"
+            else None
+        )
         if guidance is not None:
             payload["guidance"] = guidance
         return types.CallToolResult(

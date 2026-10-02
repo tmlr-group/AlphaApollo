@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-import pandas as pd
 import pytest
-import torch
 
-from alphaapollo.data_preprocess.preference_dataset import (
+pd = pytest.importorskip("pandas", reason="needs the optional learning extra")
+torch = pytest.importorskip("torch", reason="needs the optional learning extra")
+pytest.importorskip("verl", reason="needs the optional learning extra")
+
+from alphaapollo.data_preprocess.preference_dataset import (  # noqa: E402
     REF_CHOSEN_COLUMN,
     REF_REJECTED_COLUMN,
     PairedPreferenceCollator,
@@ -16,7 +18,9 @@ from alphaapollo.data_preprocess.preference_dataset import (
     reference_metadata_path,
     tokenizer_fingerprint,
 )
-from alphaapollo.data_preprocess.prepare_dpo_reference import completion_logps_from_logits
+from alphaapollo.data_preprocess.prepare_dpo_reference import (  # noqa: E402
+    completion_logps_from_logits,
+)
 
 
 class FakeChatTokenizer:
