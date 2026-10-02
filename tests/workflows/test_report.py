@@ -18,8 +18,8 @@ from alphaapollo.common.trajectory.metrics import (
     trajectory_digest,
 )
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
-from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows import scoring as scoring_module
+from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.main import main as run_cli
 from alphaapollo.workflows.records import RunRecord, ScoredTask
@@ -125,7 +125,46 @@ def test_changed_task_payload_invalidates_resume(tmp_path: Path) -> None:
     assert changed.resumed is False
     changed_fingerprint = json.loads(result_path.read_text(encoding="utf-8"))["problem_fingerprint"]
     assert changed_fingerprint != first_fingerprint
+    archived = result_path.parent / "attempts" / "attempt-000"
+    archived_result = json.loads((archived / "result.json").read_text(encoding="utf-8"))
+    assert archived_result["problem_fingerprint"] == first_fingerprint
+    assert archived_result["trajectory_location"] == str((archived / "traj.jsonl").resolve())
+    assert (archived / "canonical" / "workflow_results.jsonl").is_file()
     assert run_batch(config, workdir=tmp_path / "run")[0].resumed is True
+
+
+def test_failed_cell_retry_gets_fresh_canonical_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _config(k=1, limit=1)
+    original = scoring_module.run_workflow
+    attempts = 0
+
+    def fail_once(cell_config, *, inputs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            output = cell_config.output.directory
+            output.mkdir(parents=True)
+            (output / ".alphaapollo-workflow-run").write_text("1\n", encoding="utf-8")
+            raise RuntimeError("scripted execution failure")
+        return original(cell_config, inputs=inputs)
+
+    monkeypatch.setattr(scoring_module, "run_workflow", fail_once)
+    workdir = tmp_path / "run"
+
+    failed = run_batch(config, workdir=workdir, problems=_problems()[:1])[0]
+    retried = run_batch(config, workdir=workdir, problems=_problems()[:1])[0]
+
+    run_dir = workdir / "no_tool" / "p0000" / "sample-000"
+    archived = run_dir / "attempts" / "attempt-000"
+    archived_result = json.loads((archived / "result.json").read_text(encoding="utf-8"))
+    assert failed.termination_reason == "error"
+    assert retried.termination_reason != "error"
+    assert archived_result["error"] == "RuntimeError: scripted execution failure"
+    assert (archived / "canonical" / ".alphaapollo-workflow-run").is_file()
+    assert (run_dir / "canonical" / "workflow_results.jsonl").is_file()
 
 
 def test_result_binds_versioned_trajectory_metrics(tmp_path: Path) -> None:
@@ -537,7 +576,7 @@ def test_verifier_only_run_is_refused_before_any_backend_call(
         built.append(args)
         raise AssertionError("backend must not be built for a refused topology")
 
-    monkeypatch.setattr(workflow_resources, "_build_backend", must_not_build)
+    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_build)
     config_path = _write_run(tmp_path, _verifier_only(_config(k=2, limit=1)))
 
     exit_code = run_cli(["--config", str(config_path), "--quiet"])

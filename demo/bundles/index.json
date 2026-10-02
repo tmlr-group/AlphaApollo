@@ -41,6 +41,10 @@
         {
           "id": "sage-spectral",
           "path": "sage-spectral/run-data.js"
+        },
+        {
+          "id": "knot-simplification",
+          "path": "knot-simplification/run-data.js"
         }
       ]
     }

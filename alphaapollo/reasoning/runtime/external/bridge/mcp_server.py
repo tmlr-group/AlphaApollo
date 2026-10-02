@@ -24,11 +24,13 @@ stay one implementation.  MCP's own input validation is switched off for the
 same reason: a second validator could accept or reject differently and quietly
 turn "the same tools" into "similar tools".
 
-Built-in file and shell calls run in the configured execution sandbox. Optional
-CGAL, MATLAB, and SageMath calls instead run under the MCP server's
-operating-system account in the Agent workspace, because those external
-runtimes are not part of the execution sandbox. Deploy them under a dedicated
-account with appropriately limited filesystem permissions. See
+Built-in file/shell calls and public ``python_execute`` run in the configured
+execution sandbox. CGAL owns a separate networkless container. MATLAB,
+SageMath, and Regina use their bounded host-runtime or child-process adapters in
+the Agent workspace. A routed bridge lets one Agent discover several tool types
+without flattening these execution boundaries. Deploy host-engine tools under a
+dedicated account with appropriately limited filesystem permissions. See
+``docs/reasoning/math-tools.md`` and
 ``docs/reasoning/external-agent-tool-bridge.md``.
 
 ``mcp`` is an optional extra; nothing imports this module eagerly.  Run it
@@ -41,20 +43,28 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
+import stat
+import sys
 import uuid
-from collections.abc import Sequence
-from pathlib import Path
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import contextmanager
 
 import anyio
 from mcp.server.stdio import stdio_server
 
 from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
+    TOOL_RESULT_FEEDBACK_MODES,
     ExecutionContext,
-    ToolSpec,
-    get_tool_spec,
 )
 from alphaapollo.common.execution.tools.mcp import build_mcp_server as build_server
+from alphaapollo.reasoning.runtime.external.bridge.local_tools import (
+    build_tool_bridge as _local_tool_bridge,
+)
+from alphaapollo.reasoning.runtime.external.bridge.local_tools import (
+    tool_specs as _tool_specs,
+)
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME as SERVER_NAME,
 )
@@ -65,9 +75,6 @@ __all__ = ["SERVER_NAME", "build_server", "main"]
 def main(argv: Sequence[str] | None = None) -> None:
     """Serve on stdio with one sandbox shared by every call in this process."""
 
-    from alphaapollo.common.environment.default.environment import GatewayToolBridge
-    from alphaapollo.common.execution.session import ToolGateway
-
     parser = argparse.ArgumentParser(
         prog="python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server",
         description="Serve AlphaApollo workspace tools to an MCP client over stdio.",
@@ -75,7 +82,19 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--tools",
         default=",".join(PUBLIC_TOOL_IDS),
-        help="comma-separated tool ids to advertise and permit (default: every public tool)",
+        help=(
+            "comma-separated tool ids or preset-math-* names to advertise and permit "
+            "(default: every public built-in tool)"
+        ),
+    )
+    parser.add_argument(
+        "--tool-result-feedback",
+        choices=TOOL_RESULT_FEEDBACK_MODES,
+        default="guided",
+        help=(
+            "raw returns only canonical execution fields; guided adds bounded deterministic "
+            "recovery guidance on failures (default: guided)"
+        ),
     )
     parser.add_argument("--session-id", default=None, help="execution session id")
     parser.add_argument(
@@ -90,82 +109,115 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=None,
         help="tool-call budget for this session (default: unbounded)",
     )
-    parser.add_argument(
+    endpoints = parser.add_mutually_exclusive_group()
+    endpoints.add_argument(
         "--environment-socket",
         default=None,
         help="forward calls using this Runtime-owned Environment endpoint file",
     )
+    endpoints.add_argument(
+        "--tool-socket",
+        default=None,
+        help="forward calls using this Runtime-owned tool endpoint file",
+    )
     args = parser.parse_args(argv)
+    endpoint = args.environment_socket or args.tool_socket
+    if endpoint is not None and (args.timeout_s is not None or args.max_tool_calls is not None):
+        parser.error("Runtime-owned limits cannot also be declared on the MCP bridge")
 
-    tool_ids = tuple(part.strip() for part in args.tools.split(",") if part.strip())
+    from alphaapollo.common.execution.tools.math import (
+        expand_math_tool_ids,
+        math_tool_failure_guidance,
+    )
+
+    tool_ids = expand_math_tool_ids(
+        tuple(part.strip() for part in args.tools.split(",") if part.strip())
+    )
+    specs = _tool_specs(tool_ids)
     context = ExecutionContext(
         session_id=args.session_id or f"mcp-bridge-{uuid.uuid4().hex[:12]}",
         timeout_s=args.timeout_s,
     )
-    if args.environment_socket is None:
-        from alphaapollo.common.execution.tools.cgal import CGAL_SURFACE_REMESH_TOOL_ID
-        from alphaapollo.common.execution.tools.matlab import MATLAB_EXECUTE_TOOL_ID
-        from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_TOOL_ID
-
-        direct_tool_ids = {
-            CGAL_SURFACE_REMESH_TOOL_ID,
-            MATLAB_EXECUTE_TOOL_ID,
-            SAGE_EXECUTE_TOOL_ID,
-        }
-        if direct_tool_ids.intersection(tool_ids):
-            if len(tool_ids) != 1:
-                raise ValueError(
-                    "direct math-runtime bridge cannot mix an engine tool with other tools"
-                )
-            from alphaapollo.common.environment.default import ExecutorToolBridge
-
-            if tool_ids == (CGAL_SURFACE_REMESH_TOOL_ID,):
-                from alphaapollo.common.execution.tools.cgal import CgalSurfaceRemeshTool
-
-                executor = CgalSurfaceRemeshTool(working_directory=Path.cwd())
-            elif tool_ids == (MATLAB_EXECUTE_TOOL_ID,):
-                from alphaapollo.common.execution.tools.matlab import MatlabExecuteTool
-
-                _clear_proxy_environment()
-                executor = MatlabExecuteTool(working_directory=Path.cwd())
-            else:
-                from alphaapollo.common.execution.tools.sage import SageExecuteTool
-
-                executor = SageExecuteTool(
-                    sage_command=os.environ.get("ALPHAAPOLLO_SAGE_COMMAND", "sage"),
-                    working_directory=Path.cwd(),
-                )
-
-            bridge = ExecutorToolBridge(
-                executor,
-                max_tool_calls=args.max_tool_calls,
-                allowed_tool_ids=tool_ids,
-            )
-        else:
-            bridge = GatewayToolBridge(
-                ToolGateway(), max_tool_calls=args.max_tool_calls, allowed_tool_ids=tool_ids
-            )
+    if endpoint is None:
+        if "matlab_execute" in tool_ids:
+            _clear_proxy_environment()
+        bridge = _local_tool_bridge(
+            tool_ids,
+            specs=specs,
+            max_tool_calls=args.max_tool_calls,
+        )
     else:
         from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
             EnvironmentSocketToolBridge,
         )
 
-        bridge = EnvironmentSocketToolBridge(args.environment_socket)
+        bridge = EnvironmentSocketToolBridge(endpoint)
     server = build_server(
         bridge,
         context,
         tool_ids=tool_ids,
-        specs=_tool_specs(tool_ids),
+        specs=specs,
+        failure_guidance=(
+            math_tool_failure_guidance(tool_ids) if args.tool_result_feedback == "guided" else None
+        ),
+        tool_result_feedback=args.tool_result_feedback,
     )
 
     async def serve() -> None:
-        async with stdio_server() as (read_stream, write_stream):
+        # The SDK's default pipe reader blocks an AnyIO worker on readline.
+        # Cancellation leaves that thread waiting for client EOF at process exit.
+        # Borrow the pipe without closing it, so SIGTERM can finish independently.
+        stdin = None
+        if os.name == "posix" and stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode):
+            stdin = _pipe_lines(sys.stdin.fileno())
+        async with stdio_server(stdin=stdin) as (read_stream, write_stream):
             await server.run(read_stream, write_stream, server.create_initialization_options())
 
+    termination_signals: list[int] = []
     try:
-        anyio.run(serve)
+        with _interrupt_on_sigterm() as termination_signals:
+            anyio.run(serve)
+    except KeyboardInterrupt:
+        if not termination_signals:
+            raise
     finally:
         bridge.close()
+    if termination_signals:
+        raise SystemExit(128 + termination_signals[-1])
+
+
+async def _pipe_lines(fd: int) -> AsyncIterator[str]:
+    """Read UTF-8 protocol lines without retaining a blocked worker thread."""
+    pending = b""
+    while True:
+        await anyio.wait_readable(fd)
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            if pending:
+                yield pending.decode("utf-8", errors="replace")
+            return
+        pending += chunk
+        while b"\n" in pending:
+            line, pending = pending.split(b"\n", 1)
+            yield (line + b"\n").decode("utf-8", errors="replace")
+
+
+@contextmanager
+def _interrupt_on_sigterm() -> Iterator[list[int]]:
+    """Turn client SIGTERM into stack unwinding so owned tools are released."""
+
+    received: list[int] = []
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def interrupt(signum: int, _frame: object) -> None:
+        received.append(signum)
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield received
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _clear_proxy_environment() -> None:
@@ -180,31 +232,6 @@ def _clear_proxy_environment() -> None:
         "http_proxy",
     ):
         os.environ.pop(name, None)
-
-
-def _tool_specs(tool_ids: Sequence[str]) -> tuple[ToolSpec, ...]:
-    """Resolve built-ins plus optional math-runtime tools for MCP advertisement."""
-
-    from alphaapollo.common.execution.tools.cgal import (
-        CGAL_SURFACE_REMESH_SPEC,
-        CGAL_SURFACE_REMESH_TOOL_ID,
-    )
-    from alphaapollo.common.execution.tools.matlab import (
-        MATLAB_EXECUTE_SPEC,
-        MATLAB_EXECUTE_TOOL_ID,
-    )
-    from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_SPEC, SAGE_EXECUTE_TOOL_ID
-
-    return tuple(
-        CGAL_SURFACE_REMESH_SPEC
-        if tool_id == CGAL_SURFACE_REMESH_TOOL_ID
-        else MATLAB_EXECUTE_SPEC
-        if tool_id == MATLAB_EXECUTE_TOOL_ID
-        else SAGE_EXECUTE_SPEC
-        if tool_id == SAGE_EXECUTE_TOOL_ID
-        else get_tool_spec(tool_id)
-        for tool_id in tool_ids
-    )
 
 
 if __name__ == "__main__":  # pragma: no cover - process entry point

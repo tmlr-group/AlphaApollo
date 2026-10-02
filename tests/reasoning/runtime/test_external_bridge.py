@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -56,14 +58,63 @@ TASK = AgentTask(task_id="t1", system="be brief", prompt="solve")
 
 
 def test_optional_math_tools_use_their_generic_mcp_specs() -> None:
-    specs = tool_bridge._tool_specs(("matlab_execute", "sage_execute", "bash"))
+    specs = tool_bridge._tool_specs(
+        (
+            "python_execute",
+            "cgal_surface_remesh",
+            "matlab_execute",
+            "sage_execute",
+            "regina_inspect",
+            "regina_propose_or_apply",
+            "bash",
+        )
+    )
 
     assert [spec.tool_id for spec in specs] == [
+        "python_execute",
+        "cgal_surface_remesh",
         "matlab_execute",
         "sage_execute",
+        "regina_inspect",
+        "regina_propose_or_apply",
         "bash",
     ]
     assert all(spec.model_visible for spec in specs)
+
+
+def test_sigterm_interrupt_restores_the_previous_handler() -> None:
+    previous = signal.getsignal(signal.SIGTERM)
+
+    with tool_bridge._interrupt_on_sigterm() as received:
+        assert signal.getsignal(signal.SIGTERM) is not previous
+        assert received == []
+
+    assert signal.getsignal(signal.SIGTERM) is previous
+
+
+def test_local_math_bridge_composes_multiple_tools_without_starting_engines() -> None:
+    tool_ids = (
+        "read",
+        "python_execute",
+        "cgal_surface_remesh",
+        "matlab_execute",
+        "sage_execute",
+        "regina_inspect",
+        "regina_propose_or_apply",
+    )
+    specs = tool_bridge._tool_specs(tool_ids)
+
+    bridge = tool_bridge._local_tool_bridge(tool_ids, specs=specs, max_tool_calls=7)
+
+    assert type(bridge).__name__ == "RoutedToolBridge"
+    assert tuple(bridge._bridges_by_tool_id) == tool_ids
+    # read+Python share one sandbox gateway; Regina's two operations share one
+    # executor; the other engines each retain their own lazy bridge.
+    assert len({id(item) for item in bridge._bridges_by_tool_id.values()}) == 5
+    matlab = bridge._bridges_by_tool_id["matlab_execute"]._executor
+    assert matlab._engine is None
+    bridge.close()
+    assert bridge.closed is True
 
 
 def test_matlab_bridge_drops_only_proxy_environment(
@@ -215,6 +266,53 @@ def test_a_failed_command_and_a_refusal_stay_distinguishable() -> None:
     assert refused.structuredContent["error"]["code"] == "path_forbidden"
 
 
+def test_failed_call_includes_only_explicitly_configured_recovery_guidance() -> None:
+    failed = _call(
+        FakeToolBridge([_ok_result(exit_code=2)]),
+        "bash",
+        {"command": "false"},
+        tool_ids=("bash",),
+        failure_guidance={"bash": "Check the command and retry after correcting stderr."},
+    )
+    succeeded = _call(
+        FakeToolBridge([_ok_result()]),
+        "bash",
+        {"command": "true"},
+        tool_ids=("bash",),
+        failure_guidance={"bash": "unused on success"},
+    )
+
+    assert failed.structuredContent["guidance"] == (
+        "Check the command and retry after correcting stderr."
+    )
+    assert "guidance" not in succeeded.structuredContent
+
+
+def test_raw_tool_result_feedback_changes_only_the_supplementary_field() -> None:
+    guidance = {"bash": "Check the command and retry after correcting stderr."}
+    raw = _call(
+        FakeToolBridge([_ok_result(exit_code=2)]),
+        "bash",
+        {"command": "false"},
+        tool_ids=("bash",),
+        tool_result_feedback="raw",
+    )
+    guided = _call(
+        FakeToolBridge([_ok_result(exit_code=2)]),
+        "bash",
+        {"command": "false"},
+        tool_ids=("bash",),
+        failure_guidance=guidance,
+        tool_result_feedback="guided",
+    )
+
+    raw_payload = dict(raw.structuredContent)
+    guided_payload = dict(guided.structuredContent)
+    assert "guidance" not in raw_payload
+    assert guided_payload.pop("guidance") == guidance["bash"]
+    assert guided_payload == raw_payload
+
+
 def test_the_catalog_decides_what_is_a_valid_call_not_the_protocol() -> None:
     # MCP-side schema validation is off on purpose, so a wrongly typed argument
     # and an unknown name both have to arrive and be rejected by our gateway.
@@ -234,10 +332,17 @@ def test_the_catalog_decides_what_is_a_valid_call_not_the_protocol() -> None:
 def test_an_exhausted_tool_budget_reaches_the_agent() -> None:
     calls = [("bash", {"command": "echo hi"})] * 2
 
-    second = _drive(_gateway_bridge(max_tool_calls=1), calls, tool_ids=("bash",))[1]
+    second = _drive(
+        _gateway_bridge(max_tool_calls=1),
+        calls,
+        tool_ids=("bash",),
+        failure_guidance={"bash": "retry after changing the command"},
+    )[1]
 
     assert second.isError is True
     assert second.structuredContent["error"]["code"] == "tool_budget_exhausted"
+    assert "do not retry" in second.structuredContent["guidance"]
+    assert "changing the command" not in second.structuredContent["guidance"]
 
 
 def test_parallel_calls_never_share_the_one_sandbox() -> None:
@@ -427,6 +532,35 @@ def test_build_server_rejects_a_selection_it_cannot_serve() -> None:
     ):
         with pytest.raises(expected):
             tool_bridge.build_server(FakeToolBridge(()), CONTEXT, tool_ids=tool_ids)
+    with pytest.raises(ValueError, match="unselected tool ids"):
+        tool_bridge.build_server(
+            FakeToolBridge(()),
+            CONTEXT,
+            tool_ids=("bash",),
+            failure_guidance={"read": "not selected"},
+        )
+    with pytest.raises(ValueError, match="non-empty tool ids and messages"):
+        tool_bridge.build_server(
+            FakeToolBridge(()),
+            CONTEXT,
+            tool_ids=("bash",),
+            failure_guidance={1: "invalid key", "read": "also unselected"},
+        )
+    with pytest.raises(ValueError, match="tool_result_feedback must be one of"):
+        tool_bridge.build_server(
+            FakeToolBridge(()),
+            CONTEXT,
+            tool_ids=("bash",),
+            tool_result_feedback="verbose",
+        )
+    with pytest.raises(ValueError, match="raw tool_result_feedback"):
+        tool_bridge.build_server(
+            FakeToolBridge(()),
+            CONTEXT,
+            tool_ids=("bash",),
+            failure_guidance={"bash": "unused"},
+            tool_result_feedback="raw",
+        )
 
 
 def test_the_entrypoint_serves_the_selected_tools_over_real_stdio() -> None:
@@ -434,20 +568,221 @@ def test_the_entrypoint_serves_the_selected_tools_over_real_stdio() -> None:
     # session opens lazily on the first call, so listing needs no container.
     stdio = pytest.importorskip("mcp.client.stdio")
     session = pytest.importorskip("mcp.client.session")
+    selected = [
+        "read",
+        "python_execute",
+        "cgal_surface_remesh",
+        "matlab_execute",
+        "sage_execute",
+        "regina_inspect",
+        "regina_propose_or_apply",
+    ]
 
     params = stdio.StdioServerParameters(
         command=sys.executable,
-        args=["-m", BRIDGE_MODULE, "--tools", "read,bash"],
+        args=["-m", BRIDGE_MODULE, "--tools", ",".join(selected)],
     )
 
-    async def _run() -> list[str]:
+    async def _run() -> dict[str, Any]:
         async with stdio.stdio_client(params) as (read_stream, write_stream):
             async with session.ClientSession(read_stream, write_stream) as client:
                 initialized = await client.initialize()
                 assert initialized.serverInfo.name == tool_bridge.SERVER_NAME
-                return [tool.name for tool in (await client.list_tools()).tools]
+                tools = (await client.list_tools()).tools
+                return {
+                    tool.name: {
+                        "description": tool.description,
+                        "input_schema": tool.inputSchema,
+                    }
+                    for tool in tools
+                }
 
-    assert anyio.run(_run) == ["read", "bash"]
+    advertised = anyio.run(_run)
+
+    assert list(advertised) == selected
+    assert "fresh interpreter" in advertised["python_execute"]["description"]
+    assert "four total calls" in advertised["cgal_surface_remesh"]["description"]
+    assert (
+        "upper 55% of z"
+        in advertised["cgal_surface_remesh"]["input_schema"]["properties"]["focus"]["description"]
+    )
+    assert "persistent Engine" in advertised["matlab_execute"]["description"]
+    assert "fresh Sage process" in advertised["sage_execute"]["description"]
+    assert "no hidden interpreter" in advertised["regina_inspect"]["description"]
+    for tool_id in selected[1:]:
+        description = advertised[tool_id]["description"]
+        assert "Example" in description or "Start with" in description
+
+
+def test_math_entrypoint_expands_a_preset_and_guides_an_invalid_call() -> None:
+    stdio = pytest.importorskip("mcp.client.stdio")
+    session = pytest.importorskip("mcp.client.session")
+    params = stdio.StdioServerParameters(
+        command=sys.executable,
+        args=["-m", BRIDGE_MODULE, "--tools", "preset-math-topology"],
+    )
+
+    async def _run() -> tuple[list[str], Any]:
+        async with stdio.stdio_client(params) as (read_stream, write_stream):
+            async with session.ClientSession(read_stream, write_stream) as client:
+                await client.initialize()
+                names = [tool.name for tool in (await client.list_tools()).tools]
+                result = await client.call_tool("regina_propose_or_apply", {})
+                return names, result
+
+    names, result = anyio.run(_run)
+
+    assert names == ["regina_inspect", "regina_propose_or_apply"]
+    assert result.isError is True
+    assert result.structuredContent["error"]["code"] == "invalid_arguments"
+    assert "Enumerate first" in result.structuredContent["guidance"]
+
+
+def test_math_entrypoint_raw_feedback_omits_guidance_from_the_same_failure() -> None:
+    stdio = pytest.importorskip("mcp.client.stdio")
+    session = pytest.importorskip("mcp.client.session")
+    params = stdio.StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            BRIDGE_MODULE,
+            "--tools",
+            "preset-math-topology",
+            "--tool-result-feedback",
+            "raw",
+        ],
+    )
+
+    async def _run() -> Any:
+        async with stdio.stdio_client(params) as (read_stream, write_stream):
+            async with session.ClientSession(read_stream, write_stream) as client:
+                await client.initialize()
+                return await client.call_tool("regina_propose_or_apply", {})
+
+    result = anyio.run(_run)
+
+    assert result.isError is True
+    assert result.structuredContent["error"]["code"] == "invalid_arguments"
+    assert "guidance" not in result.structuredContent
+
+
+@pytest.mark.skipif(
+    os.environ.get("ALPHAAPOLLO_LIVE_MATH_TOOLS") != "1",
+    reason="needs ALPHAAPOLLO_LIVE_MATH_TOOLS=1 and rootless Podman",
+)
+def test_live_entrypoint_executes_public_python_in_the_shared_sandbox() -> None:
+    stdio = pytest.importorskip("mcp.client.stdio")
+    session = pytest.importorskip("mcp.client.session")
+    params = stdio.StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            BRIDGE_MODULE,
+            "--tools",
+            "python_execute",
+            "--timeout-s",
+            "30",
+        ],
+    )
+
+    async def _run() -> Any:
+        async with stdio.stdio_client(params) as (read_stream, write_stream):
+            async with session.ClientSession(read_stream, write_stream) as client:
+                await client.initialize()
+                return await client.call_tool("python_execute", {"code": "6 * 7"})
+
+    result = anyio.run(_run)
+
+    assert result.isError is False
+    assert result.structuredContent["tool_id"] == "python_execute"
+    assert result.structuredContent["stdout"] == "42\n"
+
+
+@pytest.mark.skipif(
+    os.environ.get("ALPHAAPOLLO_LIVE_MATH_TOOLS") != "1"
+    or shutil.which("podman") is None
+    or not Path("/proc").is_dir(),
+    reason="needs ALPHAAPOLLO_LIVE_MATH_TOOLS=1, rootless Podman, and procfs",
+)
+def test_sigterm_releases_the_real_python_sandbox() -> None:
+    stdio = pytest.importorskip("mcp.client.stdio")
+    session = pytest.importorskip("mcp.client.session")
+    marker = f"sigterm-cleanup-{time.time_ns()}"
+    before = _apollo_container_names()
+    params = stdio.StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            BRIDGE_MODULE,
+            "--tools",
+            "python_execute",
+            "--session-id",
+            marker,
+            "--timeout-s",
+            "30",
+        ],
+    )
+
+    async def _run() -> set[str]:
+        async with stdio.stdio_client(params) as (read_stream, write_stream):
+            async with session.ClientSession(read_stream, write_stream) as client:
+                await client.initialize()
+                result = await client.call_tool("python_execute", {"code": "print(42)"})
+                assert result.structuredContent["stdout"] == "42\n"
+            created = _apollo_container_names() - before
+            assert created
+            os.kill(_process_with_marker(marker), signal.SIGTERM)
+            return created
+
+    created = anyio.run(_run)
+    try:
+        for _ in range(50):
+            if not (created & _all_apollo_container_names()):
+                break
+            time.sleep(0.1)
+        assert not (created & _all_apollo_container_names())
+    finally:
+        for name in created & _all_apollo_container_names():
+            subprocess.run(
+                ["podman", "rm", "--force", name],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+
+def _apollo_container_names() -> set[str]:
+    return _podman_names(("ps",))
+
+
+def _all_apollo_container_names() -> set[str]:
+    return _podman_names(("ps", "--all"))
+
+
+def _podman_names(arguments: tuple[str, ...]) -> set[str]:
+    completed = subprocess.run(
+        ["podman", *arguments, "--format", "{{.Names}}"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return {name for name in completed.stdout.splitlines() if name.startswith("apollo_pod_")}
+
+
+def _process_with_marker(marker: str) -> int:
+    matches: list[int] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            command = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if marker in command and BRIDGE_MODULE in command:
+            matches.append(int(entry.name))
+    if len(matches) != 1:
+        raise AssertionError(f"expected one MCP process for {marker!r}, found {matches}")
+    return matches[0]
 
 
 def test_the_environment_entrypoint_serves_tools_over_real_stdio(tmp_path: Path) -> None:
@@ -496,6 +831,8 @@ def test_the_bridge_declaration_names_this_interpreter_and_its_limits() -> None:
             BRIDGE_MODULE,
             "--tools",
             "read,bash",
+            "--tool-result-feedback",
+            "guided",
             "--timeout-s",
             "30.0",
             "--max-tool-calls",
@@ -506,6 +843,8 @@ def test_the_bridge_declaration_names_this_interpreter_and_its_limits() -> None:
 
 
 def test_a_malformed_declaration_fails_before_any_agent_starts() -> None:
+    with pytest.raises(ValueError, match="tool_result_feedback must be one of"):
+        alphaapollo_bridge(tool_ids=("bash",), tool_result_feedback="verbose")
     with pytest.raises(ValueError, match="unknown keys"):
         normalize_mcp_servers({"s": {"command": "python", "transport": "stdio"}})
     for spec in ({}, {"command": "python", "url": "https://x.invalid"}):

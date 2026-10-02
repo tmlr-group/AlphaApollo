@@ -31,7 +31,8 @@ codex-subscription = ["openai-codex==0.147.0"]
 # built on the same official SDK. Nothing on the native path imports it.
 # The upper bound is load-bearing: mcp 2.0 rewrote the low-level server and
 # dropped the decorator API and mcp.shared.memory that the bridge is built on.
-mcp = ["mcp>=1.27,<2"]
+# Cancellable stdio pipe reads use anyio.wait_readable (introduced in 4.7).
+mcp = ["mcp>=1.27,<2", "anyio>=4.7,<5"]
 test = [
     "pytest>=7.0",
     "pyarrow>=15,<26",
@@ -42,6 +43,7 @@ test = [
     "omegaconf>=2.3",
     "requests>=2.31",
     "mcp>=1.27,<2",
+    "anyio>=4.7,<5",
 ]
 dev = [
     "openai>=1.0",
@@ -55,6 +57,7 @@ dev = [
     "omegaconf>=2.3",
     "requests>=2.31",
     "mcp>=1.27,<2",
+    "anyio>=4.7,<5",
 ]
 learning = [
     "torch>=2.1",
@@ -137,8 +140,14 @@ math-demo = ["scipy>=1.11,<2"]
 # The commit is part of the runtime contract: changing it requires parity tests
 # for all five shipped Math workflows.
 math-evolve = [
+    "jsonschema>=4.20,<5",
     "skydiscover @ git+https://github.com/skydiscover-ai/skydiscover.git@dc10ece02c55f49fd2f20cc1b5355fab4d8ba9e9",
 ]
+# Optional low-dimensional-topology engine.  The base package never imports
+# Regina eagerly; the semantic adapter runs the measured 7.x binding in a
+# bounded child process.  Raise the upper bound only after real smoke coverage
+# passes against the next major.
+math-regina = ["regina>=7.4,<8"]
 # Backward-compatible narrow extra for callers that only need local Parquet I/O.
 # Bound must stay identical to the ``data`` extra: one version everywhere.
 data-parquet = ["pyarrow>=15,<26"]
@@ -156,6 +165,7 @@ search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
 # ``sam3_hf_server.py`` needs a transformers release that ships SAM3.
 robotics-services = [
     "mcp>=1.27,<2",
+    "anyio>=4.7,<5",
     "torch>=2.1",
     "transformers>=5.0,<6",
     "imageio>=2.31",

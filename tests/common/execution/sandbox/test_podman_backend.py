@@ -193,6 +193,28 @@ def test_release_removes_container_and_is_idempotent() -> None:
     assert rm_calls == [["podman", "rm", "-f", "apollo_pod_abc"]]  # exactly one rm
 
 
+def test_release_accepts_container_already_removed_by_run_rm() -> None:
+    class _AutoRemoveRunner(_ScriptedRunner):
+        def __call__(self, argv):
+            if list(argv)[1:2] == ["rm"]:
+                self.calls.append(list(argv))
+                return PodmanResult(
+                    stdout="",
+                    stderr=(
+                        'Error: no container with name or ID "apollo_pod_abc" found: '
+                        "no such container"
+                    ),
+                    exit_code=125,
+                )
+            return super().__call__(argv)
+
+    backend = PodmanBackend(profile=PODMAN_DEFAULT, instance_id="abc", runner=_AutoRemoveRunner())
+
+    backend.release()
+
+    assert backend._released is True
+
+
 def test_release_failure_is_observable_and_retryable() -> None:
     class _FailOnceRunner(_ScriptedRunner):
         def __init__(self) -> None:

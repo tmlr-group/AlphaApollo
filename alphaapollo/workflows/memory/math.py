@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.environment.base import EnvironmentTransition
+from alphaapollo.common.environment.circle_packing import DEFAULT_TIMEOUT_SECONDS
 from alphaapollo.common.generation import (
     GenerationRequest,
     GenerationResponse,
@@ -38,6 +39,7 @@ from alphaapollo.evolving.memory import (
 )
 from alphaapollo.reasoning.runtime import AgentResult, AgentTask, AgentTurn
 from alphaapollo.reasoning.runtime.environment_lifecycle import invoke_environment_init
+from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAuxiliaryError
 from alphaapollo.workflows.config import MemoryConfig, WorkflowConfig, _thaw_json
 from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.memory._journal import JournalDecodeError, read_journal_records
@@ -284,6 +286,7 @@ class MathMemorySession(WorkflowMemorySession):
         journal_path: Path,
         environment_factory: Callable[[AgentTask], object],
         runtime: object,
+        evaluator_timeout_s: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
         settings = _validated_math_memory_settings(config, workflow_name=workflow_name)
         self.search_name = settings.search_name
@@ -320,10 +323,12 @@ class MathMemorySession(WorkflowMemorySession):
         ).hexdigest()
         self._environment_factory = environment_factory
         self._runtime = runtime
+        self._evaluator_timeout_s = evaluator_timeout_s
         self._prompt_builder = _load_skydiscover_prompt_builder(
             self.search_name,
             self.database_options,
             num_context_programs=self.num_context_programs,
+            evaluator_timeout_s=self._evaluator_timeout_s,
         )
         self._states: dict[tuple[str, int], _SearchState] = {}
         self._search_lock = threading.RLock()
@@ -1490,20 +1495,39 @@ class MathMemorySession(WorkflowMemorySession):
                 f"ada-paradigm:iteration-{state.logical_iteration}:call-{call_index}"
             )
             call_index += 1
-            response = auxiliary(
-                request_id=request_id,
-                system=system,
-                prompt=prompt,
-                response_format=response_format,
-            )
+            record = {
+                "kind": "math_ada_paradigm_generation",
+                "input_id": workflow_input.input_id,
+                "branch_index": branch_index,
+                "logical_iteration": state.logical_iteration,
+                "request_id": request_id,
+                "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+            }
+            try:
+                response = auxiliary(
+                    request_id=request_id,
+                    system=system,
+                    prompt=prompt,
+                    response_format=response_format,
+                )
+            except Exception as exc:
+                evidence = (
+                    exc.evidence
+                    if isinstance(exc, ExternalAuxiliaryError)
+                    else {"response": None, "usage": {}, "backend_metadata": {}}
+                )
+                cause = exc.__cause__ if isinstance(exc, ExternalAuxiliaryError) else exc
+                self._append_journal(
+                    {
+                        **record,
+                        **_thaw_json(evidence),
+                        "error": {"type": type(cause).__name__, "message": str(exc)},
+                    }
+                )
+                raise  # Preserve the pinned generator's retry policy.
             self._append_journal(
                 {
-                    "kind": "math_ada_paradigm_generation",
-                    "input_id": workflow_input.input_id,
-                    "branch_index": branch_index,
-                    "logical_iteration": state.logical_iteration,
-                    "request_id": request_id,
-                    "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                    **record,
                     "response": getattr(response, "content", None),
                     "usage": _thaw_json(getattr(response, "usage", {})),
                     "backend_metadata": _thaw_json(getattr(response, "backend_metadata", {})),
@@ -1526,7 +1550,7 @@ class MathMemorySession(WorkflowMemorySession):
             system_message=_CIRCLE_PACKING_SYSTEM_PROMPT,
             evaluator_code=_circle_packing_evaluator_code(),
             num_paradigms=num_paradigms(),
-            eval_timeout=600,
+            eval_timeout=self._evaluator_timeout_s,
             language="python",
             objective_names=list(self.database_options.get("pareto_objectives", [])),
             higher_is_better=dict(self.database_options.get("higher_is_better", {})),
@@ -1786,6 +1810,7 @@ def _load_skydiscover_prompt_builder(
     options: Mapping[str, object],
     *,
     num_context_programs: int,
+    evaluator_timeout_s: float,
 ) -> object:
     try:
         from skydiscover.config import Config
@@ -1806,7 +1831,7 @@ def _load_skydiscover_prompt_builder(
                 "num_context_programs": num_context_programs,
                 "database": dict(options),
             },
-            "evaluator": {"timeout": 600},
+            "evaluator": {"timeout": evaluator_timeout_s},
         }
     )
     builder_type = AdaEvolveContextBuilder if search_name == "adaevolve" else DefaultContextBuilder
@@ -1820,7 +1845,18 @@ def _load_ada_paradigm_generator() -> type:
         raise RuntimeError(
             "AdaEvolve paradigm generation requires the pinned SkyDiscover extra"
         ) from exc
-    return ParadigmGenerator
+
+    class EvaluatorTimeoutParadigmGenerator(ParadigmGenerator):
+        def _build_techniques_section(self) -> str:
+            # SkyDiscover dc10ece emits this token from a non-f-string. Repair
+            # only its owned guidance, preserving tokens in candidate code/history.
+            return (
+                super()
+                ._build_techniques_section()
+                .replace("{self.eval_timeout}", f"{self.eval_timeout:g}")
+            )
+
+    return EvaluatorTimeoutParadigmGenerator
 
 
 def _circle_packing_evaluator_code() -> str:

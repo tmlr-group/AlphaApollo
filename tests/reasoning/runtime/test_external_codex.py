@@ -61,9 +61,12 @@ class _SequenceRecorder:
     def __init__(self, runs: list[CliRun]) -> None:
         self.runs = list(runs)
         self.calls = 0
+        self.argvs: list[list[str]] = []
+        self.kwargs: list[dict[str, Any]] = []
 
     def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
-        del argv, kwargs
+        self.argvs.append(list(argv))
+        self.kwargs.append(dict(kwargs))
         run = self.runs[self.calls]
         self.calls += 1
         return run
@@ -103,6 +106,7 @@ class TestArgv:
             ({"mcp_auto_approve_tools": ["bash"]}, "must be a mapping"),
             ({"timeout_s": -1}, "timeout_s must be"),
             ({"model": ""}, "model must be"),
+            ({"continuation": "yes"}, "continuation must be"),
             ({"eventless_error_retries": 4}, "between 0 and 3"),
         ],
     )
@@ -129,6 +133,293 @@ class TestPromptHandling:
         recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
         CodexSession(runner=recorder).run(_task(), workspace=tmp_path)
         assert recorder.kwargs["workspace"] == tmp_path
+
+    @pytest.mark.parametrize("sandbox", ["read-only", "workspace-write", "danger-full-access"])
+    def test_continuation_resumes_the_exact_thread_without_repeating_system(
+        self, tmp_path: Path, sandbox: str
+    ) -> None:
+        thread_id = "019fffa2-a62c-72f2-9a1a-20d51bd18ece"
+        stream = (
+            json.dumps({"type": "thread.started", "thread_id": thread_id})
+            + "\n"
+            + json.dumps({"type": "turn.completed", "usage": {}})
+        )
+        recorder = _SequenceRecorder(
+            [
+                CliRun(stream, "", 0, timed_out=False),
+                CliRun(stream, "", 0, timed_out=False),
+            ]
+        )
+        session = CodexSession(
+            continuation=True,
+            model="gpt-5.6-sol",
+            sandbox=sandbox,
+            runner=recorder,
+        )
+
+        first = session.run(_task(), workspace=tmp_path)
+        second = session.run(
+            AgentTask(
+                task_id="task-2",
+                system="be terse",
+                prompt="revise using the feedback",
+            ),
+            workspace=tmp_path,
+        )
+
+        assert "--ephemeral" not in recorder.argvs[0]
+        assert recorder.argvs[0][:3] == ["codex", "exec", "-"]
+        assert recorder.argvs[1][recorder.argvs[1].index("resume") + 1] == thread_id
+        # Resume has no child-level -s option; its parent exec command must
+        # receive the configured policy on every invocation.
+        resume_index = recorder.argvs[1].index("resume")
+        assert recorder.argvs[1][:resume_index] == ["codex", "exec", "-s", sandbox]
+        assert recorder.kwargs[0]["prompt"].startswith("be terse\n\n")
+        assert recorder.kwargs[1]["prompt"] == "revise using the feedback"
+        assert first.provider_metadata["conversation_continued"] is False
+        assert second.provider_metadata["conversation_continued"] is True
+
+
+def _usage_run(usage: object, *, failed: bool = False) -> CliRun:
+    records = [{"type": "thread.started", "thread_id": "usage-thread"}]
+    if not failed:
+        records.append(
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "answer"}}
+        )
+    records.append({"type": "turn.completed", "usage": usage})
+    if failed:
+        records.append({"type": "turn.failed", "error": {"message": "retryable failure"}})
+    return CliRun("\n".join(json.dumps(row) for row in records), "", int(failed), timed_out=False)
+
+
+def _usage_metrics(outcomes: list, path: Path) -> dict:
+    from alphaapollo.common.trajectory.metrics import materialize_trajectory_metrics
+    from alphaapollo.workflows.data import write_trajectory_projection
+    from alphaapollo.workflows.records import StepResult, WorkflowResult
+
+    agents = [
+        project_outcome(_task(), outcome, agent="codex", model="fixture", sampling=SAMPLING)
+        for outcome in outcomes
+    ]
+    workflow = WorkflowResult(
+        input_id="usage",
+        workflow_name="continuation",
+        steps=tuple(
+            StepResult("usage", "solve", "solver", index + 1, 0, agent)
+            for index, agent in enumerate(agents)
+        ),
+        output=agents[-1],
+        selected_step_id="solve",
+        selected_branch_index=0,
+        status="completed",
+    )
+    write_trajectory_projection(workflow, path, session_id="usage")
+    return materialize_trajectory_metrics({}, path)
+
+
+class TestContinuationUsage:
+    @pytest.mark.parametrize(
+        ("first_counts", "second_counts"),
+        [((50987, 273), (105076, 545)), ((51055, 267), (105333, 534))],
+    )
+    def test_three_turns_count_only_new_tokens_and_retain_native_evidence(
+        self, tmp_path: Path, first_counts: tuple[int, int], second_counts: tuple[int, int]
+    ) -> None:
+        snapshots = [
+            {
+                "input_tokens": first_counts[0],
+                "cached_input_tokens": 40000,
+                "cache_write_input_tokens": 2000,
+                "output_tokens": first_counts[1],
+                "reasoning_output_tokens": 100,
+            },
+            {
+                "input_tokens": second_counts[0],
+                "cached_input_tokens": 80000,
+                "cache_write_input_tokens": 4000,
+                "output_tokens": second_counts[1],
+                "reasoning_output_tokens": 200,
+            },
+            {
+                "input_tokens": second_counts[0] + 1000,
+                "cached_input_tokens": 80500,
+                "cache_write_input_tokens": 4100,
+                "output_tokens": second_counts[1] + 7,
+                "reasoning_output_tokens": 203,
+            },
+        ]
+        recorder = _SequenceRecorder([_usage_run(usage) for usage in snapshots])
+        session = CodexSession(continuation=True, runner=recorder)
+        outcomes = [session.run(_task(), workspace=tmp_path) for _ in snapshots]
+        baseline = {key: 0 for key in snapshots[0]}
+        for outcome, snapshot in zip(outcomes, snapshots, strict=True):
+            assert outcome.usage == {key: value - baseline[key] for key, value in snapshot.items()}
+            assert outcome.provider_metadata["usage_cumulative"] == snapshot
+            assert outcome.provider_metadata["usage_baseline"] == baseline
+            assert outcome.provider_metadata["usage_semantics"] == "incremental"
+            baseline = snapshot
+        metrics = _usage_metrics(outcomes, tmp_path / "usage.jsonl")
+        assert metrics["prompt_tokens"] == snapshots[-1]["input_tokens"]
+        assert metrics["completion_tokens"] == snapshots[-1]["output_tokens"]
+        assert metrics["metrics_evidence_status"] == "complete"
+
+    def test_one_shot_session_leaves_native_usage_unchanged(self, tmp_path: Path) -> None:
+        snapshots = [
+            {"input_tokens": 100, "cached_input_tokens": 80, "output_tokens": 10},
+            {"input_tokens": 150, "cached_input_tokens": 120, "output_tokens": 15},
+        ]
+        session = CodexSession(runner=_SequenceRecorder([_usage_run(usage) for usage in snapshots]))
+        for snapshot in snapshots:
+            outcome = session.run(_task(), workspace=tmp_path)
+            assert outcome.usage == snapshot
+            assert "usage_semantics" not in outcome.provider_metadata
+
+    @pytest.mark.parametrize("counter", ["input_tokens", "cached_input_tokens", "output_tokens"])
+    @pytest.mark.parametrize("invalid", [None, True, -1, 1.5, "20", "missing", 0])
+    def test_invalid_or_decreasing_counter_keeps_projection_partial(
+        self, tmp_path: Path, counter: str, invalid: object
+    ) -> None:
+        first = {"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 10}
+        second = {"input_tokens": 200, "cached_input_tokens": 80, "output_tokens": 20}
+        if invalid == "missing":
+            second.pop(counter)
+        else:
+            second[counter] = invalid
+        session = CodexSession(
+            continuation=True, runner=_SequenceRecorder([_usage_run(first), _usage_run(second)])
+        )
+        session.run(_task(), workspace=tmp_path)
+        outcome = session.run(_task(), workspace=tmp_path)
+        assert outcome.usage[counter] is None
+        assert outcome.provider_metadata["usage_cumulative"] == second
+        assert outcome.provider_metadata["usage_baseline"] == first
+        assert outcome.provider_metadata["usage_errors"]
+        metrics = _usage_metrics([outcome], tmp_path / "partial.jsonl")
+        assert metrics["metrics_evidence_status"] == "partial"
+        assert metrics["metrics_evidence_gaps"]
+
+    def test_missing_baseline_does_not_charge_an_unobserved_round_to_the_next(
+        self, tmp_path: Path
+    ) -> None:
+        snapshots = [
+            {"input_tokens": 100, "output_tokens": 10},
+            {},
+            {"input_tokens": 300, "output_tokens": 30},
+            {"input_tokens": 400, "output_tokens": 40},
+        ]
+        session = CodexSession(
+            continuation=True, runner=_SequenceRecorder([_usage_run(usage) for usage in snapshots])
+        )
+        outcomes = [session.run(_task(), workspace=tmp_path) for _ in snapshots]
+        assert outcomes[0].usage == snapshots[0]
+        assert outcomes[1].usage == {"input_tokens": None, "output_tokens": None}
+        assert outcomes[2].usage == {"input_tokens": None, "output_tokens": None}
+        assert outcomes[3].usage == {"input_tokens": 100, "output_tokens": 10}
+        metrics = _usage_metrics(outcomes, tmp_path / "missing-baseline.jsonl")
+        assert metrics["prompt_tokens"] == 200
+        assert metrics["completion_tokens"] == 20
+        assert metrics["metrics_evidence_status"] == "partial"
+
+    def test_cached_increment_cannot_exceed_total_input_increment(self, tmp_path: Path) -> None:
+        snapshots = [
+            {"input_tokens": 100, "cached_input_tokens": 50, "output_tokens": 10},
+            {"input_tokens": 120, "cached_input_tokens": 100, "output_tokens": 20},
+        ]
+        session = CodexSession(
+            continuation=True, runner=_SequenceRecorder([_usage_run(usage) for usage in snapshots])
+        )
+        session.run(_task(), workspace=tmp_path)
+        outcome = session.run(_task(), workspace=tmp_path)
+        assert outcome.usage["input_tokens"] is None
+        assert (
+            _usage_metrics([outcome], tmp_path / "cache.jsonl")["metrics_evidence_status"]
+            == "partial"
+        )
+
+    def test_eventless_retries_use_the_baseline_before_the_whole_run(self, tmp_path: Path) -> None:
+        snapshots = [
+            {"input_tokens": 100, "output_tokens": 10},
+            {"input_tokens": 150, "output_tokens": 15},
+            {"input_tokens": 200, "output_tokens": 20},
+        ]
+        recorder = _SequenceRecorder(
+            [
+                _usage_run(snapshots[0]),
+                _usage_run(snapshots[1], failed=True),
+                _usage_run(snapshots[2]),
+            ]
+        )
+        session = CodexSession(continuation=True, eventless_error_retries=1, runner=recorder)
+        session.run(_task(), workspace=tmp_path)
+        outcome = session.run(_task(), workspace=tmp_path)
+        assert outcome.usage == {"input_tokens": 100, "output_tokens": 10}
+        assert outcome.provider_metadata["usage_baseline"] == snapshots[0]
+        assert outcome.provider_metadata["eventless_error_retries"] == 1
+
+    @pytest.mark.parametrize(
+        "retry_usages",
+        [
+            [None],
+            [{"input_tokens": 150}],
+            [{"input_tokens": 150, "output_tokens": True}],
+            [{"input_tokens": 50, "output_tokens": 5}],
+            [
+                {"input_tokens": 170, "output_tokens": 17},
+                {"input_tokens": 160, "output_tokens": 16},
+            ],
+            [{"input_tokens": 250, "output_tokens": 25}],
+        ],
+    )
+    def test_untrusted_retry_usage_keeps_whole_run_partial_and_recovers_next_baseline(
+        self, tmp_path: Path, retry_usages: list
+    ) -> None:
+        first = {"input_tokens": 100, "cached_input_tokens": 50, "output_tokens": 10}
+        final = {"input_tokens": 200, "cached_input_tokens": 100, "output_tokens": 20}
+        following = {"input_tokens": 300, "cached_input_tokens": 150, "output_tokens": 30}
+        retry_runs = []
+        for usage in retry_usages:
+            if usage is None:
+                records = [
+                    {"type": "thread.started", "thread_id": "usage-thread"},
+                    {
+                        "type": "turn.failed",
+                        "error": {
+                            "message": "Codex ran out of room in the model's context window."
+                        },
+                    },
+                ]
+                retry_runs.append(
+                    CliRun("\n".join(json.dumps(row) for row in records), "", 1, timed_out=False)
+                )
+            else:
+                retry_runs.append(_usage_run(usage, failed=True))
+        session = CodexSession(
+            continuation=True,
+            eventless_error_retries=len(retry_runs),
+            runner=_SequenceRecorder(
+                [_usage_run(first), *retry_runs, _usage_run(final), _usage_run(following)]
+            ),
+        )
+        session.run(_task(), workspace=tmp_path)
+        outcome = session.run(_task(), workspace=tmp_path)
+        assert outcome.usage == {key: None for key in final}
+        assert outcome.provider_metadata["usage_cumulative"] == final
+        assert outcome.provider_metadata["usage_baseline"] == first
+        assert outcome.provider_metadata["usage_errors"]
+        retries = outcome.provider_metadata["usage_retry_attempts"]
+        assert [attempt["usage"] for attempt in retries] == [usage or {} for usage in retry_usages]
+        assert all(attempt["provider_metadata"]["error"] for attempt in retries)
+        metrics = _usage_metrics([outcome], tmp_path / "retry-partial.jsonl")
+        assert metrics["metrics_evidence_status"] == "partial"
+        assert metrics["prompt_tokens"] == metrics["completion_tokens"] == 0
+        recovered = session.run(_task(), workspace=tmp_path)
+        assert recovered.usage == {key: following[key] - final[key] for key in final}
+        assert recovered.provider_metadata["usage_baseline"] == final
+        assert "usage_retry_attempts" not in recovered.provider_metadata
+        assert (
+            _usage_metrics([recovered], tmp_path / "recovered.jsonl")["metrics_evidence_status"]
+            == "complete"
+        )
 
 
 class TestParseRecordedStream:

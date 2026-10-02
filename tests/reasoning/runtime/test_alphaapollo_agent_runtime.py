@@ -713,6 +713,26 @@ def test_common_model_output_termination_normalizes_to_final() -> None:
     assert result.termination_reason == "final"
 
 
+@pytest.mark.parametrize("failure", [RuntimeError("observer"), asyncio.CancelledError()])
+def test_runtime_observer_failure_cannot_cancel_execution(failure) -> None:
+    events = []
+    backend = _Backend({"a": [_Response("unused", "answer")]})
+    environment = _Environment("a", [_final()], events)
+    observed = []
+
+    def observer(event):
+        observed.append(event.stage.value)
+        raise failure
+
+    runtime = AlphaApolloAgentRuntime(
+        backend, model="fake", environment_factory=lambda _: environment, observer=observer
+    )
+    result = runtime.run(_task("a"))
+    assert result.termination_reason == "final"
+    assert observed == ["init", "generate", "environment_step"]
+    assert ("a", "close", None) in events
+
+
 @pytest.mark.parametrize(
     "failure",
     [RuntimeError("backend failed"), KeyboardInterrupt(), asyncio.CancelledError()],
@@ -756,6 +776,24 @@ def test_termination_failure_isolated_and_primary_failure_preserved() -> None:
 
     assert {task for task, kind, _ in events if kind == "terminate"} == {"a", "b"}
     assert {task for task, kind, _ in events if kind == "close"} == {"a", "b"}
+
+
+def test_failure_attribution_cannot_replace_backend_error_or_skip_cleanup():
+    class BackendError(RuntimeError):
+        def __setattr__(self, name, value):
+            if name == "runtime_stage":
+                raise AttributeError("backend error is read-only")
+            super().__setattr__(name, value)
+
+    events = []
+    failure = BackendError("generation failed")
+    backend = _Backend({"a": [failure]})
+    environment = _Environment("a", [_final()], events)
+    with pytest.raises(BackendError) as captured:
+        _runtime(backend, {"a": environment}).run(_task("a"))
+    assert captured.value is failure
+    assert ("a", "terminate", "runtime_error") in events
+    assert ("a", "close", None) in events
 
 
 def test_environment_failure_cleans_up_all_slots_and_preserves_exception() -> None:
@@ -1689,6 +1727,19 @@ def test_task_execution_policy_is_explicit_and_validated() -> None:
         AgentTask("task", "system", "prompt", sample_id=True)
     with pytest.raises(TypeError, match="sampling_seed"):
         AgentTask("task", "system", "prompt", sampling_seed="7")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="rollout identity fields must be supplied together"):
+        AgentTask("task", "system", "prompt", job_id="job")
+
+    task = AgentTask(
+        "task",
+        "system",
+        "prompt",
+        job_id="job",
+        group_id="group",
+        attempt_id="attempt",
+        requested_weights_version="step-1",
+    )
+    assert task.attempt_id == "attempt"
 
 
 @pytest.mark.parametrize("temperature", [True, math.inf, -math.inf, math.nan, "0.5"])

@@ -15,7 +15,7 @@ implementations never depend on Reasoning classes directly.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -23,6 +23,19 @@ import torch
 
 from alphaapollo.common.environment.provider import EnvironmentProvider
 from alphaapollo.learning.adapters.rollout_tensors import build_rollout_row
+from alphaapollo.learning.on_policy.rollout.execution import (
+    RolloutAttempt,
+    RolloutGroupAdmission,
+    RolloutJob,
+)
+from alphaapollo.learning.on_policy.rollout.observability import (
+    RolloutObserver,
+    RuntimeObserverAdapter,
+)
+from alphaapollo.learning.on_policy.rollout.sequential import (
+    ScheduledRollout,
+    SequentialRolloutScheduler,
+)
 from alphaapollo.learning.rollout_contract import (
     LearningTrajectory,
     LearningTrajectoryBatch,
@@ -38,10 +51,21 @@ from alphaapollo.reasoning.runtime import (
 class ReasoningRolloutConsumer:
     """Run an injected Generation backend through Reasoning for Learning."""
 
-    def __init__(self, *, backend: Any, tokenizer: Any, config: Any) -> None:
+    def __init__(
+        self,
+        *,
+        backend: Any,
+        tokenizer: Any,
+        config: Any,
+        observer: RolloutObserver | None = None,
+    ) -> None:
+        if observer is not None and not callable(observer):
+            raise TypeError("observer must be callable when provided")
         self.backend = backend
         self.tokenizer = tokenizer
         self.config = config
+        self.observer = observer
+        self.last_scheduled_rollout: ScheduledRollout | None = None
 
     def collect(
         self,
@@ -50,10 +74,32 @@ class ReasoningRolloutConsumer:
         *,
         group_size: int,
         validate: bool,
+        postprocess: Callable[[LearningTrajectoryBatch], LearningTrajectoryBatch] | None = None,
     ) -> LearningTrajectoryBatch:
+        self.last_scheduled_rollout = None
         batch_size = len(gen_batch.batch)
+        if isinstance(group_size, bool) or not isinstance(group_size, int) or group_size < 1:
+            raise ValueError("group_size must be a positive integer")
+        if batch_size % group_size:
+            raise ValueError("rollout batch size must be divisible by the expected group size")
         trajectory_ids = tuple(uuid.uuid4().hex for _ in range(batch_size))
         group_ids = _group_ids(batch_size, group_size)
+        expected_provenance = getattr(self.backend, "current_provenance", None)
+        requested_weights_version = getattr(expected_provenance, "weights_version", None)
+        if not isinstance(requested_weights_version, str) or not requested_weights_version.strip():
+            raise ValueError("sequential rollout requires a published requested weights version")
+        jobs = tuple(
+            RolloutJob(
+                job_id=uuid.uuid4().hex,
+                trajectory_id=trajectory_ids[index],
+                group_id=group_ids[index],
+                sample_id=index % group_size,
+                requested_weights_version=requested_weights_version,
+            )
+            for index in range(batch_size)
+        )
+        attempts = tuple(RolloutAttempt(attempt_id=uuid.uuid4().hex, job=job) for job in jobs)
+        groups = _group_admissions(jobs)
         data_sources = tuple(
             str(value)
             for value in gen_batch.non_tensor_batch.get(
@@ -67,22 +113,33 @@ class ReasoningRolloutConsumer:
             else [{} for _ in range(batch_size)]
         )
         environment_seeds = envs.episode_seeds(payloads)
-        tasks = [
-            AgentTask(
+        tasks_by_attempt = {
+            attempt.attempt_id: AgentTask(
                 task_id=trajectory_ids[index],
                 system="",
+                # Preserve the legacy empty agent prompt: the Environment payload
+                # owns the task and normally supplies the first observation.
                 prompt="",
+                job_id=attempt.job.job_id,
+                group_id=attempt.job.group_id,
+                attempt_id=attempt.attempt_id,
+                requested_weights_version=attempt.job.requested_weights_version,
                 model=str(self.config.actor_rollout_ref.model.path),
                 routing_key=trajectory_ids[index],
                 branch_id="learning",
-                sample_id=index % max(group_size, 1),
+                sample_id=index % group_size,
                 environment_slot=index,
                 environment_seed=environment_seeds[index],
                 task_payload=payloads[index],
-                metadata={"data_source": data_sources[index]},
+                metadata={
+                    "data_source": data_sources[index],
+                    # The Environment lifecycle requires non-empty attribution
+                    # context, but this value must not become a model message.
+                    "environment_user_prompt": "Initialize the assigned Environment task.",
+                },
             )
-            for index in range(batch_size)
-        ]
+            for index, attempt in enumerate(attempts)
+        }
         sampling = _runtime_sampling(self.config, validate=validate)
         runtime = AlphaApolloAgentRuntime(
             self.backend,
@@ -94,17 +151,44 @@ class ReasoningRolloutConsumer:
             max_turns=int(self.config.env.max_steps),
             seed=None,
             provider_options=sampling["provider_options"],
+            observer=RuntimeObserverAdapter(self.observer),
         )
-        expected_provenance = getattr(self.backend, "current_provenance", None)
-        results = tuple(runtime.run_batch(tasks))
-        trajectories = self.consume_results(
-            results,
-            group_ids=group_ids,
-            trajectory_ids=trajectory_ids,
-            data_sources=data_sources,
-            expected_provenance=expected_provenance,
+        scheduler = SequentialRolloutScheduler(
+            observer=self.observer,
         )
-        return trajectories
+
+        def evaluate(results: Sequence[AgentResult]) -> LearningTrajectoryBatch:
+            trajectories = self.consume_results(
+                results,
+                group_ids=group_ids,
+                trajectory_ids=trajectory_ids,
+                data_sources=data_sources,
+                attempts=attempts,
+                expected_provenance=expected_provenance,
+            )
+            if postprocess is not None:
+                trajectories = postprocess(trajectories)
+                if not isinstance(trajectories, LearningTrajectoryBatch):
+                    raise TypeError("trajectory postprocessor must return LearningTrajectoryBatch")
+                for trajectory in trajectories.trajectories:
+                    for turn in trajectory.turns:
+                        _validate_provenance(
+                            turn.provenance,
+                            expected_model=str(self.config.actor_rollout_ref.model.path),
+                            expected=expected_provenance,
+                        )
+            return trajectories
+
+        scheduled = scheduler.run(
+            groups,
+            attempts,
+            execute=lambda active: runtime.run_batch(
+                [tasks_by_attempt[attempt.attempt_id] for attempt in active]
+            ),
+            evaluate=evaluate,
+        )
+        self.last_scheduled_rollout = scheduled
+        return scheduled.trajectories
 
     def consume_results(
         self,
@@ -113,14 +197,19 @@ class ReasoningRolloutConsumer:
         group_ids: Sequence[str],
         trajectory_ids: Sequence[str],
         data_sources: Sequence[str],
+        attempts: Sequence[RolloutAttempt] | None = None,
         expected_provenance: Any | None = None,
     ) -> LearningTrajectoryBatch:
         """Convert public Reasoning records into the stable Learning contract."""
 
         trajectories: list[LearningTrajectory] = []
         provenance_identity: tuple[Any, ...] | None = None
-        for sample_id, (result, group_id, trajectory_id, data_source) in enumerate(
-            zip(results, group_ids, trajectory_ids, data_sources, strict=True)
+        if attempts is None:
+            attempt_values: Sequence[RolloutAttempt | None] = [None] * len(results)
+        else:
+            attempt_values = attempts
+        for sample_id, (result, group_id, trajectory_id, data_source, attempt) in enumerate(
+            zip(results, group_ids, trajectory_ids, data_sources, attempt_values, strict=True)
         ):
             if result.task_id != trajectory_id:
                 raise ValueError(
@@ -221,6 +310,11 @@ class ReasoningRolloutConsumer:
                     termination_reason=result.termination_reason,
                     metadata=result_metadata,
                     initial_environment_metadata=initial_environment_metadata,
+                    job_id=attempt.job.job_id if attempt is not None else None,
+                    attempt_id=attempt.attempt_id if attempt is not None else None,
+                    requested_weights_version=(
+                        attempt.job.requested_weights_version if attempt is not None else None
+                    ),
                 )
             )
         return LearningTrajectoryBatch(tuple(trajectories))
@@ -261,6 +355,10 @@ class ReasoningRolloutConsumer:
                 row.update(
                     uid=trajectory.group_id,
                     traj_uid=trajectory.trajectory_id,
+                    rollout_job_id=trajectory.job_id,
+                    rollout_attempt_id=trajectory.attempt_id,
+                    requested_weights_version=trajectory.requested_weights_version,
+                    observed_weights_version=turn.provenance.weights_version,
                     data_source=trajectory.data_source,
                     sample_id=trajectory.sample_id,
                     original_step_index=turn.original_step_index,
@@ -304,6 +402,16 @@ def _group_ids(batch_size: int, group_size: int) -> tuple[str, ...]:
             current = uuid.uuid4().hex
         ids.append(current)
     return tuple(ids)
+
+
+def _group_admissions(jobs: Sequence[RolloutJob]) -> tuple[RolloutGroupAdmission, ...]:
+    grouped: dict[str, list[RolloutJob]] = {}
+    for job in jobs:
+        grouped.setdefault(job.group_id, []).append(job)
+    return tuple(
+        RolloutGroupAdmission(group_id=group_id, jobs=tuple(group_jobs))
+        for group_id, group_jobs in grouped.items()
+    )
 
 
 def _runtime_sampling(config: Any, *, validate: bool) -> dict[str, Any]:

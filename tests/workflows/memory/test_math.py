@@ -272,6 +272,7 @@ def _session(
     database: FakeDatabase | None = None,
     budget: int = 10,
     runtime: object | None = None,
+    evaluator_timeout_s: float | None = None,
 ) -> tuple[MathMemorySession, FakeDatabase]:
     selected = database or FakeDatabase(workflow_name.removeprefix("math_"))
 
@@ -308,6 +309,7 @@ def _session(
         journal_path=tmp_path / "workflow-memory.jsonl",
         environment_factory=lambda _task: FakeEnvironment(),
         runtime=object() if runtime is None else runtime,
+        **({} if evaluator_timeout_s is None else {"evaluator_timeout_s": evaluator_timeout_s}),
     )
     return session, selected
 
@@ -836,9 +838,11 @@ def test_adaevolve_runs_island_paradigm_and_end_iteration_lifecycle(
     assert database.end_calls == [1, 2]
 
 
+@pytest.mark.parametrize("timeout_s", [None, 30, 2.5])
 def test_adaevolve_stagnation_generates_and_journals_paradigm(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    timeout_s: float | None,
 ) -> None:
     database = StagnatingFakeAdaDatabase()
 
@@ -856,6 +860,7 @@ def test_adaevolve_stagnation_generates_and_journals_paradigm(
 
     class ParadigmGenerator:
         def __init__(self, *, llm_pool: object, **_kwargs: object) -> None:
+            assert _kwargs["eval_timeout"] == (600.0 if timeout_s is None else timeout_s)
             self.llm_pool = llm_pool
 
         async def generate(self, **_kwargs: object) -> list[dict[str, str]]:
@@ -880,6 +885,7 @@ def test_adaevolve_stagnation_generates_and_journals_paradigm(
         database=database,
         budget=1,
         runtime=runtime,
+        evaluator_timeout_s=timeout_s,
     )
 
     context = session.render_context(

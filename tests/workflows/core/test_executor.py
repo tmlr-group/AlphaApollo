@@ -163,6 +163,91 @@ def test_batch_branching_routing_and_input_order() -> None:
     assert results[0].status == results[1].status == "completed"
 
 
+def test_stateful_verifier_can_select_a_prior_branch_candidate() -> None:
+    class ChampionSelectingVerifier(FakeVerifier):
+        def __init__(self) -> None:
+            super().__init__(lambda _request: "pass")
+            self.champion_ref: str | None = None
+
+        def select_candidate_ref(self, request: VerificationRequest) -> str | None:
+            if request.metadata["workflow_step_id"] == "finish":
+                return self.champion_ref
+            return request.candidate_ref
+
+        def verify_batch(self, requests: Sequence[VerificationRequest]) -> list[VerificationResult]:
+            for request in requests:
+                if request.metadata["workflow_step_id"] == "evaluate":
+                    self.champion_ref = request.candidate_ref
+            return super().verify_batch(requests)
+
+    raw = {
+        "version": 1,
+        "name": "select_prior_candidate",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+            {"id": "judge", "target": "judge", "system_prompt": "judge"},
+        ],
+        "steps": [
+            {"id": "propose", "kind": "agent", "role": "solver"},
+            {"id": "evaluate", "kind": "verifier", "role": "judge"},
+            {"id": "revise", "kind": "agent", "role": "solver"},
+            {"id": "finish", "kind": "verifier", "role": "judge", "output": True},
+        ],
+        "entry_step": "propose",
+        "transitions": [
+            {"source": "propose", "target": "evaluate"},
+            {"source": "evaluate", "target": "revise"},
+            {"source": "revise", "target": "finish"},
+        ],
+    }
+    candidates = iter(("public champion", "later regression"))
+    verifier = ChampionSelectingVerifier()
+
+    result = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": FakeRuntime(lambda _task: next(candidates))},
+        verifiers={"judge": verifier},
+    ).run(WorkflowInput(input_id="select", problem="P"))
+
+    assert isinstance(result.output, VerificationResult)
+    assert result.output.candidate == "public champion"
+    assert result.output.candidate_ref == verifier.champion_ref
+    assert [batch[0].candidate for batch in verifier.batches] == [
+        "public champion",
+        "public champion",
+    ]
+
+
+def test_stateful_verifier_cannot_select_outside_branch_history() -> None:
+    class UnknownCandidateVerifier(FakeVerifier):
+        def select_candidate_ref(self, request: VerificationRequest) -> str | None:
+            del request
+            return "another-branch:agent-result"
+
+    raw = {
+        "version": 1,
+        "name": "reject_unknown_candidate",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+            {"id": "judge", "target": "judge", "system_prompt": "judge"},
+        ],
+        "steps": [
+            {"id": "propose", "kind": "agent", "role": "solver"},
+            {"id": "finish", "kind": "verifier", "role": "judge", "output": True},
+        ],
+        "entry_step": "propose",
+        "transitions": [{"source": "propose", "target": "finish"}],
+    }
+    executor = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": FakeRuntime(lambda _task: "candidate")},
+        verifiers={"judge": UnknownCandidateVerifier(lambda _request: "pass")},
+    )
+
+    with pytest.raises(WorkflowExecutionError, match="outside the current Workflow branch"):
+        executor.run(WorkflowInput(input_id="select", problem="P"))
+
+
 def test_shared_prompt_provenance_reaches_the_agent_task() -> None:
     workflow = Workflow.from_config(
         parse_workflow_config(

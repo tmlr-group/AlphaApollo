@@ -26,21 +26,30 @@ SAGE_EXECUTE_TOOL_ID = "sage_execute"
 SAGE_EXECUTE_SPEC = ToolSpec(
     tool_id=SAGE_EXECUTE_TOOL_ID,
     description=(
-        "Execute SageMath source and return bounded stdout, stderr, and an explicit "
-        "unavailable, evaluation, or timeout failure. The optional timeout can only "
-        "shorten the system limit."
+        "Use for exact algebra, combinatorics, and number-theory calculations that need "
+        "SageMath. Requires the sage executable or ALPHAAPOLLO_SAGE_COMMAND. Each call starts "
+        "a fresh Sage process in the external Agent workspace; variables reset while files "
+        "persist, and those files are not visible to python_execute. Read stdout, stderr, and "
+        "exit_code as execution evidence; exit 0 is not acceptance by the Verifier. Example: "
+        'code="R.<x> = PolynomialRing(QQ); print((x^4-1).factor())".'
     ),
     parameters={
         "type": "object",
         "properties": {
             "code": {
                 "type": "string",
-                "description": "SageMath source to execute in the current task workspace",
+                "description": (
+                    "Complete SageMath source for one fresh process in the external Agent "
+                    "workspace; print values needed by subsequent reasoning"
+                ),
             },
             "timeout": {
                 "type": "number",
                 "exclusiveMinimum": 0,
-                "description": "Optional per-call timeout in seconds",
+                "description": (
+                    "Optional version-probe plus execution timeout; may only shorten the "
+                    "system limit"
+                ),
             },
         },
         "required": ["code"],

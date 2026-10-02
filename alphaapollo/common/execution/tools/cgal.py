@@ -40,31 +40,74 @@ DEFAULT_CGAL_IMAGE = "alphaapollo-cgal-remesh:6.1.1"
 CGAL_SURFACE_REMESH_SPEC = ToolSpec(
     tool_id=CGAL_SURFACE_REMESH_TOOL_ID,
     description=(
-        "Apply one bounded CGAL surface-remeshing operation to a mesh in the current "
-        "workspace. Writes a separate output mesh and returns preview geometry metrics; "
-        "task scoring remains the Verifier's responsibility."
+        "Use only to simplify or locally remesh an existing .ply/.off surface mesh in the "
+        "external Agent workspace. Requires rootless Podman and the prebuilt "
+        "alphaapollo-cgal-remesh:6.1.1 image. Each call starts a networkless container; outputs "
+        "persist in the Agent workspace but are not visible to python_execute. Enabling CGAL "
+        "limits the shared bridge to four total calls. Stdout returns a digest-bound receipt "
+        "and preview metrics; only the Verifier scores or accepts the mesh. Example: remesh "
+        "incumbent.ply to a fresh candidate-r1.ply so the champion is preserved."
     ),
     parameters={
         "type": "object",
         "properties": {
             "input_mesh": {
                 "type": "string",
-                "description": "Existing .ply or .off mesh path relative to the workspace",
+                "description": (
+                    "Existing .ply or .off path relative to the external Agent workspace"
+                ),
             },
             "output_mesh": {
                 "type": "string",
-                "description": "Distinct .ply or .off output path relative to the workspace",
+                "description": (
+                    "Distinct workspace-relative .ply or .off output. Any existing output and "
+                    "adjacent receipt are replaced, so use a fresh name to preserve a champion"
+                ),
             },
-            "face_budget": {"type": "integer", "minimum": 100, "maximum": 1_000_000},
+            "face_budget": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 1_000_000,
+                "description": (
+                    "Target output face count for simplification and remeshing; the Verifier "
+                    "must independently check the exact final count"
+                ),
+            },
             "focus": {
                 "type": "string",
                 "enum": ["quality", "head", "front", "silhouette", "max_error"],
+                "description": (
+                    "Coordinate/quality-based region: quality selects faces below 18 degrees; "
+                    "head the upper 32% of z; front the lower 35% of y; silhouette the outer "
+                    "18% of x; max_error the upper 55% of z (a heuristic, not a measured "
+                    "maximum-error locator)"
+                ),
             },
-            "batch_faces": {"type": "integer", "minimum": 100, "maximum": 4_000},
-            "target_edge_scale": {"type": "number", "minimum": 0.45, "maximum": 0.95},
+            "batch_faces": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 4_000,
+                "description": (
+                    "Maximum selected faces for local remeshing/projection; not the output "
+                    "face count or a bound on every mesh operation"
+                ),
+            },
+            "target_edge_scale": {
+                "type": "number",
+                "minimum": 0.45,
+                "maximum": 0.95,
+                "description": (
+                    "Multiplier on current average edge length; smaller values request finer "
+                    "local edges"
+                ),
+            },
             "placement_policy": {
                 "type": "string",
                 "enum": ["lindstrom_turk", "bounded_normal_change"],
+                "description": (
+                    "Simplification placement rule; bounded_normal_change additionally limits "
+                    "normal changes"
+                ),
             },
             "timeout": {
                 "type": "number",

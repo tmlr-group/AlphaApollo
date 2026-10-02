@@ -8,6 +8,7 @@ import pytest
 from alphaapollo.reasoning.runtime import AgentTask
 from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows import run as workflow_run
+from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows.config import (
     compose_config_mapping,
     load_run_config,
@@ -125,7 +126,7 @@ def test_cli_example_resolves_bash_schema_and_task_grant() -> None:
 
     verifier_specs = workflow_resources._validate_composition_config(config)
     schemas = workflow_resources._runtime_tool_schemas(config, verifier_specs, "solver")
-    workflow = workflow_resources._effective_workflow_config(config, verifier_specs)
+    workflow = runtime_resources._effective_workflow_config(config, verifier_specs)
     solver_roles = [role for role in workflow.roles if role.target == "solver"]
     verifier_roles = [role for role in workflow.roles if role.target == "verifier"]
     environment = workflow_resources._environment_factory(config.environment)(

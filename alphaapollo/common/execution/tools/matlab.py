@@ -28,21 +28,31 @@ MATLAB_EXECUTE_TOOL_ID = "matlab_execute"
 MATLAB_EXECUTE_SPEC = ToolSpec(
     tool_id=MATLAB_EXECUTE_TOOL_ID,
     description=(
-        "Execute MATLAB source in one persistent Engine session. Returns bounded "
-        "MATLAB command-window output or an explicit startup, license, evaluation, "
-        "or timeout error. The optional timeout can only shorten the system limit."
+        "Use for MATLAB syntax, existing .m files, or toolbox-dependent numerical work. "
+        "Requires a licensed MATLAB installation and its matching Engine for Python. Source "
+        "runs in one lazy, serialized, persistent Engine session in the external Agent "
+        "workspace; variables and workspace files persist across calls but are not visible to "
+        "python_execute. Read stdout, stderr, and exit_code as bounded execution evidence; "
+        "exit 0 is not acceptance by the Verifier. Example: "
+        'code="disp(det([1 2; 3 4]))".'
     ),
     parameters={
         "type": "object",
         "properties": {
             "code": {
                 "type": "string",
-                "description": "MATLAB source to evaluate in the current task workspace",
+                "description": (
+                    "MATLAB source evaluated in the persistent Engine and external Agent "
+                    "workspace; definitions may be reused by later MATLAB calls"
+                ),
             },
             "timeout": {
                 "type": "number",
                 "exclusiveMinimum": 0,
-                "description": "Optional per-call timeout in seconds",
+                "description": (
+                    "Optional end-to-end startup/evaluation timeout; may only shorten the "
+                    "system limit"
+                ),
             },
         },
         "required": ["code"],

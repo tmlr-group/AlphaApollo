@@ -158,7 +158,7 @@ def test_math_composition_requires_circle_packing_before_resource_creation(
         created = True
         raise AssertionError("runtime must not be created for invalid MathMemory config")
 
-    monkeypatch.setattr("alphaapollo.workflows.resources._build_runtime", must_not_create)
+    monkeypatch.setattr("alphaapollo.workflows._resources.runtime._build_runtime", must_not_create)
 
     with pytest.raises(ConfigError, match="environment.type='circle_packing'"):
         compose_resources(config)
