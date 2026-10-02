@@ -34,6 +34,7 @@ import copy
 import hashlib
 import json
 import math
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, is_dataclass
 from typing import Any, Protocol, runtime_checkable
@@ -51,6 +52,11 @@ from alphaapollo.reasoning.runtime.environment_lifecycle import (
     effective_task_seed,
     invoke_environment_init,
     normalize_environment_init,
+)
+from alphaapollo.reasoning.runtime.observability import (
+    RuntimeObserver,
+    RuntimeStage,
+    RuntimeStageEvent,
 )
 from alphaapollo.reasoning.runtime.trajectory_slot import _TrajectorySlot
 
@@ -370,6 +376,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         tool_choice: str | None = None,
         provider_options: Mapping[str, Any] | None = None,
         image_history_messages: int | None = None,
+        observer: RuntimeObserver | None = None,
     ) -> None:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be non-empty")
@@ -409,6 +416,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             raise TypeError("an Environment factory is required")
         if not isinstance(backend, _GenerationBatch):
             raise TypeError("backend must expose generate_batch()")
+        if observer is not None and not callable(observer):
+            raise TypeError("observer must be callable when provided")
         if environment_projector is not None:
             _require_projector(environment_projector)
 
@@ -429,6 +438,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         self._tool_schemas_by_name = _index_tool_schemas(tool_schemas)
         self._tool_choice = tool_choice
         self._provider_options = copy.deepcopy(dict(provider_options or {}))
+        self._observer = observer
         if seed is not None and "seed" not in self._provider_options:
             self._provider_options["seed"] = seed
 
@@ -441,8 +451,11 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         environment_batch = self._make_environment_batch(tasks)
         primary_error: BaseException | None = None
         init_completed = False
+        current_stage = RuntimeStage.INIT
         try:
+            started = time.perf_counter()
             initial = list(environment_batch.init(tasks))
+            self._observe(RuntimeStage.INIT, tasks, time.perf_counter() - started)
             if len(initial) != len(slots):
                 raise RuntimeError(
                     f"Environment batch returned {len(initial)} init results for {len(slots)} tasks"
@@ -456,11 +469,19 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 if not any(active_mask):
                     break
                 active_slots = [slot for slot in slots if slot.active]
+                current_stage = RuntimeStage.GENERATE
                 requests = [self._request_for(slot) for slot in active_slots]
                 _validate_generation_requests(requests)
+                started = time.perf_counter()
                 responses = list(self._generation.generate_batch(requests))
+                self._observe(
+                    RuntimeStage.GENERATE,
+                    tuple(slot.task for slot in active_slots),
+                    time.perf_counter() - started,
+                )
                 _validate_generation_responses(requests, responses)
 
+                current_stage = RuntimeStage.ENVIRONMENT_STEP
                 projectors: dict[int, EnvironmentProjector] = {}
                 actions: list[Any | None] = [None] * len(slots)
                 for slot, response in zip(active_slots, responses, strict=True):
@@ -475,8 +496,14 @@ class AlphaApolloAgentRuntime(AgentRuntime):
 
                 # Exactly one masked Environment batch step follows each active
                 # Generation batch. Inactive slots are never projected or stepped.
+                started = time.perf_counter()
                 transitions = _align_transitions(
                     list(environment_batch.step(actions, active_mask)), active_mask
+                )
+                self._observe(
+                    RuntimeStage.ENVIRONMENT_STEP,
+                    tuple(slot.task for slot in active_slots),
+                    time.perf_counter() - started,
                 )
                 for slot, request, response in zip(active_slots, requests, responses, strict=True):
                     transition = _normalize_transition(transitions[slot.position])
@@ -507,6 +534,14 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             return [slot.result() for slot in slots]
         except BaseException as exc:
             primary_error = exc
+            # Preserve the original exception type and cleanup semantics while
+            # letting Learning attribute a shared failure to its Runtime stage.
+            try:
+                exc.runtime_stage = current_stage
+            except Exception:
+                # Some backend exception types prohibit new attributes. Failure
+                # attribution must never replace the error or skip cleanup.
+                pass
             active_mask = [slot.active for slot in slots] if init_completed else [True] * len(slots)
             reason = "cancelled" if _is_cancellation(exc) else "runtime_error"
             try:
@@ -521,6 +556,19 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             except BaseException:
                 if primary_error is None:
                     raise
+
+    def _observe(
+        self,
+        stage: RuntimeStage,
+        tasks: Sequence[AgentTask],
+        seconds: float,
+    ) -> None:
+        if self._observer is None:
+            return
+        try:
+            self._observer(RuntimeStageEvent(stage=stage, tasks=tuple(tasks), seconds=seconds))
+        except (Exception, asyncio.CancelledError):
+            return
 
     def generate_auxiliary(
         self,

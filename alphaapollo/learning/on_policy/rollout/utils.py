@@ -160,27 +160,28 @@ def filter_group_data(
     if last_try:
         return batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings
 
-    batch_size = config.data.train_batch_size
     group_n = config.env.rollout.n
     if group_n <= 1:
         print("Warning: group_n <= 1, no need to adopt dynamic sampling")
 
-    # Handle each group
+    # Eligibility can remove whole groups before dynamic sampling. Reconstruct
+    # actual membership instead of indexing the originally requested batch size.
+    groups: dict[str, list[int]] = {}
+    for index, rows in enumerate(batch_list):
+        groups.setdefault(rows[0]["uid"], []).append(index)
     keep_indices = np.array([], dtype=np.int64)
-    for i in range(batch_size):
-        # Get the indices of the current group
-        group_indices = np.arange(i * group_n, (i + 1) * group_n)
+    for indices in groups.values():
+        if len(indices) != group_n:
+            raise ValueError("dynamic sampling requires complete eligible rollout groups")
+        group_indices = np.asarray(indices, dtype=np.int64)
         group_rewards = episode_rewards[group_indices]
-
-        # check if all group_traj_uid are the same
-        for index in group_indices:
-            assert batch_list[index][0]["uid"] == batch_list[group_indices[0]][0]["uid"]
 
         # Check if all rewards in the group are the same
         if not np.all(group_rewards == group_rewards[0]):
             # If so, keep the entire group, otherwise, remove it
             keep_indices = np.concatenate((keep_indices, group_indices))
 
+    keep_indices.sort()
     # Apply the group selection to every aligned rollout field.
     success = {
         key: value[keep_indices] for key, value in success.items() if len(value) == len(batch_list)

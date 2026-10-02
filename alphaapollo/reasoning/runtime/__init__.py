@@ -14,6 +14,11 @@ from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentTask,
     AgentTurn,
 )
+from alphaapollo.reasoning.runtime.observability import (
+    RuntimeObserver,
+    RuntimeStage,
+    RuntimeStageEvent,
+)
 
 _EXTERNAL_EXPORTS = frozenset(
     {
@@ -30,6 +35,9 @@ __all__ = [
     "AgentRuntime",
     "AgentTask",
     "AgentTurn",
+    "RuntimeObserver",
+    "RuntimeStage",
+    "RuntimeStageEvent",
     "AlphaApolloAgentRuntime",
     "EnvironmentProjector",
     *sorted(_EXTERNAL_EXPORTS),
