@@ -55,12 +55,6 @@ and Verifiers. An Environment factory creates an owned Environment per task;
 Partial construction rolls back owned resources in reverse order. Closing the
 returned context is idempotent and preserves the original exception on failure.
 
-A domain coordinator that already owns its task loop and MCP bridge can call
-`compose_external_runtime(ResourceConfig(type="external", options=...))`. This
-uses the same runtime and session validation without inventing a dataset recipe.
-The caller owns cleanup and the bridge tool policy. Catalog tools and Environments
-still require `compose_resources`.
-
 The four internal modules depend on configuration, records, and lower-level
 implementations, never on the public resource entry point. Runtime and Verifier
 builders use the shared lifecycle helpers. Composition passes existing configs,

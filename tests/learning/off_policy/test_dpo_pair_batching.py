@@ -21,14 +21,11 @@ mechanism that has to uphold it — ``verl.workers.engine.utils.prepare_micro_ba
 from __future__ import annotations
 
 import pytest
+import torch
+from verl.utils import tensordict_utils as tu
+from verl.workers.engine.utils import prepare_micro_batches
 
-torch = pytest.importorskip("torch", reason="needs the optional learning extra")
-pytest.importorskip("verl", reason="needs the optional learning extra")
-
-from verl.utils import tensordict_utils as tu  # noqa: E402
-from verl.workers.engine.utils import prepare_micro_batches  # noqa: E402
-
-from alphaapollo.data_preprocess.preference_dataset import (  # noqa: E402
+from alphaapollo.data_preprocess.preference_dataset import (
     REF_CHOSEN_COLUMN,
     REF_REJECTED_COLUMN,
     PairedPreferenceCollator,

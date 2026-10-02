@@ -13,7 +13,6 @@ from pathlib import Path
 
 from alphaapollo.common.execution.bio import (
     STATE_INFERENCE_SEED,
-    load_state_model_binding,
     rank_vc_effects,
     run_state_inference,
     state_inference_output_is_reusable,
@@ -21,6 +20,7 @@ from alphaapollo.common.execution.bio import (
 from alphaapollo.common.grader.bio import AggregateRunner, ValidationBudget, evaluate_validation
 from alphaapollo.data_preprocess.bio import (
     CONTROL,
+    DATASET_ID,
     PERTURBHD_REVISION,
     PHENOTYPE,
     GeneDiscoveryInputs,
@@ -37,17 +37,12 @@ VC_BASELINE_MANIFEST = "vc_baseline_run.json"
 def run_vc_baseline(paths: GeneDiscoveryInputs) -> Path:
     """Run STATE once, rank by its calibrated effects, and evaluate once."""
 
-    binding = load_state_model_binding(paths.state_model_binding)
-    prepared_inputs = prepare_gene_discovery_inputs(
-        paths,
-        reuse_state_output=False,
-    )
+    prepared_inputs = prepare_gene_discovery_inputs(paths, reuse_state_output=False)
     if not state_inference_output_is_reusable(
         output=prepared_inputs.state_output,
         basal_path=prepared_inputs.basal_path,
         candidate_tsv=prepared_inputs.candidate_tsv,
         control_perturbation=CONTROL,
-        binding=binding,
     ):
         run_state_inference(
             state_cli=paths.state_cli,
@@ -58,7 +53,6 @@ def run_vc_baseline(paths: GeneDiscoveryInputs) -> Path:
             output=prepared_inputs.state_output,
             gpu=paths.gpu,
             control_perturbation=CONTROL,
-            binding=binding,
         )
     prepared = load_gene_discovery_evidence(prepared_inputs)
     evaluator = build_evaluator_image(prepared)
@@ -105,7 +99,7 @@ def write_vc_baseline_result(
         "kind": "state_gene_discovery_vc_baseline",
         "run_id": run_id,
         "task": {
-            "dataset": prepared.dataset_id,
+            "dataset": DATASET_ID,
             "phenotype": PHENOTYPE,
             "split": "validation",
             "candidate_count": len(prepared.candidates),
@@ -132,9 +126,6 @@ def write_vc_baseline_result(
             "calibration_split": "train",
             "calibration_examples": prepared.train_count,
             "calibration_r2": prepared.calibration_r2,
-            "calibration_r2_scope": "in_sample_train",
-            "calibration_validation": prepared.calibration_validation,
-            "candidate_audit": prepared.candidate_audit,
             "calibration_alpha": prepared.calibration_alpha,
             "validation_labels_visible_to_scorer": False,
             "evaluation_sandbox": "rootless Podman, network=none, read-only, digest-pinned",

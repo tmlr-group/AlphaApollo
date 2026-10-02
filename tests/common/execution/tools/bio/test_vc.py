@@ -11,7 +11,6 @@ import pytest
 from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.common.execution.bio import STATE_CHECKPOINT_SHA256
-from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE
 from alphaapollo.common.execution.tools.bio.vc import SandboxedVCPredictor
 
 anndata = pytest.importorskip("anndata", reason="needs the optional bio extra")
@@ -47,12 +46,8 @@ def _make(tmp_path, *, basal=None, candidate=None, **kwargs):
         pert_col="gene",
         control_perturbation="non-targeting",
         gpus=("1",),
-        expected_checkpoint_sha256=STATE_CHECKPOINT_SHA256,
-        expected_model_spec_digest="b" * 64,
-        tool_contract_version="1",
-        gpu_count=1,
-        seed=42,
-        profile=VC_SANDBOX_PROFILE.with_overrides(image=_IMAGE),
+        state_revision=STATE_CHECKPOINT_SHA256,
+        image=_IMAGE,
     )
     defaults.update(kwargs)
     return SandboxedVCPredictor(**defaults)
@@ -125,31 +120,3 @@ def test_candidate_manifest_contains_only_the_requested_order(tmp_path):
     )
 
     assert [row["perturbation"] for row in rows] == ["G3", "G1"]
-
-
-def test_constructor_rejects_mutable_default_profile(tmp_path):
-    with pytest.raises(ValueError, match="image reference"):
-        _make(tmp_path, profile=VC_SANDBOX_PROFILE)
-
-
-def test_constructor_rejects_agent_visible_checkpoint_selector(tmp_path):
-    with pytest.raises(TypeError):
-        _make(tmp_path, checkpoint_ref="fewshot/k562")
-
-
-def test_constructor_rejects_invalid_checkpoint_sha(tmp_path):
-    with pytest.raises(ValueError, match="expected_checkpoint_sha256"):
-        _make(tmp_path, expected_checkpoint_sha256="Z" * 64)
-
-
-def test_constructor_rejects_gpu_count_mismatch(tmp_path):
-    with pytest.raises(ValueError, match="gpu_count"):
-        _make(tmp_path, gpu_count=2)
-
-
-def test_constructor_exposes_binding_identities(tmp_path):
-    predictor = _make(tmp_path)
-
-    assert predictor.checkpoint_sha256 == STATE_CHECKPOINT_SHA256
-    assert predictor.image_reference == _IMAGE
-    assert predictor.gpu_count == 1

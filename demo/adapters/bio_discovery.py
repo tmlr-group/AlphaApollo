@@ -23,8 +23,6 @@ def build_discovery_view(run_dir: Path) -> dict:
     evaluated = [one for one in rounds if one.get("metrics")]
     return {
         "kind": "state_gene_discovery_demo",
-        "status": payload.get("status", "completed" if runtime.get("locked") else "running"),
-        "failure": payload.get("failure"),
         "run_dir": run_dir,
         "run_id": payload["run_id"],
         "task": task["name"],

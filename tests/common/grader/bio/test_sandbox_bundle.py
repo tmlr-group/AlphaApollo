@@ -1,12 +1,8 @@
-"""Protected ranking evaluation: image build, sandbox, submission, and budgets."""
-
 from __future__ import annotations
 
 import stat
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -18,16 +14,13 @@ from alphaapollo.common.grader.bio import (
     EvaluationSandboxUnavailable,
     FinalEvaluationBundle,
     PodmanEvaluationSandbox,
-    PodmanRankingValidator,
     RankingSubmission,
     TestAlreadyConsumed,
     TestOnceLedger,
     ValidationBudget,
     evaluate_validation,
-    load_packaged_bio_grading_config,
     run_aggregate,
 )
-from alphaapollo.common.grader.bio.ranking_evaluator import build_ranking_evaluator
 
 INDEX = (EvaluationKey("a", "p"), EvaluationKey("b", "p"))
 
@@ -180,58 +173,3 @@ def test_invalid_final_preflight_does_not_consume_test(tmp_path):
     with pytest.raises(ValueError, match="missing"):
         bundle.evaluate(initial=submission(), final=[], controls={})
     assert not bundle.ledger.consumed("scope")
-
-
-def test_evaluator_image_build_disables_network(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[list[str]] = []
-
-    def run(argv: list[str], **_: object) -> SimpleNamespace:
-        calls.append(argv)
-        stdout = f"sha256:{'c' * 64}\n" if argv[1:3] == ["image", "inspect"] else ""
-        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
-
-    monkeypatch.setattr("alphaapollo.common.grader.bio.ranking_evaluator.subprocess.run", run)
-
-    build_ranking_evaluator(
-        labels={"G1": True, "G2": False},
-        phenotype="target",
-        split_column="split",
-        grading=load_packaged_bio_grading_config(),
-    )
-
-    assert calls[0][0:4] == ["podman", "build", "--network=none", "--pull=false"]
-
-
-def test_production_validator_decodes_full_rows_and_uses_podman(monkeypatch):
-    seen = []
-
-    def fake_run(self, request):
-        seen.append(request)
-        return {
-            "schema_version": 1,
-            "aggregates": {"validation": {"recall_at_budget": 0.25, "recall_at_fdr": 0.5}},
-        }
-
-    monkeypatch.setattr(PodmanEvaluationSandbox, "__call__", fake_run)
-    sandbox = PodmanEvaluationSandbox("registry.example/eval@sha256:" + "a" * 64)
-    index = (EvaluationKey("G1", "P1"), EvaluationKey("G1", "P2"))
-    validator = PodmanRankingValidator(
-        sandbox=sandbox,
-        budget=ValidationBudget(1),
-        evaluation_index=index,
-        token_to_key={"g1:p1": index[0], "g1:p2": index[1]},
-    )
-
-    result = validator(ranking=("g1:p2", "g1:p1"))
-
-    assert result["sandboxed"] is True
-    assert result["recall_at_budget"] == 0.25
-    rows = seen[0]["submissions"]["validation"]
-    assert rows == [
-        {"pert": "G1", "pheno": "P1", "hit_score": 1.0},
-        {"pert": "G1", "pheno": "P2", "hit_score": 2.0},
-    ]
-    assert validator.budget.remaining == 0

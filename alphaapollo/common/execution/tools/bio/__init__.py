@@ -20,22 +20,9 @@ from .chemistry import (
 )
 from .chemistry_sandbox import BioChemistrySandboxSuite, create_chemistry_sandbox_suite
 from .evidence import BioSandboxReceipt, EvidenceArtifact, EvidenceEnvelope
-from .response_matrix_inspection import ResponseMatrixInspectResult, create_response_matrix_sandbox
-from .retrieval import (
-    EVIDENCE_KINDS,
-    BioRetrieveResult,
-    EvidenceRetriever,
-    EvidenceSnapshot,
-    SnapshotUnavailableError,
-)
-from .retrieval_sandbox import (
-    RETRIEVAL_TOOL_ID,
-    SNAPSHOT_MEDIA_TYPE,
-    BioRetrievalSandbox,
-    create_retrieval_sandbox,
-)
+from .response_matrix import ResponseMatrixInspectResult, create_response_matrix_sandbox
 from .sandbox import BioSandboxRequest, BioSandboxToolBinding, BioToolSandbox, StagedInput
-from .tool_executor import (
+from .scientific import (
     BIO_TOOL_IDS,
     BIO_TOOL_SOURCE,
     BIO_TOOL_SPECS,
@@ -46,7 +33,6 @@ from .tool_executor import (
     ArtifactGetInput,
     BenchmarkValidateInput,
     BenchmarkValidator,
-    BioRetrieveInput,
     BioScientificToolExecutor,
     DifferentialExpressionInput,
     EffectToHitRankInput,
@@ -54,7 +40,6 @@ from .tool_executor import (
     PathwayEnrichInput,
     ResponseAnalyzeInput,
     ResponseMatrixInspectInput,
-    StateBudgetExceeded,
     StatePredictInput,
     StatePrediction,
     StatePredictor,
@@ -99,20 +84,9 @@ __all__ = [
     "ResponseMatrix",
     "ResponseMatrixInspectInput",
     "ResponseMatrixInspectResult",
-    "RETRIEVAL_TOOL_ID",
-    "SNAPSHOT_MEDIA_TYPE",
-    "EVIDENCE_KINDS",
-    "BioRetrievalSandbox",
-    "BioRetrieveInput",
-    "BioRetrieveResult",
-    "EvidenceRetriever",
-    "EvidenceSnapshot",
-    "SnapshotUnavailableError",
-    "create_retrieval_sandbox",
     "STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE",
     "StatePredictInput",
     "StatePrediction",
-    "StateBudgetExceeded",
     "StatePredictor",
     "ToolUnavailableError",
     "StagedInput",

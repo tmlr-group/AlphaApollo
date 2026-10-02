@@ -22,12 +22,12 @@ jobs:
         if: matrix.python-version == '3.10'
         run: |
           git submodule update --init --depth 1 third_party/verl
-          test "$(git -C third_party/verl rev-parse HEAD)" = "$(git rev-parse HEAD:third_party/verl)"
+          test "$(git -C third_party/verl rev-parse HEAD)" = "74cebc50d424d91a0de967291cf070907c05a47b"
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install -e ".[dev,bio]"
+      - run: python -m pip install -e ".[dev]"
       - run: ruff check alphaapollo tests
       - run: ruff format --check alphaapollo tests
       - run: python -m pytest -q
@@ -41,7 +41,7 @@ jobs:
       - name: Initialize the pinned verl contract dependency
         run: |
           git submodule update --init --depth 1 third_party/verl
-          test "$(git -C third_party/verl rev-parse HEAD)" = "$(git rev-parse HEAD:third_party/verl)"
+          test "$(git -C third_party/verl rev-parse HEAD)" = "74cebc50d424d91a0de967291cf070907c05a47b"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.10"

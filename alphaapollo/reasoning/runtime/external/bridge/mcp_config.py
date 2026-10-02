@@ -43,7 +43,6 @@ __all__ = [
     "codex_approval_overrides",
     "codex_config_overrides",
     "normalize_mcp_servers",
-    "resolve_bridge_tool_specs",
 ]
 
 #: The module a bridged agent spawns; kept here so the wiring names it once.
@@ -61,24 +60,6 @@ _PACKAGE_PARENT = str(Path(__file__).resolve().parents[5])
 
 _STDIO_KEYS = frozenset({"command", "args", "env"})
 _HTTP_KEYS = frozenset({"url", "headers"})
-
-
-def resolve_bridge_tool_specs(tool_ids: Sequence[str], *, include_bio: bool = False):
-    """One catalog for preflight and MCP discovery; importing it needs no MCP SDK."""
-    from alphaapollo.common.execution.tools.base import list_tool_specs
-    from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
-    from alphaapollo.common.execution.tools.registry import ToolCatalog
-
-    bio_specs = ()
-    if include_bio:
-        from alphaapollo.common.execution.tools.bio import BIO_TOOL_SPECS
-
-        bio_specs = BIO_TOOL_SPECS
-    catalog = ToolCatalog((*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS, *bio_specs))
-    selected = tuple(catalog.get(tool_id) for tool_id in tool_ids)
-    if any(not spec.model_visible for spec in selected):
-        raise KeyError("external grants must be model-visible tools")
-    return selected
 
 
 def alphaapollo_bridge(

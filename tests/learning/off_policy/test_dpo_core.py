@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import pytest
+import torch
+import torch.nn.functional as F
 
-torch = pytest.importorskip("torch", reason="needs the optional learning extra")
-
-import torch.nn.functional as F  # noqa: E402
-
-from alphaapollo.learning.off_policy.algorithms.dpo import (  # noqa: E402
+from alphaapollo.learning.off_policy.algorithms.dpo import (
     make_dpo_loss_fn,
     sequence_logps,
     sigmoid_dpo_losses,
@@ -80,10 +78,7 @@ def test_sigmoid_dpo_matches_spin_oracle_before_reduction(smoothing, reference_f
     ``our_pair_losses.mean() == compute_online_dpo_loss(...)``. Re-deriving the formula
     inside the test would be a tautology: a shared misreading would still pass.
     """
-    oracle = pytest.importorskip(
-        "recipe.spin.core_algos", reason="needs the optional upstream SPIN recipe oracle"
-    )
-    compute_online_dpo_loss = oracle.compute_online_dpo_loss
+    from recipe.spin.core_algos import compute_online_dpo_loss
 
     policy_chosen = torch.tensor([-2.0, -1.0, -0.5])
     policy_rejected = torch.tensor([-3.0, -1.5, -0.9])

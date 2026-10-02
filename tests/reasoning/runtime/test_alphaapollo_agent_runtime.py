@@ -474,8 +474,7 @@ def test_tool_feedback_final_and_mixed_slots_preserve_complete_generation_steps(
     ]
     assert not hasattr(results[0], "usage")
     assert not hasattr(first_turn, "usage")
-    # Environments close concurrently; both must finish before run_batch returns.
-    assert sorted(events[-2:]) == [("fast", "close", None), ("slow", "close", None)]
+    assert events[-2:] == [("slow", "close", None), ("fast", "close", None)]
 
 
 def test_memory_context_reaches_the_model_but_never_the_environment() -> None:

@@ -108,7 +108,6 @@ def create_analysis_sandbox_suite(
     control_label: str,
     manager: SandboxManager | None = None,
     captured: bool = False,
-    max_result_bytes: int = 1024 * 1024,
 ) -> BioAnalysisSandboxSuite:
     """Build all fixed analysis bindings from one digest-pinned image."""
 
@@ -166,7 +165,6 @@ def create_analysis_sandbox_suite(
             profile=BIO_TOOL_SANDBOX_PROFILE,
             result_model=result_model,
             captured=captured,
-            max_result_bytes=max_result_bytes,
         )
         sandboxes[tool_id] = BioToolSandbox(
             binding,

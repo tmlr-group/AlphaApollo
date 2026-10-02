@@ -355,7 +355,7 @@ def bound_observation_stream(
     stream: str,
     text: str,
     *,
-    max_bytes: int | None = MAX_OBSERVATION_STREAM_BYTES,
+    max_bytes: int = MAX_OBSERVATION_STREAM_BYTES,
 ) -> str:
     """Bound one retained tool stream, leaving a marker when anything is dropped.
 
@@ -365,10 +365,6 @@ def bound_observation_stream(
     """
     if not isinstance(text, str):
         raise TypeError("observation stream must be text")
-    if max_bytes is None:
-        return text
-    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
-        raise ValueError("max_bytes must be a positive integer or None")
     result = truncate_tail(text, max_lines=max_bytes, max_bytes=max_bytes)
     if not result.truncated:
         return text
@@ -380,7 +376,6 @@ def tool_response_payload(
     *,
     request: ToolRequest | None = None,
     feedback_mode: FeedbackMode = "differentiated",
-    max_stream_bytes: int | None = MAX_OBSERVATION_STREAM_BYTES,
 ) -> dict[str, Any]:
     """Return the governed JSON payload placed inside ``<tool_response>``.
 
@@ -402,12 +397,8 @@ def tool_response_payload(
         if failure is None or feedback_mode == "differentiated":
             payload.update(
                 {
-                    "stdout": bound_observation_stream(
-                        "stdout", result.stdout, max_bytes=max_stream_bytes
-                    ),
-                    "stderr": bound_observation_stream(
-                        "stderr", result.stderr, max_bytes=max_stream_bytes
-                    ),
+                    "stdout": bound_observation_stream("stdout", result.stdout),
+                    "stderr": bound_observation_stream("stderr", result.stderr),
                     "exit_code": result.exit_code,
                 }
             )
