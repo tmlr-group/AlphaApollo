@@ -65,6 +65,7 @@ def validate_config(config):
                 "startup_timeout_s",
                 "infer_timeout_s",
                 "shutdown_timeout_s",
+                "reuse_for_task",
             },
             required={"command", "checkpoint", "checkpoint_sha256", "port"},
             where="deployment.options",
@@ -80,6 +81,14 @@ def validate_config(config):
             "--identity-output",
         },
     )
+    if type(policy.get("reuse_for_task", False)) is not bool:
+        raise ConfigError("reuse_for_task must be a boolean")
+    if policy.get("reuse_for_task") and (
+        profile.profile_id != "robodojo_harness_memory60_v1"
+        or config.driver.type != "direct"
+        or profile.replan_steps != 50
+    ):
+        raise ConfigError("Task-scoped policy is reserved for the Memory Direct VLA comparison")
     for key in ("native_checkout", "evaluation_panel"):
         if not isinstance(worker[key], str) or not worker[key].strip():
             raise ConfigError(f"RoboDojo {key} must be a path")

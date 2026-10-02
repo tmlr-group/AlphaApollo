@@ -156,6 +156,8 @@ def peers(monkeypatch):
         policy_failure=False,
         fail_finish=False,
         native_success=True,
+        runtime_unstable=False,
+        crash_after_finish=False,
     )
 
     class Worker(NativeRPC):
@@ -163,13 +165,27 @@ def peers(monkeypatch):
             super().__init__()
             self.output, self.case = output, case
             output.mkdir(parents=True)
+            self.episode_outputs = [output]
 
         def request(self, op, **kwargs):
+            if op == "next_episode":
+                self.calls.append((op, kwargs))
+                assert not self.closed
+                assert (self.output / "evaluation_outcome.json").exists()
+                self.output = Path(kwargs["output"])
+                self.case = json.loads(Path(kwargs["case_file"]).read_text())
+                self.output.mkdir()
+                self.episode_outputs.append(self.output)
+                self.tick = 0
+                return {"ready": True}
             if op == "metadata":
                 return {
                     **super().request(op, **kwargs),
-                    "max_episode_steps": 1050,
+                    "max_episode_steps": TASK_HORIZONS[self.case["case"]["task"]],
+                    "task": self.case["case"]["runtime_task"],
                     "harness_revision": REVISION,
+                    "episode_lifecycle": "task",
+                    "capture_lifecycle": "task",
                 }
             if op == "reset":
                 assert kwargs["seed"] == self.case["case"]["layout_id"]
@@ -189,6 +205,8 @@ def peers(monkeypatch):
                     raise RuntimeError("finish ACK missing")
                 complete = self.tick == 3
                 self.write_outcome("native_completed" if complete else "budget_censored", complete)
+                if state.crash_after_finish:
+                    state.startup_failure = True
             if op == "chunk_step":
                 reply = super().request(op, **kwargs)
                 reply["steps"][0]["success"] = self.tick == 3 and state.native_success
@@ -196,15 +214,18 @@ def peers(monkeypatch):
             return super().request(op, **kwargs)
 
         def write_outcome(self, status, complete):
+            if complete and state.runtime_unstable:
+                status = "invalid_native_layout"
+            eligible = complete and status != "invalid_native_layout"
             (self.output / "evaluation_outcome.json").write_text(
                 json.dumps(
                     dict(
                         status=status,
                         complete=complete,
-                        valid_for_success_rate=complete,
-                        native_success=state.native_success if complete else None,
+                        valid_for_success_rate=eligible,
+                        native_success=state.native_success if eligible else None,
                         native_control_steps=self.tick,
-                        native_step_limit=1050,
+                        native_step_limit=TASK_HORIZONS[self.case["case"]["task"]],
                     )
                 )
             )
@@ -274,15 +295,41 @@ def result_rows(config):
     ]
 
 
-def test_two_episodes_acquire_distinct_services_and_export_native_evidence(prepared, peers):
+@pytest.mark.parametrize("rollouts", [[1], [0, 2]])
+def test_task_stream_rejects_skipped_layouts_before_start(prepared, peers, rollouts):
+    prepared.raw["execution"]["coverage"]["rollouts"] = rollouts
+    with pytest.raises(ValueError, match="contiguous layouts from zero"):
+        run_robotics_evaluation(parse_run_config(prepared.raw))
+    assert not peers.launched
+
+
+def test_dead_task_worker_is_not_silently_recreated(prepared, peers):
+    peers.crash_after_finish = True
+    report = run_robotics_evaluation(parse_run_config(prepared.raw))
+    assert report["coverage"]["valid_success"] == 1
+    assert report["coverage"]["invalid"] == 1
+    assert len(peers.workers) == len(peers.policies) == 1
+    assert peers.workers[0].closed and peers.policies[0].closed
+    assert len(peers.killed) == 2
+
+
+def test_two_episodes_reuse_worker_and_export_distinct_native_evidence(prepared, peers):
     config = parse_run_config(prepared.raw)
     report = run_robotics_evaluation(config)
     rows = result_rows(config)
     assert len(rows) == 2
-    assert len(peers.workers) == len(peers.policies) == 2
+    assert len(peers.workers) == 1
+    assert len(peers.policies) == 2
     assert all(p.closed and p.index == 1 for p in peers.policies)
     assert all(w.closed and w.tick == 3 for w in peers.workers)
-    assert len(peers.killed) == 4
+    assert len(peers.killed) == 3
+    worker = peers.workers[0]
+    assert len(worker.episode_outputs) == len(set(worker.episode_outputs)) == 2
+    assert sum(op == "next_episode" for op, _ in worker.calls) == 1
+    assert all(
+        json.loads((output / "evaluation_outcome.json").read_text())["native_control_steps"] == 3
+        for output in worker.episode_outputs
+    )
     assert report["coverage"]["valid_success"] == 2
     assert report["coverage"]["rejected"] == 0
     assert all(row["result"]["validity"] == "VALID" for row in rows)
@@ -291,6 +338,26 @@ def test_two_episodes_acquire_distinct_services_and_export_native_evidence(prepa
         row["execution"]["boundaries"]["robodojo"]["native_outcome"]["status"] == "native_completed"
         for row in rows
     )
+
+
+@pytest.mark.parametrize(
+    ("tasks", "rollouts", "episode_count"),
+    [
+        (["robodojo:6:build_tower", "robodojo:7:make_kong"], [0, 1], 4),
+        (["robodojo:3:arrange_largest_number"], "all", 6),
+    ],
+)
+def test_task_or_variant_change_releases_previous_worker(
+    prepared, peers, tasks, rollouts, episode_count
+):
+    prepared.raw["execution"]["coverage"].update(tasks=tasks, rollouts=rollouts)
+    report = run_robotics_evaluation(parse_run_config(prepared.raw))
+    assert report["coverage"]["valid_success"] == episode_count
+    assert len(peers.workers) == 2
+    assert all(worker.closed for worker in peers.workers)
+    assert len(peers.policies) == episode_count
+    assert len(peers.killed) == episode_count + 2
+    assert all(len(worker.episode_outputs) == episode_count // 2 for worker in peers.workers)
 
 
 def test_short_budget_is_censored_not_native_completion(prepared, peers):
@@ -317,12 +384,35 @@ def test_native_terminal_failure_remains_a_measured_failure(prepared, peers):
     assert report["coverage"]["rejected"] == 0
 
 
+def test_runtime_unstable_episode_is_excluded_without_calling_it_a_reset_failure(prepared, peers):
+    peers.runtime_unstable = True
+    config = parse_run_config(prepared.raw)
+    report = run_robotics_evaluation(config)
+    rows = result_rows(config)
+    assert report["coverage"]["invalid"] == 2
+    for row in rows:
+        assert row["result"]["policy_steps"] == 3
+        assert row["result"]["validity"] == "PROTOCOL_INVALID"
+        assert row["result"]["outcome"] is None
+        assert row["result"]["failure_stage"] == "finalization"
+        assert row["result"]["terminal_reason"] == "native_episode_unstable"
+        assert (
+            row["execution"]["boundaries"]["robodojo"]["native_outcome"]["status"]
+            == "invalid_native_layout"
+        )
+
+
 @pytest.mark.parametrize("failure", ["native_failure", "startup_failure", "fail_finish"])
 def test_failed_episode_releases_services_and_preserves_invalid_record(prepared, peers, failure):
     setattr(peers, failure, True)
     config = parse_run_config(prepared.raw)
-    run_robotics_evaluation(config)
-    assert len(result_rows(config)) == 2
+    if failure == "fail_finish":
+        run_robotics_evaluation(config)
+        assert len(result_rows(config)) == 2
+    else:
+        with pytest.raises(FatalRoboticsEvaluationError):
+            run_robotics_evaluation(config)
+        assert len(result_rows(config)) == 1
     assert len(peers.killed) == len(peers.launched)
     assert all(w.closed for w in peers.workers) if failure != "startup_failure" else True
     assert all("INVALID" in json.dumps(row) for row in result_rows(config))
@@ -515,7 +605,8 @@ def test_operator_hybrid_recipe_uses_independent_config_and_shared_episode(prepa
     assert closed == [True]
 
 
-def test_legacy_worker_is_rejected_before_native_reset(prepared, peers, monkeypatch):
+@pytest.mark.parametrize("missing", ["harness_revision", "episode_lifecycle", "capture_lifecycle"])
+def test_legacy_worker_is_rejected_before_native_reset(prepared, peers, monkeypatch, missing):
     original_connect = robodojo.connect_robodojo
 
     def connect(**kwargs):
@@ -525,7 +616,7 @@ def test_legacy_worker_is_rejected_before_native_reset(prepared, peers, monkeypa
         def legacy(op, **args):
             reply = request(op, **args)
             if op == "metadata":
-                reply.pop("harness_revision", None)
+                reply.pop(missing, None)
             return reply
 
         worker.request = legacy
@@ -533,8 +624,11 @@ def test_legacy_worker_is_rejected_before_native_reset(prepared, peers, monkeypa
 
     monkeypatch.setattr(robodojo, "connect_robodojo", connect)
     config = parse_run_config(prepared.raw)
-    report = run_robotics_evaluation(config)
-    assert report["coverage"]["invalid"] == 2
+    with pytest.raises(FatalRoboticsEvaluationError):
+        run_robotics_evaluation(config)
+    assert len(result_rows(config)) == 1
     assert all(not any(op == "reset" for op, _ in worker.calls) for worker in peers.workers)
     assert not peers.policies
-    assert all("Apollo harness worker" in json.dumps(row) for row in result_rows(config))
+    assert any("Apollo harness worker" in json.dumps(row) for row in result_rows(config))
+    # Once a stream fails, later episodes must not silently restart it.
+    assert len(peers.workers) == 1

@@ -10,7 +10,7 @@ from alphaapollo.common.execution.robotics.sources import git_output
 from .contracts import GPT_AS_POLICY_REVISION, ROBODOJO_REVISION
 
 
-def native_panel(*, source_checkout, native_checkout, eval_seed, panel=None):
+def native_panel(*, source_checkout, native_checkout, eval_seed, panel=None, memory=False):
     """Run the pinned CPU-only panel builder/verifier in an isolated interpreter.
 
     This keeps the upstream generic `utils` namespace out of Apollo. The
@@ -42,12 +42,33 @@ def native_panel(*, source_checkout, native_checkout, eval_seed, panel=None):
     script = """
 import json, sys
 sys.path.insert(0, sys.argv[1])
-from hybrid_rollout.robodojo.evaluation import freeze_panel, verify_assets
+from hybrid_rollout.robodojo import evaluation
 value = json.load(sys.stdin)
 panel = value['panel']
+memory = value['memory'] or (
+    panel is not None and panel.get('panel_id') == 'robodojo_harness_memory60_v1'
+)
+if memory:
+    sys.path.insert(0, sys.argv[3])
+    from alphaapollo.common.execution.robotics.backends.robodojo.memory_panel import (
+        case_specs, freeze_candidates, verify_candidates,
+    )
+    evaluation.case_specs = case_specs
 if panel is None:
-    panel = freeze_panel(sys.argv[2], 'apollo_robodojo_panel60_v1', value['eval_seed'])
-verify_assets(panel, sys.argv[2])
+    panel_id = 'robodojo_harness_memory60_v1' if memory else 'apollo_robodojo_panel60_v1'
+    panel = evaluation.freeze_panel(sys.argv[2], panel_id, value['eval_seed'])
+    if memory:
+        panel['seed_semantics']['policy_rng_seed'] = (
+            'One seed0 stream per task, one dummy warmup inference before evaluation'
+        )
+        panel['scope'] = 'harness_memory_four_tasks_15_layouts_each'
+        panel['panel_sha256'] = evaluation.canonical_sha256(
+            {k:v for k,v in panel.items() if k != 'panel_sha256'}
+        )
+        freeze_candidates(evaluation, sys.argv[2], panel)
+evaluation.verify_assets(panel, sys.argv[2])
+if memory:
+    verify_candidates(evaluation, sys.argv[2], panel)
 print(json.dumps(panel))
 """
     result = subprocess.run(
@@ -58,8 +79,9 @@ print(json.dumps(panel))
             script,
             str(Path(source_checkout).resolve()),
             str(Path(native_checkout).resolve()),
+            str(Path(__file__).resolve().parents[6]),
         ],
-        input=json.dumps({"eval_seed": eval_seed, "panel": panel}),
+        input=json.dumps({"eval_seed": eval_seed, "panel": panel, "memory": memory}),
         text=True,
         capture_output=True,
         timeout=120,

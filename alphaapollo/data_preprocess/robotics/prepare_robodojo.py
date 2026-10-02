@@ -36,9 +36,17 @@ def prepare(
     dataset_version="v1",
     output_format=OutputFormat.PARQUET,
     if_exists=ExistingPolicy.REUSE,
+    memory=False,
 ):
+    from alphaapollo.common.execution.robotics.backends.robodojo import memory_panel
+
+    horizons = memory_panel.TASK_HORIZONS if memory else TASK_HORIZONS
+    protocol = memory_panel.PROTOCOL if memory else PROTOCOL
     panel = native_panel(
-        source_checkout=source_checkout, native_checkout=native_checkout, eval_seed=eval_seed
+        source_checkout=source_checkout,
+        native_checkout=native_checkout,
+        eval_seed=eval_seed,
+        memory=memory,
     )
     for name in {case["runtime_task"] for case in panel["cases"]}:
         path = Path(native_checkout) / "task/RoboDojo/tasks" / f"{name}.py"
@@ -49,7 +57,7 @@ def prepare(
             and isinstance(node.value, ast.Constant)
             and any(isinstance(t, ast.Attribute) and t.attr == "step_lim" for t in node.targets)
         ]
-        if limits != [TASK_HORIZONS[name.removesuffix("_random")]]:
+        if limits != [horizons[name.removesuffix("_random")]]:
             raise ValueError(f"Native task horizon changed: {name}")
     request = BuildRequest(
         dataset_name=dataset_name,
@@ -80,7 +88,7 @@ def prepare(
                 "benchmark": "robodojo",
                 "environment_version": ROBODOJO_REVISION,
                 "source_revision": ROBODOJO_REVISION,
-                "protocol": PROTOCOL,
+                "protocol": protocol,
                 "suite": "robodojo",
                 "task_name": name,
                 "task_index": raw["replica_id"],
@@ -88,7 +96,7 @@ def prepare(
                 "initial_state_index": raw["rollout_index"],
                 "native_task": raw["runtime_task"],
                 "case": raw,
-                "max_episode_steps": TASK_HORIZONS[name],
+                "max_episode_steps": horizons[name],
                 "panel_sha256": panel["panel_sha256"],
             },
             extra={"instruction_source": "native reset observation"},
@@ -108,7 +116,7 @@ def prepare(
         builder_version="1",
         source_rows={"test": panel["cases"]},
         build_options={
-            "protocol": PROTOCOL,
+            "protocol": protocol,
             "evaluation_panel": panel,
             "instruction_source": "native reset observation",
         },
@@ -131,6 +139,7 @@ def main():
     parser.add_argument("--dataset-name", default="robodojo_panel60")
     parser.add_argument("--dataset-version", default="v1")
     parser.add_argument("--output-format", choices=("parquet", "jsonl"), default="parquet")
+    parser.add_argument("--memory", action="store_true", help="Four-task harness Memory comparison")
     args = parser.parse_args()
     result = prepare(**vars(args))
     print(result.root)

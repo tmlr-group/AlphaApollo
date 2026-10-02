@@ -49,8 +49,12 @@ def session():
 
 
 def test_fixed_layout_is_reset_once_and_actions_use_harness_order(session):
-    session.env.reset(seed=[5])
+    initial = session.env.reset(seed=[5])
     assert session.native.resets == [[5]]
+    assert session.native.observations == 1
+    assert session.env.get_obs() is initial
+    assert session.env.get_obs() is initial
+    assert session.native.observations == 1
     action = {
         "left_arm_joint_state": np.arange(6),
         "left_ee_joint_state": [0.2],

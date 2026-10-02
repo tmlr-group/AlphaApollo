@@ -50,6 +50,10 @@ ACTION_LAYOUT = RobotActionLayout(
 
 def validate_robodojo_task(task):
     """Check every prepared case before acquiring an expensive worker."""
+    from . import memory_panel
+
+    if task.backend_metadata.get("protocol") == memory_panel.PROTOCOL:
+        return memory_panel.validate_task(task)
     meta = task.backend_metadata
     if (
         task.benchmark != "robodojo"

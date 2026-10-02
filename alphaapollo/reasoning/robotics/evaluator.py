@@ -39,13 +39,13 @@ logger = logging.getLogger(__name__)
 
 
 class FatalRoboticsEvaluationError(RuntimeError):
-    """A run-scoped method was quarantined after its result was persisted."""
+    """A run-scoped resource was quarantined after its result was persisted."""
 
     def __init__(self, *, episode_index: int, episode_id: str) -> None:
         self.episode_index = episode_index
         self.episode_id = episode_id
         super().__init__(
-            "OpenPI inference failed; the run-scoped policy was quarantined and "
+            "A robotics resource failed; the run-scoped resource was quarantined and "
             "no Episode retry or later reset was attempted"
         )
 

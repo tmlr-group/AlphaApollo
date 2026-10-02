@@ -1,4 +1,4 @@
-"""RobotBackend over one fresh RoboDojo worker, with no motion replay."""
+"""RobotBackend over a serialized RoboDojo task stream, with no motion replay."""
 
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
@@ -9,6 +9,7 @@ from alphaapollo.common.execution.robotics.schemas import (
 
 from .contracts import PROTOCOL, ROBODOJO_REVISION
 from .control import Control
+from .memory_panel import PROTOCOL as MEMORY_PROTOCOL
 from .observation import Observation
 from .rpc import _PROTOCOL_SHA256
 
@@ -42,10 +43,25 @@ class RoboDojoBackend(Control, Observation):
             raise RuntimeError("RoboDojo episode has not reset")
         return self._request(op, episode_id=self._episode_id, step_id=self.steps_used, **args)
 
+    def next_episode(self, *, case_file, output):
+        """Advance a finalized worker without carrying episode state forward."""
+        if not self._finished:
+            raise RuntimeError("RoboDojo episode must finish before advancing")
+        reply = self._request("next_episode", case_file=str(case_file), output=str(output))
+        if reply.get("ready") is not True:
+            self._poisoned = True
+            self._client.close()
+            raise RuntimeError("RoboDojo worker did not prepare the next episode")
+        self.__init__(
+            client=self._client,
+            artifact_store=self._store,
+            expected_harness_revision=self._expected_harness_revision,
+        )
+
     def reset(self, task: RobotTask, context: EpisodeResetContext) -> RobotResetResult:
         if self._reset_attempted:
             raise RuntimeError(
-                "RoboDojo requires a fresh worker for each episode; reset cannot repeat"
+                "RoboDojo episode already reset; finish and advance before another reset"
             )
         if task.benchmark != "robodojo" or task.environment_version != ROBODOJO_REVISION:
             raise ValueError("RoboDojo task must declare the pinned benchmark/environment revision")
@@ -66,10 +82,11 @@ class RoboDojoBackend(Control, Observation):
             }
             if any(meta.get(k) != v for k, v in expected.items()):
                 raise ValueError("RoboDojo worker task/embodiment metadata does not match")
-            evaluated = task.backend_metadata.get("protocol") == PROTOCOL
-            if (
-                self._expected_harness_revision is not None
-                and meta.get("harness_revision") != self._expected_harness_revision
+            evaluated = task.backend_metadata.get("protocol") in {PROTOCOL, MEMORY_PROTOCOL}
+            if self._expected_harness_revision is not None and (
+                meta.get("harness_revision") != self._expected_harness_revision
+                or meta.get("episode_lifecycle") != "task"
+                or meta.get("capture_lifecycle") != "task"
             ):
                 raise ValueError(
                     "RoboDojo evaluation requires the Apollo harness worker; update worker_command"
@@ -93,10 +110,17 @@ class RoboDojoBackend(Control, Observation):
             ):
                 raise ValueError("Invalid RoboDojo reset identity")
             reset_meta = reply["metadata"]
-            if (
-                reset_meta.get("eval_seed") != context.simulator_seed
-                or reset_meta.get("layout_id") != context.initial_state_index
-            ):
+            memory_stream = task.backend_metadata.get("protocol") == MEMORY_PROTOCOL
+            layout_matches = reset_meta.get("layout_id") == context.initial_state_index
+            if memory_stream:
+                actual = reset_meta.get("layout_id")
+                layout_matches = (
+                    reset_meta.get("layout_selection") == "ordered_native_layouts_skip_unstable"
+                    and reset_meta.get("rollout_index") == context.initial_state_index
+                    and type(actual) is int
+                    and actual >= context.initial_state_index
+                )
+            if reset_meta.get("eval_seed") != context.simulator_seed or not layout_matches:
                 raise ValueError("RoboDojo eval_seed/layout_id differs from the prepared task")
             raw = self._active_request("teacher_observation")
             if not isinstance(raw["instruction"], str) or not raw["instruction"].strip():

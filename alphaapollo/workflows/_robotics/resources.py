@@ -297,7 +297,8 @@ class RobotEvaluationResources:
 
     @property
     def fatal_error(self) -> BaseException | None:
-        return None if self._fatal_adapter is None else self._fatal_adapter.fatal_error
+        policy_error = None if self._fatal_adapter is None else self._fatal_adapter.fatal_error
+        return policy_error or getattr(self._backend, "fatal_error", None)
 
     def activate_backend(self) -> object:
         if self._closed:
@@ -564,7 +565,9 @@ def _compose_resources(
                 "openpi_source_revision": OPENPI_REVISION,
             }
             deployment_identity = {
-                "type": "fresh_pair_per_episode",
+                "type": "task_worker_task_policy"
+                if policy_options.get("reuse_for_task")
+                else "task_worker_episode_policy",
                 "checkpoint_sha256": policy_options["checkpoint_sha256"],
                 "checkpoint_identity_verified": False,
                 "policy_rng_seed": 0,

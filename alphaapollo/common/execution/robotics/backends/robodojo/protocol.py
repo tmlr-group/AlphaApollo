@@ -51,8 +51,8 @@ class Benchmark(RoboDojoBenchmark):
             raise ValueError("RoboDojo requires one finite 14D action")
         try:
             self._env.take_action(self._unflatten_action(values))
-            # The pinned native take_action already calls is_episode_end. Calling
-            # it twice can advance reward conditions twice in one control step.
+            # The pinned native take_action already evaluates termination.
+            # Reuse its flags rather than repeating reward/final-frame queries.
             self._done = bool(self._env.end_flag[0])
             success = bool(self._done and self._env.success[0])
             return StepResult(
@@ -93,9 +93,10 @@ class NativeEnvironment:
         if not isinstance(seed, list) or len(seed) != 1:
             raise ValueError("RoboDojo reset requires exactly one frozen layout")
         self._observation = None
-        return self._benchmark.reset(
+        self._observation = self._benchmark.reset(
             {"name": self._benchmark._current_task_name, "layout_id": seed[0]}
         )
+        return self._observation
 
     def take_action(self, action):
         result = self._benchmark.step({"actions": self._benchmark._pack_state(action)})
@@ -103,8 +104,8 @@ class NativeEnvironment:
         return result
 
     def get_obs(self):
-        # The RPC recorder immediately observes after each action. Reuse the
-        # harness step's sample instead of rendering that same tick twice.
+        # Reset and step already sample the native cameras. The RPC recorder
+        # reuses that sample; rendering again changes temporal image history.
         if self._observation is not None:
             return self._observation
         return self._benchmark._env.get_obs()

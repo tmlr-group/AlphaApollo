@@ -1,10 +1,10 @@
 # RoboDojo in Apollo
 
 RoboDojo supports standard dataset preparation and the shared
-dedicated Robotics entry point for Direct VLA and a single Agent. Each
-episode acquires a fresh native worker and Pi0.5 server, verifies the native
-outcome, and releases both before the next case. This targets GPT-as-Policy's
-60-case panel; it does not claim a certified leaderboard score.
+dedicated Robotics entry point for Direct VLA and a single Agent. Consecutive
+episodes of one native task share a simulator worker. Policy lifetime follows
+the selected recipe: per episode for GPT-as-Policy's 60-case panel, or per task
+for the harness Memory reproduction. Neither claims a certified leaderboard score.
 
 ## Ownership
 
@@ -17,8 +17,8 @@ flowchart TD
   Method --> Actions[vla_act / control_arm]
   Actions --> Eval
   Eval --> Owner[Episode resource owner]
-  Owner --> Worker[Fresh RoboDojo worker / Isaac Sim]
-  Owner --> Policy[Fresh native Pi0.5 server]
+  Owner --> Worker[Task-scoped RoboDojo worker / Isaac Sim]
+  Owner --> Policy[Recipe-scoped native Pi0.5 server]
   Worker --> Obs[Three images and measured dual-arm state]
   Obs --> Method
   Owner --> Evidence[Native outcome, files and hashes]
@@ -41,13 +41,14 @@ flowchart TD
 - The common controller owns all physical steps and the step budget.
 
 Like LIBERO and RoboCasa, RoboDojo has a benchmark package and a protocol
-adapter loaded through `harness.resolve`. Isaac requires a fresh isolated
-process per case; its serialized RPC server is the simulator owner instead
+adapter loaded through `harness.resolve`. Isaac runs in an isolated
+process per native task; its serialized RPC server is the simulator owner instead
 of the MuJoCo backends' in-process owner thread. The pinned native launcher
 still constructs Isaac and the pinned RPC session still records native
 results and initializes reward/support-arm evaluation. All RPC reset and
-motion calls cross the harness protocol adapter. It never invokes the
-harness default layout-skipping reset, and it reads native termination
+motion calls cross the harness protocol adapter. The fixed panel does not skip
+layouts; the Memory recipe skips unstable initial layouts as described below.
+The adapter reads native termination
 without evaluating native rewards a second time.
 
 `control_arm` retains its generic name. Its dual-arm schema requires
@@ -58,8 +59,9 @@ IK recomputed each step. Calls allow 1–10 steps; targets are limited to
 `environment_origin`; Apollo converts XYZW to native WXYZ at the IK boundary.
 
 `vla_act` executes bounded prefixes of the native 50×14 policy chunk.
-The Agent recipe permits up to 15 actions per call; Direct replans every 10
-steps. Joint/action order is left six joints, left gripper, right six joints,
+The Agent recipe permits up to 15 actions per call; the panel Direct recipe
+replans every 10 steps and the Memory recipe every 50 steps.
+Joint/action order is left six joints, left gripper, right six joints,
 right gripper. Openings remain continuous in [0,1], with 0 closed. Public
 capabilities distinguish this layout and dual-arm pose control from single-arm
 world-frame control before execution.
@@ -130,7 +132,7 @@ No handwritten task rows are needed.
 
 Provide two trusted launchers forwarding appended arguments with `"$@"`.
 They select allocated GPUs, environments, container binds and camera settings.
-Apollo owns these per-episode arguments:
+Apollo owns these startup arguments:
 
 | Launcher | Native module | Appended arguments |
 |---|---|---|
@@ -144,6 +146,28 @@ Apollo's `third_party`; its `vla-evaluation-harness` entry may be a symlink.
 Update existing worker launchers to the Apollo module above. Managed cases
 reject workers that do not report the pinned harness revision; the older
 externally managed pilot remains compatible with its native worker.
+
+Managed workers also report `episode_lifecycle=task` and `capture_lifecycle=task`.
+The pinned native capture reset appends unused render products on every soft
+reset. Apollo initializes them once per task and reuses the same camera views;
+changed camera paths, missing prims, or inconsistent resource counts fail rather
+than silently returning stale observations. This runtime adaptation leaves the
+pinned upstream checkout unchanged and does not alter room or lighting reloads.
+Apollo retains the
+simulator and RPC connection across consecutive layouts of the same native
+task, matching the harness's environment lifecycle. Each episode has its own
+session state, observation cache, counters and evidence directory. A task or
+native variant change closes the previous worker and starts a new one. A dead
+or uncertain worker invalidates the remaining stream instead of silently
+restarting it.
+
+Coverage must select consecutive native layouts starting at zero, without
+returning to an earlier task. Subsequent episodes use the verified
+`next_episode` RPC operation; launch arguments identify the first episode.
+The per-episode `case.json` and output directory remain authoritative for
+that episode. Do not use a fresh worker for every layout when comparing
+against the continuous harness: Isaac scene and rendering history can change
+the observations even when the same published layout is selected.
 
 Workers must see the same sources, assets and output paths inside the
 container. Git is required for native source verification. The tested
@@ -176,6 +200,33 @@ and reduce its horizon ceiling. Actual episode budget is the smaller of
 that ceiling and the native task limit. Changing layout group also requires
 a distinct Profile ID and a matching prepared dataset.
 
+## Harness Memory comparison
+
+The `robodojo/memory60_v1` Profile reproduces the scope of the pinned
+[harness reproduction](https://github.com/allenai/vla-evaluation-harness/blob/5cf77e86884d3efa2a398c55343338dd6701c748/docs/reproductions/robodojo.md):
+15 episodes each for `cover_blocks`, `match_and_pick_from_conveyor`, `swap_T`
+and `imitate_sorting_sequence`, using layout group 0 and the seed-0 checkpoint.
+Their native horizons are 800, 700, 400 and 1600 steps respectively.
+
+Prepare a separate dataset with `--memory --output-format jsonl
+--dataset-name robodojo_memory60`, point `ALPHAAPOLLO_ROBODOJO_DATASET` to
+its version directory, and select `robodojo_memory_direct.yaml`. This recipe
+uses full 50-action chunks, a task-scoped policy and one warm-up inference.
+
+Preparation freezes all ordered candidate layouts and support-trajectory
+hashes, not only the first 15. Rollout indices identify episode slots; a native
+`UnStableError` during reset consumes that candidate and tries the next one
+without resetting the policy or simulator. Actual layout identity and skipped
+candidates are recorded in `reset.json` and `layout_selection.json`.
+Infrastructure errors, exhausted candidates and instability during motion do
+not receive this reset-only recovery. Existing Memory datasets without the
+candidate manifest must be regenerated. The fixed panel's layout selection
+remains strict.
+
+Matching this recipe does not guarantee identical successes across machines.
+Compare valid episode counts and per-task outcomes; do not count failed setup
+as measured policy failure or equate these four tasks with the full benchmark.
+
 ## Lifecycle, evidence and limitations
 
 Concurrency is 1, resume is false and invalid retries are 0. The managed panel route rejects Workflow graphs, formal scope, single-arm
@@ -186,13 +237,16 @@ from standard prepared `statement` / `task_uid` rows. Set
 `APOLLO_ROBODOJO_TASK_ID` and optionally `APOLLO_ROBODOJO_ROLLOUT_INDEX` (default 0).
 See the [application migration](../../docs/design/robotics-application.md).
 
-Each case starts a fresh policy at inference index 0. Worker startup, policy
+The panel recipe starts each case with a fresh policy at inference index 0.
+The Memory recipe keeps the policy and its random-number stream across a task,
+after one zero-input warm-up inference. Worker startup, policy
 connection/metadata, inference and shutdown have deadlines. The worker's
 `startup_timeout_s` bounds connection acquisition; after connecting, each RPC
 uses `timeout_s` even when startup used nearly all its budget. Heartbeat timeout
 is disabled for first JAX compilation; Apollo's inference deadline remains.
 Uncertain motions are never retried. A failed policy persists the invalid
-episode, closes both services and aborts later episodes.
+episode, closes both services and aborts later episodes. An unrecoverable
+worker reset failure also aborts the run rather than producing later reset failures.
 
 Apollo flushes `finish_pilot` before releasing the worker. Episode execution
 evidence records native file paths/digests, policy metadata, cleanup errors

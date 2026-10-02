@@ -1,5 +1,6 @@
-"""Episode-scoped worker lifecycle; simulator details stay behind RobotBackend."""
+"""Task-scoped worker lifecycle with independent per-episode evidence."""
 
+import errno
 import hashlib
 import json
 import socket
@@ -15,6 +16,23 @@ from .adapter import RoboDojoBackend
 from .contracts import ACTION_LAYOUT, validate_robodojo_task
 from .rpc import connect_robodojo
 from .runtime import native_panel
+
+
+def _wait_for_available_port(port, timeout_s):
+    """Allow a retired native socket to leave TIME_WAIT without connecting to it."""
+    deadline = time.monotonic() + timeout_s if timeout_s else None
+    while True:
+        try:
+            with socket.socket() as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind(("127.0.0.1", port))
+            return
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE or deadline is None or time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"RoboDojo port {port} is unavailable after prior worker cleanup"
+                ) from exc
+            time.sleep(0.25)
 
 
 class ManagedRoboDojoBackend:
@@ -38,14 +56,27 @@ class ManagedRoboDojoBackend:
         self._processes = ManagedProcesses(shutdown_timeout_s=policy.options["shutdown_timeout_s"])
         self._episode_root = None
         self._closed = False
+        self._policy_task = None
+        self._has_run_worker = False
+        self._worker_task = None
+        self._worker_process = None
+        self._broken = False
+        self._fatal_error = None
+
+    @property
+    def fatal_error(self):
+        return self._fatal_error
 
     def _spawn(self, name, command):
         return self._processes.spawn(self._episode_root, name, command)
 
     def reset(self, task, context):
-        if self._closed or self._processes.active:
+        if self._closed or self._broken or self._episode_root is not None:
             raise RuntimeError("Previous RoboDojo episode must be finalized before reset")
         validate_robodojo_task(task)
+        if self._policy_task != task.backend_metadata["native_task"]:
+            self.policy.close()
+            self._policy_task = task.backend_metadata["native_task"]
         # Frozen DTOs contain nested mapping proxies; thaw through the public DTO.
         case = task.to_dict()["backend_metadata"]["case"]
         if (
@@ -55,14 +86,20 @@ class ManagedRoboDojoBackend:
             or context.simulator_seed != case["eval_seed"]
         ):
             raise ValueError("RoboDojo episode does not match the verified panel")
-        for port in (self.worker["port"], self.policy.options["port"]):
+        if self._worker_task != case["runtime_task"] and self._backend is not None:
+            self._release(final=True)
+        reuse_worker = self._backend is not None
+        if reuse_worker and self._worker_process.poll() is not None:
+            self._broken = True
+            self._release(final=True)
+            raise RuntimeError("RoboDojo task worker exited; restart the task from layout zero")
+        ports = [] if reuse_worker else [self.worker["port"]]
+        if not self.policy.active:
+            ports.append(self.policy.options["port"])
+        for port in ports:
             # Never connect a readiness probe to a single-accept worker owned by someone else.
-            with socket.socket() as probe:
-                # Closed native connections may leave TIME_WAIT on this port.
-                # REUSEADDR still refuses an active listener, without mistaking
-                # the previous episode's retired socket for another service.
-                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                probe.bind(("127.0.0.1", port))
+            timeout_s = 90 if self._has_run_worker and port == self.worker["port"] else 0
+            _wait_for_available_port(port, timeout_s)
         self._episode_root = self.root / hashlib.sha256(context.episode_id.encode()).hexdigest()
         self._episode_root.mkdir(parents=True, exist_ok=False)
         identity = {
@@ -90,6 +127,42 @@ class ManagedRoboDojoBackend:
         ):
             (self._episode_root / name).write_text(json.dumps(value, indent=2))
         native = self._episode_root / "worker"
+        try:
+            if reuse_worker:
+                self._backend.next_episode(
+                    case_file=self._episode_root / "case.json", output=native
+                )
+            else:
+                self._start_worker(case, native)
+            reset = self._backend.reset(task, context)
+            if "layout_candidates" in self.panel:
+                reply = reset.info["native_reset"]["metadata"]
+                actual = reply["layout_id"]
+                candidates = self.panel["layout_candidates"][case["runtime_task"]]
+                if (
+                    not 0 <= actual < len(candidates)
+                    or reply["evaluation_case"]["layout_sha256"]
+                    != candidates[actual]["layout"]["sha256"]
+                    or reply["evaluation_case"]["rollout_index"] != case["rollout_index"]
+                ):
+                    raise ValueError("Selected native layout is outside the verified reserve")
+            self.policy.start(self._episode_root)
+        except BaseException as error:
+            self._broken = True
+            self._fatal_error = error
+            self._release(final=True)
+            raise
+        return replace(
+            reset,
+            info={
+                **reset.to_dict()["info"],
+                "native_output": str(native),
+                "panel_sha256": self.panel["panel_sha256"],
+                "worker_lifecycle": "task",
+            },
+        )
+
+    def _start_worker(self, case, native):
         process = self._spawn(
             "worker",
             self.worker["worker_command"]
@@ -108,7 +181,10 @@ class ManagedRoboDojoBackend:
                 str(self._episode_root / "case.json"),
             ],
         )
+        self._worker_process = process
+        self._worker_task = case["runtime_task"]
         deadline = time.monotonic() + self.worker["startup_timeout_s"]
+        self._has_run_worker = True
         while True:
             if process.poll() is not None:
                 raise RuntimeError(f"RoboDojo worker exited during startup: {process.returncode}")
@@ -128,16 +204,6 @@ class ManagedRoboDojoBackend:
                 time.sleep(min(0.1, remaining))
         self._backend = RoboDojoBackend(
             client=client, artifact_store=self.store, expected_harness_revision=HARNESS_REVISION
-        )
-        reset = self._backend.reset(task, context)
-        self.policy.start(self._episode_root)
-        return replace(
-            reset,
-            info={
-                **reset.to_dict()["info"],
-                "native_output": str(native),
-                "panel_sha256": self.panel["panel_sha256"],
-            },
         )
 
     def observe(self):
@@ -185,7 +251,9 @@ class ManagedRoboDojoBackend:
         except Exception as exc:
             errors.append(f"native finish: {type(exc).__name__}: {exc}")
         try:
-            self._release()
+            if errors:
+                self._broken = True
+            self._release(final=bool(errors))
         except Exception as exc:
             errors.append(f"cleanup: {type(exc).__name__}: {exc}")
         native_outcome = None
@@ -197,6 +265,7 @@ class ManagedRoboDojoBackend:
                 "worker/native_evaluation.json",
                 "worker/initial_observation_fingerprint.json",
                 "worker/resolved_config.json",
+                "worker/layout_selection.json",
                 "policy-identity.json",
                 "panel.json",
                 "case.json",
@@ -221,22 +290,31 @@ class ManagedRoboDojoBackend:
         self._episode_root = None
         return evidence
 
-    def _release(self):
+    def _release(self, *, final=False):
         errors = []
-        for close in (
-            self.policy.close,
-            self._backend.close if self._backend else lambda: None,
-            self._processes.close,
-        ):
+        closers = [
+            self.policy.close
+            if final or not self.policy.options.get("reuse_for_task")
+            else lambda: None,
+        ]
+        if final:
+            closers += [
+                self._backend.close if self._backend else lambda: None,
+                self._processes.close,
+            ]
+        for close in closers:
             try:
                 close()
             except Exception as exc:
                 errors.append(str(exc))
-        self._backend = None
+        if final:
+            self._backend = None
+            self._worker_process = None
+            self._worker_task = None
         if errors:
             raise RuntimeError(f"RoboDojo cleanup failed: {errors}")
 
     def close(self):
         if not self._closed:
             self._closed = True
-            self._release()
+            self._release(final=True)

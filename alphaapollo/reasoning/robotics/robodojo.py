@@ -10,11 +10,21 @@ def finalize_robodojo(result, evidence):
     errors = evidence["cleanup_errors"]
     changes = {"execution_evidence": {**dict(result.execution_evidence), "robodojo": evidence}}
     if native_outcome and native_outcome.get("status") == "invalid_native_layout":
+        # Upstream uses this status for both reset failures and scripted support
+        # arm failures discovered after actions. Preserve its exclusion rule,
+        # but do not report an executed episode as a reset failure.
+        during_execution = result.policy_steps > 0
         changes.update(
             validity=EpisodeValidity.PROTOCOL_INVALID,
             outcome=None,
-            terminal_reason="invalid_native_layout",
-            failure_stage=EpisodeFailureStage.RESET,
+            terminal_reason="native_episode_unstable"
+            if during_execution
+            else "invalid_native_layout",
+            failure_stage=EpisodeFailureStage.FINALIZATION
+            if during_execution
+            else EpisodeFailureStage.RESET,
+            error=result.error
+            or "Native RoboDojo marked the episode unstable; excluded from native success rate",
         )
     if changes.get("validity", result.validity) is EpisodeValidity.VALID:
         if errors or native_outcome is None:

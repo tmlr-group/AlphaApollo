@@ -196,7 +196,7 @@ def test_direct_and_vla_switch_within_same_episode(setup):
         "gpt_eef",
         "student",
     ]
-    with pytest.raises(RuntimeError, match="fresh worker"):
+    with pytest.raises(RuntimeError, match="already reset"):
         setup.backend.reset(task(), context=EpisodeResetContext("again", 3, 7))
 
 
@@ -288,7 +288,7 @@ def test_mismatched_reset_is_invalid_and_never_steps(tmp_path, field):
     with pytest.raises(ValueError):
         backend.reset(task(), EpisodeResetContext("apollo", 3, 7))
     assert rpc.closed and not rpc.actions
-    with pytest.raises(RuntimeError, match="fresh worker"):
+    with pytest.raises(RuntimeError, match="already reset"):
         backend.reset(task(), EpisodeResetContext("apollo", 3, 7))
     backend.close()
 

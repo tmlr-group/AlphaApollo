@@ -656,4 +656,19 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                 )
     if not episodes:
         raise PlanConfigurationError("robotics evaluation coverage schedules no Episodes")
+    if profile.benchmark == "robodojo":
+        next_layout = {}
+        previous_task = None
+        for episode in episodes:
+            case = episode.task.backend_metadata["case"]
+            task_key = (case["runtime_task"], case["eval_seed"])
+            if (task_key != previous_task and task_key in next_layout) or case[
+                "layout_id"
+            ] != next_layout.get(task_key, 0):
+                raise PlanConfigurationError(
+                    "RoboDojo task streams require contiguous layouts from zero, "
+                    "without returning to an earlier task"
+                )
+            next_layout[task_key] = case["layout_id"] + 1
+            previous_task = task_key
     return tuple(episodes)

@@ -229,18 +229,21 @@ class RobotEvaluationProfile:
             )
         if self.success_metric != "backend_task_success":
             raise ProfileError("evaluation_profile.success_metric must be 'backend_task_success'")
+        memory_comparison = self.profile_id == "robodojo_harness_memory60_v1"
         if self.benchmark == "robodojo" and (
             self.initial_state_selection != "rollout_index"
             or self.simulator_seed_scope != "episode"
             or self.simulator_seed not in (0, 1, 2)
             or self.invalid_episode_retries != 0
-            or self.rollouts_per_task != 6
+            or self.rollouts_per_task != (15 if memory_comparison else 6)
             or self.prediction_horizon != 50
-            or self.replan_steps > 15
+            or (self.replan_steps != 50 if memory_comparison else self.replan_steps > 15)
+            or (memory_comparison and self.simulator_seed != 0)
         ):
             raise ProfileError(
-                "RoboDojo requires six panel cases, an episode layout group 0..2, "
-                "50-action chunks, replan_steps<=15 and no retries"
+                "RoboDojo requires six panel cases and replan_steps<=15, or Memory "
+                "comparison with 15 cases and replan_steps=50; episode layout group, "
+                "50-action chunks and no retries are required"
             )
 
         try:
