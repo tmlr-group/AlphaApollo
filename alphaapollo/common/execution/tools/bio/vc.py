@@ -12,10 +12,7 @@ from pydantic import BaseModel, ConfigDict
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
-from alphaapollo.common.execution.bio.state_binding import (
-    validate_digest_pinned_image_reference,
-    validate_sha256_digest,
-)
+from alphaapollo.common.execution.bio.state import STATE_CHECKPOINT_SHA256
 from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE, SandboxProfile
 from alphaapollo.common.execution.tools.bio.evidence import BioSandboxReceipt
 from alphaapollo.common.execution.tools.bio.sandbox import (
@@ -23,7 +20,7 @@ from alphaapollo.common.execution.tools.bio.sandbox import (
     BioToolSandbox,
     StagedInput,
 )
-from alphaapollo.common.execution.tools.bio.tool_executor import (
+from alphaapollo.common.execution.tools.bio.scientific import (
     PREDICTED_CELLS_ARTIFACT_TYPE,
     StatePrediction,
 )
@@ -41,8 +38,6 @@ class StateOperationResult(BaseModel):
     effects: dict[str, float]
     effect_semantics: str
     calibration: str
-    model_spec_digest: str
-    tool_contract_version: str
 
 
 def _sha256(path: Path) -> str:
@@ -65,11 +60,8 @@ class SandboxedVCPredictor:
         pert_col: str,
         control_perturbation: str,
         gpus: tuple[str, ...],
-        expected_checkpoint_sha256: str,
-        expected_model_spec_digest: str,
-        tool_contract_version: str,
-        gpu_count: int,
-        seed: int,
+        state_revision: str,
+        image: str,
         profile: SandboxProfile = VC_SANDBOX_PROFILE,
         celltype_col: str = "cell_line",
         batch_col: str = "gem_group",
@@ -92,26 +84,8 @@ class SandboxedVCPredictor:
             or any(not isinstance(gpu, str) or not gpu.strip() for gpu in gpus)
         ):
             raise ValueError("gpus must be a non-empty tuple of device selectors")
-        validate_sha256_digest(
-            expected_checkpoint_sha256,
-            field_name="expected_checkpoint_sha256",
-        )
-        validate_sha256_digest(
-            expected_model_spec_digest,
-            field_name="expected_model_spec_digest",
-        )
-        if tool_contract_version != "1":
-            raise ValueError("unsupported STATE tool contract version")
-        if isinstance(gpu_count, bool) or not isinstance(gpu_count, int) or gpu_count <= 0:
-            raise ValueError("gpu_count must be a positive integer")
-        if len(gpus) != gpu_count:
-            raise ValueError("gpus must name exactly the binding gpu_count devices")
-        if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
-            raise ValueError("seed must be a non-negative integer")
-        if profile.kind != "podman":
-            raise ValueError("VC sandbox profile must target Podman")
-        image = profile.image
-        validate_digest_pinned_image_reference(image or "")
+        if state_revision != STATE_CHECKPOINT_SHA256:
+            raise ValueError("state_revision does not match the STATE sandbox checkpoint")
 
         self._store = artifact_store
         self._basal_path = basal_path
@@ -122,12 +96,7 @@ class SandboxedVCPredictor:
         self._control = control_perturbation
         self._celltype_col = celltype_col
         self._batch_col = batch_col
-        self._checkpoint_sha256 = expected_checkpoint_sha256
-        self._model_spec_digest = expected_model_spec_digest
-        self._tool_contract_version = tool_contract_version
-        self._image_reference = image
-        self._gpu_count = gpu_count
-        self._seed = seed
+        self._state_revision = state_revision
         self._gpus = gpus
 
         with candidate_tsv.open(newline="", encoding="utf-8") as handle:
@@ -179,30 +148,6 @@ class SandboxedVCPredictor:
         """The frozen basal input the composition root must bind to state_predict."""
 
         return self._basal_ref
-
-    @property
-    def checkpoint_sha256(self) -> str:
-        """The digest-pinned checkpoint identity selected before Agent execution."""
-
-        return self._checkpoint_sha256
-
-    @property
-    def image_reference(self) -> str:
-        """The digest-pinned image reference selected before Agent execution."""
-
-        return self._image_reference
-
-    @property
-    def gpu_count(self) -> int:
-        """The GPU grant declared by the selected runtime binding."""
-
-        return self._gpu_count
-
-    @property
-    def seed(self) -> int:
-        """The frozen seed declared by the selected model spec."""
-
-        return self._seed
 
     def _verify_inputs(self) -> None:
         if _sha256(self._basal_path) != self._basal_sha256:
@@ -256,10 +201,6 @@ class SandboxedVCPredictor:
                 "celltype_col": self._celltype_col,
                 "batch_col": self._batch_col,
                 "candidate_ids": list(candidate_ids),
-                "seed": self._seed,
-                "expected_checkpoint_sha256": self._checkpoint_sha256,
-                "expected_model_spec_digest": self._model_spec_digest,
-                "tool_contract_version": self._tool_contract_version,
             },
         )
         response = self._sandbox.execute(
@@ -271,10 +212,6 @@ class SandboxedVCPredictor:
             raise RuntimeError("STATE sandbox inference failed")
         body = json.loads(response.stdout)
         result = StateOperationResult.model_validate(body.get("result"))
-        if result.model_spec_digest != self._model_spec_digest:
-            raise RuntimeError("STATE sandbox returned a different model spec identity")
-        if result.tool_contract_version != self._tool_contract_version:
-            raise RuntimeError("STATE sandbox returned a different tool contract version")
         if set(result.effects) != set(candidate_ids):
             raise RuntimeError("STATE sandbox result does not cover the requested candidates")
         receipt = BioSandboxReceipt.model_validate(body.get("sandbox_receipt"))
@@ -286,10 +223,7 @@ class SandboxedVCPredictor:
         if evidence_ref is None:
             raise RuntimeError("STATE sandbox response omitted its evidence artifact")
         data = result.model_dump(mode="json")
-        data["execution_mode"] = "fresh_inference"
-        data["score_direction"] = "absolute_magnitude"
-        data["checkpoint_sha256"] = self._checkpoint_sha256
-        data["image_reference"] = self._image_reference
+        data["checkpoint_sha256"] = self._state_revision
         data["provenance"] = {
             "image_digest": receipt.image_digest,
             "gpus": list(self._gpus),
@@ -302,6 +236,3 @@ class SandboxedVCPredictor:
             sandbox_receipt=receipt.model_dump(mode="json"),
             sandbox_evidence_artifact=evidence_ref,
         )
-
-
-__all__ = ["SandboxedVCPredictor", "StateOperationResult"]

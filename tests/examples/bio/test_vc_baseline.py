@@ -30,12 +30,7 @@ class _CaptureEvaluator:
         }
 
 
-def _prepared(
-    tmp_path: Path,
-    *,
-    alpha: float | None = 1.0,
-    dataset_id: str = "replogle_k562_essential_full",
-) -> PreparedGeneDiscovery:
+def _prepared(tmp_path: Path, *, alpha: float | None = 1.0) -> PreparedGeneDiscovery:
     state_output = tmp_path / "state.h5ad"
     state_output.write_bytes(b"captured-vc-output")
     return PreparedGeneDiscovery(
@@ -50,7 +45,6 @@ def _prepared(
         calibration_r2=0.7,
         state_output=state_output,
         calibration_alpha=alpha,
-        dataset_id=dataset_id,
     )
 
 
@@ -58,11 +52,7 @@ def test_vc_baseline_writes_one_agent_free_complete_evaluation(tmp_path: Path) -
     evaluator = _CaptureEvaluator()
     run_dir = tmp_path / "vc-baseline"
 
-    payload = write_vc_baseline_result(
-        _prepared(tmp_path, dataset_id="nadig_jurkat_essential_full"),
-        evaluator=evaluator,
-        run_dir=run_dir,
-    )
+    payload = write_vc_baseline_result(_prepared(tmp_path), evaluator=evaluator, run_dir=run_dir)
 
     assert payload["kind"] == "state_gene_discovery_vc_baseline"
     assert payload["method"] == {
@@ -77,7 +67,6 @@ def test_vc_baseline_writes_one_agent_free_complete_evaluation(tmp_path: Path) -
     assert payload["provenance"]["validation_labels_visible_to_scorer"] is False
     assert payload["provenance"]["state_image_digest"] == f"sha256:{'b' * 64}"
     assert payload["provenance"]["state_output_sha256"]
-    assert payload["task"]["dataset"] == "nadig_jurkat_essential_full"
     assert [row["candidate_id"] for row in payload["ranking"]] == ["G2", "G1", "G3"]
     assert payload["metrics"] == {"recall_at_budget": 0.5, "recall_at_fdr": 0.75}
     assert len(evaluator.requests) == 1

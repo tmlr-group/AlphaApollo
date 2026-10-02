@@ -1266,12 +1266,11 @@ def bio_task_summary(view: dict) -> str:
         task_copy=task["scope_note"],
         facts=(
             ("dataset", task["dataset"]),
-            ("run status", view.get("status", "unknown")),
             ("split", task["split"]),
             ("candidates", task["candidate_count"]),
             ("objective", " · ".join(task["metrics"])),
         ),
-        source_label="FAILED RUN" if view.get("status") == "failed" else "RECORDED RUN",
+        source_label="RECORDED RUN",
         extension=_bio_ml_task_brief(view, matrix_profiles),
     )
 

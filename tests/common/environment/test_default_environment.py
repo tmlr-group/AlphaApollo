@@ -45,28 +45,6 @@ class _PythonExecutor:
         )
 
 
-@pytest.mark.parametrize("budget", [0, -1, True, 2 * 1024 * 1024 + 1])
-def test_observation_stream_budget_is_bounded(budget):
-    with pytest.raises(ValueError, match="max_observation_stream_bytes"):
-        DefaultEnvironment(tool_bridge=FakeToolBridge([]), max_observation_stream_bytes=budget)
-
-
-@pytest.mark.parametrize("budget", [1024, 4096])
-def test_observation_stream_budget_preserves_default_and_explicit_limit(budget):
-    class LargeExecutor(_PythonExecutor):
-        def execute(self, request, context):
-            return ToolResponse(call_id=request.call_id, tool_id=request.tool_id, stdout="x" * 2048)
-
-    options = {} if budget == 1024 else {"max_observation_stream_bytes": budget}
-    env = DefaultEnvironment(tool_bridge=CanonicalTestToolBridge(LargeExecutor()), **options)
-    try:
-        env.init(session_id="stream", actor="test")
-        transition = env.step("<python_code>print('data')</python_code>")
-        assert ("truncated" in transition["observations"]) == (budget == 1024)
-    finally:
-        env.close()
-
-
 class _ClosableBridge(FakeToolBridge):
     def __init__(self) -> None:
         super().__init__([])

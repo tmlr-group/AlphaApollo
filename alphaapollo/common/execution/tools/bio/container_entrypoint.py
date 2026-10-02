@@ -182,15 +182,7 @@ def _register_packaged_operations() -> None:
             register(operation_id)(operation)
 
     try:
-        from retrieval_operation import OPERATIONS as retrieval_operations
-    except ImportError:
-        pass
-    else:
-        for operation_id, operation in retrieval_operations.items():
-            register(operation_id)(operation)
-
-    try:
-        from response_matrix_inspection import inspect_matrix
+        from response_matrix import inspect_matrix
     except ImportError:
         pass
     else:
@@ -204,13 +196,6 @@ def _register_packaged_operations() -> None:
         pass
     else:
         register("state_predict")(run_state)
-
-    try:
-        from state_parity_operation import run_state_parity
-    except ImportError:
-        pass
-    else:
-        register("state_parity")(run_state_parity)
 
 
 _register_packaged_operations()

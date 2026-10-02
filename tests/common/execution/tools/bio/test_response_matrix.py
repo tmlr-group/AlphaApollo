@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
@@ -16,7 +17,6 @@ from alphaapollo.common.execution.tools.bio import (
 )
 
 anndata = pytest.importorskip("anndata", reason="needs the optional bio extra")
-pd = pytest.importorskip("pandas", reason="needs the optional bio extra")
 
 
 class FakeState:

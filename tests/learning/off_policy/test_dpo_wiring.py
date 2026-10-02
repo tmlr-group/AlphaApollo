@@ -34,7 +34,6 @@ def _resolve(config_name: str):
 
 def test_dpo_config_resolves_without_touching_verl_dataclass_namespaces():
     """AA knobs must resolve under alphaapollo.*, never in a verl namespace."""
-    pytest.importorskip("verl", reason="needs the optional learning extra")
     config = _resolve("dpo_trainer_informal_math")
 
     assert config.alphaapollo.off_policy_algo == "dpo"
@@ -50,7 +49,6 @@ def test_dpo_config_resolves_without_touching_verl_dataclass_namespaces():
 
 
 def test_main_entry_dispatches_dpo(monkeypatch):
-    pytest.importorskip("torch", reason="needs the optional learning extra")
     from alphaapollo.learning.off_policy.algorithms import dpo
 
     called = {}
@@ -63,7 +61,6 @@ def test_main_entry_dispatches_dpo(monkeypatch):
 
 
 def test_main_entry_defaults_to_verl_native_sft(monkeypatch):
-    pytest.importorskip("verl", reason="needs the optional learning extra")
     import verl.trainer.sft_trainer as sft_trainer
 
     called = {}

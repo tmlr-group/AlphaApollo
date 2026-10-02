@@ -54,44 +54,37 @@ not selected until both the external-task and STATE-compatibility gates pass.
 
 ## Current alignment and implementation status
 
-### Current executable paths
+### Is the main pipeline complete?
 
-Gene Discovery starts with an all-candidate STATE scout. One continuous Agent
-session then selects additional candidate batches, calls granted analysis tools,
-and returns a complete ranking with evidence references. Every forward runs in
-an immutable-image sandbox and charges the inference ledger. The coordinator
-grades the retained scout, automatic ranking, and final Agent ranking together.
+**Not yet. The executable control-flow skeleton is complete; the intended observation-driven VC
+loop is not.** The current demo proves that an external LLM can call an allowed Bio tool, receive
+typed STATE evidence, produce a complete ranking, and enter accept/rollback evolution. However,
+STATE/VC currently runs once on the bare-metal host *before* the Agent session. The model-visible
+`state_predict` tool serves the resulting precomputed effects and returns a content-addressed
+response manifest plus the full predicted-cell H5AD artifact ID. The model can pass the manifest ID
+to subsequent tools without knowing a host path. Each round still revises a ranking over the same
+frozen perturbations; it does not yet execute this target loop:
 
 ```text
-prepare candidates and matrix identity
-→ fit and freeze the TRAIN readout
-→ sandboxed STATE scout
-→ Agent selects a batch or analysis tool
-→ response artifacts and budget feedback
-→ final ranking and protected evaluation
+LLM chooses a new perturbation
+→ sandboxed VC runs on basal cells + perturbation
+→ VC writes a cellular-response matrix
+→ LLM calls analysis/retrieval/specialist tools over that response
+→ LLM proposes the next perturbation from the new observation
 ```
 
-`examples/bio/run_gene_discovery.py` loads the typed run recipe. Its composition
-uses the shared external runtime; budget, prediction, readout, and protected
-ranking evaluation each have a shared owner below the example layer.
+Here “new perturbation” means the next supported gene or compound-dose selected from the frozen,
+task-granted candidate vocabulary. It does not mean inventing a new SMILES, combination, dose, or
+checkpoint that the selected VC model cannot execute.
 
-The scientific tool bundle has a separate entry point,
-`python -m examples.bio.tool_bundle_smoke`. It binds an existing response manifest,
-matrix, pathway reference, and evidence snapshot to one Bio Environment. The
-Agent can call matrix inspection, feature lookup, QC, differential expression,
-pathway enrichment, and retrieval. Runtime and replay use the same input
-preflight. See the [example module map](../../examples/bio/README.md#module-map).
-
-| Stage | Owner |
-| --- | --- |
-| Task and input preparation | `data_preprocess/bio/` |
-| TRAIN readout fitting and scoring | `common/execution/bio/target_scoring.py` |
-| Candidate-cell budget | `common/execution/bio/inference_budget.py` |
-| STATE and scientific tool execution | `common/execution/tools/bio/` |
-| Tool grants and transitions | `common/environment/bio/` |
-| Protected ranking evaluation | `common/grader/bio/` |
-| Run composition and recorded-run production | `examples/bio/` |
-| UI projection and rendering | `demo/` |
+| Stage | Current status | What remains |
+| --- | --- | --- |
+| LLM hypothesis/tool call | done for the demo | route every call through the latest-main Bio Environment transition path |
+| perturbation selection | partial | replace the fixed “query every frozen candidate” policy with an observation-dependent next perturbation |
+| VC/STATE inference | real inference exists, but runs on the host before the LLM | Ruiqiu moves inference behind the canonical per-call sandbox interface |
+| cellular-response artifact | generated on host; bridge now registers the full H5AD and returns its ID through a response manifest | move production and artifact staging into Ruiqiu's sandbox and add its receipt |
+| LLM response analysis | partial; the LLM reads precomputed effects and revises a ranking | Yiming adds sandboxed QC, DE, pathway, retrieval, and specialist evidence tools |
+| closed-loop next perturbation | not demonstrated | add a trace where a newly returned observation changes the next perturbation/tool choice |
 
 ### Current responsibility split
 
