@@ -11,7 +11,7 @@ from alphaapollo.common.execution.tools.bio import BioScientificToolExecutor
 def build_bio_tool_bridge(
     executor: BioScientificToolExecutor,
     *,
-    max_tool_calls: int = 12,
+    max_tool_calls: int | None = None,
     allowed_tool_ids: Iterable[str] | None = None,
 ) -> ExecutorToolBridge:
     """Compose an executor with the same allowlist enforced by the bridge."""
@@ -29,7 +29,7 @@ def build_bio_tool_bridge(
 def build_bio_environment(
     executor: BioScientificToolExecutor,
     *,
-    max_tool_calls: int = 12,
+    max_tool_calls: int | None = None,
     max_steps: int | None = None,
     tool_timeout_s: float | None = None,
 ) -> DefaultEnvironment:

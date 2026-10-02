@@ -78,7 +78,7 @@ class FakeManager:
 
 
 def _sandbox(
-    tmp_path: Path, *, backend: FakeBackend | None = None
+    tmp_path: Path, *, backend: FakeBackend | None = None, max_result_bytes: int = 1024 * 1024
 ) -> tuple[BioToolSandbox, ArtifactStore, FakeBackend, FakeManager]:
     store = ArtifactStore(tmp_path / "artifacts")
     backend = backend or FakeBackend()
@@ -96,6 +96,7 @@ def _sandbox(
         outputs={},
         profile=BIO_TOOL_SANDBOX_PROFILE,
         result_model=EchoResult,
+        max_result_bytes=max_result_bytes,
     )
     return BioToolSandbox(binding, artifact_store=store, manager=manager), store, backend, manager
 
@@ -170,3 +171,19 @@ def test_binding_rejects_mutable_images_and_absolute_staging_paths() -> None:
             profile=BIO_TOOL_SANDBOX_PROFILE,
             result_model=EchoResult,
         )
+
+
+def test_large_results_require_an_explicit_larger_binding_limit(tmp_path):
+    value = "x" * (1024 * 1024 + 1)
+    for cap, expected in [(1024 * 1024, False), (2 * 1024 * 1024, True)]:
+        sandbox, store, backend, _ = _sandbox(tmp_path / str(cap), max_result_bytes=cap)
+        ref = store.ref(store.put(b"{}", type_="application/json", created_by="test"))
+        response = sandbox.execute(
+            request=ToolRequest(call_id="large", tool_id="echo", arguments={"value": value}),
+            context=ExecutionContext(session_id="large"),
+            input_artifacts={"payload": ref},
+        )
+        assert (response.exit_code == 0) == expected
+        assert backend.released
+        if expected:
+            assert json.loads(response.stdout)["result"]["value"] == value

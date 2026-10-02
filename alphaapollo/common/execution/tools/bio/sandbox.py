@@ -98,8 +98,15 @@ class BioSandboxToolBinding:
     result_model: type[BaseModel]
     gpus: tuple[str, ...] = ()
     captured: bool = False
+    max_result_bytes: int = _MAX_RESULT_BYTES
 
     def __post_init__(self) -> None:
+        if (
+            isinstance(self.max_result_bytes, bool)
+            or not isinstance(self.max_result_bytes, int)
+            or self.max_result_bytes < 1
+        ):
+            raise ValueError("max_result_bytes must be a positive integer")
         if not isinstance(self.tool_id, str) or not self.tool_id.strip():
             raise ValueError("BioSandboxToolBinding.tool_id must be non-empty")
         if not isinstance(self.image, str) or _DIGEST_PIN.fullmatch(self.image) is None:
@@ -256,6 +263,8 @@ class BioToolSandbox:
             "result_schema": binding.result_model.model_json_schema(),
             "captured": binding.captured,
         }
+        if binding.max_result_bytes != _MAX_RESULT_BYTES:
+            payload["max_result_bytes"] = binding.max_result_bytes
         return _sha256_bytes(_canonical_json(payload))
 
     def _container_sha256(self, backend: PodmanBackend, path: str) -> str:
@@ -410,7 +419,7 @@ class BioToolSandbox:
             if (
                 not result_path.is_file()
                 or result_path.is_symlink()
-                or result_path.stat().st_size > _MAX_RESULT_BYTES
+                or result_path.stat().st_size > self._binding.max_result_bytes
             ):
                 raise ValueError("sandbox result is missing or oversized")
             result = BioSandboxResult.model_validate_json(result_path.read_bytes())

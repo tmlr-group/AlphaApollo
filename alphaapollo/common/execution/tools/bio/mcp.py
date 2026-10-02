@@ -38,7 +38,7 @@ def bio_external_bridge(
     config: Path | str,
     tool_ids: Sequence[str] = CORE_BIO_TOOL_IDS,
     timeout_s: float | None = None,
-    max_tool_calls: int = 12,
+    max_tool_calls: int | None = None,
 ) -> dict[str, Any]:
     """Return the stdio declaration consumed by Codex, Claude Code, or pi."""
 
@@ -47,10 +47,11 @@ def bio_external_bridge(
     config_path = Path(config).resolve()
     if not config_path.is_file():
         raise ValueError("Bio external bridge config must be an existing file")
-    if isinstance(max_tool_calls, bool) or not isinstance(max_tool_calls, int):
-        raise TypeError("max_tool_calls must be an int")
-    if max_tool_calls < 1:
-        raise ValueError("max_tool_calls must be at least one")
+    if max_tool_calls is not None:
+        if isinstance(max_tool_calls, bool) or not isinstance(max_tool_calls, int):
+            raise TypeError("max_tool_calls must be an int or None")
+        if max_tool_calls < 1:
+            raise ValueError("max_tool_calls must be at least one")
     args = [
         "-m",
         BIO_BRIDGE_MODULE,
@@ -60,9 +61,9 @@ def bio_external_bridge(
         str(config_path),
         "--tools",
         ",".join(selected),
-        "--max-tool-calls",
-        str(max_tool_calls),
     ]
+    if max_tool_calls is not None:
+        args.extend(("--max-tool-calls", str(max_tool_calls)))
     if timeout_s is not None:
         if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
             raise TypeError("timeout_s must be a number")
@@ -78,7 +79,7 @@ def build_bio_mcp_server(
     tool_ids: Sequence[str] | None = None,
     session_id: str | None = None,
     timeout_s: float | None = None,
-    max_tool_calls: int = 12,
+    max_tool_calls: int | None = None,
 ) -> tuple[Any, Any]:
     """Build one MCP server and its owned bridge for a scientific tool run."""
 
@@ -108,6 +109,7 @@ def build_bio_mcp_server(
         tool_ids=selected,
         specs=executor.catalog.list_specs(),
         name=BIO_BRIDGE_SERVER_NAME,
+        max_stream_bytes=None,
     )
     return server, bridge
 
@@ -143,7 +145,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--tools", default=",".join(CORE_BIO_TOOL_IDS))
     parser.add_argument("--session-id", default=None)
     parser.add_argument("--timeout-s", type=float, default=None)
-    parser.add_argument("--max-tool-calls", type=int, default=12)
+    parser.add_argument("--max-tool-calls", type=int, default=None)
     args = parser.parse_args(argv)
     executor = load_bio_executor(args.factory, args.config)
     selected = _tool_ids(tuple(part.strip() for part in args.tools.split(",") if part.strip()))

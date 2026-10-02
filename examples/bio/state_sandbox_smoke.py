@@ -12,7 +12,8 @@ from pathlib import Path
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
-from alphaapollo.common.execution.bio.state import STATE_CHECKPOINT_SHA256
+from alphaapollo.common.execution.bio.state_model import load_state_model_binding
+from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE
 from alphaapollo.common.execution.tools.bio.vc import SandboxedVCPredictor
 
 
@@ -79,7 +80,7 @@ def main() -> None:
     parser.add_argument("--basal", type=Path, required=True)
     parser.add_argument("--candidates", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--image", required=True)
+    parser.add_argument("--binding", type=Path, required=True)
     parser.add_argument("--gpu", required=True)
     parser.add_argument("--pert-col", default="gene")
     parser.add_argument("--celltype-col", default="cell_line")
@@ -88,6 +89,8 @@ def main() -> None:
     args = parser.parse_args()
 
     candidates = _candidate_ids(args.candidates)
+    binding = load_state_model_binding(args.binding)
+    profile = VC_SANDBOX_PROFILE.with_overrides(image=binding.image_reference)
     args.out.mkdir(parents=True, exist_ok=True)
     store = ArtifactStore(args.out / "artifacts")
     predictor = SandboxedVCPredictor(
@@ -99,8 +102,12 @@ def main() -> None:
         batch_col=args.batch_col,
         control_perturbation=args.control,
         gpus=(args.gpu,),
-        state_revision=STATE_CHECKPOINT_SHA256,
-        image=args.image,
+        expected_checkpoint_sha256=binding.checkpoint_sha256,
+        expected_model_spec_digest=binding.model_spec_digest,
+        tool_contract_version=binding.runtime_binding.tool_contract_version,
+        gpu_count=binding.gpu_count,
+        seed=binding.seed,
+        profile=profile,
     )
     prediction = predictor(
         basal_artifact=predictor.basal_artifact,

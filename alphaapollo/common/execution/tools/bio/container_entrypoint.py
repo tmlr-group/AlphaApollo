@@ -197,6 +197,13 @@ def _register_packaged_operations() -> None:
     else:
         register("state_predict")(run_state)
 
+    try:
+        from state_parity_operation import run_state_parity
+    except ImportError:
+        pass
+    else:
+        register("state_parity")(run_state_parity)
+
 
 _register_packaged_operations()
 
