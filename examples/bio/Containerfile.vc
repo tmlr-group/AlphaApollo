@@ -1,4 +1,4 @@
-FROM docker.io/library/python@sha256:876416ecde9aca2bcc90e1fb0c7a9500bbf749f5788b70f82d4c5a5c2357f8b4
+FROM docker.io/library/python@sha256:29113dcae7aad06daa8e95260fa09f27d62be33b9687ea3774f771d601a02256
 
 ARG STATE_VERSION
 ARG STATE_CHECKPOINT_SHA256
@@ -30,7 +30,7 @@ COPY runtime/ /opt/arc-state/
 COPY model/ /models/state-model/
 COPY bio_tool/ /opt/alphaapollo-bio/
 COPY identity/ /opt/alphaapollo-bio/
-COPY arc_state_patch/state/ /opt/arc-state/lib/python3.13/site-packages/state/
+COPY arc_state_patch/state/ /opt/arc-state/lib/python3.12/site-packages/state/
 
 # The staged uv tool uses its host interpreter through an absolute symlink.
 # Bind it to the pinned base image's Python while retaining the tool packages.
@@ -45,8 +45,8 @@ RUN rm -f /opt/arc-state/bin/python /opt/arc-state/bin/python3 /opt/arc-state/bi
     && state --help >/dev/null \
     && python -m py_compile \
         /opt/alphaapollo-bio/*.py \
-        /opt/arc-state/lib/python3.13/site-packages/state/_cli/_tx/_predict.py \
-        /opt/arc-state/lib/python3.13/site-packages/state/_cli/_tx/_infer.py \
+        /opt/arc-state/lib/python3.12/site-packages/state/_cli/_tx/_predict.py \
+        /opt/arc-state/lib/python3.12/site-packages/state/_cli/_tx/_infer.py \
     && mkdir -p /workspace/inputs /workspace/outputs \
     && chown -R 65532:65532 /workspace /opt/alphaapollo-bio
 

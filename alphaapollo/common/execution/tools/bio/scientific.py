@@ -42,6 +42,13 @@ from alphaapollo.common.execution.tools.bio.database_retrieval import (
     DatabaseRetriever,
 )
 from alphaapollo.common.execution.tools.bio.evidence import BioSandboxReceipt
+from alphaapollo.common.execution.tools.bio.research_protocol import (
+    RESEARCH_TOOL_IDS,
+    ExperimentInterpretation,
+    ExperimentPlan,
+    ResearchJournal,
+    RoundBinding,
+)
 from alphaapollo.common.execution.tools.bio.retrieval import BioRetrieveInput
 from alphaapollo.common.execution.tools.bio.retrieval_sandbox import (
     RETRIEVAL_TOOL_ID,
@@ -61,7 +68,7 @@ _VALIDATION_FIELDS = (
     "evaluation_receipt_digest",
 )
 _WINDOWS_ABSOLUTE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
-_CATALOG_UNENFORCED_SCHEMA_KEYS = frozenset({"default", "minLength", "title"})
+_CATALOG_UNENFORCED_SCHEMA_KEYS = frozenset({"default", "minLength", "maxLength", "title", "$defs"})
 
 
 class StatePredictInput(BaseModel):
@@ -160,8 +167,15 @@ def _schema(model: type[BaseModel]) -> dict[str, Any]:
     model-visible declaration cannot promise validation the catalog skips.
     """
 
+    schema = model.model_json_schema()
+    definitions = schema.get("$defs", {})
+
     def project(value: Any) -> Any:
         if isinstance(value, dict):
+            if "$ref" in value:
+                return project(definitions[value["$ref"].removeprefix("#/$defs/")])
+            if value.get("anyOf") == [{"type": "number"}, {"type": "integer"}]:
+                return {"type": "number"}
             return {
                 key: project(item)
                 for key, item in value.items()
@@ -171,10 +185,22 @@ def _schema(model: type[BaseModel]) -> dict[str, Any]:
             return [project(item) for item in value]
         return value
 
-    return project(model.model_json_schema())
+    return project(schema)
 
 
 _TOOL_DEFINITIONS = (
+    (
+        "record_experiment_plan",
+        "Lock the hypothesis, ordered STATE allocation, prediction and falsification condition "
+        "before state_predict. One immutable plan per research round.",
+        ExperimentPlan,
+    ),
+    (
+        "record_experiment_interpretation",
+        "Record an interpretation with 1-20 distinct claims using the exact returned STATE "
+        "effects and response_manifest_artifact_id. Incorrect claims may be corrected.",
+        ExperimentInterpretation,
+    ),
     (
         "bio_database_retrieve",
         "Retrieve cited public gene evidence from databases activated by startup checks; "
@@ -265,6 +291,7 @@ BIO_TOOL_IDS = tuple(spec.tool_id for spec in BIO_TOOL_SPECS)
 # Each of these needs a composition-bound profile, reference, or gene set before it can run.
 _TASK_BOUND_TOOL_IDS = frozenset(
     {
+        *RESEARCH_TOOL_IDS,
         "bio_database_retrieve",
         "feature_lookup",
         "anndata_qc",
@@ -370,6 +397,8 @@ class BioScientificToolExecutor:
         response_matrix_sandbox: BioToolSandbox | None = None,
         database_retriever: DatabaseRetriever | None = None,
         retrieval_sandbox: BioRetrievalSandbox | None = None,
+        research_journal: ResearchJournal | None = None,
+        research_binding: RoundBinding | None = None,
     ) -> None:
         if not callable(state_predictor) or not callable(benchmark_validator):
             raise TypeError("state_predictor and benchmark_validator must be callable")
@@ -379,6 +408,17 @@ class BioScientificToolExecutor:
         unknown = allowed.difference(BIO_TOOL_IDS)
         if unknown:
             raise ValueError(f"unknown Apollo-Bio tool ids: {sorted(unknown)!r}")
+        research_tools = allowed.intersection(RESEARCH_TOOL_IDS)
+        if research_tools or research_journal is not None or research_binding is not None:
+            if (
+                research_tools != frozenset(RESEARCH_TOOL_IDS)
+                or research_journal is None
+                or research_binding is None
+                or "state_predict" not in allowed
+            ):
+                raise ValueError(
+                    "research tools require a journal, round binding and state_predict"
+                )
         if ("bio_database_retrieve" in allowed) != (database_retriever is not None):
             raise ValueError(
                 "bio_database_retrieve requires exactly one task-bound database retriever"
@@ -421,6 +461,8 @@ class BioScientificToolExecutor:
             raise ValueError("frozen_candidate_ids must be unique non-empty strings")
 
         self._store = artifact_store
+        self._research_journal = research_journal
+        self._research_binding = research_binding
         self._database_retriever = database_retriever
         self._state_predictor = state_predictor
         self._state_basal_artifact = state_basal_artifact
@@ -460,6 +502,11 @@ class BioScientificToolExecutor:
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         if request.tool_id not in self._allowed:
             return self._error(request, "tool_not_allowed", exit_code=2)
+        if self._research_journal is not None:
+            try:
+                self._research_journal.count_attempt(self._research_binding)
+            except ValueError:
+                return self._error(request, "research_round_or_budget_invalid", exit_code=2)
         model = _INPUT_MODELS.get(request.tool_id)
         if model is None:
             return self._error(request, "unknown_tool", exit_code=2)
@@ -469,6 +516,24 @@ class BioScientificToolExecutor:
             return self._error(request, "invalid_arguments", exit_code=2)
 
         try:
+            if request.tool_id in RESEARCH_TOOL_IDS:
+                _ensure_no_host_paths(arguments.model_dump(mode="json"))
+                if request.tool_id == "record_experiment_plan":
+                    data = self._research_journal.plan(
+                        self._research_binding,
+                        arguments,
+                        candidates=self._frozen_candidates,
+                    )
+                else:
+                    data = self._research_journal.interpret(self._research_binding, arguments)
+                return self._store_result(
+                    request,
+                    context,
+                    kind="research_record",
+                    revision="hypothesis_loop_v1",
+                    input_ids=(),
+                    data=data,
+                )
             if request.tool_id == "bio_database_retrieve":
                 parsed = DatabaseRetrieveInput.model_validate(arguments)
                 if not set(parsed.candidate_ids).issubset(self._frozen_candidates):
@@ -670,6 +735,29 @@ class BioScientificToolExecutor:
         )
 
     def _state_predict(
+        self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
+    ) -> ToolResponse:
+        journal = self._research_journal
+        if journal is None:
+            return self._state_prediction(request, context, arguments)
+        journal.claim(self._research_binding, request.call_id, arguments.candidate_ids)
+        try:
+            response = self._state_prediction(request, context, arguments)
+            body = json.loads(response.stdout)
+            result = body["result"]
+            journal.observe(
+                self._research_binding,
+                request.call_id,
+                artifact_id=result["response_manifest_artifact_id"],
+                effects=result["effects"],
+                evidence_refs=tuple(ref.id for ref in response.artifacts),
+            )
+            return response
+        except Exception:
+            journal.incomplete(self._research_binding, "execution_failed")
+            raise
+
+    def _state_prediction(
         self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
     ) -> ToolResponse:
         parsed = StatePredictInput.model_validate(arguments)

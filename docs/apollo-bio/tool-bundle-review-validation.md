@@ -1,5 +1,10 @@
 # Scientific tool bundle review validation
 
+Current delivery: PR #595. Xuan approved the #507 integration/readiness review;
+#587 is closed with the [published mapper report](https://github.com/tmlr-group/AlphaApollo/issues/530#issuecomment-5966830168).
+
+## Original validation — 2026-10-01
+
 Reviewed PR: #590, source head `cd8bb19ae548b9710c11bb1b2354af796e37656b`.
 Target Bio revision: `c137b528596c8828989834c838684b76930717f1`.
 Validation date: 2026-10-01. These are engineering checks, not biological admission.
@@ -32,17 +37,12 @@ Replay retains original artifacts and receipts. Native numeric comparisons use
 `rtol=1e-6`, `atol=1e-8`; failure checks verify unchanged sandbox restrictions.
 Raw inputs and model trajectories are operator-retained, not committed.
 
-## Remaining admission boundary
+## Captured-input status — 2026-10-01
 
-Existing real K562 STATE captures were inspected without reading protected outcomes.
-One manifest matches its H5AD bytes, but the historical H5AD has numeric feature IDs.
-Later captures have named genes; a matching complete manifest and pathway reference
-were not established. None is promoted to an admitted six-tool bundle. The captured
-release gate and per-tool release statuses remain pending/Not ready.
-
-The successful DeepSeek run validates the registered Pi route. It does not certify
-Claude availability, the earlier experimental Codex transport, formal evaluation,
-scientific understanding, or production readiness of every dataset/reference.
+The October 1 inspected K562 manifest matched H5AD bytes with numeric feature IDs.
+Captured-input admission needed a matching named-gene manifest and pathway
+reference. The October 3 checks below complete this engineering acceptance with
+a matching capture and registered GPT-5.6 Sol execution.
 
 ## Issue #507 / #587 audit — 2026-10-03
 
@@ -124,23 +124,22 @@ implementation/test files; the implementation diff removes four net lines.
 The retained K562 capture also passed six-tool actual-image two-run replay and
 native-reference comparison in 133.29 seconds, without a model or GPU call.
 
-### Open closure requirements
+### Closure and approval status — 2026-10-03
 
-- #587: the retained `astra-state-tools-r5-20260927` head, assets and bank are
-  located. Read permissions now allow independent verification of all 3,300
-  blocks and reconstruction of the 600 execution blocks without new GPU calls
-  or TEST-label access. The reconstructed bank and block index match the
-  retained originals exactly; bank SHA-256 is
-  `b2727333891176a8cfbf7768d644f8ab8563e580707044827d101ef008cab921`.
-  Maximum reconstructed final-score difference is `8.673617379884035e-18`.
-  Obtain the complete
-  `mapper-ablation-20260918` fit/verify archive; reproduce the saved ranks;
-  trace gene order, expression units, target-minus-control sign and scaling;
-  complete held-out TRAIN/VAL and matched-sampling checks. Freeze any revised
-  recipe before separately scoring TEST and reporting the two recalls in #530.
-  The mapper gene-axis regression prevents incorrectly labelled exported weights.
-- #507 phase A: reviewed source/dependency license dispositions and boundary
-  approval remain pending. Captured registered-model execution passed as
+- #587 is closed. The unchanged head was independently refit from 60 TRAIN
+  samples; coefficient maximum difference was `6.329030181884132e-18`.
+  Five-fold TRAIN CV RMSE was `0.0027982428938521397`, versus fold-TRAIN mean
+  baseline `0.0031919097259511305`. All 3,300 blocks and the 600-block bank
+  passed verification; reconstructed scores differed by at most
+  `8.673617379884035e-18` and ranks were identical. Matched-sampling checks
+  at 8/16/24/48 blocks passed. Frozen TEST scoring returned Recall@Budget
+  `30%` and Recall@FDR `8%`, versus the legacy head's `26%` and `10%`.
+  The complete 50-Hallmark results and provenance are in the
+  [published #530 report](https://github.com/tmlr-group/AlphaApollo/issues/530#issuecomment-5966830168).
+- #507 phase A is closed: Xuan approved grants, integration and readiness and
+  waived the additional reviewer and source/dependency admission gates.
+  Runtime access and configured KEGG permission checks remain enforced.
+  Captured registered-model execution passed as
   recorded above. The user authorized
   sending captured candidate/statistical evidence and public citations to
   OpenAI Codex GPT-5.6 Sol/medium on 2026-10-03. The registered session returned
@@ -157,11 +156,36 @@ native-reference comparison in 133.29 seconds, without a model or GPU call.
   scripted replay explicitly selected 20. The measured result-bound defect and
   default-parameter repair are recorded above. Both attempts
   retain their canonical trajectories in separate operator run directories.
-- #596 independent research delivery (split from #507 by user approval):
-  implement #486's round journal, immutable run/round/nonce
-  binding, one execution claim, checked observation values, public-record handoff
-  and v2 compatibility, then run scout plus two Agent-directed STATE allocations.
+- #596 independent research delivery: `hypothesis_loop_v1` now has a locked
+  round journal, immutable run/round/nonce binding, one execution claim,
+  exact observation checks and public-record handoff. YAML tool attempts
+  default to 20 per Agent inference; fixed STATE rounds include the scout.
+  Version 3 configurations without the protocol retain their existing digest.
+  Live acceptance passed on 2026-10-03: one scout and two fresh Agent
+  allocations completed, both research rounds closed with three tool attempts.
 - Required boundary review: @RuiqiuWang and @XuanLi728, coordinated by @ZYM66.
 
-Closure status: both issues remain open. The acceptance records distinguish
-completed checks, historical evidence and the concrete remaining deliverables.
+Closure status: #587 closed; #507 closed with Xuan's acceptance;
+#596 live acceptance passed; its required boundary-review approvals remain open.
+
+### Research protocol and trajectory follow-up
+
+The opt-in version 3 [research composition](research-protocol.md) adds a locked
+plan, one STATE execution claim, exact returned-value interpretation and a fresh
+Agent session per round. Tool attempts default to 20 and are configurable in
+YAML; inference charging remains in the existing ledger. The protocol module
+lives beside scientific tools to keep the standalone MCP entry point importable.
+
+Related Bio/Environment/sandbox/external-runtime tests passed: 1,316 passed,
+16 skipped in 48.32 seconds. A subsequent 14-test journal run also passed,
+including independent spawned processes competing for one execution claim.
+Canonical recorder regressions retain full requests/responses, supplied
+reasoning, tool observations and timeout trajectories. Shared YAML composition,
+byte limits, no-protocol digest compatibility and publication-failure charging
+passed. Ruff check and format checks across `alphaapollo` and `tests`, schema
+export, compilation and whitespace checks passed.
+
+The focused broader-environment check passed 37 tests, including descendant
+cleanup. Four checks require environment repair: CGAL image access, torch,
+verl, and verl's Hydra configuration. Live GPU/model protocol acceptance passed;
+see [the sanitized validation record](research-protocol-validation.md).

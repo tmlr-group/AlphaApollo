@@ -135,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
             analysis=config.analysis,
             target_scoring=config.target_scoring,
             retrieval=config.retrieval,
+            research_protocol=config.research_protocol,
             proposal_top_k=config.experiment.proposal_top_k,
         )
         print(result)

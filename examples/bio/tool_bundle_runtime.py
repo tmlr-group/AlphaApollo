@@ -180,6 +180,7 @@ def run_tool_bundle_episode(
         resource, tool_ids=bundle.effective_tool_ids, environment_backed=True
     )
     run_root.mkdir(parents=True, exist_ok=False)
+    (run_root / "resolved-tool-bundle.json").write_text(bundle.model_dump_json(indent=2))
     recorder = IncrementalWorkflowRecorder(run_root / "trajectory")
     environment = build_bundle_environment(
         bundle, config_dir=config_path.parent, artifact_store=ArtifactStore(run_root / "artifacts")

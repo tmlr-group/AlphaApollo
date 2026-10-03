@@ -26,6 +26,7 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalAgentRuntime,
 )
 from alphaapollo.workflows.config import RoleConfig, StepConfig, WorkflowConfig
+from alphaapollo.workflows.data import IncrementalWorkflowRecorder
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.records import Workflow, WorkflowInput
 
@@ -223,6 +224,9 @@ class ExternalAgentRankingProposer:
             self._workflow,
             runtimes={"solver": runtime},
             verifiers={},
+            step_observer=IncrementalWorkflowRecorder(audit_directory / "trajectory").record
+            if audit_directory is not None
+            else None,
         )
 
     def __call__(self, context: ProposalContext) -> RankingStrategy:

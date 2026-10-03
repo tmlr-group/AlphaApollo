@@ -157,6 +157,8 @@ def test_vc_image_builder_uses_one_reviewed_binding_authority() -> None:
     assert "prepare_state_model_image.py" in source
     assert "STATE_CHECKPOINT_SHA256:?" not in source
     assert "STATE_RELEASE:?" not in source
+    assert '"${runtime_dir}/bin/python"' in source
+    assert '"${runtime_python_version}" != "3.12"' in source
 
 
 def test_vc_image_is_the_only_state_and_analysis_runtime() -> None:
@@ -167,6 +169,8 @@ def test_vc_image_is_the_only_state_and_analysis_runtime() -> None:
     assert "COPY bio_tool/ /opt/alphaapollo-bio/" in containerfile
     assert "state_image_identity.py" in containerfile
     assert "container_entrypoint.py" in containerfile
+    assert "/opt/arc-state/lib/python3.12/site-packages/state/" in containerfile
+    assert "python3.13" not in containerfile
 
 
 def test_run_discovery_ignores_unrelated_json_files(tmp_path) -> None:

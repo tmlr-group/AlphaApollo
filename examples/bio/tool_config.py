@@ -8,6 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from alphaapollo.common.execution.tools.bio import PathwayEnrichmentProfile
 from alphaapollo.common.execution.tools.bio.database_retrieval import DatabaseRetrievalConfig
+from alphaapollo.common.execution.tools.bio.research_protocol import (
+    RESEARCH_TOOL_IDS,
+    ResearchProtocolConfig,
+)
 
 ANALYSIS_TOOLS = frozenset(
     {
@@ -25,6 +29,18 @@ ADAPTIVE_TOOLS = ANALYSIS_TOOLS | {
     "response_analyze",
     "effect_to_hit_rank",
 }
+
+
+def effective_adaptive_tools(
+    tool_ids: tuple[str, ...], research_protocol: ResearchProtocolConfig | None
+) -> tuple[str, ...]:
+    if research_protocol is None:
+        if set(tool_ids).intersection(RESEARCH_TOOL_IDS):
+            raise ValueError("research record tools require research_protocol")
+        return tool_ids
+    if tool_ids != ("state_predict",):
+        raise ValueError("hypothesis_loop_v1 currently requires exactly state_predict")
+    return (*tool_ids, *RESEARCH_TOOL_IDS)
 
 
 class AnalysisToolConfig(BaseModel):
@@ -51,7 +67,9 @@ def validate_adaptive_tools(
         raise ValueError(
             "retrieval binding is required exactly when bio_database_retrieve is selected"
         )
-    if "state_predict" not in selected or not selected.issubset(ADAPTIVE_TOOLS):
+    if "state_predict" not in selected or not selected.issubset(
+        ADAPTIVE_TOOLS | set(RESEARCH_TOOL_IDS)
+    ):
         raise ValueError(
             "adaptive tools must include state_predict and only supported analysis tools"
         )

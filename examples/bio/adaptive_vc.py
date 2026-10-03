@@ -29,6 +29,7 @@ from alphaapollo.common.execution.tools.bio.database_retrieval import (
     DatabaseRetrievalConfig,
     DatabaseRetriever,
 )
+from alphaapollo.common.execution.tools.bio.research_protocol import ResearchJournal, RoundBinding
 from alphaapollo.common.execution.tools.bio.vc import SandboxedVCPredictor
 from alphaapollo.data_preprocess.bio import PERTURBHD_REVISION
 
@@ -505,6 +506,12 @@ def create_adaptive_state_executor(config: Mapping[str, Any]) -> BioScientificTo
         response_matrix_sandbox=matrix_sandbox,
         database_retriever=DatabaseRetriever(retrieval, config["active_database_sources"])
         if retrieval
+        else None,
+        research_journal=ResearchJournal(Path(config["research_round"]["journal"]))
+        if config.get("research_round")
+        else None,
+        research_binding=RoundBinding(**config["research_round"]["binding"])
+        if config.get("research_round")
         else None,
     )
 

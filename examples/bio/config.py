@@ -32,7 +32,13 @@ from alphaapollo.workflows.config import compose_config_mapping
 
 from .adaptive_vc import AdaptiveVCBudget
 from .prompts import BioPromptConfig
-from .tool_config import AnalysisToolConfig, TargetScoringConfig, validate_adaptive_tools
+from .tool_config import (
+    AnalysisToolConfig,
+    ResearchProtocolConfig,
+    TargetScoringConfig,
+    effective_adaptive_tools,
+    validate_adaptive_tools,
+)
 
 
 def _mapping(value: object, where: str) -> Mapping[str, Any]:
@@ -172,6 +178,7 @@ class GeneDiscoveryRunConfig:
     analysis: AnalysisToolConfig | None = None
     target_scoring: TargetScoringConfig | None = None
     retrieval: DatabaseRetrievalConfig | None = None
+    research_protocol: ResearchProtocolConfig | None = None
 
     @classmethod
     def from_mapping(
@@ -187,7 +194,7 @@ class GeneDiscoveryRunConfig:
             {
                 key: item
                 for key, item in raw.items()
-                if key not in {"analysis", "target_scoring", "retrieval"}
+                if key not in {"analysis", "target_scoring", "retrieval", "research_protocol"}
             },
             {
                 "version",
@@ -206,6 +213,12 @@ class GeneDiscoveryRunConfig:
                 "task.rounds now counts all STATE calls including scout"
             )
         experiment = BioExperimentConfig.from_mapping(raw["experiment"])
+        research_protocol = (
+            ResearchProtocolConfig.model_validate(raw["research_protocol"])
+            if raw.get("research_protocol") is not None
+            else None
+        )
+        effective_adaptive_tools(experiment.tool_ids, research_protocol)
         if experiment.task_type != "gene_discovery":
             raise ValueError("experiment task.type must be 'gene_discovery'")
         analysis = (
@@ -360,6 +373,7 @@ class GeneDiscoveryRunConfig:
             memory_backend_config_path=backend_config_path,
             analysis=analysis,
             retrieval=retrieval,
+            research_protocol=research_protocol,
             target_scoring=TargetScoringConfig.model_validate(raw["target_scoring"])
             if raw.get("target_scoring") is not None
             else None,
@@ -412,6 +426,11 @@ class GeneDiscoveryRunConfig:
         grading_name = "bio_perturb_hd"
         return {
             "version": 3,
+            **(
+                {"research_protocol": self.research_protocol.model_dump(mode="json")}
+                if self.research_protocol is not None
+                else {}
+            ),
             "analysis": self.analysis.model_dump(mode="json") if self.analysis else None,
             "retrieval": self.retrieval.model_dump(mode="json") if self.retrieval else None,
             "target_scoring": self.target_scoring.model_dump(mode="json")

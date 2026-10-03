@@ -188,6 +188,52 @@ def test_gene_run_config_resolves_paths_and_has_stable_digest(tmp_path: Path) ->
     )
 
 
+def test_research_protocol_budget_round_trip_and_no_protocol_digest_compatibility(tmp_path):
+    from examples.bio.tool_config import effective_adaptive_tools
+
+    raw = _run_mapping(tmp_path)
+    source = tmp_path / "gene.yaml"
+    baseline = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    raw["research_protocol"] = None
+    absent = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    assert baseline.digest == absent.digest
+    assert "research_protocol" not in absent.to_mapping()
+    assert effective_adaptive_tools(absent.experiment.tool_ids, None) == ("state_predict",)
+    with pytest.raises(ValueError, match="require research_protocol"):
+        effective_adaptive_tools(("state_predict", "record_experiment_plan"), None)
+    raw["research_protocol"] = {"name": "hypothesis_loop_v1", "max_tool_calls_per_inference": 25}
+    configured = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    assert configured.research_protocol.max_tool_calls_per_inference == 25
+    assert configured.inference_budget.max_state_calls == 15
+    assert configured.digest != baseline.digest
+    assert (
+        GeneDiscoveryRunConfig.from_mapping(
+            configured.to_mapping(), source=source, validate_inputs=False
+        ).digest
+        == configured.digest
+    )
+    assert effective_adaptive_tools(
+        configured.experiment.tool_ids, configured.research_protocol
+    ) == ("state_predict", "record_experiment_plan", "record_experiment_interpretation")
+    raw["experiment"]["tools"] = ["state_predict", "artifact_get"]
+    with pytest.raises(ValueError, match="exactly state_predict"):
+        GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+
+
+def test_research_protocol_example_resolves_shared_yaml(monkeypatch):
+    from examples.bio.config import load_gene_discovery_run_config
+
+    monkeypatch.setenv("BIO_STATE_MODEL_DIR", "/operator/state-model")
+    monkeypatch.setenv("BIO_PERTURBHD_PARQUET", "/operator/perturbhd.parquet")
+    source = Path(__file__).resolve().parents[3] / "examples/bio/configs/research_protocol.yaml"
+    configured = load_gene_discovery_run_config(source, validate_inputs=False)
+    assert configured.research_protocol.max_tool_calls_per_inference == 20
+    assert configured.experiment.rounds == configured.inference_budget.max_state_calls == 3
+    assert configured.inference_budget.seed_schedule == (42, 43, 44)
+    assert configured.experiment.tool_ids == ("state_predict",)
+    assert configured.retrieval is configured.analysis is None
+
+
 def test_prompt_overrides_are_resolved_and_change_run_identity(tmp_path: Path) -> None:
     raw = _run_mapping(tmp_path)
     source = tmp_path / "gene.yaml"

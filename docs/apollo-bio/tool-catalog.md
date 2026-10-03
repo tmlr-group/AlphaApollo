@@ -2,6 +2,13 @@
 
 Last reviewed: 2026-10-03
 
+Xuan approved #507's grants, integration and readiness review and waived the
+additional reviewer and source-disposition gates. #507 is closed, and the
+six-tool first-release bundle is Ready. Runtime source access and configured
+KEGG permission checks remain enforced. #587 is closed; its
+[mapper evaluation report](https://github.com/tmlr-group/AlphaApollo/issues/530#issuecomment-5966830168)
+contains the frozen scoring and all 50 Hallmark results.
+
 This catalog binds Apollo's model-tool contract to a survey of agent frameworks, software, and data connectors. It names each system's surface, call path, and data. It then states which parts Apollo can use. An entry records a candidate, not approval or implementation.
 
 The runtime path remains:
@@ -71,13 +78,13 @@ Reproduce with `tests/examples/bio/test_tool_bundle_real.py` and the instruction
 
 | Phase / capability | Designation | Implementation / evidence | Release disposition | Owner |
 | --- | --- | --- | --- | --- |
-| A: response_matrix_inspect | Required | #590; `response_matrix.py`; captured/native/replay/model checks above | Execution passed; boundary approval pending | @ZYM66 |
-| A: feature_lookup | Required | #590; `analysis.py`; captured/native/replay/model checks above | Execution passed; boundary approval pending | @ZYM66 |
-| A: anndata_qc | Required | #590; `analysis.py`; captured/native/replay/model checks above | Execution passed; boundary approval pending | @ZYM66 |
-| A: differential_expression | Required | #590; `analysis.py`; captured/native/replay/model checks above | Execution passed; boundary approval pending | @ZYM66 |
-| A: pathway_enrich | Required | #590; `analysis.py`; captured/native/replay/model and same-run DE lineage checks above | Execution passed; reference policy and boundary approval pending | @ZYM66 |
-| A: bio_retrieve | Required | #320 through #590; `retrieval.py`; captured/native/replay/model checks above | Execution passed; source policy and boundary approval pending | @ZYM66 |
-| B: PubMed snapshot acquisition | Required by A retrieval | #320, incorporated by #590; `build_evidence_snapshot.py`; captured two-record snapshot verified | Execution passed; source policy and boundary approval pending | @ZYM66 |
+| A: response_matrix_inspect | Required | #590; `response_matrix.py`; captured/native/replay/model checks above | Ready — Xuan acceptance | @ZYM66 |
+| A: feature_lookup | Required | #590; `analysis.py`; captured/native/replay/model checks above | Ready — Xuan acceptance | @ZYM66 |
+| A: anndata_qc | Required | #590; `analysis.py`; captured/native/replay/model checks above | Ready — Xuan acceptance | @ZYM66 |
+| A: differential_expression | Required | #590; `analysis.py`; captured/native/replay/model checks above | Ready — Xuan acceptance | @ZYM66 |
+| A: pathway_enrich | Required | #590; `analysis.py`; captured/native/replay/model and same-run DE lineage checks above | Ready — Xuan acceptance | @ZYM66 |
+| A: bio_retrieve | Required | #320 through #590; `retrieval.py`; captured/native/replay/model checks above | Ready — Xuan acceptance | @ZYM66 |
+| B: PubMed snapshot acquisition | Required by A retrieval | #320, incorporated by #590; `build_evidence_snapshot.py`; captured two-record snapshot verified | Ready — Xuan acceptance | @ZYM66 |
 | B: UniProt, STRING, Open Targets, Reactome, GO, HPA, KEGG online evidence | Optional research source expansion | `database_retrieval.py`, `database_sources.py`, `functional_sources.py`; startup checks, cache/rate/retry tests | Research opt-in only; source and captured-task admission pending; KEGG also requires configured permission | @ZYM66 |
 | B: Identifiers.org, Ensembl/GENCODE, Europe PMC | Deferred | Source-specific task and snapshot contracts required | Ungrantable | @ZYM66 |
 | B: GEO, SRA/ENA, CELLxGENE Census/HCA, OmicsPred, PGS Catalog | Deferred | Metadata/manifest contracts and bounded bulk worker required | Ungrantable | @ZYM66 |
@@ -89,7 +96,7 @@ Reproduce with `tests/examples/bio/test_tool_bundle_real.py` and the instruction
 | E: latent_state_encode, scvi_bayes DE | Deferred | Frozen checkpoint, registry, gene/context compatibility and dependency approval required | Ungrantable | @ZYM66 |
 | F: Scrublet; PyDESeq2/DESeq2/edgeR; Pertpy/MAGeCK; scVelo/CellRank; LIANA+/CellPhoneDB/pySCENIC/decoupler; spatial, genomics, protein/docking intake | Deferred | Task-specific child scope, licenses, reference and cost review required | Ungrantable | @ZYM66 |
 | Chemistry: compound_profile, compound_similarity | Optional; outside required A bundle | Existing chemistry adapters and isolated image | Separate task-specific admission | @ZYM66 |
-| Research: hypothesis_loop_v1 | Independent #596 delivery; outside #507's six-tool gate | #486 contract; locked round journal, identity and observation checks still to implement | Not ready | @ZYM66 |
+| Research: hypothesis_loop_v1 | Independent #596 delivery; outside #507's six-tool gate | Locked journal, round identity, exact claims and configurable attempts implemented; live scout + two allocations passed | Required boundary-review approvals pending | @ZYM66 |
 
 Online research evidence uses `bio_database_retrieve`. The first-release
 `bio_retrieve` contract remains offline and snapshot-bound. Both require explicit

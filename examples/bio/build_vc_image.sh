@@ -37,6 +37,12 @@ for required in \
   fi
 done
 
+runtime_python_version="$("${runtime_dir}/bin/python" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+if [[ "${runtime_python_version}" != "3.12" ]]; then
+  echo "Bio VC image requires a Python 3.12 STATE runtime; got ${runtime_python_version}" >&2
+  exit 2
+fi
+
 mkdir -p "${build_tmp_root}"
 context="$(mktemp -d "${build_tmp_root%/}/apollo-bio-vc-build.XXXXXX")"
 trap 'rm -rf "${context}"' EXIT

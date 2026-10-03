@@ -451,6 +451,7 @@ def test_agent_audit_retains_full_observation_even_on_failure(tmp_path, terminat
     runtime = ExternalAgentRuntime(
         lambda: FakeExternalSession(
             answer='{"ranking":["G1","G2"],"rationale":"evidence"}',
+            reasoning="available provider reasoning",
             tool_id="artifact_get",
             tool_arguments={"artifact_id": "visible"},
             tool_result=observation,
@@ -481,6 +482,17 @@ def test_agent_audit_retains_full_observation_even_on_failure(tmp_path, terminat
     saved = next(audit.glob("*.output.json")).read_text()
     assert json.dumps(observation)[1:-1] in saved
     assert json.loads(next(audit.glob("*.input.json")).read_text())["tools"] == ["artifact_get"]
+    checkpoint = json.loads(next((audit / "trajectory").glob("workflow-step-*.json")).read_text())
+    trajectory = checkpoint["agent_trajectory"]
+    assert trajectory["termination_reason"] == termination
+    assert "available provider reasoning" in json.dumps(trajectory)
+    assert observation in json.dumps(trajectory).replace("\\n", "\n")
+    assert all(
+        "generation_request" in turn
+        and "generation_response" in turn
+        and "environment_transition" in turn
+        for turn in trajectory["turns"]
+    )
 
 
 def test_bio_pi_disables_discovered_resources_but_keeps_explicit_bridge():
