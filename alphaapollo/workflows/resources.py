@@ -310,6 +310,16 @@ def _validate_environment_requirement(
     alphaapollo_runtimes = sorted(
         name for name in needed if config.runtimes[name].type == "alphaapollo"
     )
+    if config.environment.type == "appworld":
+        max_steps = config.environment.options.get("max_steps", 40)
+        for name in alphaapollo_runtimes:
+            max_turns = config.runtimes[name].options.get("max_turns", 6)
+            if max_turns < max_steps:
+                raise ConfigError(
+                    f"runtimes.{name}.options.max_turns ({max_turns}) must be >= "
+                    f"environment.options.max_steps ({max_steps}) for AppWorld "
+                    "to evaluate the final task state before the runtime stops"
+                )
     if config.environment.type == "none":
         if alphaapollo_runtimes:
             raise ConfigError(
@@ -323,9 +333,9 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
     if resource.type == "robotics":
         _validate_robotics_environment_options(resource.options)
         return
-    if resource.type not in {"circle_packing", "default", "text_only", "none"}:
+    if resource.type not in {"appworld", "circle_packing", "default", "text_only", "none"}:
         raise ConfigError(
-            "environment.type must be 'circle_packing', 'default', 'robotics', "
+            "environment.type must be 'appworld', 'circle_packing', 'default', 'robotics', "
             "'text_only', or 'none', "
             f"got {resource.type!r}"
         )
