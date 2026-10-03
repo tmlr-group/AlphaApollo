@@ -89,7 +89,7 @@ Reproduce with `tests/examples/bio/test_tool_bundle_real.py` and the instruction
 | E: latent_state_encode, scvi_bayes DE | Deferred | Frozen checkpoint, registry, gene/context compatibility and dependency approval required | Ungrantable | @ZYM66 |
 | F: Scrublet; PyDESeq2/DESeq2/edgeR; Pertpy/MAGeCK; scVelo/CellRank; LIANA+/CellPhoneDB/pySCENIC/decoupler; spatial, genomics, protein/docking intake | Deferred | Task-specific child scope, licenses, reference and cost review required | Ungrantable | @ZYM66 |
 | Chemistry: compound_profile, compound_similarity | Optional; outside required A bundle | Existing chemistry adapters and isolated image | Separate task-specific admission | @ZYM66 |
-| Research: hypothesis_loop_v1 | Required independent #507 lane | #486 contract; locked round journal, identity and observation checks still to implement | Not ready | @ZYM66 |
+| Research: hypothesis_loop_v1 | Independent #596 delivery; outside #507's six-tool gate | #486 contract; locked round journal, identity and observation checks still to implement | Not ready | @ZYM66 |
 
 Online research evidence uses `bio_database_retrieve`. The first-release
 `bio_retrieve` contract remains offline and snapshot-bound. Both require explicit

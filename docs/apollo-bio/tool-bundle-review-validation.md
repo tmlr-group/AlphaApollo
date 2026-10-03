@@ -114,8 +114,13 @@ excluded from that run because torch is absent.
 ### Open closure requirements
 
 - #587: the retained `astra-state-tools-r5-20260927` head, assets and bank are
-  located. Reconstructing all 3,300 blocks stops on owner-only (0600) prediction
-  files; request a read-only copy from the data owner. Obtain the complete
+  located. Read permissions now allow independent verification of all 3,300
+  blocks and reconstruction of the 600 execution blocks without new GPU calls
+  or TEST-label access. The reconstructed bank and block index match the
+  retained originals exactly; bank SHA-256 is
+  `b2727333891176a8cfbf7768d644f8ab8563e580707044827d101ef008cab921`.
+  Maximum reconstructed final-score difference is `8.673617379884035e-18`.
+  Obtain the complete
   `mapper-ablation-20260918` fit/verify archive; reproduce the saved ranks;
   trace gene order, expression units, target-minus-control sign and scaling;
   complete held-out TRAIN/VAL and matched-sampling checks. Freeze any revised
@@ -139,7 +144,8 @@ excluded from that run because torch is absent.
   scripted replay explicitly selected 20. The measured result-bound defect and
   default-parameter repair are recorded above. Both attempts
   retain their canonical trajectories in separate operator run directories.
-- #507 research lane: implement #486's round journal, immutable run/round/nonce
+- #596 independent research delivery (split from #507 by user approval):
+  implement #486's round journal, immutable run/round/nonce
   binding, one execution claim, checked observation values, public-record handoff
   and v2 compatibility, then run scout plus two Agent-directed STATE allocations.
 - Required boundary review: @RuiqiuWang and @XuanLi728, coordinated by @ZYM66.
