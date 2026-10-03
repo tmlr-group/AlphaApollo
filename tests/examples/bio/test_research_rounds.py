@@ -61,6 +61,10 @@ def test_round_lifecycle_exact_grants_and_complete_trajectory(tmp_path, monkeypa
 
         def run(self, task, *, workspace):
             assert task.tools == tools
+            assert '"feedback_mode":"evidence_only"' in task.prompt
+            assert '"discovery_budget_count":1' in task.prompt
+            assert "No evaluation metric is available during the episode." in task.prompt
+            assert "after a batch has positive recall" not in task.prompt
             assert self.binding.nonce not in task.prompt
             assert '"state_call_id"' not in task.prompt
             if self.binding.round_id == 2:

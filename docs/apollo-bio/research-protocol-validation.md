@@ -48,10 +48,19 @@ the builder rejects an incompatible runtime before staging its large inputs.
 
 The Bio, Environment, sandbox, MCP and external-runtime regression selection
 passed 1,192 tests with 16 skips in 51.16 seconds before synchronization with
-the latest main. The focused protocol/layout selection passed 28 tests.
+the latest main. After synchronization, the expanded Bio, Environment, all
+Reasoning Runtime and all Workflow selection passed 2,234 tests with 207 skips
+in 97.44 seconds. A final 40-test regression selection verified the shared
+evidence-only feedback mode and discovery budget in CLI and programmatic
+research prompts. The focused protocol/layout selection passed 28 tests.
 Ruff checks and formatting, schema export, compilation and whitespace checks
 passed. Full operator trajectories and raw matrices remain outside Git;
 this report contains aggregate acceptance and content identities.
+
+Full repository collection discovered 4,661 tests and stopped on five Learning
+modules that require Torch, which is absent from the host test environment.
+Those five test modules match the synchronized main revision. The isolated
+STATE image supplies its own tested Torch runtime.
 
 Issue #596 still requests composition and STATE/accounting boundary approvals
 from its named reviewers. The live execution criterion is complete.

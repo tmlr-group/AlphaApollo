@@ -17,6 +17,9 @@ interpretation and rejected attempts share the configured allowance. Increasing
 that allowance never increases STATE calls. The first composition grants
 `state_predict` plus the two automatically resolved record tools.
 
+Research prompts always use evidence-only feedback and declare the requested
+discovery-budget count, including when called through the standard CLI.
+
 The Agent locks a hypothesis, ordered candidate allocation, expected observation
 and falsification condition before execution. Only one STATE claim succeeds.
 Interpretation must cite 1–20 distinct allocated candidates, the current response

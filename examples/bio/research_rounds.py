@@ -102,6 +102,8 @@ def run_research_rounds(
                 prompts=prompts,
                 task_context={
                     **task_context,
+                    "feedback_mode": "evidence_only",
+                    "discovery_budget_count": proposal_top_k,
                     "research_protocol": protocol.name,
                     "research_instruction": _INSTRUCTION,
                     "research_round": round_index,
