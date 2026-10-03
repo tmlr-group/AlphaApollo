@@ -278,6 +278,32 @@ def test_agentic_provider_keeps_native_evidence_and_exposes_only_replan_budget()
     assert provider.evidence[1]["exposed_action_count"] == 3
 
 
+@pytest.mark.parametrize("chunk_length", [1, 3, 10])
+@pytest.mark.parametrize("max_actions,remaining", [(100, 100), (2, 100), (100, 2)])
+def test_partial_chunk_exposure_matches_returned_actions(chunk_length, max_actions, remaining):
+    class PartialAdapter(_Adapter):
+        allows_partial_chunks = True
+
+        def infer(self, **kwargs):
+            result = super().infer(**kwargs)
+            return replace(result, actions=result.actions[:chunk_length])
+
+    adapter = PartialAdapter()
+    provider = AgenticVLAProvider(
+        adapter=adapter,
+        prediction_horizon=10,
+        replan_steps=5,
+        remaining_policy_steps=lambda: remaining,
+    )
+    result = provider.predict(_request(max_actions=max_actions))
+    expected = min(chunk_length, 5, max_actions, remaining)
+    assert len(adapter.calls) == 1
+    assert len(result.actions) == expected
+    assert result.metadata["replanning"]["exposed_action_count"] == expected
+    assert provider.evidence[0]["exposed_action_count"] == expected
+    assert provider.evidence[0]["native_action_count"] == chunk_length
+
+
 def test_agentic_provider_caps_actions_at_the_live_policy_horizon() -> None:
     adapter = _Adapter()
     remaining = 2

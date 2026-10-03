@@ -130,6 +130,7 @@ class AgenticVLAProvider:
                     )
                 )
                 exposed_count = min(
+                    len(result.actions),
                     self._replan_steps,
                     request.max_actions,
                     remaining if remaining is not None else self._replan_steps,
