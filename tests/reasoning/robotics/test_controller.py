@@ -324,6 +324,89 @@ def test_interactive_driver_runs_once_and_backend_oracle_declares_success() -> N
     assert attempt.decision.evidence["execution_mode"] == "interactive"
 
 
+@pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize(
+    ("benchmark", "transition", "policy_horizon", "validity", "outcome", "reason"),
+    [
+        (
+            "robodojo",
+            RobotTransition(
+                observation=_observation(1),
+                steps_used=1,
+                terminated=True,
+                truncated=False,
+                success=False,
+                termination_reason="native_failure",
+            ),
+            2,
+            EpisodeValidity.VALID,
+            EpisodeOutcome.FAILURE,
+            "native_failure",
+        ),
+        (
+            "robocasa",
+            RobotTransition(
+                observation=_observation(1),
+                steps_used=1,
+                terminated=False,
+                truncated=True,
+                success=False,
+                termination_reason="native_horizon",
+            ),
+            1,
+            EpisodeValidity.VALID,
+            EpisodeOutcome.FAILURE,
+            "policy_horizon_exhausted",
+        ),
+        (
+            "robocasa",
+            RobotTransition(
+                observation=_observation(1),
+                steps_used=1,
+                terminated=True,
+                truncated=False,
+                success=False,
+                termination_reason="native_failure",
+            ),
+            2,
+            EpisodeValidity.PROTOCOL_INVALID,
+            None,
+            "protocol_invalid",
+        ),
+    ],
+)
+def test_backend_terminal_classification_is_shared_by_driver_modes(
+    interactive: bool,
+    benchmark: str,
+    transition: RobotTransition,
+    policy_horizon: int,
+    validity: EpisodeValidity,
+    outcome: EpisodeOutcome | None,
+    reason: str,
+) -> None:
+    task = replace(
+        _spec().task,
+        benchmark=benchmark,
+        environment_version=f"{benchmark}-v1",
+    )
+    spec = _spec(task=task, settling_steps=0, policy_horizon=policy_horizon)
+    backend = FakeBackend(
+        initial_observation=RobotObservation(state={"instruction": "do task"}),
+        transitions=(transition,),
+    )
+    driver = (
+        _InteractiveDriver(_action("agent-action"))
+        if interactive
+        else _Driver(DriverDecision(actions=(_action("a"), _action("b"))))
+    )
+
+    result = run_robot_episode(spec, driver, backend)
+
+    assert result.validity is validity
+    assert result.outcome is outcome
+    assert result.terminal_reason == reason
+
+
 @pytest.mark.parametrize("termination_reason", ["completed", "finish"])
 def test_agent_stop_without_backend_success_is_a_valid_failure(
     termination_reason: str,

@@ -425,6 +425,39 @@ class _MethodPhaseState:
     error: str | None = None
 
 
+def _classify_backend_terminal(
+    *,
+    benchmark: str,
+    success: bool | None,
+    terminated: bool,
+    truncated: bool,
+    termination_reason: str | None,
+    horizon_exhausted: bool,
+) -> tuple[EpisodeOutcome, str] | None:
+    """Classify the Backend oracle without depending on a Driver execution mode."""
+
+    if success is True:
+        return EpisodeOutcome.SUCCESS, termination_reason or "task_success"
+    if benchmark == "robodojo" and (terminated or truncated):
+        # Native completion can be a measured failure; the episode owner
+        # verifies the flushed native result during finalization.
+        return EpisodeOutcome.FAILURE, termination_reason or "native_terminal"
+    if not (terminated or truncated):
+        return None
+    if (
+        benchmark == "robocasa"
+        and horizon_exhausted
+        and truncated
+        and success is False
+        and termination_reason == "native_horizon"
+    ):
+        return None
+    raise _EpisodeProtocolError(
+        "backend terminated without benchmark success before the evaluator-owned policy horizon",
+        stage=EpisodeFailureStage.POLICY,
+    )
+
+
 def _instruction(task: RobotTask, observation: RobotObservation) -> str:
     if task.benchmark not in {"robocasa", "robodojo"}:
         return task.instruction
@@ -701,26 +734,16 @@ def _run_interactive_phase(
             },
         )
         # The Backend oracle and policy horizon outrank the Agent's stop reason.
-        if backend.success is True:
-            phase.outcome = EpisodeOutcome.SUCCESS
-            phase.terminal_reason = backend.termination_reason or "task_success"
-        elif spec.task.benchmark == "robodojo" and (backend.terminated or backend.truncated):
-            # Native completion can be a measured failure; the episode owner
-            # verifies the flushed native result during finalization.
-            phase.outcome = EpisodeOutcome.FAILURE
-            phase.terminal_reason = backend.termination_reason or "native_terminal"
-        elif (backend.terminated or backend.truncated) and not (
-            spec.task.benchmark == "robocasa"
-            and interaction.horizon_exhausted
-            and backend.truncated
-            and backend.success is False
-            and backend.termination_reason == "native_horizon"
-        ):
-            raise _EpisodeProtocolError(
-                "backend terminated without benchmark success before the "
-                "evaluator-owned policy horizon",
-                stage=EpisodeFailureStage.POLICY,
-            )
+        terminal = _classify_backend_terminal(
+            benchmark=spec.task.benchmark,
+            success=backend.success,
+            terminated=backend.terminated,
+            truncated=backend.truncated,
+            termination_reason=backend.termination_reason,
+            horizon_exhausted=interaction.horizon_exhausted,
+        )
+        if terminal is not None:
+            phase.outcome, phase.terminal_reason = terminal
         elif not interaction.horizon_exhausted:
             if stop_reason is DriverStopReason.METHOD_BUDGET_EXHAUSTED:
                 _validate_auditable_method_budget(agent_evidence)
@@ -835,26 +858,17 @@ def _run_decision_phase(
                     journal, f"{episode_execution_id}/driver/{request.call_index}"
                 ):
                     transition = interaction.execute_policy(action)
-                if transition.success is True:
-                    phase.outcome = EpisodeOutcome.SUCCESS
-                    phase.terminal_reason = transition.termination_reason or "task_success"
+                terminal = _classify_backend_terminal(
+                    benchmark=spec.task.benchmark,
+                    success=transition.success,
+                    terminated=transition.terminated,
+                    truncated=transition.truncated,
+                    termination_reason=transition.termination_reason,
+                    horizon_exhausted=interaction.horizon_exhausted,
+                )
+                if terminal is not None:
+                    phase.outcome, phase.terminal_reason = terminal
                     break
-                if transition.done and spec.task.benchmark == "robodojo":
-                    phase.outcome = EpisodeOutcome.FAILURE
-                    phase.terminal_reason = transition.termination_reason or "native_terminal"
-                    break
-                if transition.done and not (
-                    spec.task.benchmark == "robocasa"
-                    and interaction.horizon_exhausted
-                    and transition.truncated
-                    and transition.success is False
-                    and transition.termination_reason == "native_horizon"
-                ):
-                    raise _EpisodeProtocolError(
-                        "backend terminated without benchmark success before the "
-                        "evaluator-owned policy horizon",
-                        stage=phase.stage,
-                    )
         except BaseException as exc:
             attempt_error = _exception_text(exc)
             raise
