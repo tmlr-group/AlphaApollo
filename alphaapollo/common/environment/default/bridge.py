@@ -13,6 +13,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.environment.default.projection import (
     FEEDBACK_MODES,
+    MAX_OBSERVATION_STREAM_BYTES,
     FeedbackMode,
     format_tool_response_payload,
     normalize,
@@ -115,7 +116,10 @@ class ToolBridgeResult:
         return self.refusal_code is not None
 
     def observation_payload(
-        self, *, feedback_mode: FeedbackMode = "differentiated"
+        self,
+        *,
+        feedback_mode: FeedbackMode = "differentiated",
+        max_stream_bytes: int | None = MAX_OBSERVATION_STREAM_BYTES,
     ) -> dict[str, Any]:
         """Return the canonical Tool-owned model observation payload."""
         if feedback_mode not in FEEDBACK_MODES:
@@ -138,7 +142,12 @@ class ToolBridgeResult:
             }
         outcome = self.response if self.response is not None else self.error
         assert outcome is not None
-        return tool_response_payload(outcome, request=self.request, feedback_mode=feedback_mode)
+        return tool_response_payload(
+            outcome,
+            request=self.request,
+            feedback_mode=feedback_mode,
+            max_stream_bytes=max_stream_bytes,
+        )
 
     @staticmethod
     def format_observation(payload: dict[str, Any]) -> str:

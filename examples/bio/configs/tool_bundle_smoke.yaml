@@ -1,0 +1,40 @@
+# Operator template: replace every <...> from approved captured inputs and built
+# image digests. Placeholders deliberately fail validation. No asset is fetched.
+schema_version: 1
+input_origin: captured
+task_id: public-captured-response
+candidate_ids: [<candidate-1>, <candidate-2>]
+requested_tool_ids:
+  - response_matrix_inspect
+  - feature_lookup
+  - anndata_qc
+  - differential_expression
+  - pathway_enrich
+  - bio_retrieve
+foundation:
+  image: localhost/alphaapollo-bio-analysis@sha256:<analysis-image-digest>
+  response_manifest:
+    path: ../inputs/response-manifest.json
+    digest: sha256:<manifest-digest>
+  response_matrix:
+    path: ../inputs/response.h5ad
+    digest: sha256:<matrix-digest>
+  pathway_profile:
+    path: ../inputs/pathway-profile.json
+    digest: sha256:<profile-file-digest>
+  candidate_column: <candidate-column>
+  cell_context_column: <cell-context-column>
+  control_label: <control-label>
+retrieval:
+  image: localhost/alphaapollo-bio-retrieval@sha256:<retrieval-image-digest>
+  snapshot:
+    path: ../inputs/evidence-snapshot.jsonl
+    digest: sha256:<snapshot-digest>
+  provider: pubmed-eutils
+  snapshot_revision: apollo-bio-pubmed-v1
+  query_digest: sha256:<preparation-query-digest>
+  record_count: <snapshot-record-count>
+max_tool_calls: 12
+max_steps: 16
+tool_timeout_s: 120.0
+max_observation_stream_bytes: 2097152

@@ -10,9 +10,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from alphaapollo.data_preprocess.bio import GeneDiscoveryInputs
+from alphaapollo.data_preprocess.bio import (
+    DATASET_ID,
+    DEFAULT_STATE_MODEL_BINDING,
+    GeneDiscoveryInputs,
+)
 from alphaapollo.evolving.memory import MemoryMode
 from alphaapollo.evolving.memory_profile import NAMED_PROFILES
+from examples.bio.config import load_gene_discovery_run_config
 from examples.bio.gene_discovery import (
     DEFAULT_MODEL,
     DEFAULT_ROUNDS,
@@ -21,10 +26,18 @@ from examples.bio.gene_discovery import (
 )
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--state-model-dir", type=Path, required=True)
-    parser.add_argument("--perturbhd-parquet", type=Path, required=True)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument(
+        "--validate-config",
+        action="store_true",
+        help="validate the composed config and input identities without starting STATE",
+    )
+    parser.add_argument("--state-model-dir", type=Path)
+    parser.add_argument("--state-model-binding", type=Path)
+    parser.add_argument("--dataset-id")
+    parser.add_argument("--perturbhd-parquet", type=Path)
     parser.add_argument(
         "--precomputed-state-output",
         type=Path,
@@ -35,30 +48,31 @@ def main() -> None:
         type=Path,
         help="reuse a provenance-bound state-tool.json from a completed real STATE run",
     )
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--out", type=Path)
     parser.add_argument(
         "--state-cli",
         type=Path,
-        default=Path("state"),
+        default=None,
         help="compatibility identity; STATE executes from the pinned sandbox image",
     )
-    parser.add_argument("--gpu", default="0")
-    parser.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
-    parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--thinking", default=DEFAULT_THINKING)
+    parser.add_argument("--gpu")
+    parser.add_argument("--rounds", type=int)
+    parser.add_argument("--model")
+    parser.add_argument("--thinking")
     parser.add_argument(
         "--memory-mode",
         choices=tuple(mode.value for mode in MemoryMode),
-        default=MemoryMode.OFF.value,
+        default=None,
     )
     parser.add_argument(
         "--memory-profile",
         choices=tuple(name for name in NAMED_PROFILES if name != "off"),
-        default="semantic",
+        default=None,
     )
     parser.add_argument(
         "--memory-cross-run",
         action="store_true",
+        default=None,
         help="persist verified outcomes across runs; requires --memory-mode persistent",
     )
     parser.add_argument("--memory-backend")
@@ -67,21 +81,94 @@ def main() -> None:
         type=Path,
         help="provider-specific JSON; required for persistent mode",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    legacy_fields = (
+        "state_model_dir",
+        "state_model_binding",
+        "dataset_id",
+        "perturbhd_parquet",
+        "precomputed_state_output",
+        "precomputed_state_evidence",
+        "out",
+        "state_cli",
+        "gpu",
+        "rounds",
+        "model",
+        "thinking",
+        "memory_mode",
+        "memory_profile",
+        "memory_cross_run",
+        "memory_backend",
+        "memory_backend_config",
+    )
+    if args.config is not None:
+        mixed = [name for name in legacy_fields if getattr(args, name) is not None]
+        if mixed:
+            parser.error("--config cannot be combined with legacy execution options")
+        config = load_gene_discovery_run_config(args.config)
+        if args.validate_config:
+            print(config.digest)
+            return 0
+        config.write_provenance()
+        backend_config = (
+            json.loads(config.memory_backend_config_path.read_text(encoding="utf-8"))
+            if config.memory_backend_config_path is not None
+            else None
+        )
+        result = run_gene_discovery(
+            config.inputs,
+            rounds=config.experiment.rounds,
+            model=config.experiment.model,
+            thinking=config.experiment.reasoning_effort,
+            memory_mode=config.memory_mode,
+            memory_profile=config.memory_profile,
+            memory_cross_run=config.memory_cross_run,
+            memory_backend=config.memory_backend,
+            memory_backend_config=backend_config,
+            grading_config=config.experiment.grading,
+            agent=config.agent,
+            session_timeout_s=config.session_timeout_s,
+            tool_ids=config.experiment.tool_ids,
+            config_digest=config.digest,
+            inference_budget=config.inference_budget,
+            prompts=config.experiment.prompts,
+            analysis=config.analysis,
+            target_scoring=config.target_scoring,
+            retrieval=config.retrieval,
+            research_protocol=config.research_protocol,
+            proposal_top_k=config.experiment.proposal_top_k,
+        )
+        print(result)
+        return 0
+    if args.validate_config:
+        parser.error("--validate-config requires --config")
+    missing = [
+        name
+        for name in ("state_model_dir", "perturbhd_parquet", "out")
+        if getattr(args, name) is None
+    ]
+    if missing:
+        parser.error("legacy mode requires --state-model-dir, --perturbhd-parquet, and --out")
     result = run_gene_discovery(
         GeneDiscoveryInputs(
             state_model_dir=args.state_model_dir,
             perturbhd_parquet=args.perturbhd_parquet,
             run_dir=args.out,
-            state_cli=args.state_cli,
-            gpu=args.gpu,
+            dataset_id=args.dataset_id or DATASET_ID,
+            state_model_binding=(
+                args.state_model_binding
+                if args.state_model_binding is not None
+                else DEFAULT_STATE_MODEL_BINDING
+            ),
+            state_cli=args.state_cli or Path("state"),
+            gpu=args.gpu or "0",
         ),
-        rounds=args.rounds,
-        model=args.model,
-        thinking=args.thinking,
-        memory_mode=args.memory_mode,
-        memory_profile=args.memory_profile,
-        memory_cross_run=args.memory_cross_run,
+        rounds=args.rounds if args.rounds is not None else DEFAULT_ROUNDS,
+        model=args.model if args.model is not None else DEFAULT_MODEL,
+        thinking=args.thinking if args.thinking is not None else DEFAULT_THINKING,
+        memory_mode=args.memory_mode if args.memory_mode is not None else MemoryMode.OFF.value,
+        memory_profile=args.memory_profile if args.memory_profile is not None else "semantic",
+        memory_cross_run=bool(args.memory_cross_run),
         memory_backend=args.memory_backend,
         memory_backend_config=(
             json.loads(args.memory_backend_config.read_text(encoding="utf-8"))
@@ -92,7 +179,8 @@ def main() -> None:
         precomputed_state_evidence=args.precomputed_state_evidence,
     )
     print(result)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
