@@ -209,6 +209,33 @@ def test_one_persistent_thread_dispatches_once_and_stops_at_native_terminal(
     assert len((tmp_path / "observations/history.jsonl").read_text().splitlines()) == 3
 
 
+def test_tool_free_task_returns_text_without_continuing_the_episode(monkeypatch, tmp_path, task):
+    transport = ScriptedTransport(
+        [
+            {
+                "method": "item/completed",
+                "params": {
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "item": {"id": "plan", "type": "agentMessage", "text": "PLAN_OK"},
+                },
+            },
+            completed(),
+        ]
+    )
+    bridge = Bridge([])
+    agent = session(monkeypatch, transport, bridge, max_continuations=0)
+    outcome = agent.run(replace(task, tools=()), workspace=tmp_path)
+    assert outcome.termination_reason == "final"
+    assert outcome.final_text == "PLAN_OK"
+    assert [event.content for event in outcome.events] == ["PLAN_OK"]
+    assert outcome.provider_metadata["premature_turn_continuations"] == 0
+    assert "environment_terminated" not in outcome.provider_metadata
+    assert dict(transport.requests)["thread/start"]["dynamicTools"] == []
+    assert transport.turns == 1 and transport.closed
+    assert bridge.actions == []
+
+
 def test_premature_completion_continues_same_thread(monkeypatch, tmp_path, task):
     transport = ScriptedTransport([completed(), tool_call(turn="turn-2")])
     agent = session(monkeypatch, transport, Bridge([Result(terminal=True)]))

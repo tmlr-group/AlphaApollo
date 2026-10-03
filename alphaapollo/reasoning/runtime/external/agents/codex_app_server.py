@@ -487,6 +487,16 @@ class CodexAppServerSession:
                         "Do not reset or replay executed actions."
                     )
                 elif status == "completed":
+                    if not tools:
+                        # A tool-free stage submits its text to the Runtime,
+                        # which lets the Environment decide stage completion.
+                        metadata["unhandled_event_types"] = sorted(unhandled)
+                        return ExternalRunOutcome(
+                            final_text=final_text,
+                            events=tuple(events),
+                            usage=metadata.get("token_usage", {}),
+                            provider_metadata=metadata,
+                        )
                     if metadata["premature_turn_continuations"] >= self._max_continuations:
                         raise RuntimeError(
                             "Codex repeatedly ended while the Environment episode was unfinished"

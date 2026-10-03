@@ -16,12 +16,12 @@ from alphaapollo.workflows._robotics.resources import (
     validate_composition_config,
 )
 from tests.reasoning.robotics.methods.test_workflow_session import _Backend
-from tests.reasoning.runtime.test_codex_app_server import ScriptedTransport, tool_call
+from tests.reasoning.runtime.test_codex_app_server import ScriptedTransport, completed, tool_call
 from tests.workflows.test_robotics_resources import _agent_raw_config
 from tests.workflows.test_robotics_workflow import _evidence, _run
 
 
-def _config(tmp_path, *, shared, identical):
+def _config(tmp_path, *, shared, identical, tool_free=False):
     raw = _agent_raw_config(tmp_path, [])
     raw["deployment"] = None
     raw["driver"] = {"type": "agent", "options": {"max_turns": 8}}
@@ -47,7 +47,7 @@ def _config(tmp_path, *, shared, identical):
                 "id": "a",
                 "target": "first",
                 "system_prompt": "First stage",
-                "tools": ["view_env_state", "finish"],
+                "tools": [] if tool_free else ["view_env_state", "finish"],
             },
             {
                 "id": "b",
@@ -66,11 +66,27 @@ def _config(tmp_path, *, shared, identical):
     return parse_robotics_run_config(raw)
 
 
-def _execute(tmp_path, monkeypatch, *, shared=True, identical=False, attack=False):
+def _execute(tmp_path, monkeypatch, *, shared=True, identical=False, attack=False, tool_free=False):
     transports = []
 
     def factory(*args, **kwargs):
         stage = len(transports)
+        if stage == 0 and tool_free:
+            transport = ScriptedTransport(
+                [
+                    {
+                        "method": "item/completed",
+                        "params": {
+                            "threadId": "thread-1",
+                            "turnId": "turn-1",
+                            "item": {"id": "plan", "type": "agentMessage", "text": "PLAN_OK"},
+                        },
+                    },
+                    completed(),
+                ]
+            )
+            transports.append(transport)
+            return transport
         actions = []
         if stage == 0 or identical or attack:
             call = tool_call("view", tool="view_env_state")
@@ -84,7 +100,7 @@ def _execute(tmp_path, monkeypatch, *, shared=True, identical=False, attack=Fals
         return transport
 
     monkeypatch.setattr(codex_app_server, "_StdioTransport", factory)
-    config = _config(tmp_path, shared=shared, identical=identical)
+    config = _config(tmp_path, shared=shared, identical=identical, tool_free=tool_free)
     validate_composition_config(config)
     backend = _Backend(
         initial_observation=RobotObservation(state={}),
@@ -127,6 +143,23 @@ def test_real_codex_sessions_use_role_grants_and_keep_one_episode(
         ["view_env_state", "finish"] if identical else ["finish"],
     ]
     assert [len(t.replies) for t in transports] == [2, 2 if identical else 1]
+
+
+def test_shared_codex_runtime_completes_tool_free_planner_then_executor(tmp_path, monkeypatch):
+    result, backend, transports = _execute(tmp_path, monkeypatch, tool_free=True)
+    assert result.validity is EpisodeValidity.VALID, result.error
+    assert result.outcome is EpisodeOutcome.FAILURE
+    assert len(_evidence(result)["workflow"]["stages"]) == 2
+    assert len(transports) == 2 and all(t.closed for t in transports)
+    assert [t.turns for t in transports] == [1, 1]
+    assert [len(t.replies) for t in transports] == [0, 1]
+    assert dict(transports[0].requests)["thread/start"]["dynamicTools"] == []
+    assert [t["name"] for t in dict(transports[1].requests)["thread/start"]["dynamicTools"]] == [
+        "finish"
+    ]
+    assert backend.reset_calls == backend.close_calls == 1
+    assert result.policy_steps == 0
+    assert backend.steps_used == 1  # Controller-owned settling, no stage action.
 
 
 def test_shared_runtime_cannot_execute_a_sibling_roles_tool(tmp_path, monkeypatch):
