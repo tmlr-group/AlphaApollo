@@ -94,6 +94,48 @@ def test_bad_snapshot_fails_before_environment_start(tmp_path):
         setup_environment(tmp_path, payload=b'{"broken":\n')
 
 
+@pytest.mark.parametrize("failure", ["compose", "run", "close"])
+def test_episode_closes_environment_after_runtime_failure(tmp_path, monkeypatch, failure):
+    from examples.bio import tool_bundle_runtime as composition
+
+    payload = _payload()
+    (tmp_path / "snapshot.jsonl").write_bytes(payload)
+    raw = config_payload()
+    raw["retrieval"]["snapshot"] = {
+        "path": "snapshot.jsonl",
+        "digest": "sha256:" + hashlib.sha256(payload).hexdigest(),
+    }
+    config = tmp_path / "bundle.json"
+    config.write_text(json.dumps(raw))
+    closed = []
+
+    class Environment:
+        def close(self):
+            closed.append("environment")
+
+    class Runtime:
+        def run(self, task):
+            raise RuntimeError("run failed")
+
+        def close(self):
+            closed.append("runtime")
+            if failure == "close":
+                raise RuntimeError("close failed")
+
+    def compose(*args, **kwargs):
+        if failure == "compose":
+            raise RuntimeError("compose failed")
+        return Runtime()
+
+    monkeypatch.setattr(composition, "build_bundle_environment", lambda *a, **kw: Environment())
+    monkeypatch.setattr(composition, "compose_external_runtime", compose)
+    with pytest.raises(RuntimeError, match=f"{failure} failed"):
+        composition.run_tool_bundle_episode(
+            config, run_root=tmp_path / "run", agent="claude_code", model="test", prompt="Find."
+        )
+    assert closed == (["environment"] if failure == "compose" else ["runtime", "environment"])
+
+
 def test_external_runtime_owns_socket_and_uses_resolved_grants(tmp_path, monkeypatch):
     from alphaapollo.common.generation.base import ToolCall
     from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (

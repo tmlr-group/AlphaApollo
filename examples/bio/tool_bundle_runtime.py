@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
 from pathlib import Path
 
 from alphaapollo.common.environment.bio import build_bio_environment
@@ -218,11 +219,12 @@ def run_tool_bundle_episode(
             raise ValueError("task identity or grants do not match the resolved bundle")
         return environment
 
-    runtime = None
-    try:
+    with ExitStack() as cleanup:
+        cleanup.callback(environment.close)
         runtime = compose_external_runtime(
             resource, tool_ids=bundle.effective_tool_ids, environment_factory=environment_for
         )
+        cleanup.callback(runtime.close)
         result = runtime.run(task)
         recorder.record(
             StepResult(
@@ -235,10 +237,6 @@ def run_tool_bundle_episode(
             )
         )
         return result
-    finally:
-        if runtime is not None:
-            runtime.close()
-        environment.close()
 
 
 # Preserve the callable introduced by the retrieval-only draft.

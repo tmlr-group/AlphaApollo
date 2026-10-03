@@ -11,6 +11,44 @@ from tests.common.execution.tools.bio.test_analysis import _AnalysisManager
 from tests.examples.bio.test_tool_bundle_foundation import BundleBackend, captured_config
 
 
+@pytest.mark.parametrize("failure", ["init", "socket", "close"])
+def test_replay_closes_environment_after_endpoint_failure(tmp_path, monkeypatch, failure):
+    from examples.bio import tool_bundle_replay as replay
+
+    config = tmp_path / "bundle.json"
+    config.write_text(json.dumps(captured_config(tmp_path)))
+    closed = []
+
+    class Environment:
+        def init(self, **kwargs):
+            if failure == "init":
+                raise RuntimeError("init failed")
+
+        def close(self):
+            closed.append("environment")
+
+    class Socket:
+        def __init__(self, *args):
+            if failure == "socket":
+                raise RuntimeError("socket failed")
+
+        def close(self):
+            closed.append("socket")
+            raise RuntimeError("close failed")
+
+    monkeypatch.setattr(replay, "build_bundle_environment", lambda *a, **kw: Environment())
+    monkeypatch.setattr(replay, "RuntimeEnvironmentSocket", Socket)
+
+    # Dispatch is outside this cleanup test; stop after both owners are registered.
+    def stop_dispatch(*args):
+        raise RuntimeError("dispatch failed")
+
+    monkeypatch.setattr(replay, "EnvironmentSocketToolBridge", stop_dispatch)
+    with pytest.raises(RuntimeError, match=f"{failure} failed"):
+        run_replay_check(config, tmp_path / "checks")
+    assert closed == (["socket", "environment"] if failure == "close" else ["environment"])
+
+
 def test_six_tool_replay_preserves_envelopes_with_distinct_transport_ids(tmp_path):
     config = tmp_path / "bundle.json"
     config.write_text(json.dumps(captured_config(tmp_path)))

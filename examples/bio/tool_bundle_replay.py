@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import ExitStack
 from pathlib import Path
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
@@ -116,12 +117,14 @@ def run_replay_check(config_path: Path, run_root: Path, *, manager=None):
         environment = build_bundle_environment(
             bundle, config_dir=config_path.parent, artifact_store=store, manager=manager
         )
-        environment.init(session_id=f"bundle-replay-{index}", actor="engineering-check")
-        owner = RuntimeEnvironmentSocket(environment, directory / "endpoint.json")
         observations = {}
         science = {}
         differential_id = None
-        try:
+        with ExitStack() as cleanup:
+            cleanup.callback(environment.close)
+            environment.init(session_id=f"bundle-replay-{index}", actor="engineering-check")
+            owner = RuntimeEnvironmentSocket(environment, directory / "endpoint.json")
+            cleanup.callback(owner.close)
             bridge = EnvironmentSocketToolBridge(directory / "endpoint.json")
             for tool in FIRST_RELEASE_TOOL_IDS:
                 matrix_id = foundation.response_matrix.digest.removeprefix("sha256:")
@@ -172,9 +175,6 @@ def run_replay_check(config_path: Path, run_root: Path, *, manager=None):
                 if tool == "differential_expression":
                     differential_id = json.loads(observation["stdout"])["artifact"]["id"]
             projections.append(science)
-        finally:
-            owner.close()
-            environment.close()
     if projections[0] != projections[1]:
         raise ValueError("scientific replay differs across executions")
     report = {

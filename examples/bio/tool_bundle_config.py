@@ -90,8 +90,6 @@ class ToolBundleConfig(_StrictConfig):
         if "pathway_enrich" in tools:
             if "differential_expression" not in tools:
                 raise ValueError("pathway_enrich requires differential_expression in this run")
-            if self.foundation is None or self.foundation.pathway_profile is None:
-                raise ValueError("pathway_enrich requires a bound pathway profile")
         if tools & (ANALYSIS_TOOLS - {"response_matrix_inspect"}):
             if self.foundation is None or self.foundation.pathway_profile is None:
                 raise ValueError("the existing analysis suite requires a bound pathway profile")

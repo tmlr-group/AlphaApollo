@@ -111,6 +111,19 @@ and three missing torch/verl/DPO configuration dependencies. The descendant
 test also failed in isolation. Three torch-dependent collection modules were
 excluded from that run because torch is absent.
 
+### Six-tool clarity and cleanup review
+
+The #507 six-tool review removed duplicate pathway-profile validation and uses
+`contextlib.ExitStack` for model/replay cleanup. Environment cleanup now runs
+after initialization/socket failures and when runtime/socket closure raises;
+cleanup errors remain visible. Six failure-path regressions were added.
+The focused configuration/runtime/replay suite passed 31 tests. The related
+Bio, Environment, sandbox and external-runtime suite passed 1,170 tests with
+16 skips in 47.17 seconds. Ruff check and format passed for all 13 bundle
+implementation/test files; the implementation diff removes four net lines.
+The retained K562 capture also passed six-tool actual-image two-run replay and
+native-reference comparison in 133.29 seconds, without a model or GPU call.
+
 ### Open closure requirements
 
 - #587: the retained `astra-state-tools-r5-20260927` head, assets and bank are
