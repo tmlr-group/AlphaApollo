@@ -122,6 +122,92 @@ def test_appworld_environment_refuses_invalid_configuration(options: dict[str, o
         )
 
 
+def _appworld_run_mapping(tmp_path: Path) -> dict[str, Any]:
+    raw = _run_mapping(tmp_path)
+    raw["environment"] = {
+        "type": "appworld",
+        "options": {
+            "root": str(tmp_path),
+            "python_executable": sys.executable,
+            "experiment_prefix": "test",
+        },
+    }
+    return raw
+
+
+@pytest.mark.parametrize("max_turns", [None, 6])
+def test_appworld_short_runtime_budget_fails_before_resource_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_turns: int | None
+) -> None:
+    raw = _appworld_run_mapping(tmp_path)
+    options = raw["runtimes"]["solver"]["options"]
+    if max_turns is None:
+        options.pop("max_turns")
+    else:
+        options["max_turns"] = max_turns
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    def must_not_create(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("budget conflicts must fail before acquiring resources")
+
+    monkeypatch.setattr(workflow_resources, "_environment_factory", must_not_create)
+    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_create)
+    with pytest.raises(
+        ConfigError,
+        match=r"runtimes\.solver\.options\.max_turns \(6\).*environment\.options\.max_steps \(40\)",
+    ):
+        workflow_resources.compose_resources(config)
+
+
+@pytest.mark.parametrize(("max_turns", "max_steps"), [(40, 40), (50, 40), (6, 6)])
+def test_appworld_budget_validation_preserves_valid_explicit_limits(
+    tmp_path: Path, max_turns: int, max_steps: int
+) -> None:
+    raw = _appworld_run_mapping(tmp_path)
+    raw["runtimes"]["solver"]["options"]["max_turns"] = max_turns
+    raw["environment"]["options"]["max_steps"] = max_steps
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    workflow_resources.validate_composition_config(config)
+
+    assert config.runtimes["solver"].options["max_turns"] == max_turns
+    assert config.environment.options["max_steps"] == max_steps
+
+
+def test_appworld_budget_validation_ignores_unused_runtimes(tmp_path: Path) -> None:
+    raw = _appworld_run_mapping(tmp_path)
+    raw["runtimes"]["unused"] = {
+        "type": "alphaapollo",
+        "options": {**raw["runtimes"]["solver"]["options"], "max_turns": 1},
+    }
+    raw["runtimes"]["solver"]["options"]["max_turns"] = 40
+
+    workflow_resources.validate_composition_config(parse_run_config(raw, base_dir=tmp_path))
+
+
+def test_appworld_budget_validation_includes_agent_verifier_runtime(tmp_path: Path) -> None:
+    raw = _appworld_run_mapping(tmp_path)
+    role = _solver_then_verifier(raw)
+    role.update(
+        {"target": "judge", "input_template": "{problem}\n{candidate}", "output_format": "json"}
+    )
+    raw["runtimes"]["solver"]["options"]["max_turns"] = 40
+    raw["runtimes"]["judge_runtime"] = {
+        "type": "alphaapollo",
+        "options": {**raw["runtimes"]["solver"]["options"], "max_turns": 6},
+    }
+    raw["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "judge_runtime"}}}
+
+    with pytest.raises(ConfigError, match=r"runtimes\.judge_runtime\.options\.max_turns \(6\)"):
+        workflow_resources.validate_composition_config(parse_run_config(raw, base_dir=tmp_path))
+
+
+def test_other_environments_keep_the_runtime_default_budget(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["runtimes"]["solver"]["options"].pop("max_turns")
+    workflow_resources.validate_composition_config(parse_run_config(raw, base_dir=tmp_path))
+
+
 def test_math_diff_environment_scopes_program_format_to_the_evaluator() -> None:
     from alphaapollo.common.environment.circle_packing import CirclePackingEnvironment
 

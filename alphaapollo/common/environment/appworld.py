@@ -20,6 +20,7 @@ from tempfile import TemporaryFile
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 from alphaapollo.common.environment.base import (
     BaseEnvironment,
@@ -306,6 +307,7 @@ class AppWorldEnvironment(BaseEnvironment[str, str]):
         self._steps = 0
         self._task_id = ""
         self._split = ""
+        self._experiment_name = ""
         self._last_observation = ""
 
     def init(self, context: EnvironmentContext) -> EnvironmentInitResult:
@@ -313,25 +315,29 @@ class AppWorldEnvironment(BaseEnvironment[str, str]):
             raise RuntimeError("cannot initialize a closed AppWorld environment")
         if self._active:
             raise RuntimeError("AppWorld environment is already active")
-        task_id = context.task_payload.get(
-            "appworld_task_id",
-            context.task_id.split(":", 1)[0],
-        )
+        if "appworld_task_id" in context.task_payload:
+            task_id = context.task_payload["appworld_task_id"]
+        else:
+            task_id = context.task_id.split(":", 1)[0] if context.task_id else None
         if not isinstance(task_id, str) or not task_id.strip():
-            raise ValueError("AppWorld task payload requires appworld_task_id")
+            raise ValueError("AppWorld requires a non-empty appworld_task_id or context.task_id")
         split = context.task_payload.get("appworld_split", context.metadata.get("split", ""))
         if split not in {"train", "dev", "test_normal"}:
             raise ValueError("AppWorld task payload split must be train, dev, or test_normal")
         self._task_id = task_id.strip()
         self._split = str(split)
-        experiment = _safe_component(f"{self.experiment_prefix}-{context.session_id}")
+        readable_name = _safe_component(f"{self.experiment_prefix}-{context.session_id}")
+        # Session IDs repeat across samples and runs. Keep the unique suffix even
+        # when the readable prefix exceeds AppWorld's experiment-name limit.
+        unique_suffix = uuid4().hex
+        self._experiment_name = f"{readable_name[: 120 - len(unique_suffix) - 1]}-{unique_suffix}"
         sidecar = self._new_sidecar()
         self._sidecar = sidecar
         try:
             sidecar.start()
             task = sidecar.initialize(
                 task_id=self._task_id,
-                experiment_name=experiment,
+                experiment_name=self._experiment_name,
                 seed=context.seed,
                 max_steps=self.max_steps,
             )
@@ -352,6 +358,7 @@ class AppWorldEnvironment(BaseEnvironment[str, str]):
             metadata={
                 "environment_name": "appworld",
                 "appworld_version": sidecar.version,
+                "appworld_experiment_name": self._experiment_name,
                 "task_id": self._task_id,
                 "split": self._split,
                 "max_steps": self.max_steps,
@@ -362,24 +369,26 @@ class AppWorldEnvironment(BaseEnvironment[str, str]):
 
     def step(self, action: str) -> EnvironmentTransition:
         self._require_active()
+        previous = self._last_observation
         source, response_valid = extract_python_action(action)
         self._steps += 1
         if not response_valid:
             return self._finish(
                 observation="No executable Python action was provided.",
+                previous_observation=previous,
                 executed_action="",
                 reason="invalid_response_format",
                 response_valid=False,
                 environment_valid=False,
                 execution_error="invalid or oversized Python response",
             )
-        previous = self._last_observation
         try:
             observation = self._sidecar.execute(source)
             completed = self._sidecar.task_completed()
         except AppWorldSidecarError as exc:
             return self._finish(
                 observation=str(exc),
+                previous_observation=previous,
                 executed_action=source,
                 reason="internal_error",
                 response_valid=True,
@@ -390,6 +399,7 @@ class AppWorldEnvironment(BaseEnvironment[str, str]):
         if completed:
             return self._finish(
                 observation=observation,
+                previous_observation=previous,
                 executed_action=source,
                 reason="task_completed",
                 response_valid=True,
@@ -398,6 +408,7 @@ class AppWorldEnvironment(BaseEnvironment[str, str]):
         if self._steps >= self.max_steps:
             return self._finish(
                 observation=observation,
+                previous_observation=previous,
                 executed_action=source,
                 reason="max_steps",
                 response_valid=True,
@@ -451,6 +462,7 @@ class AppWorldEnvironment(BaseEnvironment[str, str]):
         self,
         *,
         observation: str,
+        previous_observation: str,
         executed_action: str,
         reason: str,
         response_valid: bool,
@@ -475,6 +487,7 @@ class AppWorldEnvironment(BaseEnvironment[str, str]):
         metadata: dict[str, Any] = {
             "environment_name": "appworld",
             "appworld_version": self._sidecar.version if self._sidecar is not None else None,
+            "appworld_experiment_name": self._experiment_name,
             "task_id": self._task_id,
             "split": self._split,
             "step": self._steps,
@@ -499,7 +512,7 @@ class AppWorldEnvironment(BaseEnvironment[str, str]):
             env_action_valid=environment_valid,
             termination_reason=reason,
             metadata=metadata,
-            previous_observation=self._last_observation,
+            previous_observation=previous_observation,
             raw_observation=observation,
             executed_action=executed_action,
         )
