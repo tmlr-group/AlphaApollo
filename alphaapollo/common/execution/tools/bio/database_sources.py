@@ -48,7 +48,7 @@ def query_database(
     """Return cited rows plus request provenance; identifiers never become arbitrary queries."""
     receipts: list[dict[str, Any]] = []
 
-    def fetch(url, *, params=None, body=None, validate):
+    def fetch(url, *, params=None, body=None, validate, not_found_is_empty=False):
         response = client.request(
             source,
             url,
@@ -57,6 +57,7 @@ def query_database(
             requests_per_second=rate,
             refresh=refresh,
             validate=validate,
+            not_found_is_empty=not_found_is_empty,
         )
         receipts.append(
             {
@@ -206,22 +207,17 @@ def query_database(
             for row in value:
                 _require(isinstance(row, dict) and isinstance(row.get("stringId"), str))
 
-        try:
-            mapped = fetch(
-                ENDPOINTS[source] + "get_string_ids",
-                params={
-                    "identifiers": candidate,
-                    "species": species,
-                    "limit": 1,
-                    "caller_identity": "AlphaApollo-Bio",
-                },
-                validate=validate_ids,
-            )
-        except RetrievalUnavailable as error:
-            # STRING documents 404 here as an unresolved identifier, not a provider outage.
-            if str(error) == "http_404":
-                return [], receipts
-            raise
+        mapped = fetch(
+            ENDPOINTS[source] + "get_string_ids",
+            params={
+                "identifiers": candidate,
+                "species": species,
+                "limit": 1,
+                "caller_identity": "AlphaApollo-Bio",
+            },
+            validate=validate_ids,
+            not_found_is_empty=True,
+        )
         if not mapped:
             return [], receipts
 

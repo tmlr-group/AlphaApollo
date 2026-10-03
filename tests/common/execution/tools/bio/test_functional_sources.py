@@ -13,9 +13,9 @@ import pytest
 
 from alphaapollo.common.execution.tools.bio import database_retrieval as retrieval
 from alphaapollo.common.execution.tools.bio.database_retrieval import (
-    BioRetrieveInput,
     DatabaseName,
     DatabaseRetrievalConfig,
+    DatabaseRetrieveInput,
     DatabaseRetriever,
     preflight_databases,
 )
@@ -87,6 +87,40 @@ def test_source_catalog_configuration_and_rate_limits_have_identical_keys():
     assert set(get_args(DatabaseName)) == set(ENDPOINTS) == set(RATE_CEILINGS)
 
 
+@pytest.mark.parametrize("source", ["reactome", "string"])
+def test_not_found_is_cached_with_receipt_and_replayed(tmp_path, monkeypatch, source):
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.tools.bio.retrieval_http.time.sleep", lambda _: None
+    )
+    calls = []
+
+    def opener(request, **kwargs):
+        calls.append(request.full_url)
+        if "uniprotkb/search" in request.full_url:
+            return Response(PROTEIN)
+        raise HTTPError(request.full_url, 404, "Not found", Message(), io.BytesIO(b"No match"))
+
+    cfg = config(tmp_path, source)
+    retriever = DatabaseRetriever(cfg, [source])
+    retriever.client.opener = opener
+    request = DatabaseRetrieveInput(candidate_ids=["TP53"])
+    first = retriever.retrieve(request)["results"][0]
+    count = len(calls)
+    assert first["status"] == "no_match"
+    receipt = first["requests"][-1]
+    assert receipt["http_status"] == 404 and not receipt["cache_hit"]
+    second = retriever.retrieve(request)["results"][0]
+    assert second["status"] == "no_match" and len(calls) == count
+    assert second["requests"][-1]["cache_hit"]
+    replay = DatabaseRetriever(cfg.model_copy(update={"mode": "replay"}), [source])
+    replay.client.opener = lambda *args, **kwargs: pytest.fail("replay contacted the network")
+    saved = replay.retrieve(request)["results"][0]
+    assert saved["status"] == "no_match"
+    assert saved["requests"][-1]["response_sha256"] == receipt["response_sha256"]
+    with pytest.raises(RetrievalUnavailable, match="http_404"):
+        replay.client.request(source, calls[-1], validate=lambda value: None)
+
+
 def config(tmp_path, source, **kwargs):
     settings = {"usage": "academic", "license_accepted": True} if source == "kegg" else {}
     return DatabaseRetrievalConfig(
@@ -132,7 +166,7 @@ def test_each_source_caches_cited_evidence_and_replays_after_expiry(tmp_path, mo
     cfg = config(tmp_path, source)
     retriever = DatabaseRetriever(cfg, [source])
     retriever.client.opener = opener_for(calls)
-    request = BioRetrieveInput(candidate_ids=["TP53"], max_records_per_candidate=1)
+    request = DatabaseRetrieveInput(candidate_ids=["TP53"], max_records_per_candidate=1)
     first = retriever.retrieve(request)
     row = first["results"][0]
     assert row["status"] == "matched" and row["records"][0]["url"].startswith("https://")
@@ -168,7 +202,7 @@ def test_mapping_is_shared_between_functional_sources(tmp_path, monkeypatch):
     retriever = DatabaseRetriever(cfg, list(cfg.sources))
     calls = []
     retriever.client.opener = opener_for(calls)
-    assert len(retriever.retrieve(BioRetrieveInput(candidate_ids=["TP53"]))["results"]) == 3
+    assert len(retriever.retrieve(DatabaseRetrieveInput(candidate_ids=["TP53"]))["results"]) == 3
     assert sum("uniprotkb/search" in url for url in calls) == 1
     assert "reviewed:true" in parse_qs(urlsplit(calls[0]).query)["query"][0]
 
@@ -189,7 +223,7 @@ def test_unreviewed_mapping_fallback_is_explicit_and_cached(tmp_path, monkeypatc
 
     retriever = DatabaseRetriever(config(tmp_path, "go"), ["go"])
     retriever.client.opener = opener
-    request = BioRetrieveInput(candidate_ids=["TP53"])
+    request = DatabaseRetrieveInput(candidate_ids=["TP53"])
     assert retriever.retrieve(request)["results"][0]["status"] == "matched"
     assert sum("uniprotkb/search" in url for url in calls) == 2
     retriever.retrieve(request)
@@ -218,7 +252,7 @@ def test_kegg_pathway_names_are_batched_at_ten_ids(tmp_path, monkeypatch):
     retriever = DatabaseRetriever(config(tmp_path, "kegg"), ["kegg"])
     retriever.client.opener = opener
     result = retriever.retrieve(
-        BioRetrieveInput(candidate_ids=["TP53"], max_records_per_candidate=20)
+        DatabaseRetrieveInput(candidate_ids=["TP53"], max_records_per_candidate=20)
     )
     assert len(result["results"][0]["records"]) == 20
     assert sum("/list/" in url for url in calls) == 2
@@ -229,7 +263,7 @@ def test_human_only_sources_reject_other_species_before_mapping(tmp_path, source
     retriever = DatabaseRetriever(config(tmp_path, source, species=10090), [source])
     retriever.client.opener = lambda *a, **k: pytest.fail("unsupported species queried")
     with pytest.raises(RetrievalUnavailable, match="all_requested"):
-        retriever.retrieve(BioRetrieveInput(candidate_ids=["Trp53"]))
+        retriever.retrieve(DatabaseRetrieveInput(candidate_ids=["Trp53"]))
 
 
 def test_go_wrong_taxon_and_hpa_ambiguous_gene_do_not_publish_evidence(tmp_path, monkeypatch):
@@ -253,7 +287,7 @@ def test_go_wrong_taxon_and_hpa_ambiguous_gene_do_not_publish_evidence(tmp_path,
 
         retriever.client.opener = opener
         with pytest.raises(RetrievalUnavailable, match="all_requested"):
-            retriever.retrieve(BioRetrieveInput(candidate_ids=["TP53"]))
+            retriever.retrieve(DatabaseRetrieveInput(candidate_ids=["TP53"]))
 
 
 def test_saved_payload_cannot_diverge_from_raw_response(tmp_path):
@@ -377,6 +411,6 @@ def test_invalid_provider_responses_fail_without_becoming_cached_success(
 
     retriever.client.opener = opener
     with pytest.raises(RetrievalUnavailable, match="all_requested"):
-        retriever.retrieve(BioRetrieveInput(candidate_ids=["TP53"]))
+        retriever.retrieve(DatabaseRetrieveInput(candidate_ids=["TP53"]))
     with retriever.client._connect() as db:
         assert db.execute("SELECT COUNT(*) FROM responses").fetchone()[0] == 1  # Only ID mapping.

@@ -8,7 +8,8 @@ import json
 import math
 import os
 import statistics
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -293,23 +294,14 @@ class AdaptiveVCBudgetLedger:
         )
         os.replace(temporary, self.path)
 
-    def _locked(self):
-        return _LedgerLock(self._lock_path)
-
-
-class _LedgerLock:
-    def __init__(self, path: Path) -> None:
-        self._path = path
-        self._handle = None
-
-    def __enter__(self) -> None:
-        self._handle = self._path.open("a+")
-        fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX)
-
-    def __exit__(self, *_: object) -> None:
-        assert self._handle is not None
-        fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
-        self._handle.close()
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        with self._lock_path.open("a+") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 class AdaptiveVCPredictor:

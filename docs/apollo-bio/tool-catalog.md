@@ -1,6 +1,6 @@
 # Apollo-Bio Tool and Connector Catalog
 
-Last reviewed: 2026-09-03
+Last reviewed: 2026-10-03
 
 This catalog binds Apollo's model-tool contract to a survey of agent frameworks, software, and data connectors. It names each system's surface, call path, and data. It then states which parts Apollo can use. An entry records a candidate, not approval or implementation.
 
@@ -11,6 +11,90 @@ The runtime path remains:
 Apollo runs upstream libraries as fixed, task-bound backends. It does not expose them as MCP servers, artifact stores, launchers, or model-visible Python APIs.
 
 Public tool IDs name biological tasks, not packages. The catalog keeps four decisions apart: task, backend, execution class, and replay profile. A package may add or replace a backend without changing the model request.
+
+## Phase-A execution evidence (2026-10-03)
+
+Tracked by #507 and PR #590; owner: @ZYM66. These results cover the opt-in bundle,
+not registered evaluation grants. `Passed (constructed)` is execution evidence,
+not admission of a biological task or proof of scientific understanding.
+
+Supplemental result: an [experimental local-Codex/remote-Harness check](local-codex-remote-check.md)
+subsequently completed all six real model-issued tool calls in 55.54 seconds.
+It used constructed inputs and an isolated transport prototype. A subsequent registered Pi session using DeepSeek completed all six tools on
+constructed inputs; see [the review validation record](tool-bundle-review-validation.md).
+The captured-task release gate remains separate from model execution.
+
+| Tool execution evidence | Native reference | Actual image | Two-run scientific replay | Captured task | Registered-session model gate |
+| --- | --- | --- | --- | --- | --- |
+| `response_matrix_inspect` | Passed (constructed and captured) | Passed | Passed | Passed (K562) | Passed (GPT-5.6 Sol/Pi; captured) |
+| `feature_lookup` | Passed (constructed and captured) | Passed | Passed | Passed (K562) | Passed (GPT-5.6 Sol/Pi; captured) |
+| `anndata_qc` | Passed (constructed and captured) | Passed | Passed | Passed (K562) | Passed (GPT-5.6 Sol/Pi; captured) |
+| `differential_expression` | Passed (constructed and captured) | Passed | Passed | Passed (K562) | Passed (GPT-5.6 Sol/Pi; captured) |
+| `pathway_enrich` | Passed (constructed and captured, same-run DE) | Passed | Passed | Passed (K562; bound Hallmark profile) | Passed (GPT-5.6 Sol/Pi; captured, same-run DE) |
+| `bio_retrieve` | Passed (constructed and captured) | Passed | Passed | Passed (prepared PubMed snapshot) | Passed (GPT-5.6 Sol/Pi; captured) |
+
+The 2026-10-03 captured-input check passed all six tools, native comparisons and
+two-run replay in 125.88 seconds with DE `top_n=20`; a subsequent default-parameter
+check (`top_n=100`, 12,500 DE rows) passed in 138.93 seconds after aligning the
+analysis result bound with the configured observation budget.
+Its retained K562 matrix has 125 candidates,
+1,008 cells and 2,000 named genes; the original manifest and matrix hashes match.
+The bundle preserves its 49-set Hallmark profile and uses two prepared PubMed
+records for PPIA. The [validation record](tool-bundle-review-validation.md) names
+the current image/config/snapshot digests and model-execution status.
+The registered GPT-5.6 Sol/medium captured model check passed all six tools in
+170.81 seconds, including the default DE request and its pathway artifact handoff.
+
+### Historical constructed-input checks (2026-10-01)
+
+Actual-image checks ran on a rootless Linux deployment at implementation revision
+`6f7270c1`: six tools executed twice, followed by direct NumPy/Scanpy/SciPy reference
+comparisons (numeric `rtol=1e-6`, `atol=1e-8`). The check passed in 34.71 seconds;
+an earlier run passed in 35.41 seconds. Both used explicitly constructed inputs.
+The test retains original observations/receipts/artifacts and writes `checks.json`.
+Reproduce with `tests/examples/bio/test_tool_bundle_real.py` and the instructions in
+[the Bio example README](../../examples/bio/README.md#build-and-verify-without-a-model).
+
+- Analysis image: `sha256:45bafc0c84f13f194b2f8c26520645fc8ec83e767b51f1b49518b27335fa7732`.
+- Retrieval image: `sha256:1280067a8a05cbefec589c00947baeb94143f6a5dd9243e4b468d49275bf442b`.
+- Deployment: isolated Podman 5.8.0, matching crun/conmon, file locking, unchanged
+  networkless sandbox profile. No containers remained after the first acceptance run.
+- A real-model attempt discovered all six MCP tools, but the provider rejected
+  inference because the configured account's credits were exhausted. No scientific
+  tool call ran in that attempt. Alternative authentication was deferred by the user.
+  A later registered DeepSeek/Pi run passed on constructed inputs.
+- At that checkpoint, matching capture inputs had not been established. The
+  2026-10-03 check above supplies captured-input execution evidence through
+  `BIO_TOOL_BUNDLE_CONFIG`.
+
+### Canonical capability-readiness table (2026-10-03)
+
+| Phase / capability | Designation | Implementation / evidence | Release disposition | Owner |
+| --- | --- | --- | --- | --- |
+| A: response_matrix_inspect | Required | #590; `response_matrix.py`; captured/native/replay/model checks above | Execution passed; boundary approval pending | @ZYM66 |
+| A: feature_lookup | Required | #590; `analysis.py`; captured/native/replay/model checks above | Execution passed; boundary approval pending | @ZYM66 |
+| A: anndata_qc | Required | #590; `analysis.py`; captured/native/replay/model checks above | Execution passed; boundary approval pending | @ZYM66 |
+| A: differential_expression | Required | #590; `analysis.py`; captured/native/replay/model checks above | Execution passed; boundary approval pending | @ZYM66 |
+| A: pathway_enrich | Required | #590; `analysis.py`; captured/native/replay/model and same-run DE lineage checks above | Execution passed; reference policy and boundary approval pending | @ZYM66 |
+| A: bio_retrieve | Required | #320 through #590; `retrieval.py`; captured/native/replay/model checks above | Execution passed; source policy and boundary approval pending | @ZYM66 |
+| B: PubMed snapshot acquisition | Required by A retrieval | #320, incorporated by #590; `build_evidence_snapshot.py`; captured two-record snapshot verified | Execution passed; source policy and boundary approval pending | @ZYM66 |
+| B: UniProt, STRING, Open Targets, Reactome, GO, HPA, KEGG online evidence | Optional research source expansion | `database_retrieval.py`, `database_sources.py`, `functional_sources.py`; startup checks, cache/rate/retry tests | Research opt-in only; source and captured-task admission pending; KEGG also requires configured permission | @ZYM66 |
+| B: Identifiers.org, Ensembl/GENCODE, Europe PMC | Deferred | Source-specific task and snapshot contracts required | Ungrantable | @ZYM66 |
+| B: GEO, SRA/ENA, CELLxGENE Census/HCA, OmicsPred, PGS Catalog | Deferred | Metadata/manifest contracts and bounded bulk worker required | Ungrantable | @ZYM66 |
+| B: ClinVar, gnomAD, GWAS Catalog, ChEMBL, PubChem | Deferred | Namespace, units, release, evidence type and source policy required | Ungrantable | @ZYM66 |
+| B: ENCODE, DepMap, GDC/cBioPortal, PRIDE, MetaboLights | Deferred | Pinned study/sample/reference universe required | Ungrantable | @ZYM66 |
+| C: cell_state_embed, cell_state_cluster, marker_genes, gene_set_score, response_similarity | Deferred | Captured axes, fixed recipes, native parity and replay required | Ungrantable | @ZYM66 |
+| D: cell_type_annotate, cell_composition_compare | Deferred | Context-compatible annotation reference and replicate design required | Ungrantable | @ZYM66 |
+| D: trajectory_infer, gene_program_discover, cell_cell_communication, regulatory_network_infer | Deferred | Reviewed roots/priors/references and stability gates required | Ungrantable | @ZYM66 |
+| E: latent_state_encode, scvi_bayes DE | Deferred | Frozen checkpoint, registry, gene/context compatibility and dependency approval required | Ungrantable | @ZYM66 |
+| F: Scrublet; PyDESeq2/DESeq2/edgeR; Pertpy/MAGeCK; scVelo/CellRank; LIANA+/CellPhoneDB/pySCENIC/decoupler; spatial, genomics, protein/docking intake | Deferred | Task-specific child scope, licenses, reference and cost review required | Ungrantable | @ZYM66 |
+| Chemistry: compound_profile, compound_similarity | Optional; outside required A bundle | Existing chemistry adapters and isolated image | Separate task-specific admission | @ZYM66 |
+| Research: hypothesis_loop_v1 | Required independent #507 lane | #486 contract; locked round journal, identity and observation checks still to implement | Not ready | @ZYM66 |
+
+Online research evidence uses `bio_database_retrieve`. The first-release
+`bio_retrieve` contract remains offline and snapshot-bound. Both require explicit
+task bindings and neither belongs to `CORE_BIO_TOOL_IDS`. Registered #474/#483
+evaluation grants remain unchanged.
 
 ## 1. Upstream capability review
 
@@ -335,6 +419,7 @@ A publishable tool call lets replay reconstruct the visible request, bound profi
 | --- | --- | --- | --- |
 | Foundation | prove a VC response is readable and obtain first biological evidence | `response_matrix_inspect`, `feature_lookup`, `anndata_qc`, `differential_expression`, `pathway_enrich` | current `BIO-PR-11/21` scope |
 | Drug chemistry | inspect task-visible structures without response labels | `compound_profile`, `compound_similarity` | current canonical sandbox implementation |
+| Public retrieval | obtain cited published evidence for task-visible candidates | `bio_retrieve` | current canonical sandbox implementation |
 | State structure | reveal response substructure and perturbation similarity | `cell_state_embed`, `cell_state_cluster`, `marker_genes`, `gene_set_score`, `response_similarity` | `BIO-PR-24`, after foundation acceptance |
 | Biological interpretation | turn state structure into cell-level mechanisms | `cell_type_annotate`, `cell_composition_compare`, `trajectory_infer`, `gene_program_discover`, `cell_cell_communication`, `regulatory_network_infer` | `BIO-PR-25`; the task grants tools by need |
 | Probabilistic model | use one pinned scvi-tools model where deterministic analysis is insufficient | `latent_state_encode`, plus a task-bound `scvi_bayes` backend for `differential_expression` | `BIO-PR-23` concrete specialist adapter |
@@ -422,6 +507,7 @@ All request objects reject unknown fields. The `ToolSpec` owns the defaults show
 | `pathway_enrich` | convert DE genes into pathway-level evidence | `differential_expression_artifact_id: str`; `top_n: int = 10` in 1–100 | ordered pathway rows with candidate, direction, score, adjusted p-value, leading-edge genes and dispositions; pathway artifact ref |
 | `compound_profile` | derive label-free chemical evidence for frozen candidates | unique `candidate_ids: list[str]` of length 1–100 | ordered resolved/missing/invalid dispositions plus bounded RDKit descriptors and fixed fingerprint metadata |
 | `compound_similarity` | compare a query compound with frozen references | `query_candidate_id: str`; unique `reference_candidate_ids: list[str]` of length 1–100 | ordered dispositions and Morgan radius-2, 2,048-bit Tanimoto similarities |
+| `bio_retrieve` | obtain bounded, cited public context before choosing or revising perturbations | unique task-visible `candidate_ids: list[str]`; unique `evidence_kinds: list[str]`; `max_records_per_candidate: int = 5` in 1–20 | deterministically ordered cited records plus a `matched|no_match` disposition for every candidate/kind pair, retrieval scores, and bound snapshot/query digests |
 
 Each run binds `differential_expression` to one backend. The first production backend is `scanpy_wilcoxon`. Constructed DE fixtures serve as test inputs, not as another backend. A future `scvi_bayes` binding will use a pinned scvi-tools model. The output records the backend name; the model cannot choose it. `pathway_enrich` binds its measured-gene universe and gene-set snapshot. It cannot derive the universe from returned top-DE rows.
 

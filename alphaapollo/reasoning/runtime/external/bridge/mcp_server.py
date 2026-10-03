@@ -62,11 +62,11 @@ from alphaapollo.common.execution.tools.mcp import build_mcp_server as build_ser
 from alphaapollo.reasoning.runtime.external.bridge.local_tools import (
     build_tool_bridge as _local_tool_bridge,
 )
-from alphaapollo.reasoning.runtime.external.bridge.local_tools import (
-    tool_specs as _tool_specs,
-)
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME as SERVER_NAME,
+)
+from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+    resolve_bridge_tool_specs as _tool_specs,
 )
 
 __all__ = ["SERVER_NAME", "build_server", "main"]
@@ -133,7 +133,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     tool_ids = expand_math_tool_ids(
         tuple(part.strip() for part in args.tools.split(",") if part.strip())
     )
-    specs = _tool_specs(tool_ids)
+    specs = _tool_specs(tool_ids, include_bio=args.environment_socket is not None)
     context = ExecutionContext(
         session_id=args.session_id or f"mcp-bridge-{uuid.uuid4().hex[:12]}",
         timeout_s=args.timeout_s,

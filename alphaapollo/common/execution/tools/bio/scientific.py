@@ -38,10 +38,15 @@ from alphaapollo.common.execution.tools.bio.chemistry_sandbox import (
     BioChemistrySandboxSuite,
 )
 from alphaapollo.common.execution.tools.bio.database_retrieval import (
-    BioRetrieveInput,
+    DatabaseRetrieveInput,
     DatabaseRetriever,
 )
 from alphaapollo.common.execution.tools.bio.evidence import BioSandboxReceipt
+from alphaapollo.common.execution.tools.bio.retrieval import BioRetrieveInput
+from alphaapollo.common.execution.tools.bio.retrieval_sandbox import (
+    RETRIEVAL_TOOL_ID,
+    BioRetrievalSandbox,
+)
 from alphaapollo.common.execution.tools.bio.sandbox import BioToolSandbox
 
 BIO_TOOL_SOURCE = "apollo-bio"
@@ -171,10 +176,10 @@ def _schema(model: type[BaseModel]) -> dict[str, Any]:
 
 _TOOL_DEFINITIONS = (
     (
-        "bio_retrieve",
+        "bio_database_retrieve",
         "Retrieve cited public gene evidence from databases activated by startup checks; "
         "omit sources to query all active databases. Repeated queries reuse cached responses.",
-        BioRetrieveInput,
+        DatabaseRetrieveInput,
     ),
     (
         "state_predict",
@@ -233,6 +238,11 @@ _TOOL_DEFINITIONS = (
         CompoundSimilarityInput,
     ),
     (
+        RETRIEVAL_TOOL_ID,
+        "Retrieve cited public evidence for task-visible candidates from a bound snapshot.",
+        BioRetrieveInput,
+    ),
+    (
         "benchmark_validate",
         "Validate a ranking in a sandbox and return aggregate metrics only.",
         BenchmarkValidateInput,
@@ -255,7 +265,7 @@ BIO_TOOL_IDS = tuple(spec.tool_id for spec in BIO_TOOL_SPECS)
 # Each of these needs a composition-bound profile, reference, or gene set before it can run.
 _TASK_BOUND_TOOL_IDS = frozenset(
     {
-        "bio_retrieve",
+        "bio_database_retrieve",
         "feature_lookup",
         "anndata_qc",
         "differential_expression",
@@ -263,6 +273,7 @@ _TASK_BOUND_TOOL_IDS = frozenset(
         "response_matrix_inspect",
         "compound_profile",
         "compound_similarity",
+        RETRIEVAL_TOOL_ID,
     }
 )
 CORE_BIO_TOOL_IDS = tuple(
@@ -358,6 +369,7 @@ class BioScientificToolExecutor:
         chemistry_sandbox_suite: BioChemistrySandboxSuite | None = None,
         response_matrix_sandbox: BioToolSandbox | None = None,
         database_retriever: DatabaseRetriever | None = None,
+        retrieval_sandbox: BioRetrievalSandbox | None = None,
     ) -> None:
         if not callable(state_predictor) or not callable(benchmark_validator):
             raise TypeError("state_predictor and benchmark_validator must be callable")
@@ -367,8 +379,10 @@ class BioScientificToolExecutor:
         unknown = allowed.difference(BIO_TOOL_IDS)
         if unknown:
             raise ValueError(f"unknown Apollo-Bio tool ids: {sorted(unknown)!r}")
-        if ("bio_retrieve" in allowed) != (database_retriever is not None):
-            raise ValueError("bio_retrieve requires exactly one task-bound database retriever")
+        if ("bio_database_retrieve" in allowed) != (database_retriever is not None):
+            raise ValueError(
+                "bio_database_retrieve requires exactly one task-bound database retriever"
+            )
         enabled_analysis = allowed.intersection(ANALYSIS_TOOL_IDS)
         if enabled_analysis and analysis_sandbox_suite is None:
             raise ValueError(f"{sorted(enabled_analysis)!r} require an analysis sandbox suite")
@@ -390,6 +404,10 @@ class BioScientificToolExecutor:
                 raise ValueError("response_matrix_sandbox has the wrong tool binding")
             if "response_matrix_inspect" not in allowed:
                 raise ValueError("response_matrix_sandbox was supplied but the tool is not allowed")
+        if RETRIEVAL_TOOL_ID in allowed and retrieval_sandbox is None:
+            raise ValueError(f"{RETRIEVAL_TOOL_ID} requires a task-bound retrieval sandbox")
+        if retrieval_sandbox is not None and RETRIEVAL_TOOL_ID not in allowed:
+            raise ValueError("a retrieval sandbox was supplied but the tool is not allowed")
         if "state_predict" in allowed and state_basal_artifact is None:
             raise ValueError("state_predict requires a composition-bound basal artifact")
         if state_basal_artifact is not None and "state_predict" not in allowed:
@@ -412,6 +430,7 @@ class BioScientificToolExecutor:
         self._analysis_sandboxes = analysis_sandbox_suite
         self._chemistry_sandboxes = chemistry_sandbox_suite
         self._response_matrix_sandbox = response_matrix_sandbox
+        self._retrieval_sandbox = retrieval_sandbox
         self._allowed = allowed
         self._frozen_candidates = frozenset(candidates)
         self._refs: dict[str, ArtifactRef] = {}
@@ -450,8 +469,8 @@ class BioScientificToolExecutor:
             return self._error(request, "invalid_arguments", exit_code=2)
 
         try:
-            if request.tool_id == "bio_retrieve":
-                parsed = BioRetrieveInput.model_validate(arguments)
+            if request.tool_id == "bio_database_retrieve":
+                parsed = DatabaseRetrieveInput.model_validate(arguments)
                 if not set(parsed.candidate_ids).issubset(self._frozen_candidates):
                     raise ValueError("retrieval candidates must belong to the frozen task")
                 data = self._database_retriever.retrieve(parsed)
@@ -483,6 +502,8 @@ class BioScientificToolExecutor:
                 return self._compound_profile(request, context, arguments)
             if request.tool_id == "compound_similarity":
                 return self._compound_similarity(request, context, arguments)
+            if request.tool_id == RETRIEVAL_TOOL_ID:
+                return self._bio_retrieve(request, context, arguments)
             if request.tool_id == "response_matrix_inspect":
                 return self._response_matrix_inspect(request, context, arguments)
             return self._benchmark_validate(request, context, arguments)
@@ -955,6 +976,82 @@ class BioScientificToolExecutor:
             kind="pathway_evidence",
             revision_field="gene_set_revision",
         )
+
+    def _bio_retrieve(
+        self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
+    ) -> ToolResponse:
+        parsed = BioRetrieveInput.model_validate(arguments)
+        if not set(parsed.candidate_ids).issubset(self._frozen_candidates):
+            raise ValueError("candidate id is outside the frozen vocabulary")
+        sandbox = self._retrieval_sandbox
+        if sandbox is None:  # guarded at construction
+            raise RuntimeError("retrieval sandbox is unavailable")
+
+        response = sandbox.execute(
+            request=request,
+            context=context,
+            model_arguments={
+                "candidate_ids": list(parsed.candidate_ids),
+                "evidence_kinds": list(parsed.evidence_kinds),
+                "max_records_per_candidate": parsed.max_records_per_candidate,
+            },
+        )
+        if response.exit_code != 0:
+            return response
+        body = json.loads(response.stdout)
+        result = body.get("result")
+        if not isinstance(result, Mapping):
+            raise ValueError("retrieval sandbox response has no typed result")
+        expected_binding = {
+            "provider": sandbox.provider,
+            "snapshot_revision": sandbox.snapshot_revision,
+            "snapshot_digest": sandbox.snapshot_artifact.hash,
+            "query_digest": sandbox.query_digest,
+            "max_records_per_candidate": parsed.max_records_per_candidate,
+        }
+        if any(result.get(key) != value for key, value in expected_binding.items()):
+            return self._error(request, "backend_failure", exit_code=1)
+        _ensure_no_host_paths(result, path=f"$.{RETRIEVAL_TOOL_ID}")
+        try:
+            self._require_retrieval_coverage(
+                result,
+                candidate_ids=tuple(parsed.candidate_ids),
+                evidence_kinds=tuple(parsed.evidence_kinds),
+            )
+        except ValueError:
+            return self._error(request, "backend_failure", exit_code=1)
+        receipt = BioSandboxReceipt.model_validate(body.get("sandbox_receipt"))
+        evidence_id = body.get("evidence_artifact_id")
+        evidence_ref = next((ref for ref in response.artifacts if ref.id == evidence_id), None)
+        if evidence_ref is None:
+            raise ValueError("retrieval sandbox response omitted its evidence artifact")
+        return self._store_result(
+            request,
+            context,
+            kind="retrieval_evidence",
+            revision=result["ranking_revision"],
+            input_ids=(sandbox.snapshot_artifact.id,),
+            data=result,
+            additional_artifacts=(evidence_ref,),
+            sandbox_receipt=receipt,
+        )
+
+    @staticmethod
+    def _require_retrieval_coverage(
+        result: Mapping[str, Any],
+        *,
+        candidate_ids: Sequence[str],
+        evidence_kinds: Sequence[str],
+    ) -> None:
+        reported = {
+            (row["candidate_id"], row["evidence_kind"]) for row in result["candidate_dispositions"]
+        }
+        if reported != {
+            (candidate_id, kind) for candidate_id in candidate_ids for kind in evidence_kinds
+        }:
+            raise ValueError("retrieval must disposition every requested candidate and kind")
+        if any(row["candidate_id"] not in set(candidate_ids) for row in result["rows"]):
+            raise ValueError("retrieval returned a candidate the model did not request")
 
     def _benchmark_validate(
         self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel

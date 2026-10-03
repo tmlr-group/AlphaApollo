@@ -19,7 +19,7 @@ ANALYSIS_TOOLS = frozenset(
     }
 )
 ADAPTIVE_TOOLS = ANALYSIS_TOOLS | {
-    "bio_retrieve",
+    "bio_database_retrieve",
     "state_predict",
     "artifact_get",
     "response_analyze",
@@ -47,8 +47,10 @@ def validate_adaptive_tools(
     tool_ids, analysis: AnalysisToolConfig | None, retrieval: DatabaseRetrievalConfig | None = None
 ) -> None:
     selected = set(tool_ids)
-    if ("bio_retrieve" in selected) != (retrieval is not None):
-        raise ValueError("retrieval binding is required exactly when bio_retrieve is selected")
+    if ("bio_database_retrieve" in selected) != (retrieval is not None):
+        raise ValueError(
+            "retrieval binding is required exactly when bio_database_retrieve is selected"
+        )
     if "state_predict" not in selected or not selected.issubset(ADAPTIVE_TOOLS):
         raise ValueError(
             "adaptive tools must include state_predict and only supported analysis tools"

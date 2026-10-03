@@ -19,7 +19,7 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -164,7 +164,7 @@ class AnonymousAcquisitionConfig:
 
 
 def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _sha256(path: Path) -> str:
@@ -294,7 +294,7 @@ def _inspect_assets(asset_dir: Path) -> tuple[list[dict[str, object]], list[str]
             stat = path.stat()
             actual_bytes = stat.st_size
             record["actual_bytes"] = actual_bytes
-            record["acquired_at"] = datetime.fromtimestamp(stat.st_mtime, UTC).isoformat()
+            record["acquired_at"] = datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat()
             if actual_bytes == official.bytes:
                 record["sha256"] = _sha256(path)
             else:
@@ -350,7 +350,9 @@ def _inspect_gcloud_archive(
     if archive.is_file():
         record["actual_bytes"] = archive.stat().st_size
         record["sha256"] = _sha256(archive)
-        record["acquired_at"] = datetime.fromtimestamp(archive.stat().st_mtime, UTC).isoformat()
+        record["acquired_at"] = datetime.fromtimestamp(
+            archive.stat().st_mtime, timezone.utc
+        ).isoformat()
         record["verified"] = (
             record["actual_bytes"] == GCLOUD_ARCHIVE_BYTES
             and record["sha256"] == GCLOUD_ARCHIVE_SHA256
@@ -386,7 +388,9 @@ def _inspect_cell_eval_archive(run_dir: Path) -> dict[str, object]:
     if archive.is_file():
         record["actual_bytes"] = archive.stat().st_size
         record["sha256"] = _sha256(archive)
-        record["acquired_at"] = datetime.fromtimestamp(archive.stat().st_mtime, UTC).isoformat()
+        record["acquired_at"] = datetime.fromtimestamp(
+            archive.stat().st_mtime, timezone.utc
+        ).isoformat()
         record["verified"] = (
             record["actual_bytes"] == CELL_EVAL_SOURCE_ARCHIVE_BYTES
             and record["sha256"] == CELL_EVAL_SOURCE_ARCHIVE_SHA256

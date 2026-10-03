@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -38,6 +40,20 @@ def _ledger(tmp_path, *, total: int = 32, per_candidate: int = 16):
     )
     ledger.initialize()
     return ledger
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_ledger_lock_is_exclusive_and_released_on_exit(tmp_path, fail) -> None:
+    ledger = _ledger(tmp_path)
+    with ledger._lock_path.open("a+") as probe:
+        with pytest.raises(ValueError, match="locked operation failed") if fail else nullcontext():
+            with ledger._locked():
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if fail:
+                    raise ValueError("locked operation failed")
+        fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(probe.fileno(), fcntl.LOCK_UN)
 
 
 def test_ledger_accumulates_seeded_effect_evidence_and_cells(tmp_path) -> None:

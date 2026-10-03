@@ -47,6 +47,14 @@ def test_train_only_serialized_mapping_matches_estimator(tmp_path, sparse):
         )
 
     model, train_ids, _ = fit(benchmark)
+    assert model.feature_names_in_.tolist() == matrix.var_names.tolist()
+    with pytest.raises(ValueError, match="training gene axis"):
+        freeze_mapping(
+            model,
+            feature_ids=list(reversed(matrix.var_names)),
+            phenotype="target",
+            train_ids=train_ids,
+        )
     frozen = freeze_mapping(
         model, feature_ids=matrix.var_names, phenotype="target", train_ids=train_ids
     )
@@ -57,7 +65,11 @@ def test_train_only_serialized_mapping_matches_estimator(tmp_path, sparse):
     )
     assert "held" not in train_ids
     scores = score_matrix(path, frozen, ("A", "B", "C", "D", "held"), control="control")
-    np.testing.assert_allclose(list(scores.values()), model.predict(x[1:]), atol=1e-12)
+    np.testing.assert_allclose(
+        list(scores.values()),
+        model.predict(pd.DataFrame(x[1:], columns=matrix.var_names)),
+        atol=1e-12,
+    )
     assert scores["A"] > 0 > scores["D"]
     frozen["feature_ids"] = list(reversed(frozen["feature_ids"]))
     with pytest.raises(ValueError, match="gene axis"):

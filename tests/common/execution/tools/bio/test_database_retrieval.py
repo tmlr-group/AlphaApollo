@@ -12,8 +12,8 @@ import pytest
 from alphaapollo.common.execution.tools.bio import database_retrieval as retrieval
 from alphaapollo.common.execution.tools.bio import scientific
 from alphaapollo.common.execution.tools.bio.database_retrieval import (
-    BioRetrieveInput,
     DatabaseRetrievalConfig,
+    DatabaseRetrieveInput,
     DatabaseRetriever,
     preflight_databases,
 )
@@ -37,6 +37,23 @@ def config(tmp_path, **overrides):
             **overrides,
         }
     )
+
+
+def test_offline_and_live_retrieval_have_distinct_strict_contracts():
+    from pydantic import ValidationError
+
+    from alphaapollo.common.execution.tools.bio.retrieval import BioRetrieveInput
+
+    assert BioRetrieveInput(candidate_ids=["TP53"], evidence_kinds=["gene"])
+    assert DatabaseRetrieveInput(candidate_ids=["TP53"], sources=["uniprot"])
+    with pytest.raises(ValidationError):
+        BioRetrieveInput(candidate_ids=["TP53"], sources=["uniprot"])
+    with pytest.raises(ValidationError):
+        DatabaseRetrieveInput(candidate_ids=["TP53"], evidence_kinds=["gene"])
+    assert {"bio_retrieve", "bio_database_retrieve"}.isdisjoint(scientific.CORE_BIO_TOOL_IDS)
+    catalog = scientific.bio_tool_catalog()
+    assert "evidence_kinds" in catalog.get("bio_retrieve").parameters["properties"]
+    assert "sources" in catalog.get("bio_database_retrieve").parameters["properties"]
 
 
 def valid(payload):
@@ -167,12 +184,12 @@ def test_partial_provider_failure_stays_visible_and_is_distinct_from_no_match(
 
     monkeypatch.setattr(retrieval, "query_database", query)
     retriever = DatabaseRetriever(config(tmp_path), ["pubmed", "uniprot"])
-    result = retriever.retrieve(BioRetrieveInput(candidate_ids=["TP53"]))
+    result = retriever.retrieve(DatabaseRetrieveInput(candidate_ids=["TP53"]))
     assert [row["status"] for row in result["results"]] == ["unavailable", "no_match"]
     with pytest.raises(ValueError, match="not active"):
-        retriever.retrieve(BioRetrieveInput(candidate_ids=["TP53"], sources=["string"]))
+        retriever.retrieve(DatabaseRetrieveInput(candidate_ids=["TP53"], sources=["string"]))
     with pytest.raises(ValueError, match="unique gene identifiers"):
-        retriever.retrieve(BioRetrieveInput(candidate_ids=["TP53 AND cancer"]))
+        retriever.retrieve(DatabaseRetrieveInput(candidate_ids=["TP53 AND cancer"]))
 
 
 def test_all_provider_failure_raises_and_catalog_declares_retrieval(tmp_path, monkeypatch):
@@ -182,7 +199,7 @@ def test_all_provider_failure_raises_and_catalog_declares_retrieval(tmp_path, mo
     monkeypatch.setattr(retrieval, "query_database", query)
     retriever = DatabaseRetriever(config(tmp_path), ["pubmed"])
     with pytest.raises(RetrievalUnavailable, match="all_requested"):
-        retriever.retrieve(BioRetrieveInput(candidate_ids=["TP53"]))
+        retriever.retrieve(DatabaseRetrieveInput(candidate_ids=["TP53"]))
     scientific.bio_tool_catalog()
 
 
@@ -210,14 +227,14 @@ def test_model_retrieval_is_task_bound_and_artifact_backed(tmp_path, monkeypatch
         state_revision="unused",
         benchmark_revision="unused",
         frozen_candidate_ids=["TP53"],
-        allowed_tool_ids=["bio_retrieve"],
+        allowed_tool_ids=["bio_database_retrieve"],
         database_retriever=DatabaseRetriever(config(tmp_path), ["uniprot"]),
     )
     context = ExecutionContext(session_id="retrieval-test", branch_id="main")
     response = executor.execute(
         ToolRequest(
             call_id="public-query",
-            tool_id="bio_retrieve",
+            tool_id="bio_database_retrieve",
             source="model",
             arguments={"candidate_ids": ["TP53"]},
         ),
@@ -229,7 +246,7 @@ def test_model_retrieval_is_task_bound_and_artifact_backed(tmp_path, monkeypatch
     rejected = executor.execute(
         ToolRequest(
             call_id="foreign-query",
-            tool_id="bio_retrieve",
+            tool_id="bio_database_retrieve",
             source="model",
             arguments={"candidate_ids": ["OTHER"]},
         ),

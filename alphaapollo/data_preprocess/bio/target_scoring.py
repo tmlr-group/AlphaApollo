@@ -28,6 +28,7 @@ def fit_train_mapping(
     """Fit the existing StandardScaler/RidgeCV recipe using only TRAIN targets."""
     import anndata as ad
     import numpy as np
+    import pandas as pd
     from sklearn.linear_model import RidgeCV
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
@@ -57,8 +58,9 @@ def fit_train_mapping(
     y = train["mean_diff"].to_numpy(float)
     if not np.isfinite(x).all() or not np.isfinite(y).all():
         raise ValueError("training features and targets must be finite")
-    model = make_pipeline(StandardScaler(), RidgeCV(alphas=list(alphas))).fit(x, y)
-    return model, ids, float(model.score(x, y))
+    features = pd.DataFrame(x, columns=training_matrix.var_names)
+    model = make_pipeline(StandardScaler(), RidgeCV(alphas=list(alphas))).fit(features, y)
+    return model, ids, float(model.score(features, y))
 
 
 def freeze_mapping(
@@ -66,6 +68,8 @@ def freeze_mapping(
 ) -> dict[str, Any]:
     """Export numeric coefficients instead of loading executable estimator pickles."""
     scaler, ridge = model.steps[0][1], model.steps[1][1]
+    if list(feature_ids) != list(model.feature_names_in_):
+        raise ValueError("mapping gene axis does not match the training gene axis")
     coefficient = ridge.coef_ / scaler.scale_
     if len(coefficient) != len(feature_ids):
         raise ValueError("mapping feature axis size mismatch")

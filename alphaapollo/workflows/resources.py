@@ -33,7 +33,10 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.environment.base import EnvironmentInitResult, EnvironmentTransition
-from alphaapollo.reasoning.runtime.external_agent_runtime import FINAL_RESPONSE_MODES
+from alphaapollo.reasoning.runtime.external_agent_runtime import (
+    FINAL_RESPONSE_MODES,
+    ExternalAgentRuntime,
+)
 from alphaapollo.workflows._resources import environment as environment_resources
 from alphaapollo.workflows._resources import lifecycle as lifecycle_resources
 from alphaapollo.workflows._resources import runtime as runtime_resources
@@ -50,7 +53,63 @@ from alphaapollo.workflows.config import (
 )
 from alphaapollo.workflows.records import Workflow
 
-__all__ = ["ExecutionResources", "compose_resources", "validate_composition_config"]
+__all__ = [
+    "ExecutionResources",
+    "compose_resources",
+    "validate_composition_config",
+    "validate_external_runtime_config",
+    "compose_external_runtime",
+]
+
+
+def validate_external_runtime_config(
+    resource: ResourceConfig, *, tool_ids: Sequence[str] = (), environment_backed: bool = False
+) -> None:
+    """Probe the standalone session contract before a coordinator acquires data."""
+    where = "external runtime"
+    if resource.type != "external":
+        raise ConfigError("compose_external_runtime requires type 'external'")
+    runtime_resources._validate_external_runtime_resource(resource, where=where)
+    options = _thaw_json(resource.options)
+    if options.get("tools"):
+        raise ConfigError("catalog tools require compose_resources")
+    if tool_ids and not environment_backed:
+        raise ConfigError("standalone tool grants require an Environment factory")
+    if isinstance(tool_ids, (str, bytes)) or len(set(tool_ids)) != len(tool_ids):
+        raise ConfigError("tool_ids must be a sequence of unique names")
+    if any(not isinstance(tool, str) or not tool.strip() for tool in tool_ids):
+        raise ConfigError("tool_ids must contain nonblank names")
+    if tool_ids:
+        from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+            resolve_bridge_tool_specs,
+        )
+
+        try:
+            resolve_bridge_tool_specs(tool_ids, include_bio=environment_backed)
+        except KeyError as exc:
+            raise ConfigError("unknown tool in external Environment grants") from exc
+    session = runtime_resources._external_session_options(
+        resource, tool_ids, where=where, environment_backed=environment_backed
+    )
+    runtime_resources._probe_external_session(options["agent"], session, where=where)
+
+
+def compose_external_runtime(
+    resource: ResourceConfig, *, tool_ids: Sequence[str] = (), environment_factory: Any = None
+) -> ExternalAgentRuntime:
+    """Build a standalone runtime; its caller owns cleanup and MCP tool policy."""
+    if environment_factory is not None and not callable(environment_factory):
+        raise TypeError("environment_factory must be callable")
+    validate_external_runtime_config(
+        resource, tool_ids=tool_ids, environment_backed=environment_factory is not None
+    )
+    return runtime_resources._build_external_runtime(
+        resource,
+        _thaw_json(resource.options),
+        tool_ids,
+        environment_factory=environment_factory,
+        where="external runtime",
+    )
 
 
 # ---- Math task adaptation -------------------------------------------------

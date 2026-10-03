@@ -8,7 +8,7 @@ out of Git.
 
 ### Public database retrieval
 
-The Gene Discovery YAML grants `bio_retrieve` and configures its sources under
+The Gene Discovery YAML grants `bio_database_retrieve` and configures its sources under
 `retrieval`. Before preparing STATE inputs or starting the Agent, the coordinator
 executes a real TP53 query against each enabled source and writes
 `database-preflight.json`. The Agent receives only the activated sources. If all
@@ -17,7 +17,7 @@ the source-specific reasons in the preflight report.
 
 ```yaml
 experiment:
-  tools: [state_predict, artifact_get, response_analyze, effect_to_hit_rank, bio_retrieve]
+  tools: [state_predict, artifact_get, response_analyze, effect_to_hit_rank, bio_database_retrieve]
 retrieval:
   cache_dir: ../../../runs/bio/database-cache
   mode: live
@@ -477,3 +477,144 @@ new perturbation and reruns VC each round, and it is not a PerturbHD leaderboard
 claims require the frozen official task units, checkpoint-leakage audit, pinned
 evaluator reproduction, and registered baselines documented in
 `docs/apollo-bio/plan.md`.
+
+`bio_retrieve` reads a staged JSONL snapshot rather than a predicted matrix, so it
+ships in its own slim image instead of the STATE-derived one. That image needs no
+STATE base and is built independently:
+
+```bash
+bash examples/bio/build_retrieval_image.sh
+```
+
+The result is `localhost/alphaapollo-bio-retrieval:v1`; set `BIO_RETRIEVAL_IMAGE_TAG`
+to change it. Pass the printed `name@sha256:<digest>` reference to
+`create_retrieval_sandbox`, which rejects mutable tags. Prepare the snapshot it reads
+with `python -m alphaapollo.data_preprocess.bio.build_evidence_snapshot`; that step
+reaches the network once during preparation and never at Agent time.
+
+The snapshot format requires at least one record. If acquisition returns zero records,
+the preparation CLI exits 2 with `empty_capture_unsupported` on stderr and leaves the
+output files unchanged. An absent candidate/kind in a nonempty snapshot remains
+`no_match`; provider failures do not use either outcome.
+The builder returns PubMed bibliographic metadata, not abstracts or full text.
+Malformed identifiers, failed summaries, and invalid snapshot field types are errors,
+not evidence. The broader six-tool integration is tracked separately in #507.
+
+For real-image acceptance, set `BIO_RETRIEVAL_IMAGE` to the built digest reference
+and run `python -m pytest -q tests/common/execution/tools/bio/test_retrieval.py`.
+This includes two native-content comparisons and three corrupt-capture cases.
+
+On the tested Ubuntu 22.04 rootless deployment, system Podman 3.4.4 lacks the
+container `ImageDigest` inspection field used by the shared backend. An isolated
+Podman 5.8.0 installation supplies that interface. Its shared-memory locking path
+stalled during exec cleanup on that host; a fresh isolated store using
+`[engine] lock_type = "file"` in a scoped `CONTAINERS_CONF` resolved the stall.
+The tested configuration uses `cgroup_manager = "cgroupfs"`, `events_logger = "file"`,
+and the matching distribution's crun/conmon binaries. It retains the canonical
+no-network, capability, memory, and process limits; no timeout increase is needed.
+Use separate storage/runroot/tmp directories for such a deployment test. Do not
+switch an existing store's lock type without following the
+[Podman configuration instructions](https://github.com/containers/common/blob/main/docs/containers.conf.5.md)
+or change the shared system installation for this test.
+
+
+## Scientific tool bundle (#507, in development)
+
+`python -m examples.bio.tool_bundle_smoke --check-config bundle.yaml` validates
+the separate engineering composition's grants and captured artifact digests.
+It reports `configuration_validated` with `runtime_acceptance: not_run`; this
+does not launch an Agent or certify the six tools. Configuration lives in
+`tool_bundle_config.py`; existing experiment defaults and scored grants are unchanged.
+`tool_bundle_runtime.run_tool_bundle_episode` composes the selected phase-A tools
+through `ExternalAgentRuntime` and a task-local canonical Bio Environment. The
+runtime owns the socket; the child does not construct another Bio executor. It
+returns the canonical `AgentResult` and retains artifact bytes under the run root.
+The function requires a new run directory and a registered external session.
+`run_retrieval_episode` remains an alias for callers of the earlier draft.
+Foundation bindings supply both a captured `response_manifest` and a
+`response_matrix` (each with `path` and `digest`). The manifest must name the
+matrix's content ID and preserve the configured candidate order/count. The
+existing analysis suite also requires a captured `pathway_profile`, even for
+a subset of its operations. Matrix decoding remains inside the sandbox.
+The initial AgentTask receives the validated manifest ID and candidate IDs;
+enrichment receives the DE artifact ID returned by the preceding tool call.
+
+The bundle declares a bounded observation-stream budget (default 2 MiB) so typed
+scientific JSON can reach the model intact. Other Environments retain their 1 KiB
+default. Socket/Environment tests use a backend double and a test session; they
+are not real-model acceptance evidence. Six-tool socket tests cover the chained
+DE-to-enrichment call, foreign DE refusal, forged endpoint credentials, and
+post-termination refusal before another backend call. Constructed-input native,
+actual-image, replay and registered DeepSeek/Pi checks are recorded in
+[the review validation record](../../docs/apollo-bio/tool-bundle-review-validation.md).
+Captured-task admission remains pending.
+Retrieval reuses the source commits from #320; neither PR is merged by this integration.
+
+### Build and verify without a model
+
+The optional analysis image packages the existing five fixed foundation operations
+without a STATE checkpoint. It uses the same operation bindings and interpreter
+path; it does not grant inference or change the VC image. Both builders accept
+`PODMAN_BIN` for an isolated rootless deployment.
+
+```bash
+bash examples/bio/build_analysis_image.sh
+bash examples/bio/build_retrieval_image.sh
+```
+
+Copy `configs/tool_bundle_smoke.yaml` to an operator-owned location and replace
+every placeholder using approved input identities and the printed image digests.
+Paths resolve from that YAML's directory. The manifest must already reference
+the matrix's bare SHA-256 content ID; the importer does not rewrite it. The pathway
+JSON follows `PathwayEnrichmentProfile.to_payload()`. Use `input_origin: constructed`
+for manufactured test inputs; a successful run does not promote them to captures.
+
+```bash
+python -m examples.bio.tool_bundle_smoke --check-config /path/to/bundle.yaml
+python -m examples.bio.tool_bundle_smoke \
+  --check-tools /path/to/bundle.yaml --run-dir /path/to/new-check-directory
+```
+
+`--check-tools` requires all six tools. It runs the fixed chain twice through
+runtime-owned sockets, with new transport IDs and separate artifact stores.
+It retains original observations and artifacts in `replay-0` and `replay-1` and
+writes `checks.json` only after exact scientific replay passes. The comparison
+retains domain data, image/policy/output digests, envelope kind/revision/source,
+coverage and input lineage. Generated DE wrapper IDs are replaced in the comparison
+by the verified parent's scientific digest, never in the original evidence.
+Malformed input, backend failure or changed science exits 2; an existing output
+directory is not reused. This mode reports `model_acceptance: not_run`.
+
+The opt-in `tests/examples/bio/test_tool_bundle_real.py` also compares results with
+direct NumPy/Scanpy/SciPy calculations, using `rtol=1e-6` and `atol=1e-8` for numeric
+values. Set `BIO_BUNDLE_ANALYSIS_IMAGE` and `BIO_BUNDLE_RETRIEVAL_IMAGE` to digest
+references. It uses constructed inputs by default. Set `BIO_TOOL_BUNDLE_CONFIG`
+to validate approved captured inputs instead; never substitute protected outcomes.
+
+### Model execution is a separate gate
+
+Only the following explicit mode launches a model. Obtain permission to use the
+configured model account and captured inputs before running it:
+
+```bash
+python -m examples.bio.tool_bundle_smoke \
+  --run-model /path/to/bundle.yaml --run-dir /path/to/new-model-directory \
+  --agent claude_code --model <model-id> --prompt-file /path/to/task-prompt.txt
+```
+
+Supported sessions use the canonical exclusive Environment mode: `claude_code`,
+`pi`, or `codex_via_pi`. Native Codex execution is not accepted because that adapter
+cannot disable every native tool. The composition resolves MCP discovery and native
+tool isolation through the existing Workflow resource owner. It retains the full
+Agent trajectory with `IncrementalWorkflowRecorder` under `trajectory/`. A final
+answer without successful calls to every selected tool returns an incomplete status,
+not a model-execution pass. No command here claims scientific understanding or
+automatically changes the capability-readiness table. When one model reply contains
+several calls, acceptance checks each retained Environment step, including its
+model-visible JSON; the last call does not stand in for the earlier calls.
+
+For DeepSeek through Pi, register the provider using Pi's supported model configuration
+and select it with `--agent pi --model <provider>/<model>`. Keep authentication in
+the process environment. Pi model files use an environment reference such as
+`"apiKey": "$OPENAI_API_KEY"`, never the literal key or a bare variable name.
+The tool-bundle CLI does not implicitly load `.env`.

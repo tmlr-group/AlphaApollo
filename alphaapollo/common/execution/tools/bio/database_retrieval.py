@@ -85,7 +85,7 @@ class DatabaseRetrievalConfig(BaseModel):
         )
 
 
-class BioRetrieveInput(BaseModel):
+class DatabaseRetrieveInput(BaseModel):
     model_config = _STRICT
     candidate_ids: list[str] = Field(min_length=1, max_length=20)
     sources: list[DatabaseName] = Field(default_factory=list)
@@ -150,7 +150,7 @@ class DatabaseRetriever:
         self.active_sources = tuple(active_sources)
         self.client = config.client()
 
-    def retrieve(self, request: BioRetrieveInput) -> dict:
+    def retrieve(self, request: DatabaseRetrieveInput) -> dict:
         if len(request.candidate_ids) != len(set(request.candidate_ids)) or any(
             not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", gene)
             for gene in request.candidate_ids

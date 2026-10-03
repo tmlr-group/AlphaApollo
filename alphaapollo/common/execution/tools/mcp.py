@@ -13,6 +13,7 @@ import anyio
 from mcp import types
 from mcp.server.lowlevel import Server
 
+from alphaapollo.common.environment.default.bridge import ToolBridgeResult
 from alphaapollo.common.environment.default.environment import ToolBridge
 from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
 from alphaapollo.common.execution.tools.base import (
@@ -135,7 +136,12 @@ def build_mcp_server(
         result = await _dispatch_in_worker(
             server.request_context.lifespan_context, bridge, action, context
         )
-        payload = result.observation_payload(max_stream_bytes=max_stream_bytes)
+        # Remote environments own their already-projected observation payload.
+        payload = (
+            result.observation_payload(max_stream_bytes=max_stream_bytes)
+            if isinstance(result, ToolBridgeResult)
+            else result.observation_payload()
+        )
         guidance = (
             _failure_guidance(payload, tool_id, guidance_by_id)
             if tool_result_feedback == "guided"

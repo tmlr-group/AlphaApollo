@@ -225,13 +225,15 @@ def load_gene_discovery_evidence(
 
     live = ad.read_h5ad(prepared.state_output, backed="r")
     try:
+        if live.var_names.tolist() != calibration.feature_names_in_.tolist():
+            raise ValueError("prediction gene axis does not match the training gene axis")
         live_labels = live.obs["gene"].astype(str).to_numpy()
         live_means = _mean_by_label(live, live_labels)
     finally:
         live.file.close()
     live_control = live_means[CONTROL]
     live_x = np.stack([live_means[gene] - live_control for gene in candidates])
-    predicted = calibration.predict(live_x)
+    predicted = calibration.predict(pd.DataFrame(live_x, columns=calibration.feature_names_in_))
     effects = {gene: float(value) for gene, value in zip(candidates, predicted, strict=True)}
     return PreparedGeneDiscovery(
         candidates=candidates,

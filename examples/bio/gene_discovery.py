@@ -342,7 +342,7 @@ def run_gene_discovery(
     if retrieval is not None:
         database_report = preflight_databases(retrieval, paths.run_dir / "database-preflight.json")
         if not database_report["active_sources"]:
-            tool_ids = tuple(tool for tool in tool_ids if tool != "bio_retrieve")
+            tool_ids = tuple(tool for tool in tool_ids if tool != "bio_database_retrieve")
             retrieval = None
     prepared_inputs = prepare_gene_discovery_inputs(
         paths,

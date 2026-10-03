@@ -22,14 +22,14 @@ REPO = Path(__file__).resolve().parents[3]
 
 def test_database_config_is_resolved_and_requires_a_tool_grant(tmp_path):
     raw = _run_mapping(tmp_path)
-    raw["experiment"]["tools"].append("bio_retrieve")
+    raw["experiment"]["tools"].append("bio_database_retrieve")
     raw["retrieval"] = {"cache_dir": "shared-database-cache", "sources": {"uniprot": {}}}
     config = GeneDiscoveryRunConfig.from_mapping(
         raw, source=tmp_path / "recipe.yaml", validate_inputs=False
     )
     assert config.retrieval.cache_dir == str(tmp_path / "shared-database-cache")
     assert config.to_mapping()["retrieval"]["sources"]["uniprot"]["enabled"] is True
-    raw["experiment"]["tools"].remove("bio_retrieve")
+    raw["experiment"]["tools"].remove("bio_database_retrieve")
     with pytest.raises(ValueError, match="retrieval binding"):
         GeneDiscoveryRunConfig.from_mapping(
             raw, source=tmp_path / "recipe.yaml", validate_inputs=False
@@ -38,7 +38,7 @@ def test_database_config_is_resolved_and_requires_a_tool_grant(tmp_path):
 
 def test_functional_database_config_round_trips_license_and_replay_mode(tmp_path):
     raw = _run_mapping(tmp_path)
-    raw["experiment"]["tools"].append("bio_retrieve")
+    raw["experiment"]["tools"].append("bio_database_retrieve")
     raw["retrieval"] = {
         "cache_dir": "captured-cache",
         "mode": "replay",
@@ -65,7 +65,7 @@ def test_startup_preflight_precedes_preparation_and_removes_unusable_retrieval(
     from examples.bio import gene_discovery
 
     raw = _run_mapping(tmp_path)
-    raw["experiment"]["tools"].append("bio_retrieve")
+    raw["experiment"]["tools"].append("bio_database_retrieve")
     raw["retrieval"] = {"cache_dir": "cache", "sources": {"uniprot": {"enabled": False}}}
     cfg = GeneDiscoveryRunConfig.from_mapping(
         raw, source=tmp_path / "recipe.yaml", validate_inputs=False
@@ -77,7 +77,7 @@ def test_startup_preflight_precedes_preparation_and_removes_unusable_retrieval(
         return object()
 
     def adaptive(*args, **kwargs):
-        assert "bio_retrieve" not in kwargs["tool_ids"]
+        assert "bio_database_retrieve" not in kwargs["tool_ids"]
         assert kwargs["retrieval"] is None
         assert kwargs["database_report"]["active_sources"] == []
         return cfg.inputs.run_dir / "demo_run.json"

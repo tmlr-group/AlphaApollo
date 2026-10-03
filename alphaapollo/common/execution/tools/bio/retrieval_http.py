@@ -63,8 +63,9 @@ class RetrievalHttpClient:
         refresh: bool = False,
         validate: Callable[[Any], None],
         response_format: Literal["json", "text"] = "json",
+        not_found_is_empty: bool = False,
     ) -> dict[str, Any]:
-        """Cache only successfully decoded, provider-validated public responses."""
+        """Cache validated responses, including explicitly accepted no-match 404s."""
         encoded = json.dumps(body, sort_keys=True).encode() if body is not None else None
         address = url + ("?" + urlencode(params) if params else "")
         if response_format not in ("json", "text"):
@@ -91,7 +92,12 @@ class RetrievalHttpClient:
                         raise RetrievalUnavailable("cache_digest_mismatch")
                     if raw is not None:
                         try:
-                            decoded = json.loads(raw) if response_format == "json" else raw
+                            if cached.get("http_status") == 404:
+                                if not not_found_is_empty:
+                                    raise RetrievalUnavailable("http_404")
+                                decoded = []
+                            else:
+                                decoded = json.loads(raw) if response_format == "json" else raw
                         except ValueError as error:
                             raise RetrievalUnavailable("invalid_cached_response") from error
                         if decoded != cached["payload"]:
@@ -112,19 +118,33 @@ class RetrievalHttpClient:
             for attempt in range(1, self.max_attempts + 1):
                 self._wait(source, requests_per_second)
                 try:
-                    with self.opener(request, timeout=self.timeout_s) as response:
+                    try:
+                        response = self.opener(request, timeout=self.timeout_s)
+                    except HTTPError as error:
+                        if error.code != 404 or not not_found_is_empty:
+                            raise
+                        response = error
+                    with response:
+                        status = getattr(response, "status", 200)
                         data = response.read(4 * 1024 * 1024 + 1)
                         if len(data) > 4 * 1024 * 1024:
                             raise RetrievalUnavailable("response_too_large")
                         try:
                             raw = data.decode("utf-8")
-                            payload = json.loads(raw) if response_format == "json" else raw
+                            payload = (
+                                []
+                                if status == 404 and not_found_is_empty
+                                else json.loads(raw)
+                                if response_format == "json"
+                                else raw
+                            )
                         except (ValueError, UnicodeError) as error:
                             raise RetrievalUnavailable("invalid_json_response") from error
                         self._validate(payload, validate)
                         result = {
                             "payload": payload,
                             "raw_response": raw,
+                            "http_status": status,
                             "retrieved_at": time.time(),
                             "request_sha256": key,
                             "response_sha256": hashlib.sha256(data).hexdigest(),

@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from examples.bio import vcc2025_frozen_vc_analog as vcc
 from examples.bio.vcc2025_frozen_vc_analog import (
     AcquisitionConfig,
     AnonymousAcquisitionConfig,
@@ -17,6 +18,20 @@ from examples.bio.vcc2025_frozen_vc_analog import (
     acquire_vcc_assets_https,
     run_preflight,
 )
+
+
+def test_existing_asset_and_archive_timestamps_are_utc(tmp_path: Path) -> None:
+    asset = vcc._asset_path(tmp_path, vcc.OFFICIAL_OBJECTS[0])
+    asset.parent.mkdir(parents=True, exist_ok=True)
+    asset.write_bytes(b"fixture")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in (vcc.GCLOUD_ARCHIVE_NAME, vcc.CELL_EVAL_SOURCE_ARCHIVE_NAME):
+        (tools / name).write_bytes(b"fixture")
+    records, _ = vcc._inspect_assets(tmp_path)
+    gcloud, _ = vcc._inspect_gcloud_archive(tmp_path)
+    cell_eval = vcc._inspect_cell_eval_archive(tmp_path)
+    assert all(row["acquired_at"].endswith("+00:00") for row in (records[0], gcloud, cell_eval))
 
 
 def test_crc32c_matches_gcs_encoding(tmp_path: Path) -> None:

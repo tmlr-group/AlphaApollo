@@ -58,7 +58,7 @@ def query_functional_database(
     """Keep evidence qualifiers, source identity, and full HTTP responses in the shared cache."""
     receipts = []
 
-    def fetch(url, *, params=None, validate, response_format="json"):
+    def fetch(url, *, params=None, validate, response_format="json", not_found_is_empty=False):
         response = client.request(
             source,
             url,
@@ -67,6 +67,7 @@ def query_functional_database(
             refresh=refresh,
             validate=validate,
             response_format=response_format,
+            not_found_is_empty=not_found_is_empty,
         )
         receipts.append({k: v for k, v in response.items() if k not in {"payload", "raw_response"}})
         return response["payload"]
@@ -87,15 +88,11 @@ def query_functional_database(
                     and isinstance(row.get("displayName"), str)
                 )
 
-        try:
-            pathways = fetch(
-                FUNCTIONAL_ENDPOINTS[source] + f"data/mapping/UniProt/{accession}/pathways",
-                validate=validate,
-            )
-        except RetrievalUnavailable as error:
-            if str(error) == "http_404":
-                return [], receipts
-            raise
+        pathways = fetch(
+            FUNCTIONAL_ENDPOINTS[source] + f"data/mapping/UniProt/{accession}/pathways",
+            validate=validate,
+            not_found_is_empty=True,
+        )
         return [
             {
                 "id": row["stId"],
