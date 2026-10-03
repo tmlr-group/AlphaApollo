@@ -305,9 +305,15 @@ def test_task_stream_rejects_skipped_layouts_before_start(prepared, peers, rollo
 
 def test_dead_task_worker_is_not_silently_recreated(prepared, peers):
     peers.crash_after_finish = True
-    report = run_robotics_evaluation(parse_run_config(prepared.raw))
-    assert report["coverage"]["valid_success"] == 1
-    assert report["coverage"]["invalid"] == 1
+    config = parse_run_config(prepared.raw)
+    with pytest.raises(FatalRoboticsEvaluationError) as caught:
+        run_robotics_evaluation(config)
+    assert "task worker exited" in str(caught.value.__cause__)
+    rows = sorted(result_rows(config), key=lambda row: row["episode"]["rollout_index"])
+    assert [row["result"]["validity"] for row in rows] == [
+        "VALID",
+        "SYSTEM_INVALID",
+    ]
     assert len(peers.workers) == len(peers.policies) == 1
     assert peers.workers[0].closed and peers.policies[0].closed
     assert len(peers.killed) == 2
@@ -416,6 +422,73 @@ def test_failed_episode_releases_services_and_preserves_invalid_record(prepared,
     assert len(peers.killed) == len(peers.launched)
     assert all(w.closed for w in peers.workers) if failure != "startup_failure" else True
     assert all("INVALID" in json.dumps(row) for row in result_rows(config))
+
+
+@pytest.mark.parametrize("failure", ["port", "case_sidecar"])
+def test_reset_acquisition_failure_is_fatal_before_native_start(
+    prepared, peers, monkeypatch, failure
+):
+    if failure == "port":
+
+        def fail_port(*_args, **_kwargs):
+            raise OSError("port unavailable")
+
+        monkeypatch.setattr(robodojo, "_wait_for_available_port", fail_port)
+    else:
+        write_text = Path.write_text
+        failed = False
+
+        def fail_case_sidecar(path, contents, *args, **kwargs):
+            nonlocal failed
+            if path.name == "case.json" and not failed:
+                failed = True
+                raise OSError("case sidecar unavailable")
+            return write_text(path, contents, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", fail_case_sidecar)
+
+    config = parse_run_config(prepared.raw)
+    with pytest.raises(FatalRoboticsEvaluationError) as caught:
+        run_robotics_evaluation(config)
+
+    rows = sorted(result_rows(config), key=lambda row: row["episode"]["rollout_index"])
+    assert isinstance(caught.value.__cause__, OSError)
+    assert len(rows) == 1
+    assert rows[0]["episode"]["rollout_index"] == 0
+    assert rows[0]["result"]["validity"] == "SYSTEM_INVALID"
+    assert rows[0]["result"]["failure_stage"] == "reset"
+    assert rows[0]["result"]["policy_steps"] == 0
+    assert peers.launched == peers.killed == []
+
+
+def test_reused_worker_is_released_when_next_episode_sidecar_fails(prepared, peers, monkeypatch):
+    prepared.raw["execution"]["coverage"]["rollouts"] = [0, 1, 2]
+    write_text = Path.write_text
+    case_sidecars = 0
+
+    def fail_second_case_sidecar(path, contents, *args, **kwargs):
+        nonlocal case_sidecars
+        if path.name == "case.json":
+            case_sidecars += 1
+            if case_sidecars == 2:
+                raise OSError("case sidecar unavailable")
+        return write_text(path, contents, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_second_case_sidecar)
+    config = parse_run_config(prepared.raw)
+
+    with pytest.raises(FatalRoboticsEvaluationError) as caught:
+        run_robotics_evaluation(config)
+
+    rows = sorted(result_rows(config), key=lambda row: row["episode"]["rollout_index"])
+    assert isinstance(caught.value.__cause__, OSError)
+    assert [(row["episode"]["rollout_index"], row["result"]["validity"]) for row in rows] == [
+        (0, "VALID"),
+        (1, "SYSTEM_INVALID"),
+    ]
+    assert len(peers.workers) == len(peers.policies) == 1
+    assert peers.workers[0].closed and peers.policies[0].closed
+    assert len(peers.launched) == len(peers.killed) == 2
 
 
 def test_policy_failure_stops_after_persisting_and_releasing_the_first_episode(prepared, peers):

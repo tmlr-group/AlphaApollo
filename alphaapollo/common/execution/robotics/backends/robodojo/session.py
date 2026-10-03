@@ -74,9 +74,6 @@ class ManagedRoboDojoBackend:
         if self._closed or self._broken or self._episode_root is not None:
             raise RuntimeError("Previous RoboDojo episode must be finalized before reset")
         validate_robodojo_task(task)
-        if self._policy_task != task.backend_metadata["native_task"]:
-            self.policy.close()
-            self._policy_task = task.backend_metadata["native_task"]
         # Frozen DTOs contain nested mapping proxies; thaw through the public DTO.
         case = task.to_dict()["backend_metadata"]["case"]
         if (
@@ -86,22 +83,6 @@ class ManagedRoboDojoBackend:
             or context.simulator_seed != case["eval_seed"]
         ):
             raise ValueError("RoboDojo episode does not match the verified panel")
-        if self._worker_task != case["runtime_task"] and self._backend is not None:
-            self._release(final=True)
-        reuse_worker = self._backend is not None
-        if reuse_worker and self._worker_process.poll() is not None:
-            self._broken = True
-            self._release(final=True)
-            raise RuntimeError("RoboDojo task worker exited; restart the task from layout zero")
-        ports = [] if reuse_worker else [self.worker["port"]]
-        if not self.policy.active:
-            ports.append(self.policy.options["port"])
-        for port in ports:
-            # Never connect a readiness probe to a single-accept worker owned by someone else.
-            timeout_s = 90 if self._has_run_worker and port == self.worker["port"] else 0
-            _wait_for_available_port(port, timeout_s)
-        self._episode_root = self.root / hashlib.sha256(context.episode_id.encode()).hexdigest()
-        self._episode_root.mkdir(parents=True, exist_ok=False)
         identity = {
             key: case[key]
             for key in (
@@ -121,13 +102,30 @@ class ManagedRoboDojoBackend:
             panel_sha256=self.panel["panel_sha256"],
             layout_sha256=case["layout"]["sha256"],
         )
-        for name, value in (
-            ("panel.json", self.panel),
-            ("case.json", {"case": case, "identity": identity}),
-        ):
-            (self._episode_root / name).write_text(json.dumps(value, indent=2))
-        native = self._episode_root / "worker"
         try:
+            if self._policy_task != task.backend_metadata["native_task"]:
+                self.policy.close()
+                self._policy_task = task.backend_metadata["native_task"]
+            if self._worker_task != case["runtime_task"] and self._backend is not None:
+                self._release(final=True)
+            reuse_worker = self._backend is not None
+            if reuse_worker and self._worker_process.poll() is not None:
+                raise RuntimeError("RoboDojo task worker exited; restart the task from layout zero")
+            ports = [] if reuse_worker else [self.worker["port"]]
+            if not self.policy.active:
+                ports.append(self.policy.options["port"])
+            for port in ports:
+                # Never connect a readiness probe to a single-accept worker owned by someone else.
+                timeout_s = 90 if self._has_run_worker and port == self.worker["port"] else 0
+                _wait_for_available_port(port, timeout_s)
+            self._episode_root = self.root / hashlib.sha256(context.episode_id.encode()).hexdigest()
+            self._episode_root.mkdir(parents=True, exist_ok=False)
+            for name, value in (
+                ("panel.json", self.panel),
+                ("case.json", {"case": case, "identity": identity}),
+            ):
+                (self._episode_root / name).write_text(json.dumps(value, indent=2))
+            native = self._episode_root / "worker"
             if reuse_worker:
                 self._backend.next_episode(
                     case_file=self._episode_root / "case.json", output=native
