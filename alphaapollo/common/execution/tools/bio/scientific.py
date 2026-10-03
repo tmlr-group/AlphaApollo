@@ -751,6 +751,7 @@ class BioScientificToolExecutor:
                 artifact_id=result["response_manifest_artifact_id"],
                 effects=result["effects"],
                 evidence_refs=tuple(ref.id for ref in response.artifacts),
+                artifacts=response.artifacts,
             )
             return response
         except Exception:

@@ -24,14 +24,16 @@ from .agent import (
 from .prompts import BioPromptConfig
 
 _INSTRUCTION = (
-    "This is one hypothesis_loop_v1 research round. First call record_experiment_plan with "
+    "This is one hypothesis_loop_v1 research round. Use any granted analysis or retrieval "
+    "tools to examine evidence before planning and after STATE. Call record_experiment_plan with "
     "your hypothesis, ordered candidate_ids, predicted_observation and falsification_condition. "
     "Then call state_predict exactly once with the same ordered candidates. Finally call "
     "record_experiment_interpretation with an interpretation and 1-20 distinct candidate "
     "claims. Each claim uses candidate_id, the returned response_manifest_artifact_id as "
     "response_artifact_id, and the exact numeric effects value (do not round). Correct rejected "
     "claims without repeating STATE. After the interpretation is accepted, return your ranking. "
-    "All tool attempts, including rejected calls and the two record tools, share this round's "
+    "Extra tools do not permit extra STATE calls. All tool attempts, including analysis, "
+    "retrieval, rejected calls and the two record tools, share this round's "
     "tool budget. Hidden evaluation is released only after every research round is complete."
 )
 
@@ -66,6 +68,10 @@ def run_research_rounds(
         payload = {
             **bridge_payload,
             "allowed_tool_ids": list(tool_ids),
+            "granted_artifacts": [
+                *bridge_payload.get("granted_artifacts", []),
+                *journal.granted_artifacts(),
+            ],
             "research_round": {
                 "journal": str(journal.path.resolve()),
                 "binding": asdict(binding),

@@ -38,9 +38,14 @@ def effective_adaptive_tools(
         if set(tool_ids).intersection(RESEARCH_TOOL_IDS):
             raise ValueError("research record tools require research_protocol")
         return tool_ids
-    if tool_ids != ("state_predict",):
-        raise ValueError("hypothesis_loop_v1 currently requires exactly state_predict")
-    return (*tool_ids, *RESEARCH_TOOL_IDS)
+    if "state_predict" not in tool_ids:
+        raise ValueError("hypothesis_loop_v1 requires state_predict")
+    if len(set(tool_ids)) != len(tool_ids):
+        raise ValueError("research tools must be unique")
+    unknown = set(tool_ids) - ADAPTIVE_TOOLS - set(RESEARCH_TOOL_IDS)
+    if unknown:
+        raise ValueError(f"unsupported adaptive tools: {sorted(unknown)!r}")
+    return (*tool_ids, *(tool for tool in RESEARCH_TOOL_IDS if tool not in tool_ids))
 
 
 class AnalysisToolConfig(BaseModel):

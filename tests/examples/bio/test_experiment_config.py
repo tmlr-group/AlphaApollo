@@ -216,8 +216,51 @@ def test_research_protocol_budget_round_trip_and_no_protocol_digest_compatibilit
         configured.experiment.tool_ids, configured.research_protocol
     ) == ("state_predict", "record_experiment_plan", "record_experiment_interpretation")
     raw["experiment"]["tools"] = ["state_predict", "artifact_get"]
-    with pytest.raises(ValueError, match="exactly state_predict"):
-        GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    expanded = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    assert effective_adaptive_tools(expanded.experiment.tool_ids, expanded.research_protocol) == (
+        "state_predict",
+        "artifact_get",
+        "record_experiment_plan",
+        "record_experiment_interpretation",
+    )
+
+
+def test_research_protocol_accepts_all_adaptive_tool_kinds(tmp_path):
+    from examples.bio.tool_config import ADAPTIVE_TOOLS, effective_adaptive_tools
+
+    raw = _run_mapping(tmp_path)
+    raw["research_protocol"] = {"max_tool_calls_per_inference": 40}
+    raw["experiment"]["tools"] = sorted(ADAPTIVE_TOOLS)
+    raw["retrieval"] = {"cache_dir": "cache", "mode": "replay", "sources": {"reactome": {}}}
+    raw["analysis"] = {
+        "image": "analysis@sha256:" + "a" * 64,
+        "candidate_column": "gene",
+        "cell_context_column": "cell_type",
+        "control_label": "non-targeting",
+        "pathway_profile": {
+            "revision": "test-v1",
+            "gene_sets": {"pathway": ["G1"]},
+            "universe_gene_ids": ["G1", "G2"],
+        },
+    }
+    cfg = GeneDiscoveryRunConfig.from_mapping(
+        raw, source=tmp_path / "config.yaml", validate_inputs=False
+    )
+    tools = effective_adaptive_tools(cfg.experiment.tool_ids, cfg.research_protocol)
+    assert set(tools) == ADAPTIVE_TOOLS | {
+        "record_experiment_plan",
+        "record_experiment_interpretation",
+    }
+    assert len(tools) == len(set(tools))
+    assert effective_adaptive_tools(tools, cfg.research_protocol) == tools
+    for invalid, message in (
+        (("artifact_get",), "requires state_predict"),
+        (("state_predict", "state_predict"), "unique"),
+        (("state_predict", "benchmark_validate"), "unsupported"),
+        (("state_predict", "unknown_tool"), "unsupported"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            effective_adaptive_tools(invalid, cfg.research_protocol)
 
 
 def test_research_protocol_example_resolves_shared_yaml(monkeypatch):
@@ -230,8 +273,9 @@ def test_research_protocol_example_resolves_shared_yaml(monkeypatch):
     assert configured.research_protocol.max_tool_calls_per_inference == 20
     assert configured.experiment.rounds == configured.inference_budget.max_state_calls == 3
     assert configured.inference_budget.seed_schedule == (42, 43, 44)
-    assert configured.experiment.tool_ids == ("state_predict",)
-    assert configured.retrieval is configured.analysis is None
+    assert "bio_database_retrieve" in configured.experiment.tool_ids
+    assert "response_analyze" in configured.experiment.tool_ids
+    assert configured.retrieval is not None and configured.analysis is None
 
 
 def test_prompt_overrides_are_resolved_and_change_run_identity(tmp_path: Path) -> None:

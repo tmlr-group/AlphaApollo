@@ -16,7 +16,7 @@ from alphaapollo.common.execution.tools.bio.research_protocol import (
 from examples.bio.adaptive_vc import AdaptiveVCBudget, AdaptiveVCBudgetLedger
 
 
-def _setup(tmp_path, *, limit=20):
+def _setup(tmp_path, *, limit=20, extra_tools=()):
     journal = ResearchJournal(tmp_path / "research-rounds.json")
     journal.initialize("run")
     binding = journal.open_round("run", max_tool_calls=limit)
@@ -51,7 +51,7 @@ def _setup(tmp_path, *, limit=20):
         benchmark_revision="benchmark",
         frozen_candidate_ids=("G1",),
         state_basal_artifact=basal,
-        allowed_tool_ids=("state_predict", *RESEARCH_TOOL_IDS),
+        allowed_tool_ids=("state_predict", *RESEARCH_TOOL_IDS, *extra_tools),
         research_journal=journal,
         research_binding=binding,
     )
@@ -130,6 +130,18 @@ def test_invalid_arguments_count_toward_tool_budget_without_vc_charge(tmp_path):
         assert _call(executor, "record_experiment_plan", {}, index).exit_code != 0
     assert journal.public_records()[0]["tool_attempts"] == 3
     assert ledger.snapshot()["calls"] == []
+
+
+def test_analysis_attempts_share_budget_and_cannot_add_state_calls(tmp_path):
+    executor, journal, _, ledger = _setup(tmp_path, limit=3, extra_tools=("response_analyze",))
+    assert _plan(executor).exit_code == 0
+    response = _call(executor, "state_predict", {"candidate_ids": ["G1"]}, 2)
+    manifest = json.loads(response.stdout)["result"]["response_manifest_artifact_id"]
+    assert _call(executor, "response_analyze", {"response_artifact_id": manifest}, 3).exit_code == 0
+    assert _call(executor, "response_analyze", {"response_artifact_id": manifest}, 4).exit_code != 0
+    assert _call(executor, "state_predict", {"candidate_ids": ["G1"]}, 5).exit_code != 0
+    assert journal.public_records()[0]["tool_attempts"] == 3
+    assert len(ledger.snapshot()["calls"]) == 1
 
 
 def test_stale_executor_cannot_charge_next_round(tmp_path):

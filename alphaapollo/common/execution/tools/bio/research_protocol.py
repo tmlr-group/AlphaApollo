@@ -20,6 +20,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef
+
 RESEARCH_TOOL_IDS = ("record_experiment_plan", "record_experiment_interpretation")
 _STRICT = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
 
@@ -162,6 +164,7 @@ class ResearchJournal:
         artifact_id: str,
         effects: Mapping[str, Any],
         evidence_refs: Sequence[str],
+        artifacts: Sequence[ArtifactRef] = (),
     ) -> None:
         with self._locked():
             state = self._read()
@@ -182,6 +185,7 @@ class ResearchJournal:
                 response_artifact_id=artifact_id,
                 effects=dict(effects),
                 evidence_refs=list(evidence_refs),
+                granted_artifacts=[ref.model_dump(mode="json") for ref in artifacts],
             )
             self._write(state)
 
@@ -232,10 +236,22 @@ class ResearchJournal:
         with self._locked():
             return [self._public(record) for record in self._read()["rounds"]]
 
+    def granted_artifacts(self) -> list[dict[str, Any]]:
+        """Coordinator-only STATE grants for subsequent fresh sessions."""
+        with self._locked():
+            return [
+                ref
+                for record in self._read()["rounds"]
+                if record["phase"] == "closed"
+                for ref in record.get("granted_artifacts", [])
+            ]
+
     @staticmethod
     def _public(record: Mapping[str, Any]) -> dict[str, Any]:
         return {
-            key: value for key, value in record.items() if key not in {"nonce", "state_call_id"}
+            key: value
+            for key, value in record.items()
+            if key not in {"nonce", "state_call_id", "granted_artifacts"}
         }
 
     @staticmethod

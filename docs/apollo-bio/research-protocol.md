@@ -14,8 +14,18 @@ candidate-cell and per-candidate caps remain enforced by the inference ledger.
 `research_protocol.max_tool_calls_per_inference` defaults to 20 and accepts
 3–1000 attempts. Each Agent round gets a fresh external session. Plan, STATE,
 interpretation and rejected attempts share the configured allowance. Increasing
-that allowance never increases STATE calls. The first composition grants
-`state_predict` plus the two automatically resolved record tools.
+that allowance never increases STATE calls. Select any combination of supported
+adaptive tools in `experiment.tools`: artifact access, response analysis, ranking,
+matrix inspection, feature lookup, QC, DE, pathway enrichment and database retrieval.
+Include `state_predict`; the two record tools are automatically resolved without
+duplicates. Analysis and retrieval tools require their existing bindings. Unknown
+tools and evaluator tools are rejected before execution.
+
+Analysis and retrieval may run before planning and after STATE, sharing the same
+attempt budget. Fresh sessions receive prior completed STATE artifact grants for
+cross-round analysis. Database preflight, cache, rate limits, retries and replay
+use the existing retrieval configuration. The example inherits the database
+configuration from `gene_discovery.yaml`.
 
 Research prompts always use evidence-only feedback and declare the requested
 discovery-budget count, including when called through the standard CLI.

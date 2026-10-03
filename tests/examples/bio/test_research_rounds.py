@@ -2,9 +2,11 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.common.execution.bio.evolution import RankingStrategy
 from alphaapollo.common.execution.tools.bio import (
@@ -30,7 +32,10 @@ from examples.bio.tool_config import effective_adaptive_tools
 
 
 @pytest.mark.parametrize("complete", [True, False])
-def test_round_lifecycle_exact_grants_and_complete_trajectory(tmp_path, monkeypatch, complete):
+@pytest.mark.parametrize("extra_tools", [True, False])
+def test_round_lifecycle_exact_grants_and_complete_trajectory(
+    tmp_path, monkeypatch, complete, extra_tools
+):
     ledger = AdaptiveVCBudgetLedger(
         tmp_path / "inference.json",
         budget=AdaptiveVCBudget(24, 3, 24, (1, 2, 3)),
@@ -50,8 +55,14 @@ def test_round_lifecycle_exact_grants_and_complete_trajectory(tmp_path, monkeypa
     basal = store.ref(store.put(b"{}", type_="application/json", created_by="test"))
     matrix = store.ref(store.put(b"matrix", type_=PREDICTED_CELLS_ARTIFACT_TYPE, created_by="test"))
     protocol = ResearchProtocolConfig(max_tool_calls_per_inference=7)
-    tools = effective_adaptive_tools(("state_predict",), protocol)
+    tools = effective_adaptive_tools(
+        ("state_predict", "artifact_get", "response_analyze", "bio_database_retrieve")
+        if extra_tools
+        else ("state_predict",),
+        protocol,
+    )
     sessions = []
+    manifests = []
 
     class Session:
         closed = False
@@ -94,6 +105,14 @@ def test_round_lifecycle_exact_grants_and_complete_trajectory(tmp_path, monkeypa
                 )
                 return json.loads(response.stdout)["result"]
 
+            if extra_tools:
+                call("bio_database_retrieve", {"candidate_ids": ["G1"]}, "retrieval")
+                if manifests:
+                    call(
+                        "response_analyze",
+                        {"response_artifact_id": manifests[-1]},
+                        "prior-analysis",
+                    )
             call(
                 "record_experiment_plan",
                 {
@@ -105,6 +124,9 @@ def test_round_lifecycle_exact_grants_and_complete_trajectory(tmp_path, monkeypa
                 1,
             )
             result = call("state_predict", {"candidate_ids": ["G1"]}, 2)
+            manifests.append(result["response_manifest_artifact_id"])
+            if extra_tools:
+                call("response_analyze", {"response_artifact_id": manifests[-1]}, "analysis")
             if complete:
                 call(
                     "record_experiment_interpretation",
@@ -162,11 +184,24 @@ def test_round_lifecycle_exact_grants_and_complete_trajectory(tmp_path, monkeypa
             benchmark_revision="benchmark",
             frozen_candidate_ids=("G1",),
             state_basal_artifact=basal,
+            granted_artifacts=tuple(
+                ArtifactRef.model_validate(ref) for ref in payload.get("granted_artifacts", [])
+            ),
             allowed_tool_ids=tools,
+            database_retriever=SimpleNamespace(
+                retrieve=lambda request: {
+                    "active_sources": ["reactome"],
+                    "results": [{"candidate_id": "G1", "status": "matched"}],
+                }
+            )
+            if extra_tools
+            else None,
             research_journal=journal,
             research_binding=binding,
         )
         session = Session(executor, binding)
+        if extra_tools and binding.round_id == 2:
+            assert executor.resolve_response_matrix(manifests[-1]) == matrix
         sessions.append(session)
         return ExternalAgentRuntime(
             lambda: session,
@@ -201,9 +236,11 @@ def test_round_lifecycle_exact_grants_and_complete_trajectory(tmp_path, monkeypa
     if complete:
         head, traces, records = run()
         assert head.revision == 2 and len(traces) == 2
-        assert all(
-            record["phase"] == "closed" and record["tool_attempts"] == 3 for record in records
+        assert all(record["phase"] == "closed" for record in records)
+        assert [record["tool_attempts"] for record in records] == (
+            [5, 6] if extra_tools else [3, 3]
         )
+        assert "granted_artifacts" not in json.dumps(records)
         assert len(ledger.snapshot()["calls"]) == 3
     else:
         with pytest.raises(ValueError, match="interpreted"):

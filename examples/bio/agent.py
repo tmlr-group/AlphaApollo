@@ -477,6 +477,14 @@ def _tool_evidence(result: Any) -> tuple[AgentToolEvidence, ...]:
         content = getattr(observation, "content", "")
         if isinstance(call_id, str) and isinstance(content, str):
             observations[call_id] = content
+        # Parallel results have no single observation.call_id; use the runtime's
+        # per-call records rather than attributing the joined observation.
+        external = turn.environment_transition.metadata.get("external", {})
+        for event in external.get("tool_result_events", ()):
+            call_id = event.get("call_id")
+            content = event.get("content")
+            if isinstance(call_id, str) and isinstance(content, str):
+                observations[call_id] = content
     evidence: list[AgentToolEvidence] = []
     for call in calls:
         arguments = call.arguments
@@ -512,6 +520,19 @@ def _artifact_ids(content: str) -> tuple[str, ...]:
             artifact = item.get("artifact")
             if isinstance(artifact, Mapping) and isinstance(artifact.get("id"), str):
                 found.append(artifact["id"])
+            refs = item.get("artifacts")
+            if isinstance(refs, list):
+                for ref in refs:
+                    if isinstance(ref, Mapping) and isinstance(ref.get("id"), str):
+                        found.append(ref["id"])
+            stdout = item.get("stdout")
+            if isinstance(stdout, str):
+                try:
+                    decoded = json.loads(stdout)
+                except json.JSONDecodeError:
+                    pass
+                else:
+                    visit(decoded)
             for child in item.values():
                 visit(child)
         elif isinstance(item, list):

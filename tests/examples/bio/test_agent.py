@@ -25,9 +25,15 @@ from alphaapollo.common.execution.tools.bio.mcp import (
     bio_external_bridge,
     build_bio_mcp_server,
 )
+from alphaapollo.common.generation.base import SamplingOptions, ToolCall
 from alphaapollo.reasoning.runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+from alphaapollo.reasoning.runtime.external_agent_runtime import (
+    ExternalAgentRuntime,
+    ExternalEvent,
+    ExternalRunOutcome,
+    project_outcome,
+)
 from examples.bio import agent as agent_runtime
 from examples.bio.agent import (
     AgentToolEvidence,
@@ -493,6 +499,84 @@ def test_agent_audit_retains_full_observation_even_on_failure(tmp_path, terminat
         and "environment_transition" in turn
         for turn in trajectory["turns"]
     )
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_tool_evidence_matches_each_runtime_result_by_call_id(parallel, failed, wrapped):
+    calls = [
+        ToolCall(id="call-a", name="bio_database_retrieve", arguments='{"candidate_ids":["G1"]}')
+    ]
+    if parallel:
+        calls.append(
+            ToolCall(
+                id="call-b", name="response_analyze", arguments='{"response_artifact_id":"state"}'
+            )
+        )
+    contents = {
+        call.id: json.dumps({"artifact": {"id": f"artifact-{call.id}"}, "result": {"row": call.id}})
+        for call in calls
+    }
+    if wrapped:
+        contents = {
+            call.id: json.dumps(
+                {
+                    "tool_id": call.name,
+                    "call_id": call.id,
+                    "stdout": contents[call.id],
+                    "stderr": "",
+                    "exit_code": int(failed),
+                    "artifacts": [{"id": f"artifact-{call.id}"}],
+                }
+            )
+            for call in calls
+        }
+    events = (
+        tuple(ExternalEvent(kind="tool_call", tool_call=call) for call in calls)
+        + tuple(
+            ExternalEvent(
+                kind="tool_result",
+                call_id=call.id,
+                tool_id=call.name,
+                content=contents[call.id],
+                failed=failed,
+            )
+            for call in reversed(calls)
+        )
+        + (ExternalEvent(kind="message", content="answer"),)
+    )
+    result = project_outcome(
+        AgentTask(task_id="parallel-evidence", prompt="test", system="test"),
+        ExternalRunOutcome(final_text="answer", events=events),
+        agent="fake",
+        model="test",
+        sampling=SamplingOptions(temperature=1.0, max_tokens=1024),
+    )
+    if parallel:
+        assert result.turns[0].environment_transition.observation.call_id is None
+    evidence = agent_runtime._tool_evidence(result)
+    assert [item.call_id for item in evidence] == [call.id for call in calls]
+    for item, call in zip(evidence, calls, strict=True):
+        assert item.observation == contents[call.id]
+        assert item.artifact_refs == (f"artifact-{call.id}",)
+        assert item.tool_id == call.name
+        assert item.arguments == json.loads(call.arguments)
+
+
+def test_tool_artifact_extraction_accepts_text_results_and_absent_refs():
+    assert (
+        agent_runtime._artifact_ids(json.dumps({"stdout": "plain text", "artifacts": None})) == ()
+    )
+    assert agent_runtime._artifact_ids(
+        json.dumps(
+            {
+                "artifact": {"id": "primary"},
+                "artifacts": [None, {"id": "matrix"}],
+                "stdout": json.dumps({"artifact": {"id": "primary"}}),
+            }
+        )
+    ) == ("primary", "matrix")
 
 
 def test_bio_pi_disables_discovered_resources_but_keeps_explicit_bridge():
