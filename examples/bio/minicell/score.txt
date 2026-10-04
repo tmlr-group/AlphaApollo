@@ -1,0 +1,14 @@
+You are an expert computational biologist. Your task is to score the hit confidence of each gene knockout for the {pheno_name} pathway.
+
+A hit is a gene knockout in the top {hit_frac_pct}% by effect on {pheno_name} activity — specifically, the most strongly {hit_dir} knockouts.
+
+Below is training data for {n_train} gene knockouts with measured effect sizes and hit labels (1 = hit, 0 = not hit), sorted by effect size:
+
+{train_table}
+
+For each of the following {n_test} test genes, assign a hit confidence score from 0 to 100, where 100 means near-certain hit and 0 means near-certain non-hit. Use your biological knowledge of gene function and the patterns in the training data above.
+
+Test genes:
+{test_list}
+
+Return ONLY a CSV with two columns (gene,hit_score), one row per gene, in the same order as the input list. No header, no explanations.

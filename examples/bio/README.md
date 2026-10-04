@@ -618,3 +618,9 @@ and select it with `--agent pi --model <provider>/<model>`. Keep authentication 
 the process environment. Pi model files use an environment reference such as
 `"apiKey": "$OPENAI_API_KEY"`, never the literal key or a bare variable name.
 The tool-bundle CLI does not implicitly load `.env`.
+
+## Mini_Cell historical experiment
+
+See [Mini_Cell frozen replay](minicell/README.md) for the TRAIN prompt builder,
+R/S/T saved-response replay, pinned STATE bank and independent PerturbHD scoring.
+This offline entry point preserves the historical protocol and makes no model calls.
