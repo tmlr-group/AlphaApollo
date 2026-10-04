@@ -1,0 +1,44 @@
+{
+  "protocol_sha256": "5f2aa405a91b854c60ae8983694deb1bb4c79bb6475d0abb34d6edf658da25a8",
+  "cpu_packet": {
+    "embeddings.pq": "3de56dc21cf020b85b00c11cbb84d1c678de74e346c6e075482a8af33af2d972",
+    "gene-train.pq": "c13aafde1c66ce1b18982a55eaf58e6ec24ae996fa4077ac671d707f33478870",
+    "hallmark-train.pq": "ecf59f72c791cb932737d5ce8e221ef8d653e6efd1efddad7dfa20f004f31cfe",
+    "official-axis.json": "2ac15e067fd18ddfcee79c708f4715ceab848e686a5e9cb829424a8e2e979b71",
+    "official_conversion.py": "9795b1e9ed010c4649d9973215a60b74c3134145ee71082c53fe91f5d7025eaa",
+    "official_linear.py": "3b9ee57f9f489da827134ebedcc5b7c42b2a920ab08ae66ae950e6f4c87535e5",
+    "protocol.json": "5f2aa405a91b854c60ae8983694deb1bb4c79bb6475d0abb34d6edf658da25a8"
+  },
+  "presage_sources": {
+    "official_conversion.py": "9795b1e9ed010c4649d9973215a60b74c3134145ee71082c53fe91f5d7025eaa",
+    "official_preprocess.py": "5861282fcaf2568f75764c4e26078e2cbbdf06d2f7b8e8206736ce7a72e505e5",
+    "PRESAGE/environment.yml": "d021b069883f7c45c133b4e024469fd8ab8d1cabd1e25cf57219bcfe53cfd95a",
+    "PRESAGE/sample_files/prior_files/sample.knowledge_experimental.txt": "4f262a66ac9a1fab9d62a836a856cb420b7252ee1ba0526dfaa9ba91934277e5",
+    "PRESAGE/sample_files/prior_files/sample.knowledge_experimental_v2.txt": "a5525fa4bb3062140f33a8565ddf3a299593b2ee935426221d8212d7dafb2902",
+    "PRESAGE/src/datamodule.py": "0abe726628998292d4689f9ceef9e35236980929a1e47801407f1887ee148761",
+    "PRESAGE/src/evaluator.py": "028fcdc28a38fb32209f491cc16bba815b4f32ee348f2e1478e7949b243e86a8",
+    "PRESAGE/src/model_harness.py": "2b1af695a890716ce8e907f94834e3b66a25783e32101ac5f21cbe679c029f24",
+    "PRESAGE/src/prep_dataset_utils/download_datasets.sh": "853b8fa4de46511d5b5920907903c9753ed0b57c856ca988d0efc418c46bd3bd",
+    "PRESAGE/src/prep_dataset_utils/prep_naidg.sh": "5148e32e279ad4eb6db3261e2189a3606d162f807c7753fc7a81c4c882806137",
+    "PRESAGE/src/prep_dataset_utils/PrepNadig.py": "4b45568bddd2e17c643edb93546d33c43ed2ce18b2349566be008c240ddf5362",
+    "PRESAGE/src/prep_dataset_utils/TransformscPerturbdatasets.py": "a7a1d015e8cb8cecc577bdb8a6f74f31c9a06b76af15e43d6a61517ee096b7ae",
+    "PRESAGE/src/prep_dataset_utils/unpack_cache.sh": "cb04def3eb36514339b42b9eac6a991918dd7d4113dfa6f79ace30be23ec2de7",
+    "PRESAGE/src/presage.py": "1b5ec860b6ef69b558b76e4c3576ce51551cd5250552bcfd7a5661811a3edb9f",
+    "PRESAGE/src/presage_datamodule.py": "50444ceec207884b8b332b9cb12abd0821fd5a8dfc1bfae2df602ccce6c5f9e3",
+    "PRESAGE/src/train.py": "26328c47d045b5f93b8aeec380ecb7c92d919d36d077a6c43b49560a81e94902",
+    "PRESAGE/src/train_presage.py": "4bf078eee30aa5c5d28c51b3503fcb107a8b8aca20172f8772ee4f1abd4a18a2",
+    "reference-metadata.json": "9a9923365c0364b0ce62badf8a91a3182cb6337fa41b4a07e48e951f67ca8201",
+    "official-splits.json": "466f53c80b4b28daf84d581314b5bc32c5013e85dd0db621c653e9f3b8d8c5c8",
+    "gene-val-reference.pq": "93f15f2f614b64c4db469b68546cbb2636b1ba59eee21eb8954cac0c960fd6a0"
+  },
+  "historical_operators": {
+    "cpu": "caece7e934e4e270a7618bd20879bfd9b268de1844b2a49188dfd06198ff8697",
+    "linear_tabpfn": "563c233bad5290cc84446d97acd6a48b2005e1173349820b652cd0a2bfeaaf50",
+    "presage_train": "751a25396f7ee148ffe493300fbd5cb9bae65b62bd1d837d394e6998a199fb59",
+    "presage_mapper": "24d8779067ccb3da79297db2265fe3697753bf177396271b5f31053c0c08a0c2",
+    "presage_prepare": "5c9666d738efcde4841796a30ce4a8d4e6a393c61aede799c7c8a91ff48bc1b6"
+  },
+  "tabpfn_checkpoint_sha256": "6e0308b7e5f3a8325b798b96d986b2b282c3608b1cda6e2991425a2a261d40b8",
+  "cache.tar.gz_sha256": "725729e62c279fc7b0c7ac222f871db829c311b4a00c882a76b4ee43922a3af7",
+  "K562_essential_raw_singlecell_01.h5ad_sha256": "3e5a63a9e892b21029bb55fca4e12517a49aad7af6c14133ca63d12cf68c6cee"
+}

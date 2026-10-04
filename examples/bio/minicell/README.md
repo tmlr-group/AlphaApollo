@@ -137,3 +137,6 @@ One engineering-set run does not establish significance or performance on a hold
 Baseline training and scoring operators belong to a separate contribution. This
 entry point does not launch a new run or adapt the old protocol to the current
 agent workflow.
+
+The completed baseline operators and their settings are published in
+[Mini_Cell baseline reproduction](baselines/README.md).
