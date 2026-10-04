@@ -412,16 +412,53 @@ def test_runtime_unstable_episode_is_excluded_without_calling_it_a_reset_failure
 def test_failed_episode_releases_services_and_preserves_invalid_record(prepared, peers, failure):
     setattr(peers, failure, True)
     config = parse_run_config(prepared.raw)
-    if failure == "fail_finish":
+    with pytest.raises(FatalRoboticsEvaluationError) as caught:
         run_robotics_evaluation(config)
-        assert len(result_rows(config)) == 2
-    else:
-        with pytest.raises(FatalRoboticsEvaluationError):
-            run_robotics_evaluation(config)
-        assert len(result_rows(config)) == 1
+    assert len(result_rows(config)) == 1
+    if failure == "fail_finish":
+        assert "finish ACK missing" in str(caught.value.__cause__)
+        row = result_rows(config)[0]
+        assert row["result"]["failure_stage"] == "finalization"
+        assert row["result"]["policy_steps"] == 3
     assert len(peers.killed) == len(peers.launched)
     assert all(w.closed for w in peers.workers) if failure != "startup_failure" else True
     assert all("INVALID" in json.dumps(row) for row in result_rows(config))
+
+
+@pytest.mark.parametrize("fail_finish", [False, True])
+def test_finalization_cleanup_failure_stops_rollouts_and_preserves_first_error(
+    prepared, peers, monkeypatch, fail_finish
+):
+    peers.fail_finish = fail_finish
+    prepared.raw["deployment"]["options"]["reuse_for_task"] = False
+    close = serving.RoboDojoPolicy.close
+    failure = OSError("policy cleanup failed")
+    failed = False
+
+    def fail_close_once(policy):
+        nonlocal failed
+        close(policy)
+        if peers.policies and not failed:
+            failed = True
+            raise failure
+
+    monkeypatch.setattr(serving.RoboDojoPolicy, "close", fail_close_once)
+    config = parse_run_config(prepared.raw)
+    with pytest.raises(FatalRoboticsEvaluationError) as caught:
+        run_robotics_evaluation(config)
+
+    expected = "finish ACK missing" if fail_finish else "policy cleanup failed"
+    assert expected in str(caught.value.__cause__)
+    rows = result_rows(config)
+    assert len(rows) == 1
+    assert rows[0]["result"]["failure_stage"] == "finalization"
+    assert rows[0]["result"]["policy_steps"] == 3
+    evidence = rows[0]["execution"]["boundaries"]["robodojo"]
+    assert any("policy cleanup failed" in error for error in evidence["cleanup_errors"])
+    assert evidence["files"]["case.json"]
+    assert len(peers.workers) == len(peers.policies) == 1
+    assert peers.workers[0].closed and peers.policies[0].closed
+    assert len(peers.killed) == len(peers.launched)
 
 
 @pytest.mark.parametrize("failure", ["port", "case_sidecar"])

@@ -248,12 +248,22 @@ class ManagedRoboDojoBackend:
                 )
         except Exception as exc:
             errors.append(f"native finish: {type(exc).__name__}: {exc}")
+            self._broken = True
+            if self._fatal_error is None:
+                self._fatal_error = exc
+        final = self._broken
         try:
-            if errors:
-                self._broken = True
-            self._release(final=bool(errors))
+            self._release(final=final)
         except Exception as exc:
             errors.append(f"cleanup: {type(exc).__name__}: {exc}")
+            self._broken = True
+            if self._fatal_error is None:
+                self._fatal_error = exc
+            if not final:
+                try:
+                    self._release(final=True)
+                except Exception as exc:
+                    errors.append(f"final cleanup: {type(exc).__name__}: {exc}")
         native_outcome = None
         if self._episode_root is not None:
             for relative in (
