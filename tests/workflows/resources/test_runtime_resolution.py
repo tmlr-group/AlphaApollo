@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from copy import deepcopy
 
 import pytest
 
@@ -12,7 +13,11 @@ from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows._robotics import resources as robot_resources
 from alphaapollo.workflows._robotics.config import parse_robotics_run_config
 from alphaapollo.workflows.config import ConfigError, parse_run_config
-from tests.workflows.test_robotics_resources import _agent_raw_config, _install_healthy_policy
+from tests.workflows.test_robotics_resources import (
+    _agent_raw_config,
+    _configured_default_pi_raw_config,
+    _install_healthy_policy,
+)
 from tests.workflows.test_robotics_workflow_config import _workflow_raw_config
 
 
@@ -251,3 +256,76 @@ def test_codex_subscription_identity_describes_the_constructed_backend(
         assert owned.method_identity != subscription_identity
         assert owned.method["generation_backend"]["type"] == "fake"
         assert owned.method["generation_backend"]["identity_verified"] is True
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"tool_result_feedback": "raw"},
+        {"reuse_workspace": True},
+        {"reuse_workspace": True, "reuse_session": True},
+        {"concurrency": 2},
+    ],
+)
+def test_external_runtime_behavior_changes_the_robotics_method_identity(
+    tmp_path, monkeypatch, overrides
+):
+    _install_healthy_policy(monkeypatch)
+    raw, name = _external_config(tmp_path, workflow=False, agent="codex")
+    identities = []
+    for changes in ({}, overrides):
+        candidate = deepcopy(raw)
+        candidate["runtimes"][name]["options"].update(changes)
+        config = parse_robotics_run_config(candidate)
+        with robot_resources.compose_robotics_evaluation_resources(config) as owned:
+            identities.append(owned.method_identity)
+    assert identities[0] != identities[1]
+
+
+def test_configured_default_pi_identity_includes_effective_feedback(tmp_path, monkeypatch):
+    _install_healthy_policy(monkeypatch)
+    monkeypatch.setattr(
+        "alphaapollo.workflows._robotics.methods._probe_agent_runtime",
+        lambda spec: (True, "pi-test-version"),
+    )
+    identities = []
+    for feedback in ("guided", "raw"):
+        raw = _configured_default_pi_raw_config(tmp_path)
+        raw["runtimes"]["robot_agent"]["options"]["tool_result_feedback"] = feedback
+        config = parse_robotics_run_config(raw)
+        with robot_resources.compose_robotics_evaluation_resources(config) as owned:
+            backend = owned.method["generation_backend"]
+            assert backend["model_selection"] == "pi_configured_default"
+            assert backend["config"]["tool_result_feedback"] == feedback
+            identities.append(owned.method_identity)
+    assert identities[0] != identities[1]
+
+
+@pytest.mark.parametrize("agent", ["codex", "codex_app_server", "pi"])
+def test_external_identity_normalizes_runtime_defaults_and_omits_workspace_location(
+    tmp_path, monkeypatch, agent
+):
+    _install_healthy_policy(monkeypatch)
+    raw, name = _external_config(tmp_path, workflow=False, agent=agent)
+    defaults = {
+        "concurrency": 1,
+        "reuse_workspace": False,
+        "reuse_session": False,
+        "environment_mode": "tool_loop",
+        "tool_result_feedback": "guided",
+    }
+    identities = []
+    for overrides in (
+        {},
+        defaults,
+        {**defaults, "workspace_root": str(tmp_path / "private-workspace")},
+    ):
+        candidate = deepcopy(raw)
+        candidate["runtimes"][name]["options"].update(overrides)
+        config = parse_robotics_run_config(candidate)
+        with robot_resources.compose_robotics_evaluation_resources(config) as owned:
+            identity = owned.method["generation_backend"]["config"]
+            assert {key: identity[key] for key in defaults} == defaults
+            assert "private-workspace" not in json.dumps(owned.method)
+            identities.append(owned.method_identity)
+    assert all(identity == identities[0] for identity in identities)

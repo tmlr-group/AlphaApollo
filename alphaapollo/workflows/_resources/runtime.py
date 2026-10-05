@@ -419,6 +419,7 @@ def _validate_external_runtime_resource(
         post_termination_grace_s=grace,
         reuse_session=options.get("reuse_session", False),
         environment_mode=options.get("environment_mode", "tool_loop"),
+        tool_result_feedback=tool_result_feedback,
     )
     return _ResolvedRuntime(resource, _freeze_json_mapping(options, f"{where}.options"))
 

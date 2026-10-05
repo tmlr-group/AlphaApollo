@@ -750,6 +750,16 @@ def _agent_method_identity(
             "seed": sampling["seed"],
             "tool_choice": sampling["tool_choice"],
         }
+    if runtime_resource.type == "external":
+        # Top-level Runtime behavior is not covered by the raw session digest.
+        # Keep workspace locations and retention policy out of method identity.
+        generation_identity["config"].update(
+            concurrency=runtime_options["concurrency"],
+            reuse_workspace=runtime_options["reuse_workspace"],
+            reuse_session=runtime_options["reuse_session"],
+            environment_mode=runtime_options["environment_mode"],
+            tool_result_feedback=runtime_options["tool_result_feedback"],
+        )
     method_identity = {
         "driver": "agent",
         "runtime_type": runtime_resource.type,
