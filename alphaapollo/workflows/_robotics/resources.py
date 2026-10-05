@@ -23,6 +23,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.reasoning.robotics.controller import (
+    InteractiveRoboticsEvaluationMethod,
+    RoboticsEvaluationMethod,
+)
 from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
 from alphaapollo.reasoning.robotics.profile import (
     PROFILE_OWNED_OPTION_KEYS as _PROFILE_OWNED_OPTION_KEYS,
@@ -272,8 +276,8 @@ def _validate_robotics_evaluation_config(config: RoboticsRunConfig) -> _Robotics
 class RobotEvaluationResources:
     """Lifecycle-owned Backend and method for robotics evaluation."""
 
-    driver: object
-    method: Mapping[str, Any]
+    evaluation_method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod
+    method_identity: Mapping[str, Any]
     adapter_identity: Mapping[str, Any]
     deployment_identity: Mapping[str, Any]
     backend_identity: Mapping[str, Any]
@@ -290,10 +294,16 @@ class RobotEvaluationResources:
         return self.activate_backend()
 
     @property
-    def evaluation_method(self) -> object:
-        """Return the Reasoning method under its canonical vocabulary."""
+    def driver(self) -> RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod:
+        """Compatibility alias for callers using the configuration vocabulary."""
 
-        return self.driver
+        return self.evaluation_method
+
+    @property
+    def method(self) -> Mapping[str, Any]:
+        """Compatibility alias for the recorded method identity."""
+
+        return self.method_identity
 
     @property
     def fatal_error(self) -> BaseException | None:
@@ -439,11 +449,11 @@ def _compose_resources(
         method_spec if isinstance(method_spec, methods._AgentMethodSpec) else None
     )
     if config.driver.type == "fake":
-        evaluation_method, method = methods._build_fake_evaluation_method(config.driver)
+        evaluation_method, method_identity = methods._build_fake_evaluation_method(config.driver)
         backend_options = _thaw_json(backend_resource.options)
         return RobotEvaluationResources(
-            driver=evaluation_method,
-            method=method,
+            evaluation_method=evaluation_method,
+            method_identity=method_identity,
             adapter_identity={"type": "fake"},
             deployment_identity={"type": "none"},
             backend_identity={
@@ -497,7 +507,7 @@ def _compose_resources(
                     ).hexdigest(),
                     "checkpoint_identity_verified": False,
                 }
-            evaluation_method, method = methods._build_evaluation_method(
+            evaluation_method, method_identity = methods._build_evaluation_method(
                 config,
                 method_spec=method_spec,
                 root=root,
@@ -514,8 +524,8 @@ def _compose_resources(
                 config, backend_resource, artifact_store=store
             )
             return RobotEvaluationResources(
-                driver=evaluation_method,
-                method=method,
+                evaluation_method=evaluation_method,
+                method_identity=method_identity,
                 adapter_identity=policy_identity,
                 deployment_identity={"type": "none"},
                 backend_identity=backend_identity,
@@ -645,7 +655,7 @@ def _compose_resources(
                 )
             adapter_identity_dict = adapter_identity.to_dict()
 
-        evaluation_method, method = methods._build_evaluation_method(
+        evaluation_method, method_identity = methods._build_evaluation_method(
             config,
             method_spec=method_spec,
             root=root,
@@ -659,8 +669,8 @@ def _compose_resources(
         )
         owned.append(evaluation_method)
         return RobotEvaluationResources(
-            driver=evaluation_method,
-            method=method,
+            evaluation_method=evaluation_method,
+            method_identity=method_identity,
             adapter_identity=adapter_identity_dict,
             deployment_identity=deployment_identity,
             backend_identity=backend_identity,

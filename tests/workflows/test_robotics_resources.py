@@ -540,7 +540,7 @@ def test_method_identity_is_derived_and_omits_endpoint_and_secret(
         assert resources.evaluation_method is resources.driver
         persisted_identity = json.dumps(
             {
-                "method": resources.method,
+                "method": resources.method_identity,
                 "adapter": resources.adapter_identity,
                 "deployment": resources.deployment_identity,
                 "backend": resources.backend_identity,
@@ -548,7 +548,7 @@ def test_method_identity_is_derived_and_omits_endpoint_and_secret(
             sort_keys=True,
         )
 
-        assert resources.method == {"driver": "direct"}
+        assert resources.method_identity == {"driver": "direct"}
         assert "user-spoofed-method" not in persisted_identity
         assert "private.openpi.example" not in persisted_identity
         assert "54321" not in persisted_identity
@@ -605,7 +605,7 @@ def test_inference_timeout_is_bound_into_the_manifest_method_identity(
                     adapter=resources.adapter_identity,
                     deployment=resources.deployment_identity,
                     backend=resources.backend_identity,
-                    method=resources.method,
+                    method=resources.method_identity,
                 )
             )
 
@@ -640,7 +640,7 @@ def test_backend_is_constructed_only_after_manifest_identity_is_resolved(
         adapter=resources.adapter_identity,
         deployment=resources.deployment_identity,
         backend=resources.backend_identity,
-        method=resources.method,
+        method=resources.method_identity,
     )
     assert len(manifest.method_identity) == 64
     assert constructed == []

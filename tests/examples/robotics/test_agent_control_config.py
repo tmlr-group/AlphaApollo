@@ -278,13 +278,13 @@ def test_two_action_agent_with_vla_deployment_gets_full_native_horizon(
     resources = compose_robotics_evaluation_resources(config)
     try:
         assert config.deployment is not None
-        assert resources.method["tools"] == list(_TOOLS)
+        assert resources.method_identity["tools"] == list(_TOOLS)
         reviewed = True
         runner = resources.evaluation_method._runner
         assert runner._vla_review is reviewed
-        assert ("control_protocol" in resources.method) is reviewed
-        assert runner._max_vla_actions == resources.method["max_vla_actions"] == 15
-        assert resources.method["sampling"]["reasoning"] == "xhigh"
+        assert ("control_protocol" in resources.method_identity) is reviewed
+        assert runner._max_vla_actions == resources.method_identity["max_vla_actions"] == 15
+        assert resources.method_identity["sampling"]["reasoning"] == "xhigh"
         resources.activate_backend()
         assert len(acquired) == 1
         assert acquired[0]["native_horizon"] == 2011
@@ -404,7 +404,7 @@ def test_direct_identity_records_prompt_role_and_explicit_policy_mode(
     config = parse_run_config(direct_mapping)
     # Exercise the public composer and its no-deployment builder call together.
     with compose_robotics_evaluation_resources(config) as resources:
-        identity = resources.method
+        identity = resources.method_identity
         runner = resources.evaluation_method._runner
         assert runner._image_frame == (image_frame or "upright")
         assert runner._vla_review is False

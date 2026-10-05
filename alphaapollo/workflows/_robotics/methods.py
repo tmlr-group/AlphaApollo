@@ -24,6 +24,10 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.execution.tools.robotics.perception import PerceptionCapabilities
+from alphaapollo.reasoning.robotics.controller import (
+    InteractiveRoboticsEvaluationMethod,
+    RoboticsEvaluationMethod,
+)
 from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
 from alphaapollo.reasoning.robotics.methods.agentic import (
     PERCEPTION_TOOL_IDS,
@@ -447,7 +451,9 @@ class _FakeEvaluationMethod:
         return None
 
 
-def _build_fake_evaluation_method(resource: ResourceConfig) -> tuple[object, Mapping[str, Any]]:
+def _build_fake_evaluation_method(
+    resource: ResourceConfig,
+) -> tuple[RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod, Mapping[str, Any]]:
     fixture_identity, decision = _fake_evaluation_method_spec(resource)
     evaluation_method = _FakeEvaluationMethod(decision)
     decision_identity = {
@@ -508,7 +514,7 @@ def _build_evaluation_method(
     owned: list[object],
     pi_configured_default: bool,
     pi_runner_version: str | None,
-) -> tuple[object, Mapping[str, Any]]:
+) -> tuple[RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod, Mapping[str, Any]]:
     """Assemble a method using already validated configuration and live policy."""
 
     assert config.driver is not None
@@ -551,7 +557,7 @@ def _build_agent_method(
     owned: list[object],
     pi_configured_default: bool,
     pi_runner_version: str | None,
-) -> tuple[object, Mapping[str, Any]]:
+) -> tuple[RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod, Mapping[str, Any]]:
     """Bind a single Agent to the Controller-owned Episode and shared Runtime."""
 
     assert config.driver is not None and config.evaluation_profile is not None
@@ -601,13 +607,13 @@ def _build_agent_method(
     owned.append(runtime)
     bridge.bind_runtime(runtime)
     evaluation_method = AgenticEvaluationMethod(bridge)
-    method = _agent_method_identity(
+    method_identity = _agent_method_identity(
         config,
         spec=spec,
         pi_configured_default=pi_configured_default,
         pi_runner_version=pi_runner_version,
     )
-    return evaluation_method, method
+    return evaluation_method, method_identity
 
 
 def _agent_method_identity(
@@ -727,7 +733,7 @@ def _agent_method_identity(
             "seed": sampling["seed"],
             "tool_choice": sampling["tool_choice"],
         }
-    method = {
+    method_identity = {
         "driver": "agent",
         "runtime_type": runtime_resource.type,
         "model": runtime_options["model"],
@@ -741,7 +747,7 @@ def _agent_method_identity(
         "generation_backend": generation_identity,
     }
     if spec.vla_review:
-        method["control_protocol"] = {
+        method_identity["control_protocol"] = {
             "name": "gpt6_vla_review_v1",
             "candidate_horizon": config.evaluation_profile.prediction_horizon,
             "max_vla_steps": 15,
@@ -754,13 +760,13 @@ def _agent_method_identity(
             ),
         }
     if config.deployment is None and config.policy is None:
-        method["max_vla_actions"] = None
+        method_identity["max_vla_actions"] = None
         if "control_arm" in spec.capabilities.tool_ids:
-            method["policy_mode"] = "gpt_direct"
+            method_identity["policy_mode"] = "gpt_direct"
     if spec.image_frame is not None:
-        method["image_frame"] = spec.image_frame
+        method_identity["image_frame"] = spec.image_frame
     if pi_configured_default:
-        method.update(
+        method_identity.update(
             agent="pi",
             runner="pi",
             model_selection="pi_configured_default",
@@ -780,11 +786,11 @@ def _agent_method_identity(
     perception = spec.capabilities.perception
     perception_identity = perception.identity() if perception is not None else None
     if perception_identity is not None:
-        method["perception"] = perception_identity
+        method_identity["perception"] = perception_identity
     memory_identity = _robotics_memory_identity(config.memory)
     if memory_identity is not None:
-        method["memory"] = memory_identity
-    return method
+        method_identity["memory"] = memory_identity
+    return method_identity
 
 
 def _build_robotics_workflow_method(
@@ -797,7 +803,7 @@ def _build_robotics_workflow_method(
     adapter: Any,
     load_artifact: Callable[..., bytes],
     owned: list[object],
-) -> tuple[object, Mapping[str, Any]]:
+) -> tuple[RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod, Mapping[str, Any]]:
     """Compose configured roles around one shared, controller-owned episode."""
 
     from alphaapollo.reasoning.robotics.methods.agentic import (
@@ -889,7 +895,7 @@ def _build_robotics_workflow_method(
         owned.extend((*dependencies, verifier))
         verifiers[name] = verifier
     workflow_method.bind_verifiers(verifiers)
-    method: dict[str, Any] = {
+    method_identity: dict[str, Any] = {
         "driver": "agent",
         "orchestration": "workflow",
         "workflow": {
@@ -906,13 +912,13 @@ def _build_robotics_workflow_method(
     }
     perception_identity = perception.identity() if perception is not None else None
     if perception_identity is not None:
-        method["perception"] = perception_identity
+        method_identity["perception"] = perception_identity
     memory_identity = _robotics_memory_identity(config.memory)
     if memory_identity is not None:
-        method["memory"] = memory_identity
+        method_identity["memory"] = memory_identity
     if workflow_replica_index is not None:
-        method["ensemble_replica_index"] = workflow_replica_index
-    return workflow_method, method
+        method_identity["ensemble_replica_index"] = workflow_replica_index
+    return workflow_method, method_identity
 
 
 def _robotics_workflow_digest(value: object) -> str:

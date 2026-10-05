@@ -70,9 +70,9 @@ class WorkflowEpisode(AgentEpisode):
         if outcome.termination_reason == "max_turns":
             evidence["method_budget"] = {
                 "kind": "environment_turns",
-                "limit": self._resources._runtime_max_turns,
+                "limit": self._session._runtime_max_turns,
                 "used": self._environment_turns,
-                "exhausted": self._environment_turns == self._resources._runtime_max_turns,
+                "exhausted": self._environment_turns == self._session._runtime_max_turns,
             }
         # External generations can dispatch several actions. Their recorded
         # trajectory is evidence, not the shared Environment budget counter.
@@ -110,8 +110,8 @@ class WorkflowEpisode(AgentEpisode):
         governed by the external session's own limits, not this counter.
         """
 
-        assert self._resources._runtime_max_turns is not None
-        return max(0, self._resources._runtime_max_turns - self._environment_turns)
+        assert self._session._runtime_max_turns is not None
+        return max(0, self._session._runtime_max_turns - self._environment_turns)
 
     def episode_done(self) -> bool:
         """Stop after the oracle, policy/interaction budget, or a fatal exit."""
@@ -142,7 +142,7 @@ class WorkflowEpisode(AgentEpisode):
             raise RuntimeError("cannot start a Workflow stage after the Episode has ended")
         if self._active_stage is not None:
             raise RuntimeError("one robot episode permits only one active Workflow stage")
-        unexpected = set(task.tools) - set(self._resources._tool_ids)
+        unexpected = set(task.tools) - set(self._session._tool_ids)
         if unexpected:
             raise ValueError(f"Workflow stage grants unavailable tools: {sorted(unexpected)}")
         if self._environment is None:

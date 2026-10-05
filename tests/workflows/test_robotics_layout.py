@@ -194,7 +194,9 @@ def test_robot_evaluation_resources_preserves_positional_arguments() -> None:
     )
 
     assert owner.evaluation_method is driver
-    assert owner.method is method
+    assert owner.method_identity is method
+    assert owner.method is owner.method_identity
+    assert owner.driver is owner.evaluation_method
     assert owner.adapter_identity is adapter_identity
     assert owner.deployment_identity is deployment_identity
     assert owner.backend_identity is backend_identity

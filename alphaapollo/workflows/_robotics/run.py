@@ -459,7 +459,7 @@ def _run_robotics_evaluation_replica(
             adapter=resources.adapter_identity,
             deployment=resources.deployment_identity,
             backend=resources.backend_identity,
-            method=resources.method,
+            method=resources.method_identity,
         )
         try:
             run_identity = write_robotics_run_manifest(

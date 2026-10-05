@@ -322,7 +322,7 @@ class AgentEpisode:
     """
 
     def __init__(self, session: AgentEpisodeSession, interaction: EpisodeInteraction) -> None:
-        self._resources = session
+        self._session = session
         self.interaction = interaction
         self._provider: AgenticVLAProvider | None = None
         self._evidence_environment: RobotEnvironment | None = None
@@ -355,12 +355,12 @@ class AgentEpisode:
         # initial state -- so the row id cannot key evidence between them. The
         # task identity the evaluator schedules by is suite plus task index.
         self._task_key = _episode_task_key(task, metadata)
-        if self._resources._memory is not None:
+        if self._session._memory is not None:
             # The Environment authors the first model message from the public
             # instruction, so recall travels beside it rather than inside the
             # prompt: the runtime appends this block after the environment
             # content and the Environment never sees it.
-            recalled = self._resources._memory.recall(
+            recalled = self._session._memory.recall(
                 task_key=self._task_key,
                 instruction=task.instruction,
                 episode_id=episode_id,
@@ -370,9 +370,9 @@ class AgentEpisode:
 
         self.task = AgentTask(
             task_id=task.task_id,
-            system=self._resources._system_prompt,
+            system=self._session._system_prompt,
             prompt=task.instruction,
-            tools=self._resources._tool_ids,
+            tools=self._session._tool_ids,
             # Carries session_id and actor, plus recalled memory when a
             # session is configured; built before the call so the
             # Environment content still authors the first message.
@@ -405,23 +405,23 @@ class AgentEpisode:
 
         def poison(error: BaseException) -> None:
             interaction.latch_fatal(error)
-            if self._resources._quarantine is not None:
-                self._resources._quarantine(error)
+            if self._session._quarantine is not None:
+                self._session._quarantine(error)
 
         provider = (
             None
-            if self._resources._adapter is None
+            if self._session._adapter is None
             else AgenticVLAProvider(
-                adapter=self._resources._adapter,
-                prediction_horizon=self._resources._prediction_horizon,
+                adapter=self._session._adapter,
+                prediction_horizon=self._session._prediction_horizon,
                 replan_steps=(
-                    self._resources._prediction_horizon
-                    if self._resources._vla_review
-                    else self._resources._replan_steps
+                    self._session._prediction_horizon
+                    if self._session._vla_review
+                    else self._session._replan_steps
                 ),
                 remaining_policy_steps=(
                     None
-                    if self._resources._vla_review
+                    if self._session._vla_review
                     else lambda: interaction.remaining_policy_steps
                 ),
                 poison=poison,
@@ -432,7 +432,7 @@ class AgentEpisode:
         # All reviewed tools share one proposal cache, including body corrections.
         # The common builder owns all ordinary tool-family bindings and limits.
         overrides: dict[str, ToolExecutor] = {}
-        if self._resources._vla_review:
+        if self._session._vla_review:
             from alphaapollo.common.execution.tools.robotics.review import (
                 ReviewedVLAControl,
             )
@@ -441,26 +441,26 @@ class AgentEpisode:
                 provider=provider,
                 episode=episode,
                 instruction=interaction.task.instruction,
-                prediction_horizon=self._resources._prediction_horizon,
+                prediction_horizon=self._session._prediction_horizon,
                 preview_actions=episode.preview_actions,
                 poison=poison,
             )
             overrides.update(control_arm=reviewed, vla_act=reviewed)
-            if "control_body" in self._resources._tool_ids:
+            if "control_body" in self._session._tool_ids:
                 overrides["control_body"] = reviewed
         executors = build_robotics_tool_executors(
             episode=episode,
-            tool_ids=self._resources._tool_ids,
+            tool_ids=self._session._tool_ids,
             vla_provider=provider,
             perception_provider=(
                 None
-                if self._resources._perception_provider is None
-                else _DetachedPerceptionProvider(self._resources._perception_provider)
+                if self._session._perception_provider is None
+                else _DetachedPerceptionProvider(self._session._perception_provider)
             ),
-            perception_capabilities=self._resources._perception_capabilities,
-            perception_provider_identity=self._resources._perception_provider_identity,
-            vla_default_max_actions=self._resources._max_vla_actions,
-            vla_max_actions_limit=self._resources._max_vla_actions,
+            perception_capabilities=self._session._perception_capabilities,
+            perception_provider_identity=self._session._perception_provider_identity,
+            vla_default_max_actions=self._session._max_vla_actions,
+            vla_max_actions_limit=self._session._max_vla_actions,
             overrides=overrides,
         )
 
@@ -476,13 +476,13 @@ class AgentEpisode:
             task_id=interaction.task.task_id,
             benchmark=interaction.task.benchmark,
             tool_bridge=bridge,
-            catalog=ToolCatalog(self._resources.tool_specs()),
-            finish_tool_id="finish" if "finish" in self._resources._tool_ids else None,
-            max_turns=self._resources._runtime_max_turns,
+            catalog=ToolCatalog(self._session.tool_specs()),
+            finish_tool_id="finish" if "finish" in self._session._tool_ids else None,
+            max_turns=self._session._runtime_max_turns,
             max_episode_steps=interaction.policy_horizon,
-            tool_timeout_s=self._resources._tool_timeout_s,
-            load_artifact=self._resources._load_artifact,
-            image_frame=self._resources._image_frame,
+            tool_timeout_s=self._session._tool_timeout_s,
+            load_artifact=self._session._load_artifact,
+            image_frame=self._session._image_frame,
             episode_execution_id=interaction.episode_execution_id,
         )
         self._evidence_environment = environment
@@ -517,7 +517,7 @@ class AgentEpisode:
         self._completed = True
         self._result = result
         interaction = self.interaction
-        if self._resources._adapter is not None and self._provider is None:
+        if self._session._adapter is not None and self._provider is None:
             raise RuntimeError("Agent runtime did not construct its Episode VLA provider")
         turns = getattr(result, "turns", None)
         if not isinstance(turns, tuple):
@@ -547,20 +547,20 @@ class AgentEpisode:
         # Staged only past the fatal gate, so a VLA outage or a latched
         # provider/identity failure never becomes evidence about the task.
         # The evaluator settles it once the Episode is valid and persisted.
-        if self._resources._memory is not None:
-            self._resources._memory.stage(
+        if self._session._memory is not None:
+            self._session._memory.stage(
                 task_key=self._task_key,
                 instruction=interaction.task.instruction,
                 episode_id=interaction.reset_context.episode_id,
                 result=result,
             )
         termination_reason = getattr(result, "termination_reason", None)
-        if termination_reason == "max_turns" and self._resources._runtime_max_turns is not None:
+        if termination_reason == "max_turns" and self._session._runtime_max_turns is not None:
             evidence["method_budget"] = {
                 "kind": "agent_turns",
-                "limit": self._resources._runtime_max_turns,
+                "limit": self._session._runtime_max_turns,
                 "used": len(turns),
-                "exhausted": len(turns) == self._resources._runtime_max_turns,
+                "exhausted": len(turns) == self._session._runtime_max_turns,
             }
         return AgenticRunOutcome(
             termination_reason=termination_reason,
