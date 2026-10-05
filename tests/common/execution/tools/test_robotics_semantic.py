@@ -344,9 +344,18 @@ def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> No
 def test_vla_act_timeout_budget_spans_re_predictions(monkeypatch) -> None:
     from alphaapollo.common.execution.tools.robotics import vla as vla_module
 
-    ticks = iter((0.0, 1.0, 11.0))
-    monkeypatch.setattr(vla_module, "_monotonic", lambda: next(ticks))
+    now = [0.0]
+    monkeypatch.setattr(vla_module, "_monotonic", lambda: now[0])
     handlers, provider, _, backend = _handlers()
+    execute = backend.execute
+
+    def finish_chunk(action):
+        transition = execute(action)
+        if len(backend.calls) == 2:
+            now[0] = 10.0
+        return transition
+
+    monkeypatch.setattr(backend, "execute", finish_chunk)
 
     response = _invoke(
         handlers,
@@ -364,11 +373,92 @@ def test_vla_act_timeout_budget_spans_re_predictions(monkeypatch) -> None:
     assert len(provider.requests) == 1
     assert payload["vla_inference_calls"] == 1
     assert payload["action_chunks"] == 1
-    assert payload["actions_executed"] == len(backend.calls)
-    assert payload["actions_executed"] < 10
+    assert payload["actions_executed"] == len(backend.calls) == 2
     assert payload["inference_metadata"] == [
         {"checkpoint": "artifact://vla/fake-v1", "inference_index": 1}
     ]
+
+
+@pytest.mark.parametrize("expired_prediction", [1, 2])
+def test_vla_act_does_not_execute_a_chunk_returned_after_the_deadline(
+    monkeypatch, expired_prediction: int
+) -> None:
+    from alphaapollo.common.execution.tools.robotics import vla as vla_module
+
+    now = [0.0]
+    monkeypatch.setattr(vla_module, "_monotonic", lambda: now[0])
+    handlers, provider, _, backend = _handlers()
+    predict = provider.predict
+
+    def consume_deadline(request):
+        prediction = predict(request)
+        if len(provider.requests) == expired_prediction:
+            now[0] = 10.0
+        return prediction
+
+    monkeypatch.setattr(provider, "predict", consume_deadline)
+    response = _invoke(
+        handlers,
+        "vla_act",
+        {"instruction": "pick up the cup", "max_actions": 10},
+        call_id="vla-prediction-deadline",
+        timeout_s=10,
+    )
+
+    payload = json.loads(response.stdout)
+    expected_actions = 2 * (expired_prediction - 1)
+    assert len(backend.calls) == expected_actions
+    assert len(provider.requests) == expired_prediction
+    assert payload["actions_executed"] == expected_actions
+    assert payload["simulator_steps_executed"] == expected_actions
+    assert payload["actions_requested"] == 2 * expired_prediction
+    assert payload["vla_inference_calls"] == expired_prediction
+    assert payload["action_chunks"] == expired_prediction
+    assert len(payload["inference_metadata"]) == expired_prediction
+    if expected_actions == 0:
+        assert "timeout budget exhausted" in _failure_payload(response)["error"]
+        assert payload.get("progress_uncertain", False) is False
+    else:
+        assert response.exit_code == 0
+
+
+@pytest.mark.parametrize("expired_action", [1, 3])
+def test_vla_act_stops_between_actions_when_the_chunk_exceeds_the_deadline(
+    monkeypatch, expired_action: int
+) -> None:
+    from alphaapollo.common.execution.tools.robotics import vla as vla_module
+
+    now = [0.0]
+    monkeypatch.setattr(vla_module, "_monotonic", lambda: now[0])
+    handlers, provider, _, backend = _handlers()
+    execute = backend.execute
+
+    def consume_deadline(action):
+        transition = execute(action)
+        if len(backend.calls) == expired_action:
+            now[0] = 10.0
+        return transition
+
+    monkeypatch.setattr(backend, "execute", consume_deadline)
+    response = _invoke(
+        handlers,
+        "vla_act",
+        {"instruction": "pick up the cup", "max_actions": 10},
+        call_id="vla-action-deadline",
+        timeout_s=10,
+    )
+
+    payload = json.loads(response.stdout)
+    expected_chunks = (expired_action + 1) // 2
+    assert response.exit_code == 0
+    assert len(backend.calls) == expired_action
+    assert len(provider.requests) == expected_chunks
+    assert payload["actions_executed"] == expired_action
+    assert payload["simulator_steps_executed"] == expired_action
+    assert payload["actions_requested"] == expected_chunks * 2
+    assert payload["vla_inference_calls"] == expected_chunks
+    assert payload["action_chunks"] == expected_chunks
+    assert len(payload["inference_metadata"]) == expected_chunks
 
 
 def test_vla_act_fails_recoverably_when_budget_expires_before_any_action(

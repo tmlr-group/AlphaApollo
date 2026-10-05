@@ -308,6 +308,14 @@ class VLAActTool:
                 action_chunks += 1
                 actions_requested += len(prediction.actions)
                 for action in actions_from_occurrence(prediction.actions, provider_scope):
+                    # Inference and completed native steps consume the same deadline.
+                    # Never abandon a step in flight or start another after expiry.
+                    if deadline is not None and _monotonic() >= deadline:
+                        if transition is None:
+                            raise TimeoutError(
+                                "vla_act timeout budget exhausted before any action executed"
+                            )
+                        break
                     action_in_flight = True
                     transition = self.episode.execute(action)
                     if not isinstance(transition, PublicRobotTransition):
