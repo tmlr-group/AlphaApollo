@@ -474,14 +474,15 @@ def _compose_resources(
         )
 
     assert config.evaluation_profile is not None
-    if config.deployment is None:
-        from alphaapollo.common.execution.workspace import ArtifactStore
+    owned: list[object] = []
+    finish_episode = None
+    try:
+        if config.deployment is None:
+            from alphaapollo.common.execution.workspace import ArtifactStore
 
-        store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
-        owned: list[object] = []
-        try:
-            adapter = None
-            policy_identity = {"type": "none"}
+            store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
+            fatal_adapter = None
+            adapter_identity_dict = {"type": "none"}
             if config.policy is not None:
                 policy_resource = _thaw_resource(config.policy)
                 if config.policy.type == "robodojo_openpi":
@@ -492,7 +493,7 @@ def _compose_resources(
                     policy_resource, load_artifact=store.get
                 )
                 owned.append(provider)
-                adapter = RunScopedVLAAdapter(
+                fatal_adapter = RunScopedVLAAdapter(
                     providers.PolicyProviderAdapter(
                         provider,
                         prediction_horizon=config.evaluation_profile.prediction_horizon,
@@ -500,47 +501,19 @@ def _compose_resources(
                     ),
                     close_policy=provider.close,
                 )
-                policy_identity = {
+                adapter_identity_dict = {
                     "type": config.policy.type,
                     "config_sha256": hashlib.sha256(
                         json.dumps(_thaw_json(config.policy.options), sort_keys=True).encode()
                     ).hexdigest(),
                     "checkpoint_identity_verified": False,
                 }
-            evaluation_method, method_identity = methods._build_evaluation_method(
-                config,
-                method_spec=method_spec,
-                root=root,
-                workflow_replica_index=workflow_replica_index,
-                verifier_specs=verifier_specs,
-                adapter=adapter,
-                load_artifact=store.get,
-                owned=owned,
-                pi_configured_default=pi_configured_default,
-                pi_runner_version=pi_runner_version,
-            )
-            owned.append(evaluation_method)
+            deployment_identity = {"type": "none"}
+            verified = False
             backend_identity, backend_factory = _native_backend_binding(
                 config, backend_resource, artifact_store=store
             )
-            return RobotEvaluationResources(
-                evaluation_method=evaluation_method,
-                method_identity=method_identity,
-                adapter_identity=policy_identity,
-                deployment_identity={"type": "none"},
-                backend_identity=backend_identity,
-                checkpoint_identity_verified=False,
-                _backend_factory=backend_factory,
-                _owned=owned,
-                _fatal_adapter=adapter,
-            )
-        except BaseException:
-            lifecycle_resources._shutdown_resources(owned)
-            raise
-    owned: list[object] = []
-    finish_episode = None
-    try:
-        if spec.robodojo_services is not None:
+        elif spec.robodojo_services is not None:
             from alphaapollo.common.execution.robotics.backends import harness
             from alphaapollo.common.execution.robotics.backends.robodojo.contracts import (
                 ACTION_LAYOUT,
