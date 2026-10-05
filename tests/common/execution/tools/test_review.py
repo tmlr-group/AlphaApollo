@@ -531,3 +531,161 @@ def test_close_discards_a_live_proposal_without_closing_borrowed_resources(setup
     assert "unknown or consumed proposal_id" in output["error"]
     assert episode.executed == []
     assert len(provider.calls) == 1
+
+
+def test_expired_proposal_creation_reports_inference_and_does_not_cache(setup, monkeypatch):
+    episode, provider, control, poisoned = setup
+    clock = [0.0]
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.tools.robotics.review.time.monotonic", lambda: clock[0]
+    )
+    predict = provider.predict
+
+    def delayed_prediction(request):
+        result = predict(request)
+        clock[0] += 2
+        return result
+
+    provider.predict = delayed_prediction
+    response, output = call(
+        control,
+        operation="propose",
+        episode_steps_used=0,
+        context=ExecutionContext(session_id="review-test", timeout_s=1),
+    )
+    assert response.exit_code != 0
+    assert output["vla_inference_calls"] == 1
+    assert output["inference_metadata"] == [{"raw_private": "not-for-public-projection"}]
+    assert episode.executed == poisoned == []
+    provider.predict = predict
+    propose(control)
+    assert len(provider.calls) == 2
+
+
+def test_deadline_includes_validation_and_preserves_unstarted_proposal(setup, monkeypatch):
+    episode, _, control, poisoned = setup
+    identifier = propose(control)
+    clock = [0.0]
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.tools.robotics.review.time.monotonic", lambda: clock[0]
+    )
+    observe = episode.observe
+
+    def slow_observation():
+        clock[0] += 2
+        return observe()
+
+    episode.observe = slow_observation
+    response, output = execute(
+        control, identifier, context=ExecutionContext(session_id="review-test", timeout_s=1)
+    )
+    assert response.exit_code != 0
+    assert "timed out before execution" in output["error"]
+    assert output["actions_executed"] == 0
+    assert "progress_uncertain" not in output
+    assert episode.executed == poisoned == []
+    episode.observe = observe
+    response, _ = execute(control, identifier, steps=1)
+    assert response.exit_code == 0
+
+
+def test_deadline_after_confirmed_step_stops_and_records_partial_success(setup, monkeypatch):
+    episode, _, control, poisoned = setup
+    identifier = propose(control)
+    clock = [0.0]
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.tools.robotics.review.time.monotonic", lambda: clock[0]
+    )
+    native_execute = episode.execute
+
+    def delayed_execution(action):
+        result = native_execute(action)
+        clock[0] += 2
+        return result
+
+    episode.execute = delayed_execution
+    response, output = execute(
+        control, identifier, context=ExecutionContext(session_id="review-test", timeout_s=1)
+    )
+    assert response.exit_code == 0
+    assert output["actions_requested"] == 3
+    assert output["actions_executed"] == 1
+    assert output["discarded_proposal_steps"] == 19
+    assert len(episode.executed) == 1
+    assert poisoned == []
+    response, proposal = call(control, operation="propose", episode_steps_used=1)
+    assert response.exit_code == 0
+    assert proposal["previous_result"] == {
+        key: value
+        for key, value in output.items()
+        if key not in {"inference_metadata", "review_protocol"}
+    }
+
+
+@pytest.mark.parametrize("failure", ["lost_ack", "receipt_steps", "episode_steps"])
+def test_unconfirmed_second_action_poison_omits_exact_counters(setup, failure):
+    episode, provider, control, poisoned = setup
+    identifier = propose(control)
+    native_execute = episode.execute
+
+    def inconsistent_execution(action):
+        transition = native_execute(action)
+        if episode.steps == 2:
+            if failure == "lost_ack":
+                raise ConnectionError("second ACK lost")
+            if failure == "receipt_steps":
+                return PublicRobotTransition(transition.observation, 2, episode.status())
+            episode.steps += 1
+        return transition
+
+    episode.execute = inconsistent_execution
+    response, output = execute(control, identifier)
+    assert response.exit_code != 0
+    assert output["progress_uncertain"] is True
+    assert "simulator_steps_executed" not in output
+    assert "actions_executed" not in output
+    assert output["vla_inference_calls"] == 0
+    assert (
+        output["error"]
+        == {
+            "lost_ack": "second ACK lost",
+            "receipt_steps": "reviewed control requires one native step per action",
+            "episode_steps": "episode step accounting differs from confirmed reviewed actions",
+        }[failure]
+    )
+    assert len(episode.executed) == 2
+    assert len(poisoned) == 1
+    response, _ = call(control, operation="propose", episode_steps_used=episode.steps)
+    assert response.exit_code != 0
+    assert len(provider.calls) == 1
+
+
+def test_zero_edit_preserves_correction_labels_and_native_identity(setup):
+    episode, provider, control, _ = setup
+    predict = provider.predict
+    predictions = []
+
+    def capture_prediction(request):
+        prediction = predict(request)
+        predictions.append(prediction)
+        return prediction
+
+    provider.predict = capture_prediction
+    identifier = propose(control)
+    response, output = call(
+        control,
+        "control_arm",
+        proposal_id=identifier,
+        episode_steps_used=0,
+        steps=2,
+        mode="edit",
+        delta_position=[0, 0, 0],
+        delta_rotation_vector=[0, 0, 0],
+        gripper="keep",
+        reason="Keep native recovery.",
+        assessment=assessment(intent="misaligned"),
+    )
+    assert response.exit_code == 0
+    assert (output["mode"], output["source"], output["action_chunks"]) == ("edit", "gpt_eef", 0)
+    assert output["discarded_proposal_steps"] == 18
+    assert all(a is b for a, b in zip(episode.executed, predictions[0].actions[:2], strict=True))
