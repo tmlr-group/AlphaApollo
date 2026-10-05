@@ -20,6 +20,7 @@ import pytest
 
 from alphaapollo.common.environment.base import EnvironmentTransition
 from alphaapollo.common.environment.default.environment import (
+    DefaultEnvironment,
     FakeToolBridge,
     GatewayToolBridge,
     ToolBridgeResult,
@@ -496,8 +497,15 @@ def test_mcp_call_steps_the_runtime_owned_environment(tmp_path: Path) -> None:
     assert action["function"] == {"name": "bash", "arguments": {"command": "echo hi"}}
 
 
-def test_environment_socket_transports_canonical_image_blocks(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("failed", "feedback"), [(False, "guided"), (True, "guided"), (True, "raw")]
+)
+def test_environment_socket_transports_canonical_image_blocks(
+    tmp_path: Path, failed: bool, feedback: str
+) -> None:
     image_data = "iVBORw0KGgo="
+    payload = {"ok": not failed, "content": "look"}
+    guidance = "Inspect the image before retrying the observation."
 
     class _Environment:
         def __init__(self) -> None:
@@ -505,7 +513,7 @@ def test_environment_socket_transports_canonical_image_blocks(tmp_path: Path) ->
 
         def step(self, _action: object) -> EnvironmentTransition:
             return EnvironmentTransition(
-                observation='<tool_response>\n{"ok": true, "content": "look"}\n</tool_response>',
+                observation=f"<tool_response>\n{json.dumps(payload)}\n</tool_response>",
                 reward=0.0,
                 done=False,
                 metadata={"tool_request": {"tool_id": "view_env_state"}},
@@ -563,11 +571,12 @@ def test_environment_socket_transports_canonical_image_blocks(tmp_path: Path) ->
             "bash",
             {"command": "observe"},
             tool_ids=("bash",),
+            tool_result_feedback=feedback,
+            failure_guidance={"bash": guidance} if feedback == "guided" else None,
         )
     finally:
         owner.close()
 
-    payload = {"ok": True, "content": "look"}
     assert result.observation_payload() == payload
     assert result.content_blocks() == (
         {"type": "text", "text": json.dumps(payload, sort_keys=True)},
@@ -583,13 +592,76 @@ def test_environment_socket_transports_canonical_image_blocks(tmp_path: Path) ->
         "view_env_state",
         {"step": 0},
     )
-    assert mcp_result.structuredContent == payload
+    expected = dict(payload)
+    if failed and feedback == "guided":
+        expected["guidance"] = guidance
+    assert mcp_result.isError is failed
+    assert mcp_result.structuredContent == expected
     assert [block.type for block in mcp_result.content] == ["text", "text", "image"]
-    assert json.loads(mcp_result.content[0].text) == payload
+    assert json.loads(mcp_result.content[0].text) == mcp_result.structuredContent
     assert mcp_result.content[1].text == "FIXED_CAMERA"
     assert mcp_result.content[2].data == image_data
     assert mcp_result.content[2].mimeType == "image/png"
     assert len(owner.transitions) == 2
+    assert owner.errors == ()
+
+
+@pytest.mark.parametrize("feedback", ["guided", "raw"])
+@pytest.mark.parametrize(
+    ("error_code", "guidance_fragment"),
+    [
+        (None, None),
+        ("nonzero_exit", "Check stderr"),
+        ("tool_budget_exhausted", "do not retry"),
+        ("execution_timeout", "reduce the workload"),
+    ],
+)
+def test_environment_socket_preserves_model_visible_recovery_guidance(
+    tmp_path: Path, feedback: str, error_code: str | None, guidance_fragment: str | None
+) -> None:
+    if error_code == "tool_budget_exhausted":
+        tool_result = ToolBridgeResult(
+            request=ToolRequest(call_id="c1", tool_id="bash", arguments={"command": "echo hi"}),
+            error=ToolError(
+                stage="policy",
+                code=error_code,
+                message="The tool could not complete.",
+                call_id="c1",
+                tool_id="bash",
+            ),
+        )
+    else:
+        tool_result = _ok_result(
+            exit_code={None: 0, "nonzero_exit": 2, "execution_timeout": 124}[error_code]
+        )
+    environment = DefaultEnvironment(tool_bridge=FakeToolBridge([tool_result]))
+    environment.init(session_id="guidance-test", actor="solver")
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(environment, endpoint)
+    try:
+        result = _call(
+            EnvironmentSocketToolBridge(endpoint),
+            "bash",
+            {"command": "echo hi"},
+            tool_ids=("bash",),
+            tool_result_feedback=feedback,
+            failure_guidance={"bash": "Check stderr before retrying."}
+            if feedback == "guided"
+            else None,
+        )
+    finally:
+        owner.close()
+        environment.close()
+
+    payload = dict(result.structuredContent)
+    assert result.isError is (error_code is not None)
+    assert json.loads(result.content[0].text) == payload
+    assert len(result.content) == 1
+    if error_code is not None and feedback == "guided":
+        assert guidance_fragment is not None
+        assert guidance_fragment in payload.pop("guidance")
+    assert payload == tool_result.observation_payload()
+    assert len(owner.transitions) == 1
     assert owner.errors == ()
 
 
@@ -992,48 +1064,46 @@ def test_the_entrypoint_serves_the_selected_tools_over_real_stdio() -> None:
         assert "Example" in description or "Start with" in description
 
 
-def test_math_entrypoint_expands_a_preset_and_guides_an_invalid_call() -> None:
+@pytest.mark.parametrize("feedback", ["guided", "raw"])
+@pytest.mark.parametrize("runtime_owned", [False, True])
+def test_math_entrypoint_expands_a_preset_and_guides_an_invalid_call(
+    tmp_path: Path, feedback: str, runtime_owned: bool
+) -> None:
+    from alphaapollo.reasoning.runtime.external.bridge.tool_socket import (
+        TOOL_SOCKET_NAME,
+        open_runtime_tool_socket,
+    )
+
+    owner = (
+        open_runtime_tool_socket(("regina_inspect", "regina_propose_or_apply"), tmp_path)
+        if runtime_owned
+        else None
+    )
+    arguments = ["--tools", "preset-math-topology", "--tool-result-feedback", feedback]
+    if runtime_owned:
+        arguments.extend(("--tool-socket", str(tmp_path / TOOL_SOCKET_NAME)))
 
     async def _run() -> tuple[list[str], Any]:
-        async with _stdio_client("--tools", "preset-math-topology") as client:
+        async with _stdio_client(*arguments) as client:
             names = [tool.name for tool in (await client.list_tools()).tools]
             result = await client.call_tool("regina_propose_or_apply", {})
             return (names, result)
 
-    names, result = anyio.run(_run)
+    try:
+        names, result = anyio.run(_run)
+    finally:
+        if owner is not None:
+            owner.close()
 
     assert names == ["regina_inspect", "regina_propose_or_apply"]
     assert result.isError is True
     assert result.structuredContent["error"]["code"] == "invalid_arguments"
-    assert "Enumerate first" in result.structuredContent["guidance"]
-
-
-def test_math_entrypoint_raw_feedback_omits_guidance_from_the_same_failure() -> None:
-    stdio = pytest.importorskip("mcp.client.stdio")
-    session = pytest.importorskip("mcp.client.session")
-    params = stdio.StdioServerParameters(
-        command=sys.executable,
-        args=[
-            "-m",
-            BRIDGE_MODULE,
-            "--tools",
-            "preset-math-topology",
-            "--tool-result-feedback",
-            "raw",
-        ],
-    )
-
-    async def _run() -> Any:
-        async with stdio.stdio_client(params) as (read_stream, write_stream):
-            async with session.ClientSession(read_stream, write_stream) as client:
-                await client.initialize()
-                return await client.call_tool("regina_propose_or_apply", {})
-
-    result = anyio.run(_run)
-
-    assert result.isError is True
-    assert result.structuredContent["error"]["code"] == "invalid_arguments"
-    assert "guidance" not in result.structuredContent
+    assert json.loads(result.content[0].text) == result.structuredContent
+    assert len(result.content) == 1
+    if feedback == "guided":
+        assert "Enumerate first" in result.structuredContent["guidance"]
+    else:
+        assert "guidance" not in result.structuredContent
 
 
 @pytest.mark.skipif(

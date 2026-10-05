@@ -250,11 +250,12 @@ def _result_content(
     result: Any, payload: Mapping[str, Any]
 ) -> list[types.TextContent | types.ImageContent]:
     content_blocks = getattr(result, "content_blocks", None)
-    blocks = (
-        content_blocks()
-        if callable(content_blocks)
-        else ({"type": "text", "text": json.dumps(dict(payload), sort_keys=True)},)
-    )
+    payload_block = {"type": "text", "text": json.dumps(dict(payload), sort_keys=True)}
+    blocks = [payload_block]
+    if callable(content_blocks):
+        # Remote results lead with the canonical payload, followed by optional
+        # model-visible media. Rebuild that payload after adding MCP guidance.
+        blocks.extend(content_blocks()[1:])
     return [
         types.TextContent(**block) if block["type"] == "text" else types.ImageContent(**block)
         for block in mcp_content_blocks(blocks)
