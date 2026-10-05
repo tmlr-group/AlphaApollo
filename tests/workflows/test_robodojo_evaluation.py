@@ -699,9 +699,10 @@ def test_operator_hybrid_recipe_uses_independent_config_and_shared_episode(prepa
     closed = []
     monkeypatch.setattr(
         providers,
-        "_robotics_vla_provider",
+        "_RoboDojoPolicyConnection",
         lambda *a, **k: SimpleNamespace(
             action_layout=ACTION_LAYOUT,
+            infer=lambda **kwargs: None,
             close=lambda: closed.append(True),
         ),
     )
@@ -713,6 +714,16 @@ def test_operator_hybrid_recipe_uses_independent_config_and_shared_episode(prepa
         assert owned.checkpoint_identity_verified is False
         assert owned.backend_identity["type"] == "robodojo"
     assert closed == [True]
+
+
+def test_operator_policy_rejects_a_non_native_horizon_before_connecting(prepared, monkeypatch):
+    monkeypatch.setenv("APOLLO_ROBODOJO_PUBLIC_TASK", str(prepared.dataset.public_splits["test"]))
+    monkeypatch.setenv("APOLLO_ROBODOJO_PRIVATE_TASK", str(prepared.dataset.private_splits["test"]))
+    monkeypatch.setenv("APOLLO_ROBODOJO_TASK_ID", "robodojo:6:build_tower")
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_gpt_hybrid.yaml"))
+    raw["evaluation_profile"]["prediction_horizon"] = 15
+    with pytest.raises(ConfigError, match="50-action chunks"):
+        validate_composition_config(parse_run_config(raw))
 
 
 @pytest.mark.parametrize("missing", ["harness_revision", "episode_lifecycle", "capture_lifecycle"])

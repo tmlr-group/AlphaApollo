@@ -444,7 +444,7 @@ def _robodojo_vla_options(value: object) -> dict:
     options = dict(
         _closed_options(
             value,
-            allowed={"host", "port", "checkpoint_sha256", "replan_steps", "startup_timeout_s"},
+            allowed={"host", "port", "checkpoint_sha256", "startup_timeout_s"},
             required={"host", "port", "checkpoint_sha256"},
             where="policy.options",
         )
@@ -458,21 +458,17 @@ def _robodojo_vla_options(value: object) -> dict:
     timeout = options.setdefault("startup_timeout_s", 30.0)
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
         raise ConfigError("RoboDojo startup_timeout_s must be finite and positive")
-    replan = options.setdefault("replan_steps", 10)
-    if type(replan) is not int or not 1 <= replan <= 15:
-        raise ConfigError("RoboDojo replan_steps must be in [1,15]")
     return options
 
 
-class _RoboDojoVLAProvider:
-    """Own the native socket; reuse Apollo's bounded, no-retry inference lifecycle."""
+class _RoboDojoPolicyConnection:
+    """Own the native socket and expose complete chunks to the episode provider."""
 
     def __init__(self, options, load_artifact):
         from alphaapollo.common.generation.vla.adapters.robodojo_openpi import (
             RoboDojoOpenPIAdapter,
             connect_robodojo_policy,
         )
-        from alphaapollo.reasoning.robotics.methods._agentic.vla_provider import AgenticVLAProvider
 
         if not callable(load_artifact):
             raise ConfigError("RoboDojo pi05 requires an artifact loader")
@@ -483,24 +479,20 @@ class _RoboDojoVLAProvider:
             startup_timeout_s=options["startup_timeout_s"],
         )
         try:
-            adapter = RoboDojoOpenPIAdapter(
+            self._adapter = RoboDojoOpenPIAdapter(
                 policy=self._policy,
                 load_artifact=load_artifact,
                 checkpoint_sha256=options["checkpoint_sha256"],
             )
-            self.action_layout = getattr(adapter, "action_layout", None)
-            self._provider = AgenticVLAProvider(
-                adapter=adapter,
-                prediction_horizon=50,
-                replan_steps=options["replan_steps"],
-                close_on_fatal=self.close,
-            )
+            self.action_layout = getattr(self._adapter, "action_layout", None)
         except BaseException:
             self.close()
             raise
 
-    def predict(self, request):
-        return self._provider.predict(request)
+    def infer(self, *, observation, prompt):
+        if self._closed:
+            raise RuntimeError("RoboDojo policy connection is closed")
+        return self._adapter.infer(observation=observation, prompt=prompt)
 
     def close(self):
         # The pinned native client has no public close(), matching upstream Pi05Client.
@@ -509,14 +501,12 @@ class _RoboDojoVLAProvider:
             self._policy._ws.close()
 
 
-def _robotics_vla_provider(value: object, *, load_artifact=None) -> object:
+def _robotics_vla_provider(value: object) -> object:
     resource = _nested_resource(value, where="policy")
     if resource.type == "fake":
         return _fake_vla_provider(value)
     if resource.type == "mcp":
         return _mcp_vla_provider(value)
-    if resource.type == "robodojo_openpi":
-        return _RoboDojoVLAProvider(_robodojo_vla_options(resource.options), load_artifact)
     raise ConfigError(f"unsupported VLA provider type {resource.type!r}")
 
 
@@ -525,10 +515,9 @@ class PolicyProviderAdapter:
 
     allows_partial_chunks = True
 
-    def __init__(self, provider, *, prediction_horizon, recoverable_errors=True):
+    def __init__(self, provider, *, prediction_horizon):
         self.provider = provider
         self.prediction_horizon = prediction_horizon
-        self.recoverable_errors = recoverable_errors
 
     @property
     def action_layout(self):
@@ -545,6 +534,4 @@ class PolicyProviderAdapter:
         except TimeoutError:
             raise
         except Exception as exc:
-            if not self.recoverable_errors:
-                raise
             raise PolicyPredictionError(str(exc)) from exc

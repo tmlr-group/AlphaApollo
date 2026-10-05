@@ -486,21 +486,19 @@ def _compose_resources(
             if config.policy is not None:
                 policy_resource = _thaw_resource(config.policy)
                 if config.policy.type == "robodojo_openpi":
-                    policy_resource["options"]["replan_steps"] = (
-                        config.evaluation_profile.replan_steps
+                    policy = providers._RoboDojoPolicyConnection(
+                        providers._robodojo_vla_options(policy_resource["options"]), store.get
                     )
-                provider = providers._robotics_vla_provider(
-                    policy_resource, load_artifact=store.get
-                )
-                owned.append(provider)
-                fatal_adapter = RunScopedVLAAdapter(
-                    providers.PolicyProviderAdapter(
+                    owned.append(policy)
+                    fatal_adapter = RunScopedVLAAdapter(policy, close_policy=policy.close)
+                else:
+                    provider = providers._robotics_vla_provider(policy_resource)
+                    owned.append(provider)
+                    adapter = providers.PolicyProviderAdapter(
                         provider,
                         prediction_horizon=config.evaluation_profile.prediction_horizon,
-                        recoverable_errors=config.policy.type in {"mcp", "fake"},
-                    ),
-                    close_policy=provider.close,
-                )
+                    )
+                    fatal_adapter = RunScopedVLAAdapter(adapter, close_policy=provider.close)
                 adapter_identity_dict = {
                     "type": config.policy.type,
                     "config_sha256": hashlib.sha256(

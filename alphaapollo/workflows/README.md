@@ -71,6 +71,14 @@ and runtimes. Stage transitions do not reset or close shared resources. MCP
 policy/perception, provider-free Workflow and remote diagnostic backends are
 composed through the independent application. Partial construction unwinds
 resources in reverse order; ensemble replicas own separate resources.
+The resource owner names its executable `evaluation_method` and its manifest
+description `method_identity`; `driver` and `method` remain read aliases for
+existing consumers. Operator-owned and deployed policies converge on one method
+construction and cleanup path, while fake resources keep their separate fixture
+lifecycle. A RoboDojo connection exposes native `infer` directly to the run's
+quarantine adapter; only the episode provider applies replanning and records
+action exposure. Its `AgentEpisodeSession` is referenced as `_session`, distinct
+from the run-scoped resource owner.
 See [the application and migration contract](../../docs/design/robotics-application.md).
 
 This adapts the shared interfaces from #523/#532 while preserving Robotics's

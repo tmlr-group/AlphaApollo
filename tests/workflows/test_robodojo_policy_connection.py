@@ -11,9 +11,11 @@ import pytest
 
 from alphaapollo.common.execution.tools.robotics.vla import VLARequest
 from alphaapollo.common.generation.vla.adapters.robodojo_openpi import connect_robodojo_policy
+from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
+from alphaapollo.reasoning.robotics.methods._agentic.vla_provider import AgenticVLAProvider
 from alphaapollo.workflows._robotics.providers import (
     _robodojo_vla_options,
-    _RoboDojoVLAProvider,
+    _RoboDojoPolicyConnection,
 )
 from tests.common.execution.robotics.test_robodojo_backend import Policy, setup  # noqa: F401
 
@@ -162,7 +164,7 @@ def test_wrong_policy_identity_closes_connection(native):
 
     with server(handler) as port:
         with pytest.raises(ValueError, match="fresh identified"):
-            _RoboDojoVLAProvider(options(port), lambda ref: b"")
+            _RoboDojoPolicyConnection(options(port), lambda ref: b"")
         assert disconnected.wait(1)
 
 
@@ -203,7 +205,11 @@ def test_slow_native_inference_respects_only_apollo_deadline(
             disconnected.set()
 
     with server(handler) as port:
-        provider = _RoboDojoVLAProvider(options(port), setup.store.get)
+        connection = _RoboDojoPolicyConnection(options(port), setup.store.get)
+        adapter = RunScopedVLAAdapter(connection, close_policy=connection.close)
+        provider = AgenticVLAProvider(
+            adapter=adapter, prediction_horizon=50, replan_steps=10, poison=adapter.quarantine
+        )
         request = VLARequest("build tower", setup.episode.observe(), 3, timeout_s=inference_timeout)
         try:
             if inference_timeout < 0.25:
@@ -218,7 +224,9 @@ def test_slow_native_inference_respects_only_apollo_deadline(
                 result = provider.predict(request)
                 assert len(result.actions) == 3
                 assert result.provider == "robodojo_openpi"
+                assert result.metadata["replanning"]["native_action_count"] == 50
+                assert result.metadata["replanning"]["exposed_action_count"] == 3
         finally:
-            provider.close()
+            connection.close()
         assert disconnected.wait(1)
         assert len(requests) == 1
