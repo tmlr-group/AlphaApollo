@@ -394,3 +394,55 @@ def test_native_final_selection_enforces_source_budget_and_terminal_boundary(tmp
     with pytest.raises(ValueError, match="after final"):
         verifier.verify(replace(final, request_id="second-final"))
     verifier.close()
+
+
+@pytest.mark.parametrize("benchmark", ["ale_bench", "horizon_math"])
+@pytest.mark.parametrize("empty_first", [False, True])
+def test_empty_iteration_is_unscored_and_retains_valid_candidate(
+    tmp_path, monkeypatch, benchmark, empty_first
+):
+    from dataclasses import replace
+
+    from alphaapollo.reasoning.verification import VerificationRequest
+    from alphaapollo.reasoning.verification.math.native import PreparedMathVerifier
+
+    config, events = setup_run(
+        tmp_path, monkeypatch, benchmark, iterative=True, repeats=1, rounds=2
+    )
+    parsed = load_run_config(config)
+    verifier = PreparedMathVerifier(
+        benchmark, parsed.verifiers["benchmark_verifier"].options["config"]
+    )
+    request = VerificationRequest(
+        request_id="valid",
+        candidate="source",
+        candidate_ref="agent-valid",
+        problem="Problem 1",
+        metadata={"task_id": "task-1", "workflow_step_id": "evaluate"},
+    )
+    empty = replace(request, request_id="empty", candidate="  \n", candidate_ref="agent-empty")
+    try:
+        ordered = (empty, request) if empty_first else (request, empty)
+        results = {r.request_id: verifier.verify(r) for r in ordered}
+        skipped = results["empty"]
+        assert skipped.verdict == "inconclusive"
+        assert skipped.candidate_ref == "agent-empty"
+        assert skipped.details["official_evaluation"] is False
+        assert skipped.details["raw_score"] is None
+        assert len([e for e in events if e[0] == "verify"]) == 1
+        with pytest.raises(ValueError, match="budget"):
+            verifier.verify(replace(empty, request_id="extra"))
+        final = replace(
+            request,
+            request_id="final",
+            metadata={"task_id": "task-1", "workflow_step_id": "finish"},
+        )
+        assert (
+            verifier.select_candidate_ref(replace(final, candidate_ref="agent-empty"))
+            == "agent-valid"
+        )
+        retained = verifier.verify(final)
+        assert retained.candidate_ref == "agent-valid"
+        assert retained.details == results["valid"].details
+    finally:
+        verifier.close()

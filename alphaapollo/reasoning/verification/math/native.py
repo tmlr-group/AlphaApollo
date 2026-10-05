@@ -13,7 +13,7 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
-from alphaapollo.reasoning.verification.base import Verifier
+from alphaapollo.reasoning.verification.base import VerificationResult, Verifier
 from alphaapollo.workflows.config import _jsonable
 
 
@@ -22,6 +22,7 @@ class PreparedMathVerifier(Verifier):
         from alphaapollo.data_preprocess.math.prepare import load_catalog
         from alphaapollo.reasoning.verification.math import ale_bench, algotune, horizon_math
 
+        self._benchmark = benchmark
         raw = dict(options)
         data = Path(raw.pop("prepared_inputs"))
         digest = raw.pop("prepared_sha256")
@@ -129,7 +130,26 @@ class PreparedMathVerifier(Verifier):
                 continue
             if self._iterative and self._counts.get(key, 0) >= self._revision_budget + 1:
                 raise ValueError("public verification budget exhausted")
-            result = self._public.verify(request)
+            if self._iterative and not request.candidate.strip():
+                result = VerificationResult(
+                    request_id=request.request_id,
+                    candidate=request.candidate,
+                    candidate_ref=request.candidate_ref,
+                    verdict="inconclusive",
+                    feedback="No candidate was produced; official evaluation was not run.",
+                    details={
+                        "benchmark": self._benchmark,
+                        "task_id": key[0],
+                        "outcome_kind": "empty_candidate",
+                        "official_evaluation": False,
+                        "valid": None,
+                        "benchmark_success": None,
+                        "raw_score": None,
+                        "score": None,
+                    },
+                )
+            else:
+                result = self._public.verify(request)
             self._counts[key] = self._counts.get(key, 0) + 1
             self._latest[key] = result
             score = result.details.get("score")
