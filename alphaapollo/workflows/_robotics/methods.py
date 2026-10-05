@@ -696,10 +696,10 @@ def _agent_method_identity(
             )
             sampling_identity["reasoning"] = session["reasoning_effort"]
     else:
-        generation_backend_config = runtime_options["backend"]
-        assert spec.runtime_spec.backend is not None
-        generation_options = spec.runtime_spec.backend.options
-        if generation_backend_config["type"] == "openai_compatible":
+        generation_backend = spec.runtime_spec.backend
+        assert generation_backend is not None
+        generation_options = generation_backend.options
+        if generation_backend.type == "openai_compatible":
             generation_identity = {
                 "type": "openai_compatible",
                 "model": runtime_options["model"],
@@ -710,7 +710,19 @@ def _agent_method_identity(
                     "return_token_ids": generation_options["return_token_ids"],
                 },
             }
-        else:
+        elif generation_backend.type == "codex_subscription":
+            generation_identity = {
+                "type": "codex_subscription",
+                "model": runtime_options["model"],
+                "identity_verified": False,
+                "config": {
+                    "timeout_s": generation_options["timeout_s"],
+                    "max_retries": generation_options["max_retries"],
+                    "max_concurrency": generation_options["max_concurrency"],
+                    "reasoning_effort": generation_options["reasoning_effort"],
+                },
+            }
+        elif generation_backend.type == "fake":
             generation_identity = {
                 "type": "fake",
                 "model": runtime_options["model"],
@@ -725,6 +737,11 @@ def _agent_method_identity(
                     ).hexdigest(),
                 },
             }
+        else:
+            raise ConfigError(
+                "robotics method identity does not support generation backend "
+                f"{generation_backend.type!r}"
+            )
         image_history_messages = runtime_options.get("image_history_messages")
         sampling_identity = {
             "temperature": sampling["temperature"],

@@ -213,3 +213,41 @@ def test_native_identity_matches_actual_runtime_and_generation_settings(
             name: constructed[0].options[name]
             for name in ("max_retries", "timeout", "return_token_ids")
         }
+
+
+@pytest.mark.parametrize(
+    "backend_options",
+    [{}, {"timeout_s": 17, "max_retries": 2, "max_concurrency": 3, "reasoning_effort": "high"}],
+    ids=["defaults", "overrides"],
+)
+def test_codex_subscription_identity_describes_the_constructed_backend(
+    tmp_path, monkeypatch, backend_options
+):
+    constructed = []
+
+    class Backend:
+        def __init__(self, **kwargs):
+            constructed.append(kwargs)
+
+    monkeypatch.setattr("alphaapollo.common.generation.CodexSubscriptionGenerationBackend", Backend)
+    _install_healthy_policy(monkeypatch)
+    raw = _agent_raw_config(tmp_path, ["vla_act", "finish"])
+    raw["runtimes"]["robot_agent"]["options"]["backend"] = {
+        "type": "codex_subscription",
+        "options": backend_options,
+    }
+    with robot_resources.compose_robotics_evaluation_resources(
+        parse_robotics_run_config(raw)
+    ) as owned:
+        backend = owned.method["generation_backend"]
+        assert backend["type"] == "codex_subscription"
+        assert backend["identity_verified"] is False
+        assert backend["config"] == constructed[0]
+        subscription_identity = owned.method_identity
+    raw["runtimes"]["robot_agent"]["options"]["backend"] = {"type": "fake", "options": {}}
+    with robot_resources.compose_robotics_evaluation_resources(
+        parse_robotics_run_config(raw)
+    ) as owned:
+        assert owned.method_identity != subscription_identity
+        assert owned.method["generation_backend"]["type"] == "fake"
+        assert owned.method["generation_backend"]["identity_verified"] is True
