@@ -1,0 +1,426 @@
+{
+  "GenePT-Linear-RidgeCV.pq": {
+    "sha256": "69c5c0d91a9243c122d2301a1b5e658928fc49978cf2733a9ee15cdfe9bee335",
+    "method": "GenePT-Linear-RidgeCV"
+  },
+  "Mean-constant.pq": {
+    "sha256": "d4568d69aaf5196785f26999072051e4c31f0e695a296adc9b44efeb6e571ad2",
+    "method": "Mean-constant"
+  },
+  "Mean-RidgeCV.pq": {
+    "sha256": "d4568d69aaf5196785f26999072051e4c31f0e695a296adc9b44efeb6e571ad2",
+    "method": "Mean-RidgeCV"
+  },
+  "Random-000.pq": {
+    "sha256": "06ac1b02726a7b55a6ef81693a530aa81fccae6612bbb369e2a84630b3f9c74e",
+    "method": "Random-100"
+  },
+  "Random-001.pq": {
+    "sha256": "f03d6cf0339f9eff8e39fb7f8acf6a836cc90aae565a966abdcf2a7e783f25f8",
+    "method": "Random-100"
+  },
+  "Random-002.pq": {
+    "sha256": "621bdd744168c2ab6e817074192996bb988ad4903abe25d51994abadad20fc59",
+    "method": "Random-100"
+  },
+  "Random-003.pq": {
+    "sha256": "b432096f5a9f83f0ef5624ba09e7cdcccb397c1153e02fd162dc7bf35446928c",
+    "method": "Random-100"
+  },
+  "Random-004.pq": {
+    "sha256": "0d1abb3e24fa0bdc27399e999af6f2ad2554ce353261d4c2d8cd124a07a70979",
+    "method": "Random-100"
+  },
+  "Random-005.pq": {
+    "sha256": "cc46495c606499b614f046c9a972e54274099c94e268d7fce3ba95f3f1744123",
+    "method": "Random-100"
+  },
+  "Random-006.pq": {
+    "sha256": "aeb223510ce7ebc4ba4d52cff660fa785341a9deac46a577c3a79e1faa28aa0b",
+    "method": "Random-100"
+  },
+  "Random-007.pq": {
+    "sha256": "a6cc4bab00dee4d69d91a8b59a8c41b607a87c6bba1dbb05e66b237ab8d8678f",
+    "method": "Random-100"
+  },
+  "Random-008.pq": {
+    "sha256": "3828f930f1a27ed9a32094442d19ff8b860f77c21cb70e6db4e2ded71af6e224",
+    "method": "Random-100"
+  },
+  "Random-009.pq": {
+    "sha256": "93474df5abaf89a6dd4eb0f63d72f22c644aafcbaa37b6bb7c770a96f0e22004",
+    "method": "Random-100"
+  },
+  "Random-010.pq": {
+    "sha256": "307a90b12a361b79a41ba3af315f62e36aa7ee36998f7e948efdbf17fddb8d41",
+    "method": "Random-100"
+  },
+  "Random-011.pq": {
+    "sha256": "7346b178f4241f2b40e807d06842aee1173ff6bb645acb5b729c85c000629168",
+    "method": "Random-100"
+  },
+  "Random-012.pq": {
+    "sha256": "2cf9088233d0b2db093ac2e0830892fbd12a3e8fd151f64f32972e6405e06fbf",
+    "method": "Random-100"
+  },
+  "Random-013.pq": {
+    "sha256": "51eb0e72595d4d34be04eac089f61c818db5fb803258f0ccd0200e01e7f9ff76",
+    "method": "Random-100"
+  },
+  "Random-014.pq": {
+    "sha256": "517b9bad38d384e5305357939ac4ffa56c62b89b2618d0246028839975b11c59",
+    "method": "Random-100"
+  },
+  "Random-015.pq": {
+    "sha256": "95a934ccfa254c4e9d02146e9554aef63c38716bc6fb6880c8b0ce8f98e5587a",
+    "method": "Random-100"
+  },
+  "Random-016.pq": {
+    "sha256": "b3cf7eb73861a9b496cf1c7eaabca0ecd9c2dd01b88c00652361526f40d0c9ba",
+    "method": "Random-100"
+  },
+  "Random-017.pq": {
+    "sha256": "2d50a30ca939e8c71b529ee57a814cb2b6ee79d52fb85a0796deb49ac2024e0d",
+    "method": "Random-100"
+  },
+  "Random-018.pq": {
+    "sha256": "b869a222a5388a48b1e8a607e490866c4cd17e22e639aca889bbe1efb6292d5a",
+    "method": "Random-100"
+  },
+  "Random-019.pq": {
+    "sha256": "5b01e2b7dbfb07dff6a83f059f6dead65ab70b206ba1e776cf223c8861e0fb52",
+    "method": "Random-100"
+  },
+  "Random-020.pq": {
+    "sha256": "2454572d1e9e5b573ba73190aa4dfc2cc38d226381dd040d0600d46f5a03e3ab",
+    "method": "Random-100"
+  },
+  "Random-021.pq": {
+    "sha256": "33e7a2ff73d871267f65e54a5279068b55f7fa130165011bb8c3437d8699f076",
+    "method": "Random-100"
+  },
+  "Random-022.pq": {
+    "sha256": "2c645503e167bdc9a48a78826256bd963a10ae80b67f6cbcadcea9838f621a19",
+    "method": "Random-100"
+  },
+  "Random-023.pq": {
+    "sha256": "35ad9a81c69fb7b30a3cf186bfd4ed77143b4c8febfa0949c301c8adeb528c63",
+    "method": "Random-100"
+  },
+  "Random-024.pq": {
+    "sha256": "8935f9e05a44e6225a40241c756ab47c7c589d1966ddd7d7728991ea04899d13",
+    "method": "Random-100"
+  },
+  "Random-025.pq": {
+    "sha256": "9d21433055b79e8f1fe5ad0260ccec1abcdf9dad61dd8572a5c3002766424a6c",
+    "method": "Random-100"
+  },
+  "Random-026.pq": {
+    "sha256": "e4403d2b678483c2d3ee3511cb1932004f9d05265b2f74f0a1df7bab9b0d25fd",
+    "method": "Random-100"
+  },
+  "Random-027.pq": {
+    "sha256": "04fc1614abb8c525471696c8d1aadd15025bb279216f7343a219405bb56eacc1",
+    "method": "Random-100"
+  },
+  "Random-028.pq": {
+    "sha256": "3162c5fe7d9053daa66ae8680bef5eb988b83e8f55191f8dbe2ad758b3af4d5a",
+    "method": "Random-100"
+  },
+  "Random-029.pq": {
+    "sha256": "1316331436d725b4dcdd7e54c636e2a631ed80dcea8f7e3a7bc0a03e171df48a",
+    "method": "Random-100"
+  },
+  "Random-030.pq": {
+    "sha256": "92b6d043a00c1e38317dfd39bdc60a6ebcf71aebf398f3e4349e6ea4ddd7ecd9",
+    "method": "Random-100"
+  },
+  "Random-031.pq": {
+    "sha256": "ab2d07fd1513c49055a44e957f0653bab06eb613a3ff24be40b1f20c416f545b",
+    "method": "Random-100"
+  },
+  "Random-032.pq": {
+    "sha256": "a3ceb7340ad9822fb8b033469c4cef95fc2227fecc67b896d7d3c538d7c0d3fe",
+    "method": "Random-100"
+  },
+  "Random-033.pq": {
+    "sha256": "b4f0cdc1489b1d5343ab8d9ab7cf4e72e5208413d3bd77a43cbea3dd8aa1570b",
+    "method": "Random-100"
+  },
+  "Random-034.pq": {
+    "sha256": "f19809c1037e8b796e7c0a71711921d229149139ece9441cc7fcd771b185c77d",
+    "method": "Random-100"
+  },
+  "Random-035.pq": {
+    "sha256": "f2761b7d2d30dbb44d88f5ed8b89992f79b9a9bbc21e035c449a146801e75dbc",
+    "method": "Random-100"
+  },
+  "Random-036.pq": {
+    "sha256": "1e1ebd1d78049591b5a16fb55c3c006ac195bd8ce0e8e8ef2035a42693617d4f",
+    "method": "Random-100"
+  },
+  "Random-037.pq": {
+    "sha256": "39c776dc76479b2597eb5f8c21f75cb1e6d1d906c631dc424bc8b8464fd61f8f",
+    "method": "Random-100"
+  },
+  "Random-038.pq": {
+    "sha256": "dfd5f096e3c13f6012ac65844f6ac2d031974111635197a1c88cc92d42ed6aa4",
+    "method": "Random-100"
+  },
+  "Random-039.pq": {
+    "sha256": "8bfbf97124af92a72cf2e2aa3f186a9ec76a060adbe868eb6b3f6a0a83bf7394",
+    "method": "Random-100"
+  },
+  "Random-040.pq": {
+    "sha256": "8357aa20a89de729d29b03c30c4803922422daa3a471c57d731ec4403109f0a2",
+    "method": "Random-100"
+  },
+  "Random-041.pq": {
+    "sha256": "f91fc28ed5ed254565e3675ee8d690d3d13f180e738a966de19addb6849fccbb",
+    "method": "Random-100"
+  },
+  "Random-042.pq": {
+    "sha256": "08c3ece87c6ab6c1c57c084eb6ccfb22081f3fc735e7859a6e06e6f83f1e02f5",
+    "method": "Random-100"
+  },
+  "Random-043.pq": {
+    "sha256": "97a97510c5286937a3751836f05bdeb492414efc055a1dfe7262cd775be6d033",
+    "method": "Random-100"
+  },
+  "Random-044.pq": {
+    "sha256": "d659cdb1936df31663e8709c3815697423fb0c5e7ffbfe3ebb88c4feaf5bf751",
+    "method": "Random-100"
+  },
+  "Random-045.pq": {
+    "sha256": "2ebe6ef4d3be002c592be241882ed95dbda820e220eb69586247a543e7352384",
+    "method": "Random-100"
+  },
+  "Random-046.pq": {
+    "sha256": "0da24260ec738a40ddde6c75f4ea7a6e044a8d8e834921ec53a75572caa571f6",
+    "method": "Random-100"
+  },
+  "Random-047.pq": {
+    "sha256": "17ac9d49a3917895c4bd5207ec8c3e8ec8806582daf20ad48ac0f1e00b09a87a",
+    "method": "Random-100"
+  },
+  "Random-048.pq": {
+    "sha256": "b6f1028adc7483679560a87fdd521b94b358e533fadde0278244b52ca4f1d298",
+    "method": "Random-100"
+  },
+  "Random-049.pq": {
+    "sha256": "6f09f60b105a0faa2be3be931d738163c857c4fb62b4d8477798b41e01496d56",
+    "method": "Random-100"
+  },
+  "Random-050.pq": {
+    "sha256": "f135323ec1a1fa2c8eb238a646c879aa6388fda0e47afc70d35acd0ad7214751",
+    "method": "Random-100"
+  },
+  "Random-051.pq": {
+    "sha256": "48b34e7945fc3299aee6e8254eba74483e784ba591eaed6faaf1780bd849da2c",
+    "method": "Random-100"
+  },
+  "Random-052.pq": {
+    "sha256": "2eb56a25c2bce83579e311e509b0e6a2f338017535af1b1b38d7609d0c5a2f33",
+    "method": "Random-100"
+  },
+  "Random-053.pq": {
+    "sha256": "34eed0091ea4a164349a75705c8f214bb81e33993f5d4a6625a398108c92f886",
+    "method": "Random-100"
+  },
+  "Random-054.pq": {
+    "sha256": "22dcb7437795caa6f93a584995afc0bdf8f9de3916f4e276963ce8d07ec07aa0",
+    "method": "Random-100"
+  },
+  "Random-055.pq": {
+    "sha256": "9fbeef037b08213bf75046ac7676eac9f6e6303f1ee5e5cfd892d0d63a7084ab",
+    "method": "Random-100"
+  },
+  "Random-056.pq": {
+    "sha256": "8c728be0387046a0800a8da8c90666a4163a022527f0f96370812888308fa589",
+    "method": "Random-100"
+  },
+  "Random-057.pq": {
+    "sha256": "dea4b4d4bb2578686baeef9dc0dba84a945d24e3382a3dd43d0711ad023820cd",
+    "method": "Random-100"
+  },
+  "Random-058.pq": {
+    "sha256": "cc6c0e29af002cb5b7032bddd66063b7fb9dbf5c181856c658225ea6081a6641",
+    "method": "Random-100"
+  },
+  "Random-059.pq": {
+    "sha256": "a2d847be29228aad0cc5e87a65edc3ffc05065cd8fb4182344f4b2249a128a1d",
+    "method": "Random-100"
+  },
+  "Random-060.pq": {
+    "sha256": "89b6e458dad64eff23606e321c44d35e63a983eeb2ebbfa864d465a67e009d3c",
+    "method": "Random-100"
+  },
+  "Random-061.pq": {
+    "sha256": "70e13d8c97592d9f5acb79fff3abef3128df7159fc9419c37d69c8953018c634",
+    "method": "Random-100"
+  },
+  "Random-062.pq": {
+    "sha256": "7079011c27b50086c0b276d4abd7db715e4a813947f8d742bf36022b28718857",
+    "method": "Random-100"
+  },
+  "Random-063.pq": {
+    "sha256": "8abf14cd6c441b3bac5bfb05f8a212db289e90b2c2a44071b35e8e0795470c5d",
+    "method": "Random-100"
+  },
+  "Random-064.pq": {
+    "sha256": "508e88b5bce2e53bb114f8f4f5ed12d543280637745a59f3fc779ea0c486d93c",
+    "method": "Random-100"
+  },
+  "Random-065.pq": {
+    "sha256": "332867cc5ce50484c4f2c747425c6263043895f3c3de7008d4d22e87c49d6a38",
+    "method": "Random-100"
+  },
+  "Random-066.pq": {
+    "sha256": "2af08873310c6a5336d2ce82360df7241ed69838e520508c7362213ed975f58e",
+    "method": "Random-100"
+  },
+  "Random-067.pq": {
+    "sha256": "d64688494ea55b0a3f23e65a0f6414cd43d295e994cc73c4f39d0605eab026fe",
+    "method": "Random-100"
+  },
+  "Random-068.pq": {
+    "sha256": "0092d88f78fc2973b2e3640711bec2232b1e2f870556dc40b151f30ba3ab1d2e",
+    "method": "Random-100"
+  },
+  "Random-069.pq": {
+    "sha256": "d69fdbee201599cc93dfe122ca87f56c82318af1060642a42ca22acadfec69a4",
+    "method": "Random-100"
+  },
+  "Random-070.pq": {
+    "sha256": "94d9af0423b1f1a18988731a88573a29f9b48f020df03ec3d979409ac48c4b1f",
+    "method": "Random-100"
+  },
+  "Random-071.pq": {
+    "sha256": "1885e993ec853934637242555fc1fc81731db8a29ca1b326504bd244d4a0ace0",
+    "method": "Random-100"
+  },
+  "Random-072.pq": {
+    "sha256": "8beff5cf9b06eb9dcf91f8e7435720242972b32beaefe9277fc4a1e3a0e562cc",
+    "method": "Random-100"
+  },
+  "Random-073.pq": {
+    "sha256": "70016c08a7f2049ba2c3751a64b0276a9621ce3517e8a84dd69119d24750f63f",
+    "method": "Random-100"
+  },
+  "Random-074.pq": {
+    "sha256": "87d92010ddd926a455fe79e325f48ffebf572baa4894155e44bbeed342bc6a43",
+    "method": "Random-100"
+  },
+  "Random-075.pq": {
+    "sha256": "8593fff6cee26f4aed0129af23f210dceacd7de138567ba3ceb8ff0d085cd73b",
+    "method": "Random-100"
+  },
+  "Random-076.pq": {
+    "sha256": "a236cc8352890a3a5f2ba1993522d30d20734312d5523341814746d7b6e52c5b",
+    "method": "Random-100"
+  },
+  "Random-077.pq": {
+    "sha256": "43d7e237c51f515cbec88f1434423836b6c23ed2ea05b27d45b4c0952917ce72",
+    "method": "Random-100"
+  },
+  "Random-078.pq": {
+    "sha256": "c0a55a989029719069beae6f7b5c4daf648a56407c5b364c2c3bea055e8ea5b7",
+    "method": "Random-100"
+  },
+  "Random-079.pq": {
+    "sha256": "b89defa2beb8f7cb78d6dbc6b06ceb93893faf7f50c0d166cd794941174028f7",
+    "method": "Random-100"
+  },
+  "Random-080.pq": {
+    "sha256": "74a95caf960e1e3def75b8f7b6f93edc99f6aa6e102dfb395f99495f16650c9e",
+    "method": "Random-100"
+  },
+  "Random-081.pq": {
+    "sha256": "9d9da3ac2d8e7f8c0f138177ae7eab254c0932f21ee1d4cff8cd2abee08aea23",
+    "method": "Random-100"
+  },
+  "Random-082.pq": {
+    "sha256": "e2e550c0eebb83c259fd573a5989cf6f6aa2ea94f9a5220a57871da6f0398b66",
+    "method": "Random-100"
+  },
+  "Random-083.pq": {
+    "sha256": "019cd571c40e44a13c5c801c14c34df316a0c805a43d0ae6ea1900c5e10a90d9",
+    "method": "Random-100"
+  },
+  "Random-084.pq": {
+    "sha256": "176f8c4f07da5579af07e9978064504fc6d0e47af0c2bb35e25639976be7c514",
+    "method": "Random-100"
+  },
+  "Random-085.pq": {
+    "sha256": "77aaabceee167ab76e8842caf36e421770c5eeb8d9f4da278d3df2ecb69acb79",
+    "method": "Random-100"
+  },
+  "Random-086.pq": {
+    "sha256": "8c2533f62d04c21632f4f144ae54b0180d5d79df4d666531fad4a677d5ee8aeb",
+    "method": "Random-100"
+  },
+  "Random-087.pq": {
+    "sha256": "50cc717487b98ef22647db64e0d63db5150e0f3c14b855934b438eb534f58556",
+    "method": "Random-100"
+  },
+  "Random-088.pq": {
+    "sha256": "f3e1615367fa8dc2f0365637da7d76fed82f0ab0ebdd1622fa1dd3e1bbb29221",
+    "method": "Random-100"
+  },
+  "Random-089.pq": {
+    "sha256": "eba83695463aae27853b1e2c3f262b4c7616a94afb0cf40a4c259b8fb6774032",
+    "method": "Random-100"
+  },
+  "Random-090.pq": {
+    "sha256": "26f7c189466d8f61379fecf68e9f8c59494f9e1de2ddd261568d625179569c37",
+    "method": "Random-100"
+  },
+  "Random-091.pq": {
+    "sha256": "04e961155da325e9ac0e456c13481f8d2240015c96603f4c815d6e05b0aca5c6",
+    "method": "Random-100"
+  },
+  "Random-092.pq": {
+    "sha256": "393b3bb5de51446d18c9910808282dd6d729db70992e29cc1e6a6cd6352c5a33",
+    "method": "Random-100"
+  },
+  "Random-093.pq": {
+    "sha256": "a8b4ea797a14c264ecef5ead0f345d5743db79fccd1e3452a19c162aa61c47f0",
+    "method": "Random-100"
+  },
+  "Random-094.pq": {
+    "sha256": "087e133b91ce9e159b607747fb927a33b3991c2db8d4e9162e1d2bf7111c324c",
+    "method": "Random-100"
+  },
+  "Random-095.pq": {
+    "sha256": "d2f04520716d2fb1269644a5a2a11ac156b2fea3fcdcf1d650c5bdb02178a260",
+    "method": "Random-100"
+  },
+  "Random-096.pq": {
+    "sha256": "12996068d78a152c5ebf3cddd3f966cfa866240c4411af939fc89ff668a7308e",
+    "method": "Random-100"
+  },
+  "Random-097.pq": {
+    "sha256": "71660773e141b7a6556caac2bfbfc9efc06c5dcc3de25d325783766cc98bebde",
+    "method": "Random-100"
+  },
+  "Random-098.pq": {
+    "sha256": "b53553ec4479e700a1a8e0991455cdb3a8943b303aad3bd7c37dcb5322d30ce2",
+    "method": "Random-100"
+  },
+  "Random-099.pq": {
+    "sha256": "6b340124fb0b9c2f4b4136ac2f1c03c1327a86f07dd6d2fc38088d3ed18b5de2",
+    "method": "Random-100"
+  },
+  "PRESAGE-RidgeCV.pq": {
+    "sha256": "84bf20908f3bff94e875428d6724f89320eda187d5fe7506eeb1f6dd4dab13ee",
+    "method": "PRESAGE-RidgeCV"
+  },
+  "PRESAGE-TabPFN.pq": {
+    "sha256": "55b571c64d15702099f53770cfb6e1771e8f26c2bec80dd66c09a6b8b98855e5",
+    "method": "PRESAGE-TabPFN"
+  },
+  "GenePT-Linear-TabPFN.pq": {
+    "sha256": "ed8c64726cf5a20df2dc54ae4f11dccb62e1f669f5831b846f6c41a91c033f45",
+    "method": "GenePT-Linear-TabPFN"
+  }
+}
