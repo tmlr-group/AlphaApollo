@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 
 from alphaapollo.common.execution.sandbox._podman.runner import (
@@ -314,7 +315,23 @@ def inspect_container_image_digest(
     if not name or not name.strip():
         raise PodmanCliError("inspect_container_image_digest requires a non-empty name")
     argv = [PODMAN, "container", "inspect", name, "--format", "{{.ImageDigest}}"]
-    return runner(argv)
+    result = runner(argv)
+    if (
+        result.stdout.strip()
+        or result.timed_out
+        or result.cancelled
+        or "can't evaluate field ImageDigest" not in result.stderr
+    ):
+        return result
+    # Podman 3 lacks ImageDigest. Resolve the running container's immutable
+    # image ID, never its mutable name, before reading the manifest digest.
+    image = runner([PODMAN, "container", "inspect", name, "--format", "{{.Image}}"])
+    image_id = image.stdout.strip()
+    if image.exit_code != 0:
+        return image
+    if re.fullmatch(r"(?:sha256:)?[a-f0-9]{64}", image_id) is None:
+        return PodmanResult(stdout="", stderr="invalid container image ID", exit_code=1)
+    return runner([PODMAN, "image", "inspect", image_id, "--format", "{{.Digest}}"])
 
 
 def copy_out(

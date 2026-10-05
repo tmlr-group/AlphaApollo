@@ -54,6 +54,8 @@ class PerturbHDTask:
     package: TaskPackage
     row_tokens: tuple[str, ...]
     freeze_unit: PerturbHDFreezeUnit
+    freeze_manifest_digest: str
+    source_registry_digest: str
 
 
 def load_perturbhd_tasks(config: PerturbHDDatasetConfig) -> tuple[PerturbHDTask, ...]:
@@ -81,6 +83,8 @@ def load_perturbhd_tasks(config: PerturbHDDatasetConfig) -> tuple[PerturbHDTask,
                 package=package,
                 row_tokens=tuple(row["row_id"] for row in public_rows),
                 freeze_unit=frozen,
+                freeze_manifest_digest=manifest.digest,
+                source_registry_digest=manifest.source_registry_digest,
             )
         )
     return tuple(tasks)

@@ -1,0 +1,58 @@
+{
+  "status": "complete",
+  "prediction_files": 106,
+  "results": [
+    {
+      "method": "GenePT-Linear-RidgeCV",
+      "budget": 0.19,
+      "fdr": 0.03,
+      "repeats": 1
+    },
+    {
+      "method": "GenePT-Linear-TabPFN",
+      "budget": 0.28,
+      "fdr": 0.09,
+      "repeats": 1
+    },
+    {
+      "method": "Mean-RidgeCV",
+      "budget": 0.04999999999999999,
+      "fdr": 0.009300000000000001,
+      "repeats": 1
+    },
+    {
+      "method": "Mean-constant",
+      "budget": 0.04999999999999999,
+      "fdr": 0.009300000000000001,
+      "repeats": 1
+    },
+    {
+      "method": "PRESAGE-RidgeCV",
+      "budget": 0.33,
+      "fdr": 0.14,
+      "repeats": 1
+    },
+    {
+      "method": "PRESAGE-TabPFN",
+      "budget": 0.34,
+      "fdr": 0.13,
+      "repeats": 1
+    },
+    {
+      "method": "Random-100",
+      "budget": 0.051699999999999996,
+      "fdr": 0.0111,
+      "repeats": 100
+    }
+  ],
+  "new_training_runs": 0,
+  "focused_and_parent_tests_passed": 44,
+  "base_commit": "0a02d1db31e21986b1073ea7992b353713ed49ab",
+  "cpu_packet_verified": true,
+  "presage_source_bundle_verified": true,
+  "not_run": [
+    "New CPU fitting on the full data",
+    "GPU training, TabPFN fitting and PRESAGE raw-data preparation",
+    "Full repository test suite"
+  ]
+}

@@ -14,6 +14,9 @@
 
 """Text-generation contract and backends; VLA inference lives in ``.vla``."""
 
+from alphaapollo.common.generation.backends.codex_subscription import (
+    CodexSubscriptionGenerationBackend,
+)
 from alphaapollo.common.generation.backends.openai_compatible import (
     OpenAICompatibleGenerationBackend,
 )
@@ -50,6 +53,7 @@ __all__ = [
     "POLICY_SOURCE_REMOTE_ENGINE",
     "BackendCapabilities",
     "CapabilityError",
+    "CodexSubscriptionGenerationBackend",
     "OpenAICompatibleGenerationBackend",
     "Provenance",
     "GenerationBackend",

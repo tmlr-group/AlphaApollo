@@ -123,9 +123,13 @@ def _resolve_tools(
     if specs is None:
         from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
 
-        # Main's standalone and legacy Environment bridges both served Math.
-        # Other domains must publish their actual catalog or inject it explicitly.
+        # Legacy Environment bridges may serve Bio without publishing a catalog.
+        # An advertised catalog, including an empty one, remains authoritative.
         specs = (*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS)
+        if environment_owned:
+            from alphaapollo.common.execution.tools.bio import BIO_TOOL_SPECS
+
+            specs = (*specs, *BIO_TOOL_SPECS)
     return ResolvedMCPTools(tool_ids, specs=specs)
 
 

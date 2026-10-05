@@ -9,6 +9,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import cast
 
+from alphaapollo.common.execution.bio.state_model import (
+    StateModelBinding,
+    validate_sha256_digest,
+)
 from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE, SandboxProfile
 from alphaapollo.common.execution.sandbox.manager import SandboxManager
 from alphaapollo.common.execution.sandbox.podman import PodmanBackend
@@ -16,7 +20,7 @@ from alphaapollo.common.execution.sandbox.podman import PodmanBackend
 STATE_INFERENCE_SEED = 42
 STATE_CHECKPOINT_SHA256 = "c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41"
 
-_CONTAINER_MODEL_DIR = "/models/fewshot/k562"
+_CONTAINER_MODEL_DIR = "/models/state-model"
 _CONTAINER_CHECKPOINT = f"{_CONTAINER_MODEL_DIR}/checkpoints/best.ckpt"
 _CONTAINER_INPUTS = "/workspace/inputs"
 _CONTAINER_OUTPUT = "/workspace/outputs/state-predicted.h5ad"
@@ -54,16 +58,34 @@ def _require_regular_file(path: Path, *, name: str) -> None:
         raise FileNotFoundError(f"STATE {name} is missing or a symlink: {path}")
 
 
+def _require_non_negative_seed(seed: int) -> None:
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError("STATE inference seed must be a non-negative integer")
+
+
 def state_inference_receipt_path(output: Path) -> Path:
     output = Path(output)
     return output.with_name(f"{output.name}.receipt.json")
 
 
-def load_state_inference_receipt(output: Path) -> StateInferenceReceipt:
+def load_state_inference_receipt(
+    output: Path,
+    *,
+    expected_seed: int | None = None,
+    expected_checkpoint_sha256: str | None = None,
+) -> StateInferenceReceipt:
     """Load a receipt and verify that it still names the published output bytes."""
 
     output = Path(output)
     _require_regular_file(output, name="output")
+    expected_seed = STATE_INFERENCE_SEED if expected_seed is None else expected_seed
+    expected_checkpoint_sha256 = (
+        STATE_CHECKPOINT_SHA256
+        if expected_checkpoint_sha256 is None
+        else expected_checkpoint_sha256
+    )
+    _require_non_negative_seed(expected_seed)
+    validate_sha256_digest(expected_checkpoint_sha256, field_name="expected_checkpoint_sha256")
     receipt_path = state_inference_receipt_path(output)
     _require_regular_file(receipt_path, name="receipt")
     payload = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -101,12 +123,14 @@ def load_state_inference_receipt(output: Path) -> StateInferenceReceipt:
     if (
         isinstance(receipt.schema_version, bool)
         or not isinstance(receipt.schema_version, int)
-        or isinstance(receipt.seed, bool)
-        or not isinstance(receipt.seed, int)
         or receipt.schema_version != _RECEIPT_SCHEMA_VERSION
-        or receipt.seed != STATE_INFERENCE_SEED
     ):
-        raise ValueError("STATE inference receipt version or seed is unsupported")
+        raise ValueError("STATE inference receipt version is unsupported")
+    _require_non_negative_seed(receipt.seed)
+    if receipt.seed != expected_seed:
+        raise ValueError("STATE inference receipt seed does not match the selected binding")
+    if receipt.checkpoint_sha256 != expected_checkpoint_sha256:
+        raise ValueError("STATE inference receipt checkpoint does not match the selected binding")
     if _sha256(output) != receipt.output_sha256:
         raise ValueError("STATE output digest does not match its inference receipt")
     return receipt
@@ -122,11 +146,24 @@ def state_inference_output_is_reusable(
     celltype_col: str = "cell_line",
     batch_col: str = "gem_group",
     profile: SandboxProfile = VC_SANDBOX_PROFILE,
+    binding: StateModelBinding | None = None,
+    checkpoint_sha256: str | None = None,
+    seed: int | None = None,
 ) -> bool:
     """Return whether an existing output has complete matching sandbox provenance."""
 
+    profile, checkpoint_sha256, seed = _resolve_inference_binding(
+        profile=profile,
+        binding=binding,
+        checkpoint_sha256=checkpoint_sha256,
+        seed=seed,
+    )
     try:
-        receipt = load_state_inference_receipt(output)
+        receipt = load_state_inference_receipt(
+            output,
+            expected_seed=seed,
+            expected_checkpoint_sha256=checkpoint_sha256,
+        )
         _require_regular_file(Path(basal_path), name="basal_path")
         _require_regular_file(Path(candidate_tsv), name="candidate_tsv")
     except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
@@ -135,7 +172,7 @@ def state_inference_output_is_reusable(
         schema_version=_RECEIPT_SCHEMA_VERSION,
         image_reference=str(profile.image),
         image_digest=receipt.image_digest,
-        checkpoint_sha256=STATE_CHECKPOINT_SHA256,
+        checkpoint_sha256=checkpoint_sha256,
         basal_sha256=_sha256(Path(basal_path)),
         candidate_tsv_sha256=_sha256(Path(candidate_tsv)),
         output_sha256=receipt.output_sha256,
@@ -143,8 +180,33 @@ def state_inference_output_is_reusable(
         pert_col=pert_col,
         celltype_col=celltype_col,
         batch_col=batch_col,
-        seed=STATE_INFERENCE_SEED,
+        seed=seed,
     )
+
+
+def _resolve_inference_binding(
+    *,
+    profile: SandboxProfile,
+    binding: StateModelBinding | None,
+    checkpoint_sha256: str | None,
+    seed: int | None,
+) -> tuple[SandboxProfile, str, int]:
+    if binding is not None:
+        if checkpoint_sha256 is not None or seed is not None:
+            raise ValueError("binding cannot be combined with checkpoint_sha256 or seed")
+        if binding.gpu_count != 1:
+            raise ValueError("STATE inference requires a binding with gpu_count=1")
+        profile = profile.with_overrides(image=binding.image_reference)
+        checkpoint_sha256 = binding.checkpoint_sha256
+        seed = binding.seed
+    else:
+        checkpoint_sha256 = (
+            STATE_CHECKPOINT_SHA256 if checkpoint_sha256 is None else checkpoint_sha256
+        )
+        seed = STATE_INFERENCE_SEED if seed is None else seed
+    validate_sha256_digest(checkpoint_sha256, field_name="checkpoint_sha256")
+    _require_non_negative_seed(seed)
+    return profile, checkpoint_sha256, seed
 
 
 def _container_sha256(backend: PodmanBackend, path: str, *, name: str) -> str:
@@ -173,12 +235,15 @@ def _copy_verified(
     return expected
 
 
-def _verify_container_checkpoint(backend: PodmanBackend) -> None:
+def _verify_container_checkpoint(
+    backend: PodmanBackend,
+    expected_checkpoint_sha256: str,
+) -> None:
     actual = _container_sha256(backend, _CONTAINER_CHECKPOINT, name="checkpoint")
-    if actual != STATE_CHECKPOINT_SHA256:
+    if actual != expected_checkpoint_sha256:
         raise RuntimeError(
             "STATE sandbox checkpoint digest mismatch: "
-            f"expected {STATE_CHECKPOINT_SHA256}, got {actual}"
+            f"expected {expected_checkpoint_sha256}, got {actual}"
         )
 
 
@@ -194,9 +259,13 @@ def run_state_sandbox_inference(
     batch_col: str = "gem_group",
     timeout_s: float = 1800.0,
     profile: SandboxProfile = VC_SANDBOX_PROFILE,
+    checkpoint_sha256: str | None = None,
+    seed: int | None = None,
 ) -> Path:
     """Stage inputs, run STATE in one isolated container, and publish atomically."""
 
+    checkpoint_sha256 = STATE_CHECKPOINT_SHA256 if checkpoint_sha256 is None else checkpoint_sha256
+    seed = STATE_INFERENCE_SEED if seed is None else seed
     basal_path = Path(basal_path)
     candidate_tsv = Path(candidate_tsv)
     output = Path(output)
@@ -220,6 +289,8 @@ def run_state_sandbox_inference(
         raise ValueError("timeout_s must be positive")
     if output.is_symlink():
         raise ValueError(f"STATE output must not be a symlink: {output}")
+    validate_sha256_digest(checkpoint_sha256, field_name="checkpoint_sha256")
+    _require_non_negative_seed(seed)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     sandbox_profile = profile.with_overrides(
@@ -235,7 +306,7 @@ def run_state_sandbox_inference(
         )
         try:
             image_digest = backend.image_digest
-            _verify_container_checkpoint(backend)
+            _verify_container_checkpoint(backend, checkpoint_sha256)
             basal_sha256 = _copy_verified(
                 backend,
                 basal_path,
@@ -270,7 +341,7 @@ def run_state_sandbox_inference(
                     "--output",
                     _CONTAINER_OUTPUT,
                     "--seed",
-                    str(STATE_INFERENCE_SEED),
+                    str(seed),
                     "--quiet",
                 ]
             )
@@ -288,7 +359,7 @@ def run_state_sandbox_inference(
             schema_version=_RECEIPT_SCHEMA_VERSION,
             image_reference=str(sandbox_profile.image),
             image_digest=image_digest,
-            checkpoint_sha256=STATE_CHECKPOINT_SHA256,
+            checkpoint_sha256=checkpoint_sha256,
             basal_sha256=basal_sha256,
             candidate_tsv_sha256=candidate_tsv_sha256,
             output_sha256=_sha256(staged_output),
@@ -296,7 +367,7 @@ def run_state_sandbox_inference(
             pert_col=pert_col,
             celltype_col=celltype_col,
             batch_col=batch_col,
-            seed=STATE_INFERENCE_SEED,
+            seed=seed,
         )
         staged_receipt.write_text(
             json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":")),
@@ -318,6 +389,9 @@ def run_state_inference(
     gpu: str,
     control_perturbation: str,
     timeout_s: float = 1800.0,
+    binding: StateModelBinding | None = None,
+    checkpoint_sha256: str | None = None,
+    seed: int | None = None,
 ) -> Path:
     """Compatibility entry point that validates host provenance and uses the sandbox.
 
@@ -328,10 +402,16 @@ def run_state_inference(
 
     checkpoint = Path(checkpoint)
     _require_regular_file(checkpoint, name="checkpoint")
-    checkpoint_sha256 = _sha256(checkpoint)
-    if checkpoint_sha256 != STATE_CHECKPOINT_SHA256:
+    profile, checkpoint_sha256, seed = _resolve_inference_binding(
+        profile=VC_SANDBOX_PROFILE,
+        binding=binding,
+        checkpoint_sha256=checkpoint_sha256,
+        seed=seed,
+    )
+    actual_checkpoint_sha256 = _sha256(checkpoint)
+    if actual_checkpoint_sha256 != checkpoint_sha256:
         raise ValueError(
-            f"checkpoint digest {checkpoint_sha256} does not match the STATE sandbox image"
+            f"checkpoint digest {actual_checkpoint_sha256} does not match the STATE sandbox image"
         )
     if Path(state_cli).name != "state":
         raise ValueError("state_cli must identify the 'state' entrypoint baked into the image")
@@ -348,6 +428,9 @@ def run_state_inference(
         gpus=(gpu,),
         control_perturbation=control_perturbation,
         timeout_s=timeout_s,
+        profile=profile,
+        checkpoint_sha256=checkpoint_sha256,
+        seed=seed,
     )
 
 

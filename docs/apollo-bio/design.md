@@ -502,7 +502,7 @@ environment transition. Results must be typed artifacts, not prose-only conclusi
 | `trajectory_infer` / `gene_program_discover` | detect response progressions and coordinated programs | expanded interpretation catalog; planned `BIO-PR-25` |
 | `cell_cell_communication` / `regulatory_network_infer` | identify intercellular signals and candidate regulators | expanded interpretation catalog; planned `BIO-PR-25` |
 | `latent_state_encode` | obtain task-bound scvi-tools latent and normalized-expression artifacts | concrete probabilistic adapter under `BIO-PR-23`; planned |
-| `bio_retrieve` | retrieve public literature/gene/drug/pathway evidence with citations | `BIO-PR-22`; not implemented |
+| `bio_retrieve` | retrieve public literature/gene/drug/pathway evidence with citations | implemented through the canonical Bio sandbox; composition-bound offline snapshot |
 | `specialist_model_run` | run one task-granted sequence/chemistry/other evidence model | `BIO-PR-23`; not implemented |
 
 `benchmark_test` intentionally does not exist. Specialist models may provide evidence but cannot

@@ -64,10 +64,11 @@ def _bind_runtime_tools(
     tool_ids: Sequence[str],
     *,
     environment_backed: bool,
+    where: str | None = None,
 ) -> _ResolvedRuntime:
     if spec.resource.type != "external":
         return spec
-    where = f"runtime {name!r}"
+    where = f"runtime {name!r}" if where is None else where
     session = _external_session_options(
         spec.resource, tool_ids, where=where, environment_backed=environment_backed
     )
@@ -738,9 +739,10 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
     )
     backend_type = raw["type"]
     _non_empty_string(backend_type, f"{where}.type")
-    if backend_type not in {"fake", "openai_compatible"}:
+    if backend_type not in {"codex_subscription", "fake", "openai_compatible"}:
         raise ConfigError(
-            f"{where}.type must be 'fake' or 'openai_compatible', got {backend_type!r}"
+            f"{where}.type must be 'codex_subscription', 'fake', or "
+            f"'openai_compatible', got {backend_type!r}"
         )
     if backend_type == "fake":
         options = _closed_options(
@@ -759,6 +761,44 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
         feedback = options.get("feedback", "fake verifier accepted")
         _non_empty_string(feedback, f"{where}.options.feedback")
         options.update(text=text, verdict=verdict, feedback=feedback)
+        return ResourceConfig(backend_type, options)
+    if backend_type == "codex_subscription":
+        options = _closed_options(
+            raw.get("options", {}),
+            allowed={"timeout_s", "max_retries", "max_concurrency", "reasoning_effort"},
+            required=set(),
+            where=f"{where}.options",
+        )
+        timeout = options.get("timeout_s", 1200.0)
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ConfigError(f"{where}.options.timeout_s must be finite and positive")
+        retries = options.get("max_retries", 0)
+        if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
+            raise ConfigError(f"{where}.options.max_retries must be a non-negative int")
+        max_concurrency = _positive_int(
+            options.get("max_concurrency", 1), f"{where}.options.max_concurrency"
+        )
+        reasoning_effort = options.get("reasoning_effort", "medium")
+        if reasoning_effort not in {
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+        }:
+            raise ConfigError(f"{where}.options.reasoning_effort is invalid")
+        options.update(
+            timeout_s=timeout,
+            max_retries=retries,
+            max_concurrency=max_concurrency,
+            reasoning_effort=reasoning_effort,
+        )
         return ResourceConfig(backend_type, options)
     options = _closed_options(
         raw.get("options", {}),
@@ -992,6 +1032,17 @@ def _build_backend(value: object, *, verifier_formats: Mapping[str, str]) -> obj
             text=options["text"],
             verdict=options["verdict"],
             feedback=options["feedback"],
+        )
+    if backend_type == "codex_subscription":
+        from alphaapollo.common.generation import CodexSubscriptionGenerationBackend
+
+        return _OwnedGenerationBackend(
+            CodexSubscriptionGenerationBackend(
+                timeout_s=float(options["timeout_s"]),
+                max_retries=options["max_retries"],
+                max_concurrency=options["max_concurrency"],
+                reasoning_effort=options["reasoning_effort"],
+            )
         )
     canonical_backend_type = _canonical_openai_backend_type()
     return _OwnedGenerationBackend(

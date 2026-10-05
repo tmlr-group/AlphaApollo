@@ -12,7 +12,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -37,7 +37,23 @@ from alphaapollo.common.execution.tools.bio.chemistry_sandbox import (
     CHEMISTRY_TOOL_IDS,
     BioChemistrySandboxSuite,
 )
+from alphaapollo.common.execution.tools.bio.database_retrieval import (
+    DatabaseRetrieveInput,
+    DatabaseRetriever,
+)
 from alphaapollo.common.execution.tools.bio.evidence import BioSandboxReceipt
+from alphaapollo.common.execution.tools.bio.research_protocol import (
+    RESEARCH_TOOL_IDS,
+    ExperimentInterpretation,
+    ExperimentPlan,
+    ResearchJournal,
+    RoundBinding,
+)
+from alphaapollo.common.execution.tools.bio.retrieval import BioRetrieveInput
+from alphaapollo.common.execution.tools.bio.retrieval_sandbox import (
+    RETRIEVAL_TOOL_ID,
+    BioRetrievalSandbox,
+)
 from alphaapollo.common.execution.tools.bio.sandbox import BioToolSandbox
 
 BIO_TOOL_SOURCE = "apollo-bio"
@@ -52,7 +68,7 @@ _VALIDATION_FIELDS = (
     "evaluation_receipt_digest",
 )
 _WINDOWS_ABSOLUTE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
-_CATALOG_UNENFORCED_SCHEMA_KEYS = frozenset({"default", "minLength", "title"})
+_CATALOG_UNENFORCED_SCHEMA_KEYS = frozenset({"default", "minLength", "maxLength", "title", "$defs"})
 
 
 class StatePredictInput(BaseModel):
@@ -66,7 +82,13 @@ class StatePredictInput(BaseModel):
 class ResponseAnalyzeInput(BaseModel):
     model_config = _STRICT
 
-    response_artifact_id: str = Field(min_length=1)
+    response_artifact_id: str = Field(
+        min_length=1,
+        description=(
+            "STATE response_manifest_artifact_id returned by state_predict; "
+            "not a matrix or sandbox receipt ID."
+        ),
+    )
 
 
 class ResponseMatrixInspectInput(BaseModel):
@@ -78,7 +100,20 @@ class ResponseMatrixInspectInput(BaseModel):
 class EffectToHitRankInput(BaseModel):
     model_config = _STRICT
 
-    analysis_artifact_id: str = Field(min_length=1)
+    analysis_artifact_id: str = Field(
+        min_length=1,
+        description=(
+            "artifact.id returned by response_analyze (kind=response_analysis). "
+            "STATE manifests and sandbox evidence/receipt IDs are invalid."
+        ),
+    )
+    score_scope: Literal["auto", "cumulative", "latest"] = Field(
+        default="auto",
+        description=(
+            "auto uses cumulative effect_mean when available, otherwise latest effects; "
+            "cumulative requires accumulated evidence; latest uses only one STATE call."
+        ),
+    )
 
 
 class ArtifactGetInput(BaseModel):
@@ -132,8 +167,15 @@ def _schema(model: type[BaseModel]) -> dict[str, Any]:
     model-visible declaration cannot promise validation the catalog skips.
     """
 
+    schema = model.model_json_schema()
+    definitions = schema.get("$defs", {})
+
     def project(value: Any) -> Any:
         if isinstance(value, dict):
+            if "$ref" in value:
+                return project(definitions[value["$ref"].removeprefix("#/$defs/")])
+            if value.get("anyOf") == [{"type": "number"}, {"type": "integer"}]:
+                return {"type": "number"}
             return {
                 key: project(item)
                 for key, item in value.items()
@@ -143,10 +185,28 @@ def _schema(model: type[BaseModel]) -> dict[str, Any]:
             return [project(item) for item in value]
         return value
 
-    return project(model.model_json_schema())
+    return project(schema)
 
 
 _TOOL_DEFINITIONS = (
+    (
+        "record_experiment_plan",
+        "Lock the hypothesis, ordered STATE allocation, prediction and falsification condition "
+        "before state_predict. One immutable plan per research round.",
+        ExperimentPlan,
+    ),
+    (
+        "record_experiment_interpretation",
+        "Record an interpretation with 1-20 distinct claims using the exact returned STATE "
+        "effects and response_manifest_artifact_id. Incorrect claims may be corrected.",
+        ExperimentInterpretation,
+    ),
+    (
+        "bio_database_retrieve",
+        "Retrieve cited public gene evidence from databases activated by startup checks; "
+        "omit sources to query all active databases. Repeated queries reuse cached responses.",
+        DatabaseRetrieveInput,
+    ),
     (
         "state_predict",
         "Predict cellular responses and return manifest/matrix artifact IDs for follow-up tools.",
@@ -164,7 +224,8 @@ _TOOL_DEFINITIONS = (
     ),
     (
         "effect_to_hit_rank",
-        "Convert response-effect evidence into a complete candidate ranking.",
+        "Rank cumulative mean evidence by default; return the actual score_scope. "
+        "Signed target predictions sort descending; undeclared effects use absolute magnitude.",
         EffectToHitRankInput,
     ),
     (
@@ -203,6 +264,11 @@ _TOOL_DEFINITIONS = (
         CompoundSimilarityInput,
     ),
     (
+        RETRIEVAL_TOOL_ID,
+        "Retrieve cited public evidence for task-visible candidates from a bound snapshot.",
+        BioRetrieveInput,
+    ),
+    (
         "benchmark_validate",
         "Validate a ranking in a sandbox and return aggregate metrics only.",
         BenchmarkValidateInput,
@@ -225,6 +291,8 @@ BIO_TOOL_IDS = tuple(spec.tool_id for spec in BIO_TOOL_SPECS)
 # Each of these needs a composition-bound profile, reference, or gene set before it can run.
 _TASK_BOUND_TOOL_IDS = frozenset(
     {
+        *RESEARCH_TOOL_IDS,
+        "bio_database_retrieve",
         "feature_lookup",
         "anndata_qc",
         "differential_expression",
@@ -232,6 +300,7 @@ _TASK_BOUND_TOOL_IDS = frozenset(
         "response_matrix_inspect",
         "compound_profile",
         "compound_similarity",
+        RETRIEVAL_TOOL_ID,
     }
 )
 CORE_BIO_TOOL_IDS = tuple(
@@ -326,6 +395,10 @@ class BioScientificToolExecutor:
         analysis_sandbox_suite: BioAnalysisSandboxSuite | None = None,
         chemistry_sandbox_suite: BioChemistrySandboxSuite | None = None,
         response_matrix_sandbox: BioToolSandbox | None = None,
+        database_retriever: DatabaseRetriever | None = None,
+        retrieval_sandbox: BioRetrievalSandbox | None = None,
+        research_journal: ResearchJournal | None = None,
+        research_binding: RoundBinding | None = None,
     ) -> None:
         if not callable(state_predictor) or not callable(benchmark_validator):
             raise TypeError("state_predictor and benchmark_validator must be callable")
@@ -335,6 +408,21 @@ class BioScientificToolExecutor:
         unknown = allowed.difference(BIO_TOOL_IDS)
         if unknown:
             raise ValueError(f"unknown Apollo-Bio tool ids: {sorted(unknown)!r}")
+        research_tools = allowed.intersection(RESEARCH_TOOL_IDS)
+        if research_tools or research_journal is not None or research_binding is not None:
+            if (
+                research_tools != frozenset(RESEARCH_TOOL_IDS)
+                or research_journal is None
+                or research_binding is None
+                or "state_predict" not in allowed
+            ):
+                raise ValueError(
+                    "research tools require a journal, round binding and state_predict"
+                )
+        if ("bio_database_retrieve" in allowed) != (database_retriever is not None):
+            raise ValueError(
+                "bio_database_retrieve requires exactly one task-bound database retriever"
+            )
         enabled_analysis = allowed.intersection(ANALYSIS_TOOL_IDS)
         if enabled_analysis and analysis_sandbox_suite is None:
             raise ValueError(f"{sorted(enabled_analysis)!r} require an analysis sandbox suite")
@@ -356,6 +444,10 @@ class BioScientificToolExecutor:
                 raise ValueError("response_matrix_sandbox has the wrong tool binding")
             if "response_matrix_inspect" not in allowed:
                 raise ValueError("response_matrix_sandbox was supplied but the tool is not allowed")
+        if RETRIEVAL_TOOL_ID in allowed and retrieval_sandbox is None:
+            raise ValueError(f"{RETRIEVAL_TOOL_ID} requires a task-bound retrieval sandbox")
+        if retrieval_sandbox is not None and RETRIEVAL_TOOL_ID not in allowed:
+            raise ValueError("a retrieval sandbox was supplied but the tool is not allowed")
         if "state_predict" in allowed and state_basal_artifact is None:
             raise ValueError("state_predict requires a composition-bound basal artifact")
         if state_basal_artifact is not None and "state_predict" not in allowed:
@@ -369,6 +461,9 @@ class BioScientificToolExecutor:
             raise ValueError("frozen_candidate_ids must be unique non-empty strings")
 
         self._store = artifact_store
+        self._research_journal = research_journal
+        self._research_binding = research_binding
+        self._database_retriever = database_retriever
         self._state_predictor = state_predictor
         self._state_basal_artifact = state_basal_artifact
         self._benchmark_validator = benchmark_validator
@@ -377,6 +472,7 @@ class BioScientificToolExecutor:
         self._analysis_sandboxes = analysis_sandbox_suite
         self._chemistry_sandboxes = chemistry_sandbox_suite
         self._response_matrix_sandbox = response_matrix_sandbox
+        self._retrieval_sandbox = retrieval_sandbox
         self._allowed = allowed
         self._frozen_candidates = frozenset(candidates)
         self._refs: dict[str, ArtifactRef] = {}
@@ -406,6 +502,11 @@ class BioScientificToolExecutor:
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         if request.tool_id not in self._allowed:
             return self._error(request, "tool_not_allowed", exit_code=2)
+        if self._research_journal is not None:
+            try:
+                self._research_journal.count_attempt(self._research_binding)
+            except ValueError:
+                return self._error(request, "research_round_or_budget_invalid", exit_code=2)
         model = _INPUT_MODELS.get(request.tool_id)
         if model is None:
             return self._error(request, "unknown_tool", exit_code=2)
@@ -415,6 +516,37 @@ class BioScientificToolExecutor:
             return self._error(request, "invalid_arguments", exit_code=2)
 
         try:
+            if request.tool_id in RESEARCH_TOOL_IDS:
+                _ensure_no_host_paths(arguments.model_dump(mode="json"))
+                if request.tool_id == "record_experiment_plan":
+                    data = self._research_journal.plan(
+                        self._research_binding,
+                        arguments,
+                        candidates=self._frozen_candidates,
+                    )
+                else:
+                    data = self._research_journal.interpret(self._research_binding, arguments)
+                return self._store_result(
+                    request,
+                    context,
+                    kind="research_record",
+                    revision="hypothesis_loop_v1",
+                    input_ids=(),
+                    data=data,
+                )
+            if request.tool_id == "bio_database_retrieve":
+                parsed = DatabaseRetrieveInput.model_validate(arguments)
+                if not set(parsed.candidate_ids).issubset(self._frozen_candidates):
+                    raise ValueError("retrieval candidates must belong to the frozen task")
+                data = self._database_retriever.retrieve(parsed)
+                return self._store_result(
+                    request,
+                    context,
+                    kind="database_retrieval",
+                    revision="public-databases-v1",
+                    input_ids=(),
+                    data=data,
+                )
             if request.tool_id == "state_predict":
                 return self._state_predict(request, context, arguments)
             if request.tool_id == "response_analyze":
@@ -435,6 +567,8 @@ class BioScientificToolExecutor:
                 return self._compound_profile(request, context, arguments)
             if request.tool_id == "compound_similarity":
                 return self._compound_similarity(request, context, arguments)
+            if request.tool_id == RETRIEVAL_TOOL_ID:
+                return self._bio_retrieve(request, context, arguments)
             if request.tool_id == "response_matrix_inspect":
                 return self._response_matrix_inspect(request, context, arguments)
             return self._benchmark_validate(request, context, arguments)
@@ -601,6 +735,30 @@ class BioScientificToolExecutor:
         )
 
     def _state_predict(
+        self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
+    ) -> ToolResponse:
+        journal = self._research_journal
+        if journal is None:
+            return self._state_prediction(request, context, arguments)
+        journal.claim(self._research_binding, request.call_id, arguments.candidate_ids)
+        try:
+            response = self._state_prediction(request, context, arguments)
+            body = json.loads(response.stdout)
+            result = body["result"]
+            journal.observe(
+                self._research_binding,
+                request.call_id,
+                artifact_id=result["response_manifest_artifact_id"],
+                effects=result["effects"],
+                evidence_refs=tuple(ref.id for ref in response.artifacts),
+                artifacts=response.artifacts,
+            )
+            return response
+        except Exception:
+            journal.incomplete(self._research_binding, "execution_failed")
+            raise
+
+    def _state_prediction(
         self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
     ) -> ToolResponse:
         parsed = StatePredictInput.model_validate(arguments)
@@ -771,6 +929,12 @@ class BioScientificToolExecutor:
     ) -> ToolResponse:
         parsed = ResponseAnalyzeInput.model_validate(arguments)
         response_ref, payload = self._lookup(parsed.response_artifact_id)
+        if (
+            response_ref.type != STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE
+            or not isinstance(payload, Mapping)
+            or payload.get("kind") != "state_response"
+        ):
+            return self._error(request, "expected_state_response_manifest", exit_code=2)
         data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, Mapping):
             raise ValueError("response artifact data must be an object")
@@ -786,6 +950,14 @@ class BioScientificToolExecutor:
             "candidate_count": len(normalized),
             "max_abs_effect": max(abs(value) for value in normalized.values()),
         }
+        for key in (
+            "effect_semantics",
+            "score_direction",
+            "target_mapping_digest",
+            "cumulative_evidence",
+        ):
+            if key in data:
+                analysis[key] = data[key]
         return self._store_result(
             request,
             context,
@@ -800,12 +972,40 @@ class BioScientificToolExecutor:
     ) -> ToolResponse:
         parsed = EffectToHitRankInput.model_validate(arguments)
         analysis_ref, payload = self._lookup(parsed.analysis_artifact_id)
+        if (
+            analysis_ref.type != _JSON_ARTIFACT_TYPE
+            or not isinstance(payload, Mapping)
+            or payload.get("kind") != "response_analysis"
+        ):
+            return self._error(request, "expected_response_analysis_artifact", exit_code=2)
         data = payload.get("data") if isinstance(payload, dict) else None
-        effects = data.get("effects") if isinstance(data, Mapping) else None
+        if not isinstance(data, Mapping):
+            raise ValueError("analysis artifact data must be an object")
+        cumulative = data.get("cumulative_evidence")
+        scope = parsed.score_scope
+        if scope == "auto":
+            scope = "cumulative" if cumulative is not None else "latest"
+        if scope == "cumulative":
+            if not isinstance(cumulative, Mapping) or not cumulative:
+                raise ValueError("cumulative ranking requires accumulated evidence")
+            if any(
+                not isinstance(row, Mapping) or "effect_mean" not in row
+                for row in cumulative.values()
+            ):
+                raise ValueError("cumulative evidence requires candidate effect_mean values")
+            effects = {gene: row["effect_mean"] for gene, row in cumulative.items()}
+        else:
+            effects = data.get("effects")
         if not isinstance(effects, Mapping) or not effects:
             raise ValueError("analysis artifact has no effects")
+        signed = data.get("score_direction") == "higher_is_better"
         scored = [
-            (str(candidate), abs(_finite_number(value, field=f"effects.{candidate}")))
+            (
+                str(candidate),
+                _finite_number(value, field=f"effects.{candidate}")
+                if signed
+                else abs(_finite_number(value, field=f"effects.{candidate}")),
+            )
             for candidate, value in effects.items()
         ]
         scored.sort(key=lambda item: (-item[1], item[0]))
@@ -816,9 +1016,15 @@ class BioScientificToolExecutor:
             request,
             context,
             kind="hit_ranking",
-            revision="apollo-bio-effect-rank-v1",
+            revision="apollo-bio-effect-rank-v2",
             input_ids=(analysis_ref.id,),
-            data={"ranking": ranking, "scores": {key: value for key, value in scored}},
+            data={
+                "ranking": ranking,
+                "scores": {key: value for key, value in scored},
+                "score_scope": scope,
+                "score_direction": "higher_is_better" if signed else "absolute_magnitude",
+                "target_mapping_digest": data.get("target_mapping_digest"),
+            },
         )
 
     def _artifact_get(self, request: ToolRequest, arguments: BaseModel) -> ToolResponse:
@@ -859,6 +1065,82 @@ class BioScientificToolExecutor:
             kind="pathway_evidence",
             revision_field="gene_set_revision",
         )
+
+    def _bio_retrieve(
+        self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
+    ) -> ToolResponse:
+        parsed = BioRetrieveInput.model_validate(arguments)
+        if not set(parsed.candidate_ids).issubset(self._frozen_candidates):
+            raise ValueError("candidate id is outside the frozen vocabulary")
+        sandbox = self._retrieval_sandbox
+        if sandbox is None:  # guarded at construction
+            raise RuntimeError("retrieval sandbox is unavailable")
+
+        response = sandbox.execute(
+            request=request,
+            context=context,
+            model_arguments={
+                "candidate_ids": list(parsed.candidate_ids),
+                "evidence_kinds": list(parsed.evidence_kinds),
+                "max_records_per_candidate": parsed.max_records_per_candidate,
+            },
+        )
+        if response.exit_code != 0:
+            return response
+        body = json.loads(response.stdout)
+        result = body.get("result")
+        if not isinstance(result, Mapping):
+            raise ValueError("retrieval sandbox response has no typed result")
+        expected_binding = {
+            "provider": sandbox.provider,
+            "snapshot_revision": sandbox.snapshot_revision,
+            "snapshot_digest": sandbox.snapshot_artifact.hash,
+            "query_digest": sandbox.query_digest,
+            "max_records_per_candidate": parsed.max_records_per_candidate,
+        }
+        if any(result.get(key) != value for key, value in expected_binding.items()):
+            return self._error(request, "backend_failure", exit_code=1)
+        _ensure_no_host_paths(result, path=f"$.{RETRIEVAL_TOOL_ID}")
+        try:
+            self._require_retrieval_coverage(
+                result,
+                candidate_ids=tuple(parsed.candidate_ids),
+                evidence_kinds=tuple(parsed.evidence_kinds),
+            )
+        except ValueError:
+            return self._error(request, "backend_failure", exit_code=1)
+        receipt = BioSandboxReceipt.model_validate(body.get("sandbox_receipt"))
+        evidence_id = body.get("evidence_artifact_id")
+        evidence_ref = next((ref for ref in response.artifacts if ref.id == evidence_id), None)
+        if evidence_ref is None:
+            raise ValueError("retrieval sandbox response omitted its evidence artifact")
+        return self._store_result(
+            request,
+            context,
+            kind="retrieval_evidence",
+            revision=result["ranking_revision"],
+            input_ids=(sandbox.snapshot_artifact.id,),
+            data=result,
+            additional_artifacts=(evidence_ref,),
+            sandbox_receipt=receipt,
+        )
+
+    @staticmethod
+    def _require_retrieval_coverage(
+        result: Mapping[str, Any],
+        *,
+        candidate_ids: Sequence[str],
+        evidence_kinds: Sequence[str],
+    ) -> None:
+        reported = {
+            (row["candidate_id"], row["evidence_kind"]) for row in result["candidate_dispositions"]
+        }
+        if reported != {
+            (candidate_id, kind) for candidate_id in candidate_ids for kind in evidence_kinds
+        }:
+            raise ValueError("retrieval must disposition every requested candidate and kind")
+        if any(row["candidate_id"] not in set(candidate_ids) for row in result["rows"]):
+            raise ValueError("retrieval returned a candidate the model did not request")
 
     def _benchmark_validate(
         self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel

@@ -1,0 +1,58 @@
+{
+  "status": "passed",
+  "validation_scope": "Offline publication validation, not new model inference",
+  "base_commit": "b9c6e95d8e2d4c4d2616ec81cca2db8273092bf4",
+  "prompt_payloads_equal": 50,
+  "rst_payloads_equal": 900,
+  "episodes_replayed": 150,
+  "responses_replayed": 900,
+  "tool_calls": {
+    "record_review": 250,
+    "state_predict": 500
+  },
+  "historical_sources_sha256": {
+    "server_run.py": "dd6e3e99c9a8f11b52af268576c55767e0927e891d2fb43ff0c84dbe556e5f55",
+    "tools_and_bank.py": "6460e493719a5691f82881c8d8ecd1247928e3d2d26bda90ba65888e7d9c823d"
+  },
+  "complete_sha256": "36b130d3171a64d9da63c467a1ee3128f723ae6772053c524e5b5403721612e0",
+  "results": [
+    {
+      "method": "R",
+      "recall_at_budget": 0.3916666666666667,
+      "recall_at_fdr": 0.2
+    },
+    {
+      "method": "S",
+      "recall_at_budget": 0.3675,
+      "recall_at_fdr": 0.13
+    },
+    {
+      "method": "S-same-evidence-STATE",
+      "recall_at_budget": 0.22,
+      "recall_at_fdr": 0.08
+    },
+    {
+      "method": "T",
+      "recall_at_budget": 0.3483333333333333,
+      "recall_at_fdr": 0.14
+    },
+    {
+      "method": "T-same-evidence-STATE",
+      "recall_at_budget": 0.24,
+      "recall_at_fdr": 0.08
+    },
+    {
+      "method": "Astra-prior",
+      "recall_at_budget": 0.3916666666666667,
+      "recall_at_fdr": 0.2
+    }
+  ],
+  "result_metrics_equal_to_historical_report": true,
+  "focused_tests_passed": 27,
+  "new_model_calls": 0,
+  "new_gpu_calls": 0,
+  "not_run": [
+    "Full repository test suite; offline example only",
+    "Live provider transport and GPU inference; outside this PR"
+  ]
+}

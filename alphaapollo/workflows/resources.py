@@ -26,7 +26,10 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from alphaapollo.common.environment.base import EnvironmentInitResult, EnvironmentTransition
-from alphaapollo.reasoning.runtime.external_agent_runtime import FINAL_RESPONSE_MODES
+from alphaapollo.reasoning.runtime.external_agent_runtime import (
+    FINAL_RESPONSE_MODES,
+    ExternalAgentRuntime,
+)
 from alphaapollo.workflows._resources import environment as environment_resources
 from alphaapollo.workflows._resources import lifecycle as lifecycle_resources
 from alphaapollo.workflows._resources import runtime as runtime_resources
@@ -42,9 +45,83 @@ from alphaapollo.workflows.records import Workflow
 
 __all__ = [
     "ExecutionResources",
+    "compose_external_runtime",
     "compose_resources",
     "validate_composition_config",
+    "validate_external_runtime_config",
 ]
+
+
+def _resolve_external_runtime_config(
+    resource: ResourceConfig,
+    *,
+    tool_ids: Sequence[str],
+    environment_backed: bool,
+) -> runtime_resources._ResolvedRuntime:
+    """Resolve and probe one standalone runtime without acquiring its Environment."""
+
+    where = "external runtime"
+    if resource.type != "external":
+        raise ConfigError("compose_external_runtime requires type 'external'")
+    spec = runtime_resources._validate_external_runtime_resource(resource, where=where)
+    if spec.options.get("tools"):
+        raise ConfigError("catalog tools require compose_resources")
+    if isinstance(tool_ids, (str, bytes)):
+        raise ConfigError("tool_ids must be a sequence of unique names")
+    selected = tuple(tool_ids)
+    if any(not isinstance(tool, str) or not tool.strip() for tool in selected):
+        raise ConfigError("tool_ids must contain nonblank names")
+    if len(set(selected)) != len(selected):
+        raise ConfigError("tool_ids must be a sequence of unique names")
+    if selected and not environment_backed:
+        raise ConfigError("standalone tool grants require an Environment factory")
+    if selected:
+        from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+            resolve_bridge_tool_specs,
+        )
+
+        try:
+            resolve_bridge_tool_specs(selected, include_bio=environment_backed)
+        except KeyError as exc:
+            raise ConfigError("unknown tool in external Environment grants") from exc
+    return runtime_resources._bind_runtime_tools(
+        "external",
+        spec,
+        selected,
+        environment_backed=environment_backed,
+        where=where,
+    )
+
+
+def validate_external_runtime_config(
+    resource: ResourceConfig, *, tool_ids: Sequence[str] = (), environment_backed: bool = False
+) -> None:
+    """Probe the standalone session contract before a coordinator acquires data."""
+    _resolve_external_runtime_config(
+        resource,
+        tool_ids=tool_ids,
+        environment_backed=environment_backed,
+    )
+
+
+def compose_external_runtime(
+    resource: ResourceConfig, *, tool_ids: Sequence[str] = (), environment_factory: Any = None
+) -> ExternalAgentRuntime:
+    """Build a standalone runtime; its caller owns cleanup and MCP tool policy."""
+    if environment_factory is not None and not callable(environment_factory):
+        raise TypeError("environment_factory must be callable")
+    spec = _resolve_external_runtime_config(
+        resource,
+        tool_ids=tool_ids,
+        environment_backed=environment_factory is not None,
+    )
+    return runtime_resources._build_external_runtime(
+        spec,
+        environment_factory=environment_factory,
+    )
+
+
+# ---- Math task adaptation -------------------------------------------------
 
 
 class _MathDiffEnvironment:
@@ -315,6 +392,16 @@ def _validate_environment_requirement(
     alphaapollo_runtimes = sorted(
         name for name in needed if config.runtimes[name].type == "alphaapollo"
     )
+    if config.environment.type == "appworld":
+        max_steps = config.environment.options.get("max_steps", 40)
+        for name in alphaapollo_runtimes:
+            max_turns = config.runtimes[name].options.get("max_turns", 6)
+            if max_turns < max_steps:
+                raise ConfigError(
+                    f"runtimes.{name}.options.max_turns ({max_turns}) must be >= "
+                    f"environment.options.max_steps ({max_steps}) for AppWorld "
+                    "to evaluate the final task state before the runtime stops"
+                )
     if config.environment.type == "none":
         if alphaapollo_runtimes:
             raise ConfigError(
@@ -460,9 +547,9 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
 
 
 def _validate_environment_resource(resource: ResourceConfig) -> None:
-    if resource.type not in {"circle_packing", "default", "text_only", "none"}:
+    if resource.type not in {"appworld", "circle_packing", "default", "text_only", "none"}:
         raise ConfigError(
-            "environment.type must be 'circle_packing', 'default', "
+            "environment.type must be 'appworld', 'circle_packing', 'default', "
             "'text_only', or 'none', "
             f"got {resource.type!r}"
         )

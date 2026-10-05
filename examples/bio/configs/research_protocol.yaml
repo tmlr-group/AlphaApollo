@@ -1,0 +1,15 @@
+defaults:
+  - gene_discovery
+  - _self_
+
+research_protocol:
+  name: hypothesis_loop_v1
+  max_tool_calls_per_inference: 20  # Includes plan, STATE, interpretation and rejected attempts.
+experiment:
+  tools: [state_predict, artifact_get, response_analyze, effect_to_hit_rank, bio_database_retrieve]
+  task:
+    rounds: 3  # One scout plus exactly two Agent-directed STATE calls.
+inference_budget:
+  max_state_calls: 3
+  seed_schedule: [42, 43, 44]
+analysis: null

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import math
 import threading
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -510,6 +511,36 @@ def test_normalized_transition_metadata_is_isolated_and_immutable() -> None:
         transition.metadata["nested"]["value"] = 3
 
 
+def test_common_model_output_termination_normalizes_to_final() -> None:
+    events: list[tuple[str, str, Any]] = []
+    backend = _Backend({"a": [_Response("unused", "answer")]})
+    transition = _Transition("answer", 1.0, True, "model_output")
+
+    result = _runtime(backend, {"a": _Environment("a", [transition], events)}).run(_task("a"))
+
+    assert result.termination_reason == "final"
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("observer"), asyncio.CancelledError()])
+def test_runtime_observer_failure_cannot_cancel_execution(failure) -> None:
+    events = []
+    backend = _Backend({"a": [_Response("unused", "answer")]})
+    environment = _Environment("a", [_final()], events)
+    observed = []
+
+    def observer(event):
+        observed.append(event.stage.value)
+        raise failure
+
+    runtime = AlphaApolloAgentRuntime(
+        backend, model="fake", environment_factory=lambda _: environment, observer=observer
+    )
+    result = runtime.run(_task("a"))
+    assert result.termination_reason == "final"
+    assert observed == ["init", "generate", "environment_step"]
+    assert ("a", "close", None) in events
+
+
 @pytest.mark.parametrize(
     "failure",
     [RuntimeError("backend failed"), KeyboardInterrupt(), asyncio.CancelledError()],
@@ -553,6 +584,24 @@ def test_termination_failure_isolated_and_primary_failure_preserved() -> None:
 
     assert {task for task, kind, _ in events if kind == "terminate"} == {"a", "b"}
     assert {task for task, kind, _ in events if kind == "close"} == {"a", "b"}
+
+
+def test_failure_attribution_cannot_replace_backend_error_or_skip_cleanup():
+    class BackendError(RuntimeError):
+        def __setattr__(self, name, value):
+            if name == "runtime_stage":
+                raise AttributeError("backend error is read-only")
+            super().__setattr__(name, value)
+
+    events = []
+    failure = BackendError("generation failed")
+    backend = _Backend({"a": [failure]})
+    environment = _Environment("a", [_final()], events)
+    with pytest.raises(BackendError) as captured:
+        _runtime(backend, {"a": environment}).run(_task("a"))
+    assert captured.value is failure
+    assert ("a", "terminate", "runtime_error") in events
+    assert ("a", "close", None) in events
 
 
 def test_environment_failure_cleans_up_all_slots_and_preserves_exception() -> None:
@@ -1228,6 +1277,111 @@ def test_unknown_task_tool_grant_fails_before_environment_allocation() -> None:
 
     assert created == []
     assert backend.batches == []
+
+
+def test_missing_or_none_task_model_uses_runtime_model() -> None:
+    events: list[tuple[str, str, Any]] = []
+
+    class ModelBackend:
+        def generate_batch(self, requests: Sequence[Any]) -> list[_Response]:
+            assert [request.model for request in requests] == ["fallback", "fallback"]
+            return [_echo(request) for request in requests]
+
+    environments = {
+        task_id: _Environment(task_id, [_final()], events) for task_id in ("missing", "empty")
+    }
+    runtime = AlphaApolloAgentRuntime(
+        ModelBackend(),
+        model="fallback",
+        environment_factory=lambda task: environments[task.task_id],
+    )
+
+    runtime.run_batch([_task("missing"), _task("empty", model=None)])
+
+
+def test_task_execution_policy_is_explicit_and_validated() -> None:
+    with pytest.raises(ValueError, match="model must be a non-empty"):
+        AgentTask("task", "system", "prompt", model="")
+    with pytest.raises(TypeError, match="routing_key must be a string"):
+        AgentTask("task", "system", "prompt", routing_key=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="duplicate"):
+        AgentTask("task", "system", "prompt", tools=("python", "python"))
+    with pytest.raises(ValueError, match="branch_id"):
+        AgentTask("task", "system", "prompt", branch_id="")
+    with pytest.raises(ValueError, match="round_index"):
+        AgentTask("task", "system", "prompt", round_index=-1)
+    with pytest.raises(ValueError, match="sample_id"):
+        AgentTask("task", "system", "prompt", sample_id=True)
+    with pytest.raises(TypeError, match="sampling_seed"):
+        AgentTask("task", "system", "prompt", sampling_seed="7")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="rollout identity fields must be supplied together"):
+        AgentTask("task", "system", "prompt", job_id="job")
+
+    task = AgentTask(
+        "task",
+        "system",
+        "prompt",
+        job_id="job",
+        group_id="group",
+        attempt_id="attempt",
+        requested_weights_version="step-1",
+    )
+    assert task.attempt_id == "attempt"
+
+
+@pytest.mark.parametrize("temperature", [True, math.inf, -math.inf, math.nan, "0.5"])
+def test_temperature_must_be_a_finite_number(temperature: Any) -> None:
+    with pytest.raises(ValueError, match="temperature must be finite"):
+        AlphaApolloAgentRuntime(
+            _Backend({}),
+            model="fake",
+            environment_factory=lambda _task: object(),
+            temperature=temperature,
+        )
+
+
+@pytest.mark.parametrize("top_p", [0, -0.1, 1.1, math.inf, math.nan])
+def test_top_p_must_match_generation_contract(top_p: Any) -> None:
+    with pytest.raises(ValueError, match="top_p"):
+        AlphaApolloAgentRuntime(
+            _Backend({}),
+            model="fake",
+            environment_factory=lambda _task: object(),
+            top_p=top_p,
+        )
+
+
+def test_tool_choice_requires_declared_tool_schemas() -> None:
+    with pytest.raises(ValueError, match="requires at least one tool schema"):
+        AlphaApolloAgentRuntime(
+            _Backend({}),
+            model="fake",
+            environment_factory=lambda _task: object(),
+            tool_choice="auto",
+        )
+
+
+@pytest.mark.parametrize("tool_choice", ["", "   ", 7])
+def test_tool_choice_must_be_a_nonempty_string(tool_choice: Any) -> None:
+    with pytest.raises(ValueError, match="tool_choice must be non-empty"):
+        AlphaApolloAgentRuntime(
+            _Backend({}),
+            model="fake",
+            environment_factory=lambda _task: object(),
+            tools=({"type": "function"},),
+            tool_choice=tool_choice,
+        )
+
+
+@pytest.mark.parametrize("tools", ["python", ("python",)])
+def test_tools_must_be_a_sequence_of_mappings(tools: Any) -> None:
+    with pytest.raises(TypeError, match="tools must"):
+        AlphaApolloAgentRuntime(
+            _Backend({}),
+            model="fake",
+            environment_factory=lambda _task: object(),
+            tools=tools,
+        )
 
 
 @pytest.mark.parametrize("limit", [None, 1, 2])

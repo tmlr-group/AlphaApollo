@@ -252,3 +252,63 @@ alphahebe:
         '{\n  "selected": "candidate"\n}\n'
     )
     assert "optimization-result.json" in capsys.readouterr().out
+
+
+def test_cli_uses_codex_subscription_without_api_key(monkeypatch, tmp_path: Path) -> None:
+    prompt_search = tmp_path / "prompt-search.yaml"
+    prompt_search.write_text(
+        """
+alphahebe:
+  prompt_search:
+    reflection_endpoint:
+      backend:
+        type: codex_subscription
+        options:
+          timeout_s: 1200
+          max_retries: 0
+          max_concurrency: 6
+          reasoning_effort: medium
+      model: gpt-5.6-terra
+      temperature: 0.7
+    budget: {max_tokens: 32768}
+""".lstrip(),
+        encoding="utf-8",
+    )
+    config = AlphaHebeConfig(
+        source=prompt_search,
+        search=EvidenceBinding(_run_config(tmp_path), "public-v1"),
+        promotion=EvidenceBinding(_run_config(tmp_path), "protected-v1"),
+        mutable_role="solver",
+        output_directory=tmp_path / "output",
+    )
+    calls: dict[str, object] = {}
+
+    class FakeBackend:
+        def __init__(self, **kwargs):  # noqa: ANN003
+            calls["backend"] = kwargs
+
+    monkeypatch.delenv("ALPHAAPOLLO_API_KEY", raising=False)
+    monkeypatch.setattr(main_module, "load_config", lambda _path: config)
+    monkeypatch.setattr(main_module, "CodexSubscriptionGenerationBackend", FakeBackend)
+    monkeypatch.setattr(
+        main_module,
+        "GenerationMessageLLM",
+        lambda backend, **kwargs: SimpleNamespace(backend=backend, options=kwargs),
+    )
+    monkeypatch.setattr(
+        main_module,
+        "main",
+        lambda value, *, reflection_llm: SimpleNamespace(
+            selected="seed",
+            reason="complete",
+            to_record=lambda: {},
+        ),
+    )
+
+    assert main_module._cli([str(prompt_search)]) == 0
+    assert calls["backend"] == {
+        "timeout_s": 1200.0,
+        "max_retries": 0,
+        "max_concurrency": 6,
+        "reasoning_effort": "medium",
+    }

@@ -263,9 +263,39 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         ):
             raise ConfigError("environment.options.timeout_s must be finite and positive")
         return
+    if resource.type == "appworld":
+        options = _closed_options(
+            resource.options,
+            allowed={
+                "root",
+                "python_executable",
+                "experiment_prefix",
+                "max_steps",
+                "execution_timeout_s",
+                "startup_timeout_s",
+                "safety_checks",
+            },
+            required={"root", "python_executable", "experiment_prefix"},
+            where="environment.options",
+        )
+        for field in ("root", "python_executable", "experiment_prefix"):
+            _non_empty_string(options[field], f"environment.options.{field}")
+        _positive_int(options.get("max_steps", 40), "environment.options.max_steps")
+        for field, default in (("execution_timeout_s", 100.0), ("startup_timeout_s", 60.0)):
+            value = options.get(field, default)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ConfigError(f"environment.options.{field} must be finite and positive")
+        if options.get("safety_checks", True) is not True:
+            raise ConfigError("environment.options.safety_checks must be true")
+        return
     if resource.type != "default":
         raise ConfigError(
-            "environment.type must be 'circle_packing', 'default', "
+            "environment.type must be 'appworld', 'circle_packing', 'default', "
             "'text_only', or 'none', "
             f"got {resource.type!r}"
         )
@@ -325,6 +355,18 @@ def _build_environment(environment_type: str, options: Mapping[str, Any], task: 
         )
     if environment_type == "text_only":
         environment: object = _TextOnlyEnvironment()
+    elif environment_type == "appworld":
+        from alphaapollo.common.environment.appworld import AppWorldEnvironment
+
+        environment = AppWorldEnvironment(
+            root=options["root"],
+            python_executable=options["python_executable"],
+            experiment_prefix=options["experiment_prefix"],
+            max_steps=options.get("max_steps", 40),
+            execution_timeout_s=options.get("execution_timeout_s", 100.0),
+            startup_timeout_s=options.get("startup_timeout_s", 60.0),
+            safety_checks=options.get("safety_checks", True),
+        )
     elif environment_type == "circle_packing":
         from alphaapollo.common.environment.circle_packing import (
             DEFAULT_TIMEOUT_SECONDS,

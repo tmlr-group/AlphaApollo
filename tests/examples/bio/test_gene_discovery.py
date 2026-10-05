@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,11 +26,14 @@ from demo.ui import components
 from demo.ui.app import _parse_byte_range, render
 from examples.bio.gene_discovery import (
     _load_precomputed_state_evidence,
+    _memory_task_id,
     _ordered_state_artifacts,
     _pi_network_environment,
     _response_matrix_view,
     _run_prepared_demo,
+    build_evaluator_image,
     create_state_only_executor,
+    write_state_bridge_config,
 )
 
 REPO = Path(__file__).resolve().parents[3]
@@ -81,7 +85,11 @@ def test_response_matrix_view_projects_real_cell_deltas(tmp_path: Path) -> None:
     assert view["profiles"]["G1"]["values"] == [[2.0, 1.0], [1.0, 2.0]]
 
 
-def _prepared(tmp_path: Path) -> PreparedGeneDiscovery:
+def _prepared(
+    tmp_path: Path,
+    *,
+    dataset_id: str = "replogle_k562_essential_full",
+) -> PreparedGeneDiscovery:
     state_output = tmp_path / "state.h5ad"
     state_output.write_bytes(b"real-state-output-placeholder")
     return PreparedGeneDiscovery(
@@ -95,6 +103,7 @@ def _prepared(tmp_path: Path) -> PreparedGeneDiscovery:
         train_count=20,
         calibration_r2=0.7,
         state_output=state_output,
+        dataset_id=dataset_id,
     )
 
 
@@ -142,6 +151,40 @@ def test_state_factory_exposes_only_state_and_exact_frozen_candidates(tmp_path: 
     matrix_id = body["result"]["predicted_cells_artifact_id"]
     assert executor.resolve_response_matrix(body["artifact"]["id"]).id == matrix_id
     assert str(prepared.state_output) not in response.stdout
+
+
+def test_state_bridge_config_preserves_dataset_identity(tmp_path: Path) -> None:
+    prepared = _prepared(tmp_path, dataset_id="nadig_hepg2_essential_full")
+
+    path, _ = write_state_bridge_config(prepared, tmp_path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+
+    assert payload["basal_payload"]["dataset"] == "nadig_hepg2_essential_full"
+
+
+def test_memory_task_identity_includes_dataset() -> None:
+    k562 = _memory_task_id("gene", "replogle_k562_essential_full", ("G1", "G2"), PHENOTYPE)
+    rpe1 = _memory_task_id("gene", "replogle_rpe1_essential_full", ("G1", "G2"), PHENOTYPE)
+
+    assert k562 != rpe1
+
+
+def test_evaluator_image_build_disables_network(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def run(argv: list[str], **_: object) -> SimpleNamespace:
+        calls.append(argv)
+        stdout = f"sha256:{'c' * 64}\n" if argv[1:3] == ["image", "inspect"] else ""
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr("examples.bio.gene_discovery.subprocess.run", run)
+
+    build_evaluator_image(_prepared(tmp_path))
+
+    assert calls[0][0:4] == ["podman", "build", "--network=none", "--pull=false"]
 
 
 def test_gene_discovery_cli_imports_the_current_worktree() -> None:
@@ -253,7 +296,7 @@ def test_five_round_demo_accumulates_state_evidence_and_renders_ui(tmp_path: Pat
     run_dir = tmp_path / "runs" / "gene-demo"
     try:
         payload = _run_prepared_demo(
-            _prepared(tmp_path),
+            _prepared(tmp_path, dataset_id="replogle_rpe1_essential_full"),
             run_dir=run_dir,
             runtime=runtime,
             evaluator=_HitFirstEvaluator(),
@@ -275,6 +318,7 @@ def test_five_round_demo_accumulates_state_evidence_and_renders_ui(tmp_path: Pat
     assert payload["rounds"][0]["strategy_id"] == "vc-ridge-seed"
     assert payload["runtime"]["thinking"] == "high"
     assert payload["runtime"]["allowed_tools"] == ["state_predict"]
+    assert payload["task"]["dataset"] == "replogle_rpe1_essential_full"
     assert payload["rounds"][-1]["cumulative"] == {
         "state_calls": 5,
         "unique_candidates_inspected": 3,

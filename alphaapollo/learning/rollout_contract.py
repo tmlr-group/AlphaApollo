@@ -88,6 +88,18 @@ class LearningTrajectory:
     termination_reason: str
     metadata: Mapping[str, Any] = field(default_factory=dict)
     initial_environment_metadata: Mapping[str, Any] = field(default_factory=dict)
+    job_id: str | None = None
+    attempt_id: str | None = None
+    requested_weights_version: str | None = None
+
+    def __post_init__(self) -> None:
+        identity_values = (self.job_id, self.attempt_id, self.requested_weights_version)
+        if any(value is not None for value in identity_values) and any(
+            not isinstance(value, str) or not value.strip() for value in identity_values
+        ):
+            raise ValueError(
+                "job_id, attempt_id, and requested_weights_version must be supplied together"
+            )
 
 
 @dataclass(frozen=True, slots=True)

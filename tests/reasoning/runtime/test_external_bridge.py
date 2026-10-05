@@ -61,6 +61,16 @@ CONTEXT = ExecutionContext(session_id="tool-bridge-test")
 TASK = AgentTask(task_id="t1", system="be brief", prompt="solve")
 
 
+def test_legacy_environment_catalog_preserves_bio_tool_discovery() -> None:
+    from alphaapollo.common.execution.tools.bio import BIO_TOOL_SPECS
+
+    expected = next(spec for spec in BIO_TOOL_SPECS if spec.tool_id == "response_matrix_inspect")
+    resolved = tool_bridge._resolve_tools((expected.tool_id,), environment_owned=True)
+    assert resolved.specs == (expected,)
+    with pytest.raises(KeyError):
+        tool_bridge._resolve_tools((expected.tool_id,))
+
+
 def test_optional_math_tools_use_their_generic_mcp_specs() -> None:
     specs = tool_bridge._resolve_tools(
         (
