@@ -251,11 +251,14 @@ def _result_content(
 ) -> list[types.TextContent | types.ImageContent]:
     content_blocks = getattr(result, "content_blocks", None)
     payload_block = {"type": "text", "text": json.dumps(dict(payload), sort_keys=True)}
+    if not callable(content_blocks):
+        # Canonical text already follows the caller's max_stream_bytes policy.
+        return [types.TextContent(**payload_block)]
+
+    # Remote results lead with the canonical payload, followed by optional
+    # model-visible media. Rebuild that payload after adding MCP guidance.
     blocks = [payload_block]
-    if callable(content_blocks):
-        # Remote results lead with the canonical payload, followed by optional
-        # model-visible media. Rebuild that payload after adding MCP guidance.
-        blocks.extend(content_blocks()[1:])
+    blocks.extend(content_blocks()[1:])
     return [
         types.TextContent(**block) if block["type"] == "text" else types.ImageContent(**block)
         for block in mcp_content_blocks(blocks)
