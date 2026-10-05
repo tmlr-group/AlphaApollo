@@ -588,8 +588,11 @@ def _run_robotics_evaluation_replica(
         format_report_markdown,
     )
 
+    artifact_root = normalized.environment.options.get("artifact_root")
     report = build_report_from_directory(
-        root, resumed_episode_ids={record.problem_id for record in records if record.resumed}
+        root,
+        resumed_episode_ids={record.problem_id for record in records if record.resumed},
+        artifact_root=Path(str(artifact_root)) if artifact_root is not None else None,
     )
     report_name = normalized.scoring.report_name if normalized.scoring else "report.json"
     (root / report_name).write_text(json.dumps(report, indent=2), encoding="utf-8")

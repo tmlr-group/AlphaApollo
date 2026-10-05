@@ -11,6 +11,7 @@ from dataclasses import replace
 
 import pytest
 
+from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.reasoning.robotics.accounting import project_robotics_accounting
 from alphaapollo.reasoning.robotics.manifests import (
     project_episode_evidence,
@@ -92,6 +93,44 @@ def test_online_offline_and_relocated_report_use_the_same_validated_projection(t
         assert metrics["confirmed_settling_steps"]["value"] == 1
         assert metrics["model_inferences"]["value"] is None
         assert metrics["normalized_requests"]["coverage"] == "not_applicable"
+
+
+@pytest.mark.parametrize("artifact_status", ["available", "missing", "digest_mismatch"])
+def test_online_report_checks_the_configured_artifact_store(tmp_path, artifact_status):
+    artifact_root = tmp_path / "artifacts"
+    store = ArtifactStore(artifact_root)
+    ref = store.ref(
+        store.put(b"recorded observation", type_="application/octet-stream", created_by="test")
+    )
+    location = artifact_root / ref.id[:2] / ref.id
+    if artifact_status == "missing":
+        location.unlink()
+    elif artifact_status == "digest_mismatch":
+        location.write_bytes(b"corrupted observation")
+
+    raw = _raw_config(tmp_path)
+    raw["environment"]["options"]["artifact_root"] = str(artifact_root)
+    backend = raw["environment"]["options"]["backend"]["options"]
+    observations = [
+        backend["initial_observation"],
+        *(transition["observation"] for transition in backend["transitions"]),
+    ]
+    for observation in observations:
+        observation["artifact_refs"] = [ref.model_dump(mode="json")]
+
+    report = run_robotics_evaluation(parse_run_config(raw), inputs=[_input(0), _input(1)])
+    assert report["coverage"]["valid_success"] == 2
+    assert len(report["artifacts"]) == 2
+    for coverage in report["artifacts"].values():
+        assert coverage == {
+            "status": "complete" if artifact_status == "available" else "partial",
+            "references": [{"id": ref.id, "status": artifact_status}],
+        }
+    root = tmp_path / "output"
+    assert report == build_report_from_directory(
+        root, artifact_root=artifact_root, resumed_episode_ids=set()
+    )
+    assert json.loads((root / "report.json").read_text())["artifacts"] == report["artifacts"]
 
 
 def test_offline_missing_all_records_is_not_zero_percent_and_cli_fails(tmp_path):
