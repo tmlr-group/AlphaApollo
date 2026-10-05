@@ -1,4 +1,8 @@
-"""Episode-scoped VLA proposals reviewed before one bounded execution or correction."""
+"""Episode-scoped VLA proposals reviewed before one bounded execution or correction.
+
+Request parsing and action planning are separate from prediction and execution.
+One owner keeps proposal consumption, uncertain progress and feedback in the same lifecycle.
+"""
 
 from __future__ import annotations
 
@@ -170,6 +174,13 @@ class _Proposal:
 class _ReviewRequest:
     operation: Literal["propose", "student", "eef", "edit", "body"]
     arguments: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class _ExecutionPlan:
+    actions: tuple[RobotAction, ...]
+    source: Literal["student", "gpt_eef", "gpt_body"]
+    replays_proposal: bool
 
 
 @dataclass
@@ -486,6 +497,197 @@ class ReviewedVLAControl:
         self._proposal = proposal
         return response
 
+    def _prepare_execution(self, reviewed: _ReviewRequest, proposal: _Proposal) -> _ExecutionPlan:
+        """Choose actions and reporting semantics without consuming the proposal."""
+        args = reviewed.arguments
+        if reviewed.operation == "student":
+            return _ExecutionPlan(proposal.actions, "student", replays_proposal=True)
+        try:
+            if reviewed.operation == "body":
+                body = {name: args[name] for name in BODY_COMMAND_FIELDS}
+                body_command(body)
+            else:
+                targets = self._targets(args, proposal)
+                unchanged_edit = (
+                    reviewed.operation == "edit"
+                    and not any(args["delta_position"])
+                    and not any(args["delta_rotation_vector"])
+                    and args["gripper"] == "keep"
+                )
+                if not unchanged_edit:
+                    self._check_target(targets[0])
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ToolArgumentError(str(exc)) from exc
+        if reviewed.operation == "body":
+            actions = tuple(
+                RobotAction(
+                    kind="body_command",
+                    arguments=body,
+                    provenance={
+                        "provider": "direct_body",
+                        "tool": "control_body",
+                        "reason": args["reason"],
+                        "proposal_id": proposal.proposal_id,
+                    },
+                )
+                for _ in range(args["steps"])
+            )
+            return _ExecutionPlan(actions, "gpt_body", replays_proposal=False)
+        if unchanged_edit:
+            # Correction labels remain distinct even when the native actions are identical.
+            return _ExecutionPlan(proposal.actions, "gpt_eef", replays_proposal=True)
+        actions = tuple(
+            RobotAction(
+                kind="eef_pose",
+                arguments=target,
+                provenance={
+                    "provider": "direct_eef",
+                    "tool": "control_arm",
+                    "reason": args["reason"],
+                    "proposal_id": proposal.proposal_id,
+                    "mode": args["mode"],
+                },
+            )
+            for target in targets
+        )
+        return _ExecutionPlan(actions, "gpt_eef", replays_proposal=False)
+
+    def _run_execution(
+        self,
+        proposal: _Proposal,
+        plan: _ExecutionPlan,
+        limit: int,
+        deadline: float | None,
+        progress: _CallProgress,
+    ) -> None:
+        while progress.used < limit:
+            if deadline is not None and time.monotonic() >= deadline:
+                if progress.used == 0:
+                    raise TimeoutError("reviewed control timed out before execution")
+                break
+            action = plan.actions[progress.used]
+            if action.kind == "eef_pose":
+                self._check_target(action.arguments)
+            if current_execution_parent():
+                action_data = action.to_dict()
+                action_data["provenance"].update(
+                    proposal_id=proposal.proposal_id,
+                    inference_execution=proposal.actions[progress.used]
+                    .to_dict()["provenance"]
+                    .get("inference_execution"),
+                    chunk_index=progress.used,
+                )
+                action = RobotAction(**action_data)
+            self._proposal = None
+            progress.in_flight = True
+            transition = self.episode.execute(action)
+            if transition.simulator_steps_executed != 1:
+                raise RuntimeError("reviewed control requires one native step per action")
+            progress.used += 1
+            if self.episode.status().episode_steps_used != proposal.steps_used + progress.used:
+                raise RuntimeError(
+                    "episode step accounting differs from confirmed reviewed actions"
+                )
+            # A returned action is not confirmed until both step counts agree.
+            progress.in_flight = False
+            if transition.done:
+                break
+
+    @staticmethod
+    def _execution_payload(
+        reviewed: _ReviewRequest,
+        proposal: _Proposal,
+        plan: _ExecutionPlan,
+        assessment: dict[str, Any],
+        used: int,
+    ) -> dict[str, Any]:
+        return {
+            "phase": "executed",
+            "mode": reviewed.operation,
+            "proposal_id": proposal.proposal_id,
+            "reason": reviewed.arguments["reason"],
+            "assessment": assessment,
+            "actions_requested": reviewed.arguments["steps"],
+            "actions_executed": used,
+            "simulator_steps_executed": used,
+            "episode_steps_used": proposal.steps_used + used,
+            "vla_inference_calls": 0,
+            "action_chunks": 1 if plan.source == "student" else 0,
+            "inference_metadata": [],
+            "source": plan.source,
+            "discarded_proposal_steps": len(proposal.actions)
+            - (used if plan.replays_proposal else 0),
+        }
+
+    def _consume_proposal(
+        self,
+        reviewed: _ReviewRequest,
+        context: ExecutionContext,
+        snapshot: tuple[int, str],
+        deadline: float | None,
+        progress: _CallProgress,
+    ) -> dict[str, Any]:
+        args = reviewed.arguments
+        before, fingerprint = snapshot
+        proposal = self._proposal
+        if proposal is None or args["proposal_id"] != proposal.proposal_id:
+            raise ToolArgumentError(
+                "unknown or consumed proposal_id; propose again from the latest observation"
+            )
+        if (proposal.steps_used, proposal.fingerprint) != (before, fingerprint):
+            self._proposal = None
+            raise ToolArgumentError("proposal observation is stale; obtain a fresh proposal")
+        correction = reviewed.operation != "student"
+        cap = 5 if correction else 15
+        if type(args["steps"]) is not int or not 1 <= args["steps"] <= min(
+            cap, len(proposal.actions)
+        ):
+            raise ToolArgumentError(f"steps must be 1..{min(cap, len(proposal.actions))}")
+        if (
+            not isinstance(args["reason"], str)
+            or not args["reason"].strip()
+            or len(args["reason"]) > 1000
+        ):
+            raise ToolArgumentError("reason must be nonempty and at most 1000 characters")
+        assessment = self._assessment(args["assessment"], before, correction=correction)
+        plan = self._prepare_execution(reviewed, proposal)
+        limit = context.effective_max_steps(args["steps"])
+        if limit is None or limit < 1:
+            raise TimeoutError("no native-step budget remains")
+        self._run_execution(proposal, plan, limit, deadline, progress)
+        payload = self._execution_payload(reviewed, proposal, plan, assessment, progress.used)
+        self._previous_result = {
+            key: value for key, value in payload.items() if key != "inference_metadata"
+        }
+        return payload
+
+    def _failure_response(
+        self, request: ToolRequest, exc: Exception, progress: _CallProgress
+    ) -> ToolResponse:
+        if progress.in_flight:
+            self._fatal = exc
+            self._proposal = None
+            if self.poison is not None:
+                self.poison(exc)
+        if progress.used:
+            self._previous_result = {
+                "phase": "execution_error",
+                "error": str(exc)[:1000],
+                "actions_executed": progress.used,
+                "simulator_steps_executed": progress.used,
+            }
+        return runtime_failure(
+            request,
+            exc,
+            progress_uncertain=progress.in_flight,
+            executed={
+                "simulator_steps_executed": progress.used,
+                "actions_executed": progress.used,
+                "vla_inference_calls": progress.inference_calls,
+                "inference_metadata": progress.inference_metadata,
+            },
+        )
+
     @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         progress = _CallProgress()
@@ -497,166 +699,16 @@ class ReviewedVLAControl:
                     "reviewed control stopped after an uncertain action"
                 ) from self._fatal
             reviewed = self._parse_request(request)
-            args = reviewed.arguments
-            is_propose = reviewed.operation == "propose"
-            arm_correction = reviewed.operation in ("eef", "edit")
-            body_correction = reviewed.operation == "body"
-            correction = arm_correction or body_correction
             snapshot = self._snapshot()
-            before, fingerprint, observation = snapshot
-            if type(args["episode_steps_used"]) is not int or args["episode_steps_used"] != before:
+            steps_used = reviewed.arguments["episode_steps_used"]
+            if type(steps_used) is not int or steps_used != snapshot[0]:
                 raise ToolArgumentError("stale episode_steps_used; inspect the latest observation")
-            if is_propose:
+            if reviewed.operation == "propose":
                 return self._create_proposal(request, context, snapshot, deadline, progress)
-            else:
-                proposal = self._proposal
-                if proposal is None or args["proposal_id"] != proposal.proposal_id:
-                    raise ToolArgumentError(
-                        "unknown or consumed proposal_id; propose again from the latest observation"
-                    )
-                if (proposal.steps_used, proposal.fingerprint) != (before, fingerprint):
-                    self._proposal = None
-                    raise ToolArgumentError(
-                        "proposal observation is stale; obtain a fresh proposal"
-                    )
-                cap = 5 if correction else 15
-                if type(args["steps"]) is not int or not 1 <= args["steps"] <= min(
-                    cap, len(proposal.actions)
-                ):
-                    raise ToolArgumentError(f"steps must be 1..{min(cap, len(proposal.actions))}")
-                if (
-                    not isinstance(args["reason"], str)
-                    or not args["reason"].strip()
-                    or len(args["reason"]) > 1000
-                ):
-                    raise ToolArgumentError("reason must be nonempty and at most 1000 characters")
-                assessment = self._assessment(args["assessment"], before, correction=correction)
-                try:
-                    body = (
-                        {name: args[name] for name in BODY_COMMAND_FIELDS}
-                        if body_correction
-                        else {}
-                    )
-                    if body_correction:
-                        body_command(body)
-                    targets = self._targets(args, proposal) if arm_correction else []
-                    unchanged_edit = (
-                        arm_correction
-                        and args["mode"] == "edit"
-                        and not any(args["delta_position"])
-                        and not any(args["delta_rotation_vector"])
-                        and args["gripper"] == "keep"
-                    )
-                    if arm_correction and not unchanged_edit:
-                        self._check_target(targets[0])
-                except (ValueError, TypeError, KeyError) as exc:
-                    raise ToolArgumentError(str(exc)) from exc
-                limit = context.effective_max_steps(args["steps"])
-                if limit is None or limit < 1:
-                    raise TimeoutError("no native-step budget remains")
-                while progress.used < limit:
-                    if deadline is not None and time.monotonic() >= deadline:
-                        if progress.used == 0:
-                            raise TimeoutError("reviewed control timed out before execution")
-                        break
-                    if body_correction:
-                        action = RobotAction(
-                            kind="body_command",
-                            arguments=body,
-                            provenance={
-                                "provider": "direct_body",
-                                "tool": "control_body",
-                                "reason": args["reason"],
-                                "proposal_id": proposal.proposal_id,
-                            },
-                        )
-                    elif arm_correction and not unchanged_edit:
-                        self._check_target(targets[progress.used])
-                        action = RobotAction(
-                            kind="eef_pose",
-                            arguments=targets[progress.used],
-                            provenance={
-                                "provider": "direct_eef",
-                                "tool": "control_arm",
-                                "reason": args["reason"],
-                                "proposal_id": proposal.proposal_id,
-                                "mode": args["mode"],
-                            },
-                        )
-                    else:
-                        action = proposal.actions[progress.used]
-                    if current_execution_parent():
-                        action_data = action.to_dict()
-                        action_data["provenance"].update(
-                            proposal_id=proposal.proposal_id,
-                            inference_execution=proposal.actions[progress.used]
-                            .to_dict()["provenance"]
-                            .get("inference_execution"),
-                            chunk_index=progress.used,
-                        )
-                        action = RobotAction(**action_data)
-                    self._proposal = None
-                    progress.in_flight = True
-                    transition = self.episode.execute(action)
-                    if transition.simulator_steps_executed != 1:
-                        raise RuntimeError("reviewed control requires one native step per action")
-                    progress.used += 1
-                    if self.episode.status().episode_steps_used != before + progress.used:
-                        raise RuntimeError(
-                            "episode step accounting differs from confirmed reviewed actions"
-                        )
-                    progress.in_flight = False
-                    if transition.done:
-                        break
-                payload = {
-                    "phase": "executed",
-                    "mode": "body" if body_correction else args.get("mode", "student"),
-                    "proposal_id": proposal.proposal_id,
-                    "reason": args["reason"],
-                    "assessment": assessment,
-                    "actions_requested": args["steps"],
-                    "actions_executed": progress.used,
-                    "simulator_steps_executed": progress.used,
-                    "episode_steps_used": before + progress.used,
-                    "vla_inference_calls": 0,
-                    "action_chunks": 0 if correction else 1,
-                    "inference_metadata": [],
-                    "source": "gpt_body"
-                    if body_correction
-                    else "gpt_eef"
-                    if correction
-                    else "student",
-                    "discarded_proposal_steps": len(proposal.actions)
-                    - (0 if correction and not unchanged_edit else progress.used),
-                }
-                self._previous_result = {
-                    key: value for key, value in payload.items() if key != "inference_metadata"
-                }
+            payload = self._consume_proposal(reviewed, context, snapshot[:2], deadline, progress)
             return self._response(request, payload)
         except Exception as exc:
-            if progress.in_flight:
-                self._fatal = exc
-                self._proposal = None
-                if self.poison is not None:
-                    self.poison(exc)
-            if progress.used:
-                self._previous_result = {
-                    "phase": "execution_error",
-                    "error": str(exc)[:1000],
-                    "actions_executed": progress.used,
-                    "simulator_steps_executed": progress.used,
-                }
-            return runtime_failure(
-                request,
-                exc,
-                progress_uncertain=progress.in_flight,
-                executed={
-                    "simulator_steps_executed": progress.used,
-                    "actions_executed": progress.used,
-                    "vla_inference_calls": progress.inference_calls,
-                    "inference_metadata": progress.inference_metadata,
-                },
-            )
+            return self._failure_response(request, exc, progress)
 
     def close(self) -> None:
         """The episode and provider belong to the evaluation runtime."""
