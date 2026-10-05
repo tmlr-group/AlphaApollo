@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from examples.math.horizon_math import qualification as qualification_module
-from examples.math.horizon_math.qualification import (
+from alphaapollo.data_preprocess.math.horizon_math import qualification as qualification_module
+from alphaapollo.data_preprocess.math.horizon_math.qualification import (
     CATALOG_SHA256,
     COMMON_DEPENDENCIES,
     QUALIFICATION_PATH,

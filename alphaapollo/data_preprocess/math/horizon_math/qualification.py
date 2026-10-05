@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from examples.math.horizon_math.problem import (
+from alphaapollo.data_preprocess.math.horizon_math.problem import (
     UPSTREAM_REVISION,
     HorizonMathDataError,
     _load_problem_records,

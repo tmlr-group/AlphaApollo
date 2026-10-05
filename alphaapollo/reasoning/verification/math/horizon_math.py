@@ -14,15 +14,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
-from examples.math.horizon_math.diagnostics import result_diagnostics
-from examples.math.horizon_math.problem import (
+from alphaapollo.data_preprocess.math.horizon_math.problem import (
     UPSTREAM_REVISION,
     HorizonMathDataError,
     _load_problem_records,
     _required_file_sha256,
 )
-from examples.math.verifier_support import (
+from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
+from alphaapollo.reasoning.verification.math.horizon_diagnostics import result_diagnostics
+from alphaapollo.reasoning.verification.math.support import (
     audit_git_checkout,
     candidate_process_environment,
     run_candidate_process,

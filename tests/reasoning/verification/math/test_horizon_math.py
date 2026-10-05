@@ -11,18 +11,20 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.reasoning.verification import VerificationRequest
-from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
-from alphaapollo.workflows.data import load_prepared_inputs
-from alphaapollo.workflows.records import WorkflowInput
-from examples.math.horizon_math import (
+from alphaapollo.data_preprocess.math.horizon_math.problem import (
     UPSTREAM_REVISION,
     HorizonMathDataError,
+    load_tasks,
+)
+from alphaapollo.reasoning.verification import VerificationRequest
+from alphaapollo.reasoning.verification.math.horizon_math import (
     HorizonMathEvaluationError,
     HorizonMathVerifier,
     create_verifier,
-    load_tasks,
 )
+from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
+from alphaapollo.workflows.data import load_prepared_inputs
+from alphaapollo.workflows.records import WorkflowInput
 
 FIXTURE_SOURCE = Path(__file__).parent / "fixtures" / "horizon_math"
 HORIZON_ROOT = Path(__file__).resolve().parents[4] / "examples" / "math" / "horizon_math"
@@ -114,18 +116,23 @@ def test_load_tasks_projects_only_public_catalog_fields(upstream_root: Path) -> 
 
 def test_packaged_recipe_reads_an_external_catalog(upstream_root: Path) -> None:
     raw = compose_config_mapping(HORIZON_ROOT / "config.yaml")
-    verifier_options = raw["verifiers"]["horizon_math_verifier"]["options"]["config"]
+    verifier_options = raw["verifiers"]["benchmark"]["options"]["config"]
 
     assert verifier_options["source_revision"] == UPSTREAM_REVISION
     assert verifier_options["allow_unsafe_host_execution"] is False
-    assert raw["dataset"]["path"] == "upstream/data/problems_full.json"
+    assert raw["dataset"]["path"] == "prepared/tasks.jsonl"
     assert not {
         "workspace_root",
         "reuse_workspace",
         "keep_workspaces",
     }.intersection(raw["runtimes"]["solver"]["options"])
 
-    raw["dataset"]["path"] = str(upstream_root / "data" / "problems_full.json")
+    raw["dataset"].update(
+        path=str(upstream_root / "data" / "problems_full.json"),
+        format="json",
+        input_key="prompt",
+        metadata_keys=["domain", "output_type", "evaluation_mode", "solvability"],
+    )
     verifier_options["upstream_root"] = str(upstream_root)
     config = parse_run_config(raw, base_dir=HORIZON_ROOT)
     tasks = load_prepared_inputs(config)
@@ -182,7 +189,7 @@ def test_official_cli_bridge_projects_all_three_evaluation_modes(
     monkeypatch.setenv("EXAMPLE_API_KEY", "must-not-reach-the-evaluator")
     monkeypatch.setenv("SAGE_CMD", "ambient-sage-command-must-not-be-forwarded")
     monkeypatch.setattr(
-        "examples.math.horizon_math.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.horizon_math.audit_git_checkout",
         lambda *args, **kwargs: True,
     )
     configured_sage_command = shlex.join((sys.executable, "-I"))
@@ -264,7 +271,7 @@ def test_official_cli_cleans_temporary_files_after_failure_or_timeout(
     scratch.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     monkeypatch.setattr(
-        "examples.math.horizon_math.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.horizon_math.audit_git_checkout",
         lambda *args, **kwargs: True,
     )
     (upstream_root / "scripts" / "evaluate.py").write_text(
@@ -510,7 +517,7 @@ def test_verifier_rejects_source_that_becomes_unattestable(
 ) -> None:
     audit_results = iter((True, False))
     monkeypatch.setattr(
-        "examples.math.horizon_math.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.horizon_math.audit_git_checkout",
         lambda *args, **kwargs: next(audit_results),
     )
     task = load_tasks(upstream_root)[0]
@@ -540,7 +547,7 @@ def test_ambient_sage_command_is_not_forwarded_without_explicit_config(
 ) -> None:
     monkeypatch.setenv("SAGE_CMD", "ambient-sage-command-must-not-be-forwarded")
     monkeypatch.setattr(
-        "examples.math.horizon_math.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.horizon_math.audit_git_checkout",
         lambda *args, **kwargs: True,
     )
     task = load_tasks(upstream_root)[0]

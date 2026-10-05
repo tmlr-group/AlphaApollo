@@ -23,7 +23,7 @@ from alphaapollo.workflows.config import (
 from alphaapollo.workflows.records import WorkflowResult
 from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run as run_workflow
-from examples.math.registry import register_math_verifiers
+from examples.math import register_math_verifiers
 from examples.math.run_metrics import (
     agent_results,
     agent_seconds,

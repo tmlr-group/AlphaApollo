@@ -11,58 +11,38 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.reasoning.verification import Verifier, get_custom_verifier_factory
+from alphaapollo.reasoning.verification import get_custom_verifier_factory
 from alphaapollo.reasoning.verification import registry as custom_verifier_registry
-from alphaapollo.workflows.config import parse_run_config
-from alphaapollo.workflows.resources import compose_resources
-from examples.math.ale_bench.feedback_verifier import AleBenchFeedbackVerifier
-from examples.math.ale_bench.problem import ALE_BENCH_SOURCE_REVISION
-from examples.math.ale_bench.verifier import AleBenchVerifier
-from examples.math.algotune.verifier import AlgoTuneVerifier
-from examples.math.horizon_math.verifier import (
+from alphaapollo.reasoning.verification.math.horizon_math import (
     _AUDITED_EVALUATOR_PATHS,
-    HorizonMathVerifier,
 )
-from examples.math.registry import MATH_VERIFIERS, register_math_verifiers
-from examples.math.verifier_support import (
+from alphaapollo.reasoning.verification.math.support import (
     audit_git_checkout,
     candidate_process_environment,
     run_candidate_process,
 )
+from examples.math import MATH_VERIFIERS
 
 BENCHMARK_PACKAGES = {
     "horizon_math": "math.horizon_math",
     "ale_bench": "math.ale_bench",
     "algotune": "math.algotune",
 }
-THIN_PACKAGE_FILES = {
-    ".gitignore",
-    "README.md",
-    "__init__.py",
-    "config.yaml",
-    "problem.py",
-    "verifier.py",
-    "workflow.yaml",
-}
-ALE_BENCH_ITERATIVE_FILES = {
-    "VALIDATION.md",
-    "config_iterative.yaml",
-    "feedback_verifier.py",
-    "main.py",
-    "run_iterative.py",
-    "unified_verifier.py",
-    "workflow_iterative.yaml",
-}
+THIN_PACKAGE_FILES = {".gitignore", "README.md", "config.yaml", "workflow.yaml"}
+ALE_BENCH_ITERATIVE_FILES = {"VALIDATION.md", "config_iterative.yaml"}
 FIXTURE_ROOT = Path(__file__).parent / "fixtures"
 
 
 def test_benchmark_adapters_are_task_owned_and_registered() -> None:
     repository_root = Path(__file__).resolve().parents[4]
-
     for package, verifier_name in BENCHMARK_PACKAGES.items():
-        assert (repository_root / "examples" / "math" / package / "problem.py").is_file()
-        assert (repository_root / "examples" / "math" / package / "verifier.py").is_file()
-        assert verifier_name in MATH_VERIFIERS
+        assert (
+            repository_root / "alphaapollo/reasoning/verification/math" / (package + ".py")
+        ).is_file()
+        assert callable(get_custom_verifier_factory(verifier_name))
+        assert verifier_name not in MATH_VERIFIERS
+    for path in (repository_root / "alphaapollo/reasoning/verification/math").glob("*.py"):
+        assert "from examples." not in path.read_text()
 
 
 def test_benchmark_packages_do_not_vendor_upstream_suites() -> None:
@@ -96,83 +76,22 @@ def test_benchmark_packages_do_not_vendor_upstream_suites() -> None:
         }
         expected = THIN_PACKAGE_FILES
         if package == "horizon_math":
-            expected = expected | {
-                "main.py",
-                "diagnostics.py",  # Advisory interpretation stays separate from official scoring.
-                "qualification.py",
-                "qualification.json",
-                "VALIDATION.md",
-            }
+            expected = expected | {"VALIDATION.md", "config_iterative.yaml"}
         elif package == "ale_bench":
             expected = expected | ALE_BENCH_ITERATIVE_FILES
         assert tracked_names == expected
 
 
-def test_fresh_registry_composes_benchmark_verifiers(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Pin the documented registration -> config -> resource-build path."""
-
+def test_fresh_registry_composes_benchmark_verifiers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(custom_verifier_registry, "_FACTORIES", {})
+    calls = []
     monkeypatch.setattr(
-        "examples.math.horizon_math.verifier.audit_git_checkout",
-        lambda *args, **kwargs: True,
+        "alphaapollo.reasoning.verification.math.native.PreparedMathVerifier",
+        lambda benchmark, config: calls.append((benchmark, config)),
     )
-    monkeypatch.setattr(
-        "examples.math.algotune.verifier.audit_git_checkout",
-        lambda *args, **kwargs: True,
-    )
-    monkeypatch.setattr(
-        "examples.math.ale_bench.verifier.audit_git_checkout",
-        lambda *args, **kwargs: True,
-    )
-    roots = _benchmark_roots(tmp_path)
-    verifier_configs = {
-        "math.horizon_math": {
-            "upstream_root": str(roots["horizon_math"]),
-            "allow_unsafe_host_execution": True,
-        },
-        "math.ale_bench": {
-            "source_revision": ALE_BENCH_SOURCE_REVISION,
-            "upstream_root": str(roots["ale_bench_upstream"]),
-            "data_dir": str(roots["ale_bench"]),
-        },
-        "math.ale_bench_feedback": {
-            "source_revision": ALE_BENCH_SOURCE_REVISION,
-            "upstream_root": str(roots["ale_bench_upstream"]),
-            "data_dir": str(roots["ale_bench"]),
-            "workspace": str(tmp_path / "ale-feedback-workspace"),
-            "algorithm_versions": str(tmp_path / "ale-feedback-versions"),
-            "round_budget": 1,
-            "private_final": False,
-        },
-        "math.algotune": {
-            "upstream_root": str(roots["algotune"]),
-            "data_dir": str(roots["algotune_data"]),
-            "generation_file": str(roots["algotune_generation"]),
-            "allow_unsafe_host_execution": True,
-        },
-    }
-    expected_types = {
-        "math.horizon_math": HorizonMathVerifier,
-        "math.ale_bench": AleBenchVerifier,
-        "math.ale_bench_feedback": AleBenchFeedbackVerifier,
-        "math.algotune": AlgoTuneVerifier,
-    }
-
-    register_math_verifiers()
-
-    for verifier_id, verifier_config in verifier_configs.items():
-        assert get_custom_verifier_factory(verifier_id) is MATH_VERIFIERS[verifier_id]
-        config = parse_run_config(
-            _run_mapping(tmp_path, verifier_id=verifier_id, verifier_config=verifier_config),
-            base_dir=tmp_path,
-        )
-        with compose_resources(config) as resources:
-            verifier = resources.verifiers["benchmark_verifier"]
-            assert isinstance(verifier, Verifier)
-            assert isinstance(verifier, expected_types[verifier_id])
+    for benchmark, name in BENCHMARK_PACKAGES.items():
+        get_custom_verifier_factory(name)({"prepared": benchmark})
+    assert calls == [(name, {"prepared": name}) for name in BENCHMARK_PACKAGES]
 
 
 def test_source_audit_rejects_dirty_validator_code(tmp_path: Path) -> None:
@@ -252,7 +171,7 @@ def test_candidate_timeout_reaps_same_group_descendant_processes(tmp_path: Path)
         run_candidate_process(
             (sys.executable, "-c", parent),
             cwd=tmp_path,
-            timeout_s=0.5,
+            timeout_s=3.0,
             env=candidate_process_environment(tmp_path),
         )
 

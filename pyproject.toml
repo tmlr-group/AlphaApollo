@@ -181,6 +181,7 @@ Homepage = "https://github.com/tmlr-group/AlphaApollo"
 include-package-data = true
 
 [tool.setuptools.package-data]
+"alphaapollo.data_preprocess.math.horizon_math" = ["qualification.json"]
 "alphaapollo.configs" = ["*.yaml", "*/*.yaml", "*/*/*.yaml", "bio/state/models/*.yaml", "bio/state/public_mappings/*.json"]
 "alphaapollo.common.artifacts" = ["json/*.json"]
 "alphaapollo.common.execution.tools" = ["json/*.json"]

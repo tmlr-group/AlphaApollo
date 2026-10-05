@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from examples.math.horizon_math.diagnostics import result_diagnostics
-from examples.math.horizon_math.problem import UPSTREAM_REVISION
-from examples.math.horizon_math.verifier import _feedback, _project_result
+from alphaapollo.data_preprocess.math.horizon_math.problem import UPSTREAM_REVISION
+from alphaapollo.reasoning.verification.math.horizon_diagnostics import result_diagnostics
+from alphaapollo.reasoning.verification.math.horizon_math import _feedback, _project_result
 
 FIXTURES = Path(__file__).parent / "fixtures/horizon_math/regressions"
 

@@ -56,6 +56,7 @@ from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
+    _jsonable,
     coerce_config,
     run_config_for_cell,
 )
@@ -251,6 +252,7 @@ def run_cell(
             )
             return record
 
+    final_verification = _final_output_verification(outcome)
     record = RunRecord(
         problem_id=cell.problem.id,
         problem_index=cell.problem_index,
@@ -260,6 +262,7 @@ def run_cell(
         correct=correct,
         verdict=metrics.verdict,
         certified=metrics.certified,
+        verification=_jsonable(final_verification.details) if final_verification else None,
         rounds=metrics.rounds,
         unreadable_verifier_outputs=metrics.unreadable_verifier_outputs,
         repeated_steps=metrics.repeated_steps,

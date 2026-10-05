@@ -31,7 +31,7 @@ from examples.math.cgal_remeshing.problem import (
     replay_payload,
 )
 from examples.math.cgal_remeshing.runner import CgalProcessError, CgalToolRunner
-from examples.math.verifier_support import FeedbackVerifierConfig, candidate_runtime_seconds
+from alphaapollo.reasoning.verification.math.support import FeedbackVerifierConfig, candidate_runtime_seconds
 
 STRATEGY_FILENAME = "strategy.json"
 CANDIDATE_FILENAME = "candidate.ply"

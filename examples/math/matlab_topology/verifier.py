@@ -22,7 +22,7 @@ from examples.math.matlab_topology.problem import (
     public_problem,
     validate_candidate_state,
 )
-from examples.math.verifier_support import FeedbackVerifierConfig, candidate_runtime_seconds
+from alphaapollo.reasoning.verification.math.support import FeedbackVerifierConfig, candidate_runtime_seconds
 
 STRATEGY_FILENAME = "strategy.json"
 CANDIDATE_FILENAME = "candidate.json"

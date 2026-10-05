@@ -18,10 +18,7 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.reasoning.verification import VerificationRequest
-from alphaapollo.workflows.config import load_workflow_config, read_config_mapping
-from alphaapollo.workflows.records import WorkflowInput
-from examples.math.ale_bench.problem import (
+from alphaapollo.data_preprocess.math.ale_bench import (
     ALE_BENCH_CODE_LANGUAGE,
     ALE_BENCH_SOURCE_REVISION,
     AleBenchDataError,
@@ -29,7 +26,10 @@ from examples.math.ale_bench.problem import (
     load_tasks,
     workflow_input,
 )
-from examples.math.ale_bench.verifier import AleBenchVerifier, create_verifier
+from alphaapollo.reasoning.verification import VerificationRequest
+from alphaapollo.reasoning.verification.math.ale_bench import AleBenchVerifier, create_verifier
+from alphaapollo.workflows.config import load_workflow_config, read_config_mapping
+from alphaapollo.workflows.records import WorkflowInput
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "ale_bench"
 PACKAGE_ROOT = Path(__file__).resolve().parents[4] / "examples" / "math" / "ale_bench"
@@ -205,7 +205,7 @@ def audited_upstream(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (package / "__init__.py").write_text("# official fixture\n", encoding="utf-8")
     (root / "pyproject.toml").write_text("[project]\nname='ale_bench'\n", encoding="utf-8")
     monkeypatch.setattr(
-        "examples.math.ale_bench.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.ale_bench.audit_git_checkout",
         lambda *args, **kwargs: True,
     )
     return root
@@ -341,9 +341,9 @@ def test_verifier_cleanup_is_scoped_to_its_public_asset_directories(tmp_path: Pa
 
 def test_recipe_keeps_official_inputs_under_ignored_package_paths() -> None:
     run_config = read_config_mapping(PACKAGE_ROOT / "config.yaml")
-    verifier_config = run_config["verifiers"]["ale_bench_verifier"]["options"]["config"]
-    assert verifier_config["data_dir"] == "examples/math/ale_bench/data"
-    assert verifier_config["upstream_root"] == "examples/math/ale_bench/upstream"
+    verifier_config = run_config["verifiers"]["benchmark"]["options"]["config"]
+    assert verifier_config["data_dir"] == "data"
+    assert verifier_config["upstream_root"] == "upstream"
     assert verifier_config["evaluation_split"] == "public"
     ignored_paths = set((PACKAGE_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
     assert {"/data", "/upstream"} <= ignored_paths
@@ -1272,7 +1272,7 @@ def test_factory_requires_an_attestable_pinned_upstream_checkout(
     (upstream / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
     monkeypatch.delitem(sys.modules, "ale_bench", raising=False)
     monkeypatch.setattr(
-        "examples.math.ale_bench.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.ale_bench.audit_git_checkout",
         lambda *args, **kwargs: False,
     )
 
@@ -1306,7 +1306,9 @@ def test_official_source_is_audited_before_and_after_evaluation(
         audits.append((root, expected_revision, relevant_paths))
         return True
 
-    monkeypatch.setattr("examples.math.ale_bench.verifier.audit_git_checkout", audit)
+    monkeypatch.setattr(
+        "alphaapollo.reasoning.verification.math.ale_bench.audit_git_checkout", audit
+    )
     monkeypatch.setitem(
         sys.modules,
         "ale_bench",
