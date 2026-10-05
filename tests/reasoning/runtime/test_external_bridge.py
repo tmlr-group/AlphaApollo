@@ -947,6 +947,74 @@ def test_rejected_local_peers_do_not_poison_the_owned_session(tmp_path: Path) ->
     assert owner.errors == ()
 
 
+@pytest.mark.parametrize("method", ("action", "list_tools"))
+def test_close_rejects_received_requests_before_environment_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    from alphaapollo.common.environment.default import ExecutorToolBridge
+    from alphaapollo.common.execution.tools import ToolCatalog
+
+    received = threading.Event()
+    release = threading.Event()
+    accessed: list[str] = []
+
+    class _Executor:
+        @property
+        def catalog(self) -> ToolCatalog:
+            accessed.append("catalog")
+            return ToolCatalog(())
+
+        def execute(self, request: ToolRequest, _context: ExecutionContext) -> ToolResponse:
+            accessed.append("execute")
+            return ToolResponse(call_id=request.call_id, tool_id=request.tool_id, stdout="done")
+
+    environment = DefaultEnvironment(tool_bridge=ExecutorToolBridge(_Executor()))
+    environment.init(session_id="close-race", actor="test")
+    original_receive = environment_socket_module._receive_json
+
+    def receive_before_close(connection: socket.socket) -> dict[str, Any]:
+        request = original_receive(connection)
+        received.set()
+        assert release.wait(timeout=5.0)
+        return request
+
+    monkeypatch.setattr(environment_socket_module, "_receive_json", receive_before_close)
+    endpoint_path = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(environment, endpoint_path)
+    endpoint = json.loads(endpoint_path.read_text())
+    request = {"token": endpoint["token"], "method": method}
+    if method == "action":
+        request["action"] = {
+            "id": "late",
+            "function": {"name": "write_result", "arguments": {}},
+        }
+    try:
+        with (
+            socket.create_connection((endpoint["host"], endpoint["port"]), timeout=5.0) as peer,
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as closer,
+        ):
+            try:
+                peer.sendall(json.dumps(request).encode() + b"\n")
+                assert received.wait(timeout=5.0)
+                closing = closer.submit(owner.close)
+                assert owner._closed.wait(timeout=5.0)
+                release.set()
+                with peer.makefile() as reader:
+                    response = json.loads(reader.readline())
+                closing.result(timeout=5.0)
+            finally:
+                release.set()
+        assert response["error"]["code"] == "bridge_closed"
+        assert accessed == []
+        assert owner.transitions == ()
+        assert owner.errors == ()
+        assert owner.is_alive is False
+    finally:
+        release.set()
+        owner.close()
+        environment.close()
+
+
 def test_close_fails_loudly_while_an_environment_step_is_in_flight(tmp_path: Path) -> None:
     started = threading.Event()
     release = threading.Event()

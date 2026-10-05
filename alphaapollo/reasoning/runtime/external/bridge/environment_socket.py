@@ -217,6 +217,13 @@ class RuntimeEnvironmentSocket:
                 ),
             )
             return
+        # An accepted peer may still be reading its request when close begins.
+        # Only calls already admitted to the Environment may finish during shutdown.
+        if self._closed.is_set():
+            self._send_response(
+                connection, _error_response("bridge_closed", "Runtime bridge is closed")
+            )
+            return
         action_attempted = False
         try:
             if request.get("method") == "list_tools":
