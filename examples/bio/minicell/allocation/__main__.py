@@ -26,6 +26,7 @@ def main():
         configure.add_argument("--" + field, required=True, type=Path)
     for field in ["image", "model", "provider"]:
         configure.add_argument("--" + field, required=True)
+    configure.add_argument("--reasoning-effort", choices=["medium", "high"], default="medium")
     for field in ["total-tokens", "request-tokens"]:
         configure.add_argument("--" + field, required=True, type=int)
     for name in ["check", "matrix", "run", "run-batch", "collect", "grade"]:

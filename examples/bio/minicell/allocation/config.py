@@ -36,7 +36,7 @@ class Strict(BaseModel):
 
 class Planner(Strict):
     model: str = Field(min_length=1)
-    reasoning_effort: Literal["medium"] = "medium"
+    reasoning_effort: Literal["medium", "high"] = "medium"
     provider_identity: str = Field(min_length=1)
     max_total_tokens: int = Field(gt=0)
     max_request_tokens: int = Field(gt=0)

@@ -27,6 +27,7 @@ def configure(
     total_tokens,
     request_tokens,
     output,
+    reasoning_effort="medium",
 ):
     """Resolve one portable command's inputs into the strict experiment config."""
     bank = Path(bank)
@@ -59,6 +60,7 @@ def configure(
         pilot_selection_sha256=sha(selection),
         planner={
             "model": model,
+            "reasoning_effort": reasoning_effort,
             "provider_identity": provider,
             "max_total_tokens": total_tokens,
             "max_request_tokens": request_tokens,

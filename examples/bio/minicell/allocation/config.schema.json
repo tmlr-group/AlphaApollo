@@ -202,8 +202,11 @@
           "type": "string"
         },
         "reasoning_effort": {
-          "const": "medium",
           "default": "medium",
+          "enum": [
+            "medium",
+            "high"
+          ],
           "title": "Reasoning Effort",
           "type": "string"
         },

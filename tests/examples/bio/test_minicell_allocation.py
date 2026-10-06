@@ -188,14 +188,20 @@ class FixturePlanner:
         }
 
 
-def test_agent_end_to_end_and_provider_resume(bundle, tmp_path):
+@pytest.mark.parametrize("effort", ["medium", "high"])
+def test_agent_end_to_end_and_provider_resume(bundle, tmp_path, effort):
     bank, cfg = bundle
+    cfg = Config.model_validate(
+        {**cfg.model_dump(), "planner": {**cfg.planner.model_dump(), "reasoning_effort": effort}}
+    )
     agent = FixturePlanner(cfg)
     destination = tmp_path / "A"
     kwargs = dict(phenotype=bank.phenotypes[0], repeat=0, arm="A")
     queue = QueuePlanner(tmp_path / "queue")
     with pytest.raises(AwaitingResponse):
         run_episode(cfg, bank, destination, planner=queue, **kwargs)
+    request = next((tmp_path / "queue").glob("*/request.json"))
+    assert read(request)["reasoning"] == {"effort": effort}
     result = run_episode(cfg, bank, destination, planner=agent, **kwargs)
     assert agent.calls == 30
     assert result["final_ranking_owner"] == "coordinator_frozen_mapper"
@@ -327,14 +333,27 @@ def test_pilot_cannot_open_test_grading(bundle, tmp_path):
     assert not (tmp_path / "out").exists()
 
 
-def test_transport_admission_and_saved_success(bundle, tmp_path):
+@pytest.mark.parametrize("effort", ["medium", "high"])
+def test_transport_admission_and_saved_success(bundle, tmp_path, effort):
     from examples.bio.minicell.allocation.transport import serve_one, usage
 
     _, cfg = bundle
+    original_identity = cfg.identity()
+    cfg = Config.model_validate(
+        {**cfg.model_dump(), "planner": {**cfg.planner.model_dump(), "reasoning_effort": effort}}
+    )
+    assert (cfg.identity() == original_identity) == (effort == "medium")
+    with pytest.raises(ValueError):
+        Config.model_validate(
+            {
+                **cfg.model_dump(),
+                "planner": {**cfg.planner.model_dump(), "reasoning_effort": "typo"},
+            }
+        )
     root = tmp_path / "queue"
     body = {
         "model": cfg.planner.model,
-        "reasoning": {"effort": "medium"},
+        "reasoning": {"effort": effort},
         "tool_choice": "required",
         "parallel_tool_calls": False,
     }
@@ -349,7 +368,8 @@ def test_transport_admission_and_saved_success(bundle, tmp_path):
     }
     calls = []
 
-    def send(*_):
+    def send(actual_body, _timeout):
+        assert actual_body["reasoning"] == {"effort": effort}
         calls.append(1)
         return reply
 

@@ -20,7 +20,7 @@ LLM final scores. Neither that replay nor the published baseline operators chang
 | Append budget | Ten rounds, five distinct candidates per round, eight cells each: 400 further cells |
 | Total | 1,200 logical target cells and eleven STATE calls per task; at most 88 cells per candidate |
 | Final score | Frozen mapper applied to the mean of purchased, paired expression deltas; signed, higher means more activation |
-| Model | Approved small integration run: `gpt-5.6-sol`, medium; provider identity and token admission limits belong in the resolved config |
+| Model | Current small integration run: `gpt-6.1-sol`, high; the earlier `gpt-5.6-sol`, medium attempt is retained separately. Provider identity and token admission limits belong in the resolved config |
 | Context | Same 1,353 measured TRAIN examples in each Agent arm; current STATE estimates and prior public round records; no historical LLM prior |
 | Tool budget | At most twenty attempts per round, including plan, STATE, interpretation and rejected calls |
 | Selection metric | Recall at 5% budget; top five of 100 |
@@ -75,7 +75,7 @@ python -m examples.bio.minicell.allocation warm-cache \
 python -m examples.bio.minicell.allocation configure \
   --bank "$BANK" --selection "$PILOT_SELECTION" --gmt "$HALLMARK_GMT" \
   --image "$ANALYSIS_IMAGE_DIGEST" --retrieval-config "$LIVE_RETRIEVAL_CONFIG" \
-  --preparation "$DATABASE_PREPARATION" --model gpt-5.6-sol \
+  --preparation "$DATABASE_PREPARATION" --model gpt-6.1-sol --reasoning-effort high \
   --provider "$PROVIDER_IDENTITY" --total-tokens "$TOKEN_LIMIT" \
   --request-tokens "$REQUEST_RESERVATION" --output "$CONFIG"
 python -m examples.bio.minicell.allocation check \
@@ -94,6 +94,10 @@ hash-pinned Hallmark GMT with the 2,000-gene universe and retain nonempty sets.
 Use `schema --output config.schema.json` to export the adjacent JSON Schema.
 These are experiment-local configuration fields; they do not change the shared
 component schemas or defaults.
+
+`--reasoning-effort` accepts `medium` (the preserved default) or `high`. Model and
+effort are part of the run identity. Start a separate run when changing either;
+saved provider responses from another identity cannot be resumed into it.
 
 The pilot selector accepts only TRAIN rows and selects variance ranks 0, 12, 24,
 36 and 49 after canonical tie ordering. On the retained TRAIN export these are
