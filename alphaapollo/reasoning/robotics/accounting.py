@@ -2,12 +2,15 @@
 
 Only the final persisted retry is covered. Environment transition projections
 are deliberately ignored: the Agent ledger is the authoritative occurrence set.
+The pipeline validates the execution graph, reconciles actions and service receipts,
+then projects metrics. Controller counts remain available for legacy evidence.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from .manifests import EpisodeEvidenceRejection
@@ -71,13 +74,52 @@ def _valid_duration(seconds: Any) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class _InteractionFacts:
+    environment_count: int
+    request_count: int
+    environment_turns: int
+    handler_parents: frozenset[str]
+    decision_only: bool
+    agent_turns: int | None
+    agent_turns_complete: bool
+
+
+@dataclass(frozen=True)
+class _ExecutionGraph:
+    occurrences: Mapping[str, Mapping[str, Any]]
+    journal_complete: bool
+    interactions: _InteractionFacts
+
+
+@dataclass(frozen=True)
+class _ActionFacts:
+    native_attempts: int
+    backend_entries: int
+    pending_phases: frozenset[str]
+
+
 def _project(evidence: Mapping[str, Any]) -> dict:
-    metrics = {
-        name: _metric(None, name, "unavailable", "boundary_not_observed") for name in _METRICS
-    }
     drivers = evidence["driver_attempts"]
     attempts = evidence["action_attempts"]
     execution = evidence.get("execution")
+    # Preserve the legacy fallback and rejection order: controller shape precedes the graph.
+    metrics = _controller_metrics(drivers, attempts)
+    if not isinstance(execution, Mapping) or execution.get("schema_version") != 2:
+        return metrics
+    graph = _collect_execution_graph(execution, drivers)
+    actions = _validate_action_ledger(attempts, graph)
+    service_receipts = _count_service_receipts(graph.occurrences)
+    return _project_execution_metrics(metrics, graph, actions, service_receipts)
+
+
+def _controller_metrics(
+    drivers: list[Mapping[str, Any]], attempts: list[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """Keep controller counts available even when the optional extension is absent."""
+    metrics = {
+        name: _metric(None, name, "unavailable", "boundary_not_observed") for name in _METRICS
+    }
     for name, count in (
         ("driver_invocations", len(drivers)),
         ("native_action_attempts", len(attempts)),
@@ -93,8 +135,12 @@ def _project(evidence: Mapping[str, Any]) -> dict:
             "partial" if unknown else "complete",
             "unknown_progress" if unknown else None,
         )
-    if not isinstance(execution, Mapping) or execution.get("schema_version") != 2:
-        return metrics
+    return metrics
+
+
+def _collect_execution_graph(
+    execution: Mapping[str, Any], drivers: list[Mapping[str, Any]]
+) -> _ExecutionGraph:
     root = execution.get("episode_execution_id")
     _require(isinstance(root, str) and bool(root), "invalid_execution", "$.execution")
     _require(
@@ -194,6 +240,25 @@ def _project(evidence: Mapping[str, Any]) -> dict:
             if turn.get("disposition") in {"dispatch_entered", "dispatch_returned"}:
                 handler_parents.add(request_id)
         journals.append((ledger.get("boundaries"), env_id))
+    occurrences, journal_complete = _validate_occurrences(journals, root, roots, handler_parents)
+    interactions = _InteractionFacts(
+        environment_count=len(environments),
+        request_count=len(requests),
+        environment_turns=turns_count,
+        handler_parents=frozenset(handler_parents),
+        decision_only=mode == "decision" and not interactive,
+        agent_turns=runtime_turns if runtime_observed else None,
+        agent_turns_complete=runtime_coverage,
+    )
+    return _ExecutionGraph(occurrences, journal_complete, interactions)
+
+
+def _validate_occurrences(
+    journals: list[tuple[Any, str]],
+    root: str,
+    roots: set[str],
+    handler_parents: set[str],
+) -> tuple[dict[str, Mapping[str, Any]], bool]:
     occurrences = {}
     journal_complete = True
     for journal, owner in journals:
@@ -294,6 +359,14 @@ def _project(evidence: Mapping[str, Any]) -> dict:
             "wrong_parent_boundary",
             f"$.occurrences[{identity}]",
         )
+    return occurrences, journal_complete
+
+
+def _validate_action_ledger(
+    attempts: list[Mapping[str, Any]], graph: _ExecutionGraph
+) -> _ActionFacts:
+    occurrences = graph.occurrences
+    journal_complete = graph.journal_complete
     native = [r for r in occurrences.values() if r["kind"] == "native_action"]
     native_keys = set()
     completed = {(r["phase"], r["phase_index"]): r for r in attempts}
@@ -365,48 +438,15 @@ def _project(evidence: Mapping[str, Any]) -> dict:
         "missing_action_boundary",
         "$.execution.boundaries",
     )
-    metrics["native_action_attempts"] = _metric(
-        len(native), "native_action_attempts", "complete" if journal_complete else "partial"
+    return _ActionFacts(
+        native_attempts=len(native),
+        backend_entries=sum(row["backend_entered"] for row in native),
+        pending_phases=frozenset(row["phase"] for row in native if row["status"] == "pending"),
     )
-    metrics["backend_entries"] = _metric(
-        sum(r["backend_entered"] for r in native),
-        "backend_entries",
-        "complete" if journal_complete else "partial",
-    )
-    for phase in ("policy", "settling"):
-        if any(r["phase"] == phase and r["status"] == "pending" for r in native):
-            metrics[f"confirmed_{phase}_steps"]["coverage"] = "partial"
-            metrics[f"confirmed_{phase}_steps"]["reason"] = "pending_backend"
-    for name, kind in (
-        ("handler_entries", "handler"),
-        ("provider_invocations", "provider"),
-        ("policy_client_invocations", "policy_client"),
-    ):
-        metrics[name] = _metric(
-            sum(r["kind"] == kind for r in occurrences.values()),
-            name,
-            "complete" if kind == "handler" and journal_complete else "partial",
-            None if kind == "handler" else "instrumented_local_boundaries_only",
-        )
-    for name, count in (
-        ("environment_invocations", turns_count),
-        ("normalized_requests", len(requests)),
-    ):
-        applicable = bool(environments) or interactive or mode != "decision"
-        metrics[name] = _metric(
-            count if environments else None,
-            name,
-            "complete" if environments else "unavailable" if applicable else "not_applicable",
-        )
-    if mode == "decision" and not interactive:
-        metrics["agent_turns"] = _metric(None, "agent_turns", "not_applicable")
-    elif runtime_observed:
-        metrics["agent_turns"] = _metric(
-            runtime_turns,
-            "agent_turns",
-            "complete" if runtime_coverage else "partial",
-            "shared_runtime_AgentTurn_records_not_remote_model_calls",
-        )
+
+
+def _count_service_receipts(occurrences: Mapping[str, Mapping[str, Any]]) -> int:
+    """Count only validated, unique service claims; never infer remote model calls."""
     receipts = set()
     client_rows = [
         row for row in occurrences.values() if row["kind"] in {"policy_client", "provider"}
@@ -433,9 +473,68 @@ def _project(evidence: Mapping[str, Any]) -> dict:
         key = (receipt["producer"], receipt["id"])
         _require(key not in receipts, "duplicate_service_receipt", "$.occurrences.service_receipt")
         receipts.add(key)
-    if receipts:
+    return len(receipts)
+
+
+def _project_execution_metrics(
+    metrics: dict[str, Any], graph: _ExecutionGraph, actions: _ActionFacts, service_receipts: int
+) -> dict[str, Any]:
+    """Render validated facts without performing more evidence validation."""
+    occurrences = graph.occurrences
+    journal_complete = graph.journal_complete
+    interactions = graph.interactions
+    metrics["native_action_attempts"] = _metric(
+        actions.native_attempts,
+        "native_action_attempts",
+        "complete" if journal_complete else "partial",
+    )
+    metrics["backend_entries"] = _metric(
+        actions.backend_entries,
+        "backend_entries",
+        "complete" if journal_complete else "partial",
+    )
+    for phase in ("policy", "settling"):
+        if phase in actions.pending_phases:
+            metrics[f"confirmed_{phase}_steps"]["coverage"] = "partial"
+            metrics[f"confirmed_{phase}_steps"]["reason"] = "pending_backend"
+    for name, kind in (
+        ("handler_entries", "handler"),
+        ("provider_invocations", "provider"),
+        ("policy_client_invocations", "policy_client"),
+    ):
+        metrics[name] = _metric(
+            sum(r["kind"] == kind for r in occurrences.values()),
+            name,
+            "complete" if kind == "handler" and journal_complete else "partial",
+            None if kind == "handler" else "instrumented_local_boundaries_only",
+        )
+    if interactions.environment_count:
+        environment_coverage = "complete"
+    elif interactions.decision_only:
+        environment_coverage = "not_applicable"
+    else:
+        environment_coverage = "unavailable"
+    for name, count in (
+        ("environment_invocations", interactions.environment_turns),
+        ("normalized_requests", interactions.request_count),
+    ):
+        metrics[name] = _metric(
+            count if interactions.environment_count else None,
+            name,
+            environment_coverage,
+        )
+    if interactions.decision_only:
+        metrics["agent_turns"] = _metric(None, "agent_turns", "not_applicable")
+    elif interactions.agent_turns is not None:
+        metrics["agent_turns"] = _metric(
+            interactions.agent_turns,
+            "agent_turns",
+            "complete" if interactions.agent_turns_complete else "partial",
+            "shared_runtime_AgentTurn_records_not_remote_model_calls",
+        )
+    if service_receipts:
         metrics["model_inferences"] = _metric(
-            len(receipts), "model_inferences", "partial", "service_reported_completions_only"
+            service_receipts, "model_inferences", "partial", "service_reported_completions_only"
         )
     adapters = [row for row in occurrences.values() if row["kind"] == "adapter"]
     if not adapters and not any(row["kind"] == "policy_client" for row in occurrences.values()):
@@ -450,7 +549,7 @@ def _project(evidence: Mapping[str, Any]) -> dict:
         and row.get("compatible") is False
         and row["status"] != "pending"
     }
-    if len(handler_parents - preflight_refusals) != sum(
+    if len(interactions.handler_parents - preflight_refusals) != sum(
         row["kind"] == "handler" for row in occurrences.values()
     ):
         metrics["handler_entries"]["coverage"] = "partial"
