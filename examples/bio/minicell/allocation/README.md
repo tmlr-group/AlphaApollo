@@ -217,6 +217,11 @@ contract. Mini_Cell defaults must not fill those gaps.
 Run focused tests with `python -m pytest tests/examples/bio/test_minicell_allocation.py -q`.
 See `VALIDATION.md` for observed checks and remaining limits.
 
+The [review response](REVIEW_RESPONSE.md) maps all nine integration TODOs to their
+native owners, tests, real-service evidence and remaining work. Its
+[sanitized evidence index](review-evidence.json) records receipt digests and planned
+task counts without publishing raw model streams, private matrices or local paths.
+
 
 ## YAML study entry point
 
