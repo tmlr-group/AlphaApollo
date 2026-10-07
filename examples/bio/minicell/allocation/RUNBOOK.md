@@ -1,5 +1,21 @@
 # Run and accept a Mini_Cell allocation study
 
+## Scope: the requested two-arm comparison is not implemented
+
+The requested experiment compares **Agent without STATE** with **Agent + STATE**.
+This allocation runner does not implement the Agent-without-STATE arm. Its A arm
+already uses STATE; its T arm also uses STATE and adds analysis/database tools.
+The coordinator's frozen mapper supplies final scores for every allocation arm.
+This is a different experiment from comparing the Agent's predictions with and
+without STATE evidence. Do not launch the matrix below as that two-arm comparison.
+
+The commands below document the existing F/G/A/T allocation implementation.
+Its 60-task pilot and 600-task main matrix are implementation-specific counts,
+not the requested two-arm task index. Tool ablation is an optional separate study;
+it is excluded from the default execution and acceptance flow below.
+The requested comparison needs an executable Agent-only arm, matched Agent output
+and grading contracts, and its own two-arm task index before it has a runnable plan.
+
 Run these commands from the repository root on Linux. The executable entry is
 `python -m examples.bio.minicell.allocation.pipeline`. The independent grading
 entry is `python -m examples.bio.minicell.allocation.grade`.
@@ -169,11 +185,11 @@ The script stops on exceptions. It never retries an uncertain paid request or
 silently increases a token ceiling. Protect the shell environment and evidence.
 Authentication headers and keys are not written to provider transcripts.
 
-## 5. Run the full experiment and ablation
+## 5. Run the existing allocation main matrix
 
 After pilot acceptance, create a fresh full-study root and recipe. Set the approved
-**per-stage** token ceiling before preparation. This example uses the same approved
-ceiling for the main and ablation queues; verify approval for both stages.
+**per-stage** token ceiling before preparation. This example runs only the existing
+allocation main matrix. It does not schedule tool ablation.
 
 ```bash
 export BIO_RUN_ROOT='/absolute/path/to/fresh-full-study-run'
@@ -202,12 +218,12 @@ read -rsp 'Provider API key: ' OPENAI_API_KEY
 printf '\n'
 export OPENAI_API_KEY
 bash "$BIO_OPERATOR_ROOT/run-stage.sh" main
-bash "$BIO_OPERATOR_ROOT/run-stage.sh" ablation
 unset OPENAI_API_KEY
 ```
 
-Keep the **same full-study recipe/root/config identity** for main and ablation.
-Ablation collection reuses the sealed main A/T tasks. Pilot tasks are not reused.
+Pilot tasks are not reused. Tool ablation requires a separate study decision and
+budget. If explicitly scheduled, use the same full-study recipe/root/config identity
+and invoke `run-stage.sh ablation`; collection reuses the sealed main A/T tasks.
 Stop if a budget is exhausted. A recorded, explicit budget authorization is required
 to raise a started queue's ceiling; see `transport.usage` and the budget-authorization
 test. Do not edit the frozen recipe or remove request receipts to bypass admission.
@@ -229,31 +245,32 @@ export BIO_GRADING_OUTPUT='/absolute/path/to/fresh-independent-grades'
 export BIO_GRADING_CONFIG="$BIO_CHECKOUT/examples/bio/minicell/allocation/grading.yaml"
 env -u OPENAI_API_KEY python -m examples.bio.minicell.allocation.grade \
   --config "$BIO_GRADING_CONFIG" --stage main
-env -u OPENAI_API_KEY python -m examples.bio.minicell.allocation.grade \
-  --config "$BIO_GRADING_CONFIG" --stage ablation
 ```
 
-Require `status: graded` and `complete_tasks: 600` for each stage. Outputs under
-`BIO_GRADING_OUTPUT/{main,ablation}/` include `started.json`, `artifact-audit.json`,
+Require `status: graded` and `complete_tasks: 600` for the allocation main stage.
+Outputs under `BIO_GRADING_OUTPUT/main/` include `started.json`, `artifact-audit.json`,
 `per-task.csv`, `per-repeat.csv` and `report.json`. The grader audits receipts and
 pinned TEST/evaluator hashes before scoring. It rejects pilot, synthetic data,
 engineering acceptance profiles, incomplete matrices and previously started outputs.
 
-## 7. Acceptance evidence
+## 7. Acceptance evidence for the existing allocation matrix
 
 | Gate | Required evidence |
 | --- | --- |
 | Pilot | 60 sealed tasks: 5 TRAIN-selected Hallmarks × 3 repeats × F/G/A/T. `collect` reports 60 completed; `audit` reports 60 verified episodes. No TEST grading. |
 | Main | 600 sealed tasks: 50 × 3 × F/G/A/T. Complete task index, 600 verified episodes, and a 600-task independent grade. |
-| Ablation | 300 new A_analysis/A_database tasks plus 300 sealed main A/T tasks. Collection reports 600 completed and 300 reused; audit verifies 600 episodes. Independent grade covers 600 tasks. |
+| Optional tool ablation, only if separately requested | 300 new A_analysis/A_database tasks plus 300 sealed main A/T tasks. Collection reports 600 completed and 300 reused; audit verifies 600 episodes. Independent grade covers 600 tasks. This is not a completion gate for the requested two-arm experiment. |
 | Per task | 100 finite candidate scores; ten closed allocation rounds; 11 logical STATE calls and 1,200 logical target cells; no candidate above 88 cells; mapper parity at `atol=1e-12`, `rtol=0`. Inspect `predictions.json`, `ledger.json`, `journal.json` and sealed receipts. |
 | Integrity/recovery | `pipeline audit` succeeds for hashes, purchased blobs and original provider streams. A second completed `run` returns `complete`, `newly_completed: 0`; queue usage and sealed task bytes stay unchanged. |
 | Provider/cost | Retain per-stage `queue/usage.json` and `collection.costs.json`, known tokens, unknown attempts/reservations, provider failures and rejected tools. A clean completed run has zero unresolved provider attempts. Distinguish logical STATE cost from physical replay cost. |
 | Tool coverage | Count successful and rejected analysis/database calls by arm from the actual tool receipts. Record admitted sources. Report zero optional calls if the model chose none. The separate `tool_integration_v1` engineering profile is excluded from study collection. |
 | Metrics | Each grade has 1,200 per-task metric rows and 24 per-repeat rows. Report Recall at 5% budget and retrospective Recall at 20% FDR, repeat means/SD, paired contrasts and phenotype-bootstrap intervals from `report.json`. |
 
-The main contrasts are G−F, A−G and T−A. Ablation adds analysis/database contrasts
-and T−A_analysis−A_database+A. Accept complete, auditable measurements regardless
+The existing allocation main contrasts are G−F, A−G and T−A. A separately requested
+tool ablation adds analysis/database contrasts and T−A_analysis−A_database+A.
+The requested Agent-without-STATE versus Agent+STATE contrast is absent from this
+runner and cannot be obtained from its A/T comparison.
+Accept complete, auditable measurements regardless
 of the sign of the Agent's gain. Include costs, failures and actual tool use with
 the metric report. Historical engineering checks are recorded in `VALIDATION.md`;
 they do not stand in for these matrix completion gates.

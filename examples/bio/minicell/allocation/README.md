@@ -1,5 +1,10 @@
 # Mini_Cell allocation experiments
 
+This runner implements F/G/A/T allocation, not the requested Agent-without-STATE
+versus Agent+STATE comparison. A already uses STATE; T adds analysis/database tools.
+There is no Agent-only arm in this executable matrix. Tool ablation is a separate,
+optional study and is not scheduled by the runbook's default flow.
+
 For installation, input handoff, complete execution commands, independent grading
 and acceptance gates, start with [the runbook](RUNBOOK.md).
 
