@@ -148,6 +148,11 @@ def validate_reply(reply, config):
 
 def run_episode(config, bank, output, *, phenotype, repeat, arm, planner=None, manager=None):
     config.require_arm(arm)
+    if config.engineering_acceptance:
+        require(
+            (arm, phenotype, repeat) == ("T", "HALLMARK_NOTCH_SIGNALING", 0),
+            "engineering acceptance task differs",
+        )
     require(sha(bank.root / "manifest.json") == config.bank_manifest_sha256, "bank/config mismatch")
     require(
         phenotype in bank.phenotypes and type(repeat) is int and repeat in range(3), "invalid task"
@@ -182,10 +187,10 @@ def _episode(config, bank, root, phenotype, repeat, arm, planner, manager):
         require(read(root / "identity.json") == identity, "episode configuration changed")
     else:
         save(root / "identity.json", identity)
+    from .audit import audit_episode
+
+    audit_episode(root)
     if (root / "seal.json").exists():
-        seal = read(root / "seal.json")
-        for relative, expected in seal["files"].items():
-            require(sha(root / relative) == expected, "sealed episode changed")
         return read(root / "predictions.json")
     group = config.repeat_to_rng_group[repeat]
     ledger = AdaptiveVCBudgetLedger(
@@ -335,11 +340,13 @@ def _episode(config, bank, root, phenotype, repeat, arm, planner, manager):
             "cost": episode_cost(root),
         }
         save(root / "predictions.json", result)
+        audit_episode(root)
         files = [
             p
-            for p in root.rglob("*.json")
-            if p.name not in {"failure.json", "seal.json"}
-            and "artifacts" not in p.relative_to(root).parts
+            for p in root.rglob("*")
+            if p.is_file()
+            and p.name not in {"failure.json", "seal.json", ".lock"}
+            and (p.suffix == ".json" or "artifacts" in p.relative_to(root).parts)
         ]
         save(
             root / "seal.json",
@@ -400,6 +407,10 @@ def _agent_round(
         + "\n"
         + json.dumps(read(context_path))
     )
+    if config.engineering_acceptance and index == 1:
+        suffix = Path(__file__).with_name("tool_acceptance.txt")
+        require(sha(suffix) == config.acceptance_prompt_sha256, "acceptance prompt changed")
+        prompt += "\n\n" + suffix.read_text(encoding="utf-8")
     messages = [{"role": "user", "content": prompt}]
     for turn in range(config.max_tool_attempts):
         path = round_path / "exchanges" / str(turn)

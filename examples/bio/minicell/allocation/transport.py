@@ -1,8 +1,11 @@
 """Durable serial provider queue. Credentials stay in the transport process."""
 
 import fcntl
+import hashlib
 import json
+import os
 import time
+import uuid
 from pathlib import Path
 
 from examples.bio.minicell.assets import require
@@ -163,12 +166,78 @@ def parse_stream(lines, *, model, provider_identity, timeout_s):
     return result
 
 
+def service_https(queue, cfg, endpoint):
+    from urllib.parse import urlparse
+    from urllib.request import Request, urlopen
+
+    from examples.bio.minicell.allocation.config import save
+
+    queue = Path(queue)
+    if urlparse(endpoint).scheme != "https":
+        raise ValueError("provider endpoint must use HTTPS")
+    token = os.environ.get("OPENAI_API_KEY")
+    if not token:
+        raise ValueError("supply OPENAI_API_KEY only in the transport process")
+
+    def send(body, timeout_s):
+        directory = queue / "provider-streams"
+        directory.mkdir(parents=True, exist_ok=True)
+        raw = directory / (uuid.uuid4().hex + ".sse")
+        request = Request(
+            endpoint,
+            data=json.dumps(body).encode(),
+            headers={
+                "Authorization": "Bearer " + token,
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+            },
+        )
+        # Preserve provider-exposed reasoning and metadata in the original stream.
+        # Authentication headers are never written to the transcript.
+        with raw.open("xb") as transcript:
+            raw.chmod(0o600)
+            try:
+                with urlopen(request, timeout=timeout_s) as response:
+                    started = time.monotonic()
+
+                    def lines():
+                        for line in response:
+                            if time.monotonic() - started > timeout_s:
+                                raise TimeoutError("provider transcript deadline")
+                            transcript.write(line)
+                            transcript.flush()
+                            yield line.rstrip(b"\r\n")
+
+                    stream = lines()
+                    reply = parse_stream(
+                        stream,
+                        model=cfg.planner.model,
+                        provider_identity=cfg.planner.provider_identity,
+                        timeout_s=timeout_s,
+                    )
+                    # parse_stream stops at the settled event; preserve the SSE
+                    # separator and any trailing provider metadata as well.
+                    for _ in stream:
+                        pass
+                    return reply
+            finally:
+                transcript.flush()
+                save(
+                    raw.with_suffix(".json"),
+                    {
+                        "stream_sha256": hashlib.sha256(raw.read_bytes()).hexdigest(),
+                        "request_sha256": hashlib.sha256(
+                            json.dumps(body, sort_keys=True).encode()
+                        ).hexdigest(),
+                    },
+                )
+
+    return {"serviced": serve_one(queue, cfg, send), "usage": usage(queue, cfg)}
+
+
 def main():
     """Service one request through an operator-supplied Responses endpoint."""
     import argparse
-    import os
-    from urllib.parse import urlparse
-    from urllib.request import Request, urlopen
 
     from .config import load_config
 
@@ -177,32 +246,8 @@ def main():
     parser.add_argument("--queue", required=True, type=Path)
     parser.add_argument("--endpoint", required=True)
     args = parser.parse_args()
-    require(urlparse(args.endpoint).scheme == "https", "provider endpoint must use HTTPS")
     cfg = load_config(args.config)
-    token = os.environ.get("OPENAI_API_KEY")
-    require(bool(token), "OPENAI_API_KEY must be supplied to the transport process")
-
-    def send(body, timeout_s):
-        request = Request(
-            args.endpoint,
-            data=json.dumps(body).encode(),
-            headers={
-                "Authorization": "Bearer " + token,
-                "Content-Type": "application/json",
-                "Accept": "text/event-stream",
-            },
-        )
-        with urlopen(request, timeout=timeout_s) as response:
-            return parse_stream(
-                (line.rstrip(b"\r\n") for line in response),
-                model=cfg.planner.model,
-                provider_identity=cfg.planner.provider_identity,
-                timeout_s=timeout_s,
-            )
-
-    print(
-        json.dumps({"serviced": serve_one(args.queue, cfg, send), "usage": usage(args.queue, cfg)})
-    )
+    print(json.dumps(service_https(args.queue, cfg, args.endpoint)))
 
 
 if __name__ == "__main__":

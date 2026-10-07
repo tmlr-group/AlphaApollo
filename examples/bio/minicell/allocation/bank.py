@@ -42,6 +42,9 @@ def load_cells(path, candidate, genes, cell_context="k562"):
 def export_bank(source, assets, output):
     source, assets, output = map(Path, (source, assets, output))
     require(not output.exists(), "export destination already exists")
+    from .audit import canonical_assets
+
+    canonical_assets(assets)
     manifest = read(source / "manifest.json")
     require(
         sha(source / "manifest.json")

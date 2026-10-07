@@ -24,6 +24,9 @@ def run_batch(config, bank, runs, tasks, queue, limit):
         require(read(path) == manifest, "scheduled task index changed")
     else:
         save(path, manifest)
+    from .audit import audit_provider_queue
+
+    audit_provider_queue(config, queue)
     completed = 0
     newly_completed = 0
     for task in tasks:

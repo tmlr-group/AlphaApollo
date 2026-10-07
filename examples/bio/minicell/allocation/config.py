@@ -49,7 +49,22 @@ class Planner(Strict):
         return self
 
 
-class Config(Strict):
+class Allocation(Strict):
+    repeat_to_rng_group: list[int] = Field(default_factory=lambda: [0, 1, 2])
+    max_tool_attempts: int = Field(default=20, ge=3, le=20)
+    mapper_atol: float = Field(default=1e-12, gt=0, le=1e-10)
+    bootstrap_seed: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def repeat_binding(self):
+        if sorted(self.repeat_to_rng_group) != [0, 1, 2] or any(
+            type(x) is not int for x in self.repeat_to_rng_group
+        ):
+            raise ValueError("repeats must bijectively map to the three RNG groups")
+        return self
+
+
+class Config(Allocation):
     schema_version: Literal[1] = 1
     protocol: Literal["minicell_allocation_v1"] = "minicell_allocation_v1"
     mode: Literal["purchased_block_replay"] = "purchased_block_replay"
@@ -57,12 +72,9 @@ class Config(Strict):
     prompt_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     pilot_phenotypes: list[str] = Field(min_length=5, max_length=5)
     pilot_selection_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    repeat_to_rng_group: list[int] = Field(default_factory=lambda: [0, 1, 2])
     allocation_rounds: Literal[10] = 10
     candidates_per_allocation: Literal[5] = 5
     cells_per_candidate: Literal[8] = 8
-    max_tool_attempts: int = Field(default=20, ge=3, le=20)
-    mapper_atol: float = Field(default=1e-12, gt=0, le=1e-10)
     planner: Planner
     analysis: AnalysisToolConfig | None = None
     retrieval: DatabaseRetrievalConfig | None = None
@@ -71,14 +83,19 @@ class Config(Strict):
     final_ranking_owner: Literal["coordinator_frozen_mapper"] = "coordinator_frozen_mapper"
     train_context: Literal["all_1353_train_examples"] = "all_1353_train_examples"
     initial_llm_prior: Literal["none"] = "none"
-    bootstrap_seed: int = Field(default=0, ge=0)
+
+    engineering_acceptance: Literal["tool_integration_v1"] | None = None
+    acceptance_prompt_sha256: str | None = None
 
     @model_validator(mode="after")
     def identities(self):
-        if sorted(self.repeat_to_rng_group) != [0, 1, 2] or any(
-            type(x) is not int for x in self.repeat_to_rng_group
-        ):
-            raise ValueError("repeats must bijectively map to the three RNG groups")
+        if self.engineering_acceptance:
+            if self.acceptance_prompt_sha256 != sha(
+                Path(__file__).with_name("tool_acceptance.txt")
+            ):
+                raise ValueError("engineering acceptance prompt changed")
+        elif self.acceptance_prompt_sha256 is not None:
+            raise ValueError("acceptance prompt requires an engineering profile")
         if len(set(self.pilot_phenotypes)) != 5 or not set(self.pilot_phenotypes) <= set(
             frozen()["phenotype_ids"]
         ):
@@ -100,7 +117,12 @@ class Config(Strict):
         return self
 
     def identity(self):
-        return digest(self.model_dump(mode="json"))
+        value = self.model_dump(mode="json")
+        # Preserve identities of pre-existing JSON scientific configurations.
+        if self.engineering_acceptance is None:
+            value.pop("engineering_acceptance")
+            value.pop("acceptance_prompt_sha256")
+        return digest(value)
 
     def require_arm(self, arm):
         if arm not in {"F", "G", "A", "T", "A_analysis", "A_database"}:
@@ -112,7 +134,11 @@ class Config(Strict):
 
 
 def load_config(path):
-    return Config.model_validate(read(path))
+    from .yaml_config import load_yaml
+
+    return Config.model_validate(
+        load_yaml(path) if Path(path).suffix in {".yaml", ".yml"} else read(path)
+    )
 
 
 def task_matrix(config, stage):
@@ -152,3 +178,52 @@ def select_pilot(train, output):
     }
     save(output, result)
     return result
+
+
+class Inputs(Strict):
+    state_source: str
+    historical_assets: str
+    train_parquet: str
+    hallmark_gmt: str
+    analysis_image: str
+
+
+class Execution(Strict):
+    task_limit: int = Field(gt=0)
+    provider_endpoint: str
+
+
+class Study(Strict):
+    version: Literal[1]
+    checkout: str
+    run_root: str
+    inputs: Inputs
+    planner: Planner
+    allocation: Allocation
+    retrieval: DatabaseRetrievalConfig
+    execution: Execution
+
+
+def load_study(path):
+    from .runtime import bootstrap
+    from .yaml_config import bind_environment, load_yaml
+
+    value = bind_environment(load_yaml(path))
+    bootstrap(value["checkout"])
+    # Cache storage is assigned by the script; YAML must not define a second location.
+    if "cache_dir" in value["retrieval"]:
+        raise ValueError("retrieval.cache_dir is owned by run_root/database-cache")
+    value["retrieval"]["cache_dir"] = str(Path(value["run_root"]).resolve() / "database-cache")
+    study = Study.model_validate(value)
+    bound_paths = [study.checkout, study.run_root]
+    bound_paths += [
+        getattr(study.inputs, name)
+        for name in ("state_source", "historical_assets", "train_parquet", "hallmark_gmt")
+    ]
+    if not all(Path(p).is_absolute() for p in bound_paths):
+        raise ValueError("checkout, run_root and input file paths must be absolute")
+    if study.retrieval.mode != "live":
+        raise ValueError(
+            "study retrieval is the acquisition recipe; prepare creates offline replay"
+        )
+    return study

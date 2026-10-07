@@ -621,6 +621,8 @@ def evaluate_hit_simulation(pred, labels, fdrs, tie_n_mc_samples, seed):
         },
     )
     save(path.with_suffix(".seal.json"), {"collection_sha256": sha(path)})
+    save(path.with_suffix(".audit.json"), {})
+    monkeypatch.setattr("examples.bio.minicell.allocation.audit.audit_collection", lambda *_: {})
     result = report.grade(cfg, path, evaluator, truth, tmp_path / "grade")
     assert len(result["summary"]) == 4 and result["complete_tasks"] == 600
     assert all(r["recall_at_budget"] == 1 and r["recall_at_fdr"] == 0.5 for r in result["summary"])

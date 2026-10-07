@@ -14,10 +14,18 @@ from .experiment import episode_cost
 
 def collect(config, runs, stage, output, reuse=None):
     runs, output = Path(runs), Path(output)
+    from .audit import audit_collection, audit_episode
+
+    require(
+        config.engineering_acceptance is None,
+        "engineering acceptance cannot enter scientific collections",
+    )
     records = []
     for task in task_matrix(config, stage):
         root = runs / task["arm"] / str(task["repeat"]) / task["phenotype"]
         record = {**task, "status": "missing", "candidate_cells": None}
+        if root.exists():
+            audit_episode(root)
         if (root / "ledger.json").exists():
             record["candidate_cells"] = sum(
                 c["candidate_cells"] for c in read(root / "ledger.json")["calls"]
@@ -45,7 +53,12 @@ def collect(config, runs, stage, output, reuse=None):
                 result["logical_candidate_cells"] == 1200 and result["logical_state_calls"] == 11,
                 "task budget differs",
             )
-            record.update(status="complete", result=result, seal_sha256=sha(root / "seal.json"))
+            record.update(
+                status="complete",
+                result=result,
+                seal_sha256=sha(root / "seal.json"),
+                evidence_root=str(root.resolve()),
+            )
         elif list((root / "failures").glob("*.json")):
             record["status"] = "failed"
         records.append(record)
@@ -60,6 +73,11 @@ def collect(config, runs, stage, output, reuse=None):
             and parent["completed"] == parent["expected"] == 600,
             "reuse requires a complete, identical main run",
         )
+        audit = audit_collection(config, reuse)
+        require(
+            audit == read(Path(reuse).with_suffix(".audit.json")),
+            "main evidence changed after collection",
+        )
         reused = [
             dict(r, reused_from=sha(reuse)) for r in parent["records"] if r["arm"] in {"A", "T"}
         ]
@@ -68,6 +86,7 @@ def collect(config, runs, stage, output, reuse=None):
     result = {
         "config_sha256": config.identity(),
         "stage": stage,
+        "run_root": str(runs.resolve().parent.parent),
         "expected": len(records),
         "completed": sum(r["status"] == "complete" for r in records),
         "records": records,
@@ -95,6 +114,12 @@ def collect(config, runs, stage, output, reuse=None):
     else:
         save(output, result)
     save(output.with_suffix(".seal.json"), {"collection_sha256": sha(output)})
+    audit = audit_collection(config, output)
+    audit_path = output.with_suffix(".audit.json")
+    if audit_path.exists():
+        require(read(audit_path) == audit, "evidence changed after collection")
+    else:
+        save(audit_path, audit)
     return result
 
 
@@ -111,6 +136,7 @@ def grade(config, collection, evaluator, truth, output):
     """This command is the only allocation entry point that accepts TEST labels."""
     collection, output = Path(collection), Path(output)
     batch = read_collection(collection)
+    require(config.engineering_acceptance is None, "engineering acceptance cannot be graded")
     require(batch["config_sha256"] == config.identity(), "collection config differs")
     require(batch["stage"] in {"main", "ablation"}, "pilot never opens TEST grading")
     tasks = task_matrix(config, batch["stage"])
@@ -128,7 +154,19 @@ def grade(config, collection, evaluator, truth, output):
         not any(r["result"]["synthetic"] for r in batch["records"]),
         "synthetic fixture cannot produce benchmark results",
     )
+    from .audit import audit_collection
+
+    audited = audit_collection(config, collection)
+    require(audited == read(collection.with_suffix(".audit.json")), "collected evidence changed")
     require(sha(evaluator) == frozen()["native_evaluator_sha256"], "native evaluator changed")
+    if batch.get("run_root"):
+        controller = Path(batch["run_root"]).resolve()
+        require(
+            not any(
+                Path(p).resolve().is_relative_to(controller) for p in (truth, evaluator, output)
+            ),
+            "TEST labels and grading outputs must stay outside the controller run root",
+        )
     require(sha(truth) == frozen()["truth_sha256"], "TEST source changed")
     require(not output.exists(), "grading already started; inspect its receipt, do not rescore")
     output.mkdir(parents=True)
@@ -208,6 +246,7 @@ def grade(config, collection, evaluator, truth, output):
         "cost": batch["cost"],
         "unknown_provider_usage": "consult shared transport usage.json; not assumed zero",
     }
+    save(output / "artifact-audit.json", audited)
     save(output / "report.json", report)
     return report
 

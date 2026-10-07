@@ -245,6 +245,33 @@
   },
   "additionalProperties": false,
   "properties": {
+    "repeat_to_rng_group": {
+      "items": {
+        "type": "integer"
+      },
+      "title": "Repeat To Rng Group",
+      "type": "array"
+    },
+    "max_tool_attempts": {
+      "default": 20,
+      "maximum": 20,
+      "minimum": 3,
+      "title": "Max Tool Attempts",
+      "type": "integer"
+    },
+    "mapper_atol": {
+      "default": 1e-12,
+      "exclusiveMinimum": 0,
+      "maximum": 1e-10,
+      "title": "Mapper Atol",
+      "type": "number"
+    },
+    "bootstrap_seed": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Bootstrap Seed",
+      "type": "integer"
+    },
     "schema_version": {
       "const": 1,
       "default": 1,
@@ -287,13 +314,6 @@
       "title": "Pilot Selection Sha256",
       "type": "string"
     },
-    "repeat_to_rng_group": {
-      "items": {
-        "type": "integer"
-      },
-      "title": "Repeat To Rng Group",
-      "type": "array"
-    },
     "allocation_rounds": {
       "const": 10,
       "default": 10,
@@ -311,20 +331,6 @@
       "default": 8,
       "title": "Cells Per Candidate",
       "type": "integer"
-    },
-    "max_tool_attempts": {
-      "default": 20,
-      "maximum": 20,
-      "minimum": 3,
-      "title": "Max Tool Attempts",
-      "type": "integer"
-    },
-    "mapper_atol": {
-      "default": 1e-12,
-      "exclusiveMinimum": 0,
-      "maximum": 1e-10,
-      "title": "Mapper Atol",
-      "type": "number"
     },
     "planner": {
       "$ref": "#/$defs/Planner"
@@ -388,11 +394,30 @@
       "title": "Initial Llm Prior",
       "type": "string"
     },
-    "bootstrap_seed": {
-      "default": 0,
-      "minimum": 0,
-      "title": "Bootstrap Seed",
-      "type": "integer"
+    "engineering_acceptance": {
+      "anyOf": [
+        {
+          "const": "tool_integration_v1",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Engineering Acceptance"
+    },
+    "acceptance_prompt_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Acceptance Prompt Sha256"
     }
   },
   "required": [

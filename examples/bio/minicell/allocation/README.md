@@ -216,3 +216,54 @@ contract. Mini_Cell defaults must not fill those gaps.
 
 Run focused tests with `python -m pytest tests/examples/bio/test_minicell_allocation.py -q`.
 See `VALIDATION.md` for observed checks and remaining limits.
+
+
+## YAML study entry point
+
+`study.yaml` and `grading.yaml` are separate executable recipes. Bind the listed
+`BIO_*` variables to absolute paths and an image digest. The native `config.py`
+owns study and allocation fields; JSON commands still work and retain their old
+scientific identities. YAML rejects duplicate keys, unknown fields and secret
+bindings. `prepare` acquires public database evidence; later tools use offline replay.
+
+```bash
+python -m examples.bio.minicell.allocation.pipeline --config study.yaml validate
+python -m examples.bio.minicell.allocation.pipeline --config study.yaml prepare
+python -m examples.bio.minicell.allocation.pipeline --config study.yaml check
+# Only create and execute a matrix within its approved budget.
+python -m examples.bio.minicell.allocation.pipeline --config study.yaml --stage pilot matrix
+python -m examples.bio.minicell.allocation.pipeline --config study.yaml --stage pilot run
+python -m examples.bio.minicell.allocation.pipeline --config study.yaml --stage pilot transport
+python -m examples.bio.minicell.allocation.pipeline --config study.yaml --stage pilot collect
+# Separate operator, after a complete main matrix:
+python -m examples.bio.minicell.allocation.grade --config grading.yaml --stage main
+```
+
+Alternate run/transport until the declared stage completes. Partial collections
+remain under `collection-snapshots/`; only complete collections receive the stable
+grading path. Each stage has its own admission budget. The example 2.5M tokens
+covers bounded acceptance, not an authorization or cost estimate for a full matrix.
+
+`runtime.py` fingerprints the actual source at preparation and checks it on reuse.
+`audit.py` verifies purchased STATE and analysis blobs on resume, collection and
+before grading, including the original JSON CLI. Provider queues retain original
+SSE bytes, request and stream hashes, parsed calls and usage. Audits reparse streams
+and compare them with both queue and episode receipts. They preserve only content
+actually exposed by the provider; no private reasoning is reconstructed. Credentials
+and request authentication headers are not written to transcripts. Keep these files
+private; this CLI does not publish them.
+
+Keep collection source episodes and provider queues available at their recorded
+paths for grading. Copying a summary JSON alone is not a complete evidence archive.
+Legacy runs without raw provider streams cannot satisfy the new transcript audit;
+retain their original validation record rather than inventing missing evidence.
+
+## Engineering tool acceptance
+
+`engineering_acceptance: tool_integration_v1` and the SHA-256 of
+`tool_acceptance.txt` create a distinct native config identity. This profile permits
+only T / NOTCH_SIGNALING / repeat 0. It adds the reviewed first-round instruction to
+call matrix inspection, differential expression and an admitted database source.
+The existing base prompt and scientific budgets remain unchanged. Scientific
+collection and grading reject this profile. Tool coverage demonstrates integration,
+not a recall gain or voluntary tool use. Never reuse this episode in a study matrix.
