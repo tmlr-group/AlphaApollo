@@ -249,6 +249,13 @@ remain under `collection-snapshots/`; only complete collections receive the stab
 grading path. Each stage has its own admission budget. The example 2.5M tokens
 covers bounded acceptance, not an authorization or cost estimate for a full matrix.
 
+`pilot.study.yaml` records the reviewed 60-task pilot's 40M token admission ceiling.
+It uses the same Study parser/schema; only `planner.max_total_tokens` differs from
+`study.yaml`. Use a new run root and `--stage pilot`. The recipe has not been run;
+it does not authorize main/ablation or guarantee a provider-side billing ceiling.
+All three runtime YAML files use environment placeholders. The four non-executable
+research specifications remain under `docs/apollo-bio/allocation-design/`.
+
 `runtime.py` fingerprints the actual source at preparation and checks it on reuse.
 `audit.py` verifies purchased STATE and analysis blobs on resume, collection and
 before grading, including the original JSON CLI. Provider queues retain original
