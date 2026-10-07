@@ -6,6 +6,7 @@ import json
 import os
 import time
 import uuid
+from http.client import HTTPException
 from pathlib import Path
 
 from examples.bio.minicell.assets import require
@@ -196,6 +197,7 @@ def service_https(queue, cfg, endpoint):
         # Authentication headers are never written to the transcript.
         with raw.open("xb") as transcript:
             raw.chmod(0o600)
+            trailing_read_error = None
             try:
                 with urlopen(request, timeout=timeout_s) as response:
                     started = time.monotonic()
@@ -217,19 +219,26 @@ def service_https(queue, cfg, endpoint):
                     )
                     # parse_stream stops at the settled event; preserve the SSE
                     # separator and any trailing provider metadata as well.
-                    for _ in stream:
-                        pass
+                    try:
+                        for _ in stream:
+                            pass
+                    except (OSError, HTTPException) as error:
+                        # A settled response remains usable after a trailing disconnect.
+                        trailing_read_error = type(error).__name__
                     return reply
             finally:
                 transcript.flush()
+                metadata = {
+                    "stream_sha256": hashlib.sha256(raw.read_bytes()).hexdigest(),
+                    "request_sha256": hashlib.sha256(
+                        json.dumps(body, sort_keys=True).encode()
+                    ).hexdigest(),
+                }
+                if trailing_read_error is not None:
+                    metadata["trailing_read_error"] = trailing_read_error
                 save(
                     raw.with_suffix(".json"),
-                    {
-                        "stream_sha256": hashlib.sha256(raw.read_bytes()).hexdigest(),
-                        "request_sha256": hashlib.sha256(
-                            json.dumps(body, sort_keys=True).encode()
-                        ).hexdigest(),
-                    },
+                    metadata,
                 )
 
     return {"serviced": serve_one(queue, cfg, send), "usage": usage(queue, cfg)}

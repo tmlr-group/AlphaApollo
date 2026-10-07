@@ -92,7 +92,7 @@ def bundle(tmp_path):
 
     # Real H5AD serialization is exercised; only cell generation is synthetic.
     def matrix(group, purchases):
-        import anndata as ad
+        ad = pytest.importorskip("anndata", reason="H5AD replay needs the optional bio extra")
 
         labels = [c for c, _ in purchases for _ in range(8)] + ["non-targeting"] * 64
         return ad.AnnData(

@@ -9,6 +9,7 @@ import io
 import json
 import subprocess
 import sys
+from http.client import IncompleteRead
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -305,6 +306,69 @@ def test_unknown_provider_outcome_reserves_budget_without_resend(bundle, tmp_pat
 
     assert usage(queue, cfg)["unknown_reserved_tokens"] == cfg.planner.max_request_tokens
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "error", [ConnectionResetError("reset"), TimeoutError("late"), IncompleteRead(b"")]
+)
+@pytest.mark.parametrize("settled", [False, True])
+def test_provider_disconnect_settlement(bundle, tmp_path, monkeypatch, error, settled):
+    from examples.bio.minicell.allocation.config import read
+
+    _, cfg = bundle
+    queue = tmp_path / "queue"
+    queued_request(cfg, queue)
+    event = {
+        "type": "response.completed",
+        "response": {
+            "status": "completed",
+            "model": cfg.planner.model,
+            "usage": {"total_tokens": 42},
+            "output": [{"type": "function_call", "name": "state_predict", "arguments": "{}"}],
+        },
+    }
+    if not settled:
+        event = {"type": "response.created", "response": {"model": cfg.planner.model}}
+    line = b"data: " + json.dumps(event).encode() + b"\n"
+
+    class DisconnectedStream(io.BytesIO):
+        def __iter__(self):
+            yield line
+            raise error
+
+    calls = []
+
+    def send(*_args, **_kwargs):
+        calls.append(1)
+        return DisconnectedStream()
+
+    monkeypatch.setattr("urllib.request.urlopen", send)
+    monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-test-key")
+    study = SimpleNamespace(
+        execution=SimpleNamespace(provider_endpoint="https://example.invalid/responses")
+    )
+    if not settled:
+        from examples.bio.minicell.allocation.transport import usage
+
+        with pytest.raises(type(error)):
+            pipeline.transport(study, cfg, queue)
+        assert not (queue / "request-1/response.json").exists()
+        assert usage(queue, cfg)["known_tokens"] == 0
+        assert usage(queue, cfg)["unknown_reserved_tokens"] == cfg.planner.max_request_tokens
+        with pytest.raises(ValueError, match="unsettled"):
+            pipeline.transport(study, cfg, queue)
+        assert calls == [1]
+        return
+    result = pipeline.transport(study, cfg, queue)
+    assert result["usage"]["known_tokens"] == 42
+    assert result["usage"]["unknown_attempts"] == 0
+    assert read(queue / "request-1/response.json")["status"] == "completed"
+    raw = next((queue / "provider-streams").glob("*.sse"))
+    assert raw.read_bytes() == line
+    assert read(raw.with_suffix(".json"))["trailing_read_error"] == type(error).__name__
+    assert len(audit.audit_provider_queue(cfg, queue)["streams"]) == 1
+    assert pipeline.transport(study, cfg, queue)["serviced"] is None
+    assert calls == [1]
 
 
 def test_partial_collect_retry_then_artifact_damage_blocks_collection(
