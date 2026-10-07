@@ -1,5 +1,8 @@
 # Mini_Cell allocation experiments
 
+For installation, input handoff, complete execution commands, independent grading
+and acceptance gates, start with [the runbook](RUNBOOK.md).
+
 This study asks whether an Agent spends a fixed STATE budget better than fixed or
 greedy allocation. The coordinator owns the final ranking. The Agent selects
 where to buy more predicted cells; it cannot replace the final scores.
@@ -231,18 +234,15 @@ owns study and allocation fields; JSON commands still work and retain their old
 scientific identities. YAML rejects duplicate keys, unknown fields and secret
 bindings. `prepare` acquires public database evidence; later tools use offline replay.
 
-```bash
-python -m examples.bio.minicell.allocation.pipeline --config study.yaml validate
-python -m examples.bio.minicell.allocation.pipeline --config study.yaml prepare
-python -m examples.bio.minicell.allocation.pipeline --config study.yaml check
-# Only create and execute a matrix within its approved budget.
-python -m examples.bio.minicell.allocation.pipeline --config study.yaml --stage pilot matrix
-python -m examples.bio.minicell.allocation.pipeline --config study.yaml --stage pilot run
-python -m examples.bio.minicell.allocation.pipeline --config study.yaml --stage pilot transport
-python -m examples.bio.minicell.allocation.pipeline --config study.yaml --stage pilot collect
-# Separate operator, after a complete main matrix:
-python -m examples.bio.minicell.allocation.grade --config grading.yaml --stage main
-```
+| Purpose | Entry from the repository root |
+| --- | --- |
+| Prepare/run/transport/collect/audit | `python -m examples.bio.minicell.allocation.pipeline --config "$BIO_STUDY_CONFIG" --stage pilot <action>` |
+| Independent full-matrix grading | `python -m examples.bio.minicell.allocation.grade --config examples/bio/minicell/allocation/grading.yaml --stage main` |
+| Recipes | `examples/bio/minicell/allocation/{study,pilot.study,grading}.yaml` |
+
+Use the [runbook's execution loop](RUNBOOK.md#4-run-a-stage-to-completion) to drive
+`run` and `transport` until `status: complete`, then collect and audit. A single
+`run` command can return `task_limit` or `awaiting_provider` with work still pending.
 
 Alternate run/transport until the declared stage completes. Partial collections
 remain under `collection-snapshots/`; only complete collections receive the stable
