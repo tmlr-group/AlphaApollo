@@ -4,6 +4,11 @@ This directory is reserved for local inputs and outputs used by the current
 STATE-backed gene-discovery demo. Generated data and model artifacts must stay
 out of Git.
 
+For a quick Agent-only / Agent+STATE comparison, prepare the
+[small test subset](subsets/README.md): K562 has ten planned tasks, and all four
+STATE contexts have forty. The entry point exports public TRAIN evidence and
+separate private DEV/TEST tables without making model calls.
+
 ## Run the current demo
 
 ### Public database retrieval

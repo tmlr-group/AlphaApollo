@@ -1,5 +1,10 @@
 # Run and accept a Mini_Cell allocation study
 
+For the requested smaller Agent-only / Agent+STATE test, start with the
+[small test subset](../../subsets/README.md). It supplies fixed real gene lists,
+two data-preparation YAMLs, and a measured-Parquet export command.
+K562 has ten planned tasks; four contexts have forty.
+
 ## Scope: the requested two-arm comparison is not implemented
 
 The requested experiment compares **Agent without STATE** with **Agent + STATE**.
@@ -14,7 +19,7 @@ Its 60-task pilot and 600-task main matrix are implementation-specific counts,
 not the requested two-arm task index. Tool ablation is an optional separate study;
 it is excluded from the default execution and acceptance flow below.
 The requested comparison needs an executable Agent-only arm, matched Agent output
-and grading contracts, and its own two-arm task index before it has a runnable plan.
+and grading contracts, and a runner that consumes the prepared two-arm task index.
 
 Run these commands from the repository root on Linux. The executable entry is
 `python -m examples.bio.minicell.allocation.pipeline`. The independent grading
