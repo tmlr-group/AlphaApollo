@@ -1,0 +1,889 @@
+{
+  "results": [
+    {
+      "primaryAccession": "P04637",
+      "proteinDescription": {
+        "recommendedName": {
+          "fullName": {
+            "value": "Cellular tumor antigen p53"
+          }
+        },
+        "alternativeNames": [
+          {
+            "fullName": {
+              "value": "Antigen NY-CO-13"
+            }
+          },
+          {
+            "fullName": {
+              "value": "Phosphoprotein p53"
+            }
+          },
+          {
+            "fullName": {
+              "value": "Tumor suppressor p53"
+            }
+          }
+        ]
+      },
+      "genes": [
+        {
+          "geneName": {
+            "value": "TP53"
+          },
+          "synonyms": [
+            {
+              "value": "P53"
+            }
+          ]
+        }
+      ],
+      "organism": {
+        "scientificName": "Homo sapiens",
+        "commonName": "Human",
+        "taxonId": 9606,
+        "lineage": [
+          "Eukaryota",
+          "Metazoa",
+          "Chordata",
+          "Craniata",
+          "Vertebrata",
+          "Euteleostomi",
+          "Mammalia",
+          "Eutheria",
+          "Euarchontoglires",
+          "Primates",
+          "Haplorrhini",
+          "Catarrhini",
+          "Hominidae",
+          "Homo"
+        ]
+      },
+      "comments": [
+        {
+          "texts": [
+            {
+              "evidences": [
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "11025664"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "12524540"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "12810724"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "15186775"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "15340061"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "17189187"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "17317671"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "17349958"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "19556538"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "20673990"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "20959462"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "22726440"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "24051492"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "24652652"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "35618207"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "36634798"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "38653238"
+                },
+                {
+                  "evidenceCode": "ECO:0000269",
+                  "source": "PubMed",
+                  "id": "9840937"
+                }
+              ],
+              "value": "Multifunctional transcription factor that induces cell cycle arrest, DNA repair or apoptosis upon binding to its target DNA sequence (PubMed:11025664, PubMed:12524540, PubMed:12810724, PubMed:15186775, PubMed:15340061, PubMed:17317671, PubMed:17349958, PubMed:19556538, PubMed:20673990, PubMed:20959462, PubMed:22726440, PubMed:24051492, PubMed:24652652, PubMed:35618207, PubMed:36634798, PubMed:38653238, PubMed:9840937). Acts as a tumor suppressor in many tumor types; induces growth arrest or apoptosis depending on the physiological circumstances and cell type (PubMed:11025664, PubMed:12524540, PubMed:12810724, PubMed:15186775, PubMed:15340061, PubMed:17189187, PubMed:17317671, PubMed:17349958, PubMed:19556538, PubMed:20673990, PubMed:20959462, PubMed:22726440, PubMed:24051492, PubMed:24652652, PubMed:38653238, PubMed:9840937). Negatively regulates cell division by controlling expression of a set of genes required for this process (PubMed:11025664, PubMed:12524540, PubMed:12810724, PubMed:15186775, PubMed:15340061, PubMed:17317671, PubMed:17349958, PubMed:19556538, PubMed:20673990, PubMed:20959462, PubMed:22726440, PubMed:24051492, PubMed:24652652, PubMed:9840937). One of the activated genes is an inhibitor of cyclin-dependent kinases. Apoptosis induction seems to be mediated either by stimulation of BAX and FAS antigen expression, or by repression of Bcl-2 expression (PubMed:12524540, PubMed:17189187). Its pro-apoptotic activity is activated via its interaction with PPP1R13B/ASPP1 or TP53BP2/ASPP2 (PubMed:12524540). However, this activity is inhibited when the interaction with PPP1R13B/ASPP1 or TP53BP2/ASPP2 is displaced by PPP1R13L/iASPP (PubMed:12524540). In cooperation with mitochondrial PPIF is involved in activating oxidative stress-induced necrosis; the function is largely independent of transcription. Induces the transcription of long intergenic non-coding RNA p21 (lincRNA-p21) and lincRNA-Mkln1. LincRNA-p21 participates in TP53-dependent transcriptional repression leading to apoptosis and seems to have an effect on cell-cycle regulation. Implicated in Notch signaling cross-over. Prevents CDK7 kinase activity when associated to CAK complex in response to DNA damage, thus stopping cell cycle progression. Isoform 2 enhances the transactivation activity of isoform 1 from some but not all TP53-inducible promoters. Isoform 4 suppresses transactivation activity and impairs growth suppression mediated by isoform 1. Isoform 7 inhibits isoform 1-mediated apoptosis. Regulates the circadian clock by repressing CLOCK-BMAL1-mediated transcriptional activation of PER2 (PubMed:24051492)"
+            }
+          ],
+          "commentType": "FUNCTION"
+        },
+        {
+          "commentType": "SUBCELLULAR LOCATION",
+          "note": {
+            "texts": [
+              {
+                "evidences": [
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "12810724"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "22726440"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "24625977"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "27323408"
+                  }
+                ],
+                "value": "Recruited into PML bodies together with CHEK2 (PubMed:12810724). Translocates to mitochondria upon oxidative stress (PubMed:22726440). Translocates to mitochondria in response to mitomycin C treatment (PubMed:27323408). Competitive inhibition of TP53 interaction with HSPA9/MOT-2 by UBXN2A results in increased protein abundance and subsequent translocation of TP53 to the nucleus (PubMed:24625977)"
+              }
+            ]
+          },
+          "subcellularLocations": [
+            {
+              "location": {
+                "evidences": [
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "15340061"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "17170702"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "19011621"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "19033443"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "21597459"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "22726440"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "22914926"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "24625977"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "26634371"
+                  }
+                ],
+                "value": "Cytoplasm",
+                "id": "SL-0086"
+              }
+            },
+            {
+              "location": {
+                "evidences": [
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "15340061"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "17170702"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "17591690"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "18206965"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "19011621"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "21597459"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "22914926"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "24625977"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "26634371"
+                  }
+                ],
+                "value": "Nucleus",
+                "id": "SL-0191"
+              }
+            },
+            {
+              "location": {
+                "evidences": [
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "11025664"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "12810724"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "36108750"
+                  }
+                ],
+                "value": "Nucleus, PML body",
+                "id": "SL-0465"
+              }
+            },
+            {
+              "location": {
+                "evidences": [
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "17170702"
+                  }
+                ],
+                "value": "Endoplasmic reticulum",
+                "id": "SL-0095"
+              }
+            },
+            {
+              "location": {
+                "evidences": [
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "22726440"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "25168243"
+                  },
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "27323408"
+                  }
+                ],
+                "value": "Mitochondrion matrix",
+                "id": "SL-0170"
+              }
+            },
+            {
+              "location": {
+                "evidences": [
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "28842590"
+                  }
+                ],
+                "value": "Cytoplasm, cytoskeleton, microtubule organizing center, centrosome",
+                "id": "SL-0048"
+              }
+            }
+          ]
+        },
+        {
+          "commentType": "SUBCELLULAR LOCATION",
+          "molecule": "Isoform 1",
+          "note": {
+            "texts": [
+              {
+                "value": "Predominantly nuclear but localizes to the cytoplasm when expressed with isoform 4"
+              }
+            ]
+          },
+          "subcellularLocations": [
+            {
+              "location": {
+                "evidences": [
+                  {
+                    "evidenceCode": "ECO:0000269",
+                    "source": "PubMed",
+                    "id": "23752197"
+                  }
+                ],
+                "value": "Nucleus",
+                "id": "SL-0191"
+              }
+            },
+            {
+              "location": {
+                "value": "Cytoplasm",
+                "id": "SL-0086"
+              }
+            }
+          ]
+        },
+        {
+          "commentType": "SUBCELLULAR LOCATION",
+          "molecule": "Isoform 2",
+          "note": {
+            "texts": [
+              {
+                "value": "Localized mainly in the nucleus with minor staining in the cytoplasm"
+              }
+            ]
+          },
+          "subcellularLocations": [
+            {
+              "location": {
+                "value": "Nucleus",
+                "id": "SL-0191"
+              }
+            },
+            {
+              "location": {
+                "value": "Cytoplasm",
+                "id": "SL-0086"
+              }
+            }
+          ]
+        },
+        {
+          "commentType": "SUBCELLULAR LOCATION",
+          "molecule": "Isoform 3",
+          "note": {
+            "texts": [
+              {
+                "value": "Localized in the nucleus in most cells but found in the cytoplasm in some cells"
+              }
+            ]
+          },
+          "subcellularLocations": [
+            {
+              "location": {
+                "value": "Nucleus",
+                "id": "SL-0191"
+              }
+            },
+            {
+              "location": {
+                "value": "Cytoplasm",
+                "id": "SL-0086"
+              }
+            }
+          ]
+        },
+        {
+          "commentType": "SUBCELLULAR LOCATION",
+          "molecule": "Isoform 4",
+          "note": {
+            "texts": [
+              {
+                "value": "Predominantly nuclear but translocates to the cytoplasm following cell stress"
+              }
+            ]
+          },
+          "subcellularLocations": [
+            {
+              "location": {
+                "value": "Nucleus",
+                "id": "SL-0191"
+              }
+            },
+            {
+              "location": {
+                "value": "Cytoplasm",
+                "id": "SL-0086"
+              }
+            }
+          ]
+        },
+        {
+          "commentType": "SUBCELLULAR LOCATION",
+          "molecule": "Isoform 7",
+          "note": {
+            "texts": [
+              {
+                "value": "Localized mainly in the nucleus with minor staining in the cytoplasm"
+              }
+            ]
+          },
+          "subcellularLocations": [
+            {
+              "location": {
+                "value": "Nucleus",
+                "id": "SL-0191"
+              }
+            },
+            {
+              "location": {
+                "value": "Cytoplasm",
+                "id": "SL-0086"
+              }
+            }
+          ]
+        },
+        {
+          "commentType": "SUBCELLULAR LOCATION",
+          "molecule": "Isoform 8",
+          "note": {
+            "texts": [
+              {
+                "value": "Localized in both nucleus and cytoplasm in most cells. In some cells, forms foci in the nucleus that are different from nucleoli"
+              }
+            ]
+          },
+          "subcellularLocations": [
+            {
+              "location": {
+                "value": "Nucleus",
+                "id": "SL-0191"
+              }
+            },
+            {
+              "location": {
+                "value": "Cytoplasm",
+                "id": "SL-0086"
+              }
+            }
+          ]
+        },
+        {
+          "commentType": "SUBCELLULAR LOCATION",
+          "molecule": "Isoform 9",
+          "subcellularLocations": [
+            {
+              "location": {
+                "value": "Cytoplasm",
+                "id": "SL-0086"
+              }
+            }
+          ]
+        }
+      ],
+      "uniProtKBCrossReferences": [
+        {
+          "database": "Ensembl",
+          "id": "ENST00000269305.9",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000269305.4"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-1"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000420246.6",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000391127.2"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-2"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000445888.6",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000391478.2"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-1"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000455263.6",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000398846.2"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-3"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000503591.2",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000426252.2"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-1"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000504290.5",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000484409.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-9"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000504937.5",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000481179.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-7"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000508793.6",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000424104.2"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-1"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000509690.6",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000425104.2"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-7"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000510385.5",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000478499.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-8"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000610292.4",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000478219.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-4"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000610538.4",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000480868.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-6"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000619485.4",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000482537.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-4"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000620739.4",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000481638.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-4"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000622645.4",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000482222.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-5"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000714357.1",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000519624.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-1"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000714359.1",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000519626.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-1"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000905353.1",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000575412.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-1"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000923566.1",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000593625.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-1"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000923567.1",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000593626.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-1"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000923568.1",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000593627.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-1"
+        },
+        {
+          "database": "Ensembl",
+          "id": "ENST00000923569.1",
+          "properties": [
+            {
+              "key": "ProteinId",
+              "value": "ENSP00000593628.1"
+            },
+            {
+              "key": "GeneId",
+              "value": "ENSG00000141510.20"
+            }
+          ],
+          "isoformId": "P04637-1"
+        },
+        {
+          "database": "GeneID",
+          "id": "7157",
+          "properties": [
+            {
+              "key": "Description",
+              "value": "-"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -5,8 +5,7 @@ chooses tools and returns every candidate's final score. A separate protected
 grader evaluates both methods after all predictions are locked.
 
 The LLM uses a configurable OpenAI-compatible Chat Completions API. STATE runs
-locally through its reviewed
-GPU/Podman binding. An LLM API key does not supply STATE compute or data assets.
+locally through its reviewed GPU/Podman binding. An LLM API key does not supply STATE compute or data assets.
 The older Mini_Cell allocation CLI uses a different recipe and protocol.
 
 ## 1. Choose the experiment
@@ -139,6 +138,17 @@ Success writes `snapshot.yaml` and `acceptance.json` with `status=snapshot_ready
 Bind the real snapshot path and file digest in runtime.yaml. Preparation uses
 public network APIs; episode execution uses frozen replay with no live fallback.
 Both methods use the same evidence. A missing required source blocks preparation.
+
+Database responses include PubMed abstracts, UniProt functions and locations,
+STRING partner protein context, Reactome mechanisms and participants, and HPA
+field definitions. Partial context and transport failures retain explicit status
+and error details. Automatic follow-up HTTP queries use the same cache and rate
+limits; the complete chain is one Agent tool attempt.
+
+Prepare the snapshot with this code revision so its replay cache includes the
+follow-up responses. Verify the abstract/context status fields before freezing it.
+The paired recipes select seven sources. The separate academic Gene Discovery
+preset also enables KEGG; its pathway names use the shared human pathway list.
 
 ## 5. Configure the API and check the experiment
 

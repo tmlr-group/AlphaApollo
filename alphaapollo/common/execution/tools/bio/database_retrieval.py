@@ -144,6 +144,8 @@ def preflight_databases(config: DatabaseRetrievalConfig, report_path: Path) -> d
                 status.update(active=True, requests=receipts)
             except RetrievalUnavailable as error:
                 status["reason"] = str(error)
+                if error.details:
+                    status["error_details"] = error.details
         statuses[name] = status
     report = {
         "schema_version": 1,
@@ -204,9 +206,13 @@ class DatabaseRetriever:
                     )
                 except RetrievalUnavailable as error:
                     result.update(status="unavailable", error=str(error), records=[])
+                    if error.details:
+                        result["error_details"] = error.details
                 results.append(result)
         if not results or all(row["status"] == "unavailable" for row in results):
-            raise RetrievalUnavailable("all_requested_databases_unavailable")
+            raise RetrievalUnavailable(
+                "all_requested_databases_unavailable", details={"results": results}
+            )
         return {
             "active_sources": list(self.active_sources),
             "mode": self.config.mode,

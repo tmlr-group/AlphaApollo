@@ -136,6 +136,10 @@ def opener_for(calls):
         url = request.full_url
         if "uniprotkb/search" in url:
             return Response(PROTEIN)
+        if "/data/query/" in url:
+            return Response({"stId": REACTOME[0]["stId"], "summation": [], "hasEvent": []})
+        if "/data/participants/" in url:
+            return Response([])
         if "ContentService" in url:
             return Response(REACTOME)
         if "QuickGO" in url:
@@ -230,7 +234,7 @@ def test_unreviewed_mapping_fallback_is_explicit_and_cached(tmp_path, monkeypatc
     assert len(calls) == 3
 
 
-def test_kegg_pathway_names_are_batched_at_ten_ids(tmp_path, monkeypatch):
+def test_kegg_human_names_are_shared_and_results_remain_bounded(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "alphaapollo.common.execution.tools.bio.retrieval_http.time.sleep", lambda _: None
     )
@@ -244,9 +248,8 @@ def test_kegg_pathway_names_are_batched_at_ten_ids(tmp_path, monkeypatch):
             return Response("".join(f"hsa:7157\tpath:hsa{number:05d}\n" for number in range(25)))
         if "/list/" in url:
             calls.append(url)
-            ids = url.split("/list/")[1].split("+")
-            assert len(ids) <= 10
-            return Response("".join(f"{identifier}\tpathway name\n" for identifier in ids))
+            assert url.endswith("list/pathway/hsa")
+            return Response("".join(f"hsa{number:05d}\tpathway name\n" for number in range(25)))
         return delegate(request, **kwargs)
 
     retriever = DatabaseRetriever(config(tmp_path, "kegg"), ["kegg"])
@@ -255,7 +258,11 @@ def test_kegg_pathway_names_are_batched_at_ten_ids(tmp_path, monkeypatch):
         DatabaseRetrieveInput(candidate_ids=["TP53"], max_records_per_candidate=20)
     )
     assert len(result["results"][0]["records"]) == 20
-    assert sum("/list/" in url for url in calls) == 2
+    result = retriever.retrieve(
+        DatabaseRetrieveInput(candidate_ids=["TP53"], max_records_per_candidate=5)
+    )
+    assert len(result["results"][0]["records"]) == 5
+    assert sum("/list/" in url for url in calls) == 1
 
 
 @pytest.mark.parametrize("source", ["hpa", "kegg"])

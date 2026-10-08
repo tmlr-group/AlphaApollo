@@ -50,6 +50,7 @@ from alphaapollo.common.execution.tools.bio.research_protocol import (
     RoundBinding,
 )
 from alphaapollo.common.execution.tools.bio.retrieval import BioRetrieveInput
+from alphaapollo.common.execution.tools.bio.retrieval_http import RetrievalUnavailable
 from alphaapollo.common.execution.tools.bio.retrieval_sandbox import (
     RETRIEVAL_TOOL_ID,
     BioRetrievalSandbox,
@@ -225,6 +226,9 @@ _TOOL_DEFINITIONS = (
         "Use to investigate candidate gene function, interactions or pathway evidence relevant to"
         " the task. "
         "Returns per-candidate, per-source records, citations and explicit retrieval status. "
+        "Records include article abstracts, protein functions, pathway mechanisms and "
+        "expression definitions with source links. Related protein context is resolved "
+        "automatically. "
         "Omit sources or pass [] to query all active databases; repeated queries reuse cached "
         "responses. "
         "A no_match or unavailable result describes retrieval coverage, not a measured zero "
@@ -647,6 +651,13 @@ class BioScientificToolExecutor:
             if request.tool_id == "response_matrix_inspect":
                 return self._response_matrix_inspect(request, context, arguments)
             return self._benchmark_validate(request, context, arguments)
+        except RetrievalUnavailable as error:
+            return self._error(
+                request,
+                "backend_failure",
+                exit_code=1,
+                details={"reason": str(error), **(error.details or {})},
+            )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             return self._error(request, "invalid_tool_input", exit_code=2)
         except Exception:  # injected scientific backends fail as typed responses
@@ -1319,11 +1330,16 @@ class BioScientificToolExecutor:
         )
 
     @staticmethod
-    def _error(request: ToolRequest, code: str, *, exit_code: int) -> ToolResponse:
+    def _error(
+        request: ToolRequest, code: str, *, exit_code: int, details: dict | None = None
+    ) -> ToolResponse:
+        error = {"code": code}
+        if details:
+            error["details"] = details
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,
-            stderr=json.dumps({"error": {"code": code}}, separators=(",", ":")),
+            stderr=json.dumps({"error": error}, separators=(",", ":")),
             exit_code=exit_code,
         )
 
