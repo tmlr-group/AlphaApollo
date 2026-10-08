@@ -1,0 +1,16 @@
+# 此 schema 由现有 AnalysisToolConfig 消费。
+# 每个细胞系单独填入已验证的分析镜像和适用的命名基因 universe。
+image: localhost/alphaapollo-bio-analysis@sha256:REPLACE_WITH_64_HEX_DIGEST
+candidate_column: gene
+cell_context_column: cell_line
+control_label: non-targeting
+max_result_bytes: 1048576
+pathway_profile:
+  revision: REPLACE_WITH_FROZEN_PROFILE_REVISION
+  universe_gene_ids: [REPLACE_WITH_REAL_GENE_IDS]
+  gene_sets:
+    REPLACE_WITH_REAL_PATHWAY_ID: [REPLACE_WITH_REAL_MEMBERS]
+  genes_per_direction: 50
+  min_overlap: 1
+# pathway_enrich 的 gene sets 用于解释模型结果。
+# 正式 hit 标签和 AUCell/mean_diff 仍由原 benchmark freeze/grader 决定。

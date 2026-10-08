@@ -4,6 +4,11 @@ This directory is reserved for local inputs and outputs used by the current
 STATE-backed gene-discovery demo. Generated data and model artifacts must stay
 out of Git.
 
+For API-backed Agent versus Agent+STATE experiments on complete official tasks,
+use the [comparison operator guide](agent_state_comparison/README.md). Its YAML
+defines 100 K562 episodes or 400 four-cell episodes and retains per-episode
+requests, responses, tool observations, budgets and final predictions.
+
 For a quick Agent-only / Agent+STATE comparison, prepare the
 [small test subset](subsets/README.md): K562 has ten planned tasks, and all four
 STATE contexts have forty. The entry point exports public TRAIN evidence and

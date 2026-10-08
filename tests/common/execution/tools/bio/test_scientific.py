@@ -104,6 +104,54 @@ def test_specs_are_strict_apollo_bio_catalog_without_test_evaluator() -> None:
     )
 
 
+def test_ranking_scope_excludes_shared_train_evidence(tmp_path) -> None:
+    store, basal, state, validator, _, context = _setup(tmp_path)
+    executor = BioScientificToolExecutor(
+        artifact_store=store,
+        state_predictor=state,
+        benchmark_validator=validator,
+        state_revision="constructed",
+        benchmark_revision="constructed",
+        frozen_candidate_ids=("G1", "G2", "TRAIN_GENE"),
+        ranking_candidate_ids=("G1", "G2"),
+        state_basal_artifact=basal,
+    )
+    predicted = _stdout(
+        executor.execute(_request("state_predict", {"candidate_ids": ["G1", "G2"]}), context)
+    )
+    analyzed = _stdout(
+        executor.execute(
+            _request("response_analyze", {"response_artifact_id": predicted["artifact"]["id"]}),
+            context,
+        )
+    )
+    ranked = _stdout(
+        executor.execute(
+            _request("effect_to_hit_rank", {"analysis_artifact_id": analyzed["artifact"]["id"]}),
+            context,
+        )
+    )
+    assert set(ranked["result"]["ranking"]) == {"G1", "G2"}
+    assert "TRAIN_GENE" not in ranked["result"]["scores"]
+    assert not validator.rankings
+
+
+@pytest.mark.parametrize("ranking", [(), ("G1", "G1"), ("UNKNOWN",)])
+def test_invalid_ranking_scope_fails_at_construction(tmp_path, ranking) -> None:
+    store, basal, state, validator, _, _ = _setup(tmp_path)
+    with pytest.raises(ValueError, match="ranking_candidate_ids"):
+        BioScientificToolExecutor(
+            artifact_store=store,
+            state_predictor=state,
+            benchmark_validator=validator,
+            state_revision="constructed",
+            benchmark_revision="constructed",
+            frozen_candidate_ids=("G1", "G2"),
+            ranking_candidate_ids=ranking,
+            state_basal_artifact=basal,
+        )
+
+
 def test_state_analysis_ranking_and_validation_are_artifact_backed(tmp_path) -> None:
     store, basal_ref, state, validator, executor, context = _setup(tmp_path)
 

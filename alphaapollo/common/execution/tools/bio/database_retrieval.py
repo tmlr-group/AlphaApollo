@@ -87,9 +87,31 @@ class DatabaseRetrievalConfig(BaseModel):
 
 class DatabaseRetrieveInput(BaseModel):
     model_config = _STRICT
-    candidate_ids: list[str] = Field(min_length=1, max_length=20)
-    sources: list[DatabaseName] = Field(default_factory=list)
-    max_records_per_candidate: int = Field(default=5, ge=1, le=20)
+    candidate_ids: list[str] = Field(
+        min_length=1,
+        max_length=20,
+        description=(
+            "Task-visible candidate gene IDs whose public evidence you want to investigate; at "
+            "most 20 per query."
+        ),
+    )
+    sources: list[DatabaseName] = Field(
+        default_factory=list,
+        description=(
+            "Database names activated for this run. Omit or use [] for all active sources; "
+            "inactive sources are rejected."
+        ),
+    )
+    max_records_per_candidate: int = Field(
+        default=5,
+        ge=1,
+        le=20,
+        description=(
+            "Maximum evidence records per candidate per source, not across the whole query. "
+            "Omission uses 5; frozen replay experiments can require exactly their prepared record"
+            " limit."
+        ),
+    )
 
 
 def preflight_databases(config: DatabaseRetrievalConfig, report_path: Path) -> dict:
