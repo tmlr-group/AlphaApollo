@@ -4,6 +4,16 @@ This directory is reserved for local inputs and outputs used by the current
 STATE-backed gene-discovery demo. Generated data and model artifacts must stay
 out of Git.
 
+For API-backed Agent versus Agent+STATE experiments on complete official tasks,
+use the [comparison operator guide](agent_state_comparison/README.md). Its YAML
+defines 100 K562 episodes or 400 four-cell episodes and retains per-episode
+requests, responses, tool observations, budgets and final predictions.
+
+For a quick Agent-only / Agent+STATE comparison, prepare the
+[small test subset](subsets/README.md): K562 has ten planned tasks, and all four
+STATE contexts have forty. The entry point exports public TRAIN evidence and
+separate private DEV/TEST tables without making model calls.
+
 ## Run the current demo
 
 ### Public database retrieval
@@ -34,7 +44,7 @@ retrieval:
     reactome: {requests_per_second: 1.0}
     go: {requests_per_second: 1.0}
     hpa: {requests_per_second: 1.0}
-    kegg: {requests_per_second: 1.0, usage: academic, license_accepted: false}
+    kegg: {requests_per_second: 1.0, usage: academic, license_accepted: true}
 ```
 
 `cache_dir` resolves relative to the YAML file. Use one persistent cache directory
@@ -57,27 +67,42 @@ using a species other than human; the default is `TP53`.
 
 | Source | Access and configuration | Returned evidence |
 | --- | --- | --- |
-| [PubMed E-utilities](https://www.ncbi.nlm.nih.gov/books/NBK25501/) | Public access; optional `api_key_env: NCBI_API_KEY` reads a key from the environment. Maximum configured rate is 3/s without a key or 10/s with a key. A missing declared key disables this source. | Cited article metadata from batched ESummary records. |
+| [PubMed E-utilities](https://www.ncbi.nlm.nih.gov/books/NBK25501/) | Public access; optional `api_key_env: NCBI_API_KEY` reads a key from the environment. Maximum configured rate is 3/s without a key or 10/s with a key. A missing declared key disables this source. | Article metadata and EFetch abstracts, including section labels and explicit abstract availability. |
 | [Open Targets](https://platform-docs.opentargets.org/data-access/graphql-api) | Public GraphQL endpoint; human species 9606. Exact target resolution precedes target/disease queries. | Target identity and disease associations. |
-| [STRING](https://string-db.org/help/api/) | Public version-12-5 API; species is explicit. The implementation enforces at most 1 request/s and resolves STRING identifiers before querying partners. | Protein association partners and scores. |
-| [UniProt](https://www.uniprot.org/help/api_queries) | Public UniProtKB REST API; exact gene and organism filters. | Protein annotation, gene identity, organism, and accession links. |
-| [Reactome](https://reactome.org/dev/content-service) | UniProt accession mapping to pathways; conservative local ceiling 2/s. | Pathway IDs, names, species, and inference flags when supplied. |
+| [STRING](https://string-db.org/help/api/) | Public version-12-5 API; species is explicit. The implementation enforces at most 1 request/s and resolves STRING identifiers before querying partners. | Association scores plus automatically resolved UniProt names, functions and locations for both proteins. |
+| [UniProt](https://www.uniprot.org/help/api_queries) | Public UniProtKB REST API; exact gene and organism filters. | Protein annotation, cited function descriptions, subcellular locations, gene identity, organism, cross-references and accession links. |
+| [Reactome](https://reactome.org/dev/content-service) | UniProt accession mapping to pathways; conservative local ceiling 2/s. | Pathway identity, curated mechanism summaries, reaction steps, participants and literature references. |
 | [GO / QuickGO](https://www.ebi.ac.uk/QuickGO/api/index.html) | UniProt accession and explicit taxon filters; local ceiling 2/s. | Annotation-level GO terms, qualifiers (including NOT), evidence codes, references, and annotation dates. |
-| [Human Protein Atlas](https://www.proteinatlas.org/about/help/dataaccess) | Human-only; exact Ensembl gene filtering; local ceiling 1/s. | Tissue, single-cell, cell-line expression specificity and subcellular locations. Specific-expression fields can be null for broadly expressed genes. |
-| [KEGG](https://www.genome.jp/kegg/rest/) | Human-only gene/pathway adapter; published ceiling 3/s. Requires explicit usage and license acceptance before any query. | NCBI GeneID to KEGG mapping, pathway IDs and names; text responses are cached. |
+| [Human Protein Atlas](https://www.proteinatlas.org/about/help/dataaccess) | Human-only; exact Ensembl gene filtering; local ceiling 1/s. | Expression specificity and locations with definitions, measurement notes and source links. Missing values remain null; unknown labels retain their original spelling. |
+| [KEGG](https://www.genome.jp/kegg/rest/) | Human-only gene/pathway adapter; published ceiling 3/s. Requires explicit usage and license acceptance before any query. | GeneID mapping and pathway IDs; names come from the shared cached human pathway list. |
 
 Functional sources share cached UniProt identity resolution, including Ensembl
 GeneId properties and NCBI GeneID cross-references. Mapping first queries reviewed
 proteins and falls back to unreviewed records only when no reviewed entry matches.
 `go` is the YAML source name;
 it retrieves annotations, while enrichment is owned by the separate analysis tools.
-KEGG starts with `license_accepted: false` and appears as `license_denied` in the
-preflight report. For eligible academic use, declare `usage: academic` and
-`license_accepted: true`. For an approved license, declare `usage: licensed`,
+The Gene Discovery example enables KEGG for academic research with
+`usage: academic` and `license_accepted: true`. Use this preset for eligible
+academic use. The configuration model still defaults license acceptance to false
+for new source bindings. For an approved license, declare `usage: licensed`,
 `license_accepted: true`, and a non-empty `license_reference` identifying approval
 (not a credential). A retriever cannot activate KEGG without this gate.
 
+The retrieval tool composes these evidence queries automatically. Original
+record fields remain available. Abstract retrieval failures and protein/pathway
+context failures are recorded beside the metadata or association that succeeded;
+missing abstracts have `abstract_status: not_provided`. Reactome returns at most
+20 events and 20 participants per pathway, with counts for the complete lists.
+STRING context resolves provider-returned gene symbols in the requested species,
+prefers reviewed UniProt records, and falls back when no reviewed record matches.
+These dependent queries use the same rate limits, response cache and offline replay.
+
 Open Targets and UniProt use conservative local rate ceilings of 2 requests/s.
+HTTP clients request gzip and enforce the response-size limit after decompression.
+UniProt exports wrapped in HTTP gzip are decoded with at most two gzip layers.
+Transport failures retain `network_error` and include a sanitized kind, request
+stage and attempt count in `error_details`; exception text and credentials are
+excluded. The wire digest and decoded UTF-8 response digest are retained separately.
 HTTP 429, 5xx, and connection failures receive bounded exponential retries with
 jitter. Both numeric and HTTP-date `Retry-After` values are honored. A server delay
 longer than `max_retry_delay_s` is persisted as a cooldown and returned as a

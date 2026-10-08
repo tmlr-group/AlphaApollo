@@ -50,6 +50,7 @@ from alphaapollo.common.execution.tools.bio.research_protocol import (
     RoundBinding,
 )
 from alphaapollo.common.execution.tools.bio.retrieval import BioRetrieveInput
+from alphaapollo.common.execution.tools.bio.retrieval_http import RetrievalUnavailable
 from alphaapollo.common.execution.tools.bio.retrieval_sandbox import (
     RETRIEVAL_TOOL_ID,
     BioRetrievalSandbox,
@@ -76,7 +77,13 @@ class StatePredictInput(BaseModel):
 
     model_config = _STRICT
 
-    candidate_ids: list[str] = Field(min_length=1)
+    candidate_ids: list[str] = Field(
+        min_length=1,
+        description=(
+            "Distinct perturbation IDs from the task's candidate list. The runner binds the cell "
+            "context, basal controls, checkpoint and sampling budget."
+        ),
+    )
 
 
 class ResponseAnalyzeInput(BaseModel):
@@ -94,7 +101,14 @@ class ResponseAnalyzeInput(BaseModel):
 class ResponseMatrixInspectInput(BaseModel):
     model_config = _STRICT
 
-    response_manifest_artifact_id: str = Field(min_length=1)
+    response_manifest_artifact_id: str = Field(
+        min_length=1,
+        description=(
+            "Granted response manifest ID from the task or state_predict "
+            "result.response_manifest_artifact_id; not predicted_cells_artifact_id or a "
+            "filesystem path."
+        ),
+    )
 
 
 class EffectToHitRankInput(BaseModel):
@@ -119,7 +133,13 @@ class EffectToHitRankInput(BaseModel):
 class ArtifactGetInput(BaseModel):
     model_config = _STRICT
 
-    artifact_id: str = Field(min_length=1)
+    artifact_id: str = Field(
+        min_length=1,
+        description=(
+            "Granted JSON artifact ID from the task or a tool response's artifact.id. H5AD matrix"
+            " IDs require the matrix/analysis tools instead."
+        ),
+    )
 
 
 class BenchmarkValidateInput(BaseModel):
@@ -203,54 +223,102 @@ _TOOL_DEFINITIONS = (
     ),
     (
         "bio_database_retrieve",
-        "Retrieve cited public gene evidence from databases activated by startup checks; "
-        "omit sources to query all active databases. Repeated queries reuse cached responses.",
+        "Use to investigate candidate gene function, interactions or pathway evidence relevant to"
+        " the task. "
+        "Returns per-candidate, per-source records, citations and explicit retrieval status. "
+        "Records include article abstracts, protein functions, pathway mechanisms and "
+        "expression definitions with source links. Related protein context is resolved "
+        "automatically. "
+        "Omit sources or pass [] to query all active databases; repeated queries reuse cached "
+        "responses. "
+        "A no_match or unavailable result describes retrieval coverage, not a measured zero "
+        "perturbation effect.",
         DatabaseRetrieveInput,
     ),
     (
         "state_predict",
-        "Predict cellular responses and return manifest/matrix artifact IDs for follow-up tools.",
+        "Use to obtain new predicted cellular responses for selected perturbations when "
+        "additional evidence can improve a decision. "
+        "The runner binds the basal cell state, context, checkpoint and sampling budget. "
+        "Returns effect summaries and result.response_manifest_artifact_id for matrix, QC, "
+        "feature and differential-expression tools. "
+        "Read effect_semantics and score_direction when present to interpret the scores; returned"
+        " summaries are model predictions.",
         StatePredictInput,
     ),
     (
         "response_analyze",
-        "Summarize a STATE response artifact without reading benchmark labels.",
+        "Use when a STATE manifest's effects or cumulative evidence can inform a decision. "
+        "Returns effects, their declared semantics and artifact.id for effect_to_hit_rank. "
+        "This reads existing predictions without buying new STATE cells or benchmark labels.",
         ResponseAnalyzeInput,
     ),
     (
         "response_matrix_inspect",
-        "Read shape/axes/dtype/storage of a STATE predicted-cell matrix (no values or paths).",
+        "Use when matrix dimensions, axes or storage affect which analysis is appropriate. "
+        "Accepts a granted response manifest and returns shape/axes/dtype/storage metadata for "
+        "its predicted-cell matrix. "
+        "It does not return expression values. Use feature_lookup for named feature presence or "
+        "the analysis tools for biological measurements.",
         ResponseMatrixInspectInput,
     ),
     (
         "effect_to_hit_rank",
-        "Rank cumulative mean evidence by default; return the actual score_scope. "
-        "Signed target predictions sort descending; undeclared effects use absolute magnitude.",
+        "Use to compute a complete ranking from an existing response_analyze artifact. "
+        "Auto uses cumulative mean evidence when available; latest uses the latest effects. "
+        "Returns scores, ranking and score_scope. Signed target effects sort descending; "
+        "other metrics use absolute magnitude. Interpret the declared metric: global expression "
+        "impact ranks are distinct from target-specific Hallmark ranks.",
         EffectToHitRankInput,
     ),
     (
         "artifact_get",
-        "Read one JSON artifact granted to the current Apollo-Bio run.",
+        "Use when the contents or provenance of a granted JSON artifact can resolve a question. "
+        "Returns artifact metadata and content, using an ID supplied by the task or an earlier "
+        "tool result. "
+        "H5AD matrices require matrix/analysis tools; this tool reads JSON artifacts only.",
         ArtifactGetInput,
     ),
     (
         "feature_lookup",
-        "Check whether task-visible features exist in a response matrix before using them.",
+        "Use when interpreting evidence requires knowing whether named genes/features occur on "
+        "the matrix axis. "
+        "Accepts a granted response manifest and exact task-visible feature IDs. "
+        "Returns feature presence and annotations, not expression values; missing features "
+        "describe model coverage rather than a zero biological effect.",
         FeatureLookupInput,
     ),
     (
         "anndata_qc",
-        "Summarize per-candidate cell quality from a visible STATE response manifest.",
+        "Use when cell quality or sample support could affect confidence in expression evidence. "
+        "Accepts a granted response manifest and returns per-candidate cell-quality summaries and"
+        " explicit candidate dispositions. "
+        "QC supplies reliability evidence; it does not compute the target phenotype score.",
         AnndataQcInput,
     ),
     (
         "differential_expression",
-        "Rank genes per candidate against the task-bound basal reference.",
+        "Use to investigate which genes change under each perturbation relative to the bound "
+        "controls. "
+        "Accepts a granted response manifest; preprocessing, controls and statistical method are "
+        "bound by the runner. "
+        "Returns per-candidate differential-expression statistics and artifact.id for "
+        "pathway_enrich. "
+        "top_n bounds the retained DE rows per candidate; pathway_enrich uses those retained rows. "
+        "Expression differences are mechanistic evidence, distinct from a frozen phenotype "
+        "readout.",
         DifferentialExpressionInput,
     ),
     (
         "pathway_enrich",
-        "Enrich task-bound pathways from a visible differential-expression artifact.",
+        "Use to connect differential-expression evidence to the task's biological pathways. "
+        "Requires artifact.id returned by differential_expression, not a response manifest or "
+        "matrix ID. "
+        "Returns per-candidate enrichment statistics using the runner-bound gene sets and "
+        "retained DE rows. "
+        "top_n bounds returned pathway rows per candidate; a small upstream DE top_n limits "
+        "enrichment support. "
+        "Enrichment evidence is distinct from the frozen phenotype readout used for ranking.",
         PathwayEnrichInput,
     ),
     (
@@ -389,6 +457,7 @@ class BioScientificToolExecutor:
         state_revision: str,
         benchmark_revision: str,
         frozen_candidate_ids: Iterable[str],
+        ranking_candidate_ids: Iterable[str] | None = None,
         state_basal_artifact: ArtifactRef | None = None,
         granted_artifacts: Iterable[ArtifactRef] = (),
         allowed_tool_ids: Iterable[str] | None = None,
@@ -459,6 +528,15 @@ class BioScientificToolExecutor:
             or any(not isinstance(item, str) or not item.strip() for item in candidates)
         ):
             raise ValueError("frozen_candidate_ids must be unique non-empty strings")
+        ranking_candidates = (
+            candidates if ranking_candidate_ids is None else tuple(ranking_candidate_ids)
+        )
+        if (
+            not ranking_candidates
+            or len(ranking_candidates) != len(set(ranking_candidates))
+            or not set(ranking_candidates).issubset(candidates)
+        ):
+            raise ValueError("ranking_candidate_ids must be a non-empty unique frozen subset")
 
         self._store = artifact_store
         self._research_journal = research_journal
@@ -475,6 +553,7 @@ class BioScientificToolExecutor:
         self._retrieval_sandbox = retrieval_sandbox
         self._allowed = allowed
         self._frozen_candidates = frozenset(candidates)
+        self._ranking_candidates = frozenset(ranking_candidates)
         self._refs: dict[str, ArtifactRef] = {}
         for ref in granted_artifacts:
             self.grant_artifact(ref)
@@ -572,6 +651,13 @@ class BioScientificToolExecutor:
             if request.tool_id == "response_matrix_inspect":
                 return self._response_matrix_inspect(request, context, arguments)
             return self._benchmark_validate(request, context, arguments)
+        except RetrievalUnavailable as error:
+            return self._error(
+                request,
+                "backend_failure",
+                exit_code=1,
+                details={"reason": str(error), **(error.details or {})},
+            )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             return self._error(request, "invalid_tool_input", exit_code=2)
         except Exception:  # injected scientific backends fail as typed responses
@@ -1010,7 +1096,7 @@ class BioScientificToolExecutor:
         ]
         scored.sort(key=lambda item: (-item[1], item[0]))
         ranking = [candidate for candidate, _ in scored]
-        if set(ranking) != self._frozen_candidates:
+        if set(ranking) != self._ranking_candidates:
             raise ValueError("ranking must cover the complete frozen candidate set")
         return self._store_result(
             request,
@@ -1244,11 +1330,16 @@ class BioScientificToolExecutor:
         )
 
     @staticmethod
-    def _error(request: ToolRequest, code: str, *, exit_code: int) -> ToolResponse:
+    def _error(
+        request: ToolRequest, code: str, *, exit_code: int, details: dict | None = None
+    ) -> ToolResponse:
+        error = {"code": code}
+        if details:
+            error["details"] = details
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,
-            stderr=json.dumps({"error": {"code": code}}, separators=(",", ":")),
+            stderr=json.dumps({"error": error}, separators=(",", ":")),
             exit_code=exit_code,
         )
 

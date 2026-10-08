@@ -1,0 +1,332 @@
+{
+  "$defs": {
+    "Allocation": {
+      "additionalProperties": false,
+      "properties": {
+        "repeat_to_rng_group": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Repeat To Rng Group",
+          "type": "array"
+        },
+        "max_tool_attempts": {
+          "default": 20,
+          "maximum": 20,
+          "minimum": 3,
+          "title": "Max Tool Attempts",
+          "type": "integer"
+        },
+        "mapper_atol": {
+          "default": 1e-12,
+          "exclusiveMinimum": 0,
+          "maximum": 1e-10,
+          "title": "Mapper Atol",
+          "type": "number"
+        },
+        "bootstrap_seed": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Bootstrap Seed",
+          "type": "integer"
+        }
+      },
+      "title": "Allocation",
+      "type": "object"
+    },
+    "DatabaseRetrievalConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "cache_dir": {
+          "minLength": 1,
+          "title": "Cache Dir",
+          "type": "string"
+        },
+        "mode": {
+          "default": "live",
+          "enum": [
+            "live",
+            "replay"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "species": {
+          "default": 9606,
+          "exclusiveMinimum": 0,
+          "title": "Species",
+          "type": "integer"
+        },
+        "probe_candidate": {
+          "default": "TP53",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+          "title": "Probe Candidate",
+          "type": "string"
+        },
+        "timeout_s": {
+          "default": 10.0,
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "title": "Timeout S",
+          "type": "number"
+        },
+        "max_attempts": {
+          "default": 3,
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Max Attempts",
+          "type": "integer"
+        },
+        "cache_ttl_s": {
+          "default": 86400.0,
+          "exclusiveMinimum": 0,
+          "title": "Cache Ttl S",
+          "type": "number"
+        },
+        "max_retry_delay_s": {
+          "default": 30.0,
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "title": "Max Retry Delay S",
+          "type": "number"
+        },
+        "sources": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DatabaseSourceConfig"
+          },
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": [
+              "pubmed",
+              "opentargets",
+              "string",
+              "uniprot",
+              "reactome",
+              "go",
+              "hpa",
+              "kegg"
+            ]
+          },
+          "title": "Sources",
+          "type": "object"
+        }
+      },
+      "required": [
+        "cache_dir",
+        "sources"
+      ],
+      "title": "DatabaseRetrievalConfig",
+      "type": "object"
+    },
+    "DatabaseSourceConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "requests_per_second": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "title": "Requests Per Second",
+          "type": "number"
+        },
+        "api_key_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Api Key Env"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "enum": [
+                "academic",
+                "licensed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Usage"
+        },
+        "license_accepted": {
+          "default": false,
+          "title": "License Accepted",
+          "type": "boolean"
+        },
+        "license_reference": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "License Reference"
+        }
+      },
+      "title": "DatabaseSourceConfig",
+      "type": "object"
+    },
+    "Execution": {
+      "additionalProperties": false,
+      "properties": {
+        "task_limit": {
+          "exclusiveMinimum": 0,
+          "title": "Task Limit",
+          "type": "integer"
+        },
+        "provider_endpoint": {
+          "title": "Provider Endpoint",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_limit",
+        "provider_endpoint"
+      ],
+      "title": "Execution",
+      "type": "object"
+    },
+    "Inputs": {
+      "additionalProperties": false,
+      "properties": {
+        "state_source": {
+          "title": "State Source",
+          "type": "string"
+        },
+        "historical_assets": {
+          "title": "Historical Assets",
+          "type": "string"
+        },
+        "train_parquet": {
+          "title": "Train Parquet",
+          "type": "string"
+        },
+        "hallmark_gmt": {
+          "title": "Hallmark Gmt",
+          "type": "string"
+        },
+        "analysis_image": {
+          "title": "Analysis Image",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state_source",
+        "historical_assets",
+        "train_parquet",
+        "hallmark_gmt",
+        "analysis_image"
+      ],
+      "title": "Inputs",
+      "type": "object"
+    },
+    "Planner": {
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "reasoning_effort": {
+          "default": "medium",
+          "enum": [
+            "medium",
+            "high"
+          ],
+          "title": "Reasoning Effort",
+          "type": "string"
+        },
+        "provider_identity": {
+          "minLength": 1,
+          "title": "Provider Identity",
+          "type": "string"
+        },
+        "max_total_tokens": {
+          "exclusiveMinimum": 0,
+          "title": "Max Total Tokens",
+          "type": "integer"
+        },
+        "max_request_tokens": {
+          "exclusiveMinimum": 0,
+          "title": "Max Request Tokens",
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 600,
+          "maximum": 1800,
+          "minimum": 1,
+          "title": "Timeout S",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model",
+        "provider_identity",
+        "max_total_tokens",
+        "max_request_tokens"
+      ],
+      "title": "Planner",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "checkout": {
+      "title": "Checkout",
+      "type": "string"
+    },
+    "run_root": {
+      "title": "Run Root",
+      "type": "string"
+    },
+    "inputs": {
+      "$ref": "#/$defs/Inputs"
+    },
+    "planner": {
+      "$ref": "#/$defs/Planner"
+    },
+    "allocation": {
+      "$ref": "#/$defs/Allocation"
+    },
+    "retrieval": {
+      "$ref": "#/$defs/DatabaseRetrievalConfig"
+    },
+    "execution": {
+      "$ref": "#/$defs/Execution"
+    }
+  },
+  "required": [
+    "version",
+    "checkout",
+    "run_root",
+    "inputs",
+    "planner",
+    "allocation",
+    "retrieval",
+    "execution"
+  ],
+  "title": "Study",
+  "type": "object"
+}

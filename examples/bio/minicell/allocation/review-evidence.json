@@ -1,0 +1,240 @@
+{
+  "kind": "sanitized_review_evidence",
+  "runtime_commit": "160d2dfb930ca77d3356056069024e0ab0df298f",
+  "validation_document_commit": "2f884769ced2588d93d5d765471cef9b1a8875ca",
+  "engineering_profile": "tool_integration_v1",
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "high",
+  "phenotype": "HALLMARK_NOTCH_SIGNALING",
+  "repeat": 0,
+  "arm": "T",
+  "config_sha256": "9c71b377ccd8487a7c68ab1ce3c90f2c9ba566bb7ebc9289367a7de53d862caa",
+  "input_hashes": {
+    "bank_manifest_sha256": "29db9e9ada4fb9550b7023d88ae429953a6a7accf9edde41780bbf239266e144",
+    "prompt_sha256": "2a5a9d1f0e4d8ac87219a7c4550443f4873c9108e3967f82a9db4fdf1efac6c6",
+    "pilot_selection_sha256": "f47c4046451b245f1e9bfe27452f7296b96d81588aa8f13806291f9b67584e6d",
+    "retrieval_snapshot_sha256": "022e2389e01d5c6ce24a26fefa90c76cdc627b76669ebd74f4ad0f3d4a3c6a39",
+    "acceptance_prompt_sha256": "9154be70d39b240c3a8940b08ced8782c1ed7504e9c4d965e5bebf4f1e5ee434"
+  },
+  "image_digest": "sha256:086a38de1f8d6f9045297c6e1063909a33cb1deb324f7a7edced543730323cb3",
+  "rounds": [
+    {
+      "round": 1,
+      "model_responses": 8,
+      "tools": {
+        "record_experiment_plan": 1,
+        "state_predict": 1,
+        "response_matrix_inspect": 1,
+        "differential_expression": 1,
+        "bio_database_retrieve": 3,
+        "record_experiment_interpretation": 1
+      },
+      "rejected": 2
+    },
+    {
+      "round": 2,
+      "model_responses": 3,
+      "tools": {
+        "record_experiment_plan": 1,
+        "state_predict": 1,
+        "record_experiment_interpretation": 1
+      },
+      "rejected": 0
+    },
+    {
+      "round": 3,
+      "model_responses": 3,
+      "tools": {
+        "record_experiment_plan": 1,
+        "state_predict": 1,
+        "record_experiment_interpretation": 1
+      },
+      "rejected": 0
+    },
+    {
+      "round": 4,
+      "model_responses": 3,
+      "tools": {
+        "record_experiment_plan": 1,
+        "state_predict": 1,
+        "record_experiment_interpretation": 1
+      },
+      "rejected": 0
+    },
+    {
+      "round": 5,
+      "model_responses": 3,
+      "tools": {
+        "record_experiment_plan": 1,
+        "state_predict": 1,
+        "record_experiment_interpretation": 1
+      },
+      "rejected": 0
+    },
+    {
+      "round": 6,
+      "model_responses": 3,
+      "tools": {
+        "record_experiment_plan": 1,
+        "state_predict": 1,
+        "record_experiment_interpretation": 1
+      },
+      "rejected": 0
+    },
+    {
+      "round": 7,
+      "model_responses": 3,
+      "tools": {
+        "record_experiment_plan": 1,
+        "state_predict": 1,
+        "record_experiment_interpretation": 1
+      },
+      "rejected": 0
+    },
+    {
+      "round": 8,
+      "model_responses": 3,
+      "tools": {
+        "record_experiment_plan": 1,
+        "state_predict": 1,
+        "record_experiment_interpretation": 1
+      },
+      "rejected": 0
+    },
+    {
+      "round": 9,
+      "model_responses": 3,
+      "tools": {
+        "record_experiment_plan": 1,
+        "state_predict": 1,
+        "record_experiment_interpretation": 1
+      },
+      "rejected": 0
+    },
+    {
+      "round": 10,
+      "model_responses": 3,
+      "tools": {
+        "record_experiment_plan": 1,
+        "state_predict": 1,
+        "record_experiment_interpretation": 1
+      },
+      "rejected": 0
+    }
+  ],
+  "logical_state_calls": 11,
+  "logical_candidate_cells": 1200,
+  "provider_usage": {
+    "known_tokens": 1242269,
+    "unknown_attempts": 0,
+    "unknown_reserved_tokens": 0,
+    "charged_tokens": 1242269,
+    "limit": 2500000
+  },
+  "model_successes": 35,
+  "provider_failures": 0,
+  "model_retries": 0,
+  "tools": {
+    "state_predict": 11,
+    "record_experiment_plan": 10,
+    "response_matrix_inspect": 1,
+    "differential_expression": 1,
+    "bio_database_retrieve": 3,
+    "record_experiment_interpretation": 10
+  },
+  "tool_rejections": {
+    "bio_database_retrieve": 2
+  },
+  "successful_required_coverage": {
+    "response_matrix_inspect": 1,
+    "differential_expression": 1,
+    "bio_database_retrieve": 1
+  },
+  "integrity": {
+    "sealed_reentry_unchanged": true,
+    "episode_files": 239,
+    "sealed_files": 236,
+    "artifact_refs": 57,
+    "raw_streams": 35,
+    "mapper_max_abs_diff": 1.0842021724855044e-19,
+    "score_candidates": 100
+  },
+  "local_integrity": {
+    "status": "passed",
+    "archive_sha256": "517955fd37b5d6d17ec65b0d8134deace5e49d174bfeab27c027706915239d8e",
+    "verified_file_hashes": 484,
+    "local_remote_provider_responses_equal": 35,
+    "local_remote_raw_streams_equal": 35,
+    "known_tokens": 1242269,
+    "unknown_attempts": 0,
+    "helper_hashes_unchanged": 5
+  },
+  "archive": {
+    "files": 485,
+    "bytes": 106270099,
+    "sha256": "517955fd37b5d6d17ec65b0d8134deace5e49d174bfeab27c027706915239d8e",
+    "includes_episode_artifact_blobs": true,
+    "includes_original_sse": true,
+    "includes_credentials": false
+  },
+  "logs": {
+    "final-native-tests.log": {
+      "sha256": "7e47c92b0eccd6211ce070990cd789da9d9dec482cbf760fee669b41849fd665",
+      "result": "39 passed"
+    },
+    "regression.log": {
+      "sha256": "a168fa12e43a59fdf8860cce9a05853e693d3ec756e20bf998606cd19be20e4c",
+      "result": "426 passed, 7 skipped; prior to final refinements"
+    }
+  },
+  "planned_indices": {
+    "pilot": {
+      "new_tasks": 60,
+      "by_arm": {
+        "F": 15,
+        "G": 15,
+        "A": 15,
+        "T": 15
+      },
+      "canonical_tasks_sha256": "ba79257b6aba9e878ec79603caf8ac281ae28055ee81ce6fb346292cc45d35fe",
+      "executed": false
+    },
+    "main": {
+      "new_tasks": 600,
+      "by_arm": {
+        "F": 150,
+        "G": 150,
+        "A": 150,
+        "T": 150
+      },
+      "canonical_tasks_sha256": "8f8d3ce882b8be7d2c6a3bbb39f9816378578b7c99d066d40d3cc37ae8d316dc",
+      "executed": false
+    },
+    "ablation": {
+      "new_tasks": 300,
+      "by_arm": {
+        "A_analysis": 150,
+        "A_database": 150
+      },
+      "canonical_tasks_sha256": "925781318ad5050934b751b3b5099c64d4e9b7adac96e8b5e9a2229ed71999ce",
+      "executed": false
+    }
+  },
+  "pilot_hallmarks": [
+    "HALLMARK_NOTCH_SIGNALING",
+    "HALLMARK_HYPOXIA",
+    "HALLMARK_ANDROGEN_RESPONSE",
+    "HALLMARK_CHOLESTEROL_HOMEOSTASIS",
+    "HALLMARK_MYC_TARGETS_V1"
+  ],
+  "pilot_admission": {
+    "owner_review": "approved",
+    "max_total_tokens": 40000000,
+    "started": false,
+    "provider_hard_billing_cap": false
+  },
+  "test_labels_read": false,
+  "new_gpu_calls": 0,
+  "raw_evidence_published": false,
+  "coworker_access_verified_in_this_review": false
+}

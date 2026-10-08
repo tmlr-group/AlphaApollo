@@ -1,0 +1,14 @@
+# Fast first pass: 5 Hallmarks x 1 repeat x 2 arms = 10 planned tasks.
+# The K562 gene partitions match test-subset.yaml exactly.
+schema_version: 1
+split_seed: 42
+cell_contexts: [k562]
+dev_one_in: 7
+test_genes_per_cell: 100
+hallmarks:
+  - HALLMARK_TNFA_SIGNALING_VIA_NFKB
+  - HALLMARK_HYPOXIA
+  - HALLMARK_CHOLESTEROL_HOMEOSTASIS
+  - HALLMARK_G2M_CHECKPOINT
+  - HALLMARK_UNFOLDED_PROTEIN_RESPONSE
+repeats: 1

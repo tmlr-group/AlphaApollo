@@ -1,0 +1,156 @@
+{
+  "stId": "R-HSA-111448",
+  "displayName": "Activation of NOXA and translocation to mitochondria",
+  "summation": [
+    {
+      "dbId": 213095,
+      "displayName": "NOXA is transactivated in a p53-dependent manner and by E2F1...",
+      "text": "NOXA is transactivated in a p53-dependent manner and by E2F1. Activated NOXA is translocated to mitochondria.",
+      "className": "Summation",
+      "schemaClass": "Summation"
+    }
+  ],
+  "hasEvent": [
+    {
+      "dbId": 4331331,
+      "displayName": "TP53 binds the PMAIP1 (NOXA) promoter",
+      "stId": "R-HSA-4331331",
+      "stIdVersion": "R-HSA-4331331.6",
+      "isInDisease": false,
+      "isInferred": false,
+      "maxDepth": 1,
+      "name": [
+        "TP53 binds the PMAIP1 (NOXA) promoter"
+      ],
+      "releaseDate": "2016-03-23",
+      "speciesName": "Homo sapiens",
+      "eventOf": [
+        111448
+      ],
+      "category": "binding",
+      "className": "Reaction",
+      "schemaClass": "Reaction"
+    },
+    {
+      "dbId": 140214,
+      "displayName": "TP53 stimulates PMAIP1 (NOXA) expression",
+      "stId": "R-HSA-140214",
+      "stIdVersion": "R-HSA-140214.6",
+      "isInDisease": false,
+      "isInferred": false,
+      "maxDepth": 1,
+      "name": [
+        "TP53 stimulates PMAIP1 (NOXA) expression"
+      ],
+      "releaseDate": "2004-10-27",
+      "speciesName": "Homo sapiens",
+      "eventOf": [
+        111448
+      ],
+      "category": "omitted",
+      "className": "Reaction",
+      "schemaClass": "BlackBoxEvent"
+    },
+    {
+      "dbId": 4331327,
+      "displayName": "E2F1 binds PMAIP1 (NOXA) promoter",
+      "stId": "R-HSA-4331327",
+      "stIdVersion": "R-HSA-4331327.3",
+      "isInDisease": false,
+      "isInferred": false,
+      "maxDepth": 1,
+      "name": [
+        "E2F1 binds PMAIP1 (NOXA) promoter"
+      ],
+      "releaseDate": "2013-09-18",
+      "speciesName": "Homo sapiens",
+      "eventOf": [
+        111448
+      ],
+      "category": "binding",
+      "className": "Reaction",
+      "schemaClass": "Reaction"
+    },
+    {
+      "dbId": 140217,
+      "displayName": "Transactivation of PMAIP1 (NOXA) by E2F1",
+      "stId": "R-HSA-140217",
+      "stIdVersion": "R-HSA-140217.4",
+      "isInDisease": false,
+      "isInferred": false,
+      "maxDepth": 1,
+      "name": [
+        "Transactivation of PMAIP1 (NOXA) by E2F1"
+      ],
+      "releaseDate": "2004-10-27",
+      "speciesName": "Homo sapiens",
+      "eventOf": [
+        111448
+      ],
+      "category": "omitted",
+      "className": "Reaction",
+      "schemaClass": "BlackBoxEvent"
+    },
+    {
+      "dbId": 140216,
+      "displayName": "Translocation of PMAIP1 (NOXA) to mitochondria",
+      "stId": "R-HSA-140216",
+      "stIdVersion": "R-HSA-140216.4",
+      "isInDisease": false,
+      "isInferred": false,
+      "maxDepth": 1,
+      "name": [
+        "Translocation of PMAIP1 (NOXA) to mitochondria"
+      ],
+      "releaseDate": "2004-10-27",
+      "speciesName": "Homo sapiens",
+      "eventOf": [
+        111448
+      ],
+      "category": "transition",
+      "className": "Reaction",
+      "schemaClass": "Reaction"
+    }
+  ],
+  "literatureReference": [
+    {
+      "dbId": 140442,
+      "displayName": "Apoptotic signaling pathways induced by nitric oxide in human lymphoblastoid cells expressing wild-type or mutant p53",
+      "title": "Apoptotic signaling pathways induced by nitric oxide in human lymphoblastoid cells expressing wild-type or mutant p53",
+      "journal": "Cancer Res",
+      "pages": "3022-9",
+      "pubMedIdentifier": 15126337,
+      "volume": 64,
+      "year": 2004,
+      "url": "http://www.ncbi.nlm.nih.gov/pubmed/15126337",
+      "className": "LiteratureReference",
+      "schemaClass": "LiteratureReference"
+    },
+    {
+      "dbId": 141113,
+      "displayName": "Up-regulation of Bcl-2 homology 3 (BH3)-only proteins by E2F1 mediates apoptosis",
+      "title": "Up-regulation of Bcl-2 homology 3 (BH3)-only proteins by E2F1 mediates apoptosis",
+      "journal": "J Biol Chem",
+      "pages": "8627-34",
+      "pubMedIdentifier": 14684737,
+      "volume": 279,
+      "year": 2004,
+      "url": "http://www.ncbi.nlm.nih.gov/pubmed/14684737",
+      "className": "LiteratureReference",
+      "schemaClass": "LiteratureReference"
+    }
+  ],
+  "compartment": [
+    {
+      "dbId": 70101,
+      "displayName": "cytosol",
+      "accession": "0005829",
+      "databaseName": "GO",
+      "definition": "The part of the cytoplasm that does not contain organelles but which does contain other particulate matter, such as protein complexes.",
+      "name": "cytosol",
+      "url": "https://www.ebi.ac.uk/QuickGO/term/GO:0005829",
+      "className": "Compartment",
+      "schemaClass": "Compartment"
+    }
+  ]
+}

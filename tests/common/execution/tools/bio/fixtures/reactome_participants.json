@@ -1,0 +1,168 @@
+[
+  {
+    "peDbId": 3222171,
+    "displayName": "p-S15,S20-TP53 Tetramer [nucleoplasm]",
+    "schemaClass": "Complex",
+    "refEntities": [
+      {
+        "dbId": 69487,
+        "stId": "uniprot:P04637",
+        "identifier": "P04637",
+        "schemaClass": "ReferenceGeneProduct",
+        "displayName": "UniProt:P04637 TP53",
+        "icon": "EntityWithAccessionedSequence",
+        "url": "http://purl.uniprot.org/uniprot/P04637"
+      }
+    ]
+  },
+  {
+    "peDbId": 4331342,
+    "displayName": "PMAIP1 Gene [nucleoplasm]",
+    "schemaClass": "EntityWithAccessionedSequence",
+    "refEntities": [
+      {
+        "dbId": 4331344,
+        "stId": "ensembl:ENSG00000141682",
+        "identifier": "ENSG00000141682",
+        "schemaClass": "ReferenceDNASequence",
+        "displayName": "ENSEMBL:ENSG00000141682 PMAIP1",
+        "icon": "EntityWithAccessionedSequence",
+        "url": "https://www.ensembl.org/id/ENSG00000141682"
+      }
+    ]
+  },
+  {
+    "peDbId": 4331332,
+    "displayName": "p-S15,S20-TP53 Tetramer:PMAIP1 Gene [nucleoplasm]",
+    "schemaClass": "Complex",
+    "refEntities": [
+      {
+        "dbId": 69487,
+        "stId": "uniprot:P04637",
+        "identifier": "P04637",
+        "schemaClass": "ReferenceGeneProduct",
+        "displayName": "UniProt:P04637 TP53",
+        "icon": "EntityWithAccessionedSequence",
+        "url": "http://purl.uniprot.org/uniprot/P04637"
+      },
+      {
+        "dbId": 4331344,
+        "stId": "ensembl:ENSG00000141682",
+        "identifier": "ENSG00000141682",
+        "schemaClass": "ReferenceDNASequence",
+        "displayName": "ENSEMBL:ENSG00000141682 PMAIP1",
+        "icon": "EntityWithAccessionedSequence",
+        "url": "https://www.ensembl.org/id/ENSG00000141682"
+      }
+    ]
+  },
+  {
+    "peDbId": 140215,
+    "displayName": "PMAIP1 [cytosol]",
+    "schemaClass": "EntityWithAccessionedSequence",
+    "refEntities": [
+      {
+        "dbId": 50170,
+        "stId": "uniprot:Q13794",
+        "identifier": "Q13794",
+        "schemaClass": "ReferenceGeneProduct",
+        "displayName": "UniProt:Q13794 PMAIP1",
+        "icon": "EntityWithAccessionedSequence",
+        "url": "http://purl.uniprot.org/uniprot/Q13794"
+      }
+    ]
+  },
+  {
+    "peDbId": 140218,
+    "displayName": "PMAIP1 [mitochondrial outer membrane]",
+    "schemaClass": "EntityWithAccessionedSequence",
+    "refEntities": [
+      {
+        "dbId": 50170,
+        "stId": "uniprot:Q13794",
+        "identifier": "Q13794",
+        "schemaClass": "ReferenceGeneProduct",
+        "displayName": "UniProt:Q13794 PMAIP1",
+        "icon": "EntityWithAccessionedSequence",
+        "url": "http://purl.uniprot.org/uniprot/Q13794"
+      }
+    ]
+  },
+  {
+    "peDbId": 4331338,
+    "displayName": "E2F1:TFDP1:PMAIP1 Gene [nucleoplasm]",
+    "schemaClass": "Complex",
+    "refEntities": [
+      {
+        "dbId": 4331344,
+        "stId": "ensembl:ENSG00000141682",
+        "identifier": "ENSG00000141682",
+        "schemaClass": "ReferenceDNASequence",
+        "displayName": "ENSEMBL:ENSG00000141682 PMAIP1",
+        "icon": "EntityWithAccessionedSequence",
+        "url": "https://www.ensembl.org/id/ENSG00000141682"
+      },
+      {
+        "dbId": 89561,
+        "stId": "uniprot:Q01094",
+        "identifier": "Q01094",
+        "schemaClass": "ReferenceGeneProduct",
+        "displayName": "UniProt:Q01094 E2F1",
+        "icon": "EntityWithAccessionedSequence",
+        "url": "http://purl.uniprot.org/uniprot/Q01094"
+      },
+      {
+        "dbId": 103195,
+        "stId": "uniprot:Q14188",
+        "identifier": "Q14188",
+        "schemaClass": "ReferenceGeneProduct",
+        "displayName": "UniProt:Q14188 TFDP2",
+        "icon": "EntityWithAccessionedSequence",
+        "url": "http://purl.uniprot.org/uniprot/Q14188"
+      },
+      {
+        "dbId": 103193,
+        "stId": "uniprot:Q14186",
+        "identifier": "Q14186",
+        "schemaClass": "ReferenceGeneProduct",
+        "displayName": "UniProt:Q14186 TFDP1",
+        "icon": "EntityWithAccessionedSequence",
+        "url": "http://purl.uniprot.org/uniprot/Q14186"
+      }
+    ]
+  },
+  {
+    "peDbId": 68653,
+    "displayName": "E2F1:TFDP1,TFDP2 [nucleoplasm]",
+    "schemaClass": "Complex",
+    "refEntities": [
+      {
+        "dbId": 89561,
+        "stId": "uniprot:Q01094",
+        "identifier": "Q01094",
+        "schemaClass": "ReferenceGeneProduct",
+        "displayName": "UniProt:Q01094 E2F1",
+        "icon": "EntityWithAccessionedSequence",
+        "url": "http://purl.uniprot.org/uniprot/Q01094"
+      },
+      {
+        "dbId": 103195,
+        "stId": "uniprot:Q14188",
+        "identifier": "Q14188",
+        "schemaClass": "ReferenceGeneProduct",
+        "displayName": "UniProt:Q14188 TFDP2",
+        "icon": "EntityWithAccessionedSequence",
+        "url": "http://purl.uniprot.org/uniprot/Q14188"
+      },
+      {
+        "dbId": 103193,
+        "stId": "uniprot:Q14186",
+        "identifier": "Q14186",
+        "schemaClass": "ReferenceGeneProduct",
+        "displayName": "UniProt:Q14186 TFDP1",
+        "icon": "EntityWithAccessionedSequence",
+        "url": "http://purl.uniprot.org/uniprot/Q14186"
+      }
+    ]
+  }
+]

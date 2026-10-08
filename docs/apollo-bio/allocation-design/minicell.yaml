@@ -1,0 +1,105 @@
+# Design specification only; common_spec is a reference, not a Hydra include.
+spec_version: 1
+status: draft_for_revision
+launch_enabled: false
+common_spec: common.yaml
+study_id: minicell_state_allocation_v1
+interpretation: exploratory_existing_test_results_seen
+
+data:
+  dataset: replogle_k562_essential_full
+  split_seed: 1
+  candidate_count: 100
+  phenotype_count: 50
+  basal_control_count: 64
+  state_input_gene_count: 2000
+  mapper_train_perturbation_count: 60
+  mapper_gene_count: 1694
+  readout: frozen_native_train_ridge_alpha_10
+  candidate_index_sha256: null
+  phenotype_index_sha256: null
+
+execution:
+  mode: null  # Ruiqiu chooses purchased_block_replay or live_state after P1 audit.
+  prediction_bank_manifest_sha256: null
+  bank_rng_groups: 3
+  bank_prefixes_per_group: 11
+  bank_block_count: 3300
+  repeat_ids: [0, 1, 2]
+  repeat_to_bank_rng_group: null
+  proposed_live_seed_bases: [42, 142, 242]
+  proposed_live_seed_rule: seed_base_plus_state_round_index_0_through_10
+  live_candidate_append_pairing_receipt_sha256: null  # Round seeds alone do not establish paired blocks.
+  paired_block_key: [candidate_id, rng_group, purchased_append_index]
+  future_blocks_access: coordinator_only
+  shared_scout: permitted_with_separate_per_arm_logical_charge
+  actual_gpu_work: report_separately_from_logical_state_calls
+
+budget:  # Proposed; must be confirmed before lock.
+  scout_cells_per_candidate: 8
+  allocation_rounds: 10
+  candidates_per_allocation: 5
+  cells_per_selected_candidate: 8
+  unique_candidates_within_allocation: true
+  revisits_across_allocations: true
+  total_state_calls_including_scout: 11
+  incomplete_task: retain_actual_charges_stop_without_padding_calls
+  total_candidate_cells: 1200
+  max_cells_per_candidate: 88
+  tool_attempt_budget_ref: common.yaml#protocol.max_tool_calls_per_inference
+
+arms:
+  F:
+    allocation: scout_top_first
+    selected_count: 5
+    llm: false
+  G:
+    allocation: current_cumulative_phenotype_top_first
+    selected_count: 5
+    llm: false
+  A:
+    allocation: agent_directed
+    llm: true
+    tool_grant: [state_predict, artifact_get, response_analyze, effect_to_hit_rank]
+  T:
+    allocation: agent_directed
+    llm: true
+    tool_grant_ref: tool-ablation.yaml#grants.combined
+  shared:
+    final_scores: same_frozen_mapper_on_each_arms_purchased_cells
+    deterministic_tie_break: canonical_candidate_order
+    llm_setting_ref: common.yaml#identities.planner
+    record_tools_ref: common.yaml#protocol.record_tools
+
+pilot:
+  pipeline: P3
+  phenotype_ids: null  # Exactly five real IDs, selected using TRAIN only.
+  phenotype_selection_evidence_sha256: null
+  expected_phenotype_count: 5
+  arms: [F, G, A, T]
+  expected_method_task_records: 60
+  open_protected_test_scores: false
+  reuse_in_main: only_if_full_setting_identity_matches
+
+main:
+  pipeline: P4
+  phenotypes: all_frozen_50
+  arms: [F, G, A, T]
+  expected_method_task_records: 600
+  pairs_per_arm_repeat: 5000
+  candidate_cells_logical_total: 720000
+  state_calls_logical_total: 6600
+  agent_rounds_total: 3000
+  planned_contrasts: [G_minus_F, A_minus_G, T_minus_A]
+  gate: P3_execution_and_isolation_pass
+
+resources:
+  compute_host_or_slurm_partition: null
+  gpu_type: A100
+  requested_gpu_count: null
+  max_gpu_hours: null
+  max_provider_cost: null
+  concurrent_agent_tasks: null  # Retrieval throttle must stay shared within its deployment.
+
+outputs:
+  required: [resolved_method_manifest, task_receipts, allocation_ledger, trajectory_index, sealed_predictions, isolated_grading, paired_contrasts, costs, failures]

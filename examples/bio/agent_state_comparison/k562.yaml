@@ -1,0 +1,66 @@
+# 完整推理实验：给定细胞系和 Hallmark，对完整 TEST 扰动候选排序。
+# YAML 由本目录 run_experiment.py 读取；不要传给旧 allocation CLI。
+# 所有运行资产的路径与摘要放在独立 runtime.yaml，不把机器路径写入实验定义。
+schema_version: 2
+experiment_id: pr601-k562-official-split1
+dataset:
+  cells: [K562]
+  official_split: 1         # 导入官方 split 1；不随机拆单细胞或 sgRNA。
+  hallmarks: all_frozen_50  # 50 个生物过程排序任务全部保留。
+  candidates: full_frozen_index # 不删基因；候选数以 Ready freeze 为准。
+  repeat_seed: 42          # 计算重复标识，不是重做生物数据分区。
+methods: [agent_only, agent_state] # 两种方法，不增加消融。
+agent:
+  model: REPLACE_WITH_MODEL_ID # 填 API 供应商实际支持工具调用的模型 ID。
+  output_token_field: max_tokens # 如接口要求，可改为 max_completion_tokens。
+  request_options: {}        # 可选供应商参数；默认不发送 thinking/reasoning_effort。
+  max_episode_tokens: 120000 # 输入+输出的累计 usage；重复上下文也计费。
+  max_request_tokens: 60000  # 每次 API 请求的输入+输出预算。
+  max_output_tokens: 16384   # 留出完整约 500 基因的最终 JSON 和模型输出容量。
+  max_llm_requests: 51       # 模型请求总上限；一条回复可请求多个独立工具。
+  timeout_seconds: 600       # 超时不自动重试；inflight 预留留在本地记录。
+  train_examples: 20         # 每 Hallmark 公开 TRAIN 示例，按基因名确定性选择。
+execution:
+  episode_workers: 4        # 独立会话可并发，每会话使用自己的 artifacts/ledger。
+  llm_max_inflight: 4        # 最多四个在途 API 请求。
+  state_max_inflight_per_gpu: 1 # GPU 容器串行；四个 LLM worker 不等于四倍 GPU 吞吐。
+  parallel_tool_calls: false # 后端逐个执行；允许模型在一条回复中请求多个独立工具。
+tools:
+  max_attempts: 50           # 两种方法相同；达到上限后只接受最终输出。
+  count_failures_and_cache_hits: true # 失败、拒绝、缓存命中都消耗一次尝试。
+  max_observation_bytes: 1048576 # 工具输出上限；过大输出报错，不默默截断科学结果。
+  analysis_top_n: 5        # DE/enrichment 显式请求 top_n<=5；DE只保留这些行，富集使用保留行。
+  common:                   # 两种方法使用同样的工具和公共 TRAIN artifacts。
+    - artifact_get
+    - bio_database_retrieve
+    - response_matrix_inspect
+    - feature_lookup
+    - anndata_qc
+    - differential_expression
+    - pathway_enrich
+  state_extra: [state_predict, response_analyze, effect_to_hit_rank] # STATE 推理、摘要与完整排序。
+state:
+  train: false              # 只加载已审核的 checkpoint；不训练 STATE。
+  basal_cells: 64           # 同细胞系的真实 non-targeting controls。
+  controls_per_call: 64     # 每次预测保留配对对照，验证来源和表达轴。
+  scout_cells_per_candidate: 8 # coordinator 对全部 N 候选的初始 scout。
+  append_rounds: 10         # 最多十次 Agent 发起的追加反馈。
+  append_candidates: 5     # 每次最多五个扰动，每个生成八个细胞。
+  append_cells_per_candidate: 8
+  readout: frozen_existing_head # 冻结 TRAIN-only readout 转成目标 Hallmark 效果。
+  refit: false             # 不拟合 readout；不拿全基因平均变化代替 Hallmark 分数。
+  cache: disabled          # 此版本真实调用 GPU；不实现或承诺缓存加速。
+  # scout 不计入 Agent 50 次工具，但计入 STATE ledger。
+  # 最多 11 次 STATE、8*N+400 个目标细胞；追加十次占用 50 次工具中的十次。
+database:
+  mode: replay             # 在准备阶段获取公共证据；episode 内不访问数据库网络。
+  sources: [pubmed, opentargets, string, uniprot, reactome, go, hpa]
+  max_candidates: 20       # 一次查询最多二十候选；仍算一次 Agent 工具尝试。
+  max_records: 5           # 每个候选、每个来源最多五条；快照必须覆盖这些精确查询。
+  allow_live_fallback: false # cache miss 不能偷偷回退到 live。
+  # KEGG 未启用。实测覆盖的是 Reactome/GO/HPA，其他四源需准备并验收。
+evaluation:
+  budget_fraction: 0.05     # 官方 Recall@5% budget。
+  fdr_target: 0.20          # 官方 Recall@20% FDR。
+  online_calls: 0           # Agent 没有 benchmark_validate；不查询 TEST 反馈。
+  grade_after_all_predictions_lock: true # 两方法、全 Hallmark、全候选齐全才评分。
