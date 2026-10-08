@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
+from xml.etree import ElementTree
 
 from .functional_sources import (
     FUNCTIONAL_ENDPOINTS,
@@ -33,6 +35,29 @@ def _require(condition: bool) -> None:
         raise RetrievalUnavailable("invalid_provider_response")
 
 
+def _pubmed_abstracts(text: str, identifiers: list[str]) -> dict[str, str | None]:
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError as error:
+        raise RetrievalUnavailable("invalid_provider_response") from error
+    _require(root.tag == "PubmedArticleSet")
+    abstracts = {}
+    for tag, path in (("PubmedArticle", "MedlineCitation"), ("PubmedBookArticle", "BookDocument")):
+        for article in root.findall(tag):
+            identifier = article.findtext(f"{path}/PMID")
+            _require(identifier in identifiers and identifier not in abstracts)
+            prefix = f"{path}/Article" if tag == "PubmedArticle" else path
+            sections = []
+            for section in article.findall(f"{prefix}/Abstract/AbstractText"):
+                value = "".join(section.itertext()).strip()
+                label = section.get("Label")
+                if value:
+                    sections.append(f"{label}: {value}" if label else value)
+            abstracts[identifier] = "\n".join(sections) or None
+    _require(set(abstracts) == set(identifiers))
+    return abstracts
+
+
 def query_database(
     client: RetrievalHttpClient,
     source: str,
@@ -48,7 +73,9 @@ def query_database(
     """Return cited rows plus request provenance; identifiers never become arbitrary queries."""
     receipts: list[dict[str, Any]] = []
 
-    def fetch(url, *, params=None, body=None, validate, not_found_is_empty=False):
+    def fetch(
+        url, *, params=None, body=None, validate, not_found_is_empty=False, response_format="json"
+    ):
         response = client.request(
             source,
             url,
@@ -58,6 +85,7 @@ def query_database(
             refresh=refresh,
             validate=validate,
             not_found_is_empty=not_found_is_empty,
+            response_format=response_format,
         )
         receipts.append(
             {
@@ -152,7 +180,7 @@ def query_database(
             params={"db": "pubmed", "id": ",".join(ids), "retmode": "json", **credentials},
             validate=validate_summary,
         )["result"]
-        return [
+        rows = [
             {
                 "id": identifier,
                 "title": summaries[identifier]["title"],
@@ -160,7 +188,26 @@ def query_database(
                 "publication_date": summaries[identifier].get("pubdate"),
             }
             for identifier in ids
-        ], receipts
+        ]
+        try:
+            text = fetch(
+                ENDPOINTS[source] + "efetch.fcgi",
+                params={"db": "pubmed", "id": ",".join(ids), "retmode": "xml", **credentials},
+                response_format="text",
+                validate=lambda text: _pubmed_abstracts(text, ids),
+            )
+            abstracts = _pubmed_abstracts(text, ids)
+            for row in rows:
+                row.update(
+                    abstract=abstracts[row["id"]],
+                    abstract_status="available" if abstracts[row["id"]] else "not_provided",
+                )
+        except RetrievalUnavailable as error:
+            for row in rows:
+                row.update(abstract=None, abstract_status="unavailable", abstract_error=str(error))
+                if error.details:
+                    row["abstract_error_details"] = error.details
+        return rows, receipts
 
     if source == "uniprot":
 
@@ -168,6 +215,14 @@ def query_database(
             _require(isinstance(value, dict) and isinstance(value.get("results"), list))
             for row in value["results"]:
                 _require(isinstance(row, dict) and isinstance(row.get("primaryAccession"), str))
+                comments = row.get("comments", [])
+                _require(isinstance(comments, list))
+                for comment in comments:
+                    _require(isinstance(comment, dict))
+                    if comment.get("commentType") == "FUNCTION":
+                        _require(isinstance(comment.get("texts", []), list))
+                        for text in comment.get("texts", []):
+                            _require(isinstance(text, dict) and isinstance(text.get("value"), str))
                 references = row.get("uniProtKBCrossReferences", [])
                 _require(isinstance(references, list))
                 for reference in references:
@@ -196,6 +251,17 @@ def query_database(
                 "genes": row.get("genes", []),
                 "organism": row.get("organism", {}),
                 "cross_references": row.get("uniProtKBCrossReferences", []),
+                "function": [
+                    text
+                    for comment in row.get("comments", [])
+                    if comment.get("commentType") == "FUNCTION"
+                    for text in comment.get("texts", [])
+                ],
+                "subcellular_location": [
+                    comment
+                    for comment in row.get("comments", [])
+                    if comment.get("commentType") == "SUBCELLULAR LOCATION"
+                ],
             }
             for row in data["results"]
         ], receipts
@@ -230,6 +296,8 @@ def query_database(
                     and isinstance(row.get("stringId_B"), str)
                     and isinstance(row.get("score"), (int, float))
                 )
+                for field in ("preferredName_A", "preferredName_B"):
+                    _require(row.get(field) is None or isinstance(row[field], str))
 
         network = fetch(
             ENDPOINTS[source] + "interaction_partners",
@@ -241,8 +309,70 @@ def query_database(
             },
             validate=validate_network,
         )
+        proteins = {}
+
+        def protein_context(symbol):
+            if symbol in proteins:
+                return proteins[symbol]
+            context = {"symbol": symbol}
+            try:
+                if not isinstance(symbol, str) or not re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", symbol
+                ):
+                    raise RetrievalUnavailable("missing_or_invalid_partner_gene_symbol")
+                profiles, profile_receipts = query_database(
+                    client,
+                    "uniprot",
+                    symbol,
+                    species=species,
+                    limit=1,
+                    rate=min(rate, RATE_CEILINGS["uniprot"]),
+                    refresh=refresh,
+                    reviewed_only=True,
+                )
+                receipts.extend(profile_receipts)
+                if not profiles:
+                    profiles, profile_receipts = query_database(
+                        client,
+                        "uniprot",
+                        symbol,
+                        species=species,
+                        limit=1,
+                        rate=min(rate, RATE_CEILINGS["uniprot"]),
+                        refresh=refresh,
+                    )
+                    receipts.extend(profile_receipts)
+                if profiles:
+                    context.update(
+                        status="matched",
+                        **{
+                            key: profiles[0][key]
+                            for key in (
+                                "id",
+                                "url",
+                                "protein",
+                                "genes",
+                                "function",
+                                "subcellular_location",
+                            )
+                        },
+                    )
+                else:
+                    context["status"] = "no_match"
+            except RetrievalUnavailable as error:
+                context.update(status="unavailable", error=str(error))
+                if error.details:
+                    context["error_details"] = error.details
+            proteins[symbol] = context
+            return context
+
         return [
-            {**row, "url": f"https://string-db.org/network/{mapped[0]['stringId']}"}
+            {
+                **row,
+                "url": f"https://string-db.org/network/{mapped[0]['stringId']}",
+                "protein_a": protein_context(row.get("preferredName_A")),
+                "protein_b": protein_context(row.get("preferredName_B")),
+            }
             for row in network[:limit]
         ], receipts
 

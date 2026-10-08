@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import fcntl
+import gzip
 import hashlib
+import io
 import json
 import random
+import socket
 import sqlite3
+import ssl
 import time
+import zlib
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Literal
 from urllib.error import HTTPError, URLError
@@ -20,6 +26,10 @@ from urllib.request import Request, urlopen
 
 class RetrievalUnavailable(RuntimeError):
     """A provider failure, distinct from a successful query with no matches."""
+
+    def __init__(self, message: str, *, details: dict | None = None) -> None:
+        super().__init__(message)
+        self.details = details
 
 
 class RetrievalHttpClient:
@@ -111,12 +121,15 @@ class RetrievalHttpClient:
                 data=encoded,
                 headers={
                     "User-Agent": "AlphaApollo-Bio/1.0",
+                    "Accept-Encoding": "gzip",
                     "Accept": "application/json" if response_format == "json" else "text/plain",
                     **({"Content-Type": "application/json"} if encoded else {}),
                 },
             )
             for attempt in range(1, self.max_attempts + 1):
                 self._wait(source, requests_per_second)
+                stage = "connect"
+                details = None
                 try:
                     try:
                         response = self.opener(request, timeout=self.timeout_s)
@@ -125,10 +138,23 @@ class RetrievalHttpClient:
                             raise
                         response = error
                     with response:
+                        stage = "read"
                         status = getattr(response, "status", 200)
                         data = response.read(4 * 1024 * 1024 + 1)
                         if len(data) > 4 * 1024 * 1024:
                             raise RetrievalUnavailable("response_too_large")
+                        wire_digest = hashlib.sha256(data).hexdigest()
+                        # UniProt can gzip the export inside HTTP gzip; both layers are bounded.
+                        for _ in range(2):
+                            if not data.startswith(b"\x1f\x8b"):
+                                break
+                            try:
+                                with gzip.GzipFile(fileobj=io.BytesIO(data)) as compressed:
+                                    data = compressed.read(4 * 1024 * 1024 + 1)
+                            except (OSError, EOFError, zlib.error) as error:
+                                raise RetrievalUnavailable("invalid_compressed_response") from error
+                            if len(data) > 4 * 1024 * 1024:
+                                raise RetrievalUnavailable("response_too_large")
                         try:
                             raw = data.decode("utf-8")
                             payload = (
@@ -148,6 +174,7 @@ class RetrievalHttpClient:
                             "retrieved_at": time.time(),
                             "request_sha256": key,
                             "response_sha256": hashlib.sha256(data).hexdigest(),
+                            "wire_response_sha256": wire_digest,
                             "release": response.headers.get("X-UniProt-Release"),
                             "last_modified": response.headers.get("Last-Modified"),
                         }
@@ -162,13 +189,26 @@ class RetrievalHttpClient:
                         raise RetrievalUnavailable(f"http_{error.code}") from None
                     delay = self._retry_after(error.headers.get("Retry-After"))
                     code = f"http_{error.code}"
-                except (URLError, TimeoutError, ConnectionError, OSError):
+                except (URLError, TimeoutError, ConnectionError, OSError, HTTPException) as error:
                     delay = 0
                     code = "network_error"
+                    reason = error.reason if isinstance(error, URLError) else error
+                    kind = (
+                        "timeout"
+                        if isinstance(reason, TimeoutError)
+                        else "dns_error"
+                        if isinstance(reason, socket.gaierror)
+                        else "tls_error"
+                        if isinstance(reason, ssl.SSLError)
+                        else "incomplete_response"
+                        if isinstance(reason, HTTPException)
+                        else "connection_error"
+                    )
+                    details = {"kind": kind, "stage": stage, "attempts": attempt}
                 delay = max(delay, min(2 ** (attempt - 1), 8) + random.uniform(0, 0.25))
                 self._defer(source, delay)
                 if attempt == self.max_attempts or delay > self.max_retry_delay_s:
-                    raise RetrievalUnavailable(code)
+                    raise RetrievalUnavailable(code, details=details)
         raise AssertionError("unreachable retrieval state")
 
     def _wait(self, source: str, rate: float) -> None:

@@ -214,6 +214,14 @@ def test_feature_lookup_refuses_duplicate_requests() -> None:
         FeatureCatalog().lookup(_response(), ["GENE_A", "GENE_A"])
 
 
+def test_feature_lookup_request_rejects_duplicates_before_backend() -> None:
+    with pytest.raises(ValueError, match="feature_ids must be unique"):
+        FeatureLookupInput(
+            response_manifest_artifact_id="granted-manifest",
+            feature_ids=["NFKBIA", "NFKBIA"],
+        )
+
+
 # --- quality control ----------------------------------------------------------------
 
 

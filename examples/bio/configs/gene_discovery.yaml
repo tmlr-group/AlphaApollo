@@ -51,7 +51,7 @@ retrieval:
     kegg:
       requests_per_second: 1.0
       usage: academic
-      license_accepted: false  # Set true only after confirming academic use or a license.
+      license_accepted: true  # This example is configured for academic research use.
       license_reference: null  # Required with usage: licensed; record the approval reference.
   # alphas defaults to 16 log-spaced values from 0.01 through 100000.
 analysis: null  # Required when enabling DE/QC/feature/pathway/matrix-inspection tools.

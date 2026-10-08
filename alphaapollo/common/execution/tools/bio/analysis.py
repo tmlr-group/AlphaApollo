@@ -36,8 +36,26 @@ class FeatureLookupInput(BaseModel):
 
     model_config = _STRICT
 
-    response_manifest_artifact_id: str = Field(min_length=1)
-    feature_ids: list[str] = Field(min_length=1, max_length=100)
+    response_manifest_artifact_id: str = Field(
+        min_length=1,
+        description=(
+            "Granted response manifest ID from the task or state_predict; not a matrix ID, "
+            "analysis artifact ID or path."
+        ),
+    )
+    feature_ids: list[str] = Field(
+        min_length=1,
+        max_length=100,
+        description=(
+            "Distinct exact task-visible gene/feature IDs to check on this matrix's feature axis."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def unique_features(self) -> FeatureLookupInput:
+        if len(self.feature_ids) != len(set(self.feature_ids)):
+            raise ValueError("feature_ids must be unique")
+        return self
 
 
 class AnndataQcInput(BaseModel):
@@ -45,7 +63,13 @@ class AnndataQcInput(BaseModel):
 
     model_config = _STRICT
 
-    response_manifest_artifact_id: str = Field(min_length=1)
+    response_manifest_artifact_id: str = Field(
+        min_length=1,
+        description=(
+            "Granted response manifest ID from the task or state_predict; its matrix is resolved "
+            "by the runner."
+        ),
+    )
 
 
 class DifferentialExpressionInput(BaseModel):
@@ -53,8 +77,23 @@ class DifferentialExpressionInput(BaseModel):
 
     model_config = _STRICT
 
-    response_manifest_artifact_id: str = Field(min_length=1)
-    top_n: int = Field(default=100, ge=1, le=500)
+    response_manifest_artifact_id: str = Field(
+        min_length=1,
+        description=(
+            "Granted response manifest ID from the task or state_predict; identifies perturbation"
+            " cells and their bound control reference."
+        ),
+    )
+    top_n: int = Field(
+        default=100,
+        ge=1,
+        le=500,
+        description=(
+            "Maximum retained differential-expression rows per candidate. Downstream enrichment "
+            "uses these retained rows; omission uses 100 unless the experiment requires an "
+            "explicit value."
+        ),
+    )
 
 
 class PathwayEnrichInput(BaseModel):
@@ -62,8 +101,24 @@ class PathwayEnrichInput(BaseModel):
 
     model_config = _STRICT
 
-    differential_expression_artifact_id: str = Field(min_length=1)
-    top_n: int = Field(default=10, ge=1, le=100)
+    differential_expression_artifact_id: str = Field(
+        min_length=1,
+        description=(
+            "artifact.id returned by differential_expression "
+            "(kind=differential_expression_evidence); not a response manifest, matrix or sandbox "
+            "receipt ID."
+        ),
+    )
+    top_n: int = Field(
+        default=10,
+        ge=1,
+        le=100,
+        description=(
+            "Maximum displayed enriched-pathway rows per candidate. Gene sets and enrichment "
+            "method are bound by the runner; omission uses 10 unless the experiment requires an "
+            "explicit value."
+        ),
+    )
 
 
 # --- bounded results ----------------------------------------------------------------

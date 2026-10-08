@@ -1,0 +1,34 @@
+<PubmedArticleSet>
+  <PubmedArticle>
+    <MedlineCitation>
+      <PMID Version="1">36766853</PMID>
+      <Article>
+        <Abstract>
+          <AbstractText>The <i>TP53</i> gene is a major player in cancer formation, and it is considered the most important tumor suppressor gene. The p53 protein acts as a transcription factor, and it is involved in DNA repair, senescence, cell-cycle control, autophagy, and apoptosis. Beyond cancer, there is evidence that <i>TP53</i> is associated with fertility, aging, and longevity. Additionally, more evidence exists that genetic variants in <i>TP53</i> are associated with environmental adaptation. Special <i>TP53</i> amino-acid residues or pathogenic <i>TP53</i> mutations seem to be adaptive for animals living in hypoxic and cold environments or having been exposed to starvation, respectively. At the somatic level, it has recently been proven that multiple cancer genes, including <i>TP53</i>, are under positive selection in healthy human tissues. It is not clear why these driver mutations do not transform these tissues into cancerous ones. Other studies have shown that elephants have multiple <i>TP53</i> copies, probably this being the reason for the very low cancer incidence in these large animals. This may explain the famous Peto's paradox. This review discusses in detail the multilevel role of <i>TP53</i> in adaptation, according to the published evidence. This role is complicated, and it extends from cells to individuals and to populations.</AbstractText>
+        </Abstract>
+      </Article>
+    </MedlineCitation>
+  </PubmedArticle>
+  <PubmedArticle>
+    <MedlineCitation>
+      <PMID Version="1">27328919</PMID>
+      <Article>
+        <Abstract>
+          <AbstractText>TP53 gene mutations are one of the most frequent somatic events in cancer. The IARC TP53 Database (http://p53.iarc.fr) is a popular resource that compiles occurrence and phenotype data on TP53 germline and somatic variations linked to human cancer. The deluge of data coming from cancer genomic studies generates new data on TP53 variations and attracts a growing number of database users for the interpretation of TP53 variants. Here, we present the current contents and functionalities of the IARC TP53 Database and perform a systematic analysis of TP53 somatic mutation data extracted from this database and from genomic data repositories. This analysis showed that IARC has more TP53 somatic mutation data than genomic repositories (29,000 vs. 4,000). However, the more complete screening achieved by genomic studies highlighted some overlooked facts about TP53 mutations, such as the presence of a significant number of mutations occurring outside the DNA-binding domain in specific cancer types. We also provide an update on TP53 inherited variants including the ones that should be considered as neutral frequent variations. We thus provide an update of current knowledge on TP53 variations in human cancer as well as inform users on the efficient use of the IARC TP53 Database.</AbstractText>
+          <CopyrightInformation>© 2016 WILEY PERIODICALS, INC.</CopyrightInformation>
+        </Abstract>
+      </Article>
+    </MedlineCitation>
+  </PubmedArticle>
+  <PubmedArticle>
+    <MedlineCitation>
+      <PMID Version="1">33300245</PMID>
+      <Article>
+        <Abstract>
+          <AbstractText>Germline pathogenic variants in TP53 are associated with Li-Fraumeni syndrome, a cancer predisposition disorder inherited in an autosomal dominant pattern associated with a high risk of malignancy, including early-onset breast cancers, sarcomas, adrenocortical carcinomas, and brain tumors. Intense cancer surveillance for individuals with TP53 germline pathogenic variants is associated with reduced cancer-related mortality. Accurate and consistent classification of germline variants across clinical and research laboratories is important to ensure appropriate cancer surveillance recommendations. Here, we describe the work performed by the Clinical Genome Resource TP53 Variant Curation Expert Panel (ClinGen TP53 VCEP) focused on specifying the American College of Medical Genetics and Genomics and the Association for Molecular Pathology (ACMG/AMP) guidelines for germline variant classification to the TP53 gene. Specifications were developed for 20 ACMG/AMP criteria, while nine were deemed not applicable. The original strength level for the 10 criteria was also adjusted due to current evidence. Use of TP53-specific guidelines and sharing of clinical data among experts and clinical laboratories led to a decrease in variants of uncertain significance from 28% to 12% compared with the original guidelines. The ClinGen TP53 VCEP recommends the use of these TP53-specific ACMG/AMP guidelines as the standard strategy for TP53 germline variant classification.</AbstractText>
+          <CopyrightInformation>Published 2020. This article is a U.S. Goverment work and is in the public domain in the USA.</CopyrightInformation>
+        </Abstract>
+      </Article>
+    </MedlineCitation>
+  </PubmedArticle>
+</PubmedArticleSet>

@@ -198,8 +198,10 @@ def test_all_provider_failure_raises_and_catalog_declares_retrieval(tmp_path, mo
 
     monkeypatch.setattr(retrieval, "query_database", query)
     retriever = DatabaseRetriever(config(tmp_path), ["pubmed"])
-    with pytest.raises(RetrievalUnavailable, match="all_requested"):
+    with pytest.raises(RetrievalUnavailable, match="all_requested") as failure:
         retriever.retrieve(DatabaseRetrieveInput(candidate_ids=["TP53"]))
+    assert failure.value.details["results"][0]["source"] == "pubmed"
+    assert failure.value.details["results"][0]["error"] == "network_error"
     scientific.bio_tool_catalog()
 
 
@@ -310,3 +312,34 @@ def test_exhausted_503_retries_and_http_date_retry_after(tmp_path, monkeypatch):
     with pytest.raises(RetrievalUnavailable, match="http_503"):
         client.request("pubmed", "https://example.org", validate=valid)
     assert len(calls) == 3
+
+
+def test_model_receives_source_failure_details(tmp_path, monkeypatch):
+    from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
+
+    def query(*args, **kwargs):
+        raise RetrievalUnavailable(
+            "network_error", details={"kind": "timeout", "stage": "read", "attempts": 3}
+        )
+
+    monkeypatch.setattr(retrieval, "query_database", query)
+    executor = scientific.BioScientificToolExecutor(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        state_predictor=lambda **kwargs: None,
+        benchmark_validator=lambda **kwargs: None,
+        state_revision="unused",
+        benchmark_revision="unused",
+        frozen_candidate_ids=["TP53"],
+        allowed_tool_ids=["bio_database_retrieve"],
+        database_retriever=DatabaseRetriever(config(tmp_path), ["uniprot"]),
+    )
+    response = executor.execute(
+        ToolRequest(
+            call_id="failed", tool_id="bio_database_retrieve", arguments={"candidate_ids": ["TP53"]}
+        ),
+        ExecutionContext(session_id="retrieval-test", branch_id="main"),
+    )
+    assert response.exit_code == 1
+    error = json.loads(response.stderr)["error"]
+    assert error["code"] == "backend_failure"
+    assert error["details"]["results"][0]["error_details"]["stage"] == "read"
