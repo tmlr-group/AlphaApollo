@@ -211,6 +211,12 @@ def run_state(request: Mapping[str, Any]) -> Mapping[str, Any]:
     completed = subprocess.run(command, check=False, capture_output=True, text=False)
     if completed.returncode != 0:
         raise RuntimeError("STATE backend failed")
+    return _summarize_output(
+        pert_col, control, candidate_ids, expected_model_spec_digest, tool_contract_version
+    )
+
+
+def _summarize_output(pert_col, control, candidate_ids, model_spec_digest, contract):
     mapping = json.loads(Path(_PUBLIC_MAPPING).read_text())
     _restore_gene_axis(_OUTPUT, mapping["gene_axis"])
     effects = _mean_effects(
@@ -224,8 +230,8 @@ def run_state(request: Mapping[str, Any]) -> Mapping[str, Any]:
             "effects": effects,
             "effect_semantics": "mean absolute predicted change from control",
             "calibration": "uncalibrated",
-            "model_spec_digest": expected_model_spec_digest,
-            "tool_contract_version": tool_contract_version,
+            "model_spec_digest": model_spec_digest,
+            "tool_contract_version": contract,
         },
         "outputs": [
             {

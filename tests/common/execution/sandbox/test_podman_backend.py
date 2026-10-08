@@ -319,3 +319,40 @@ def test_backend_forwards_profile_cpu_and_nofile_caps_to_run() -> None:
     assert "cpu=5" in run_argv  # RLIMIT_CPU wired (Yiming P1)
     assert "nofile=5000" in run_argv  # RLIMIT_NOFILE wired (Yiming P1)
     assert "--cpus" in run_argv and "0.5" in run_argv  # rate cap wired (Yiming P2)
+
+
+def test_exec_argv_with_timeout_uses_the_call_deadline(monkeypatch):
+    from alphaapollo.common.execution.sandbox._podman import backend as implementation
+
+    seen = []
+
+    def execute(name, argv, *, timeout_seconds, runner):
+        seen.append(timeout_seconds)
+        return PodmanResult(stdout="done", stderr="", exit_code=0)
+
+    monkeypatch.setattr(implementation, "exec_argv", execute)
+    backend = PodmanBackend(profile=PODMAN_DEFAULT, runner=_ScriptedRunner())
+    assert backend.exec_argv_with_timeout(["worker", "run"], timeout_seconds=1.25).stdout == "done"
+    backend.exec_argv(["worker", "run"])
+    assert seen == [1.25, PODMAN_DEFAULT.timeout_seconds]
+    backend.release()
+
+
+def test_file_transfer_timeout_poisons_backend_and_kills_container(monkeypatch):
+    from alphaapollo.common.execution.sandbox._podman import transfer
+
+    runner = _ScriptedRunner()
+    backend = PodmanBackend(profile=PODMAN_DEFAULT, instance_id="transfer", runner=runner)
+    monkeypatch.setattr(
+        transfer,
+        "exec_file_argv",
+        lambda *args, **kwargs: PodmanResult(
+            stdout="", stderr="timeout", exit_code=124, timed_out=True
+        ),
+    )
+    with pytest.raises(PodmanBackendError, match="file transfer failed"):
+        backend.exec_file_argv(["fixed", "download"], stdout_path="output", timeout_seconds=1)
+    assert runner.argvs_for("kill") == [["podman", "kill", "apollo_pod_transfer"]]
+    with pytest.raises(PodmanBackendError, match="unavailable"):
+        backend.exec_file_argv(["fixed"], stdout_path="output", timeout_seconds=1)
+    backend.release()

@@ -428,17 +428,13 @@ def run_tx_infer(args: argparse.Namespace):
             new_X = np.vstack([adata.X, adata.X[np.array([cell["original_index"] for cell in new_cells_data])]])
 
         # Copy obs data
-        new_obs = adata.obs.copy()
-        for i, cell_data in enumerate(new_cells_data):
-            orig_idx = cell_data["original_index"]
-            new_pert = cell_data["new_perturbation"]
-
-            # Copy the original control cell's metadata
-            new_row = adata.obs.iloc[orig_idx].copy()
-            # Update perturbation label
-            new_row[pert_col] = new_pert
-
-            new_obs.loc[original_n_obs + i] = new_row
+        # Preserve TSV order and RNG draws while expanding metadata once. Repeated
+        # DataFrame.loc insertion makes large candidate lists quadratic in rows.
+        sampled_rows = np.array([cell["original_index"] for cell in new_cells_data])
+        extra_obs = adata.obs.iloc[sampled_rows].copy()
+        extra_obs[pert_col] = [cell["new_perturbation"] for cell in new_cells_data]
+        extra_obs.index = pd.Index(range(original_n_obs, new_n_obs))
+        new_obs = pd.concat([adata.obs, extra_obs])
 
         # Copy obsm data
         new_obsm = {}

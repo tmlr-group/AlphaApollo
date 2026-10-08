@@ -6,6 +6,11 @@ grader evaluates both methods after all predictions are locked.
 
 The LLM uses a configurable OpenAI-compatible Chat Completions API. STATE runs
 locally through its reviewed GPU/Podman binding. An LLM API key does not supply STATE compute or data assets.
+
+The runtime can optionally keep a frozen model resident with `state_execution.mode`
+set to `resident` or `resident_graph`. See [resident STATE execution](../../../docs/apollo-bio/state-resident-runtime.md)
+for image binding, memory guards, exact-prediction checks and the engineering benchmark.
+The scientific recipe and one active STATE operation per GPU remain unchanged.
 The older Mini_Cell allocation CLI uses a different recipe and protocol.
 
 ## 1. Choose the experiment
