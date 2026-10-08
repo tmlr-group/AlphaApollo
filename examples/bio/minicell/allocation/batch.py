@@ -18,10 +18,26 @@ def run_batch(config, bank, runs, tasks, queue, limit):
         "invalid or duplicate scheduled tasks",
     )
     runs = Path(runs)
-    manifest = {"config_sha256": config.identity(), "tasks": tasks}
+    manifest = {
+        "config_sha256": config.identity(),
+        "tasks": tasks,
+        "provider_queue": str(Path(queue).resolve()),
+    }
     path = runs / "schedule.json"
     if path.exists():
-        require(read(path) == manifest, "scheduled task index changed")
+        previous = read(path)
+        require(
+            {k: v for k, v in previous.items() if k != "provider_queue"}
+            == {k: v for k, v in manifest.items() if k != "provider_queue"},
+            "scheduled task index changed",
+        )
+        require(
+            previous.get("provider_queue", manifest["provider_queue"])
+            == manifest["provider_queue"],
+            "scheduled provider queue changed",
+        )
+        if "provider_queue" not in previous:
+            save(path, manifest)
     else:
         save(path, manifest)
     from .audit import audit_provider_queue

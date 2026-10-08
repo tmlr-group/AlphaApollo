@@ -192,6 +192,8 @@ Summary should report 100 episodes, 50 tools and 11 STATE calls per STATE episod
 Preflight validates Ready identity, model eligibility, readout, shared TRAIN
 inputs, exact database queries and grader bindings. It does not call the LLM,
 STATE, or protected grader. Require exit 0 and `status=preflight_passed`.
+An already consumed TEST scope blocks preflight and inference before paid calls.
+Preflight does not reserve TEST; grading retains the atomic claim.
 
 ## 6. Run inference
 
@@ -241,6 +243,7 @@ Provider responses retain returned `reasoning_content` and tool calls. Tool
 records link to the zero-based request turn and provider call ID. `messages.json`
 also contains the budget-ending user instruction and final assistant reply.
 Rejected calls are recorded. An interrupted tool can retain `state=started`.
+Malformed candidate IDs return a counted error observation so the model can correct them.
 
 An API timeout leaves its request and unknown reservation, but no response was
 received to save. A fully received malformed body remains in `api-N.raw`.
@@ -291,4 +294,5 @@ Formal inference/grading remains blocked by incomplete Ready/eligible-model/read
 assets. The complete 100/400-episode study has not been executed. Subsequent exact
 request/conversation retention is verified by offline regression tests, including
 budget-ending instructions, rejected tools, API timeout and malformed responses.
-The targeted suite has 20 tests and does not purchase model or STATE calls.
+The targeted suite has 23 tests, including consumed TEST scopes and malformed
+candidate-ID recovery. It does not purchase model or STATE calls.

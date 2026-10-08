@@ -134,6 +134,9 @@ python -m examples.bio.minicell.allocation run-batch \
 
 The scheduler completes at most `--limit` new tasks per invocation and exits with
 `awaiting_provider` when a response is missing. It never starts a provider itself.
+The schedule records the resolved provider queue path. Resume and collection use
+that path, so `RUNS` and `QUEUE` can be separate directories. A different queue
+on resume is rejected.
 For a small integration check, freeze a task file containing only one TRAIN-selected
 Hallmark, repeat 0, arms A and T, with the same `config_sha256`. For deterministic
 checks use `run --arm F` or `run --arm G` with explicit phenotype, repeat and output.
@@ -190,6 +193,9 @@ python -m examples.bio.minicell.allocation grade \
 ```
 
 Collection verifies episode hashes, axes and budgets and writes a collection seal.
+For direct runs without a schedule, pass `--queue "$QUEUE"` to `collect`.
+Collections retain queue paths for each stage, including reused main evidence.
+Older collections using the canonical `<run_root>/<stage>/queue` layout remain readable.
 Missing/failed tasks stay visible. Ablation collects 300 new tasks plus 300 sealed
 main A/T tasks. Grading rejects partial matrices, synthetic fixtures, pilot data and
 changed hashes. Only this explicit command reads TEST labels. Keep its output out

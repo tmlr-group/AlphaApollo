@@ -132,6 +132,18 @@ def load_assets(recipe, runtime_path, *, check_database=True):
             f"{ident}: STATE {eligibility.status}: {eligibility.reason}",
         )
         unit_root = path("freeze_root") / "units" / ident
+        evaluator_path = unit_root / "private" / "evaluator-image" / "evaluator_binding.json"
+        # Inspect availability without claiming TEST or starting any paid work.
+        evaluator = build_final_evaluator(
+            task,
+            evaluator_path,
+            path("evaluator_ledger_root"),
+            config=load_packaged_bio_grading_config(),
+        )
+        require(
+            not evaluator.ledger.consumed(evaluator.scope),
+            f"{ident}: protected TEST scope already consumed; inference and grading are blocked",
+        )
         task_binding = load_contract(unit_root / "task_binding.json", PerturbHDTaskBinding)
         split = load_contract(unit_root / task_binding.split_manifest.path, PerturbHDSplitManifest)
         require(split.digest == task.freeze_unit.split_manifest_digest, "split changed")
@@ -233,14 +245,6 @@ def load_assets(recipe, runtime_path, *, check_database=True):
         require(
             analysis.max_result_bytes <= recipe.tools.max_observation_bytes,
             "analysis output exceeds the model observation budget",
-        )
-        evaluator_path = unit_root / "private" / "evaluator-image" / "evaluator_binding.json"
-        # Constructing an evaluator validates its digest without invoking TEST.
-        build_final_evaluator(
-            task,
-            evaluator_path,
-            path("evaluator_ledger_root"),
-            config=load_packaged_bio_grading_config(),
         )
         if check_database:
             for start in range(0, len(candidates), recipe.database.max_candidates):

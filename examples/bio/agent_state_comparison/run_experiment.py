@@ -73,6 +73,7 @@ def execute_attempt(
         if (
             not isinstance(ids, list)
             or not 1 <= len(ids) <= recipe.state.append_candidates
+            or not all(isinstance(gene, str) for gene in ids)
             or not set(ids) <= set(candidates)
         ):
             return {"error": "STATE append requires at most five frozen TEST candidates"}, 2
@@ -81,6 +82,7 @@ def execute_attempt(
         if (
             not isinstance(ids, list)
             or not 1 <= len(ids) <= recipe.database.max_candidates
+            or not all(isinstance(gene, str) for gene in ids)
             or not set(ids) <= set(candidates)
             or args.get("max_records_per_candidate", recipe.database.max_records)
             != recipe.database.max_records

@@ -12,7 +12,7 @@ from .config import digest, read, save, task_matrix
 from .experiment import episode_cost
 
 
-def collect(config, runs, stage, output, reuse=None):
+def collect(config, runs, stage, output, reuse=None, *, queue=None):
     runs, output = Path(runs), Path(output)
     from .audit import audit_collection, audit_episode
 
@@ -20,6 +20,23 @@ def collect(config, runs, stage, output, reuse=None):
         config.engineering_acceptance is None,
         "engineering acceptance cannot enter scientific collections",
     )
+    # New schedules bind the actual queue. Direct single-episode runs can supply
+    # it explicitly; older canonical-layout schedules remain readable.
+    schedule = runs / "schedule.json"
+    if schedule.exists():
+        scheduled = read(schedule)
+        require(scheduled["config_sha256"] == config.identity(), "scheduled config differs")
+        recorded_queue = scheduled.get("provider_queue")
+        if recorded_queue is not None:
+            require(
+                queue is None or str(Path(queue).resolve()) == recorded_queue,
+                "collection provider queue differs from schedule",
+            )
+            queue = recorded_queue
+    canonical_layout = runs.name == "runs" and runs.parent.name == stage
+    if queue is None and canonical_layout:
+        queue = runs.parent / "queue"
+    provider_queues = {stage: str(Path(queue).resolve())} if queue is not None else {}
     records = []
     for task in task_matrix(config, stage):
         root = runs / task["arm"] / str(task["repeat"]) / task["phenotype"]
@@ -83,10 +100,15 @@ def collect(config, runs, stage, output, reuse=None):
         ]
         require(len(reused) == 300, "missing A/T reuse tasks")
         records += reused
+        if "provider_queues" in parent:
+            provider_queues.update(parent["provider_queues"])
+        elif parent.get("run_root"):
+            provider_queues["main"] = str(Path(parent["run_root"]) / "main" / "queue")
     result = {
         "config_sha256": config.identity(),
         "stage": stage,
-        "run_root": str(runs.resolve().parent.parent),
+        "run_root": str(runs.resolve().parent.parent if canonical_layout else runs.resolve()),
+        "provider_queues": provider_queues,
         "expected": len(records),
         "completed": sum(r["status"] == "complete" for r in records),
         "records": records,
@@ -159,8 +181,11 @@ def grade(config, collection, evaluator, truth, output):
     audited = audit_collection(config, collection)
     require(audited == read(collection.with_suffix(".audit.json")), "collected evidence changed")
     require(sha(evaluator) == frozen()["native_evaluator_sha256"], "native evaluator changed")
+    protected_roots = list(batch.get("provider_queues", {}).values())
     if batch.get("run_root"):
-        controller = Path(batch["run_root"]).resolve()
+        protected_roots.append(batch["run_root"])
+    for protected_root in protected_roots:
+        controller = Path(protected_root).resolve()
         require(
             not any(
                 Path(p).resolve().is_relative_to(controller) for p in (truth, evaluator, output)

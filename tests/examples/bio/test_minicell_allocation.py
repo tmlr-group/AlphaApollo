@@ -1,5 +1,6 @@
 """Allocation contracts and end-to-end replay with explicitly synthetic cells."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -446,6 +447,147 @@ def test_bounded_batch_and_collection_integrity(bundle, tmp_path):
     save(path, {**report, "completed": 60})
     with pytest.raises(ValueError, match="collection changed"):
         read_collection(path)
+
+
+@pytest.mark.parametrize("layout", ["flat", "canonical", "independent", "legacy_schedule"])
+def test_agent_collection_uses_scheduled_queue_and_audits_original_streams(
+    bundle, tmp_path, layout
+):
+    from examples.bio.minicell.allocation.audit import audit_collection, audit_provider_queue
+    from examples.bio.minicell.allocation.batch import run_batch
+    from examples.bio.minicell.allocation.report import collect
+
+    bank, cfg = bundle
+    task = {"phenotype": cfg.pilot_phenotypes[0], "repeat": 0, "arm": "A"}
+    canonical = layout in {"canonical", "legacy_schedule"}
+    runs = tmp_path / ("study/pilot/runs" if canonical else "study/runs")
+    queue = tmp_path / (
+        "independent-transport"
+        if layout == "independent"
+        else "study/pilot/queue"
+        if canonical
+        else "study/queue"
+    )
+    assert run_batch(cfg, bank, runs, [task], queue, 1)["status"] == "awaiting_provider"
+    if layout == "legacy_schedule":
+        old_schedule = read(runs / "schedule.json")
+        old_schedule.pop("provider_queue")
+        save(runs / "schedule.json", old_schedule)
+    fixture = FixturePlanner(cfg)
+    queued = QueuePlanner(queue)
+    save(queue / "identity.json", {"config_sha256": cfg.identity()})
+
+    def captured_reply(key, body):
+        with pytest.raises(AwaitingResponse):
+            queued(key, body)
+        reply = fixture(key, body)
+        save(queue / key / "started.json", {"reserved_tokens": cfg.planner.max_request_tokens})
+        save(queue / key / "response.json", reply)
+        event = {
+            "type": "response.completed",
+            "response": {
+                "model": reply["model"],
+                "status": reply["status"],
+                "usage": reply["usage"],
+                "output": [
+                    {
+                        "type": "function_call",
+                        "name": c["name"],
+                        "arguments": json.dumps(c["arguments"]),
+                    }
+                    for c in reply["calls"]
+                ],
+            },
+        }
+        stream = queue / "provider-streams" / (key + ".sse")
+        stream.parent.mkdir(exist_ok=True)
+        stream.write_bytes(b"data: " + json.dumps(event).encode() + b"\n\n")
+        save(
+            stream.with_suffix(".json"),
+            {
+                "stream_sha256": sha(stream),
+                "request_sha256": hashlib.sha256(
+                    json.dumps(body, sort_keys=True).encode()
+                ).hexdigest(),
+            },
+        )
+        return reply
+
+    run_episode(cfg, bank, runs / "A/0" / task["phenotype"], planner=captured_reply, **task)
+    assert fixture.calls == 30
+    assert len(audit_provider_queue(cfg, queue)["receipts"]) == 30
+    assert run_batch(cfg, bank, runs, [task], queue, 1)["status"] == "complete"
+    output = tmp_path / "collection.json"
+    batch = collect(cfg, runs, "pilot", output)
+    assert batch["completed"] == 1
+    assert read(runs / "schedule.json")["provider_queue"] == str(queue.resolve())
+    assert batch["provider_queues"] == {"pilot": str(queue.resolve())}
+    audited = audit_collection(cfg, output)
+    assert audited["verified_episodes"] == 1
+    assert len(audited["provider_transcripts"]["pilot"]["receipts"]) == 30
+    wrong_queue = tmp_path / "wrong-queue"
+    with pytest.raises(ValueError, match="scheduled provider queue changed"):
+        run_batch(cfg, bank, runs, [task], wrong_queue, 1)
+    with pytest.raises(ValueError, match="differs from schedule"):
+        collect(cfg, runs, "pilot", tmp_path / "conflict.json", queue=wrong_queue)
+    assert not wrong_queue.exists()
+    assert not (tmp_path / "conflict.json").exists()
+    if canonical:
+        # Older collections retain their canonical run root, without a queue map.
+        legacy = {k: v for k, v in batch.items() if k != "provider_queues"}
+        old = tmp_path / "old-collection.json"
+        save(old, legacy)
+        save(old.with_suffix(".seal.json"), {"collection_sha256": sha(old)})
+        assert audit_collection(cfg, old)["verified_episodes"] == 1
+    # Direct, unscheduled episodes can bind their actual queue at collection.
+    (runs / "schedule.json").unlink()
+    direct = collect(cfg, runs, "pilot", tmp_path / "direct.json", queue=queue)
+    assert direct["provider_queues"] == batch["provider_queues"]
+
+
+@pytest.mark.parametrize("inside_queue", ["truth", "evaluator", "output"])
+def test_grader_keeps_test_inputs_outside_separate_provider_queue(
+    bundle, tmp_path, monkeypatch, inside_queue
+):
+    from examples.bio.minicell.allocation import report
+
+    _, cfg = bundle
+    queue = tmp_path / "separate-transport"
+    queue.mkdir()
+    paths = {name: tmp_path / name for name in ("truth", "evaluator", "output")}
+    paths[inside_queue] = queue / inside_queue
+    paths["truth"].write_bytes(b"constructed private data")
+    paths["evaluator"].write_text("# constructed evaluator, never executed\n")
+    monkeypatch.setattr(
+        report,
+        "frozen",
+        lambda: {
+            **frozen(),
+            "native_evaluator_sha256": sha(paths["evaluator"]),
+            "truth_sha256": sha(paths["truth"]),
+        },
+    )
+    collection = tmp_path / "collection.json"
+    save(
+        collection,
+        {
+            "stage": "main",
+            "config_sha256": cfg.identity(),
+            "completed": 600,
+            "expected": 600,
+            "run_root": str(tmp_path / "runs"),
+            "provider_queues": {"main": str(queue)},
+            "records": [
+                {**task, "result": {"synthetic": False}} for task in task_matrix(cfg, "main")
+            ],
+        },
+    )
+    save(collection.with_suffix(".seal.json"), {"collection_sha256": sha(collection)})
+    save(collection.with_suffix(".audit.json"), {})
+    monkeypatch.setattr("examples.bio.minicell.allocation.audit.audit_collection", lambda *_: {})
+    with pytest.raises(ValueError, match="must stay outside the controller run root"):
+        report.grade(cfg, collection, paths["evaluator"], paths["truth"], paths["output"])
+    assert not paths["output"].exists()
 
 
 def test_freeze_selection_and_no_database_network(bundle, tmp_path):

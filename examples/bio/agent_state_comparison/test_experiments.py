@@ -151,6 +151,159 @@ class ExperimentContracts(unittest.TestCase):
         )
         self.assertEqual((code, budget.used), (2, 1))
 
+    def test_malformed_candidate_ids_return_counted_errors_before_backend(self):
+        from alphaapollo.common.execution import ToolRequest
+
+        def never(*args):
+            raise AssertionError("malformed candidate IDs must not reach a backend")
+
+        for name in ("state_predict", "bio_database_retrieve"):
+            for ids in ([{"gene": "A"}], [["A"]], ["A", {}], [None], [True], [1]):
+                with self.subTest(tool=name, ids=ids):
+                    budget = ToolBudget(50)
+                    request = ToolRequest(
+                        call_id="constructed", tool_id=name, arguments={"candidate_ids": ids}
+                    )
+                    output, code = execute_attempt(
+                        SimpleNamespace(execute=never),
+                        request,
+                        None,
+                        budget,
+                        self.recipe,
+                        ["A"],
+                        {name},
+                    )
+                    self.assertEqual((code, budget.used), (2, 1))
+                    self.assertIn("error", output)
+
+    def test_consumed_test_scope_blocks_preflight_and_inference_without_claiming(self):
+        import importlib.util
+        import sys
+        from dataclasses import replace
+
+        import yaml
+        from experiment_config import sha
+
+        from alphaapollo.common.execution.tools.bio.database_retrieval import (
+            DatabaseRetrievalConfig,
+        )
+        from alphaapollo.common.grader.bio import load_packaged_bio_grading_config
+        from alphaapollo.data_preprocess.bio.perturbhd.contracts import PerturbHDEvaluatorBinding
+        from alphaapollo.data_preprocess.bio.perturbhd.evaluator import build_final_evaluator
+
+        fixture_path = ROOT.parents[2] / "tests/data_preprocess/bio/perturbhd/test_runtime.py"
+        spec = importlib.util.spec_from_file_location("paired_native_task_fixture", fixture_path)
+        native = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(native)
+        grading = load_packaged_bio_grading_config()
+        binding = PerturbHDEvaluatorBinding(
+            evaluator_contract_digest=native.SHA_A,
+            grading_config_digest=grading.digest,
+            image_reference=native.IMAGE,
+        )
+        ident = "replogle_k562_essential_full-seed1"
+        task = replace(native._task(binding), unit_id=ident)
+        recipe = self.recipe.model_dump()
+        recipe["agent"]["model"] = "constructed-provider-model"
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            evaluator_path = (
+                base / "freeze/units" / ident / "private/evaluator-image/evaluator_binding.json"
+            )
+            evaluator_path.parent.mkdir(parents=True)
+            native._write_binding(evaluator_path, binding)
+            evaluator = build_final_evaluator(task, evaluator_path, base / "ledger", config=grading)
+            evaluator.ledger.claim(evaluator.scope)
+            claim = next((base / "ledger").glob("*.consumed.json"))
+            original_claim = claim.read_bytes()
+            DatabaseRetrievalConfig(
+                cache_dir=str(base / "database"),
+                mode="replay",
+                sources={source: {} for source in self.recipe.database.sources},
+            ).client()
+            snapshot = {
+                "cache": {
+                    "path": "database/retrieval.sqlite3",
+                    "sha256": sha(base / "database/retrieval.sqlite3"),
+                },
+                "sources": self.recipe.database.sources,
+                "species": 9606,
+            }
+            (base / "snapshot.yaml").write_text(yaml.safe_dump(snapshot))
+            unit = {
+                "model_id": "constructed-state",
+                "gpu": "0",
+                **{
+                    name: {}
+                    for name in (
+                        "basal",
+                        "readout",
+                        "train_examples",
+                        "train_prediction",
+                        "analysis",
+                    )
+                },
+            }
+            (base / "units.yaml").write_text(yaml.safe_dump({"K562": unit}))
+            runtime = {
+                "freeze_root": "freeze",
+                "bindings_root": "bindings",
+                "review_inventory": "inventory.json",
+                "unit_assets": "units.yaml",
+                "database_snapshot": {
+                    "path": "snapshot.yaml",
+                    "sha256": sha(base / "snapshot.yaml"),
+                },
+                "evaluator_ledger_root": "ledger",
+                "api_base": "https://constructed.test/v1",
+                "api_key_env": "LLM_API_KEY",
+            }
+            (base / "runtime.yaml").write_text(yaml.safe_dump(runtime))
+            (base / "recipe.yaml").write_text(yaml.safe_dump(recipe))
+            for stage in ("preflight", "infer"):
+                argv = [
+                    "run_experiment",
+                    "--config",
+                    str(base / "recipe.yaml"),
+                    "--runtime",
+                    str(base / "runtime.yaml"),
+                    "--out",
+                    str(base / stage),
+                ]
+                if stage == "preflight":
+                    argv.append("--preflight")
+                with (
+                    self.subTest(stage=stage),
+                    patch.object(sys, "argv", argv),
+                    patch(
+                        "alphaapollo.data_preprocess.bio.perturbhd.dataloader.load_perturbhd_tasks",
+                        return_value=(task,),
+                    ),
+                    patch(
+                        "alphaapollo.common.execution.bio.state_eligibility.load_reviewed_state_models",
+                        return_value=(
+                            SimpleNamespace(model_spec=SimpleNamespace(id="constructed-state")),
+                        ),
+                    ),
+                    patch(
+                        "alphaapollo.common.execution.bio.state_eligibility.assess_state_eligibility",
+                        return_value=SimpleNamespace(status="eligible", reason="constructed"),
+                    ),
+                    patch("run_experiment.urlopen") as api,
+                    patch("run_experiment.make_executor") as executor,
+                ):
+                    from run_experiment import main
+
+                    with self.assertRaisesRegex(
+                        ValueError, "protected TEST scope already consumed"
+                    ):
+                        main()
+                    api.assert_not_called()
+                    executor.assert_not_called()
+                    self.assertFalse((base / stage).exists())
+                    self.assertEqual(claim.read_bytes(), original_claim)
+                    self.assertEqual(len(list((base / "ledger").glob("*.consumed.json"))), 1)
+
     def test_declared_recipe_limits_reject_invalid_calls_before_backend(self):
         from alphaapollo.common.execution import ToolRequest
         from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
@@ -526,6 +679,96 @@ class ExperimentContracts(unittest.TestCase):
             self.assertEqual(len(sent), 2 if batched else 3)
             if batched:
                 self.assertEqual([m["role"] for m in sent[1]["messages"][-2:]], ["tool", "tool"])
+
+    def test_malformed_candidates_allow_model_to_recover_and_finish(self):
+        from alphaapollo.common.execution.tools import ToolCatalog
+        from alphaapollo.common.execution.tools.bio.scientific import BIO_TOOL_SPECS
+
+        catalog = ToolCatalog(s for s in BIO_TOOL_SPECS if s.tool_id == "bio_database_retrieve")
+        unit = {
+            "unit_id": "constructed",
+            "cell": "K562",
+            "candidates": ["A", "B"],
+            "examples": {"H": []},
+        }
+        responses = [
+            {
+                "usage": {"total_tokens": 100},
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": str(i),
+                                    "type": "function",
+                                    "function": {
+                                        "name": "bio_database_retrieve",
+                                        "arguments": json.dumps({"candidate_ids": ids}),
+                                    },
+                                }
+                                for i, ids in enumerate(([{"gene": "A"}], [["B"]]))
+                            ],
+                        }
+                    }
+                ],
+            },
+            {
+                "usage": {"total_tokens": 100},
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"scores":{"A":1,"B":2}}',
+                        },
+                    }
+                ],
+            },
+        ]
+        sent = []
+
+        def api(request, **kwargs):
+            sent.append(json.loads(request.data))
+            return BytesIO(json.dumps(responses[len(sent) - 1]).encode())
+
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch(
+                "run_experiment.make_executor",
+                return_value=(
+                    SimpleNamespace(catalog=catalog),
+                    None,
+                    "train-manifest",
+                    {"bio_database_retrieve"},
+                ),
+            ),
+            patch("run_experiment.urlopen", side_effect=api),
+        ):
+            entry = run_episode(
+                self.recipe,
+                {"api_base": "https://constructed.test/v1", "db_config": None},
+                unit,
+                "H",
+                "agent_only",
+                Path(temp),
+                threading.Lock(),
+                threading.Semaphore(1),
+                "constructed-not-a-credential",
+            )
+            folder = Path(temp) / "episodes" / entry["directory"]
+            receipt = json.loads((folder / "receipt.json").read_text())
+            self.assertEqual(receipt["status"], "completed")
+            self.assertEqual(receipt["total_tokens"], 200)
+            self.assertEqual([t["exit_code"] for t in receipt["tool_attempts"]], [2, 2])
+            self.assertEqual(json.loads((folder / "scores.json").read_text()), {"A": 1, "B": 2})
+            for i, message in enumerate(sent[1]["messages"][-2:], 1):
+                self.assertEqual(message["role"], "tool")
+                self.assertIn("error", json.loads(message["content"]))
+                trace = json.loads((folder / f"tool-{i}.json").read_text())
+                self.assertEqual(trace["state"], "completed")
+                self.assertEqual(trace["api_observation"], json.loads(message["content"]))
 
     def test_failed_api_preserves_requests_reasoning_and_rejected_tool(self):
         from alphaapollo.common.execution.tools import ToolCatalog

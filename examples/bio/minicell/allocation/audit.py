@@ -113,6 +113,8 @@ def audit_collection(config, collection, run_root=None):
     batch = read_collection(collection)
     if batch["config_sha256"] != config.identity():
         raise ValueError("collection config differs")
+    if run_root is None:
+        run_root = batch.get("run_root")
     audits = []
     for record in batch["records"]:
         if record["status"] != "complete":
@@ -137,18 +139,23 @@ def audit_collection(config, collection, run_root=None):
         ):
             raise ValueError("collection no longer matches its source episode")
         audits.append(item)
-    if run_root is None:
-        run_root = batch.get("run_root")
     stages = {batch["stage"]}
     if any("reused_from" in r for r in batch["records"]):
         stages.add("main")
-    transcripts = {}
-    if run_root is not None:
-        transcripts = {
-            s: audit_provider_queue(config, Path(run_root) / s / "queue") for s in sorted(stages)
-        }
-    elif any(r["arm"] not in {"F", "G"} for r in batch["records"] if r["status"] == "complete"):
-        raise ValueError("agent collection requires its provider queue root")
+    queues = batch.get("provider_queues")
+    if queues is None:
+        queues = {s: str(Path(run_root) / s / "queue") for s in stages} if run_root else {}
+    for record in batch["records"]:
+        stage = "main" if "reused_from" in record else batch["stage"]
+        if (
+            record["status"] == "complete"
+            and record["arm"] not in {"F", "G"}
+            and stage not in queues
+        ):
+            raise ValueError("agent collection requires its provider queue path")
+    transcripts = {
+        s: audit_provider_queue(config, Path(queues[s])) for s in sorted(stages) if s in queues
+    }
     from .config import digest
 
     for item in audits:
@@ -164,7 +171,7 @@ def audit_collection(config, collection, run_root=None):
         )
         for exchange in (episode / "rounds").glob("*/exchanges/*/response.json"):
             index, turn = exchange.parents[2].name, exchange.parent.name
-            queue_path = Path(run_root) / stage / "queue" / f"{digest(identity)}-{index}-{turn}"
+            queue_path = Path(queues[stage]) / f"{digest(identity)}-{index}-{turn}"
             if any(
                 read(exchange.with_name(name)) != read(queue_path / name)
                 for name in ("request.json", "response.json")

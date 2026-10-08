@@ -55,6 +55,7 @@ def main():
             cmd.add_argument("--queue", type=Path)
         if name == "collect":
             cmd.add_argument("--runs", type=Path, required=True)
+            cmd.add_argument("--queue", type=Path)
             cmd.add_argument("--reuse-main", type=Path)
         if name == "grade":
             for field in ["collection", "evaluator", "truth", "output"]:
@@ -124,7 +125,9 @@ def main():
         elif args.command == "collect":
             from .report import collect
 
-            result = collect(config, args.runs, args.stage, args.output, args.reuse_main)
+            result = collect(
+                config, args.runs, args.stage, args.output, args.reuse_main, queue=args.queue
+            )
         else:
             from .report import grade
 
