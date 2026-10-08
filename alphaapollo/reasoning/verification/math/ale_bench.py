@@ -803,11 +803,15 @@ def _metadata_digest(metadata: Mapping[str, Any], name: str, *, where: str) -> s
     return digest
 
 
+class CandidateSourceError(ValueError):
+    """A candidate has no usable source; provenance and setup errors are distinct."""
+
+
 def _candidate_source(candidate: str) -> str:
     blocks = _FENCED_CODE.findall(candidate)
     source = blocks[-1] if blocks else candidate
     if not source.strip():
-        raise ValueError("ALE-Bench candidate must contain non-empty source code")
+        raise CandidateSourceError("ALE-Bench candidate must contain non-empty source code")
     return source.strip()
 
 

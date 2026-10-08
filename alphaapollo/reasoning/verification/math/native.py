@@ -1,6 +1,6 @@
 """Prepared-input binding for official Math verifiers on the native runner.
 
-Preflight happens during resource construction, before any agent is called.
+Preflight binds to the current run's inputs, before any agent is called.
 The Workflow alone controls transitions. This verifier retains candidate-bound
 official evidence and can select an incumbent at an explicit final step.
 """
@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from alphaapollo.reasoning.verification.base import VerificationResult, Verifier
+from alphaapollo.reasoning.verification.math.ale_bench import CandidateSourceError
 from alphaapollo.workflows.config import _jsonable
 
 
@@ -69,8 +70,6 @@ class PreparedMathVerifier(Verifier):
         self._public = factory(raw)
         self._private = None
         try:
-            for row in rows:
-                self._public.preflight(row["id"])
             if private_final:
                 private_options = {**raw, "evaluation_split": "private"}
                 private_options.pop("n_public_cases", None)
@@ -78,10 +77,24 @@ class PreparedMathVerifier(Verifier):
         except BaseException:
             self.close()
             raise
+        self._ready = set()
         self._best = {}
         self._latest = {}
         self._counts = {}
         self._finished = set()
+
+    def prepare_inputs(self, inputs):
+        """Check only this run's tasks before the executor calls an agent."""
+        for task in inputs:
+            row = self._rows.get(task.input_id)
+            if row is None or task.problem != row["problem"]:
+                raise ValueError("input is not bound to a prepared official task")
+            self._preflight(task.input_id)
+
+    def _preflight(self, task_id):
+        if task_id not in self._ready:
+            self._public.preflight(task_id)
+            self._ready.add(task_id)
 
     def _key(self, request):
         task_id = request.metadata.get("task_id")
@@ -130,7 +143,14 @@ class PreparedMathVerifier(Verifier):
                 continue
             if self._iterative and self._counts.get(key, 0) >= self._revision_budget + 1:
                 raise ValueError("public verification budget exhausted")
-            if self._iterative and not request.candidate.strip():
+            self._preflight(key[0])
+            try:
+                if self._iterative and not request.candidate.strip():
+                    raise CandidateSourceError("No candidate was produced")
+                result = self._public.verify(request)
+            except CandidateSourceError:
+                if not self._iterative:
+                    raise
                 result = VerificationResult(
                     request_id=request.request_id,
                     candidate=request.candidate,
@@ -148,8 +168,6 @@ class PreparedMathVerifier(Verifier):
                         "score": None,
                     },
                 )
-            else:
-                result = self._public.verify(request)
             self._counts[key] = self._counts.get(key, 0) + 1
             self._latest[key] = result
             score = result.details.get("score")
@@ -175,3 +193,17 @@ class PreparedMathVerifier(Verifier):
                     first_error = first_error or exc
         if first_error is not None:
             raise first_error
+
+
+def validate_private_final(workflow, target):
+    """Private judge output must never become input to another workflow step."""
+    roles = {role.id: role for role in workflow.roles}
+    finish = next((step for step in workflow.steps if step.id == "finish"), None)
+    if (
+        finish is None
+        or finish.kind != "verifier"
+        or roles[finish.role].target != target
+        or not finish.output
+        or any(edge.source == "finish" for edge in workflow.transitions)
+    ):
+        raise ValueError("private_final requires a terminal output verifier step named finish")

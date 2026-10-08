@@ -111,26 +111,32 @@ def build_report(
             report["official_verification"].setdefault(key, []).append(
                 {
                     "seed": record.seed,
-                    "verdict": record.verdict,
                     **record.verification,
+                    "verdict": record.verdict,
+                    "termination_reason": record.termination_reason,
                 }
             )
 
         for key, rows in report["official_verification"].items():
+            judged = [
+                row
+                for row in rows
+                if row["verdict"] in {"pass", "fail"} and row["termination_reason"] != "error"
+            ]
             scores = [
                 row["score"]
-                for row in rows
+                for row in judged
                 if row.get("valid") is True
-                and row["verdict"] != "inconclusive"
                 and type(row.get("score")) in (int, float)
                 and math.isfinite(row["score"])
             ]
             report["official_summary"][key] = {
                 "evaluated": len(rows),
-                "valid": sum(row.get("valid") is True for row in rows),
+                "valid": sum(row.get("valid") is True for row in judged),
                 "inconclusive": sum(row["verdict"] == "inconclusive" for row in rows),
-                "successes": sum(row.get("benchmark_success") is True for row in rows),
-                "success_known": sum(type(row.get("benchmark_success")) is bool for row in rows),
+                "errors": sum(row["termination_reason"] == "error" for row in rows),
+                "successes": sum(row.get("benchmark_success") is True for row in judged),
+                "success_known": sum(type(row.get("benchmark_success")) is bool for row in judged),
                 "score_count": len(scores),
                 "best_score": max(scores) if scores else None,
                 "mean_score": sum(scores) / len(scores) if scores else None,

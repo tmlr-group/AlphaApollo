@@ -1473,3 +1473,71 @@ def test_missing_official_dependency_fails_loudly(
 
     with pytest.raises(RuntimeError, match="optional official 'ale_bench' package"):
         verifier.verify(_request(task))
+
+
+@pytest.fixture
+def prepared_ale(tmp_path, monkeypatch):
+    from alphaapollo.data_preprocess.math import prepare
+    from alphaapollo.reasoning.verification.math import ale_bench
+    from alphaapollo.reasoning.verification.math.native import PreparedMathVerifier
+    from alphaapollo.workflows.config import _jsonable
+
+    task = _task_input()
+    session = FakeAleSession(_fixture("accepted_public.json"))
+    official = _verifier({"ahc017": session}, (task,))
+    monkeypatch.setattr(prepare, "load_catalog", lambda *args: (task,))
+    monkeypatch.setattr(ale_bench, "create_verifier", lambda options: official)
+    data = tmp_path / "tasks.jsonl"
+    data.write_text(
+        json.dumps({"id": task.input_id, "problem": task.problem, **_jsonable(task.metadata)})
+        + "\n"
+    )
+    adapter = PreparedMathVerifier(
+        "ale_bench",
+        {
+            "prepared_inputs": str(data),
+            "prepared_sha256": hashlib.sha256(data.read_bytes()).hexdigest(),
+            "mode": "iterative",
+            "revision_budget": 1,
+        },
+    )
+    try:
+        yield adapter, task, session
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize("empty_first", [False, True])
+def test_native_empty_fenced_revision_retains_official_incumbent(prepared_ale, empty_first):
+    from dataclasses import replace
+
+    adapter, task, session = prepared_ale
+    valid = _request(task)
+    empty = replace(
+        valid, request_id="empty", candidate="```cpp\n\n```", candidate_ref="empty-agent"
+    )
+    ordered = (empty, valid) if empty_first else (valid, empty)
+    results = {request.request_id: adapter.verify(request) for request in ordered}
+    assert results["empty"].verdict == "inconclusive"
+    assert results["empty"].details["raw_score"] is None
+    assert len(session.calls) == 1
+    with pytest.raises(ValueError, match="budget"):
+        adapter.verify(empty)
+    final = replace(
+        valid, request_id="final", metadata={**valid.metadata, "workflow_step_id": "finish"}
+    )
+    assert (
+        adapter.select_candidate_ref(replace(final, candidate_ref="empty-agent"))
+        == valid.candidate_ref
+    )
+    assert adapter.verify(final).details == results[valid.request_id].details
+
+
+def test_empty_fence_does_not_mask_provenance_errors(prepared_ale):
+    adapter, task, session = prepared_ale
+    request = _request(
+        task, "```cpp\n\n```", metadata={**task.metadata, "archive_sha256": "c" * 64}
+    )
+    with pytest.raises(ValueError, match="mismatched archive_sha256"):
+        adapter.verify(request)
+    assert not session.calls

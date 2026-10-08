@@ -108,6 +108,10 @@ def prepare(
         raise ValueError("recipe must select a packaged Math verifier")
     benchmark = name.removeprefix("math.")
     options = resource["options"]["config"]
+    if options.get("private_final"):
+        from alphaapollo.reasoning.verification.math.native import validate_private_final
+
+        validate_private_final(config.workflow, next(iter(config.verifiers)))
     for key in ("upstream_root", "data_dir", "generation_file"):
         if key in options:
             path = Path(options[key]).expanduser()

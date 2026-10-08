@@ -92,7 +92,15 @@ def _run_mapping(
 
 
 def setup_run(
-    tmp_path, monkeypatch, benchmark, *, iterative=False, repeats=2, fail=False, rounds=None
+    tmp_path,
+    monkeypatch,
+    benchmark,
+    *,
+    iterative=False,
+    repeats=2,
+    fail=False,
+    rounds=None,
+    indices=None,
 ):
     tasks = tuple(
         WorkflowInput(
@@ -111,7 +119,7 @@ def setup_run(
 
         def preflight(self, task_id):
             events.append(("preflight", task_id))
-            if fail:
+            if fail is True or fail == task_id:
                 raise RuntimeError("judge dependency unavailable")
 
         def verify_batch(self, requests):
@@ -169,7 +177,9 @@ def setup_run(
         ]
     path = tmp_path / "recipe.yaml"
     path.write_text(yaml.safe_dump(raw))
-    result = prepare.prepare(path, tmp_path / "prepared", indices=[1], rounds=rounds)
+    result = prepare.prepare(
+        path, tmp_path / "prepared", indices=[1] if indices is None else indices, rounds=rounds
+    )
     return Path(result["config"]), events
 
 
@@ -446,3 +456,72 @@ def test_empty_iteration_is_unscored_and_retains_valid_candidate(
         assert retained.details == results["valid"].details
     finally:
         verifier.close()
+
+
+@pytest.mark.parametrize("benchmark", ["ale_bench", "horizon_math"])
+def test_preflight_failure_is_isolated_to_current_task(tmp_path, monkeypatch, benchmark):
+    config, events = setup_run(
+        tmp_path, monkeypatch, benchmark, fail="task-1", indices=[0, 1], repeats=2
+    )
+    main(["--config", str(config), "--quiet"])
+    records = [json.loads(p.read_text()) for p in (config.parent / "runs").rglob("result.json")]
+    ready = [r for r in records if r["problem_id"] == "task-0"]
+    blocked = [r for r in records if r["problem_id"] == "task-1"]
+    assert len(ready) == len(blocked) == 2
+    assert all(r["termination_reason"] == "verified" for r in ready)
+    assert all("judge dependency unavailable" in r["error"] for r in blocked)
+    assert events.count(("preflight", "task-0")) == 2
+    assert events.count(("preflight", "task-1")) == 2
+    assert events.count(("verify", "task-0")) == 2
+    assert ("verify", "task-1") not in events
+    blocked_steps = [
+        p for p in (config.parent / "runs").rglob("workflow-step-*.json") if "p0001" in p.parts
+    ]
+    assert not blocked_steps
+
+
+@pytest.mark.parametrize("benchmark", ["ale_bench", "horizon_math"])
+def test_checked_in_iterative_recipe_lists_and_prepares_default_rounds(
+    tmp_path, monkeypatch, benchmark, capsys
+):
+    recipe = (
+        Path(__file__).resolve().parents[2] / "examples/math" / benchmark / "config_iterative.yaml"
+    )
+    task = WorkflowInput(
+        input_id="task", problem="P", metadata={"benchmark": benchmark, "task_id": "task"}
+    )
+    monkeypatch.setattr(prepare, "load_catalog", lambda *args: (task,))
+    assert prepare.main(["--config", str(recipe), "--list-tasks"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["official_task_id"] == "task"
+    result = prepare.prepare(recipe, tmp_path / "prepared", indices=[0])
+    config = load_run_config(result["config"])
+    budget = config.verifiers["benchmark"].options["config"]["revision_budget"]
+    revision = next(edge for edge in config.workflow.transitions if edge.target == "revise")
+    assert budget == revision.max_iterations == 3
+
+
+@pytest.mark.parametrize("at_preparation", [True, False])
+def test_private_final_rejects_a_following_agent(tmp_path, monkeypatch, at_preparation):
+    config, events = setup_run(tmp_path, monkeypatch, "ale_bench", iterative=True)
+    path = tmp_path / "recipe.yaml" if at_preparation else config
+    raw = yaml.safe_load(path.read_text())
+    raw["verifiers"]["benchmark_verifier"]["options"]["config"]["private_final"] = True
+    next(step for step in raw["workflow"]["steps"] if step["id"] == "finish")["output"] = False
+    raw["workflow"]["steps"].append(
+        {
+            "id": "finalizer",
+            "kind": "agent",
+            "role": "solver",
+            "input_template": "{feedback}",
+            "output": True,
+        }
+    )
+    raw["workflow"]["transitions"].append({"source": "finish", "target": "finalizer"})
+    path.write_text(yaml.safe_dump(raw))
+    if at_preparation:
+        with pytest.raises(ValueError, match="private_final requires a terminal"):
+            prepare.prepare(path, tmp_path / "rejected", indices=[1])
+        assert not (tmp_path / "rejected").exists()
+    else:
+        assert main(["--config", str(config), "--quiet"]) == 2
+    assert not any(e[0] == "verify" for e in events)
