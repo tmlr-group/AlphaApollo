@@ -123,6 +123,53 @@ def test_standard_preparation_and_profile_plan(prepared):
     assert all(s.settling_steps == 0 and s.reset_seed == 0 and not s.formal_scope for s in plan)
 
 
+@pytest.mark.parametrize("failure_stage", ["backend", "method"])
+def test_managed_composition_failure_releases_acquired_resources(
+    prepared, monkeypatch, failure_stage
+):
+    from alphaapollo.workflows._robotics import methods
+    from alphaapollo.workflows._robotics.resources import compose_robotics_evaluation_resources
+
+    events = []
+    failure = RuntimeError("managed RoboDojo composition failed")
+
+    class Policy:
+        def __init__(self, **kwargs):
+            pass
+
+        def infer(self, **kwargs):
+            raise AssertionError("composition must not infer")
+
+        def close_transport(self):
+            raise AssertionError("no inference transport should have been opened")
+
+        def close(self):
+            events.append("policy")
+
+    class Backend:
+        def __init__(self, **kwargs):
+            if failure_stage == "backend":
+                raise failure
+            self.panel = prepared.panel
+
+        def close(self):
+            events.append("backend")
+            raise RuntimeError("backend cleanup also failed")
+
+    def fail_method(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(serving, "RoboDojoPolicy", Policy)
+    monkeypatch.setattr(robodojo, "ManagedRoboDojoBackend", Backend)
+    monkeypatch.setattr(methods, "_build_evaluation_method", fail_method)
+
+    with pytest.raises(RuntimeError) as caught:
+        compose_robotics_evaluation_resources(parse_run_config(prepared.raw))
+
+    assert caught.value is failure
+    assert events == (["backend"] if failure_stage == "method" else []) + ["policy"]
+
+
 @pytest.mark.parametrize("kind", ["concurrency", "resume", "formal", "bad_port", "worker_override"])
 def test_invalid_configuration_precedes_native_start(prepared, kind):
     raw = copy.deepcopy(prepared.raw)

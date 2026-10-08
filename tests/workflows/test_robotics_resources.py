@@ -499,6 +499,78 @@ def test_managed_handshake_failure_rolls_back_policy_and_owned_process(
     assert policies[0].close_calls == 1
 
 
+@pytest.mark.parametrize("route", ["provider", "external", "managed"])
+@pytest.mark.parametrize("failure_stage", ["binding", "method"])
+def test_composition_rolls_back_in_reverse_order_and_preserves_the_original_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    failure_stage: str,
+) -> None:
+    events = []
+    failure = RuntimeError("resource composition failed")
+
+    class Owned:
+        def __init__(self, name):
+            self.name = name
+
+        def close(self):
+            events.append(self.name)
+            if self.name == "policy":
+                raise RuntimeError("cleanup also failed")
+
+    raw = _raw_config(tmp_path, lifecycle="managed" if route == "managed" else "external")
+    if route == "provider":
+        raw.pop("deployment")
+        raw["environment"]["options"]["backend"] = {
+            "type": "remote",
+            "options": {"endpoint": "http://127.0.0.1:54322"},
+        }
+        raw["policy"] = {
+            "type": "mcp",
+            "options": {"endpoint": "http://127.0.0.1:54323/mcp", "provider": "test"},
+        }
+        monkeypatch.setattr(
+            resources_module.providers, "_robotics_vla_provider", lambda _resource: Owned("policy")
+        )
+    else:
+        healthy = _healthy_policy_type([])
+
+        class Policy(healthy):
+            def close(self):
+                Owned("policy").close()
+
+        monkeypatch.setattr(vla_module, "OpenPIClientPolicy", Policy)
+        if route == "managed":
+            process = _CloseSpy()
+            process.close = Owned("process").close
+            monkeypatch.setattr(robot_deployment, "_start_managed_openpi", lambda _spec: process)
+
+    if failure_stage == "binding":
+
+        def fail_binding(*args, **kwargs):
+            raise failure
+
+        monkeypatch.setattr(resources_module, "_native_backend_binding", fail_binding)
+    else:
+
+        def fail_method(*args, owned, **kwargs):
+            owned.append(Owned("method-dependency"))
+            raise failure
+
+        monkeypatch.setattr(resources_module.methods, "_build_evaluation_method", fail_method)
+
+    with pytest.raises(RuntimeError) as caught:
+        compose_robotics_evaluation_resources(parse_run_config(raw))
+
+    assert caught.value is failure
+    assert events == (
+        (["method-dependency"] if failure_stage == "method" else [])
+        + ["policy"]
+        + (["process"] if route == "managed" else [])
+    )
+
+
 def test_managed_deployment_identity_binds_launcher_and_server_content(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
