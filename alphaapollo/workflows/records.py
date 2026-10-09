@@ -368,15 +368,12 @@ class ScoredTask:
 # v7 binds robotics rows to requested scope and a resolved RunManifest digest,
 # and retains complete JSON evidence for each Driver decision. Older rows cannot
 # prove those facts and must rerun rather than be reinterpreted.
-RESULT_SCHEMA_VERSION = 7
-# v3 records the closed public Driver request instead of the private Episode
-# and raw Backend observation, and resume reprojects that request from the
-# private trace before accepting it.
-# v4 records every public RGB view's orientation, including an explicit null
-# when the Backend did not declare one, so resume can detect orientation changes
-# while reprojecting the private observation trace.
-# v5 adds RunManifest/scope binding, complete Driver evidence, and interactive
-# Driver execution semantics to the Episode trace.
+#
+# v8 preserves selected verification evidence in ordinary Workflow rows. Main
+# introduced the same field as v5 independently of the Robotics versions above.
+# Older ordinary measurements remain readable. Missing verification stays
+# unknown and cannot produce an official benchmark score.
+RESULT_SCHEMA_VERSION = 8
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 
 
@@ -419,6 +416,7 @@ class RunRecord:
     final_answer: str | None
     correct: bool | None
     verdict: str
+    verification: dict[str, Any] | None = field(default=None, kw_only=True)
     certified: bool = field(default=False, kw_only=True)
     # Verifier steps on the selected branch. The shipped solver presets end on a
     # terminal certification step, so a run that passed first try records 2.
@@ -495,6 +493,8 @@ class RunRecord:
 
     def to_json(self) -> dict[str, Any]:
         data = {key: getattr(self, key) for key in self.__slots__ if key != "resumed"}
+        if self.verification is None:
+            data.pop("verification", None)
         for key in _PLAN_MODE_FIELDS:
             if data.get(key) is None:
                 data.pop(key, None)
@@ -617,9 +617,10 @@ def _record_schema_compatible(data: Mapping[str, Any]) -> bool:
         return False
     if version == RESULT_SCHEMA_VERSION:
         return True
-    # v5-v7 changed only robotics evidence; v1-v3 lack ordinary measurements.
+    # Historical v4-v7 ordinary measurements remain readable. Main's v5 also
+    # carries verification evidence; the reader retains it when present.
     return (
-        version in {4, 5, 6}
+        version in {4, 5, 6, 7}
         and data.get("evaluation") is None
         and data.get("condition") != "robotics_evaluation"
         and data.get("evaluator_identity") is None
@@ -690,6 +691,7 @@ def _run_record_from_data(data: Mapping[str, Any], *, resumed: bool) -> RunRecor
         correct=data["correct"],
         verdict=data["verdict"],
         certified=data.get("certified", False),
+        verification=data.get("verification"),
         rounds=data["rounds"],
         unreadable_verifier_outputs=data["unreadable_verifier_outputs"],
         repeated_steps=data["repeated_steps"],

@@ -9,6 +9,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -122,7 +123,9 @@ def state_observation(stdout, *, scout=False):
     return output
 
 
-def make_executor(recipe, unit, hallmark, method, episode, run, gpu_lock, db_config):
+def make_executor(
+    recipe, unit, hallmark, method, episode, run, gpu_lock, db_config, state_runtime=None
+):
     from alphaapollo.common.execution import ArtifactStore
     from alphaapollo.common.execution.tools.bio import (
         create_analysis_sandbox_suite,
@@ -208,11 +211,12 @@ def make_executor(recipe, unit, hallmark, method, episode, run, gpu_lock, db_con
             binding_path=binding,
             ledger=ledger,
             target_mapping=unit["readout"]["mappings"][hallmark],
+            state_runtime=state_runtime,
         )
         basal_ref = native.basal_artifact
 
         def predictor(**kwargs):
-            # LLM workers may overlap; only one real STATE container uses this GPU.
+            # Resident models may share a GPU; only one STATE call runs on it.
             with gpu_lock:
                 return native(**kwargs)
 
@@ -257,7 +261,15 @@ def run_episode(recipe, runtime, unit, hallmark, method, root, gpu_lock, llm_slo
     started = time.monotonic()
     try:
         executor, ledger, training_ref, allowed = make_executor(
-            recipe, unit, hallmark, method, episode, run, gpu_lock, runtime["db_config"]
+            recipe,
+            unit,
+            hallmark,
+            method,
+            episode,
+            run,
+            gpu_lock,
+            runtime["db_config"],
+            runtime.get("state_runtimes", {}).get(unit["unit_id"]),
         )
         tools = episode_tools(executor.catalog, recipe)
         context = ExecutionContext(session_id=digest(episode), branch_id=method)
@@ -553,17 +565,57 @@ def main():
             "SYSTEM_PROMPT.md",
         )
     }
-    save(args.out / "preflight.json", receipt)
-    if args.preflight:
-        print(json.dumps({"status": "preflight_passed", "episodes": recipe.episodes}))
-        return
-    api_key = os.environ.get(runtime["api_key_env"])
-    require(api_key, "load the API credential into the configured environment variable")
-    runtime["db_config"] = db_config
-    locks = {unit["gpu"]: threading.Lock() for unit in units}
-    slots = threading.Semaphore(recipe.execution.llm_max_inflight)
     results = []
-    with ThreadPoolExecutor(max_workers=recipe.execution.episode_workers) as pool:
+    with ExitStack() as stack:
+        from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE
+        from alphaapollo.common.execution.tools.bio.state_runtime import (
+            ResidentStateRuntime,
+            StateExecutionSettings,
+        )
+
+        settings = StateExecutionSettings.model_validate(runtime.get("state_execution", {}))
+        state_runtimes = {}
+        if settings.mode != "native":
+            for unit in units:
+                binding = unit["model"].binding
+                state_runtimes[unit["unit_id"]] = stack.enter_context(
+                    ResidentStateRuntime(
+                        profile=VC_SANDBOX_PROFILE.with_overrides(
+                            image=binding.image_reference,
+                            gpus=(unit["gpu"],),
+                        ),
+                        checkpoint_sha256=binding.checkpoint_sha256,
+                        model_spec_digest=binding.model_spec_digest,
+                        settings=settings,
+                    )
+                )
+        runtime["state_runtimes"] = state_runtimes
+        save(
+            args.out / "state-runtime.json",
+            {
+                "schema_version": 2,
+                "settings": settings.model_dump(mode="json"),
+                "workers": {
+                    unit["unit_id"]: {
+                        "gpu": unit["gpu"],
+                        "manifest": state_runtimes[unit["unit_id"]].manifest,
+                    }
+                    for unit in units
+                    if unit["unit_id"] in state_runtimes
+                },
+            },
+        )
+        receipt["state_runtime_sha256"] = sha(args.out / "state-runtime.json")
+        save(args.out / "preflight.json", receipt)
+        if args.preflight:
+            print(json.dumps({"status": "preflight_passed", "episodes": recipe.episodes}))
+            return
+        api_key = os.environ.get(runtime["api_key_env"])
+        require(api_key, "load the API credential into the configured environment variable")
+        runtime["db_config"] = db_config
+        locks = {unit["gpu"]: threading.Lock() for unit in units}
+        slots = threading.Semaphore(recipe.execution.llm_max_inflight)
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=recipe.execution.episode_workers))
         jobs = [
             pool.submit(
                 run_episode,

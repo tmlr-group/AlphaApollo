@@ -57,7 +57,7 @@ contracts, and managed RoboDojo still rejects Workflow graphs.
 
 ## Persistence and compatibility
 
-Robotics emits its own `RoboticsRecord` envelope at result schema version 8. Its reader also accepts historical version 7 Robotics records with valid manifests, evidence and projections. Older envelopes cannot be used to bypass evidence validation. General `RunRecord` remains version 7 and retains historical ordinary-result reads. Configuration/digest changes invalidate incompatible resume identity rather than silently reusing a previous run.
+Robotics emits its own `RoboticsRecord` envelope at result schema version 8. Its reader also accepts historical version 7 Robotics records with valid manifests, evidence and projections. Older envelopes cannot be used to bypass evidence validation. General `RunRecord` independently uses version 8 to preserve selected Math verification evidence and retains historical ordinary-result reads from versions 4–7, including main's version 5 verification field. Missing historical verification remains unknown and produces no official benchmark score. Configuration/digest changes invalidate incompatible resume identity rather than silently reusing a previous run.
 
 Episode readback can relocate evidence only through its explicit read-only relocation contract; resume remains strict. Reports retain rejected/missing evidence and undefined rates. Memory learns only from the durable episode outcome after persistence, and read-only diagnostics never settle pending writes. Partial construction, cancellation and normal completion unwind run-owned resources; stages cannot close shared policy/backend ownership.
 

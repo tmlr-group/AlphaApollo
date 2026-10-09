@@ -1821,6 +1821,8 @@ def run_config_for_cell(
             sampling = dict(options.get("sampling", {}))
             sampling["seed"] = seed
             options["sampling"] = sampling
+        if resource.type == "external":
+            options["workspace_root"] = str(run_dir / "workspaces" / name)
         runtimes[name] = ResourceConfig(type=resource.type, options=options)
     return replace(
         config,

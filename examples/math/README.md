@@ -1,7 +1,7 @@
 # Math Workflows and benchmark adapters
 
-This directory owns both iterative mathematical optimization examples and
-single-submission adapters for external Math benchmarks.
+This directory contains Math demo applications and runnable benchmark recipes.
+Reusable official benchmark loaders and verifiers live in alphaapollo.
 
 The unified Python, CGAL, MATLAB, SageMath, and Regina Agent tool surface,
 including multi-tool configuration and result handling, is documented in
@@ -9,7 +9,7 @@ including multi-tool configuration and result handling, is documented in
 
 ## Iterative Workflows
 
-These nine examples use AlphaApollo to improve an algorithm or control policy
+These eight examples use AlphaApollo to improve an algorithm or control policy
 from measured Verifier feedback over multiple rounds:
 
 The knot task is a certificate-replay loop: each model call submits a structured Regina move certificate, and the trusted Verifier retains only replayed results.
@@ -24,7 +24,6 @@ The knot task is a certificate-replay loop: each model call submits a structured
 | `matlab-topology` | Tune a fixed-material, three-load topology | 8 | Weighted compliance |
 | `sage-spectral` | Rewire a fixed-budget simple graph | 8 | Algebraic connectivity |
 | `knot-simplification` | Simplify a Regina knot diagram | 6 | Crossing count |
-| `ale_bench.run_iterative TASK_ID` | Optimize one official AHC task | Configurable | Official public score |
 
 Each first call starts from an unimplemented scaffold. Later calls receive the
 Verifier's aggregate held-out measurements and revise the same source file in a
@@ -35,25 +34,14 @@ reused workspace. Held-out instances never enter the model prompt or workspace.
 Three base adapters project external benchmark catalogs and official scores
 onto AlphaApollo's native `WorkflowInput` and `Verifier` contracts:
 
-Use [`python -m examples.math.evaluate`](EVALUATION.md) for YAML/CLI selection of
-one task, a subset or an entire benchmark, using numeric or official IDs and
-independent repeats. [`evaluation.example.yaml`](evaluation.example.yaml)
-provides the configuration template; `--list-tasks` shows the ID mapping and
-`--validate-only` checks readiness without calling the Solver.
-
-| Package | Tasks | Verification | Higher-is-better score |
-| --- | ---: | --- | --- |
-| [`horizon_math/`](horizon_math/) | 136 | Official numeric/baseline/construction evaluator | Matching digits or direction-normalized objective |
-| [`ale_bench/`](ale_bench/) | 40 | Unified official/iterative Verifier over the public/private Docker judge | Direction-normalized public score or private performance |
-| [`algotune/`](algotune/) | 154 | Correctness-gated official timing harness | Speedup over the reference |
-
-Each package contains `problem.py`, `verifier.py`, `config.yaml`,
-`workflow.yaml`, and one README. ALE-Bench additionally contains explicit
-single-task selection and preflight, a unified Verifier route, and an opt-in
-stateful iterative recipe. `load_tasks()` reads separately provisioned,
-pinned official inputs from the package's ignored `upstream/` or `data/`
-directory; no official suite, generated data, or runtime cache is vendored. The
-package README gives the exact revision and one-task command.
+Use the [native evaluation guide](EVALUATION.md) for task selection, rounds,
+independent repetitions, tool controls, and official result artifacts.
+The execution entry point is `python -m alphaapollo.workflows.main`.
+ALE-Bench and HorizonMath have single-submission and iterative recipes;
+AlgoTune provides a single-submission recipe.
+Benchmark example folders contain YAML, documentation, and ignored official
+inputs. Reusable loaders are in `alphaapollo/data_preprocess/math/`;
+official verifiers are in `alphaapollo/reasoning/verification/math/`.
 
 All three results expose validity, benchmark success, raw metrics, a
 higher-is-better task score, evaluator settings, and provenance. Evaluator

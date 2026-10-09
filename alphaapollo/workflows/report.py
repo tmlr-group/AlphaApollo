@@ -104,6 +104,47 @@ def build_report(
         "conditions": per_condition,
     }
 
+    official = [r for r in records if r.verification and r.verification.get("benchmark")]
+    if official:
+        # Scores have benchmark-specific units: aggregate repeats of each task only.
+        report["official_verification"] = {}
+        report["official_summary"] = {}
+        for record in official:
+            key = f"{record.condition}/{record.verification['benchmark']}/{record.problem_id}"
+            report["official_verification"].setdefault(key, []).append(
+                {
+                    "seed": record.seed,
+                    **record.verification,
+                    "verdict": record.verdict,
+                    "termination_reason": record.termination_reason,
+                }
+            )
+
+        for key, rows in report["official_verification"].items():
+            judged = [
+                row
+                for row in rows
+                if row["verdict"] in {"pass", "fail"} and row["termination_reason"] != "error"
+            ]
+            scores = [
+                row["score"]
+                for row in judged
+                if row.get("valid") is True
+                and type(row.get("score")) in (int, float)
+                and math.isfinite(row["score"])
+            ]
+            report["official_summary"][key] = {
+                "evaluated": len(rows),
+                "valid": sum(row.get("valid") is True for row in judged),
+                "inconclusive": sum(row["verdict"] == "inconclusive" for row in rows),
+                "errors": sum(row["termination_reason"] == "error" for row in rows),
+                "successes": sum(row.get("benchmark_success") is True for row in judged),
+                "success_known": sum(type(row.get("benchmark_success")) is bool for row in judged),
+                "score_count": len(scores),
+                "best_score": max(scores) if scores else None,
+                "mean_score": sum(scores) / len(scores) if scores else None,
+            }
+
     # Plan modes (#160): a purely ADDITIVE block, present only when some run actually
     # executed under a plan mode. A vanilla report keeps exactly its previous keys.
     plan_mode = _plan_mode_summary(records)
@@ -530,6 +571,8 @@ def resource_summary(config) -> tuple[dict[str, Any], dict[str, Any], str]:
     if verifier_resource.type == "lean4":
         image = dict(verifier_resource.options).get("image", "alphaapollo-lean:v4.24.0")
         return solver_options, {}, f"lean4:{image}"
+    if verifier_resource.type == "custom":
+        return solver_options, {}, str(verifier_resource.options["name"])
     runtime_target = dict(verifier_resource.options)["runtime"]
     verifier_options = dict(config.runtimes[runtime_target].options)
     return solver_options, verifier_options, str(verifier_options.get("model", runtime_target))
@@ -547,7 +590,7 @@ def _max_rounds(config) -> int:
     transition_retries = [
         transition.max_iterations
         for transition in config.workflow.transitions
-        if transition.condition == "not_passed" and transition.max_iterations is not None
+        if transition.max_iterations is not None
     ]
     return 1 + max(transition_retries, default=0)
 
@@ -615,6 +658,24 @@ def format_report_markdown(report: dict[str, Any]) -> str:
             "> model name the server does not serve fails this way.",
             "",
         ]
+    if report.get("official_summary"):
+        lines += [
+            "## Official benchmark scores",
+            "",
+            "Scores are compared only within a task. Generic answer accuracy below is not",
+            "the official benchmark metric. Missing scores are not zero; typed errors",
+            "remain in the native per-condition error counts.",
+            "",
+            "| condition / benchmark / task | evaluated | valid | inconclusive | best | mean |",
+            "|---|---|---|---|---|---|",
+        ]
+        for key, summary in report["official_summary"].items():
+            lines.append(
+                f"| {key} | {summary['evaluated']} | {summary['valid']} | "
+                f"{summary['inconclusive']} | {summary['best_score']} | {summary['mean_score']} |"
+            )
+        lines.append("")
+
     lines += [
         "## Per condition",
         "",

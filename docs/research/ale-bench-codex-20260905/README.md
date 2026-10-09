@@ -1,3 +1,5 @@
+> Historical validation record: paths and launch commands below refer to the tested revision. Current runs use the native Workflow entry point described in examples/math/EVALUATION.md.
+
 # ALE-Bench: registered-Codex difficult-task diagnostic
 
 Related: [Roadmap #445](https://github.com/tmlr-group/AlphaApollo/issues/445),

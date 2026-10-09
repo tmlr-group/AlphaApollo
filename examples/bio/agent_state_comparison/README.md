@@ -6,6 +6,14 @@ grader evaluates both methods after all predictions are locked.
 
 The LLM uses a configurable OpenAI-compatible Chat Completions API. STATE runs
 locally through its reviewed GPU/Podman binding. An LLM API key does not supply STATE compute or data assets.
+
+The runtime can optionally keep a frozen model resident with `state_execution.mode`
+set to `resident` or `resident_graph`. See [resident STATE execution](../../../docs/apollo-bio/state-resident-runtime.md)
+for image binding, memory guards, exact-prediction checks and the engineering benchmark.
+Several cell/model workers can share a GPU; their inference calls are serialized
+by the existing per-GPU lock. The scientific recipe and one active STATE operation
+per GPU remain unchanged. Each additional worker must pass memory admission while
+the previously loaded models remain resident.
 The older Mini_Cell allocation CLI uses a different recipe and protocol.
 
 ## 1. Choose the experiment
@@ -21,10 +29,10 @@ The older Mini_Cell allocation CLI uses a different recipe and protocol.
 | Episode / request token ceilings | 120,000 / 60,000 | Same |
 | Output token ceiling / LLM requests | 16,384 / 51 | Same |
 | Agent tool attempts | 50, counting failure/rejection/cache hits | Same |
-| STATE purchases per STATE episode | One scout + at most ten appends | Same |
+| STATE inference calls per STATE episode | One scout + at most ten appends | Same |
 | Append size | At most five candidates, eight cells each | Same |
 | Basal / per-call controls | 64 / 64 | Same |
-| Execution | Four episode workers; four LLM requests; one STATE container per GPU | Same |
+| Execution | Four episode workers; four LLM requests; one active STATE call per GPU | Same |
 
 Keep official splits and full candidate axes. Each episode is one cell, Hallmark,
 method and computation seed. Split selection does not randomly partition cells,
@@ -35,10 +43,10 @@ Both methods share seven tools: `artifact_get`, `bio_database_retrieve`,
 `differential_expression`, and `pathway_enrich`. Agent+STATE additionally exposes
 `state_predict`, `response_analyze`, and `effect_to_hit_rank`.
 
-The scout is coordinator input. It consumes one STATE purchase, separately from
-the 50 Agent tool attempts. Each append consumes one purchase and one attempt.
+The scout is coordinator input. It consumes one STATE call, separately from
+the 50 Agent tool attempts. Each append consumes one STATE call and one attempt.
 The target-cell cap is `8*N+400`, where N is the full frozen candidate count.
-Analysis tools read existing predictions without buying new STATE cells.
+Analysis tools read existing predictions without requesting new STATE cells.
 
 One model reply may request several independent tools. Backends execute them
 serially, counting each attempt. Dependent tools use IDs returned in earlier
@@ -191,7 +199,9 @@ bash "$comparison_dir/run.sh" preflight \
 Summary should report 100 episodes, 50 tools and 11 STATE calls per STATE episode.
 Preflight validates Ready identity, model eligibility, readout, shared TRAIN
 inputs, exact database queries and grader bindings. It does not call the LLM,
-STATE, or protected grader. Require exit 0 and `status=preflight_passed`.
+the protected grader. Native mode does not start STATE; resident modes load and
+verify all configured workers, then close them without running prediction calls.
+Require exit 0 and `status=preflight_passed`.
 An already consumed TEST scope blocks preflight and inference before paid calls.
 Preflight does not reserve TEST; grading retains the atomic claim.
 

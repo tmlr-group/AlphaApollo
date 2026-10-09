@@ -39,6 +39,7 @@ from alphaapollo.workflows.records import (
     StepResult,
     WorkflowInput,
     WorkflowResult,
+    load_run_record,
 )
 from alphaapollo.workflows.report import _max_rounds, build_report, format_report_markdown
 from alphaapollo.workflows.run import run, run_batch
@@ -187,7 +188,7 @@ def test_canonical_batch_preserves_result_and_trajectory_metrics_contract(
     assert record.completion_tokens > 0
     result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
     result = json.loads(result_path.read_text(encoding="utf-8"))
-    assert result["result_schema_version"] == 7
+    assert result["result_schema_version"] == 8
     assert result["trajectory_schema_version"] == TRAJECTORY_SCHEMA_VERSION
     assert result["metrics_reducer_version"] == METRICS_REDUCER_VERSION
     assert result["metrics_evidence_status"] == "complete"
@@ -208,6 +209,62 @@ def test_canonical_batch_preserves_result_and_trajectory_metrics_contract(
 
     resumed = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])
     assert resumed[0].resumed is True
+
+
+@pytest.mark.parametrize("schema_version", [5, 7, 8])
+def test_record_readers_preserve_official_verification_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, schema_version: int
+) -> None:
+    config = parse_run_config(_mapping(tmp_path))
+    run_batch(config, workdir=tmp_path / "run", problems=[_problem()])
+    result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+    evidence = {"benchmark": "horizon_math", "score": 12, "valid": True}
+    # Construct historical rows for both independently versioned branches.
+    result.update(
+        result_schema_version=schema_version, verification=evidence, rounds=1, verdict="pass"
+    )
+    result_path.write_text(json.dumps(result), encoding="utf-8")
+
+    def unexpected_model(*args, **kwargs):
+        pytest.fail("a compatible record with verification evidence must resume")
+
+    monkeypatch.setattr(runtime_resources, "_build_runtime", unexpected_model)
+    resumed = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])[0]
+    loaded = load_run_record(
+        result_path,
+        problem_id=result["problem_id"],
+        identity_digest=result["config_digest"],
+        fingerprint=result["problem_fingerprint"],
+    )
+
+    assert loaded is not None
+    assert resumed.resumed and loaded.resumed
+    assert resumed.verification == loaded.verification == evidence
+    assert resumed.to_json()["verification"] == evidence
+    report = build_report([resumed], model="fake", config_digest="test", seed_base=0, k=1)
+    assert report["official_summary"]["no_tool/horizon_math/p"]["best_score"] == 12
+
+
+@pytest.mark.parametrize("schema_version", [4, 5, 6, 7])
+def test_historical_verifier_rows_without_selected_evidence_keep_scores_unknown(
+    tmp_path: Path, schema_version: int
+) -> None:
+    config = parse_run_config(_mapping(tmp_path))
+    run_batch(config, workdir=tmp_path / "run", problems=[_problem()])
+    result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+    result.update(result_schema_version=schema_version, rounds=1)
+    result.pop("verification", None)
+    result_path.write_text(json.dumps(result), encoding="utf-8")
+
+    resumed = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])[0]
+
+    assert resumed.resumed is True
+    assert resumed.verification is None
+    report = build_report([resumed], model="fake", config_digest="test", seed_base=0, k=1)
+    assert "official_verification" not in report
+    assert "official_summary" not in report
 
 
 def test_fresh_batch_returns_partial_usage_evidence_in_memory(

@@ -176,6 +176,7 @@ include-package-data = true
 "alphaapollo.common.execution.robotics" = ["versions.json"]
 "alphaapollo.common.execution.tools.robotics.serving" = ["README.md"]
 "alphaapollo.common.generation.vla.serving.openpi" = ["*.sh", "README.md"]
+"alphaapollo.data_preprocess.math.horizon_math" = ["qualification.json"]
 "alphaapollo.configs" = ["**/*.yaml", "robotics/README.md", "bio/state/public_mappings/*.json"]
 "alphaapollo.common.artifacts" = ["json/*.json"]
 "alphaapollo.common.execution.tools" = ["json/*.json"]

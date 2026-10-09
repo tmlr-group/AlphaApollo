@@ -7,7 +7,7 @@ import unittest
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 from agent_prompt import agent_interface, episode_tools, system_prompt
@@ -1042,6 +1042,200 @@ class ExperimentContracts(unittest.TestCase):
                 ):
                     grade_main()
                 evaluator.assert_not_called()
+
+    def test_resident_preflight_starts_attested_worker_and_closes_without_llm(self):
+        import sys
+
+        from run_experiment import main as run_main
+
+        binding = SimpleNamespace(
+            image_reference="localhost/state@sha256:" + "a" * 64,
+            checkpoint_sha256="b" * 64,
+            model_spec_digest="c" * 64,
+        )
+        units = [{"unit_id": "k562-seed1", "gpu": "5", "model": SimpleNamespace(binding=binding)}]
+        worker = SimpleNamespace(manifest={"mode": "resident"})
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "preflight"
+            argv = [
+                "runner",
+                "--config",
+                str(ROOT / "k562.yaml"),
+                "--runtime",
+                "constructed",
+                "--out",
+                str(output),
+                "--preflight",
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch(
+                    "run_experiment.load_assets",
+                    return_value=({"state_execution": {"mode": "resident"}}, units, None, {}),
+                ),
+                patch(
+                    "alphaapollo.common.execution.tools.bio.state_runtime.ResidentStateRuntime"
+                ) as factory,
+                patch("run_experiment.urlopen") as api,
+            ):
+                factory.return_value.__enter__.return_value = worker
+                run_main()
+                factory.return_value.__enter__.assert_called_once()
+                factory.return_value.__exit__.assert_called_once()
+                api.assert_not_called()
+            receipt = json.loads((output / "preflight.json").read_text())
+            self.assertIn("state_runtime_sha256", receipt)
+            self.assertEqual(
+                json.loads((output / "state-runtime.json").read_text())["workers"],
+                {"k562-seed1": {"gpu": "5", "manifest": worker.manifest}},
+            )
+
+    def test_resident_startup_failure_blocks_api_and_preflight_success(self):
+        import sys
+
+        from run_experiment import main as run_main
+
+        binding = SimpleNamespace(
+            image_reference="localhost/state@sha256:" + "a" * 64,
+            checkpoint_sha256="b" * 64,
+            model_spec_digest="c" * 64,
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "run"
+            argv = [
+                "runner",
+                "--config",
+                str(ROOT / "k562.yaml"),
+                "--runtime",
+                "constructed",
+                "--out",
+                str(output),
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch(
+                    "run_experiment.load_assets",
+                    return_value=(
+                        {"state_execution": {"mode": "resident"}},
+                        [
+                            {
+                                "unit_id": "k562-seed1",
+                                "gpu": "5",
+                                "model": SimpleNamespace(binding=binding),
+                            }
+                        ],
+                        None,
+                        {},
+                    ),
+                ),
+                patch(
+                    "alphaapollo.common.execution.tools.bio.state_runtime.ResidentStateRuntime"
+                ) as factory,
+                patch("run_experiment.urlopen") as api,
+            ):
+                factory.return_value.__enter__.side_effect = RuntimeError("worker unavailable")
+                with self.assertRaisesRegex(RuntimeError, "worker unavailable"):
+                    run_main()
+                api.assert_not_called()
+                self.assertFalse((output / "preflight.json").exists())
+
+    def test_four_resident_models_share_two_gpus_and_cleanup_after_partial_startup(self):
+        import sys
+
+        from run_experiment import main as run_main
+
+        units, workers = [], []
+        for cell, gpu, token in zip(
+            ("k562", "rpe1", "hepg2", "jurkat"), ("5", "5", "7", "7"), "abcd", strict=True
+        ):
+            binding = SimpleNamespace(
+                image_reference="localhost/" + cell + "@sha256:" + token * 64,
+                checkpoint_sha256=token * 64,
+                model_spec_digest=token * 64,
+            )
+            units.append(
+                {"unit_id": cell + "-seed1", "gpu": gpu, "model": SimpleNamespace(binding=binding)}
+            )
+            workers.append(SimpleNamespace(manifest={"mode": "resident", "model": cell}))
+        for fail_at in (None, 2):
+            with self.subTest(fail_at=fail_at), tempfile.TemporaryDirectory() as temp:
+                output = Path(temp) / "preflight"
+                contexts = [MagicMock() for _ in units]
+                for context, worker in zip(contexts, workers, strict=True):
+                    context.__enter__.return_value = worker
+                if fail_at is not None:
+                    contexts[fail_at].__enter__.side_effect = RuntimeError(
+                        "memory admission failed"
+                    )
+                argv = [
+                    "runner",
+                    "--config",
+                    str(ROOT / "four_cells.yaml"),
+                    "--runtime",
+                    "constructed",
+                    "--out",
+                    str(output),
+                    "--preflight",
+                ]
+                with (
+                    patch.object(sys, "argv", argv),
+                    patch(
+                        "run_experiment.load_assets",
+                        return_value=({"state_execution": {"mode": "resident"}}, units, None, {}),
+                    ),
+                    patch(
+                        "alphaapollo.common.execution.tools.bio.state_runtime.ResidentStateRuntime",
+                        side_effect=contexts,
+                    ) as factory,
+                    patch("run_experiment.urlopen") as api,
+                ):
+                    if fail_at is None:
+                        run_main()
+                        record = json.loads((output / "state-runtime.json").read_text())
+                        self.assertEqual(record["schema_version"], 2)
+                        self.assertEqual(
+                            record["workers"],
+                            {
+                                unit["unit_id"]: {"gpu": unit["gpu"], "manifest": worker.manifest}
+                                for unit, worker in zip(units, workers, strict=True)
+                            },
+                        )
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "memory admission failed"):
+                            run_main()
+                        self.assertFalse((output / "preflight.json").exists())
+                    started = len(units) if fail_at is None else fail_at
+                    for context in contexts[:started]:
+                        context.__exit__.assert_called_once()
+                    for call, unit in zip(factory.call_args_list, units, strict=False):
+                        self.assertEqual(call.kwargs["profile"].gpus, (unit["gpu"],))
+                        self.assertEqual(
+                            call.kwargs["checkpoint_sha256"],
+                            unit["model"].binding.checkpoint_sha256,
+                        )
+                    api.assert_not_called()
+
+    def test_episode_routes_to_its_model_when_resident_workers_share_a_gpu(self):
+        workers = {"k562-seed1": object(), "rpe1-seed1": object()}
+        for ident, worker in workers.items():
+            with self.subTest(unit=ident), tempfile.TemporaryDirectory() as temp:
+                unit = {"unit_id": ident, "gpu": "5", "candidates": ["GENE"]}
+                with patch(
+                    "run_experiment.make_executor", side_effect=RuntimeError("routing probe")
+                ) as executor:
+                    with self.assertRaisesRegex(RuntimeError, "routing probe"):
+                        run_episode(
+                            self.recipe,
+                            {"db_config": None, "state_runtimes": workers},
+                            unit,
+                            "HALLMARK",
+                            "agent_state",
+                            Path(temp),
+                            threading.Lock(),
+                            threading.Semaphore(4),
+                            "constructed-key",
+                        )
+                    self.assertIs(executor.call_args.args[-1], worker)
 
 
 if __name__ == "__main__":

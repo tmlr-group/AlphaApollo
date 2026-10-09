@@ -112,6 +112,13 @@ def _validate_verifier_resource(name: str, resource: ResourceConfig, config: Run
             get_custom_verifier_factory(registered_name)
         except ValueError as exc:
             raise ConfigError(f"{where}.options.name is invalid: {exc}") from exc
+        if registered_name == "math.ale_bench" and custom_config.get("private_final"):
+            from alphaapollo.reasoning.verification.math.native import validate_private_final
+
+            try:
+                validate_private_final(config.workflow, name)
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from exc
         return
     if resource.type != "lean4":
         raise ConfigError(
