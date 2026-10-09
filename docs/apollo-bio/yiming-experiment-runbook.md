@@ -1,6 +1,6 @@
 # Yiming：Agent 与 Agent+STATE 实验运行指南
 
-代码基线：已合并 [PR #601](https://github.com/tmlr-group/AlphaApollo/pull/601) 和 [PR #603](https://github.com/tmlr-group/AlphaApollo/pull/603) 的提交 `beddf50794a4cf3c2fb9a75f2bede33f72791f6e`。本说明还包含 `codex/state-shared-gpu` 分支的共卡补丁，目前待发布。核对日期：2026-10-09。
+实验代码固定为提交 `366934015365721dd7d94d595269dfce72fe2ea3`，包含 STATE 共卡补丁，并以已合并的 [PR #601](https://github.com/tmlr-group/AlphaApollo/pull/601) 和 [PR #603](https://github.com/tmlr-group/AlphaApollo/pull/603) 为基础。核对日期：2026-10-09。
 
 本轮比较 Agent 与 Agent+STATE 对官方 PerturbHD 候选扰动的排序结果。入口是 `examples/bio/agent_state_comparison/run.sh`，运行顺序为：
 
@@ -85,13 +85,13 @@ sha256sum /path/to/asset
 
 以下命令在 GPU 计算节点执行。如果使用 DAAI，先确认节点角色，再进入 Slurm 分配的计算节点。安装、Python、数据准备、Podman 和推理都在计算节点运行；master node 只执行允许的轻量管理操作和 Slurm 提交。
 
-共卡补丁发布后，在新目录检出本轮代码。仅检出上述 main 基线仍会拒绝常驻模式共卡。先确认实验负责人已发布该分支，再执行：
+在新目录克隆仓库，并检出包含共卡补丁的固定提交：
 
 ```bash
 git clone git@github.com:tmlr-group/AlphaApollo.git AlphaApollo-experiments
 cd AlphaApollo-experiments
-git fetch origin codex/state-shared-gpu
-git checkout --detach FETCH_HEAD
+git fetch origin main
+git checkout --detach 366934015365721dd7d94d595269dfce72fe2ea3
 git rev-parse HEAD
 
 python3.13 -m venv .venv
