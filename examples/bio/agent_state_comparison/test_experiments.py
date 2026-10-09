@@ -1043,6 +1043,96 @@ class ExperimentContracts(unittest.TestCase):
                     grade_main()
                 evaluator.assert_not_called()
 
+    def test_resident_preflight_starts_attested_worker_and_closes_without_llm(self):
+        import sys
+
+        from run_experiment import main as run_main
+
+        binding = SimpleNamespace(
+            image_reference="localhost/state@sha256:" + "a" * 64,
+            checkpoint_sha256="b" * 64,
+            model_spec_digest="c" * 64,
+        )
+        units = [{"gpu": "5", "model": SimpleNamespace(binding=binding)}]
+        worker = SimpleNamespace(manifest={"mode": "resident"})
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "preflight"
+            argv = [
+                "runner",
+                "--config",
+                str(ROOT / "k562.yaml"),
+                "--runtime",
+                "constructed",
+                "--out",
+                str(output),
+                "--preflight",
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch(
+                    "run_experiment.load_assets",
+                    return_value=({"state_execution": {"mode": "resident"}}, units, None, {}),
+                ),
+                patch(
+                    "alphaapollo.common.execution.tools.bio.state_runtime.ResidentStateRuntime"
+                ) as factory,
+                patch("run_experiment.urlopen") as api,
+            ):
+                factory.return_value.__enter__.return_value = worker
+                run_main()
+                factory.return_value.__enter__.assert_called_once()
+                factory.return_value.__exit__.assert_called_once()
+                api.assert_not_called()
+            receipt = json.loads((output / "preflight.json").read_text())
+            self.assertIn("state_runtime_sha256", receipt)
+            self.assertEqual(
+                json.loads((output / "state-runtime.json").read_text())["workers"],
+                {"5": worker.manifest},
+            )
+
+    def test_resident_startup_failure_blocks_api_and_preflight_success(self):
+        import sys
+
+        from run_experiment import main as run_main
+
+        binding = SimpleNamespace(
+            image_reference="localhost/state@sha256:" + "a" * 64,
+            checkpoint_sha256="b" * 64,
+            model_spec_digest="c" * 64,
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "run"
+            argv = [
+                "runner",
+                "--config",
+                str(ROOT / "k562.yaml"),
+                "--runtime",
+                "constructed",
+                "--out",
+                str(output),
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch(
+                    "run_experiment.load_assets",
+                    return_value=(
+                        {"state_execution": {"mode": "resident"}},
+                        [{"gpu": "5", "model": SimpleNamespace(binding=binding)}],
+                        None,
+                        {},
+                    ),
+                ),
+                patch(
+                    "alphaapollo.common.execution.tools.bio.state_runtime.ResidentStateRuntime"
+                ) as factory,
+                patch("run_experiment.urlopen") as api,
+            ):
+                factory.return_value.__enter__.side_effect = RuntimeError("worker unavailable")
+                with self.assertRaisesRegex(RuntimeError, "worker unavailable"):
+                    run_main()
+                api.assert_not_called()
+                self.assertFalse((output / "preflight.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

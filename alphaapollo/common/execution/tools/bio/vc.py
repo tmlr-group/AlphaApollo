@@ -54,7 +54,7 @@ def _sha256(path: Path) -> str:
 
 
 class SandboxedVCPredictor:
-    """Run STATE through the canonical per-call sandbox and preserve its receipt."""
+    """Run STATE through the canonical sandbox and preserve its verified receipt."""
 
     def __init__(
         self,
@@ -73,6 +73,7 @@ class SandboxedVCPredictor:
         profile: SandboxProfile = VC_SANDBOX_PROFILE,
         celltype_col: str = "cell_line",
         batch_col: str = "gem_group",
+        state_runtime=None,
     ) -> None:
         if not basal_path.is_file() or basal_path.is_symlink():
             raise FileNotFoundError(f"basal h5ad is missing or a symlink: {basal_path}")
@@ -112,6 +113,12 @@ class SandboxedVCPredictor:
             raise ValueError("VC sandbox profile must target Podman")
         image = profile.image
         validate_digest_pinned_image_reference(image or "")
+
+        if state_runtime is not None and (
+            state_runtime.checkpoint_sha256 != expected_checkpoint_sha256
+            or state_runtime.model_spec_digest != expected_model_spec_digest
+        ):
+            raise ValueError("resident STATE model identity differs from the predictor binding")
 
         self._store = artifact_store
         self._basal_path = basal_path
@@ -172,7 +179,9 @@ class SandboxedVCPredictor:
             gpus=gpus,
             captured=True,
         )
-        self._sandbox = BioToolSandbox(binding, artifact_store=artifact_store)
+        self._sandbox = BioToolSandbox(
+            binding, artifact_store=artifact_store, state_runtime=state_runtime
+        )
 
     @property
     def basal_artifact(self) -> ArtifactRef:

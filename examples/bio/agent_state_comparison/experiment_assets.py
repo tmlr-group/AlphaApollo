@@ -45,7 +45,7 @@ def load_assets(recipe, runtime_path, *, check_database=True):
     runtime_path = Path(runtime_path).resolve()
     runtime = read_yaml(runtime_path)
     require(
-        set(runtime)
+        set(runtime) - {"state_execution"}
         == {
             "freeze_root",
             "bindings_root",
@@ -58,6 +58,9 @@ def load_assets(recipe, runtime_path, *, check_database=True):
         },
         "runtime binding has missing or unsupported fields",
     )
+    from alphaapollo.common.execution.tools.bio.state_runtime import StateExecutionSettings
+
+    StateExecutionSettings.model_validate(runtime.get("state_execution", {}))
     base = runtime_path.parent
 
     def path(key):

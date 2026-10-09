@@ -37,6 +37,7 @@ tool_contract_version="$("${state_python}" -c 'import json,sys; print(json.load(
 
 cp -a \
   "${repo_root}/alphaapollo/common/execution/tools/bio/state_operation.py" \
+  "${repo_root}/alphaapollo/common/execution/tools/bio/state_worker.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/state_parity_operation.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/state_image_identity.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/container_entrypoint.py" \

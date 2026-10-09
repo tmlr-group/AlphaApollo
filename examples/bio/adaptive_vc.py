@@ -318,6 +318,7 @@ class AdaptiveVCPredictor:
         binding_path: Path,
         ledger: AdaptiveVCBudgetLedger,
         target_mapping: Mapping[str, Any] | None = None,
+        state_runtime=None,
     ) -> None:
         self._store = artifact_store
         self._basal_path = Path(basal_path)
@@ -326,6 +327,7 @@ class AdaptiveVCPredictor:
         self._binding = load_state_model_binding(binding_path)
         self._ledger = ledger
         self._target_mapping = target_mapping
+        self._state_runtime = state_runtime
         if target_mapping is not None:
             payload = {key: value for key, value in target_mapping.items() if key != "digest"}
             digest = hashlib.sha256(
@@ -335,7 +337,11 @@ class AdaptiveVCPredictor:
                 raise ValueError("frozen target mapping digest mismatch")
             if target_mapping.get("checkpoint_sha256") != self._binding.checkpoint_sha256:
                 raise ValueError("target mapping checkpoint mismatch")
-        self._profile = VC_SANDBOX_PROFILE.with_overrides(image=self._binding.image_reference)
+        self._profile = (
+            state_runtime.profile
+            if state_runtime is not None
+            else VC_SANDBOX_PROFILE.with_overrides(image=self._binding.image_reference)
+        )
         self._basal_artifact = self._predictor(self._binding.seed).basal_artifact
 
     @property
@@ -357,6 +363,7 @@ class AdaptiveVCPredictor:
             gpu_count=binding.gpu_count,
             seed=seed,
             profile=self._profile,
+            state_runtime=self._state_runtime,
         )
 
     def __call__(
