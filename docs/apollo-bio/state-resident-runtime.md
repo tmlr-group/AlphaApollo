@@ -1,14 +1,15 @@
 # Resident STATE execution
 
-The Agent versus Agent+STATE experiment can keep one frozen STATE model on each
-operator-bound GPU. This removes repeated container startup, runtime imports and
-checkpoint loading across episodes. The packaged native TSV padding also expands
+The Agent versus Agent+STATE experiment keeps one worker per cell/model binding.
+Several workers can remain resident on the same operator-bound GPU. This removes
+repeated container startup, runtime imports and checkpoint loading across episodes.
+The packaged native TSV padding also expands
 observation metadata with one concatenation instead of inserting every row.
 
 The scientific recipe continues to use four episode workers, four LLM requests
-and one active STATE operation per GPU. Each purchase runs inference again. Each
+and one active STATE operation per GPU. Each call runs inference again. Each
 request gets freshly staged inputs, predictions, artifact hashes and a sandbox
-receipt. The TRAIN-only readout and purchase ledger continue to consume the same
+receipt. The TRAIN-only readout and call budget continue to consume the same
 prediction contract. All native sampling, candidate order, B=1 windows, clipping
 and gene-axis restoration stay in the canonical STATE path.
 
@@ -38,6 +39,20 @@ A resident worker requires one visible GPU and admission free memory of at least
 the worker checks free device memory before each forward and after each request.
 The GPU budget and the free-memory threshold are distinct quantities.
 
+Assign the same `gpu` in multiple cell sections of `unit_assets.yaml` to share a
+card. The runner selects workers by task unit identity, keeping model identities,
+containers and request workspaces separate. Its existing per-GPU lock serializes
+inference across all models on that card. Model loading happens sequentially before
+LLM requests, and a startup failure tears down workers already started.
+
+`gpu_memory_limit_gib` is a per-worker allocator ceiling, not reserved memory.
+Workers retain their actual model/Graph allocations while idle. Every additional
+worker must pass the admission check using the remaining free device memory;
+runtime free-memory checks continue to protect the shared card's headroom.
+The runtime manifest has `schema_version: 2`. It records each task unit's GPU and
+worker manifest rather than using the GPU as a unique worker key. Consumers of
+the earlier GPU-keyed file must read `workers[unit_id].gpu` and `.manifest`.
+
 `resident_graph` captures native B=1 forward passes for 8-cell target windows and
 64-cell control windows. It keeps FP32 arithmetic and disables TF32. Every first
 capture checks its predictions bit for bit against eager execution; a mismatch
@@ -63,6 +78,21 @@ Evidence provenance `backend_revision` records the manifest digest. The manifest
 records the model/checkpoint, Torch version, mode, FP32/TF32 settings, memory guards,
 CPU threads and absence of prediction caching. The preflight receipt binds the
 runtime manifest file hash. Existing evidence schemas need no migration.
+
+Check the actual container monitor with `podman info --format '{{.Host.Conmon}}'`.
+Our validation environment uses Podman 5.8.3 with conmon 2.2.1. Podman 5.8.3
+selected the system's conmon 2.0.25 until we explicitly configured the matching
+binary. That combination truncated binary exec downloads; output hash checks
+rejected them. With conmon 2.2.1, three consecutive 8 MiB transfers were byte-exact.
+Configure the Podman installation's conmon through `containers.conf` or the
+global `--conmon` option, then run the engineering benchmark on that environment.
+
+On one 40 GiB A100, two independent workers using the released K562 checkpoint
+(one eager, one Graph) passed eight native comparisons: scout 100, append five,
+reordered append with a new seed and singleton in each mode. Prediction matrices,
+observation metadata, gene axes and effects were bit-exact. Minimum observed free
+memory was 38,103 MiB; after teardown it returned to 40,465 MiB. Four different
+cell models still need their own real-image and aggregate-memory validation.
 
 The resident process receives a cumulative CPU limit of 86,400 seconds, recorded
 in the sandbox profile. Per-call wall timeouts retain the VC profile limit and
@@ -91,13 +121,13 @@ python examples/bio/benchmark_state_runtime.py \
 The benchmark records four cold native oracle requests, followed by eager and
 Graph execution. The oracles cover a 100-candidate scout, a five-candidate append,
 a reordered append with a new seed and a singleton. Both resident modes run 100
-serial singleton purchases, one 100-candidate bulk purchase, and concurrent
-simulated agents. Purchases within each simulated agent share one artifact store and session, as
+serial singleton calls, one 100-candidate bulk call, and concurrent
+simulated agents. Calls within each simulated agent share one artifact store and session, as
 in the formal runner. Call IDs and receipts remain distinct. Each agent runs three dependent rounds: scout 100 candidates,
 then select five candidates from the returned effects twice. It compares the
 actual prediction matrix, observation metadata, gene axis and effects across
 paired requests, and fails on any difference. The three-round load test is a
-bounded engineering workload, independent of the formal eleven-purchase recipe.
+bounded engineering workload, independent of the formal eleven-call recipe.
 
 `summary.json` records startup time separately from call latency, serial/bulk
 elapsed time, target-cell throughput and concurrent-call latency. It includes

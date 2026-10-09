@@ -216,7 +216,7 @@ def make_executor(
         basal_ref = native.basal_artifact
 
         def predictor(**kwargs):
-            # LLM workers may overlap; only one real STATE container uses this GPU.
+            # Resident models may share a GPU; only one STATE call runs on it.
             with gpu_lock:
                 return native(**kwargs)
 
@@ -269,7 +269,7 @@ def run_episode(recipe, runtime, unit, hallmark, method, root, gpu_lock, llm_slo
             run,
             gpu_lock,
             runtime["db_config"],
-            runtime.get("state_runtimes", {}).get(unit.get("gpu")),
+            runtime.get("state_runtimes", {}).get(unit["unit_id"]),
         )
         tools = episode_tools(executor.catalog, recipe)
         context = ExecutionContext(session_id=digest(episode), branch_id=method)
@@ -576,13 +576,9 @@ def main():
         settings = StateExecutionSettings.model_validate(runtime.get("state_execution", {}))
         state_runtimes = {}
         if settings.mode != "native":
-            require(
-                len({unit["gpu"] for unit in units}) == len(units),
-                "resident mode requires one unit per GPU",
-            )
             for unit in units:
                 binding = unit["model"].binding
-                state_runtimes[unit["gpu"]] = stack.enter_context(
+                state_runtimes[unit["unit_id"]] = stack.enter_context(
                     ResidentStateRuntime(
                         profile=VC_SANDBOX_PROFILE.with_overrides(
                             image=binding.image_reference,
@@ -597,8 +593,16 @@ def main():
         save(
             args.out / "state-runtime.json",
             {
+                "schema_version": 2,
                 "settings": settings.model_dump(mode="json"),
-                "workers": {gpu: worker.manifest for gpu, worker in state_runtimes.items()},
+                "workers": {
+                    unit["unit_id"]: {
+                        "gpu": unit["gpu"],
+                        "manifest": state_runtimes[unit["unit_id"]].manifest,
+                    }
+                    for unit in units
+                    if unit["unit_id"] in state_runtimes
+                },
             },
         )
         receipt["state_runtime_sha256"] = sha(args.out / "state-runtime.json")
