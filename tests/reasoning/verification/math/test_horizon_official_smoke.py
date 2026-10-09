@@ -11,8 +11,9 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.data_preprocess.math.horizon_math.problem import load_tasks
 from alphaapollo.reasoning.verification import VerificationRequest
-from examples.math.horizon_math import HorizonMathVerifier, load_tasks
+from alphaapollo.reasoning.verification.math.horizon_math import HorizonMathVerifier
 
 _PYTHON = os.environ.get("HORIZON_MATH_SMOKE_PYTHON")
 _ROOT = Path(__file__).resolve().parents[4] / "examples/math/horizon_math/upstream"

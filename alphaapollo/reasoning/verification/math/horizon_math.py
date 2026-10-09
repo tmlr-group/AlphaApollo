@@ -14,15 +14,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
-from examples.math.horizon_math.diagnostics import result_diagnostics
-from examples.math.horizon_math.problem import (
+from alphaapollo.data_preprocess.math.horizon_math.problem import (
     UPSTREAM_REVISION,
     HorizonMathDataError,
     _load_problem_records,
     _required_file_sha256,
 )
-from examples.math.verifier_support import (
+from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
+from alphaapollo.reasoning.verification.math.horizon_diagnostics import result_diagnostics
+from alphaapollo.reasoning.verification.math.support import (
     audit_git_checkout,
     candidate_process_environment,
     run_candidate_process,
@@ -47,7 +47,9 @@ _SAGE_TASK_INDICES = {
 }
 _SAGE_PREFLIGHT_TIMEOUT_S = 5.0
 _SAGE_PREFLIGHT_MARKER = "alphaapollo-horizon-math-sage-ready"
-_EVALUATOR_PREFLIGHT_TIMEOUT_S = 5.0
+# The official entry point imports provider SDKs and scientific libraries.
+# Allow cold startup inside an external sandbox while still bounding readiness.
+_EVALUATOR_PREFLIGHT_TIMEOUT_S = 30.0
 _EVALUATOR_PREFLIGHT_MARKER = "alphaapollo-horizon-math-evaluator-ready"
 _EVALUATOR_MINIMUM_PYTHON = (3, 12)
 _PYTHON_MODULE_TASKS = {

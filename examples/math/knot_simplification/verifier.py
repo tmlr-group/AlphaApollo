@@ -23,7 +23,7 @@ from examples.math.knot_simplification.problem import (
     task_payload,
     write_json,
 )
-from examples.math.verifier_support import (
+from alphaapollo.reasoning.verification.math.support import (
     FeedbackVerifierConfig,
     candidate_runtime_seconds,
 )

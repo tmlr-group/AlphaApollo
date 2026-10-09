@@ -10,11 +10,11 @@ from unittest.mock import patch
 
 import pytest
 
+from alphaapollo.data_preprocess.math.algotune import SOURCE_REVISION, load_tasks
 from alphaapollo.reasoning.verification import VerificationRequest, Verifier
+from alphaapollo.reasoning.verification.math.algotune import AlgoTuneVerifier, create_verifier
 from alphaapollo.workflows import WorkflowInput
 from alphaapollo.workflows.config import load_run_config
-from examples.math.algotune import SOURCE_REVISION, create_verifier, load_tasks
-from examples.math.algotune.verifier import AlgoTuneVerifier
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "algotune"
 STANDARD_DETAIL_KEYS = {
@@ -159,13 +159,13 @@ def test_config_pins_source_and_requires_injected_inputs() -> None:
 
     config = load_run_config(package_root / "config.yaml")
 
-    assert config.dataset.path == package_root / "injected-inputs.jsonl"
+    assert config.dataset.path == package_root / "prepared/tasks.jsonl"
     assert not config.dataset.path.exists()
-    verifier_config = config.verifiers["algotune_verifier"].options["config"]
+    verifier_config = config.verifiers["benchmark"].options["config"]
     assert verifier_config == {
-        "upstream_root": "examples/math/algotune/upstream",
-        "data_dir": "examples/math/algotune/data",
-        "generation_file": "examples/math/algotune/upstream/reports/generation.json",
+        "upstream_root": "upstream",
+        "data_dir": "data",
+        "generation_file": "upstream/reports/generation.json",
         "source_revision": SOURCE_REVISION,
         "timeout_s": 3600,
         "allow_unsafe_host_execution": False,
@@ -243,7 +243,7 @@ def test_factory_refuses_host_execution_without_explicit_acknowledgement(
     upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
 
     with (
-        patch("examples.math.algotune.verifier.audit_git_checkout") as audit,
+        patch("alphaapollo.reasoning.verification.math.algotune.audit_git_checkout") as audit,
         pytest.raises(ValueError, match="allow_unsafe_host_execution=true"),
     ):
         create_verifier(
@@ -268,7 +268,7 @@ def test_factory_refuses_unattested_source_after_acknowledgement(
 
     with (
         patch(
-            "examples.math.algotune.verifier.audit_git_checkout",
+            "alphaapollo.reasoning.verification.math.algotune.audit_git_checkout",
             return_value=False,
         ),
         pytest.raises(ValueError, match="attested Git checkout"),
@@ -288,7 +288,7 @@ def test_official_verifier_rejects_source_that_becomes_unattestable(
     upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
 
     with patch(
-        "examples.math.algotune.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.algotune.audit_git_checkout",
         side_effect=(True, False),
     ):
         verifier = create_verifier(
@@ -298,7 +298,7 @@ def test_official_verifier_rejects_source_that_becomes_unattestable(
                 "allow_unsafe_host_execution": True,
             }
         )
-        with patch("examples.math.algotune.verifier.run_candidate_process") as run:
+        with patch("alphaapollo.reasoning.verification.math.algotune.run_candidate_process") as run:
             result = verifier.verify(_request_for(load_tasks(upstream_root)[0]))
 
     assert result.verdict == "inconclusive"
@@ -312,7 +312,7 @@ def test_create_verifier_defers_official_command_until_verification(
     upstream_root, data_dir, generation_file, _, _ = _official_layout(tmp_path)
     monkeypatch.setenv("ALPHAAPOLLO_TEST_API_KEY", "must-not-reach-candidate")
     monkeypatch.setattr(
-        "examples.math.algotune.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.algotune.audit_git_checkout",
         lambda *args, **kwargs: True,
     )
 
@@ -328,7 +328,7 @@ def test_create_verifier_defers_official_command_until_verification(
 
     assert isinstance(verifier, Verifier)
     temporary_paths: list[Path] = []
-    with patch("examples.math.algotune.verifier.run_candidate_process") as run:
+    with patch("alphaapollo.reasoning.verification.math.algotune.run_candidate_process") as run:
 
         def complete(command, **kwargs):
             temporary_paths.append(Path(kwargs["env"]["TMPDIR"]))
@@ -410,7 +410,7 @@ def test_official_evaluator_cleans_temporary_files_after_failure(
 ) -> None:
     upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
     monkeypatch.setattr(
-        "examples.math.algotune.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.algotune.audit_git_checkout",
         lambda *args, **kwargs: True,
     )
     verifier = create_verifier(
@@ -423,7 +423,7 @@ def test_official_evaluator_cleans_temporary_files_after_failure(
     task = load_tasks(upstream_root)[0]
     temporary_paths: list[Path] = []
 
-    with patch("examples.math.algotune.verifier.run_candidate_process") as run:
+    with patch("alphaapollo.reasoning.verification.math.algotune.run_candidate_process") as run:
 
         def fail(command, **kwargs):
             temporary_paths.append(Path(kwargs["env"]["TMPDIR"]))
@@ -443,7 +443,7 @@ def test_official_evaluator_cleans_temporary_files_after_timeout(
 ) -> None:
     upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
     monkeypatch.setattr(
-        "examples.math.algotune.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.algotune.audit_git_checkout",
         lambda *args, **kwargs: True,
     )
     verifier = create_verifier(
@@ -457,7 +457,7 @@ def test_official_evaluator_cleans_temporary_files_after_timeout(
     task = load_tasks(upstream_root)[0]
     temporary_paths: list[Path] = []
 
-    with patch("examples.math.algotune.verifier.run_candidate_process") as run:
+    with patch("alphaapollo.reasoning.verification.math.algotune.run_candidate_process") as run:
 
         def time_out(command, **kwargs):
             temporary_paths.append(Path(kwargs["env"]["TMPDIR"]))
@@ -477,7 +477,7 @@ def test_official_verifier_rejects_root_baseline_data_changed_after_first_score(
 ) -> None:
     upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
     monkeypatch.setattr(
-        "examples.math.algotune.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.algotune.audit_git_checkout",
         lambda *args, **kwargs: True,
     )
     root_baseline = data_dir / "toy_speed_T50ms_n2_size20_test.jsonl"
@@ -498,7 +498,7 @@ def test_official_verifier_rejects_root_baseline_data_changed_after_first_score(
         metadata=dict(task.metadata),
     )
 
-    with patch("examples.math.algotune.verifier.run_candidate_process") as run:
+    with patch("alphaapollo.reasoning.verification.math.algotune.run_candidate_process") as run:
 
         def complete(command, **kwargs):
             output = Path(command[command.index("--output") + 1])
@@ -528,7 +528,7 @@ def test_official_verifier_rejects_external_data_changed_during_score(
 ) -> None:
     upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
     monkeypatch.setattr(
-        "examples.math.algotune.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.algotune.audit_git_checkout",
         lambda *args, **kwargs: True,
     )
     external_file = data_dir / "toy_speed" / "_npy_data" / "ab" / "fixture.npy"
@@ -548,7 +548,7 @@ def test_official_verifier_rejects_external_data_changed_during_score(
         metadata=dict(task.metadata),
     )
 
-    with patch("examples.math.algotune.verifier.run_candidate_process") as run:
+    with patch("alphaapollo.reasoning.verification.math.algotune.run_candidate_process") as run:
 
         def complete(command, **kwargs):
             output = Path(command[command.index("--output") + 1])
@@ -573,7 +573,7 @@ def test_official_verifier_rejects_generation_manifest_changed_after_creation(
 ) -> None:
     upstream_root, data_dir, generation_file, _, _ = _official_layout(tmp_path)
     monkeypatch.setattr(
-        "examples.math.algotune.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.algotune.audit_git_checkout",
         lambda *args, **kwargs: True,
     )
     verifier = create_verifier(
@@ -586,7 +586,7 @@ def test_official_verifier_rejects_generation_manifest_changed_after_creation(
     generation_file.write_text('{"toy_speed": {"target_time_ms": 200}}\n', encoding="utf-8")
     task = load_tasks(upstream_root)[0]
 
-    with patch("examples.math.algotune.verifier.run_candidate_process") as run:
+    with patch("alphaapollo.reasoning.verification.math.algotune.run_candidate_process") as run:
         result = verifier.verify(
             VerificationRequest(
                 request_id="toy_speed:verify",

@@ -20,7 +20,7 @@ roles:
       {metadata}
 
   - id: verifier
-    target: ale_bench_verifier
+    target: benchmark
 
 steps:
   - id: solve

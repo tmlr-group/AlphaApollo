@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.data_preprocess.math.horizon_math.problem import UPSTREAM_REVISION
 from alphaapollo.reasoning.verification import VerificationRequest
-from examples.math.horizon_math.problem import UPSTREAM_REVISION
-from examples.math.horizon_math.verifier import (
+from alphaapollo.reasoning.verification.math.horizon_math import (
     HorizonMathEvaluationError,
     HorizonMathSetupError,
     HorizonMathVerifier,
@@ -95,7 +95,7 @@ def _official_verifier(
     python_executable: str,
 ) -> HorizonMathVerifier:
     monkeypatch.setattr(
-        "examples.math.horizon_math.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.horizon_math.audit_git_checkout",
         lambda *_args, **_kwargs: True,
     )
     return HorizonMathVerifier(
@@ -312,7 +312,7 @@ def test_official_preflight_rejects_unsupported_evaluator_python(
     (available_modules / "mpmath.py").write_text("", encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(available_modules))
     monkeypatch.setattr(
-        "examples.math.horizon_math.verifier._EVALUATOR_MINIMUM_PYTHON",
+        "alphaapollo.reasoning.verification.math.horizon_math._EVALUATOR_MINIMUM_PYTHON",
         (sys.version_info.major + 1, 0),
     )
     verifier = _official_verifier(
@@ -412,7 +412,7 @@ def test_official_preflight_times_out_and_reaps_startup_probe(
         python_executable=sys.executable,
     )
     monkeypatch.setattr(
-        "examples.math.horizon_math.verifier._EVALUATOR_PREFLIGHT_TIMEOUT_S",
+        "alphaapollo.reasoning.verification.math.horizon_math._EVALUATOR_PREFLIGHT_TIMEOUT_S",
         0.05,
     )
 
@@ -535,7 +535,9 @@ def test_preflight_times_out_and_reaps_sage_probe(
         evaluator=lambda **_: {},
         sage_command=command,
     )
-    monkeypatch.setattr("examples.math.horizon_math.verifier._SAGE_PREFLIGHT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(
+        "alphaapollo.reasoning.verification.math.horizon_math._SAGE_PREFLIGHT_TIMEOUT_S", 0.05
+    )
 
     started = time.monotonic()
     with pytest.raises(HorizonMathSetupError, match="within 0.1s"):

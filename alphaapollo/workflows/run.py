@@ -261,6 +261,10 @@ def run_workflow(
         load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
     )
     with compose_resources(config) as resources:
+        for verifier in resources.verifiers.values():
+            prepare_inputs = getattr(verifier, "prepare_inputs", None)
+            if callable(prepare_inputs):
+                prepare_inputs(materialized_inputs)
         incremental = IncrementalWorkflowRecorder(
             config.output.directory,
             resume=config.memory is not None and config.execution.resume,

@@ -351,7 +351,8 @@ class ScoredTask:
 # that were previously the same ``correct: null`` row. The evidence is in the
 # cell's ``canonical/trajectories.jsonl``, but scoring reads the ledger, so the
 # bump makes those cells re-run rather than be read under the new rule.
-RESULT_SCHEMA_VERSION = 4
+# Version 5 preserves selected official verification evidence in repeated-run rows.
+RESULT_SCHEMA_VERSION = 5
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 
 
@@ -394,6 +395,7 @@ class RunRecord:
     final_answer: str | None
     correct: bool | None
     verdict: str
+    verification: dict[str, Any] | None = field(default=None, kw_only=True)
     certified: bool = field(default=False, kw_only=True)
     # Verifier steps on the selected branch. The shipped solver presets end on a
     # terminal certification step, so a run that passed first try records 2.
@@ -470,6 +472,8 @@ class RunRecord:
 
     def to_json(self) -> dict[str, Any]:
         data = {key: getattr(self, key) for key in self.__slots__ if key != "resumed"}
+        if self.verification is None:
+            data.pop("verification", None)
         for key in _PLAN_MODE_FIELDS:
             if data.get(key) is None:
                 data.pop(key, None)
@@ -631,6 +635,7 @@ def _load_record(
             correct=data["correct"],
             verdict=data["verdict"],
             certified=data.get("certified", False),
+            verification=data.get("verification"),
             rounds=data["rounds"],
             unreadable_verifier_outputs=data["unreadable_verifier_outputs"],
             repeated_steps=data["repeated_steps"],

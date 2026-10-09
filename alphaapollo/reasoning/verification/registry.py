@@ -23,6 +23,7 @@ for each composed run because Verifiers may retain round-local state.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any
 
 from alphaapollo.reasoning.verification.base import Verifier
@@ -40,6 +41,18 @@ CustomVerifierFactory = Callable[[Mapping[str, Any]], Verifier]
 _FACTORIES: dict[str, CustomVerifierFactory] = {}
 
 
+def _packaged_math(benchmark: str, config: Mapping[str, Any]) -> Verifier:
+    from alphaapollo.reasoning.verification.math.native import PreparedMathVerifier
+
+    return PreparedMathVerifier(benchmark, config)
+
+
+_PACKAGED_FACTORIES: dict[str, CustomVerifierFactory] = {
+    "math." + name: partial(_packaged_math, name)
+    for name in ("ale_bench", "horizon_math", "algotune")
+}
+
+
 def register_custom_verifier(
     name: str,
     factory: CustomVerifierFactory,
@@ -51,7 +64,7 @@ def register_custom_verifier(
     key = _name(name)
     if not callable(factory):
         raise TypeError("custom Verifier factory must be callable")
-    if key in _FACTORIES and not replace:
+    if (key in _FACTORIES or key in _PACKAGED_FACTORIES) and not replace:
         raise ValueError(f"custom Verifier {key!r} is already registered")
     _FACTORIES[key] = factory
 
@@ -61,10 +74,11 @@ def get_custom_verifier_factory(name: str) -> CustomVerifierFactory:
 
     key = _name(name)
     try:
-        return _FACTORIES[key]
+        return _FACTORIES[key] if key in _FACTORIES else _PACKAGED_FACTORIES[key]
     except KeyError:
         raise ValueError(
-            f"unknown custom Verifier {key!r}; available: {sorted(_FACTORIES)}"
+            f"unknown custom Verifier {key!r}; available: "
+            f"{sorted(_FACTORIES.keys() | _PACKAGED_FACTORIES.keys())}"
         ) from None
 
 
@@ -88,7 +102,7 @@ def create_custom_verifier(
 def available_custom_verifiers() -> tuple[str, ...]:
     """Return registered names in deterministic order."""
 
-    return tuple(sorted(_FACTORIES))
+    return tuple(sorted(_FACTORIES.keys() | _PACKAGED_FACTORIES.keys()))
 
 
 def _name(value: str) -> str:

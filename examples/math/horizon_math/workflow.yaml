@@ -11,7 +11,7 @@ roles:
       numeric or construction format. Do not invoke the function yourself.
 
   - id: verifier
-    target: horizon_math_verifier
+    target: benchmark
 
 steps:
   - id: solve

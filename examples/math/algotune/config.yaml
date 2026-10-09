@@ -1,9 +1,8 @@
+# Prepare this recipe with alphaapollo.data_preprocess.math.prepare first.
 version: 1
 workflow: workflow.yaml
 dataset:
-  # RunConfig requires a dataset field, but this adapter deliberately keeps the
-  # official checkout as the only catalog. README.md injects load_tasks() output.
-  path: injected-inputs.jsonl
+  path: prepared/tasks.jsonl
   format: jsonl
   input_key: problem
   id_key: id
@@ -15,23 +14,26 @@ runtimes:
       model: Codex CLI default
       concurrency: 1
       session:
-        timeout_s: 900
+        timeout_s: 1800
         sandbox: workspace-write
 verifiers:
-  algotune_verifier:
+  benchmark:
     type: custom
     options:
       name: math.algotune
       config:
-        upstream_root: examples/math/algotune/upstream
-        data_dir: examples/math/algotune/data
-        generation_file: examples/math/algotune/upstream/reports/generation.json
+        upstream_root: upstream
+        data_dir: data
+        generation_file: upstream/reports/generation.json
         source_revision: dff9914c10800c7a031c9e8c3d4d1c8cd1b38906
         timeout_s: 3600
-        # Candidate Python runs on the host. Enable only inside an external sandbox.
         allow_unsafe_host_execution: false
 environment:
   type: none
 output:
-  directory: ../../../runs/math/algotune/apollo
+  directory: ../../../runs/math/algotune
   format: jsonl
+execution:
+  samples: 1
+  concurrency: 1
+  resume: false

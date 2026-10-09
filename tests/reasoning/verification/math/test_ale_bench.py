@@ -18,10 +18,7 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.reasoning.verification import VerificationRequest
-from alphaapollo.workflows.config import load_workflow_config, read_config_mapping
-from alphaapollo.workflows.records import WorkflowInput
-from examples.math.ale_bench.problem import (
+from alphaapollo.data_preprocess.math.ale_bench import (
     ALE_BENCH_CODE_LANGUAGE,
     ALE_BENCH_SOURCE_REVISION,
     AleBenchDataError,
@@ -29,7 +26,10 @@ from examples.math.ale_bench.problem import (
     load_tasks,
     workflow_input,
 )
-from examples.math.ale_bench.verifier import AleBenchVerifier, create_verifier
+from alphaapollo.reasoning.verification import VerificationRequest
+from alphaapollo.reasoning.verification.math.ale_bench import AleBenchVerifier, create_verifier
+from alphaapollo.workflows.config import load_workflow_config, read_config_mapping
+from alphaapollo.workflows.records import WorkflowInput
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "ale_bench"
 PACKAGE_ROOT = Path(__file__).resolve().parents[4] / "examples" / "math" / "ale_bench"
@@ -205,7 +205,7 @@ def audited_upstream(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (package / "__init__.py").write_text("# official fixture\n", encoding="utf-8")
     (root / "pyproject.toml").write_text("[project]\nname='ale_bench'\n", encoding="utf-8")
     monkeypatch.setattr(
-        "examples.math.ale_bench.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.ale_bench.audit_git_checkout",
         lambda *args, **kwargs: True,
     )
     return root
@@ -341,9 +341,9 @@ def test_verifier_cleanup_is_scoped_to_its_public_asset_directories(tmp_path: Pa
 
 def test_recipe_keeps_official_inputs_under_ignored_package_paths() -> None:
     run_config = read_config_mapping(PACKAGE_ROOT / "config.yaml")
-    verifier_config = run_config["verifiers"]["ale_bench_verifier"]["options"]["config"]
-    assert verifier_config["data_dir"] == "examples/math/ale_bench/data"
-    assert verifier_config["upstream_root"] == "examples/math/ale_bench/upstream"
+    verifier_config = run_config["verifiers"]["benchmark"]["options"]["config"]
+    assert verifier_config["data_dir"] == "data"
+    assert verifier_config["upstream_root"] == "upstream"
     assert verifier_config["evaluation_split"] == "public"
     ignored_paths = set((PACKAGE_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
     assert {"/data", "/upstream"} <= ignored_paths
@@ -1272,7 +1272,7 @@ def test_factory_requires_an_attestable_pinned_upstream_checkout(
     (upstream / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
     monkeypatch.delitem(sys.modules, "ale_bench", raising=False)
     monkeypatch.setattr(
-        "examples.math.ale_bench.verifier.audit_git_checkout",
+        "alphaapollo.reasoning.verification.math.ale_bench.audit_git_checkout",
         lambda *args, **kwargs: False,
     )
 
@@ -1306,7 +1306,9 @@ def test_official_source_is_audited_before_and_after_evaluation(
         audits.append((root, expected_revision, relevant_paths))
         return True
 
-    monkeypatch.setattr("examples.math.ale_bench.verifier.audit_git_checkout", audit)
+    monkeypatch.setattr(
+        "alphaapollo.reasoning.verification.math.ale_bench.audit_git_checkout", audit
+    )
     monkeypatch.setitem(
         sys.modules,
         "ale_bench",
@@ -1471,3 +1473,71 @@ def test_missing_official_dependency_fails_loudly(
 
     with pytest.raises(RuntimeError, match="optional official 'ale_bench' package"):
         verifier.verify(_request(task))
+
+
+@pytest.fixture
+def prepared_ale(tmp_path, monkeypatch):
+    from alphaapollo.data_preprocess.math import prepare
+    from alphaapollo.reasoning.verification.math import ale_bench
+    from alphaapollo.reasoning.verification.math.native import PreparedMathVerifier
+    from alphaapollo.workflows.config import _jsonable
+
+    task = _task_input()
+    session = FakeAleSession(_fixture("accepted_public.json"))
+    official = _verifier({"ahc017": session}, (task,))
+    monkeypatch.setattr(prepare, "load_catalog", lambda *args: (task,))
+    monkeypatch.setattr(ale_bench, "create_verifier", lambda options: official)
+    data = tmp_path / "tasks.jsonl"
+    data.write_text(
+        json.dumps({"id": task.input_id, "problem": task.problem, **_jsonable(task.metadata)})
+        + "\n"
+    )
+    adapter = PreparedMathVerifier(
+        "ale_bench",
+        {
+            "prepared_inputs": str(data),
+            "prepared_sha256": hashlib.sha256(data.read_bytes()).hexdigest(),
+            "mode": "iterative",
+            "revision_budget": 1,
+        },
+    )
+    try:
+        yield adapter, task, session
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize("empty_first", [False, True])
+def test_native_empty_fenced_revision_retains_official_incumbent(prepared_ale, empty_first):
+    from dataclasses import replace
+
+    adapter, task, session = prepared_ale
+    valid = _request(task)
+    empty = replace(
+        valid, request_id="empty", candidate="```cpp\n\n```", candidate_ref="empty-agent"
+    )
+    ordered = (empty, valid) if empty_first else (valid, empty)
+    results = {request.request_id: adapter.verify(request) for request in ordered}
+    assert results["empty"].verdict == "inconclusive"
+    assert results["empty"].details["raw_score"] is None
+    assert len(session.calls) == 1
+    with pytest.raises(ValueError, match="budget"):
+        adapter.verify(empty)
+    final = replace(
+        valid, request_id="final", metadata={**valid.metadata, "workflow_step_id": "finish"}
+    )
+    assert (
+        adapter.select_candidate_ref(replace(final, candidate_ref="empty-agent"))
+        == valid.candidate_ref
+    )
+    assert adapter.verify(final).details == results[valid.request_id].details
+
+
+def test_empty_fence_does_not_mask_provenance_errors(prepared_ale):
+    adapter, task, session = prepared_ale
+    request = _request(
+        task, "```cpp\n\n```", metadata={**task.metadata, "archive_sha256": "c" * 64}
+    )
+    with pytest.raises(ValueError, match="mismatched archive_sha256"):
+        adapter.verify(request)
+    assert not session.calls

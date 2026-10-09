@@ -1,0 +1,111 @@
+defaults:
+- _self_
+dataset:
+  format: jsonl
+  id_key: id
+  input_key: problem
+  path: prepared/tasks.jsonl
+environment:
+  type: none
+execution:
+  concurrency: 1
+  resume: false
+  samples: 1
+output:
+  directory: ../../../runs/math/horizon_math
+  format: jsonl
+runtimes:
+  solver:
+    options:
+      agent: codex
+      concurrency: 1
+      model: Codex CLI default
+      session:
+        sandbox: workspace-write
+        timeout_s: 1800
+      reuse_workspace: true
+      reuse_session: true
+    type: external
+verifiers:
+  benchmark:
+    options:
+      config:
+        allow_unsafe_host_execution: false
+        required_digits: 20
+        source_revision: a138d4fa960027203efd010824f8cbc53f2396d4
+        timeout_s: 900
+        upstream_root: upstream
+        mode: iterative
+        revision_budget: 3
+      name: math.horizon_math
+    type: custom
+version: 1
+workflow:
+  version: 1
+  name: horizon_math_feedback
+  roles:
+  - id: solver
+    target: solver
+    tools: []
+    system_prompt: 'Solve the supplied HorizonMath problem. Return only Python source
+      defining
+
+      proposed_solution(). Its return value must follow the problem''s requested
+
+      numeric or construction format. Do not invoke the function yourself.
+
+      '
+  - id: verifier
+    target: benchmark
+  steps:
+  - id: propose
+    kind: agent
+    role: solver
+    input_template: '{problem}
+
+
+      Public metadata:
+
+      {metadata}'
+  - id: evaluate
+    kind: verifier
+    role: verifier
+  - id: revise
+    kind: agent
+    role: solver
+    input_template: '{problem}
+
+
+      Public metadata:
+
+      {metadata}
+
+
+      Previous candidate:
+
+      {candidate}
+
+
+      Official feedback:
+
+      {feedback}
+
+
+      Revise the candidate and return the complete source.'
+  - id: finish
+    kind: verifier
+    role: verifier
+    output: true
+  entry_step: propose
+  transitions:
+  - source: propose
+    target: evaluate
+  - source: evaluate
+    target: revise
+    condition: always
+    max_iterations: ${verifiers.benchmark.options.config.revision_budget}
+  - source: evaluate
+    target: finish
+    condition: always
+  - source: revise
+    target: evaluate

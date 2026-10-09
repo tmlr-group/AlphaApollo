@@ -14,7 +14,12 @@ from alphaapollo.reasoning.verification import (
     available_custom_verifiers,
     create_custom_verifier,
 )
+from alphaapollo.reasoning.verification.math.support import (
+    FeedbackVerifierConfig,
+    candidate_process_environment,
+)
 from alphaapollo.workflows.resources import validate_composition_config
+from examples.math import MATH_VERIFIERS, register_math_verifiers
 from examples.math.knot_simplification.problem import load_task
 from examples.math.main import (
     TASKS,
@@ -25,12 +30,7 @@ from examples.math.main import (
     _validate_knot_result,
     configured_run,
 )
-from examples.math.registry import MATH_VERIFIERS, register_math_verifiers
 from examples.math.run_metrics import agent_seconds, tool_call_activity, usage
-from examples.math.verifier_support import (
-    FeedbackVerifierConfig,
-    candidate_process_environment,
-)
 
 
 def test_every_math_verifier_is_explicitly_registered() -> None:

@@ -18,9 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
-from alphaapollo.workflows.records import WorkflowInput
-from examples.math.ale_bench.problem import (
+from alphaapollo.data_preprocess.math.ale_bench import (
     ALE_BENCH_CODE_LANGUAGE,
     ALE_BENCH_SOURCE_REVISION,
     BENCHMARK_NAME,
@@ -28,7 +26,9 @@ from examples.math.ale_bench.problem import (
     load_catalog,
     release_public_asset_directory,
 )
-from examples.math.verifier_support import audit_git_checkout
+from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
+from alphaapollo.reasoning.verification.math.support import audit_git_checkout
+from alphaapollo.workflows.records import WorkflowInput
 
 _ACCEPTED = "ACCEPTED"
 _INTERNAL_ERROR = "INTERNAL_ERROR"
@@ -803,11 +803,15 @@ def _metadata_digest(metadata: Mapping[str, Any], name: str, *, where: str) -> s
     return digest
 
 
+class CandidateSourceError(ValueError):
+    """A candidate has no usable source; provenance and setup errors are distinct."""
+
+
 def _candidate_source(candidate: str) -> str:
     blocks = _FENCED_CODE.findall(candidate)
     source = blocks[-1] if blocks else candidate
     if not source.strip():
-        raise ValueError("ALE-Bench candidate must contain non-empty source code")
+        raise CandidateSourceError("ALE-Bench candidate must contain non-empty source code")
     return source.strip()
 
 

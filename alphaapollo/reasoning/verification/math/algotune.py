@@ -14,19 +14,19 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
-from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
-from alphaapollo.workflows import WorkflowInput
-from examples.math.algotune.problem import (
+from alphaapollo.data_preprocess.math.algotune import (
     BENCHMARK_NAME,
     SOURCE_REVISION,
     load_tasks,
     validate_task_id,
 )
-from examples.math.verifier_support import (
+from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
+from alphaapollo.reasoning.verification.math.support import (
     audit_git_checkout,
     candidate_process_environment,
     run_candidate_process,
 )
+from alphaapollo.workflows import WorkflowInput
 
 _MODEL_NAME = "alphaapollo"
 _FENCED_CODE = re.compile(r"```(?:python|py)?[^\n]*\n(.*?)```", flags=re.DOTALL | re.IGNORECASE)
