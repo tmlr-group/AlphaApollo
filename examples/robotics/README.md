@@ -27,14 +27,21 @@ one canonical CLI:
 
 - `libero_openpi_pi05_direct.yaml` calls OpenPI directly and lets the evaluator
   execute five actions from every native ten-action prediction;
-- `libero_openpi_pi05_agentic.yaml` adds an AlphaApollo Agent that can use only
-  `vla_act` and `finish`. The Agent attaches to the already-reset Episode and
-  cannot reset, close, or step the raw Backend outside the controller ledger;
+- `libero_openpi_pi05_agentic.yaml` uses the shared Workflow executor with one
+  AlphaApollo Agent node that can use only `vla_act` and `finish`. The Agent
+  attaches to the already-reset Episode and cannot reset, close, or step the raw
+  Backend outside the controller ledger;
 - `libero_openpi_pi05_workflow.yaml` opts into configurable planning, execution,
   review and bounded retry stages sharing that same Episode. See
   [Workflow configuration](#workflow-configuration) below.
 
-For a single-Agent run, the tool grant is `runtimes.<name>.options.tools`.
+All Agent recipes use the shared `WorkflowExecutor`, including the native,
+Codex, Pi, and Agent-only control recipes. Existing single-Agent leaves keep
+`workflow: null` as shorthand: composition builds one `agent` node from
+`driver.options.runtime`, `driver.options.system_prompt`, and the runtime's tool
+grant. Direct VLA keeps its direct-policy execution path.
+
+For a default single-Agent Workflow, the tool grant is `runtimes.<name>.options.tools`.
 The native Agent leaf grants `[vla_act, finish]`; an evaluation Agent may additionally be granted
 `move_to`, `set_gripper`, `retreat`, `rotate_wrist`, `view_env_state`,
 `segment`, and `detect_objects`. An explicit grant may select any non-empty
@@ -61,9 +68,10 @@ driver:
 ```
 
 Use a prompt consistent with the grant; do not ask the Agent to call withheld
-tools. Tool selection does not change the VLA deployment or benchmark profile,
-and the current evaluation composition still requires a compatible OpenPI
-deployment even for a grant without `vla_act`. The separately pinned Pi
+tools. Tool selection does not change the VLA deployment or benchmark profile.
+The OpenPI leaves retain their configured deployment; an Agent-only recipe may
+omit policy/deployment when it grants no `vla_act` and omits `max_vla_actions`.
+The separately pinned Pi
 `configured_default` comparison retains its exact `[vla_act, finish]` contract;
 use an explicitly configured runtime for custom grants.
 
@@ -106,9 +114,9 @@ internally and requires no additional tool grant.
 
 Packaged Robotics configuration is grouped under
 [`alphaapollo/configs/robotics/`](../../alphaapollo/configs/robotics/README.md),
-including the evaluation root, profiles, deployments, environments, and optional
-Workflow presets. See that directory's guide for resource ownership and migration
-of existing Hydra defaults lists. The run leaves here select and complete those
+including the evaluation root, profiles, deployments, environments, and explicit
+multi-stage Workflow presets. See that directory's guide for resource ownership
+and migration of existing Hydra defaults lists. The run leaves here select and complete those
 resources for each experiment.
 
 Configuration has three owners. The packaged evaluation Profile owns benchmark
@@ -246,6 +254,12 @@ python -m alphaapollo.workflows.robotics \
 
 ### Workflow configuration
 
+The default Agent Workflow has one node and preserves the existing single-Agent
+contract: `finish` ends the attempt, prompts and grants come from the existing
+recipe, and runtime/Agent budgets keep their existing meanings. Multi-stage
+execution is an explicit configuration choice; its stage and shared-budget
+semantics are described below. Both configurations use the same shared executor.
+
 `libero_openpi_pi05_workflow.yaml` uses the same prepared dataset, OpenPI
 deployment and model environment variables as the native Agent example above.
 Run it through the canonical CLI, with fresh output and recording directories:
@@ -378,11 +392,17 @@ memory:
 shares same-task memory across runs and ensemble replicas: later replicas may
 recall earlier outcomes. Without it, replica memory is isolated by run identity.
 Formal runs still reject memory.
-The Direct and single-Agent configurations retain `workflow: null`.
-The GPT-6 Codex recipe below uses its own two-tool review and episode-history contract.
+The Direct and default single-Agent configurations retain `workflow: null`.
+For Agent runs this selects the normalized single-node Workflow; for Direct VLA
+it selects the unchanged direct-policy method. The GPT-6 Codex recipe below
+runs its existing two-tool review and episode-history contract in that default
+Agent node. Managed RoboDojo also retains its default single-node restriction;
+explicit graphs remain unsupported there.
 
-`run_libero.sh` selects its existing Direct/native-Agent/Codex/Pi leaves and does
-not accept an arbitrary Workflow config; use the CLI command above for this leaf.
+`run_libero.sh` selects its existing Direct/native-Agent/Codex/Pi leaves; all of
+its Agent selections use the default single-node Workflow. It does not accept
+an arbitrary graph configuration; use the CLI command above for the multi-stage
+leaf.
 The same three JSONL dataset overrides and `local`/`remote` deployment selection
 described above also apply. Evidence contains the ordered stage invocations and
 their boundaries alongside the Episode trajectory and action ledger.
@@ -428,7 +448,7 @@ still available as `libero_openpi_pi05_pi_configured_default.yaml`; it retains
 its original provider, workspace, and single-episode restrictions.
 
 Use fresh, different run and record directories for Direct and Agentic. Both
-shipped configurations select the managed `local` deployment, so each Workflow
+shipped configurations select the managed `local` deployment, so each run
 launches and stops its own OpenPI process. Do not run
 `serve_openpi_server.sh` at the same time; that manual launcher is for the GPU
 smoke test or a copied configuration that selects `remote` deployment.

@@ -14,7 +14,7 @@ from alphaapollo.reasoning.verification import AgentVerifier, AgentVerifierConfi
 from alphaapollo.workflows._robotics.workflow import RoboticsWorkflowMethod
 from alphaapollo.workflows.config import parse_workflow_config
 from alphaapollo.workflows.records import Workflow
-from tests.workflows.core.test_executor import FakeRuntime, FakeVerifier
+from tests.workflows.core.test_executor import FakeRuntime, FakeVerifier, _single_agent_config
 
 
 class _LiveEpisode:
@@ -160,3 +160,49 @@ def test_verifier_evidence_does_not_leak_between_episodes() -> None:
 
     assert len(verifications) == 2
     assert all(verification["request_id"].startswith("second:") for verification in verifications)
+
+
+@pytest.mark.parametrize(
+    "reason", ["finish", "max_turns", "external_error", "timeout", "truncated"]
+)
+def test_single_agent_graph_retains_runtime_result_for_controller_classification(reason) -> None:
+    class Runtime(FakeRuntime):
+        def run_batch(self, tasks):
+            return [
+                replace(
+                    result,
+                    termination_reason=reason,
+                    initial_observation="original scene",
+                    metadata={
+                        **result.metadata,
+                        "external": {"provider": "fixture", "session_id": "provider-session"},
+                        "environment_init": {"task_id": "benchmark-task"},
+                    },
+                )
+                for result in super().run_batch(tasks)
+            ]
+
+    runtime = Runtime(lambda _task: "original final text")
+    graph = RoboticsWorkflowMethod(
+        Workflow.from_config(parse_workflow_config(_single_agent_config())),
+        _LiveEpisode(),
+        {"runtime": runtime},
+        single_agent=True,
+    )
+    graph.bind_verifiers({})
+    result = _run(graph, AgentTask(task_id="benchmark-task", system="solve", prompt="robot task"))
+
+    assert len(runtime.batches) == 1
+    assert result.task_id == "benchmark-task"
+    assert result.termination_reason == reason
+    assert result.final_text == "original final text"
+    assert result.initial_observation == "original scene"
+    assert result.metadata["external"] == {
+        "provider": "fixture",
+        "session_id": "provider-session",
+    }
+    assert result.metadata["environment_init"] == {"task_id": "benchmark-task"}
+    workflow = result.metadata["workflow"]
+    assert workflow["status"] == "completed"
+    assert workflow["stages"][0]["termination_reason"] == reason
+    assert workflow["stages"][0]["invocation_id"] == runtime.batches[0][0].task_id

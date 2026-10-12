@@ -30,7 +30,7 @@ alphaapollo/workflows/
 │   ├── providers.py  # VLA construction; resolved perception options, construction, identity.
 │   ├── deployment.py # OpenPI declarations, identity, service startup and shutdown.
 │   ├── run.py        # Single-run planning adaptation, manifests, persistence, and reports.
-│   ├── workflow.py   # Direct Workflow method, stage evidence, and shared WorkflowExecutor.
+│   ├── workflow.py   # All Robotics Agent execution via shared WorkflowExecutor and stage evidence.
 │   └── ensemble.py   # Independent replicas, output selection, and aggregation.
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
 ├── records.py        # Ordinary Workflow records and historical compatibility.
@@ -65,9 +65,12 @@ exposed by the public `robotics` API. It validates and resolves runtime/verifier
 bindings before acquiring policy, method and backend resources. Shared builders
 in `_resources` have no Robotics dependency.
 
-The Robotics controller owns each physical episode. Direct, Agent and optional
-Workflow methods borrow that episode; Workflow stages use the shared executor
-and runtimes. Stage transitions do not reset or close shared resources. MCP
+The Robotics controller owns each physical episode. Direct VLA keeps its
+existing policy method. All Agent methods use the shared Workflow executor and
+runtimes, with one Agent node by default or an explicitly configured graph.
+`workflow: null` plus the driver's runtime/prompt options is normalized to that
+single-node graph before resources are built; it is not a Runtime-only bypass.
+Stage transitions do not reset or close shared resources. MCP
 policy/perception, provider-free Workflow and remote diagnostic backends are
 composed through the independent application. Partial construction unwinds
 resources in reverse order; ensemble replicas own separate resources.
@@ -126,8 +129,10 @@ The main dependency paths are:
   `reasoning.robotics.RoboticsEvaluator`, which owns ordered Episode execution,
   retries, fatal quarantine, evidence semantics, and metric aggregation.
 
-The configured Robotics Workflow uses `_robotics.workflow` to borrow the
-Controller-owned Episode across graph stages. A stage does not reset the simulator
+Every Robotics Agent Workflow uses `_robotics.workflow` to borrow the
+Controller-owned Episode. The default single node preserves episode-ending
+`finish` and the existing Agent budget; explicit graphs retain stage-ending
+`finish` and the shared Environment-interaction budget. A stage does not reset the simulator
 or close the Episode or policy. An ensemble acquires and releases resources for
 each replica separately; selection refers to one actual Episode's output and
 does not alter its oracle verdict. Reporting imports the ensemble formatter only

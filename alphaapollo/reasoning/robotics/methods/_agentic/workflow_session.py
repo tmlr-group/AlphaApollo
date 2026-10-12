@@ -18,7 +18,6 @@ from alphaapollo.common.environment import (
     EnvironmentContext,
     EnvironmentInitResult,
     EnvironmentLifecycleError,
-    EnvironmentState,
     EnvironmentTransition,
 )
 from alphaapollo.common.environment.robotics import RobotEnvironment
@@ -50,9 +49,6 @@ class WorkflowEpisodeSession(AgentEpisodeSession):
         episode = super()._bound_episode()
         assert isinstance(episode, WorkflowEpisode)
         return episode
-
-    def controller_terminated(self) -> bool:
-        return self._bound_episode().controller_terminated()
 
 
 class WorkflowEpisode(AgentEpisode):
@@ -116,24 +112,7 @@ class WorkflowEpisode(AgentEpisode):
     def episode_done(self) -> bool:
         """Stop after the oracle, policy/interaction budget, or a fatal exit."""
 
-        interaction = self.interaction
-        return (
-            self._closed
-            or interaction.fatal_error is not None
-            or interaction.terminal
-            or self.remaining_environment_turns() == 0
-            or (
-                self._environment is not None
-                and self._environment.state
-                not in {EnvironmentState.CREATED, EnvironmentState.ACTIVE}
-            )
-        )
-
-    def controller_terminated(self) -> bool:
-        """Read physical/horizon completion without treating method limits as an oracle."""
-
-        interaction = self.interaction
-        return interaction.terminal and interaction.fatal_error is None
+        return super().episode_done() or self.remaining_environment_turns() == 0
 
     def environment_factory(self, task: object) -> object:
         if not isinstance(task, AgentTask):

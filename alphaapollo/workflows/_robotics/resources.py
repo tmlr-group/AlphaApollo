@@ -666,7 +666,7 @@ def _compose_resources(
     method_spec = spec.method
     assert config.driver is not None
     pi_configured_default, pi_runner_version = methods._probe_agent_runtime(
-        method_spec if isinstance(method_spec, methods._AgentMethodSpec) else None
+        method_spec.single_agent if isinstance(method_spec, methods._WorkflowMethodSpec) else None
     )
     if config.driver.type == "fake":
         evaluation_method, method_identity = methods._build_fake_evaluation_method(config.driver)
@@ -745,6 +745,8 @@ def _resolve_composition_config(config):
         raise TypeError("config must be a RoboticsRunConfig")
     spec = _validate_robotics_evaluation_config(config)
     if config.workflow is None:
+        if isinstance(spec.method, methods._AgentMethodSpec):
+            spec = replace(spec, method=methods._single_agent_workflow(config, spec.method))
         return spec, {}
     for name, resource in config.verifiers.items():
         verifier_resources._validate_verifier_resource(name, resource, config)

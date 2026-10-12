@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import replace
 from typing import Any
 
 from alphaapollo.common.environment import (
@@ -32,15 +33,22 @@ class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
     while projecting that accepted claim as a terminal failed transition.
     """
 
-    def __init__(self, environment: RobotEnvironment) -> None:
+    def __init__(
+        self, environment: RobotEnvironment, *, episode_task_id: str | None = None
+    ) -> None:
         if not isinstance(environment, RobotEnvironment):
             raise TypeError("environment must be a RobotEnvironment")
         self._environment = environment
+        self._episode_task_id = episode_task_id
 
     def tool_specs(self) -> tuple[Any, ...]:
         return self._environment.tool_specs()
 
     def init(self, context: EnvironmentContext) -> EnvironmentInitResult:
+        if self._episode_task_id is not None:
+            # Workflow invocation IDs identify reasoning work; the Environment
+            # remains bound to the benchmark task throughout that invocation.
+            context = replace(context, task_id=self._episode_task_id)
         return self._environment.init(context)
 
     def step(self, action: Any) -> EnvironmentTransition:

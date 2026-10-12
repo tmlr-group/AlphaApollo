@@ -9,6 +9,8 @@ defaults:
   - _self_
 
 version: 2
+# Agent drivers normalize null plus their runtime/prompt options to one Workflow
+# node. Direct VLA keeps its direct-policy method and constructs no Workflow.
 workflow: null
 runtimes: {}
 verifiers: {}

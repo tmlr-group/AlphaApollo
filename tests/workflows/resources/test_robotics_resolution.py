@@ -60,7 +60,8 @@ def test_composition_builds_from_the_specs_that_passed_validation(tmp_path, monk
     def build(*args, **kwargs):
         if kind != "direct":
             assert len(method_specs) == 1, "composition reparsed a validated method"
-            assert kwargs["method_spec"] is method_specs[0]
+            resolved = kwargs["method_spec"]
+            assert (resolved if kind == "workflow" else resolved.single_agent) is method_specs[0]
         return build_method(*args, **kwargs)
 
     def start(spec):

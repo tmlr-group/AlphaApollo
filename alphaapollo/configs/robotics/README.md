@@ -11,11 +11,14 @@ configuration directory.
 | `profiles/` | Define benchmark protocols: seeds, resets, camera shape, rollout counts, horizons, and success metrics. Reserved profile IDs are validated against these packaged resources. |
 | `deployment/openpi/` | Launch a managed OpenPI service or connect to an operator-owned service; declare endpoints, checkpoint identity, and timeouts. |
 | `environment/` | Select the simulator backend and artifact storage. Benchmark protocol values come from the profile. |
-| `preset/` | Define the optional Robotics Workflow roles, prompts, stages, and transitions. |
+| `preset/` | Define explicit multi-stage Robotics Workflow roles, prompts, stages, and transitions. |
 
 A run selects these resources independently. The Agent runtime controls the
 language-model loop; the OpenPI deployment supplies the robot action policy.
-Direct runs use the policy without an Agent runtime.
+All Agent runs use the shared Workflow executor. With `workflow: null`, the
+composer builds one Agent node from the driver's runtime and prompt options;
+selecting `preset/` replaces that shorthand with an explicit graph. Direct VLA
+runs use the policy without an Agent runtime or Workflow.
 
 ```yaml
 defaults:

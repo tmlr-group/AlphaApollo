@@ -13,7 +13,8 @@ from alphaapollo.reasoning.runtime.external.agents.codex_app_server import Codex
 from alphaapollo.workflows._robotics import methods
 from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
 from alphaapollo.workflows._robotics.methods import (
-    _build_agent_method,
+    _build_robotics_workflow_method,
+    _single_agent_workflow,
     _validate_agent_method_options,
 )
 from alphaapollo.workflows._robotics.resources import (
@@ -38,9 +39,10 @@ def _agent_method(config):
     configured_default = options.get("session", {}).get("configured_default", False)
     owned = []
     try:
-        yield _build_agent_method(
+        yield _build_robotics_workflow_method(
             config,
-            spec=_validate_agent_method_options(config),
+            spec=_single_agent_workflow(config, _validate_agent_method_options(config)),
+            verifier_specs={},
             root=None,
             adapter=None if config.deployment is None else _UnstartedVLA(),
             load_artifact=lambda ref: pytest.fail("composition must not load observations"),
@@ -50,7 +52,8 @@ def _agent_method(config):
         )
     finally:
         for resource in reversed(owned):
-            resource.close()
+            if resource is not None:
+                resource.close()
 
 
 @pytest.mark.parametrize("model", ["DeepSeek-V4.1-Flash", "qwen-test", "gpt-6-astra"])
@@ -64,14 +67,14 @@ def test_pi_review_preset_binds_review_tools_without_changing_model(
     with _agent_method(config) as (method, identity):
         schemas = {
             s.tool_id: s.to_openai_tool()["function"]["parameters"]
-            for s in method._runner.tool_specs()
+            for s in method._session.tool_specs()
         }
         assert schemas["vla_act"]["properties"]["operation"]["enum"] == ["propose", "execute"]
         assert schemas["control_arm"]["properties"]["mode"]["enum"] == ["eef", "edit"]
         assert identity["model"] == model
         assert identity["max_vla_actions"] == 15
         assert identity["control_protocol"]["name"] == "gpt6_vla_review_v1"
-        assert method._runner._system_prompt == config.driver.options["system_prompt"]
+        assert method._session._system_prompt == config.driver.options["system_prompt"]
 
 
 @pytest.mark.parametrize(
@@ -147,15 +150,15 @@ def test_codex_agentic_composition_exposes_both_actions_to_one_actual_session(
         try:
             schemas = {
                 spec.tool_id: spec.to_openai_tool()["function"]["parameters"]
-                for spec in method._runner.tool_specs()
+                for spec in method._session.tool_specs()
             }
             assert set(schemas) == set(_TOOLS)
             assert schemas["vla_act"]["properties"]["steps"]["maximum"] == 15
             assert schemas["vla_act"]["properties"]["operation"]["enum"] == ["propose", "execute"]
             assert schemas["control_arm"]["properties"]["steps"]["maximum"] == 5
             assert schemas["control_arm"]["properties"]["mode"]["enum"] == ["eef", "edit"]
-            assert method._runner._system_prompt == codex_config.driver.options["system_prompt"]
-            runtime = method._runner._runtime
+            assert method._session._system_prompt == codex_config.driver.options["system_prompt"]
+            runtime = method.runtimes["robot_agent"]._runtime
             session = runtime._session_factory()
             assert isinstance(session, CodexAppServerSession)
             assert session._allowed_tools == frozenset(_TOOLS)
@@ -168,7 +171,7 @@ def test_codex_agentic_composition_exposes_both_actions_to_one_actual_session(
             assert "policy_mode" not in identity
             assert identity["tools"] == list(_TOOLS)
             assert identity["max_vla_actions"] == 15
-            assert method._runner._max_vla_actions == 15
+            assert method._session._max_vla_actions == 15
             assert identity["image_frame"] == "libero_policy"
             assert identity["sampling"]["reasoning"] == reasoning_effort
             assert (
@@ -219,22 +222,22 @@ def test_explicitly_disabled_review_selects_ordinary_tools_for_any_model(
     with _agent_method(config) as (method, identity):
         session = None
         try:
-            schemas = {spec.tool_id: spec.parameters for spec in method._runner.tool_specs()}
-            assert method._runner._prediction_horizon == 51
-            assert method._runner._replan_steps == 51
+            schemas = {spec.tool_id: spec.parameters for spec in method._session.tool_specs()}
+            assert method._session._prediction_horizon == 51
+            assert method._session._replan_steps == 51
             assert schemas["vla_act"]["properties"]["max_actions"]["maximum"] == 25
             assert "operation" not in schemas["vla_act"]["properties"]
             assert schemas["control_arm"]["properties"]["steps"]["maximum"] == 10
             assert "mode" not in schemas["control_arm"]["properties"]
-            assert method._runner._system_prompt == config.driver.options["system_prompt"]
-            assert "infers and executes immediately" in method._runner._system_prompt
+            assert method._session._system_prompt == config.driver.options["system_prompt"]
+            assert "infers and executes immediately" in method._session._system_prompt
             assert (
                 identity["system_prompt_digest"]
                 == hashlib.sha256(config.driver.options["system_prompt"].encode()).hexdigest()
             )
             assert identity["max_vla_actions"] == 25
             assert identity["sampling"]["reasoning"] == "low"
-            session = method._runner._runtime._session_factory()
+            session = method.runtimes["robot_agent"]._runtime._session_factory()
             assert session._effort == "low"
         finally:
             if session is not None:
@@ -280,10 +283,10 @@ def test_two_action_agent_with_vla_deployment_gets_full_native_horizon(
         assert config.deployment is not None
         assert resources.method_identity["tools"] == list(_TOOLS)
         reviewed = True
-        runner = resources.evaluation_method._runner
-        assert runner._vla_review is reviewed
+        session = resources.evaluation_method._session
+        assert session._vla_review is reviewed
         assert ("control_protocol" in resources.method_identity) is reviewed
-        assert runner._max_vla_actions == resources.method_identity["max_vla_actions"] == 15
+        assert session._max_vla_actions == resources.method_identity["max_vla_actions"] == 15
         assert resources.method_identity["sampling"]["reasoning"] == "xhigh"
         resources.activate_backend()
         assert len(acquired) == 1
@@ -405,9 +408,9 @@ def test_direct_identity_records_prompt_role_and_explicit_policy_mode(
     # Exercise the public composer and its no-deployment builder call together.
     with compose_robotics_evaluation_resources(config) as resources:
         identity = resources.method_identity
-        runner = resources.evaluation_method._runner
-        assert runner._image_frame == (image_frame or "upright")
-        assert runner._vla_review is False
+        session = resources.evaluation_method._session
+        assert session._image_frame == (image_frame or "upright")
+        assert session._vla_review is False
         assert ("image_frame" in identity) == (image_frame is not None)
         if image_frame is not None:
             assert identity["image_frame"] == image_frame
@@ -449,23 +452,15 @@ def test_gpt_direct_does_not_change_agent_vla_composition(
     robotics_run_environment, monkeypatch, normal_filename
 ):
     """Exercise the shared method builder in normal -> Direct -> normal order."""
-    import alphaapollo.reasoning.robotics as robotics
-
     monkeypatch.setenv("ALPHAAPOLLO_PI_PROVIDER", "deepseek")
     monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "deepseek-model")
-    runner_arguments = []
+    sessions = []
     runtime_arguments = []
-    original_runner = robotics.RuntimeAgentEpisodeRunner
-
-    def capture_runner(**kwargs):
-        runner_arguments.append(kwargs)
-        return original_runner(**kwargs)
 
     def build_runtime(resolved, **kwargs):
         runtime_arguments.append((resolved.resource, kwargs))
         return _UnstartedRuntime(), None
 
-    monkeypatch.setattr(robotics, "RuntimeAgentEpisodeRunner", capture_runner)
     monkeypatch.setattr(methods.runtime_resources, "_build_runtime", build_runtime)
 
     def compose(filename):
@@ -475,7 +470,12 @@ def test_gpt_direct_does_not_change_agent_vla_composition(
         return mapping, config
 
     def build(config):
-        with _agent_method(config) as (_, identity):
+        with _agent_method(config) as (method, identity):
+            sessions.append(method._session)
+            assert identity["orchestration"] == "workflow"
+            assert method._workflow.get_role("agent").system_prompt == (
+                config.driver.options["system_prompt"].strip()
+            )
             return identity
 
     before_mapping, before = compose(normal_filename)
@@ -499,17 +499,17 @@ def test_gpt_direct_does_not_change_agent_vla_composition(
     normal_prompt = before.driver.options["system_prompt"]
     direct_prompt = direct.driver.options["system_prompt"]
     assert direct_prompt != normal_prompt
-    assert [arguments["system_prompt"] for arguments in runner_arguments] == [
-        normal_prompt,
-        direct_prompt,
-        normal_prompt,
+    assert [session._system_prompt for session in sessions] == [
+        normal_prompt.strip(),
+        direct_prompt.strip(),
+        normal_prompt.strip(),
     ]
-    assert [arguments["tool_ids"] for arguments in runner_arguments] == [
+    assert [session._tool_ids for session in sessions] == [
         ("vla_act", "finish"),
         ("control_arm",),
         ("vla_act", "finish"),
     ]
-    assert [arguments["image_frame"] for arguments in runner_arguments] == [
+    assert [session._image_frame for session in sessions] == [
         "upright",
         "libero_policy",
         "upright",

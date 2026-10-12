@@ -25,7 +25,11 @@ from alphaapollo.reasoning.robotics import (
     EpisodeInteraction,
     RuntimeAgentEpisodeRunner,
 )
-from alphaapollo.reasoning.robotics.methods.agentic import AgenticRunFailure, WorkflowEpisodeSession
+from alphaapollo.reasoning.robotics.methods.agentic import (
+    AgentEpisodeSession,
+    AgenticRunFailure,
+    WorkflowEpisodeSession,
+)
 from alphaapollo.reasoning.runtime import (
     AgentResult,
     AgentRuntime,
@@ -442,6 +446,44 @@ def test_failure_preserves_completed_vla_and_workflow_evidence():
     assert requests[0]["disposition"] == "dispatch_returned"
     assert requests[0]["scope"]["step_id"] == "execute"
     assert len(captured.value.evidence["vla_inferences"]) == 1
+    assert backend.close_calls == 0
+
+
+@pytest.mark.parametrize("session_type", [AgentEpisodeSession, WorkflowEpisodeSession])
+def test_failure_refreshes_local_vla_evidence_without_replacing_carried_trajectory(session_type):
+    from alphaapollo.reasoning.runtime.evidence import agent_trajectory_record
+
+    interaction, backend = _interaction()
+    session, adapter = _session(session_type=session_type)
+    generation = _Generation([_call("vla_act", instruction="move", max_actions=1)])
+    runtime = AlphaApolloAgentRuntime(
+        generation,
+        model="fake",
+        environment_factory=session.environment_factory,
+        max_turns=1,
+        tools=tuple(spec.to_openai_tool() for spec in session.tool_specs()),
+    )
+    with pytest.raises(AgenticRunFailure, match="workflow failed") as captured:
+        with session.episode(interaction) as episode:
+            result = runtime.run(episode.task)
+            trajectory = agent_trajectory_record(result)
+            raise AgenticRunFailure(
+                "workflow failed",
+                evidence={
+                    "workflow": {"status": "failed"},
+                    "trajectory": trajectory,
+                    "vla_inferences": [],
+                },
+            )
+
+    evidence = captured.value.evidence
+    assert evidence["workflow"] == {"status": "failed"}
+    assert evidence["trajectory"] == trajectory
+    assert len(evidence["vla_inferences"]) == len(adapter.calls) == 1
+    requests = evidence["robotics_execution"]["turns"]
+    assert len(requests) == 1
+    assert requests[0]["request"]["tool_id"] == "vla_act"
+    assert requests[0]["disposition"] == "dispatch_returned"
     assert backend.close_calls == 0
 
 

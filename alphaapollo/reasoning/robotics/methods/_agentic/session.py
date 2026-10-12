@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from alphaapollo.common.environment import EnvironmentState
 from alphaapollo.common.environment.robotics import RobotEnvironment
 from alphaapollo.common.execution.tools.robotics.perception import (
     PerceptionCapabilities,
@@ -313,6 +314,9 @@ class AgentEpisodeSession:
     def environment_factory(self, task: object) -> object:
         return self._bound_episode().environment_factory(task)
 
+    def controller_terminated(self) -> bool:
+        return self._bound_episode().controller_terminated()
+
 
 class AgentEpisode:
     """One interaction's task, tool resources, and outcome evidence.
@@ -381,7 +385,28 @@ class AgentEpisode:
         )
 
     def environment_factory(self, _task: object) -> object:
-        return _EvaluationFinishEnvironment(self._build_environment())
+        return _EvaluationFinishEnvironment(
+            self._build_environment(), episode_task_id=self.task.task_id
+        )
+
+    def episode_done(self) -> bool:
+        """Read the single Agent's episode boundary without adding a turn counter."""
+
+        return (
+            self._closed
+            or self.interaction.fatal_error is not None
+            or self.interaction.terminal
+            or (
+                self._evidence_environment is not None
+                and self._evidence_environment.state
+                not in {EnvironmentState.CREATED, EnvironmentState.ACTIVE}
+            )
+        )
+
+    def controller_terminated(self) -> bool:
+        """Read physical/horizon completion without treating method limits as an oracle."""
+
+        return self.interaction.terminal and self.interaction.fatal_error is None
 
     def _build_environment(self) -> RobotEnvironment:
         """Construct the sole public attachment and its episode-scoped tools."""
@@ -572,12 +597,16 @@ class AgentEpisode:
         if isinstance(exc, AgenticRunFailure):
             if self._evidence_environment is None:
                 return exc
+            evidence = dict(exc.evidence)
+            if self._provider is not None:
+                # Workflow failures carry graph/trajectory evidence before the
+                # episode collects its tools. This provider owns the latest
+                # inference snapshot, even if the failure carries an older one.
+                evidence["vla_inferences"] = list(self._provider.evidence)
+            evidence["robotics_execution"] = self._evidence_environment.execution_evidence
             return AgenticRunFailure(
                 str(exc),
-                evidence={
-                    **exc.evidence,
-                    "robotics_execution": self._evidence_environment.execution_evidence,
-                },
+                evidence=evidence,
             )
         return AgenticRunFailure(
             f"{type(exc).__name__}: {exc}",

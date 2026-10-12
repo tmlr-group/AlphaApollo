@@ -42,6 +42,9 @@ from alphaapollo.workflows.config import (
     ConfigError,
     MemoryConfig,
     ResourceConfig,
+    RoleConfig,
+    StepConfig,
+    WorkflowConfig,
     _closed_options,
     _jsonable,
     _non_empty_string,
@@ -90,10 +93,48 @@ class _AgentMethodSpec:
 class _WorkflowMethodSpec:
     workflow: Workflow
     runtimes: Mapping[str, runtime_resources._ResolvedRuntime]
-    max_turns: int
+    runtime_tools: Mapping[str, tuple[str, ...]]
+    max_turns: int | None
     max_vla_actions: int
     tool_timeout_s: int | float | None
     capabilities: _AgentCapabilities
+    single_agent: _AgentMethodSpec | None = None
+
+
+def _single_agent_workflow(
+    config: RoboticsRunConfig, spec: _AgentMethodSpec
+) -> _WorkflowMethodSpec:
+    """Normalize the supported Agent recipe into the shared one-node graph."""
+
+    assert config.driver is not None
+    runtime_name = config.driver.options["runtime"]
+    workflow = Workflow.from_config(
+        WorkflowConfig(
+            version=1,
+            name="robotics_agent",
+            roles=(
+                RoleConfig(
+                    id="agent",
+                    target=runtime_name,
+                    system_prompt=spec.system_prompt.strip(),
+                    tools=spec.capabilities.tool_ids,
+                    input_template="{problem}",
+                ),
+            ),
+            steps=(StepConfig(id="agent", kind="agent", role="agent", output=True),),
+            entry_step="agent",
+        )
+    )
+    return _WorkflowMethodSpec(
+        workflow=workflow,
+        runtimes={runtime_name: spec.runtime_spec},
+        runtime_tools={runtime_name: spec.capabilities.tool_ids},
+        max_turns=spec.runtime_max_turns,
+        max_vla_actions=spec.max_vla_actions,
+        tool_timeout_s=spec.tool_timeout_s,
+        capabilities=spec.capabilities,
+        single_agent=spec,
+    )
 
 
 def _resolve_agent_capabilities(
@@ -390,6 +431,10 @@ def _validate_robotics_workflow_options(
     return _WorkflowMethodSpec(
         workflow=effective,
         runtimes=runtime_specs,
+        runtime_tools={
+            name: runtime_resources._runtime_tool_ids(config, verifier_specs, name)
+            for name in runtime_resources._needed_runtime_keys(config, verifier_specs)
+        },
         max_turns=options["max_turns"],
         max_vla_actions=maximum,
         tool_timeout_s=tool_timeout,
@@ -505,7 +550,7 @@ def _probe_agent_runtime(spec: _AgentMethodSpec | None) -> tuple[bool, str | Non
 def _build_evaluation_method(
     config: RoboticsRunConfig,
     *,
-    method_spec: _AgentMethodSpec | _WorkflowMethodSpec | None,
+    method_spec: _WorkflowMethodSpec | None,
     root: Path | None,
     workflow_replica_index: int | None,
     verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
@@ -522,98 +567,19 @@ def _build_evaluation_method(
         from alphaapollo.reasoning.robotics import DirectEvaluationMethod
 
         return DirectEvaluationMethod(adapter), {"driver": "direct"}
-    if config.workflow is not None:
-        assert isinstance(method_spec, _WorkflowMethodSpec)
-        return _build_robotics_workflow_method(
-            config,
-            spec=method_spec,
-            root=root,
-            workflow_replica_index=workflow_replica_index,
-            verifier_specs=verifier_specs,
-            adapter=adapter,
-            load_artifact=load_artifact,
-            owned=owned,
-        )
-    assert isinstance(method_spec, _AgentMethodSpec)
-    return _build_agent_method(
+    assert isinstance(method_spec, _WorkflowMethodSpec)
+    return _build_robotics_workflow_method(
         config,
         spec=method_spec,
         root=root,
+        workflow_replica_index=workflow_replica_index,
+        verifier_specs=verifier_specs,
         adapter=adapter,
         load_artifact=load_artifact,
         owned=owned,
         pi_configured_default=pi_configured_default,
         pi_runner_version=pi_runner_version,
     )
-
-
-def _build_agent_method(
-    config: RoboticsRunConfig,
-    *,
-    spec: _AgentMethodSpec,
-    root: Path | None,
-    adapter: Any,
-    load_artifact: Callable[..., bytes],
-    owned: list[object],
-    pi_configured_default: bool,
-    pi_runner_version: str | None,
-) -> tuple[RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod, Mapping[str, Any]]:
-    """Bind a single Agent to the Controller-owned Episode and shared Runtime."""
-
-    assert config.driver is not None and config.evaluation_profile is not None
-    profile = config.evaluation_profile
-    from alphaapollo.common.execution.tools import ToolCatalog
-    from alphaapollo.reasoning.robotics import (
-        AgenticEvaluationMethod,
-        RuntimeAgentEpisodeRunner,
-    )
-
-    runtime_max_turns = spec.runtime_max_turns
-    capabilities = spec.capabilities
-    perception = capabilities.perception
-    perception_provider = perception.build() if perception is not None else None
-    if perception_provider is not None:
-        owned.append(perception_provider)
-    bridge = RuntimeAgentEpisodeRunner(
-        adapter=adapter,
-        load_artifact=load_artifact,
-        system_prompt=spec.system_prompt,
-        image_frame=spec.image_frame or "upright",
-        prediction_horizon=profile.prediction_horizon,
-        replan_steps=profile.replan_steps,
-        max_vla_actions=spec.max_vla_actions,
-        tool_timeout_s=None if spec.tool_timeout_s is None else float(spec.tool_timeout_s),
-        runtime_max_turns=runtime_max_turns,
-        quarantine=None if adapter is None else adapter.quarantine,
-        memory=build_robotics_episode_memory(config, root=root),
-        tool_ids=capabilities.tool_ids,
-        perception_provider=perception_provider,
-        perception_capabilities=(None if perception is None else perception.capabilities),
-        perception_provider_identity=(None if perception is None else perception.identity()),
-        vla_review=spec.vla_review,
-        arm_names=capabilities.arm_names,
-    )
-    # Same tuple the Environment publishes, so the schema the model is
-    # given is the schema the handler enforces.
-    catalog = ToolCatalog(bridge.tool_specs())
-    runtime, owned_generation_backend = runtime_resources._build_runtime(
-        spec.runtime_spec,
-        environment_factory=bridge.environment_factory,
-        verifier_formats={},
-        tools=tuple(spec.to_openai_tool() for spec in catalog.list_specs()),
-    )
-    if owned_generation_backend is not None:
-        owned.append(owned_generation_backend)
-    owned.append(runtime)
-    bridge.bind_runtime(runtime)
-    evaluation_method = AgenticEvaluationMethod(bridge)
-    method_identity = _agent_method_identity(
-        config,
-        spec=spec,
-        pi_configured_default=pi_configured_default,
-        pi_runner_version=pi_runner_version,
-    )
-    return evaluation_method, method_identity
 
 
 def _agent_method_identity(
@@ -830,15 +796,18 @@ def _build_robotics_workflow_method(
     adapter: Any,
     load_artifact: Callable[..., bytes],
     owned: list[object],
+    pi_configured_default: bool = False,
+    pi_runner_version: str | None = None,
 ) -> tuple[RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod, Mapping[str, Any]]:
     """Compose configured roles around one shared, controller-owned episode."""
 
     from alphaapollo.reasoning.robotics.methods.agentic import (
+        AgentEpisodeSession,
         WorkflowEpisodeSession,
     )
     from alphaapollo.workflows._robotics.workflow import RoboticsWorkflowMethod
 
-    assert config.workflow is not None and config.driver is not None
+    assert config.driver is not None
     profile = config.evaluation_profile
     assert profile is not None
     workflow = spec.workflow
@@ -848,12 +817,18 @@ def _build_robotics_workflow_method(
     perception_provider = perception.build() if perception is not None else None
     if perception_provider is not None:
         owned.append(perception_provider)
-    session = WorkflowEpisodeSession(
+    single_agent = spec.single_agent
+    session_type = AgentEpisodeSession if single_agent is not None else WorkflowEpisodeSession
+    session = session_type(
         adapter=adapter,
         load_artifact=load_artifact,
         # Stage prompts are authored only by Workflow roles. This root prompt
         # is retained only in the aggregate task/evidence projection.
-        system_prompt="Robotics Workflow episode",
+        system_prompt=(
+            single_agent.system_prompt if single_agent is not None else "Robotics Workflow episode"
+        ),
+        image_frame=(single_agent.image_frame or "upright") if single_agent else "upright",
+        vla_review=single_agent.vla_review if single_agent else False,
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
         max_vla_actions=spec.max_vla_actions,
@@ -871,8 +846,7 @@ def _build_robotics_workflow_method(
     runtimes: dict[str, Any] = {}
     formats = verifier_resources._fake_verifier_formats(verifier_specs)
     runtime_identities: dict[str, Any] = {}
-    for name in sorted(runtime_resources._needed_runtime_keys(config, verifier_specs)):
-        selected = runtime_resources._runtime_tool_ids(config, verifier_specs, name)
+    for name, selected in sorted(spec.runtime_tools.items()):
         runtime, backend = runtime_resources._build_runtime(
             spec.runtimes[name],
             environment_factory=session.environment_factory,
@@ -907,7 +881,11 @@ def _build_robotics_workflow_method(
                 post_termination_grace_s=spec.runtimes[name].options["post_termination_grace_s"],
             )
     workflow_method = RoboticsWorkflowMethod(
-        workflow, session, runtimes, branch_index=workflow_replica_index
+        workflow,
+        session,
+        runtimes,
+        branch_index=workflow_replica_index,
+        single_agent=single_agent is not None,
     )
     verifiers: dict[str, object] = {}
     for name, verifier_spec in verifier_specs.items():
@@ -922,6 +900,24 @@ def _build_robotics_workflow_method(
         owned.extend((*dependencies, verifier))
         verifiers[name] = verifier
     workflow_method.bind_verifiers(verifiers)
+    if single_agent is not None:
+        method_identity = dict(
+            _agent_method_identity(
+                config,
+                spec=single_agent,
+                pi_configured_default=pi_configured_default,
+                pi_runner_version=pi_runner_version,
+            )
+        )
+        method_identity.update(
+            orchestration="workflow",
+            workflow={
+                "name": workflow.name,
+                "config_sha256": _robotics_workflow_digest(_jsonable(workflow.config)),
+            },
+            turn_budget_unit="agent_turns",
+        )
+        return workflow_method, method_identity
     method_identity: dict[str, Any] = {
         "driver": "agent",
         "orchestration": "workflow",

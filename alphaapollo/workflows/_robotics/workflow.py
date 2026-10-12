@@ -17,9 +17,9 @@ from typing import TYPE_CHECKING, Any
 from alphaapollo.reasoning.robotics.controller import EpisodeResult
 from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 from alphaapollo.reasoning.robotics.methods.agentic import (
+    AgentEpisodeSession,
     AgenticRunFailure,
     AgenticRunOutcome,
-    WorkflowEpisodeSession,
 )
 from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask, AgentTurn
 from alphaapollo.reasoning.runtime.evidence import agent_trajectory_record, json_value
@@ -30,7 +30,7 @@ from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.records import Workflow, WorkflowInput, WorkflowResult
 
 if TYPE_CHECKING:
-    from alphaapollo.reasoning.robotics.methods._agentic.workflow_session import WorkflowEpisode
+    from alphaapollo.reasoning.robotics.methods._agentic.session import AgentEpisode
 
 
 @dataclass
@@ -83,12 +83,15 @@ class _RecordedStageRuntime(AgentRuntime):
         name: str,
         runtime: AgentRuntime,
         invocations: list[_StageInvocation],
-        session: WorkflowEpisodeSession,
+        session: AgentEpisodeSession,
+        *,
+        single_agent: bool = False,
     ) -> None:
         self._name = name
         self._runtime = runtime
         self._invocations = invocations
         self._session = session
+        self._single_agent = single_agent
 
     def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
         if len(tasks) != 1:
@@ -97,6 +100,12 @@ class _RecordedStageRuntime(AgentRuntime):
         self._invocations.append(invocation)
         try:
             invocation.result = self._runtime.run(tasks[0])
+            if self._single_agent:
+                # One Agent's original result reaches the episode/controller
+                # unchanged, including external-provider failure metadata.
+                # Graph stages instead need a fatal gate before scheduling
+                # another runtime against the same physical episode.
+                return [invocation.result]
             external = invocation.result.metadata.get("external", {})
             identity_error = (
                 external.get("identity_error") if isinstance(external, Mapping) else None
@@ -144,20 +153,31 @@ class RoboticsWorkflowMethod:
     def __init__(
         self,
         workflow: Workflow,
-        session: WorkflowEpisodeSession,
+        session: AgentEpisodeSession,
         runtimes: Mapping[str, AgentRuntime],
         *,
         branch_index: int | None = None,
+        single_agent: bool = False,
     ) -> None:
+        if single_agent and (
+            len(workflow.config.steps) != 1
+            or workflow.config.steps[0].kind != "agent"
+            or workflow.config.transitions
+            or workflow.config.ensemble is not None
+        ):
+            raise ValueError("single-Agent episode semantics require one Agent output node")
         if workflow.config.ensemble is not None and branch_index is None:
             raise ValueError("Robotics Workflow branches cannot share one mutable episode")
         self._workflow = workflow
         self._branch_index = branch_index
         self._session = session
+        self._single_agent = single_agent
         self._invocations: list[_StageInvocation] = []
         self._verifier_invocations: list[_VerifierInvocation] = []
         self.runtimes = {
-            name: _RecordedStageRuntime(name, runtime, self._invocations, session)
+            name: _RecordedStageRuntime(
+                name, runtime, self._invocations, session, single_agent=single_agent
+            )
             for name, runtime in runtimes.items()
         }
         self._verifiers: Mapping[str, Verifier] | None = None
@@ -193,7 +213,7 @@ class RoboticsWorkflowMethod:
     def close(self) -> None:
         """Run resources own runtimes/services; the episode scope owns its tools."""
 
-    def _run_workflow(self, task: AgentTask, episode: WorkflowEpisode) -> AgentResult:
+    def _run_workflow(self, task: AgentTask, episode: AgentEpisode) -> AgentResult:
         if self._verifiers is None:
             raise RuntimeError("Workflow verifiers have not been bound")
         self._invocations.clear()
@@ -241,7 +261,7 @@ class RoboticsWorkflowMethod:
         task: AgentTask,
         result: WorkflowResult | None,
         *,
-        episode: WorkflowEpisode,
+        episode: AgentEpisode,
         failed: bool = False,
     ) -> AgentResult:
         turns: list[AgentTurn] = []
@@ -277,7 +297,8 @@ class RoboticsWorkflowMethod:
                     transition = turn.environment_transition
                     observation = transition.metadata.get("observation", {})
                     if (
-                        transition.done
+                        not self._single_agent
+                        and transition.done
                         and isinstance(observation, Mapping)
                         and observation.get("environment_terminated") is False
                     ):
@@ -303,9 +324,13 @@ class RoboticsWorkflowMethod:
             reason = last_reason
         if failed:
             reason = "workflow_error"
-        elif reason == "completed" and episode.remaining_environment_turns() == 0:
+        elif (
+            not self._single_agent
+            and reason == "completed"
+            and episode.remaining_environment_turns() == 0
+        ):
             reason = "max_turns"
-        return AgentResult(
+        aggregate = AgentResult(
             task_id=task.task_id,
             final_text=final_text,
             turns=tuple(turns),
@@ -351,3 +376,16 @@ class RoboticsWorkflowMethod:
                 },
             },
         )
+        if self._single_agent and not failed:
+            if len(self._invocations) != 1 or self._invocations[0].result is None:
+                raise RuntimeError("single-Agent Workflow must return exactly one trajectory")
+            child = self._invocations[0].result
+            # Workflow adds attribution, not a new episode or budget unit. Keep
+            # the Agent's finish/max_turns reason, transitions, provider/session
+            # metadata, and external result intact for evaluation and memory.
+            return replace(
+                child,
+                task_id=task.task_id,
+                metadata={**child.metadata, "workflow": aggregate.metadata["workflow"]},
+            )
+        return aggregate
