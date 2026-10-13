@@ -6,7 +6,6 @@ options:
   backend:
     type: robodojo
     options:
-      source_checkout: ${oc.env:APOLLO_GPT_AS_POLICY_CHECKOUT}
       native_checkout: ${oc.env:APOLLO_ROBODOJO_CHECKOUT}
       evaluation_panel: ${oc.env:ALPHAAPOLLO_ROBODOJO_DATASET}/private/robodojo_panel.json
       host: 127.0.0.1

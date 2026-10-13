@@ -1,41 +1,41 @@
-"""Pinned RoboDojo RPC wire contract, shared by the host adapter and worker."""
+"""Client for Apollo's serialized native harness worker."""
 
 import hashlib
-import types
+import socket
+import uuid
 from pathlib import Path
 
-from .contracts import GPT_AS_POLICY_REVISION
+from . import protocol
 
-_PROTOCOL_SHA256 = "815c2ee8b6a5086825b057ddeff3261c37411eabd6a2a5541e297307cf3c4942"
+_PROTOCOL_SHA256 = hashlib.sha256(Path(protocol.__file__).read_bytes()).hexdigest()
 
 
-def connect_robodojo(
-    *,
-    source_checkout: str,
-    host: str,
-    port: int,
-    timeout_s: float,
-    connect_timeout_s: float | None = None,
-):
-    """Reuse the exact upstream wire codec without adding its tree to sys.path.
+class _Client:
+    def __init__(self, connection):
+        self.socket = connection
 
-    The digest verifies the local codec only, not the remote simulator install.
-    Source checkout is a trusted operator configuration, never a model input.
-    """
-    path = Path(source_checkout) / "hybrid_rollout/robodojo/robodojo_server/protocol.py"
-    source = path.read_bytes()
-    if hashlib.sha256(source).hexdigest() != _PROTOCOL_SHA256:
-        raise ValueError(f"RoboDojo RPC codec must match GPT-as-Policy {GPT_AS_POLICY_REVISION}")
-    module = types.ModuleType("_apollo_robodojo_wire")
-    exec(compile(source, str(path), "exec"), module.__dict__)
-    client = module.RPCClient(
-        host, port, timeout=timeout_s if connect_timeout_s is None else connect_timeout_s
-    )
-    try:
-        # The native constructor keeps its connect timeout on the socket.
-        # A nearly exhausted startup budget must not shorten later RPCs.
-        client.sock.settimeout(timeout_s)
-    except BaseException:
-        client.close()
-        raise
-    return client
+    def request(self, op, **args):
+        request_id = uuid.uuid4().hex
+        try:
+            protocol.send(
+                self.socket, dict(version=protocol.VERSION, id=request_id, op=op, args=args)
+            )
+            reply = protocol.receive(self.socket)
+            if reply.get("version") != protocol.VERSION or reply.get("id") != request_id:
+                raise ValueError("Worker response identity mismatch")
+            if reply.get("ok") is not True:
+                raise RuntimeError(f"RoboDojo worker failed: {reply.get('error', 'unknown error')}")
+            return reply["result"]
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        self.socket.close()
+
+
+def connect_robodojo(*, host, port, timeout_s, connect_timeout_s=None):
+    connection = socket.create_connection((host, port), timeout=connect_timeout_s or timeout_s)
+    connection.settimeout(timeout_s)
+    connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return _Client(connection)

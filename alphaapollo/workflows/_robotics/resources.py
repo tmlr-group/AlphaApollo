@@ -505,7 +505,6 @@ def _bind_managed_robodojo_resources(
     from alphaapollo.common.execution.robotics.backends import harness
     from alphaapollo.common.execution.robotics.backends.robodojo.contracts import (
         ACTION_LAYOUT,
-        GPT_AS_POLICY_REVISION,
         OPENPI_REVISION,
         ROBODOJO_REVISION,
     )
@@ -551,7 +550,6 @@ def _bind_managed_robodojo_resources(
         "adapter": "harness",
         "harness_revision": harness.REVISION,
         "benchmark_revision": ROBODOJO_REVISION,
-        "gpt_as_policy_revision": GPT_AS_POLICY_REVISION,
         "panel_sha256": backend.panel["panel_sha256"],
         "diagnostic_only": True,
     }

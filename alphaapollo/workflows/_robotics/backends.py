@@ -79,7 +79,6 @@ def _robodojo_options(value: object) -> dict:
         _closed_options(
             value,
             allowed={
-                "source_checkout",
                 "host",
                 "port",
                 "timeout_s",
@@ -88,12 +87,11 @@ def _robodojo_options(value: object) -> dict:
                 "worker_command",
                 "startup_timeout_s",
             },
-            required={"source_checkout", "host", "port"},
+            required={"host", "port"},
             where="environment.options.backend.options",
         )
     )
-    for key in ("source_checkout", "host"):
-        _non_empty_string(options[key], f"RoboDojo {key}")
+    _non_empty_string(options["host"], "RoboDojo host")
     port = options["port"]
     if type(port) is not int or not 1 <= port <= 65535:
         raise ConfigError("RoboDojo port must be an integer in [1,65535]")
@@ -111,7 +109,7 @@ def _robodojo_robot_backend(value: object, *, artifact_store: object) -> object:
 
     resource = _nested_resource(value, where="environment.options.backend")
     options = _robodojo_options(resource.options)
-    if set(options) - {"source_checkout", "host", "port", "timeout_s"}:
+    if set(options) - {"host", "port", "timeout_s"}:
         raise ConfigError("Managed RoboDojo worker options require robotics_evaluation mode")
     client = connect_robodojo(**options)
     try:

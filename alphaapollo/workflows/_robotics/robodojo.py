@@ -50,6 +50,7 @@ def validate_config(config):
             "--port",
             "--eval-manifest",
             "--case-file",
+            "--native-checkout",
         },
     )
     if config.deployment is None or config.deployment.type != "robodojo_native":

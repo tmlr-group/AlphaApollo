@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 
 from alphaapollo.common.execution.robotics.backends.robodojo.contracts import (
-    GPT_AS_POLICY_REVISION,
     PROTOCOL,
     ROBODOJO_REVISION,
     TASK_HORIZONS,
@@ -28,7 +27,6 @@ from alphaapollo.data_preprocess.io import default_root
 
 def prepare(
     *,
-    source_checkout,
     native_checkout,
     eval_seed=0,
     output_root=None,
@@ -43,7 +41,6 @@ def prepare(
     horizons = memory_panel.TASK_HORIZONS if memory else TASK_HORIZONS
     protocol = memory_panel.PROTOCOL if memory else PROTOCOL
     panel = native_panel(
-        source_checkout=source_checkout,
         native_checkout=native_checkout,
         eval_seed=eval_seed,
         memory=memory,
@@ -100,8 +97,8 @@ def prepare(
                 "panel_sha256": panel["panel_sha256"],
             },
             extra={"instruction_source": "native reset observation"},
-            source_uri="https://github.com/anonymous-report-421/GPT-as-Policy",
-            source_revision=GPT_AS_POLICY_REVISION,
+            source_uri="https://github.com/RoboDojo-Benchmark/RoboDojo",
+            source_revision=ROBODOJO_REVISION,
             dataset_license="unverified",
             original_content_owner="RoboDojo",
             original_content_license="unverified",
@@ -132,7 +129,6 @@ def prepare(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source-checkout", required=True)
     parser.add_argument("--native-checkout", required=True)
     parser.add_argument("--eval-seed", type=int, choices=(0, 1, 2), default=0)
     parser.add_argument("--output-root", type=Path)

@@ -7,11 +7,10 @@ from collections.abc import Mapping
 from alphaapollo.common.execution.robotics.schemas import RobotActionComponent, RobotActionLayout
 from alphaapollo.common.execution.robotics.sources import VERSIONS
 
-GPT_AS_POLICY_REVISION = VERSIONS["gpt-as-policy"]
 ROBODOJO_REVISION = VERSIONS["robodojo"]
 OPENPI_REVISION = VERSIONS["robodojo-openpi"]
-PROTOCOL = "gpt_as_policy_panel60_v1"
-# Order: pinned hybrid_rollout/robodojo/evaluation.py TASKS. Horizons: each
+PROTOCOL = "apollo_robodojo_panel60_v2"
+# Order: the existing ten-task diagnostic panel. Horizons: each
 # pinned task/RoboDojo/tasks/<task>.py's step_lim, also checked at preparation.
 TASK_HORIZONS = {
     "organize_table": 1000,

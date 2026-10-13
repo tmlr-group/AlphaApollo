@@ -1,91 +1,152 @@
-"""Verify RoboDojo source and asset identities before acquiring a worker."""
+"""CPU-only manifests identifying native source, layouts and support trajectories.
 
+No simulator imports or trajectory pickle deserialization occur here.
+"""
+
+import hashlib
 import json
-import subprocess
-import sys
+import re
 from pathlib import Path
 
 from alphaapollo.common.execution.robotics.sources import git_output
 
-from .contracts import GPT_AS_POLICY_REVISION, ROBODOJO_REVISION
+from ..harness import REVISION
+from .contracts import GENERALIZATION_TASKS, ROBODOJO_REVISION, TASK_HORIZONS
+from .memory_panel import PROTOCOL as MEMORY_PROTOCOL
+from .memory_panel import case_specs as memory_cases
+
+SCHEMA = "apollo.robodojo.native_harness.v1"
 
 
-def native_panel(*, source_checkout, native_checkout, eval_seed, panel=None, memory=False):
-    """Run the pinned CPU-only panel builder/verifier in an isolated interpreter.
+def canonical_sha256(value):
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
 
-    This keeps the upstream generic `utils` namespace out of Apollo. The
-    upstream verifier hashes its declared source files, layouts and support
-    trajectories; it never unpickles the latter.
-    """
-    for root, revision in (
-        (source_checkout, GPT_AS_POLICY_REVISION),
-        (native_checkout, ROBODOJO_REVISION),
-    ):
-        head = git_output(Path(root), "rev-parse", "HEAD")
-        if head != revision:
-            raise ValueError(f"RoboDojo source revision mismatch: expected {revision}")
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(source_checkout),
-            "diff",
-            "--exit-code",
-            "HEAD",
-            "--",
-            "hybrid_rollout/robodojo",
-        ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        timeout=10,
+
+def file_record(source, path):
+    source, path = Path(source).resolve(), Path(path)
+    relative = path.relative_to(source).as_posix()
+    if not path.is_file():
+        raise ValueError(f"Missing RoboDojo asset: {relative}")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return {"path": relative, "sha256": digest.hexdigest()}
+
+
+def layout_files(source, task, seed):
+    directory = Path(source) / "Assets/Eval_Layout/RoboDojo/arx_x5" / str(seed)
+    pattern = re.compile(re.escape(task) + r"_(\d+)\.json$")
+    indexed = sorted(
+        (int(match[1]), path)
+        for path in directory.glob(f"{task}_*.json")
+        if (match := pattern.fullmatch(path.name))
     )
-    script = """
-import json, sys
-sys.path.insert(0, sys.argv[1])
-from hybrid_rollout.robodojo import evaluation
-value = json.load(sys.stdin)
-panel = value['panel']
-memory = value['memory'] or (
-    panel is not None and panel.get('panel_id') == 'robodojo_harness_memory60_v1'
-)
-if memory:
-    sys.path.insert(0, sys.argv[3])
-    from alphaapollo.common.execution.robotics.backends.robodojo.memory_panel import (
-        case_specs, freeze_candidates, verify_candidates,
-    )
-    evaluation.case_specs = case_specs
-if panel is None:
-    panel_id = 'robodojo_harness_memory60_v1' if memory else 'apollo_robodojo_panel60_v1'
-    panel = evaluation.freeze_panel(sys.argv[2], panel_id, value['eval_seed'])
-    if memory:
-        panel['seed_semantics']['policy_rng_seed'] = (
-            'One seed0 stream per task, one dummy warmup inference before evaluation'
+    if not indexed:
+        raise ValueError(f"No RoboDojo layouts found: {task}")
+    return [path for _, path in indexed]
+
+
+def case_specs(eval_seed):
+    if type(eval_seed) is not int or eval_seed not in (0, 1, 2):
+        raise ValueError("RoboDojo layout group must be 0, 1 or 2")
+    for replica, task in enumerate(TASK_HORIZONS):
+        for rollout in range(6):
+            random = task in GENERALIZATION_TASKS and rollout >= 3
+            layout = rollout % 3 if task in GENERALIZATION_TASKS else rollout
+            variant = "random" if random else "standard"
+            yield dict(
+                case_id=f"{task}__{variant}__g{eval_seed}__l{layout}",
+                task=task,
+                runtime_task=task + ("_random" if random else ""),
+                variant=variant,
+                replica_id=replica,
+                rollout_index=rollout,
+                eval_seed=eval_seed,
+                layout_id=layout,
+                reset_seed=layout,
+                simulator_initial_seed=0,
+                policy_rng_seed=0,
+            )
+
+
+def case_identity(panel, case):
+    identity = {
+        k: case[k]
+        for k in (
+            "case_id",
+            "task",
+            "runtime_task",
+            "variant",
+            "eval_seed",
+            "layout_id",
+            "reset_seed",
+            "simulator_initial_seed",
+            "policy_rng_seed",
         )
-        panel['scope'] = 'harness_memory_four_tasks_15_layouts_each'
-        panel['panel_sha256'] = evaluation.canonical_sha256(
-            {k:v for k,v in panel.items() if k != 'panel_sha256'}
-        )
-        freeze_candidates(evaluation, sys.argv[2], panel)
-evaluation.verify_assets(panel, sys.argv[2])
-if memory:
-    verify_candidates(evaluation, sys.argv[2], panel)
-print(json.dumps(panel))
-"""
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-c",
-            script,
-            str(Path(source_checkout).resolve()),
-            str(Path(native_checkout).resolve()),
-            str(Path(__file__).resolve().parents[6]),
-        ],
-        input=json.dumps({"eval_seed": eval_seed, "panel": panel, "memory": memory}),
-        text=True,
-        capture_output=True,
-        timeout=120,
+    }
+    return dict(
+        identity,
+        panel_id=panel["panel_id"],
+        panel_sha256=panel["panel_sha256"],
+        layout_sha256=case["layout"]["sha256"],
     )
-    if result.returncode:
-        raise ValueError(f"RoboDojo native panel verification failed: {result.stderr[-3000:]}")
-    return json.loads(result.stdout)
+
+
+def _candidate(source, task, seed, index, path):
+    trajectories = []
+    if task == "imitate_sorting_sequence":
+        trajectories = [source / "Assets/Traj/RoboDojo" / task / str(seed) / f"{index}.pkl"]
+    elif task == "make_kong":
+        trajectories = [source / "Assets/Traj/RoboDojo/make_kong" / f"{i}.pkl" for i in range(4)]
+    return dict(
+        layout_id=index,
+        layout=file_record(source, path),
+        native_support_trajectories=[file_record(source, p) for p in trajectories],
+    )
+
+
+def native_panel(*, native_checkout, eval_seed, panel=None, memory=False):
+    """Build or verify a panel; old session manifests fail closed."""
+    source = Path(native_checkout).resolve()
+    if git_output(source, "rev-parse", "HEAD") != ROBODOJO_REVISION:
+        raise ValueError(f"RoboDojo requires source revision {ROBODOJO_REVISION}")
+    if panel is not None:
+        if panel.get("schema") != SCHEMA:
+            raise ValueError("Regenerate the RoboDojo dataset for the native harness worker")
+        memory = panel["panel_id"] == MEMORY_PROTOCOL
+    specs = list(memory_cases(eval_seed) if memory else case_specs(eval_seed))
+    candidates = {}
+    for task in sorted({c["runtime_task"] for c in specs}):
+        files = layout_files(source, task, eval_seed)
+        candidates[task] = [_candidate(source, task, eval_seed, i, p) for i, p in enumerate(files)]
+    cases = []
+    for case in specs:
+        rows = candidates[case["runtime_task"]]
+        if case["layout_id"] >= len(rows):
+            raise ValueError(f"Not enough layouts for {case['runtime_task']}")
+        cases.append({**case, **rows[case["layout_id"]]})
+    # Scan only the source directories involved in environment/config construction.
+    files = sorted(
+        p
+        for name in ("env", "env_cfg", "task/RoboDojo", "utils", "src/eval_client")
+        for p in (source / name).rglob("*")
+        if p.suffix in {".py", ".yml", ".yaml"}
+    )
+    measured = dict(
+        schema=SCHEMA,
+        panel_id=MEMORY_PROTOCOL if memory else "apollo_robodojo_panel60_v2",
+        eval_seed=eval_seed,
+        native_source_commit=ROBODOJO_REVISION,
+        harness_revision=REVISION,
+        native_source_files=[file_record(source, p) for p in files],
+        cases=cases,
+        layout_candidates=candidates,
+        invalid_layout_policy="native harness reset skips failed layouts; record actual layout",
+    )
+    measured["panel_sha256"] = canonical_sha256(measured)
+    if panel is not None and panel != measured:
+        raise ValueError("RoboDojo frozen panel/source/assets changed; regenerate explicitly")
+    return measured

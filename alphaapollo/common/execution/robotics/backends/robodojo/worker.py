@@ -1,232 +1,292 @@
-"""Launch the pinned native worker with Apollo's frozen-panel harness adapter.
+"""One isolated native harness benchmark per task, with serial Apollo RPC.
 
-Run in the existing Isaac environment with GPT-as-Policy and RoboDojo on its
-import path. Native app/config construction and evidence recording remain in the
-audited upstream launcher; all RPC motion crosses the benchmark adapter.
+RoboDojoBenchmark owns construction, reset, observation conversion, termination
+and scoring. This process owns transport and evidence, not simulator semantics.
 """
 
-from __future__ import annotations
-
-import inspect
-import shutil
+import argparse
+import hashlib
+import json
+import socket
+import uuid
 from pathlib import Path
 
+import numpy as np
+
 from alphaapollo.common.execution.robotics.backends import harness
-from alphaapollo.common.execution.robotics.sources import git_output
 
-from .contracts import GPT_AS_POLICY_REVISION
-
-
-def _enable_task_extensions(task):
-    # Minimal Isaac Lab experiences omit the node that moves conveyor assets.
-    # Enable it before the first reset instead of silently evaluating a static belt.
-    if task not in {"match_and_pick_from_conveyor", "pick_from_conveyor_by_image"}:
-        return
-    from isaacsim.core.utils.extensions import enable_extension, get_extension_id
-
-    name = "isaacsim.asset.gen.conveyor"
-    if not get_extension_id(name):
-        if not enable_extension(name) or not get_extension_id(name):
-            raise RuntimeError(f"RoboDojo task {task} requires Isaac extension {name}")
+from . import protocol
+from .contracts import TASK_HORIZONS
+from .control import Control
+from .memory_panel import TASK_HORIZONS as MEMORY_HORIZONS
+from .runtime import case_identity, native_panel
 
 
-def _reuse_capture_on_soft_reset(env):
-    # The pinned reset appends new render products but reads only the original
-    # views. Keep those views across the task's soft resets instead of leaking
-    # three unused GPU render products per episode.
-    capture = env.capture_manager
+def _write(path, value):
+    path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
 
-    def reset():
-        if not capture.tiled_cameras:
-            return capture.init_cameras()
-        from isaacsim.core.utils.prims import is_prim_path_valid
 
-        paths = [[camera.prim_path for camera in row] for row in capture.camera_manager.cameras]
-        if (
-            paths != capture.camera_prim_paths
-            or not all(is_prim_path_valid(path) for row in paths for path in row)
-            or len(capture.tiled_cameras) != capture.num_cams
-            or len(capture.tiled_render_products) != capture.num_cams
+class NativeWorker:
+    """Preserve one benchmark's layout cursor across independently recorded episodes."""
+
+    def __init__(self, benchmark, panel, case_file, output):
+        self.benchmark, self.panel = benchmark, panel
+        self.case = None
+        self.finished = False
+        self.poisoned = False
+        self._prepare(Path(case_file), Path(output))
+
+    def _prepare(self, case_file, output):
+        selected = json.loads(case_file.read_text())
+        case = selected["case"]
+        if case not in self.panel["cases"] or selected["identity"] != case_identity(
+            self.panel, case
         ):
-            raise RuntimeError("RoboDojo soft reset changed the task's camera render resources")
+            raise ValueError("Worker case is not in the frozen panel")
+        previous = self.case
+        if previous is not None and (
+            case["runtime_task"] != previous["runtime_task"]
+            or case["layout_id"] != previous["layout_id"] + 1
+        ):
+            raise ValueError("Next case must continue the same frozen task stream")
+        if previous is None and case["layout_id"] != 0:
+            raise ValueError("Native harness task streams must start at layout zero")
+        output.mkdir(parents=True, exist_ok=False)
+        self.output, self.case, self.identity = output, case, selected["identity"]
+        self.task = {"name": case["runtime_task"], "suite": "robodojo"}
+        self.steps = 0
+        self.episode_id = None
+        self.finished = False
+        self.done = False
+        self.success = False
+        self.score = 0.0
+        self.observation = None
+        self.kinematics = None
+        self.horizon = {**TASK_HORIZONS, **MEMORY_HORIZONS}[case["task"]]
+        self.metadata = dict(
+            simulator="RoboDojo",
+            robot_adapter="dual_arx_x5",
+            action_dim=14,
+            action_horizon=50,
+            frame="environment_origin",
+            gripper_semantics="continuous_0_closed_1_open",
+            task=case["runtime_task"],
+            max_episode_steps=self.horizon,
+            harness_revision=harness.REVISION,
+            episode_lifecycle="task",
+            capture_lifecycle="native_harness",
+            rpc_version=protocol.VERSION,
+        )
+        _write(output / "resolved_config.json", dict(metadata=self.metadata, case=case))
 
-    capture.reset = reset
+    def _observe(self, raw):
+        native = self.benchmark.make_obs(raw, self.task)
+        images = native["images"]
+        manager = self.benchmark._env.robot_manager
+        robots = {r.arm_name.split("_")[0]: r for r in manager.robot_list if r.type == "target"}
+        poses = np.asarray([manager.get_real_endpose(robots[arm])[0] for arm in ("left", "right")])
+        observation = dict(
+            cam_high=images.get("cam_head", images.get("cam_high")),
+            cam_left_wrist=images["cam_left_wrist"],
+            cam_right_wrist=images["cam_right_wrist"],
+            states=native["state"],
+            instruction=native["task_description"],
+            eef_positions=poses[:, :3],
+            eef_quaternions_wxyz=poses[:, 3:],
+        )
+        if any(observation[name] is None for name in ("cam_high", "states")):
+            raise ValueError("Native harness omitted required camera/state")
+        self.observation = observation
+
+    def _reset(self, args):
+        if self.episode_id is not None or args["seed"] != self.case["layout_id"]:
+            raise ValueError("Reset must match the next declared rollout slot")
+        start = self.benchmark._layout_cursor
+        raw = self.benchmark.reset(self.task)
+        actual = self.benchmark._current_layout_id
+        candidates = self.panel["layout_candidates"][self.case["runtime_task"]]
+        if not start <= actual < len(candidates):
+            raise ValueError("Native harness selected a layout outside the frozen reserve")
+        if int(self.benchmark._env.step_lim) != self.horizon:
+            raise ValueError("Native horizon differs from the prepared catalog")
+        self._observe(raw)
+        self.episode_id = uuid.uuid4().hex
+        identity = dict(
+            self.identity,
+            layout_id=actual,
+            reset_seed=actual,
+            layout_sha256=candidates[actual]["layout"]["sha256"],
+            rollout_index=self.case["rollout_index"],
+        )
+        selection = dict(
+            selected_layout_id=actual,
+            skipped_layout_ids=list(range(start, actual)),
+            rollout_index=self.case["rollout_index"],
+            semantics="native_harness",
+        )
+        _write(self.output / "layout_selection.json", selection)
+        result = dict(
+            episode_id=self.episode_id,
+            step_id=0,
+            instruction=self.observation["instruction"],
+            metadata=dict(
+                eval_seed=self.case["eval_seed"],
+                layout_id=actual,
+                evaluation_case=identity,
+                layout_selection="native_harness",
+                rollout_index=self.case["rollout_index"],
+            ),
+        )
+        _write(self.output / "reset.json", result)
+        _write(
+            self.output / "initial_observation_fingerprint.json",
+            {
+                name: hashlib.sha256(np.asarray(value).tobytes()).hexdigest()
+                for name, value in self.observation.items()
+                if isinstance(value, np.ndarray)
+            },
+        )
+        return result
+
+    def _step(self, args):
+        if self.done or len(args["actions"]) != 1:
+            raise ValueError("Worker requires one acknowledged action in an active episode")
+        values = np.asarray(Control._validate_action(args["actions"][0]), dtype=np.float32)
+        result = self.benchmark.step({"actions": values})
+        self.steps += 1
+        self.done, self.success = bool(result.done), bool(result.info["success"])
+        self.score = float(result.info["score"])
+        if not np.isfinite(self.score):
+            raise ValueError("Native harness returned a nonfinite score")
+        self._observe(result.obs)
+        truncated = self.done and not self.success and self.steps >= self.horizon
+        row = dict(
+            step_id=self.steps,
+            valid=True,
+            executed_action=values.tolist(),
+            terminated=self.done and not truncated,
+            truncated=truncated,
+            success=self.success,
+            score=self.score,
+        )
+        with (self.output / "actions.jsonl").open("a") as stream:
+            stream.write(json.dumps(row, allow_nan=False) + "\n")
+        return dict(episode_id=self.episode_id, step_id=self.steps, steps=[row])
+
+    def _finish(self, reason):
+        self.finished = True
+        outcome = dict(
+            status="native_completed" if self.done else "incomplete",
+            complete=self.done,
+            valid_for_success_rate=self.done and not self.poisoned,
+            native_control_steps=self.steps,
+            native_step_limit=self.horizon,
+            native_success=self.success,
+            score=self.score,
+            layout_id=self.benchmark._current_layout_id,
+            reason=reason,
+            metric_authority="vla-evaluation-harness",
+            harness_revision=harness.REVISION,
+        )
+        _write(self.output / "evaluation_outcome.json", outcome)
+        return outcome
+
+    def dispatch(self, op, args):
+        if self.poisoned:
+            raise RuntimeError("Worker state is uncertain; motion cannot be replayed")
+        if op == "metadata":
+            return self.metadata
+        if op == "next_episode":
+            if not self.finished:
+                raise RuntimeError("Previous episode must finish before advancing")
+            case_file, output = Path(args["case_file"]).resolve(), Path(args["output"]).resolve()
+            if (
+                case_file.name != "case.json"
+                or output != case_file.parent / "worker"
+                or case_file.parent.parent != self.output.resolve().parent.parent
+                or output.exists()
+            ):
+                raise ValueError("Next episode requires a fresh sibling output directory")
+            self._prepare(case_file, output)
+            return dict(ready=True, case_id=self.case["case_id"])
+        try:
+            if op == "reset":
+                return self._reset(args)
+            if (
+                self.episode_id is None
+                or args.get("episode_id") != self.episode_id
+                or args.get("step_id") != self.steps
+                or self.finished
+            ):
+                raise ValueError("Worker episode/step identity mismatch")
+            if op == "teacher_observation":
+                return self.observation
+            if op == "chunk_step":
+                return self._step(args)
+            if op == "eef_joint_target":
+                from .kinematics import DualKinematics
+
+                if self.kinematics is None:
+                    self.kinematics = DualKinematics(self.benchmark._env)
+                return self.kinematics.target(args["targets"])
+            if op == "finish_pilot":
+                return self._finish(args["reason"])
+            raise ValueError(f"Unknown worker operation: {op}")
+        except BaseException:
+            self.poisoned = True
+            raise
 
 
 def main():
-    import json
-    import sys
-
-    from hybrid_rollout.robodojo.robodojo_server import server, session
-
-    memory_panel = None
-    if "--eval-manifest" in sys.argv:
-        manifest = Path(sys.argv[sys.argv.index("--eval-manifest") + 1])
-        if json.loads(manifest.read_text()).get("panel_id") == "robodojo_harness_memory60_v1":
-            from hybrid_rollout.robodojo import evaluation
-
-            from .memory_panel import case_specs, verify_candidates
-
-            evaluation.case_specs = case_specs
-            memory_panel = evaluation.read_panel(manifest)
-            from env.global_configs import ROOT_DIR
-
-            verify_candidates(evaluation, ROOT_DIR, memory_panel)
-
-    root = Path(inspect.getfile(server)).resolve().parents[3]
-    if git_output(root, "rev-parse", "HEAD") != GPT_AS_POLICY_REVISION or git_output(
-        root, "status", "--porcelain", "--", "hybrid_rollout/robodojo"
-    ):
-        raise ValueError("RoboDojo worker requires the clean pinned GPT-as-Policy source")
-    from .protocol import Benchmark, NativeEnvironment
-
-    native_session = session.RoboDojoSession
-
-    class HarnessSession(native_session):
-        def __init__(self, env, output, task, evaluation_identity=None):
-            if evaluation_identity is None:
-                raise ValueError("Apollo RoboDojo worker requires a frozen evaluation case")
-            _enable_task_extensions(task)
-            _reuse_capture_on_soft_reset(env)
-            benchmark = Benchmark(env=env, task=task, seed=evaluation_identity["eval_seed"])
-            super().__init__(
-                NativeEnvironment(benchmark), output, task, evaluation_identity=evaluation_identity
-            )
-            self.metadata["harness_revision"] = harness.REVISION
-            self.metadata["episode_lifecycle"] = "task"
-            self.metadata["capture_lifecycle"] = "task"
-            self._native_env = env
-            self._native_task = task
-            self._requested_identity = dict(evaluation_identity)
-            self._layout_cursor = 0
-
-        def reset(self, seed, source, policy_version):
-            if memory_panel is None:
-                return super().reset(seed, source, policy_version)
-            from env.global_configs import ROOT_DIR
-            from hybrid_rollout.robodojo import evaluation
-            from hybrid_rollout.robodojo.io import write_json
-
-            if seed != self._requested_identity["layout_id"] or self.episode_id is not None:
-                raise ValueError("Memory reset must match the next declared rollout slot")
-            attempts = []
-            candidates = memory_panel["layout_candidates"][self._native_task]
-            while self._layout_cursor < len(candidates):
-                candidate = candidates[self._layout_cursor]
-                layout = candidate["layout_id"]
-                self._layout_cursor += 1
-                # The full reserve was hashed before startup. Verify the selected
-                # layout and support data again before consuming it.
-                case = dict(
-                    candidate,
-                    runtime_task=self._native_task,
-                    eval_seed=self._requested_identity["eval_seed"],
-                    case_id=self._requested_identity["case_id"],
-                )
-                evaluation.verify_assets(memory_panel, ROOT_DIR, [case])
-                self.evaluation_identity = dict(
-                    self._requested_identity,
-                    layout_id=layout,
-                    reset_seed=layout,
-                    layout_sha256=candidate["layout"]["sha256"],
-                    rollout_index=seed,
-                )
-                self.env = NativeEnvironment(
-                    Benchmark(
-                        env=self._native_env,
-                        task=self._native_task,
-                        seed=self.evaluation_identity["eval_seed"],
-                    )
-                )
-                shutil.copyfile(
-                    Path(ROOT_DIR) / candidate["layout"]["path"], self.output / "scene_layout.json"
-                )
-                try:
-                    result = super().reset(layout, source, policy_version)
-                except Exception as error:
-                    if type(error).__name__ != "UnStableError" or self.episode_id is not None:
-                        raise
-                    attempts.append(
-                        dict(
-                            layout_id=layout,
-                            status="invalid_native_layout",
-                            error_type=type(error).__name__,
-                            error=str(error),
-                            layout_sha256=candidate["layout"]["sha256"],
-                        )
-                    )
-                    write_json(
-                        self.output / "layout_selection.json",
-                        dict(rollout_index=seed, skipped=attempts, selected_layout_id=None),
-                    )
-                    continue
-                result["metadata"].update(
-                    layout_selection="ordered_native_layouts_skip_unstable",
-                    rollout_index=seed,
-                    skipped_layouts=attempts,
-                )
-                write_json(
-                    self.output / "layout_selection.json",
-                    dict(rollout_index=seed, skipped=attempts, selected_layout_id=layout),
-                )
-                write_json(self.output / "reset.json", result)
-                return result
-            raise RuntimeError(
-                f"RoboDojo exhausted all {len(candidates)} layouts for {self._native_task}"
-            )
-
-        def dispatch(self, op, args):
-            if op != "next_episode":
-                return super().dispatch(op, args)
-            if not self.finished or self.poisoned:
-                raise RuntimeError("Previous RoboDojo episode must finish before advancing")
-            from env.global_configs import ROOT_DIR
-            from hybrid_rollout.robodojo.evaluation import (
-                case_identity,
-                read_panel,
-                verify_assets,
-            )
-
-            case_file = Path(args["case_file"]).resolve()
-            output = Path(args["output"]).resolve()
-            run_root = self.output.resolve().parent.parent
-            if (
-                case_file.name != "case.json"
-                or case_file.parent.parent != run_root
-                or output != case_file.parent / "worker"
-                or output.exists()
-            ):
-                raise ValueError("Next RoboDojo episode must use a fresh sibling output directory")
-            panel_path = Path(sys.argv[sys.argv.index("--eval-manifest") + 1])
-            panel = read_panel(panel_path)
-            selected = json.loads(case_file.read_text())
-            case = selected["case"]
-            identity = case_identity(panel, case)
-            if (
-                case not in panel["cases"]
-                or selected["identity"] != identity
-                or case["runtime_task"] != self._native_task
-                or case["eval_seed"] != self.evaluation_identity["eval_seed"]
-                or case["layout_id"] != self._requested_identity["layout_id"] + 1
-            ):
-                raise ValueError("Next RoboDojo case must continue the same frozen task stream")
-            verify_assets(panel, ROOT_DIR, [case])
-            output.mkdir()
-            shutil.copyfile(Path(ROOT_DIR) / case["layout"]["path"], output / "scene_layout.json")
-            shutil.copyfile(self.output / "resolved_config.json", output / "resolved_config.json")
-            # Recreate episode bookkeeping, retaining the task's native simulator.
-            cursor = self._layout_cursor
-            self.__init__(self._native_env, output, self._native_task, identity)
-            self._layout_cursor = cursor
-            return {"ready": True, "case_id": identity["case_id"]}
-
-    # The pinned launcher has no session factory argument. Keep this sole
-    # dependency-injection seam scoped to its dedicated single-threaded worker.
-    session.RoboDojoSession = HarnessSession
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("task", "output", "eval-manifest", "case-file", "native-checkout"):
+        parser.add_argument("--" + name, required=True)
+    parser.add_argument("--eval-seed", required=True, type=int)
+    parser.add_argument("--port", required=True, type=int)
+    args = parser.parse_args()
+    panel = native_panel(
+        native_checkout=args.native_checkout,
+        eval_seed=args.eval_seed,
+        panel=json.loads(Path(args.eval_manifest).read_text()),
+    )
+    benchmark_type = harness.resolve("vla_eval.benchmarks.robodojo.benchmark", "RoboDojoBenchmark")
+    benchmark = benchmark_type(root=args.native_checkout, tasks=[args.task], seed=args.eval_seed)
     try:
-        server.main()
+        worker = NativeWorker(benchmark, panel, args.case_file, args.output)
+        if worker.case["runtime_task"] != args.task:
+            raise ValueError("Worker task differs from frozen case")
+        # Conveyor scenes need this extension before environment construction.
+        if args.task in {"match_and_pick_from_conveyor", "pick_from_conveyor_by_image"}:
+            benchmark._launch_app()
+            from isaacsim.core.utils.extensions import enable_extension
+
+            if not enable_extension("isaacsim.asset.gen.conveyor"):
+                raise RuntimeError("Cannot enable RoboDojo conveyor extension")
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", args.port))
+            listener.listen(1)
+            connection, _ = listener.accept()
+            with connection:
+                while True:
+                    try:
+                        request = protocol.receive(connection)
+                    except EOFError:
+                        break
+                    reply = dict(version=protocol.VERSION, id=request.get("id"))
+                    try:
+                        if request.get("version") != protocol.VERSION:
+                            raise ValueError("Worker RPC version mismatch")
+                        reply.update(
+                            ok=True, result=worker.dispatch(request["op"], request["args"])
+                        )
+                    except Exception as error:
+                        reply.update(ok=False, error=f"{type(error).__name__}: {error}")
+                        protocol.send(connection, reply)
+                        raise
+                    protocol.send(connection, reply)
     finally:
-        session.RoboDojoSession = native_session
+        benchmark.cleanup()
 
 
 if __name__ == "__main__":

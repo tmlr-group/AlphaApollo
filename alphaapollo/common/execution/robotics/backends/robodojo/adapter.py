@@ -25,7 +25,6 @@ class RoboDojoBackend(Control, Observation):
         self._poisoned = False
         self._observation = None
         self._status = RobotEpisodeStatus(False, False, None, None, 0)
-        self._source = None
         self._finished = False
 
     def _request(self, op, **args):
@@ -86,7 +85,7 @@ class RoboDojoBackend(Control, Observation):
             if self._expected_harness_revision is not None and (
                 meta.get("harness_revision") != self._expected_harness_revision
                 or meta.get("episode_lifecycle") != "task"
-                or meta.get("capture_lifecycle") != "task"
+                or meta.get("capture_lifecycle") != "native_harness"
             ):
                 raise ValueError(
                     "RoboDojo evaluation requires the Apollo harness worker; update worker_command"
@@ -99,8 +98,6 @@ class RoboDojoBackend(Control, Observation):
             reply = self._request(
                 "reset",
                 seed=context.initial_state_index,
-                source="student",
-                policy_version="apollo-diagnostic",
             )
             self._episode_id = reply["episode_id"]
             if (
@@ -110,13 +107,14 @@ class RoboDojoBackend(Control, Observation):
             ):
                 raise ValueError("Invalid RoboDojo reset identity")
             reset_meta = reply["metadata"]
-            memory_stream = task.backend_metadata.get("protocol") == MEMORY_PROTOCOL
+            memory_stream = evaluated
             layout_matches = reset_meta.get("layout_id") == context.initial_state_index
             if memory_stream:
                 actual = reset_meta.get("layout_id")
                 layout_matches = (
-                    reset_meta.get("layout_selection") == "ordered_native_layouts_skip_unstable"
-                    and reset_meta.get("rollout_index") == context.initial_state_index
+                    reset_meta.get("layout_selection") == "native_harness"
+                    and reset_meta.get("rollout_index")
+                    == task.backend_metadata["case"]["rollout_index"]
                     and type(actual) is int
                     and actual >= context.initial_state_index
                 )
@@ -136,7 +134,6 @@ class RoboDojoBackend(Control, Observation):
                     or identity.get("panel_sha256") != task.backend_metadata["panel_sha256"]
                 ):
                     raise ValueError("RoboDojo worker did not verify the prepared evaluation case")
-            self._source = "student"
             self._observation = self._convert_observation(raw)
             return RobotResetResult(
                 self._observation,

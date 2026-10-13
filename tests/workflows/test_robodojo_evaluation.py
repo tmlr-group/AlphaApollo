@@ -79,13 +79,11 @@ def prepared(tmp_path, monkeypatch):
     monkeypatch.setattr(prepare_robodojo, "native_panel", lambda **kw: copy.deepcopy(panel))
     monkeypatch.setattr(robodojo, "native_panel", lambda **kw: copy.deepcopy(panel))
     dataset = prepare_robodojo.prepare(
-        source_checkout=tmp_path / "source",
         native_checkout=source,
         output_root=tmp_path / "data",
         output_format=OutputFormat.JSONL,
     )
     env = {
-        "APOLLO_GPT_AS_POLICY_CHECKOUT": str(tmp_path / "source"),
         "APOLLO_ROBODOJO_CHECKOUT": str(source),
         "ALPHAAPOLLO_ROBODOJO_DATASET": str(dataset.root),
         "ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT": str(tmp_path / "artifacts"),
@@ -232,19 +230,22 @@ def peers(monkeypatch):
                     "task": self.case["case"]["runtime_task"],
                     "harness_revision": REVISION,
                     "episode_lifecycle": "task",
-                    "capture_lifecycle": "task",
+                    "capture_lifecycle": "native_harness",
                 }
             if op == "reset":
                 assert kwargs["seed"] == self.case["case"]["layout_id"]
                 if state.native_failure:
-                    self.write_outcome("invalid_native_layout", False)
-                    raise RuntimeError("UnStableError: native layout")
+                    raise RuntimeError("RoboDojo: exhausted all layouts")
                 return dict(
                     episode_id="native",
                     step_id=0,
                     instruction="build the tower",
                     metadata=dict(
-                        eval_seed=0, layout_id=kwargs["seed"], evaluation_case=self.case["identity"]
+                        eval_seed=0,
+                        layout_id=kwargs["seed"],
+                        evaluation_case=self.case["identity"],
+                        layout_selection="native_harness",
+                        rollout_index=self.case["case"]["rollout_index"],
                     ),
                 )
             if op == "finish_pilot":
@@ -261,9 +262,7 @@ def peers(monkeypatch):
             return super().request(op, **kwargs)
 
         def write_outcome(self, status, complete):
-            if complete and state.runtime_unstable:
-                status = "invalid_native_layout"
-            eligible = complete and status != "invalid_native_layout"
+            eligible = complete
             (self.output / "evaluation_outcome.json").write_text(
                 json.dumps(
                     dict(
@@ -273,6 +272,7 @@ def peers(monkeypatch):
                         native_success=state.native_success if eligible else None,
                         native_control_steps=self.tick,
                         native_step_limit=TASK_HORIZONS[self.case["case"]["task"]],
+                        support_arm_unstable=state.runtime_unstable,
                     )
                 )
             )
@@ -437,21 +437,21 @@ def test_native_terminal_failure_remains_a_measured_failure(prepared, peers):
     assert report["coverage"]["rejected"] == 0
 
 
-def test_runtime_unstable_episode_is_excluded_without_calling_it_a_reset_failure(prepared, peers):
+def test_native_completed_support_arm_failure_keeps_harness_denominator(prepared, peers):
     peers.runtime_unstable = True
+    peers.native_success = False
     config = parse_run_config(prepared.raw)
     report = run_robotics_evaluation(config)
     rows = result_rows(config)
-    assert report["coverage"]["invalid"] == 2
+    assert report["coverage"]["valid_failure"] == 2
+    assert report["coverage"]["invalid"] == 0
     for row in rows:
         assert row["result"]["policy_steps"] == 3
-        assert row["result"]["validity"] == "PROTOCOL_INVALID"
-        assert row["result"]["outcome"] is None
-        assert row["result"]["failure_stage"] == "finalization"
-        assert row["result"]["terminal_reason"] == "native_episode_unstable"
+        assert row["result"]["validity"] == "VALID"
+        assert row["result"]["outcome"] == "FAILURE"
         assert (
             row["execution"]["boundaries"]["robodojo"]["native_outcome"]["status"]
-            == "invalid_native_layout"
+            == "native_completed"
         )
 
 

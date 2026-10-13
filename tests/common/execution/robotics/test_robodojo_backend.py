@@ -67,8 +67,6 @@ class NativeRPC:
                 instruction="build the tower",
                 private_goal="must not leak",
             )
-        if op == "switch_control_source":
-            return dict(physical_steps=0, source=kwargs["source"])
         if op == "eef_joint_target":
             for target in kwargs["targets"].values():
                 assert target["quaternion_wxyz"] == [1, 0, 0, 0]
@@ -186,16 +184,15 @@ def test_invalid_dual_tool_command_never_calls_worker(setup, change):
 
 
 def test_direct_and_vla_switch_within_same_episode(setup):
-    setup.backend.execute(RobotAction("eef_pose", {"targets": targets()}))
+    pose = setup.backend.execute(RobotAction("eef_pose", {"targets": targets()}))
     values = [0.0] * 14
     values[6], values[13] = 0.2, 0.8
-    setup.backend.execute(RobotAction("joint_position", {"values": values}))
+    joint = setup.backend.execute(RobotAction("joint_position", {"values": values}))
     assert setup.rpc.tick == 2
     assert setup.rpc.actions[-1][6] == 0.2 and setup.rpc.actions[-1][13] == 0.8
-    assert [v["source"] for op, v in setup.rpc.calls if op == "switch_control_source"] == [
-        "gpt_eef",
-        "student",
-    ]
+    assert pose.info["control_source"] == "eef_pose"
+    assert joint.info["control_source"] == "joint_position"
+    assert sum(op == "reset" for op, _ in setup.rpc.calls) == 1
     with pytest.raises(RuntimeError, match="already reset"):
         setup.backend.reset(task(), context=EpisodeResetContext("again", 3, 7))
 
@@ -227,6 +224,8 @@ class Policy:
         self.bad_sequence = False
 
     def get_server_metadata(self):
+        from alphaapollo.common.execution.robotics.backends.harness import REVISION
+
         return dict(
             checkpoint_sha256="a" * 64,
             config=ROBODOJO_POLICY_CONFIG,
@@ -234,6 +233,9 @@ class Policy:
             action_dim=14,
             backend="OpenPI/JAX",
             inferences=0,
+            harness_revision=REVISION,
+            implementation="native_harness",
+            warmup_inferences=1,
         )
 
     def infer(self, inputs):
@@ -293,13 +295,13 @@ def test_mismatched_reset_is_invalid_and_never_steps(tmp_path, field):
     backend.close()
 
 
-def test_modified_rpc_codec_is_rejected_before_import(tmp_path):
+def test_external_codec_path_is_not_accepted(tmp_path):
     from alphaapollo.common.execution.robotics.backends.robodojo import connect_robodojo
 
     path = tmp_path / "hybrid_rollout/robodojo/robodojo_server/protocol.py"
     path.parent.mkdir(parents=True)
     path.write_text("raise AssertionError('untrusted codec must not execute')")
-    with pytest.raises(ValueError, match="codec must match"):
+    with pytest.raises(TypeError, match="source_checkout"):
         connect_robodojo(source_checkout=str(tmp_path), host="127.0.0.1", port=1, timeout_s=1)
 
 
@@ -310,6 +312,8 @@ def test_modified_rpc_codec_is_rejected_before_import(tmp_path):
         ("inferences", 1),
         ("checkpoint_sha256", "b" * 64),
         ("action_dim", 7),
+        ("implementation", "legacy_session"),
+        ("warmup_inferences", 0),
     ],
 )
 def test_wrong_or_used_policy_server_rejected(setup, field, value):
@@ -327,27 +331,11 @@ def test_wrong_or_used_policy_server_rejected(setup, field, value):
 def test_connected_worker_uses_rpc_timeout_for_delayed_responses(
     tmp_path, monkeypatch, connect_timeout
 ):
-    import hashlib
     import socket
     import threading
 
     from alphaapollo.common.execution.robotics.backends import robodojo
 
-    # Constructed codec reproducing the pinned client's socket ownership.
-    # This test measures transport deadlines, not RPC serialization or Isaac.
-    source = b"""
-import socket
-class RPCClient:
-    def __init__(self, host, port, timeout):
-        self.sock = socket.create_connection((host, port), timeout=timeout)
-        self.sock.settimeout(timeout)
-    def close(self):
-        self.sock.close()
-"""
-    path = tmp_path / "hybrid_rollout/robodojo/robodojo_server/protocol.py"
-    path.parent.mkdir(parents=True)
-    path.write_bytes(source)
-    monkeypatch.setattr(robodojo.rpc, "_PROTOCOL_SHA256", hashlib.sha256(source).hexdigest())
     connect_budgets = []
     create_connection = socket.create_connection
 
@@ -360,7 +348,6 @@ class RPCClient:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         client = robodojo.connect_robodojo(
-            source_checkout=str(tmp_path),
             host="127.0.0.1",
             port=listener.getsockname()[1],
             timeout_s=2,
@@ -376,8 +363,8 @@ class RPCClient:
         thread = threading.Thread(target=respond)
         thread.start()
         try:
-            assert client.sock.recv(5) == b"ready"
-            assert client.sock.gettimeout() == 2
+            assert client.socket.recv(5) == b"ready"
+            assert client.socket.gettimeout() == 2
             assert connect_budgets == [2 if connect_timeout is None else connect_timeout]
         finally:
             release.set()
@@ -397,6 +384,7 @@ def test_external_panel_worker_preserves_native_rpc_compatibility(tmp_path):
             if op == "metadata":
                 reply["max_episode_steps"] = 1050
             if op == "reset":
+                reply["metadata"].update(layout_selection="native_harness", rollout_index=3)
                 reply["metadata"]["evaluation_case"] = {
                     "case_id": "external-case",
                     "panel_sha256": "a" * 64,
@@ -410,7 +398,7 @@ def test_external_panel_worker_preserves_native_rpc_compatibility(tmp_path):
             "native_task": "build_tower",
             "protocol": PROTOCOL,
             "max_episode_steps": 1050,
-            "case": {"case_id": "external-case"},
+            "case": {"case_id": "external-case", "rollout_index": 3},
             "panel_sha256": "a" * 64,
         },
     )

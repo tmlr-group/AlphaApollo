@@ -1,4 +1,4 @@
-"""RoboDojo ARX-X5 policy boundary for the GPT-as-Policy native Pi05 server.
+"""RoboDojo ARX-X5 policy boundary for the native harness Pi05 server.
 
 This server reports a checkpoint digest and inference sequence, not Apollo's
 canonical OpenPI provenance handshake. Do not use it as a formal-score identity.
@@ -17,6 +17,7 @@ import numpy as np
 from PIL import Image
 
 from alphaapollo.common.execution.robotics import RobotAction, RobotImageOrientation
+from alphaapollo.common.execution.robotics.backends.harness import REVISION
 from alphaapollo.common.execution.robotics.backends.robodojo.contracts import ACTION_LAYOUT
 from alphaapollo.common.generation.vla.result import VLAResult
 
@@ -104,6 +105,9 @@ class RoboDojoOpenPIAdapter:
             "action_dim": 14,
             "backend": "OpenPI/JAX",
             "inferences": 0,
+            "harness_revision": REVISION,
+            "implementation": "native_harness",
+            "warmup_inferences": 1,
         }
         if any(metadata.get(k) != v for k, v in expected.items()):
             raise ValueError("RoboDojo requires a fresh identified native pi05 server")

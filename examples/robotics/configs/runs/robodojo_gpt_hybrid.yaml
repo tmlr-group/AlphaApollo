@@ -84,7 +84,6 @@ environment:
     backend:
       type: robodojo
       options:
-        source_checkout: ${oc.env:APOLLO_GPT_AS_POLICY_CHECKOUT}
         host: 127.0.0.1
         port: 19113
         timeout_s: 300

@@ -26,7 +26,6 @@ from alphaapollo.common.execution.robotics.sources import source
         "robosuite",
         "vla-evaluation-harness",
         "robodojo",
-        "gpt-as-policy",
         "robodojo-openpi",
     ],
 )
@@ -180,5 +179,4 @@ def test_robodojo_public_imports_preserve_identity_and_shared_pins():
     assert robodojo_protocol.native_panel is runtime.native_panel
     assert robodojo_protocol.validate_robodojo_task is contracts.validate_robodojo_task
     assert contracts.ROBODOJO_REVISION == VERSIONS["robodojo"]
-    assert contracts.GPT_AS_POLICY_REVISION == VERSIONS["gpt-as-policy"]
     assert contracts.OPENPI_REVISION == VERSIONS["robodojo-openpi"]

@@ -1,8 +1,7 @@
 """Four-task, 15-layout comparison with the harness Memory reproduction.
 
-This is a distinct diagnostic panel, not GPT-as-Policy's ten-task panel60.
-The pinned upstream builder still hashes and verifies native source and assets.
-Only its fixed case enumeration is replaced, within an isolated process.
+The case catalog is separate from the ten-task diagnostic panel. Both use the
+same native harness worker and CPU-only manifest builder.
 """
 
 PROTOCOL = "robodojo_harness_memory60_v1"
@@ -12,76 +11,6 @@ TASK_HORIZONS = {
     "swap_T": 400,
     "imitate_sorting_sequence": 1600,
 }
-
-
-def freeze_candidates(evaluation, source, panel):
-    """Freeze the complete ordered reserve, including support-arm recordings."""
-    from pathlib import Path
-
-    source = Path(source).resolve()
-    candidates = {}
-    for task in TASK_HORIZONS:
-        rows = []
-        for index, path in enumerate(evaluation.layout_files(source, task, panel["eval_seed"])):
-            trajectories = []
-            if task == "imitate_sorting_sequence":
-                trajectories = [
-                    source
-                    / "Assets/Traj/RoboDojo"
-                    / task
-                    / str(panel["eval_seed"])
-                    / f"{index}.pkl"
-                ]
-            rows.append(
-                dict(
-                    layout_id=index,
-                    layout=evaluation.file_record(source, path),
-                    native_support_trajectories=[
-                        evaluation.file_record(source, p) for p in trajectories
-                    ],
-                )
-            )
-        if len(rows) < 15:
-            raise ValueError(f"Memory task {task} has fewer than 15 candidate layouts")
-        candidates[task] = rows
-    panel["layout_candidates"] = candidates
-    panel["invalid_layout_policy"] = (
-        "Consume ordered candidates; skip reset-time native UnStableError; "
-        "fail on infrastructure errors"
-    )
-    panel["panel_sha256"] = evaluation.canonical_sha256(
-        {k: v for k, v in panel.items() if k != "panel_sha256"}
-    )
-
-
-def verify_candidates(evaluation, source, panel):
-    """Verify reserve assets before the worker may select beyond the nominal slots."""
-    from pathlib import Path
-
-    if set(panel.get("layout_candidates", {})) != set(TASK_HORIZONS):
-        raise ValueError("Memory panel lacks the frozen layout reserve; regenerate the dataset")
-    source = Path(source).resolve()
-    for task, rows in panel["layout_candidates"].items():
-        files = evaluation.layout_files(source, task, panel["eval_seed"])
-        if len(rows) != len(files) or len(rows) < 15:
-            raise ValueError(f"Memory layout reserve changed: {task}")
-        for index, (row, path) in enumerate(zip(rows, files, strict=True)):
-            if row["layout_id"] != index or row["layout"] != evaluation.file_record(source, path):
-                raise ValueError(f"Memory layout identity changed: {task}/{index}")
-            expected = []
-            if task == "imitate_sorting_sequence":
-                expected = [
-                    evaluation.file_record(
-                        source,
-                        source
-                        / "Assets/Traj/RoboDojo"
-                        / task
-                        / str(panel["eval_seed"])
-                        / f"{index}.pkl",
-                    )
-                ]
-            if row["native_support_trajectories"] != expected:
-                raise ValueError(f"Memory support trajectory changed: {task}/{index}")
 
 
 def case_specs(eval_seed=0):

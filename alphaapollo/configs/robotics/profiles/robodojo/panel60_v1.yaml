@@ -1,8 +1,8 @@
-# GPT-as-Policy's fixed diagnostic panel: 10 task families x 6 published cases.
+# Diagnostic task catalog: 10 task families x 6 native harness rollout slots.
 # simulator_seed names the layout GROUP here; native physics startup uses seed 0.
-# Each case's layout_id is selected separately, and every policy starts at JAX seed 0.
-profile_id: robodojo_panel60_v1
-authority_revision: 8f3d362b077d8efb77e2a7274d5b2c20e2243846
+# Each native task consumes an ordered layout stream; failed resets may skip a layout.
+profile_id: robodojo_panel60_v2
+authority_revision: 5cf77e86884d3efa2a398c55343338dd6701c748
 benchmark: robodojo
 benchmark_revision: ee67a1468510da7624a089164402359f2afc72c8
 task_order_index: 0

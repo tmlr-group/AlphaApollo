@@ -49,19 +49,14 @@ class Control:
                     quaternion_wxyz=q[[3, 0, 1, 2]].tolist(),
                     gripper_closed=target["gripper_closed"],
                 )
-            source = "gpt_eef"
         elif action.kind == "joint_position":
             if set(action.arguments) != {"values"}:
                 raise ValueError("RoboDojo joint_position expects values only")
             values = self._validate_action(action.arguments["values"])
-            source = "student"
         else:
             raise ValueError(f"Unsupported RoboDojo action: {action.kind}")
         try:
-            if source != self._source:
-                self._active_request("switch_control_source", source=source)
-                self._source = source
-            if source == "gpt_eef":
+            if action.kind == "eef_pose":
                 ik = self._active_request("eef_joint_target", targets=converted)
                 if ik.get("physical_steps") != 0:
                     raise ValueError("RoboDojo IK unexpectedly advanced the simulator")
@@ -113,7 +108,7 @@ class Control:
                 truncated,
                 self.success,
                 reason,
-                info={"control_source": source},
+                info={"control_source": action.kind, "native_score": row.get("score")},
             )
         except BaseException:
             self._poisoned = True

@@ -1,4 +1,4 @@
-"""Fresh native Pi0.5 deployment per RoboDojo episode, independent of evaluation."""
+"""Recipe-scoped Pi0.5 deployment with owned startup, inference and cleanup."""
 
 import socket
 from pathlib import Path

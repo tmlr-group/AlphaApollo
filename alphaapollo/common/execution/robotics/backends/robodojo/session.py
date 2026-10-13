@@ -15,7 +15,7 @@ from ..harness import REVISION as HARNESS_REVISION
 from .adapter import RoboDojoBackend
 from .contracts import ACTION_LAYOUT, validate_robodojo_task
 from .rpc import connect_robodojo
-from .runtime import native_panel
+from .runtime import case_identity, native_panel
 
 
 def _wait_for_available_port(port, timeout_s):
@@ -45,7 +45,6 @@ class ManagedRoboDojoBackend:
         self.eval_seed = eval_seed
         panel = json.loads(Path(worker["evaluation_panel"]).read_text())
         self.panel = native_panel(
-            source_checkout=worker["source_checkout"],
             native_checkout=worker["native_checkout"],
             eval_seed=eval_seed,
             panel=panel,
@@ -83,25 +82,7 @@ class ManagedRoboDojoBackend:
             or context.simulator_seed != case["eval_seed"]
         ):
             raise ValueError("RoboDojo episode does not match the verified panel")
-        identity = {
-            key: case[key]
-            for key in (
-                "case_id",
-                "task",
-                "runtime_task",
-                "variant",
-                "eval_seed",
-                "layout_id",
-                "reset_seed",
-                "simulator_initial_seed",
-                "policy_rng_seed",
-            )
-        }
-        identity.update(
-            panel_id=self.panel["panel_id"],
-            panel_sha256=self.panel["panel_sha256"],
-            layout_sha256=case["layout"]["sha256"],
-        )
+        identity = case_identity(self.panel, case)
         try:
             if self._policy_task != task.backend_metadata["native_task"]:
                 self.policy.close()
@@ -167,6 +148,8 @@ class ManagedRoboDojoBackend:
             + [
                 "--task",
                 case["runtime_task"],
+                "--native-checkout",
+                self.worker["native_checkout"],
                 "--eval-seed",
                 str(case["eval_seed"]),
                 "--port",
@@ -191,7 +174,6 @@ class ManagedRoboDojoBackend:
                 raise TimeoutError("RoboDojo worker startup timeout")
             try:
                 client = connect_robodojo(
-                    source_checkout=self.worker["source_checkout"],
                     host="127.0.0.1",
                     port=self.worker["port"],
                     timeout_s=self.worker["timeout_s"],
@@ -208,7 +190,12 @@ class ManagedRoboDojoBackend:
         return self._backend.observe()
 
     def execute(self, action):
-        return self._backend.execute(action)
+        try:
+            return self._backend.execute(action)
+        except BaseException as error:
+            self._broken = True
+            self._fatal_error = error
+            raise
 
     def action_capabilities(self):
         return self._backend.action_capabilities()
