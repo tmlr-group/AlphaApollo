@@ -773,6 +773,123 @@ def test_finish_cannot_fabricate_success() -> None:
     assert payload["agent_claim"] == "success"
 
 
+def test_vla_budget_reaches_initial_handoff_finish_and_rejected_call_feedback() -> None:
+    backend = FakeRobotBackend()
+
+    class MovingBridge(ScriptedBridge):
+        def dispatch(self, action: Any, context: Any) -> ToolBridgeResult:
+            result = super().dispatch(action, context)
+            backend.steps_used += 100
+            return result
+
+    bridge = MovingBridge([_ok_result()])
+    env = _environment(
+        backend=backend,
+        tool_bridge=bridge,
+        max_episode_steps=1220,
+        max_turns=5,
+        backend_metadata={"max_episode_steps": 1, "private_budget": "PRIVATE-CANARY"},
+    )
+    try:
+        initial = _initial_payload(env.init(_context()))
+        prose = _payload(env.step("I will inspect the scene"))
+        acted = _payload(env.step(_tool_call("vla_act")))
+        # A stage finish remains advisory and consumes no simulator actions.
+        finished = _payload(env.step(_finish()))
+        handoff = _initial_payload(env.current_input())
+        rejected = _payload(env.step(_tool_call("unknown_tool")))
+
+        for payload, steps, turns in (
+            (initial, 0, 0),
+            (prose, 0, 0),
+            (acted, 100, 1),
+            (finished, 100, 2),
+            (handoff, 100, 2),
+            (rejected, 100, 3),
+        ):
+            assert payload["max_episode_steps"] == 1220
+            assert payload["episode_steps_used"] == steps
+            assert payload["remaining_steps"] == 1220 - steps
+            assert payload["max_turns"] == 5
+            assert payload["turns_used"] == turns
+            assert payload["remaining_calls"] == 5 - turns
+            assert "proprio" not in payload["observation"]
+            assert "PRIVATE-CANARY" not in json.dumps(payload)
+        assert finished["environment_terminated"] is False
+        assert finished["next_action_required"] is True
+        assert len(bridge.dispatched) == 1
+    finally:
+        env.close()
+
+
+def test_unspecified_vla_budgets_are_unknown_instead_of_exhausted() -> None:
+    env = _environment()
+    try:
+        initial = _initial_payload(env.init(_context()))
+        feedback = _payload(env.step(_finish()))
+        handoff = _initial_payload(env.current_input())
+        for payload in (initial, feedback, handoff):
+            assert payload["max_episode_steps"] is None
+            assert payload["remaining_steps"] is None
+            assert payload["max_turns"] is None
+            assert payload["remaining_calls"] is None
+            assert payload["environment_terminated"] is False
+    finally:
+        env.close()
+
+
+def test_controller_attached_budget_excludes_already_completed_settling() -> None:
+    from tests.reasoning.robotics.test_interaction import _action, _started_interaction
+
+    interaction, backend = _started_interaction(policy_horizon=2)
+    episode = BackendRobotEpisode(
+        backend=interaction.attach_backend(),
+        task=interaction.task,
+        reset_context=interaction.reset_context,
+    )
+
+    class MovingBridge(ScriptedBridge):
+        def dispatch(self, action: Any, context: Any) -> ToolBridgeResult:
+            result = super().dispatch(action, context)
+            episode.execute(_action())
+            return result
+
+    env = RobotEnvironment(
+        episode=episode,
+        instruction=interaction.task.instruction,
+        task_id=interaction.task.task_id,
+        benchmark=interaction.task.benchmark,
+        tool_bridge=MovingBridge([_ok_result(), _ok_result()]),
+        max_episode_steps=interaction.policy_horizon,
+    )
+    context = EnvironmentContext(
+        session_id="attached-budget",
+        actor="solver",
+        task_id=interaction.task.task_id,
+        user_prompt=interaction.task.instruction,
+    )
+    try:
+        initial = _initial_payload(env.init(context))
+        assert initial["episode_steps_used"] == 0
+        assert initial["max_episode_steps"] == initial["remaining_steps"] == 2
+        assert backend.steps_used == 1
+
+        first = _payload(env.step(_tool_call("vla_act")))
+        assert first["episode_steps_used"] == 1
+        assert first["remaining_steps"] == interaction.remaining_policy_steps == 1
+        assert backend.steps_used == 2
+
+        final = env.step(_tool_call("vla_act"))
+        assert final.done and final.success is False
+        assert _payload(final)["episode_steps_used"] == 2
+        assert _payload(final)["remaining_steps"] == interaction.remaining_policy_steps == 0
+        assert backend.steps_used == 3
+        assert backend.reset_calls == 1
+    finally:
+        env.close()
+        backend.close()
+
+
 @pytest.mark.parametrize("exit_code", [0, 1])
 def test_vla_inference_evidence_is_persisted_but_not_model_visible(exit_code: int) -> None:
     checkpoint = "PRIVATE-CHECKPOINT-SENTINEL"
@@ -850,8 +967,14 @@ def test_backend_terminal_success_preserves_the_canonical_three_valued_state(
     success: bool | None,
 ) -> None:
     backend = FakeRobotBackend()
-    env = _environment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
+    env = _environment(
+        backend=backend,
+        tool_bridge=ScriptedBridge([_ok_result()]),
+        max_episode_steps=1220,
+        max_turns=5,
+    )
     env.init(_context())
+    backend.steps_used = 114
     backend.terminated = terminated
     backend.truncated = truncated
     backend.success = success
@@ -866,6 +989,10 @@ def test_backend_terminal_success_preserves_the_canonical_three_valued_state(
     assert payload["environment_terminated"] is True
     assert payload["environment_success"] is success
     assert payload["next_action_required"] is False
+    assert payload["max_episode_steps"] == 1220
+    assert payload["remaining_steps"] == 1106
+    assert payload["max_turns"] == 5
+    assert payload["remaining_calls"] == 4
 
 
 def test_max_turns_budget_exhausted() -> None:
@@ -882,6 +1009,10 @@ def test_max_turns_budget_exhausted() -> None:
     assert second.termination_reason == "max_turns_exhausted"
     assert len(bridge.dispatched) == 1  # the second call was never executed
     assert _payload(second)["turns_used"] == 1
+    assert _payload(second)["max_turns"] == 1
+    assert _payload(second)["remaining_calls"] == 0
+    assert _payload(second)["max_episode_steps"] is None
+    assert _payload(second)["remaining_steps"] is None
     assert second.metadata["tool_request"]["call_id"] == "c2"
     assert second.metadata["tool_request"]["tool_id"] == "vla_act"
     assert "tool_response" not in second.metadata
@@ -955,6 +1086,10 @@ def test_exhausted_step_budget_preserves_only_received_tool_identity(action: Any
         assert not bridge.dispatched
         assert transition.metadata["turns_used"] == 0
         assert transition.metadata["episode_steps_used"] == 5
+        assert _payload(transition)["max_episode_steps"] == 5
+        assert _payload(transition)["remaining_steps"] == 0
+        assert _payload(transition)["max_turns"] is None
+        assert _payload(transition)["remaining_calls"] is None
         assert "tool_response" not in transition.metadata
         if isinstance(action, dict):
             assert transition.metadata["tool_request"]["call_id"] == "blocked"
@@ -991,6 +1126,8 @@ def test_native_step_overrun_cannot_be_scored_as_backend_success() -> None:
     assert transition.termination_reason == "max_episode_steps_exhausted"
     payload = _payload(transition)
     assert payload["episode_steps_used"] == 6
+    assert payload["max_episode_steps"] == 5
+    assert payload["remaining_steps"] == 0
     assert payload["environment_success"] is False
 
 
@@ -1334,7 +1471,7 @@ def test_post_step_observation_failure_preserves_consumed_step_count() -> None:
         ),
     )
     bridge = PostStepFailureBridge([failed_result])
-    env = _environment(backend=backend, tool_bridge=bridge)
+    env = _environment(backend=backend, tool_bridge=bridge, max_episode_steps=5, max_turns=3)
     env.init(_context())
 
     transition = env.step(_tool_call("vla_act"))
@@ -1343,6 +1480,10 @@ def test_post_step_observation_failure_preserves_consumed_step_count() -> None:
     assert transition.termination_reason == "internal_error"
     payload = _payload(transition)
     assert payload["episode_steps_used"] == 1
+    assert payload["max_episode_steps"] == 5
+    assert payload["remaining_steps"] == 4
+    assert payload["max_turns"] == 3
+    assert payload["remaining_calls"] == 2
     assert transition.metadata["episode_steps_used"] == 1
     assert transition.metadata["observation"]["episode_steps_used"] == 1
 

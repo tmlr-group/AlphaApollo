@@ -315,3 +315,49 @@ def test_c2_preserves_the_historical_policy_revision():
         hashlib.sha256(prompt.system.encode()).hexdigest()
         == "8a553dd7835427d760931f2e67cc7a5fe2412d44f61e87d62dd0a49ebf4a8575"
     )
+
+
+@pytest.mark.parametrize("value", ["true", 1, None])
+def test_stop_review_rejects_non_boolean_option(tmp_path, value):
+    raw = _workflow_raw_config(tmp_path)
+    raw["verifiers"]["judge"]["options"]["stop_review"] = value
+    with pytest.raises(ConfigError, match="stop_review.*boolean"):
+        validate_composition_config(parse_run_config(raw))
+
+
+@pytest.mark.parametrize("location", ["role", "runtime", "format", "resource"])
+def test_stop_review_rejects_unsafe_binding_before_acquisition(tmp_path, monkeypatch, location):
+    raw = _workflow_raw_config(tmp_path)
+    raw["verifiers"]["judge"]["options"]["stop_review"] = True
+    role = next(role for role in raw["workflow"]["roles"] if role["id"] == "reviewer")
+    if location == "role":
+        role["tools"] = ["finish"]
+    elif location == "runtime":
+        raw["runtimes"]["judge_runtime"]["options"]["tools"] = ["finish"]
+    elif location == "format":
+        role["output_format"] = "verdict-line"
+    else:
+        raw["verifiers"]["judge"]["type"] = "lean4"
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid stop review must fail before acquiring resources")
+
+    monkeypatch.setattr(resources_module, "_compose_resources", forbidden)
+    with pytest.raises(ConfigError, match="stop_review"):
+        resources_module.compose_robotics_evaluation_resources(parse_run_config(raw))
+
+
+def test_stop_review_opt_in_reuses_shared_agent_spec_without_mutating_recipe(tmp_path):
+    raw = _workflow_raw_config(tmp_path)
+    raw["verifiers"]["judge"]["options"]["stop_review"] = True
+    config = parse_run_config(raw)
+    _, specs = resources_module._resolve_composition_config(config)
+    assert config.verifiers["judge"].options["stop_review"] is True
+    assert specs["judge"].runtime_key == "judge_runtime"
+    assert specs["judge"].config.output_format == "json"
+
+    from alphaapollo.workflows._resources.verifier import _validate_verifier_resource
+
+    # The Robotics-only acceptance policy is not silently accepted by Math/Bio.
+    with pytest.raises(ConfigError, match="stop_review"):
+        _validate_verifier_resource("judge", config.verifiers["judge"], config)

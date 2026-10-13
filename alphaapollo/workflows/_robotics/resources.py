@@ -35,6 +35,7 @@ from alphaapollo.workflows._resources import lifecycle as lifecycle_resources
 from alphaapollo.workflows._resources import verifier as verifier_resources
 from alphaapollo.workflows._robotics import backends, methods, providers
 from alphaapollo.workflows._robotics import deployment as deployment_resources
+from alphaapollo.workflows._robotics import verification as robotics_verification
 from alphaapollo.workflows._robotics.config import RoboticsRunConfig
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -746,9 +747,7 @@ def _resolve_composition_config(config):
         if isinstance(spec.method, methods._AgentMethodSpec):
             spec = replace(spec, method=methods._single_agent_workflow(config, spec.method))
         return spec, {}
-    for name, resource in config.verifiers.items():
-        verifier_resources._validate_verifier_resource(name, resource, config)
-    verifiers = verifier_resources._resolve_verifier_specs(config)
+    verifiers = robotics_verification.resolve_verifier_specs(config)
     verifier_resources._fake_verifier_formats(verifiers)
     method = methods._validate_robotics_workflow_options(config, verifiers)
     if "vla_act" not in method.capabilities.tool_ids and config.policy is not None:

@@ -53,8 +53,24 @@ roles:
       fail when another bounded phase is warranted, or inconclusive when the
       evidence is insufficient. A pass means stop the attempt, not task success.
       Never replace the backend oracle with a visual or textual success claim.
-      Return one JSON object with verdict (pass, fail, or inconclusive) and
-      feedback (a brief reason and suggested next phase).
+      Use the environment-authored max_episode_steps and remaining_steps as the
+      physical episode budget. A phase cap, Runtime turn cap, tool-call budget,
+      or the audit's claim is not that budget. A null limit means unknown, not
+      exhausted. While environment_success is not true, a visually plausible
+      placement is not verified completion; allow another phase to finish it.
+      Return exactly one bare JSON object with verdict (pass, fail, or
+      inconclusive), feedback (a brief reason and suggested next phase), and
+      details. Set details.stop_reason to completed, budget_exhausted,
+      unrecoverable, or continue. Use completed only if environment_success is
+      true. Use budget_exhausted only if remaining_steps is zero, and set
+      details.budget_kind to policy_steps. For unrecoverable, supply both
+      details.observed_evidence (a concrete visible physical obstruction) and
+      details.why_no_useful_next_action (why another phase cannot recover).
+      An incomplete task, a failed grasp, or lack of progress in one phase is
+      not sufficient evidence of irrecoverability. Otherwise choose fail or
+      inconclusive with stop_reason continue. The controller checks completion
+      and budget reasons independently; unrecoverable remains a fallible model
+      judgment and never establishes benchmark success.
     input_template: |-
       Original task:
       {problem}

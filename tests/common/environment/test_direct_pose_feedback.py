@@ -125,7 +125,9 @@ def test_direct_start_and_handoff_expose_measured_pose_and_budget(catalog):
             "gripper_joint_positions_m": [0.0, 0.0],
         }
         assert initial["remaining_steps"] == 5
+        assert initial["max_episode_steps"] == 5
         assert initial["remaining_calls"] == 3
+        assert initial["max_turns"] == 3
         assert initial["episode_steps_used"] == 0
     finally:
         env.close()
@@ -209,8 +211,10 @@ def test_non_direct_catalog_preserves_normal_observation_boundary(catalog):
         later = json.loads(env.step("I will inspect the scene").observation)
         for payload in (initial, later, _initial_payload(env.current_input())):
             assert "proprio" not in payload["observation"]
-            assert "remaining_steps" not in payload
-            assert "remaining_calls" not in payload
+            assert payload["max_episode_steps"] == 5
+            assert payload["remaining_steps"] == 5
+            assert payload["max_turns"] is None
+            assert payload["remaining_calls"] is None
     finally:
         env.close()
 

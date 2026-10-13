@@ -289,8 +289,27 @@ flowchart LR
 The reviewer decides whether public evidence warrants voluntarily stopping this
 attempt. Its `pass` means stop, and its `fail` or `inconclusive` asks for another
 bounded execution phase. These are method decisions: they do not establish
-benchmark success. The example demonstrates orchestration and makes no claim
-that this strategy improves the existing Agent baseline.
+benchmark success. The example enables `verifiers.phase_reviewer.options.stop_review`
+so a Robotics adapter checks the parsed `details.stop_reason` before a pass can
+reach the graph. `completed` requires the controller's success signal;
+`budget_exhausted` requires `budget_kind: policy_steps` and zero remaining policy
+actions. `unrecoverable` requires explicit observed evidence and a reason another
+phase cannot recover, but remains a fallible model judgment, not certification.
+Missing or contradictory reasons cannot authorize a stop. Raw model output,
+controller state and the applied guard remain in the verification evidence.
+
+The model receives `max_episode_steps`, `episode_steps_used`, and `remaining_steps`
+from the existing episode counters; settling steps are excluded. `max_turns` and
+`remaining_calls` describe the RobotEnvironment structured-call budget, not the
+Workflow's total Environment interactions or a per-stage model turn cap. Unknown
+limits remain null. These trusted counters outrank an Agent's textual audit.
+
+The option is Robotics-specific and defaults off. Ordinary Agent verifiers,
+including plan-approval verifiers, keep their existing meaning; shared Math/Bio
+verifiers and Workflow verdict routing are unchanged. This follows their existing
+separation of proposals from execution evidence and acceptance rules. The example
+demonstrates orchestration and makes no claim that this strategy improves the
+existing Agent baseline.
 
 All roles use the native `robot_agent` runtime; each role declares its own prompt
 and tools. The runtime's shared `tools` list is empty: runtime grants are added

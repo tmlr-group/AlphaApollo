@@ -598,7 +598,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             return self._end_episode(
                 budget_stop,
                 success=False,
-                payload=_stop_payload(self._turns_used, self._steps_used),
+                payload=_stop_payload(),
                 request=request,
                 outcome=outcome,
             )
@@ -898,20 +898,29 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         observation: PublicRobotObservation,
         request: ToolRequest | None = None,
     ) -> None:
-        payload["turns_used"] = self._turns_used
-        payload["episode_steps_used"] = self._steps_used
+        self._add_budget_context(payload)
         if self._direct_pose_feedback:
             payload["observation"]["proprio"] = direct_pose_proprioception(observation)
-            payload["remaining_steps"] = self._remaining_steps()
-            payload["remaining_calls"] = (
-                None if self._max_turns is None else max(0, self._max_turns - self._turns_used)
-            )
         if self._observation_tools is not None:
             payload["observation_id"] = self._observation_tools.record(
                 observation,
                 self._steps_used,
                 request,
             )
+
+    def _add_budget_context(self, payload: dict[str, Any]) -> None:
+        """Publish the same counters that enforce this Environment's budgets."""
+
+        payload["episode_steps_used"] = self._steps_used
+        payload["max_episode_steps"] = self._max_episode_steps
+        payload["remaining_steps"] = self._remaining_steps()
+        # Structured decisions include rejected calls and finish claims, but
+        # exclude planner prose; this is not a Workflow or Runtime turn budget.
+        payload["turns_used"] = self._turns_used
+        payload["max_turns"] = self._max_turns
+        payload["remaining_calls"] = (
+            None if self._max_turns is None else max(0, self._max_turns - self._turns_used)
+        )
 
     # Transition construction: continue, finish normally, or fail the session.
 
@@ -944,6 +953,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         outcome: ToolResponse | ToolError | None,
     ) -> EnvironmentTransition:
         payload = dict(payload)
+        self._add_budget_context(payload)
         # The payload the planner reads must agree with the transition. A budget
         # stop arrives with the still-running verdict the observation was built
         # from, so the terminal verdict is restated here. Every caller passes a
@@ -985,7 +995,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     ) -> EnvironmentTransition:
         session = self._require_session()
         session.fail(_TERMINATION_INTERNAL)
-        payload = _stop_payload(self._turns_used, self._steps_used)
+        payload = _stop_payload()
+        self._add_budget_context(payload)
         payload["error"] = {
             "stage": "internal",
             "code": "environment_internal_error",
@@ -1034,11 +1045,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         return metadata
 
 
-def _stop_payload(turns_used: int, steps_used: int) -> dict[str, Any]:
+def _stop_payload() -> dict[str, Any]:
     return {
         "environment_terminated": True,
         "environment_success": False,
         "next_action_required": False,
-        "turns_used": turns_used,
-        "episode_steps_used": steps_used,
     }

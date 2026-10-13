@@ -36,6 +36,7 @@ from alphaapollo.reasoning.robotics.methods.agentic import (
 from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows._resources import verifier as verifier_resources
 from alphaapollo.workflows._robotics import providers
+from alphaapollo.workflows._robotics import verification as robotics_verification
 from alphaapollo.workflows._robotics.config import RoboticsRunConfig
 from alphaapollo.workflows._robotics.memory import build_robotics_episode_memory
 from alphaapollo.workflows.config import (
@@ -894,10 +895,15 @@ def _build_robotics_workflow_method(
             verifier_spec = replace(
                 verifier_spec, config=replace(verifier_spec.config, tools=effective_role.tools)
             )
+        resource = config.verifiers[name]
         verifier, dependencies = verifier_resources._build_verifier(
-            config.verifiers[name], verifier_spec, workflow_method.runtimes
+            robotics_verification.agent_resource(resource), verifier_spec, workflow_method.runtimes
         )
         owned.extend((*dependencies, verifier))
+        if resource.options.get("stop_review", False):
+            from alphaapollo.reasoning.robotics.verification import RoboticsStopVerifier
+
+            verifier = RoboticsStopVerifier(verifier, read_state=session.stop_review_state)
         verifiers[name] = verifier
     workflow_method.bind_verifiers(verifiers)
     if single_agent is not None:

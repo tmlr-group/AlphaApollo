@@ -28,9 +28,19 @@ from tests.workflows.test_robotics_workflow_config import _workflow_raw_config
 
 
 def _compose(
-    tmp_path, monkeypatch, *, budget=20, success_after=None, fail_review=False, finish_content=""
+    tmp_path,
+    monkeypatch,
+    *,
+    budget=20,
+    success_after=None,
+    fail_review=False,
+    finish_content="",
+    stop_review=False,
+    review_details=None,
 ):
     raw = _workflow_raw_config(tmp_path)
+    if stop_review:
+        raw["verifiers"]["judge"]["options"]["stop_review"] = True
     raw["driver"]["options"].update(max_turns=budget, max_vla_actions=1)
     for resource in raw["runtimes"].values():
         resource["options"].update(backend={"type": "fake", "options": {}}, tools=[], max_turns=4)
@@ -67,9 +77,10 @@ def _compose(
         if system.startswith("Review"):
             counts["review"] += 1
             verdict = "fail" if fail_review and counts["review"] == 1 else "pass"
-            return replace(
-                response, content=json.dumps({"verdict": verdict, "feedback": "check motion"})
-            )
+            judgment = {"verdict": verdict, "feedback": "check motion"}
+            if review_details is not None:
+                judgment["details"] = review_details
+            return replace(response, content=json.dumps(judgment))
         return replace(response, content="move toward cup")
 
     monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", generate)
@@ -435,3 +446,66 @@ def test_stage_requests_handlers_and_native_actions_share_persisted_causal_links
     )
     assert inference["kind"] == "provider"
     assert action["chunk_index"] < inference["exposed_action_count"]
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        {"stop_reason": "completed"},
+        {"stop_reason": "budget_exhausted", "budget_kind": "policy_steps"},
+        None,
+    ],
+)
+def test_stop_review_rejects_unsupported_stop_and_reaches_oracle_success(
+    tmp_path, monkeypatch, details
+):
+    method, _, backend, requests, owned = _compose(
+        tmp_path, monkeypatch, stop_review=True, review_details=details, success_after=2
+    )
+    try:
+        result = _run(method, backend)
+    finally:
+        lifecycle_resources._shutdown_resources(owned)
+    assert result.validity is EpisodeValidity.VALID, result.error
+    assert result.outcome is EpisodeOutcome.SUCCESS
+    assert result.policy_steps == 2
+    assert backend.reset_calls == 1
+    verification = _evidence(result)["workflow"]["verifications"][0]["output"]
+    assert verification["verdict"] in {"fail", "inconclusive"}
+    assert verification["details"]["robotics_stop"]["raw_verdict"] == "pass"
+    # The model really returned pass; only the evidence-aware adapter refused it.
+    review_stage = next(
+        s for s in _evidence(result)["workflow"]["stages"] if s["role"] == "reviewer"
+    )
+    assert json.loads(review_stage["final_text"])["verdict"] == "pass"
+    review_request = next(r for r in requests if r.messages[0]["content"].startswith("Review"))
+    contents = "\n".join(
+        message["content"]
+        for message in review_request.messages
+        if isinstance(message["content"], str)
+    )
+    assert '"remaining_steps": 9' in contents or '"remaining_steps":9' in contents
+
+
+def test_stop_review_preserves_explicit_uncertified_voluntary_failure_stop(tmp_path, monkeypatch):
+    method, _, backend, _, owned = _compose(
+        tmp_path,
+        monkeypatch,
+        stop_review=True,
+        review_details={
+            "stop_reason": "unrecoverable",
+            "observed_evidence": "Object is outside the reachable work surface.",
+            "why_no_useful_next_action": "No available actuator can reach the object.",
+        },
+    )
+    try:
+        result = _run(method, backend)
+    finally:
+        lifecycle_resources._shutdown_resources(owned)
+    assert result.validity is EpisodeValidity.VALID, result.error
+    assert result.outcome is EpisodeOutcome.FAILURE
+    assert result.policy_steps == 1
+    verification = _evidence(result)["workflow"]["verifications"][0]["output"]
+    assert verification["verdict"] == "pass"
+    assert verification["certified"] is False
+    assert verification["details"]["robotics_stop"]["raw_verdict"] == "pass"

@@ -24,6 +24,7 @@ from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 if TYPE_CHECKING:
     from alphaapollo.common.execution.tools.robotics.perception import PerceptionProvider
     from alphaapollo.reasoning.robotics.controller import EpisodeResult
+    from alphaapollo.reasoning.robotics.verification import StopReviewState
 from alphaapollo.reasoning.robotics.methods._agentic.finish_environment import (
     _EvaluationFinishEnvironment,
 )
@@ -316,6 +317,20 @@ class AgentEpisodeSession:
 
     def controller_terminated(self) -> bool:
         return self._bound_episode().controller_terminated()
+
+    def stop_review_state(self) -> StopReviewState:
+        """Copy the bound controller's public facts for an explicit stop review."""
+
+        from alphaapollo.reasoning.robotics.verification import StopReviewState
+
+        interaction = self._bound_episode().interaction
+        interaction.raise_if_fatal()
+        return StopReviewState(
+            policy_horizon=interaction.policy_horizon,
+            policy_steps=interaction.policy_steps,
+            environment_terminated=interaction.terminal,
+            environment_success=interaction.success,
+        )
 
 
 class AgentEpisode:

@@ -31,6 +31,7 @@ alphaapollo/workflows/
 │   ├── deployment.py # OpenPI declarations, identity, service startup and shutdown.
 │   ├── run.py        # Single-run planning adaptation, manifests, persistence, and reports.
 │   ├── workflow.py   # All Robotics Agent execution via shared WorkflowExecutor and stage evidence.
+│   ├── verification.py # Validate opt-in Robotics stop reviews before shared verifier composition.
 │   └── ensemble.py   # Independent replicas, output selection, and aggregation.
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
 ├── records.py        # Ordinary Workflow records and historical compatibility.

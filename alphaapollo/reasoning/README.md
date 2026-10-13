@@ -32,6 +32,7 @@ reasoning/
 │   ├── planning.py                 # prepared-row validation and Episode scheduling
 │   ├── controller.py               # one Episode's evaluation state machine
 │   ├── interaction.py              # policy horizon, action ledger, Agent Backend view
+│   ├── verification.py             # typed stop reviews checked against controller facts
 │   ├── evaluator.py                # ordered run, retry, cache, and fatal semantics
 │   ├── methods/                    # implementations of the evaluation-method protocol
 │   │   ├── direct.py               # Direct VLA evaluation method
