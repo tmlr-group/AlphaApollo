@@ -2491,3 +2491,77 @@ def test_pending_workspace_cleanup_runs_before_the_next_invocation(
     assert len(workspaces) == 2
     runtime.close()
     assert not any(workspace.exists() for workspace in workspaces)
+
+
+@pytest.mark.parametrize("reply", ["Done.", "```cpp\nint main() { return 99; }\n```", ""])
+def test_candidate_file_freezes_source_and_preserves_reply(tmp_path: Path, reply: str) -> None:
+    import hashlib
+
+    source = "// exact file snapshot\nint main() { return 0; }\n"
+
+    class WritingSession(FakeExternalSession):
+        def run(self, task, *, workspace):
+            (workspace / "solution.cpp").write_bytes(source.encode())
+            return super().run(task, workspace=workspace)
+
+    session = WritingSession(answer=reply)
+    runtime = ExternalAgentRuntime(
+        lambda: session,
+        agent="fake",
+        model="test",
+        workspace_root=tmp_path,
+        candidate_file="solution.cpp",
+    )
+    try:
+        result = runtime.run_batch([_task()])[0]
+    finally:
+        runtime.close()
+    assert result.final_text == source
+    assert result.metadata["candidate_artifact"] == {
+        "path": "solution.cpp",
+        "sha256": hashlib.sha256(source.encode()).hexdigest(),
+    }
+    if reply:
+        assert result.turns[-1].generation_response.content == reply
+    else:
+        assert not result.turns
+    assert not session.workspaces[0].exists()
+
+
+@pytest.mark.parametrize("kind", ["missing", "empty", "symlink", "directory", "invalid_utf8"])
+def test_candidate_file_never_falls_back_to_reply(tmp_path: Path, kind: str) -> None:
+    class BadSubmission(FakeExternalSession):
+        def run(self, task, *, workspace):
+            path = workspace / "solution.cpp"
+            if kind == "empty":
+                path.write_text(" \n")
+            elif kind == "symlink":
+                target = workspace / "other.cpp"
+                target.write_text("int main() {}")
+                path.symlink_to(target)
+            elif kind == "directory":
+                path.mkdir()
+            elif kind == "invalid_utf8":
+                path.write_bytes(b"\xff")
+            return super().run(task, workspace=workspace)
+
+    runtime = ExternalAgentRuntime(
+        lambda: BadSubmission(answer="int main() {}"),
+        agent="fake",
+        model="test",
+        workspace_root=tmp_path,
+        candidate_file="solution.cpp",
+    )
+    try:
+        with pytest.raises(ValueError):
+            runtime.run_batch([_task()])
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize("filename", ["", "..", "../solution.cpp", "/tmp/solution.cpp"])
+def test_candidate_file_rejects_paths_outside_workspace(filename: str) -> None:
+    with pytest.raises(ValueError, match="candidate_file"):
+        ExternalAgentRuntime(
+            FakeExternalSession, agent="fake", model="test", candidate_file=filename
+        )

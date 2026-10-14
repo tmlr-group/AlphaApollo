@@ -891,3 +891,30 @@ class TestBridgedToolGrants:
             workflow_resources._validate_composition_config(
                 parse_run_config(mapping, base_dir=tmp_path)
             )
+
+
+def test_file_submission_option_is_composed(tmp_path: Path) -> None:
+    from alphaapollo.workflows.config import ResourceConfig
+    from alphaapollo.workflows.resources import compose_external_runtime
+
+    resource = ResourceConfig(
+        type="external",
+        options={
+            "agent": "fake",
+            "model": "test",
+            "candidate_file": "solution.cpp",
+        },
+    )
+    runtime = compose_external_runtime(resource)
+    try:
+        assert runtime._candidate_file == "solution.cpp"
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize("name", ["../solution.cpp", "/tmp/solution.cpp", "..", ""])
+def test_invalid_candidate_file_is_rejected_before_execution(tmp_path: Path, name: str) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["runtimes"]["solver"]["options"]["candidate_file"] = name
+    with pytest.raises(ConfigError, match="candidate_file"):
+        workflow_resources._validate_composition_config(parse_run_config(raw, base_dir=tmp_path))

@@ -1541,3 +1541,93 @@ def test_empty_fence_does_not_mask_provenance_errors(prepared_ale):
     with pytest.raises(ValueError, match="mismatched archive_sha256"):
         adapter.verify(request)
     assert not session.calls
+
+
+def test_file_snapshot_is_scored_verbatim_without_markdown_extraction() -> None:
+    task = _task_input()
+    source = "\n// ```cpp\n// do not extract this comment\n// ```\nint main() {}\n"
+    session = FakeAleSession(_fixture("accepted_public.json"))
+    verifier = _verifier({task.input_id: session}, (task,))
+    request = _request(task, source)
+    from dataclasses import replace
+
+    request = replace(
+        request,
+        metadata={
+            **dict(request.metadata),
+            "candidate_artifact": {
+                "path": "solution.cpp",
+                "sha256": hashlib.sha256(source.encode()).hexdigest(),
+            },
+        },
+    )
+    try:
+        result = verifier.verify(request)
+        assert result.verdict == "pass"
+        assert session.calls[0][1] == source
+        with pytest.raises(ValueError, match="digest mismatch"):
+            verifier.verify(replace(request, candidate=source + "// changed"))
+        assert len(session.calls) == 1
+    finally:
+        verifier.close()
+
+
+def test_file_submission_workflow_compiles_frozen_cpp(tmp_path: Path) -> None:
+    """Constructed judge boundary, but real C++ compilation and execution."""
+    import shutil
+    import subprocess
+
+    from alphaapollo.reasoning.runtime.external import FakeExternalSession
+    from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+    from alphaapollo.workflows.executor import WorkflowExecutor
+    from alphaapollo.workflows.records import Workflow
+
+    compiler = shutil.which("g++")
+    if compiler is None:
+        pytest.skip("g++ is unavailable")
+    source = "#include <iostream>\nint main() { std::cout << 42; }\n"
+
+    class WritingAgent(FakeExternalSession):
+        def run(self, task, *, workspace):
+            (workspace / "solution.cpp").write_text(source)
+            return super().run(task, workspace=workspace)
+
+    class CompilingJudge(FakeAleSession):
+        def public_eval(self, code, **options):
+            # The runtime already cleaned its temporary workspace. Compile only
+            # the frozen submission passed through the real workflow/verifier.
+            submitted = tmp_path / "submitted.cpp"
+            submitted.write_bytes(code.encode())
+            binary = tmp_path / "submitted"
+            subprocess.run(
+                [compiler, "-std=c++20", str(submitted), "-o", str(binary)],
+                check=True,
+                capture_output=True,
+                timeout=30,
+            )
+            result = subprocess.run(
+                [str(binary)], check=True, capture_output=True, text=True, timeout=5
+            )
+            assert result.stdout == "42"
+            return super().public_eval(code, **options)
+
+    task = _task_input()
+    session = CompilingJudge(_fixture("accepted_public.json"))
+    verifier = _verifier({task.input_id: session}, (task,))
+    runtime = ExternalAgentRuntime(
+        lambda: WritingAgent(answer="Done; see solution.cpp."),
+        agent="fake",
+        model="test",
+        workspace_root=tmp_path / "agent",
+        candidate_file="solution.cpp",
+    )
+    try:
+        workflow = Workflow.from_config(load_workflow_config(PACKAGE_ROOT / "workflow.yaml"))
+        result = WorkflowExecutor(
+            workflow, runtimes={"solver": runtime}, verifiers={"benchmark": verifier}
+        ).run(task)
+        assert result.output.verdict == "pass"
+        assert session.calls[0][1] == source
+    finally:
+        runtime.close()
+        verifier.close()

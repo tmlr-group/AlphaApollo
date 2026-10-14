@@ -333,6 +333,16 @@ class AleBenchVerifier(Verifier):
         for field in _REQUEST_PROVENANCE_FIELDS:
             if request.metadata.get(field) != task.metadata.get(field):
                 raise ValueError(f"ALE-Bench request metadata has mismatched {field}")
+        artifact = request.metadata.get("candidate_artifact")
+        if artifact is not None:
+            if not isinstance(artifact, Mapping) or artifact.get("sha256") != _text_sha256(
+                request.candidate
+            ):
+                raise ValueError("ALE-Bench candidate file snapshot digest mismatch")
+            if not request.candidate.strip():
+                raise CandidateSourceError("ALE-Bench candidate file is empty")
+            # A file is raw source, even if its comments contain Markdown fences.
+            return request, task, request.candidate
         return request, task, _candidate_source(request.candidate)
 
     def _verify(

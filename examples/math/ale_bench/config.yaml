@@ -10,6 +10,7 @@ runtimes:
   solver:
     type: external
     options:
+      candidate_file: solution.cpp
       agent: codex
       model: Codex CLI default
       concurrency: 1

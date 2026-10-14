@@ -1074,3 +1074,78 @@ def test_memory_provenance_cannot_impersonate_a_configured_step() -> None:
 
     with pytest.raises(WorkflowExecutionError, match="must not impersonate"):
         executor.run(WorkflowInput(input_id="one", problem="problem"))
+
+
+def test_file_submission_champion_survives_workspace_revision(tmp_path) -> None:
+    import hashlib
+
+    from alphaapollo.reasoning.runtime.external import FakeExternalSession
+    from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+
+    sources = ["int main() { return 0; }\n", "int main() { return 1; }\n"]
+    written = []
+
+    class WritingSession(FakeExternalSession):
+        def run(self, task, *, workspace):
+            if written:
+                assert (workspace / "solution.cpp").read_text() == sources[0]
+            (workspace / "solution.cpp").write_text(sources[len(written)])
+            written.append(workspace)
+            return super().run(task, workspace=workspace)
+
+    class SelectingVerifier(FakeVerifier):
+        def __init__(self):
+            super().__init__(lambda request: "pass")
+            self.first_ref = None
+
+        def select_candidate_ref(self, request):
+            if request.metadata["workflow_step_id"] == "finish":
+                return self.first_ref
+            self.first_ref = request.candidate_ref
+            return request.candidate_ref
+
+    raw = {
+        "version": 1,
+        "name": "file_submission",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "Write solution.cpp."},
+            {"id": "judge", "target": "judge"},
+        ],
+        "steps": [
+            {"id": "propose", "kind": "agent", "role": "solver"},
+            {"id": "evaluate", "kind": "verifier", "role": "judge"},
+            {"id": "revise", "kind": "agent", "role": "solver"},
+            {"id": "finish", "kind": "verifier", "role": "judge", "output": True},
+        ],
+        "entry_step": "propose",
+        "transitions": [
+            {"source": "propose", "target": "evaluate"},
+            {"source": "evaluate", "target": "revise"},
+            {"source": "revise", "target": "finish"},
+        ],
+    }
+    runtime = ExternalAgentRuntime(
+        lambda: WritingSession(answer="Done."),
+        agent="fake",
+        model="test",
+        workspace_root=tmp_path,
+        reuse_workspace=True,
+        candidate_file="solution.cpp",
+    )
+    verifier = SelectingVerifier()
+    try:
+        result = WorkflowExecutor(
+            Workflow.from_config(parse_workflow_config(raw)),
+            runtimes={"runtime": runtime},
+            verifiers={"judge": verifier},
+        ).run(WorkflowInput(input_id="file", problem="P"))
+        assert result.output.candidate == sources[0]
+        for batch in verifier.batches:
+            assert batch[0].candidate == sources[0]
+            assert (
+                batch[0].metadata["candidate_artifact"]["sha256"]
+                == hashlib.sha256(sources[0].encode()).hexdigest()
+            )
+    finally:
+        runtime.close()
+    assert written[0] == written[1]
