@@ -85,7 +85,7 @@ class RoboDojoBackend(Control, Observation):
             if self._expected_harness_revision is not None and (
                 meta.get("harness_revision") != self._expected_harness_revision
                 or meta.get("episode_lifecycle") != "task"
-                or meta.get("capture_lifecycle") != "native_harness"
+                or meta.get("capture_lifecycle") != "soft_reset_reuse_v1"
             ):
                 raise ValueError(
                     "RoboDojo evaluation requires the Apollo harness worker; update worker_command"

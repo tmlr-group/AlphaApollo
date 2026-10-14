@@ -33,7 +33,11 @@ process. There is no GPT-as-Policy launcher, session, codec or model server.
 The worker invokes the native benchmark synchronously on its process's main
 thread. It adds serial transport, per-episode evidence and robot-only IK for
 `control_arm`. It enables Isaac's conveyor extension for conveyor tasks before
-environment construction. Camera reset/resource handling remains native.
+environment construction. The isolated worker fixes the upstream capture soft
+reset: unchanged camera topology reuses its first three CameraViews and buffers.
+Upstream appends unused views on every reset but always reads the first set;
+this exhausts Vulkan descriptors/VRAM. Camera pose reset still runs normally.
+Changed camera topology fails explicitly and requires a new worker.
 
 Policy inference delegates to `RoboDojoPi05ModelServer.predict`; the harness
 owns config selection, normalization, image conversion and its one dummy
@@ -159,6 +163,21 @@ not statistical agreement with the published success rate.
 A separate unmodified-harness `cover_blocks` comparison on split GPUs completed
 seven episodes before the next reset stalled with Vulkan descriptor/resource
 allocation errors. Model/simulator GPU separation alone did not prevent this.
-Long task streams therefore still need runtime validation; this migration does
-not claim to fix the upstream rendering resource problem or certify a match
-to the published 15-episode result. No camera-reset monkeypatch is applied.
+The worker now installs the bounded capture reset above. This runtime patch is
+recorded as `capture_lifecycle=soft_reset_reuse_v1`; it is not an unmodified
+harness runtime and does not certify a match to the published success rate.
+
+The capture fix was exercised on RTX 3090 with 15 consecutive native
+`cover_blocks` resets. All 45 RGB observations were nonblank; CameraView,
+render-product and annotator-list counts stayed at three throughout. This is a
+resource-lifecycle test, not 15 completed policy rollouts.
+
+For interrupted diagnostic evaluations only, `--resume-layout-cursor N` on the
+worker command allows the first selected rollout to be nonzero. Obtain N from
+the last completed episode's actual layout ID plus one, not just its rollout
+number (native reset can skip failed layouts). Select only the remaining
+rollouts in workflow coverage and retain previous results separately. The
+worker records this cursor and `policy_stream_restarted=true`. A resumed run
+restarts simulator/model RNG state; combined results must not be described as
+an uninterrupted reproduction. Without this explicit flag, nonzero starts
+remain rejected. No completed episode is replayed to advance the cursor.

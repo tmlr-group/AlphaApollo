@@ -230,7 +230,7 @@ def peers(monkeypatch):
                     "task": self.case["case"]["runtime_task"],
                     "harness_revision": REVISION,
                     "episode_lifecycle": "task",
-                    "capture_lifecycle": "native_harness",
+                    "capture_lifecycle": "soft_reset_reuse_v1",
                 }
             if op == "reset":
                 assert kwargs["seed"] == self.case["case"]["layout_id"]

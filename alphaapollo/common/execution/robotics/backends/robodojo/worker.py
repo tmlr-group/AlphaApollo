@@ -29,8 +29,9 @@ def _write(path, value):
 class NativeWorker:
     """Preserve one benchmark's layout cursor across independently recorded episodes."""
 
-    def __init__(self, benchmark, panel, case_file, output):
+    def __init__(self, benchmark, panel, case_file, output, resume_layout_cursor=None):
         self.benchmark, self.panel = benchmark, panel
+        self.resume_layout_cursor = resume_layout_cursor
         self.case = None
         self.finished = False
         self.poisoned = False
@@ -49,8 +50,12 @@ class NativeWorker:
             or case["layout_id"] != previous["layout_id"] + 1
         ):
             raise ValueError("Next case must continue the same frozen task stream")
-        if previous is None and case["layout_id"] != 0:
+        if previous is None and case["layout_id"] != 0 and self.resume_layout_cursor is None:
             raise ValueError("Native harness task streams must start at layout zero")
+        if previous is None and self.resume_layout_cursor is not None:
+            candidates = self.panel["layout_candidates"][case["runtime_task"]]
+            if not case["layout_id"] <= self.resume_layout_cursor < len(candidates):
+                raise ValueError("Resume cursor is outside the remaining native layout reserve")
         output.mkdir(parents=True, exist_ok=False)
         self.output, self.case, self.identity = output, case, selected["identity"]
         self.task = {"name": case["runtime_task"], "suite": "robodojo"}
@@ -74,7 +79,9 @@ class NativeWorker:
             max_episode_steps=self.horizon,
             harness_revision=harness.REVISION,
             episode_lifecycle="task",
-            capture_lifecycle="native_harness",
+            capture_lifecycle="soft_reset_reuse_v1",
+            resume_layout_cursor=self.resume_layout_cursor,
+            policy_stream_restarted=self.resume_layout_cursor is not None,
             rpc_version=protocol.VERSION,
         )
         _write(output / "resolved_config.json", dict(metadata=self.metadata, case=case))
@@ -101,6 +108,10 @@ class NativeWorker:
     def _reset(self, args):
         if self.episode_id is not None or args["seed"] != self.case["layout_id"]:
             raise ValueError("Reset must match the next declared rollout slot")
+        if self.benchmark._env is None and self.resume_layout_cursor is not None:
+            self.benchmark._env = self.benchmark._build_env(self.task["name"])
+            self.benchmark._current_task_name = self.task["name"]
+            self.benchmark._layout_cursor = self.resume_layout_cursor
         start = self.benchmark._layout_cursor
         raw = self.benchmark.reset(self.task)
         actual = self.benchmark._current_layout_id
@@ -243,6 +254,7 @@ def main():
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--eval-seed", required=True, type=int)
     parser.add_argument("--port", required=True, type=int)
+    parser.add_argument("--resume-layout-cursor", type=int)
     args = parser.parse_args()
     panel = native_panel(
         native_checkout=args.native_checkout,
@@ -252,9 +264,17 @@ def main():
     benchmark_type = harness.resolve("vla_eval.benchmarks.robodojo.benchmark", "RoboDojoBenchmark")
     benchmark = benchmark_type(root=args.native_checkout, tasks=[args.task], seed=args.eval_seed)
     try:
-        worker = NativeWorker(benchmark, panel, args.case_file, args.output)
+        worker = NativeWorker(
+            benchmark, panel, args.case_file, args.output, args.resume_layout_cursor
+        )
         if worker.case["runtime_task"] != args.task:
             raise ValueError("Worker task differs from frozen case")
+        benchmark._launch_app()
+        from env.camera_manager.capture.tiled_capture_manager import TiledCaptureManager
+
+        from .capture import install_capture_reset
+
+        install_capture_reset(TiledCaptureManager)
         # Conveyor scenes need this extension before environment construction.
         if args.task in {"match_and_pick_from_conveyor", "pick_from_conveyor_by_image"}:
             benchmark._launch_app()
