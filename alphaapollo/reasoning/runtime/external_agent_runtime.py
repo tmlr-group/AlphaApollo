@@ -37,7 +37,9 @@ import copy
 import hashlib
 import json
 import logging
+import os
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -695,6 +697,7 @@ class ExternalAgentRuntime(AgentRuntime):
         model: str,
         workspace_root: Path | str | None = None,
         keep_workspaces: bool = False,
+        candidate_file: str | None = None,
         reuse_workspace: bool = False,
         reuse_session: bool = False,
         concurrency: int = 1,
@@ -749,6 +752,19 @@ class ExternalAgentRuntime(AgentRuntime):
         ):
             if hook is not None and not callable(hook):
                 raise TypeError(f"{name} must be callable when provided")
+        if candidate_file is not None:
+            if (
+                not isinstance(candidate_file, str)
+                or not candidate_file.strip()
+                or candidate_file in {".", ".."}
+                or Path(candidate_file).name != candidate_file
+            ):
+                raise ValueError("candidate_file must be a filename inside the agent workspace")
+            if environment_factory is not None:
+                raise ValueError(
+                    "candidate_file requires an external runtime without an Environment"
+                )
+        self._candidate_file = candidate_file
         self._session_factory = session_factory
         self._agent = agent
         self._model = model
@@ -978,6 +994,8 @@ class ExternalAgentRuntime(AgentRuntime):
                         result,
                         metadata={**dict(result.metadata), "runtime_seconds": runtime_seconds},
                     )
+                    if self._candidate_file is not None:
+                        result = self._snapshot_candidate(result, workspaces[index])
                     if self._workspace_observe is not None:
                         self._workspace_observe(task, workspaces[index])
                     return result
@@ -1020,6 +1038,41 @@ class ExternalAgentRuntime(AgentRuntime):
             # A cleanup failure must never mask the failure that caused it.
             if errors and primary_error is None:
                 raise errors[0]
+
+    def _snapshot_candidate(self, result: AgentResult, workspace: Path) -> AgentResult:
+        """Freeze the submitted file before workspace cleanup or the next revision.
+
+        Agent turns retain the actual reply. Only the candidate consumed by the
+        workflow becomes file contents; no reply/file agreement is required.
+        """
+        path = workspace / self._candidate_file
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError as exc:
+            raise ValueError(
+                f"candidate file {self._candidate_file!r} could not be opened as a regular file"
+            ) from exc
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError(f"candidate file {self._candidate_file!r} must be a regular file")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                content = stream.read()
+        finally:
+            os.close(fd)
+        source = content.decode("utf-8")
+        if not source.strip():
+            raise ValueError(f"candidate file {self._candidate_file!r} is empty")
+        return replace(
+            result,
+            final_text=source,
+            metadata={
+                **dict(result.metadata),
+                "candidate_artifact": {
+                    "path": self._candidate_file,
+                    "sha256": hashlib.sha256(content).hexdigest(),
+                },
+            },
+        )
 
     def generate_auxiliary(
         self,

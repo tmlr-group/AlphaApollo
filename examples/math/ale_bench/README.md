@@ -77,3 +77,17 @@ are preserved in native result records and reports. The example directory
 contains no execution entry point or benchmark implementation.
 
 For public-feedback iteration, prepare `config_iterative.yaml` with `--rounds N`.
+
+## File submissions
+
+Both recipes set `runtimes.solver.options.candidate_file: solution.cpp`.
+The external agent writes and tests that file; its final reply can be a short
+status and is not the submitted program. After each call, before workspace
+cleanup or another revision, the runtime freezes the UTF-8 file contents in
+`AgentResult.final_text` and records `metadata.candidate_artifact` with the filename
+and SHA-256. Original replies remain in the agent turns. The ALE verifier checks
+the snapshot digest and evaluates the exact bytes, without Markdown extraction.
+Final selection uses the saved candidate and its digest, never the latest mutable
+workspace file. Missing, empty, non-UTF-8, or symlink submissions fail explicitly;
+there is no fallback to reply text. Existing callers without `candidate_file`
+keep the text-submission contract. File submission requires `environment: none`.

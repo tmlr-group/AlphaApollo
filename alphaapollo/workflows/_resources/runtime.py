@@ -28,6 +28,7 @@ import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from alphaapollo.reasoning.runtime import AlphaApolloAgentRuntime
@@ -306,6 +307,7 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
             "concurrency",
             "workspace_root",
             "keep_workspaces",
+            "candidate_file",
             "reuse_workspace",
             "reuse_session",
             "session",
@@ -335,6 +337,11 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
     workspace_root = options.get("workspace_root")
     if workspace_root is not None:
         _non_empty_string(workspace_root, f"{where}.options.workspace_root")
+    candidate_file = options.get("candidate_file")
+    if candidate_file is not None:
+        _non_empty_string(candidate_file, f"{where}.options.candidate_file")
+        if candidate_file in {".", ".."} or Path(candidate_file).name != candidate_file:
+            raise ConfigError(f"{where}.options.candidate_file must be a workspace filename")
     if not isinstance(options.get("keep_workspaces", False), bool):
         raise ConfigError(f"{where}.options.keep_workspaces must be a bool")
     if not isinstance(options.get("reuse_workspace", False), bool):
@@ -398,6 +405,8 @@ def _external_session_options(
 
     options = _thaw_json(resource.options)
     session = dict(options.get("session", {}))
+    if options.get("candidate_file") is not None and environment_backed:
+        raise ConfigError(f"{where}.options.candidate_file requires environment.type 'none'")
     if "tool_result_feedback" in options and not tool_ids:
         raise ConfigError(
             f"{where}.options.tool_result_feedback requires at least one AlphaApollo tool"
@@ -880,6 +889,7 @@ def _build_external_runtime(
         model=options["model"],
         workspace_root=options.get("workspace_root"),
         keep_workspaces=options.get("keep_workspaces", False),
+        candidate_file=options.get("candidate_file"),
         reuse_workspace=options.get("reuse_workspace", False),
         reuse_session=options.get("reuse_session", False),
         concurrency=options.get("concurrency", 1),

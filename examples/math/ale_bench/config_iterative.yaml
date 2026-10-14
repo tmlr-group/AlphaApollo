@@ -17,6 +17,7 @@ output:
 runtimes:
   solver:
     options:
+      candidate_file: solution.cpp
       agent: codex
       concurrency: 1
       model: Codex CLI default
@@ -47,16 +48,13 @@ workflow:
   roles:
   - id: algorithm_engineer
     target: solver
-    system_prompt: 'Solve the supplied ALE-Bench optimization problem. Return one
-      complete,
-
-      self-contained C++20 program that follows the official input, output, and
-
-      interaction contract. Return only the program, optionally inside one cpp
-
-      code fence. The official judge validates it and computes its score.
-
-      '
+    system_prompt: |
+      Solve the supplied ALE-Bench optimization problem. Write one complete,
+      self-contained C++20 program to solution.cpp in your working directory.
+      Follow the official input, output, and interaction contract. Compile and
+      test the file as needed. The official judge evaluates a frozen snapshot
+      of solution.cpp after your call. Your final reply may be a brief status;
+      do not repeat the source code in the reply.
     input_template: '{problem}
 
 
@@ -109,7 +107,8 @@ workflow:
       {feedback}
 
 
-      Revise the candidate and return the complete source.'
+      Revise solution.cpp using the feedback. Leave the complete updated source
+      in the file; reply only with a brief status.'
   - id: finish
     kind: verifier
     role: verifier

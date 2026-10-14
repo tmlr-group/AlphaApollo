@@ -431,6 +431,9 @@ class WorkflowExecutor:
         candidate_result = _candidate_result(slot, step.candidate_from)
         metadata = _invocation_metadata(slot, step.id, iteration, self.workflow.name)
         if candidate_result is not None:
+            artifact = candidate_result.metadata.get("candidate_artifact")
+            if artifact is not None:
+                metadata["candidate_artifact"] = artifact
             runtime_seconds = candidate_result.metadata.get("runtime_seconds")
             if (
                 isinstance(runtime_seconds, (int, float))
@@ -850,10 +853,16 @@ def _select_verification_candidate(
     for item in reversed(slot.history):
         output = item.output
         if isinstance(output, AgentResult) and output.task_id == selected_ref:
+            metadata = dict(request.metadata)
+            metadata.pop("candidate_artifact", None)
+            artifact = output.metadata.get("candidate_artifact")
+            if artifact is not None:
+                metadata["candidate_artifact"] = artifact
             return replace(
                 request,
                 candidate=output.final_text,
                 candidate_ref=output.task_id,
+                metadata=metadata,
             )
     raise WorkflowExecutionError(
         "verifier select_candidate_ref() returned a reference outside the current "
