@@ -14,6 +14,7 @@ import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows._robotics.deployment as robot_deployment
 import alphaapollo.workflows._robotics.resources as resources_module
 from alphaapollo.common.prompts import resolve_prompt
+from alphaapollo.workflows._robotics.config import load_robotics_run_config as load_run_config
 from alphaapollo.workflows._robotics.config import parse_robotics_run_config as parse_run_config
 from alphaapollo.workflows._robotics.resources import validate_composition_config
 from alphaapollo.workflows.config import ConfigError, parse_workflow_config
@@ -361,3 +362,98 @@ def test_stop_review_opt_in_reuses_shared_agent_spec_without_mutating_recipe(tmp
     # The Robotics-only acceptance policy is not silently accepted by Math/Bio.
     with pytest.raises(ConfigError, match="stop_review"):
         _validate_verifier_resource("judge", config.verifiers["judge"], config)
+
+
+@pytest.fixture
+def recovery_pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Compose real examples: a runtime grant would otherwise leak actuator tools
+    # into every actor role, and an inherited profile could change the comparison.
+    for name in (
+        "LIBERO_DATASET",
+        "OPENPI_CHECKPOINT",
+        "OPENPI_SOURCE",
+        "ROBOTICS_ARTIFACT_ROOT",
+        "ROBOTICS_RUN_DIR",
+    ):
+        monkeypatch.setenv(f"ALPHAAPOLLO_{name}", str(tmp_path / name.lower()))
+    monkeypatch.setenv("ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY", "fixture-checkpoint")
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_API_KEY", "fixture-no-key")
+    runs = Path(__file__).parents[2] / "examples" / "robotics" / "configs" / "runs"
+    return tuple(
+        load_run_config(runs / name)
+        for name in (
+            "libero_openpi_pi05_workflow.yaml",
+            "libero_openpi_pi05_self_revise.yaml",
+        )
+    )
+
+
+def test_recovery_pair_changes_only_independent_diagnosis_not_actor_capabilities(recovery_pair):
+    reviewed, self_revised = recovery_pair
+    actor_roles = []
+    for config in recovery_pair:
+        roles = {role.id: role for role in config.workflow.roles}
+        actor_roles.append(
+            {step.role: roles[step.role] for step in config.workflow.steps if step.kind == "agent"}
+        )
+        assert config.runtimes["robot_agent"].options["tools"] == ()
+        assert actor_roles[-1]["executor"].tools == ("control_arm", "vla_act", "finish")
+        assert all(role.tools == () for name, role in actor_roles[-1].items() if name != "executor")
+    # Equality covers prompts, input templates, runtime targets, and grants.
+    assert actor_roles[0] == actor_roles[1]
+    reviews = [step for step in reviewed.workflow.steps if step.kind == "verifier"]
+    assert len(reviews) == 1
+    role = next(role for role in reviewed.workflow.roles if role.id == reviews[0].role)
+    assert role.tools == ()
+    assert role.output_format == "json"
+    verifier = reviewed.verifiers[role.target]
+    assert verifier.type == "agent"
+    assert verifier.options["stop_review"] is True
+    assert reviewed.runtimes[verifier.options["runtime"]].options["tools"] == ()
+    assert not self_revised.verifiers
+    assert all(step.kind == "agent" for step in self_revised.workflow.steps)
+
+
+def test_recovery_pair_has_equal_policy_physical_protocol_and_method_budgets(recovery_pair):
+    reviewed, self_revised = recovery_pair
+    for field in (
+        "dataset",
+        "environment",
+        "evaluation_profile",
+        "deployment",
+        "policy",
+        "runtimes",
+        "driver",
+        "memory",
+        "scoring",
+    ):
+        assert getattr(reviewed, field) == getattr(self_revised, field), field
+    assert reviewed.execution.coverage == self_revised.execution.coverage
+    assert reviewed.execution.scope == self_revised.execution.scope == "diagnostic"
+    assert reviewed.execution.concurrency == self_revised.execution.concurrency == 1
+    assert reviewed.execution.resume is self_revised.execution.resume is False
+    assert reviewed.driver.options["max_turns"] == 200
+    assert reviewed.driver.options["max_vla_actions"] == 100
+    assert reviewed.runtimes["robot_agent"].options["max_turns"] == 6
+    assert reviewed.memory is None
+
+
+@pytest.mark.parametrize("arm", [0, 1], ids=["independent-review", "self-revision"])
+def test_recovery_routes_every_live_phase_to_revision_before_graph_safeguard(recovery_pair, arm):
+    workflow = recovery_pair[arm].workflow
+    steps = {step.id: step for step in workflow.steps}
+    # No verdict condition can reinstate model-only stopping, even for raw pass.
+    assert all(edge.condition == "always" for edge in workflow.transitions)
+    source = "review" if arm == 0 else "execute"
+    outgoing = [edge for edge in workflow.transitions if edge.source == source]
+    revision, safeguard = outgoing
+    assert revision.target == "revise"
+    assert revision.max_iterations == 100
+    assert not steps[revision.target].output
+    assert safeguard.max_iterations is None
+    assert steps[safeguard.target].output
+    assert sum(step.output for step in workflow.steps) == 1
+    onward = [edge for edge in workflow.transitions if edge.source == revision.target]
+    assert len(onward) == 1 and onward[0].target == "execute"

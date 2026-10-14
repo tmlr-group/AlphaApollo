@@ -38,6 +38,33 @@ RunConfig: the fields remain `evaluation_profile`, `deployment`, `environment`,
 `workflow`, and `runtimes`. The example above replaces the root's empty
 `environment: none` resource with the selected Robotics environment.
 
+## Diagnostic recovery presets
+
+| Preset | Shared-episode loop |
+| --- | --- |
+| `plan_execute_review` | Execute → independent diagnosis → revise → execute. |
+| `plan_execute_self_revise` | Execute → self-revise → execute, without an independent verifier. |
+
+The paired presets use identical actor prompts and grants. Only the executor has
+`control_arm`, `vla_act`, and `finish`; the planner and reviser cannot actuate.
+The reviser supplies concrete correction arguments and expected observations,
+and the executor checks the resulting observations before continuing the original
+VLA instruction. Keep runtime-level `tools: []`, because runtime grants are added
+to every role using that runtime.
+
+These presets no longer route a model `pass` to an early stop. Both continue
+until the environment terminates or a configured hard limit is reached.
+`finish` ends one executor stage. The graph allows 100 revision transitions;
+the paired examples use a total Environment-turn limit of 200 so stalled runs
+reach an auditable method budget before the graph fallback. A method limit is
+not physical budget exhaustion or benchmark success.
+
+See [the recovery experiment protocol](../../../docs/design/robotics-verifier-recovery-experiment.md)
+for paired configuration, physical budgets, prompt-policy limits, and evidence
+requirements. The concrete examples are
+[`libero_openpi_pi05_workflow.yaml`](../../../examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml)
+and [`libero_openpi_pi05_self_revise.yaml`](../../../examples/robotics/configs/runs/libero_openpi_pi05_self_revise.yaml).
+
 ## Migrating existing defaults lists
 
 The old resource paths are removed. Update downstream Hydra references as

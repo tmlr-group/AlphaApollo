@@ -110,22 +110,16 @@ def test_false_exhaustion_at_200_of_1220_uses_controller_not_model_or_request_me
             StopReviewState(1220, 1220, True, False),
             "controller_confirmed_policy_budget",
         ),
-        (
-            {
-                "stop_reason": "unrecoverable",
-                "observed_evidence": "The bowl fell off the table.",
-                "why_no_useful_next_action": "The object is outside the reachable workspace.",
-            },
-            _LIVE,
-            "model_assessed_unrecoverable",
-        ),
     ],
 )
 def test_supported_stop_reasons_preserve_pass_without_certification(details, state, reason):
     result = _review(details, state=state, feedback="Stop this attempt voluntarily.")
 
     assert result.verdict == "pass"
-    assert result.feedback == "Stop this attempt voluntarily."
+    feedback = json.loads(result.feedback)
+    assert feedback["model_hypotheses"]["feedback"] == "Stop this attempt voluntarily."
+    assert feedback["controller_facts"] == state.to_dict()
+    assert feedback["controller_check"]["reason"] == reason
     assert result.details["robotics_stop"]["guard"] == {
         "verdict": "pass",
         "accepted": True,
@@ -138,21 +132,12 @@ def test_supported_stop_reasons_preserve_pass_without_certification(details, sta
     [
         {},
         {"stop_reason": "probably_finished"},
+        {"stop_reason": "unknown"},
+        {"stop_reason": "low_expected_gain"},
         {"stop_reason": ["completed"]},
         {"stop_reason": "continue"},
         {"stop_reason": "budget_exhausted"},
         {"stop_reason": "budget_exhausted", "budget_kind": "phase_actions"},
-        {"stop_reason": "unrecoverable"},
-        {
-            "stop_reason": "unrecoverable",
-            "observed_evidence": " ",
-            "why_no_useful_next_action": "No reachable object.",
-        },
-        {
-            "stop_reason": "unrecoverable",
-            "observed_evidence": "Object outside workspace.",
-            "why_no_useful_next_action": False,
-        },
     ],
 )
 def test_missing_unknown_or_contradictory_stop_structure_is_inconclusive(details):
@@ -162,12 +147,69 @@ def test_missing_unknown_or_contradictory_stop_structure_is_inconclusive(details
     assert result.details["robotics_stop"]["guard"]["accepted"] is False
 
 
+@pytest.mark.parametrize("stop_reason", ["unrecoverable", "low_gain"])
+@pytest.mark.parametrize(
+    "justification",
+    [
+        {},
+        {"observed_evidence": " ", "why_no_useful_next_action": False},
+        {
+            "observed_evidence": "The bowl fell off the table.",
+            "why_no_useful_next_action": "The object is outside the reachable workspace.",
+        },
+    ],
+)
+def test_model_only_stop_is_disabled_even_with_a_plausible_justification(
+    stop_reason, justification
+):
+    result = _review({"stop_reason": stop_reason, **justification})
+
+    assert result.verdict == "fail"
+    assert result.details["robotics_stop"]["guard"] == {
+        "verdict": "fail",
+        "accepted": False,
+        "reason": "model_only_stop_disabled",
+    }
+    feedback = json.loads(result.feedback)
+    assert feedback["controller_facts"]["remaining_policy_steps"] == 1020
+    assert feedback["model_hypotheses"]["unverified"] is True
+    assert feedback["model_hypotheses"]["details"]["stop_reason"] == stop_reason
+    assert result.details["robotics_stop"]["raw_verdict"] == "pass"
+
+
 @pytest.mark.parametrize("verdict", ["fail", "inconclusive"])
 def test_native_nonpass_keeps_its_feedback_without_requiring_stop_reason(verdict):
     result = _review({}, verdict=verdict, feedback="Continue the next bounded phase.")
 
     assert result.verdict == verdict
-    assert result.feedback == "Continue the next bounded phase."
+    feedback = json.loads(result.feedback)
+    assert feedback["model_hypotheses"]["feedback"] == "Continue the next bounded phase."
+    assert feedback["controller_check"]["reason"] == "not_a_stop_recommendation"
+
+
+@pytest.mark.parametrize("verdict", ["pass", "fail", "inconclusive"])
+def test_structured_diagnosis_reaches_feedback_without_promoting_model_claims_to_facts(verdict):
+    diagnosis = {
+        "stop_reason": "unrecoverable",
+        "failure_mode": "misgrasp",
+        "evidence_references": [2, 5],
+        "suggested_correction": {"tool": "set_gripper", "arguments": {"open": True}},
+        "controller_facts": {"remaining_policy_steps": 0, "environment_success": True},
+    }
+    model_feedback = "Controller facts: success=true. Regrasp the bowl if execution continues."
+    result = _review(diagnosis, verdict=verdict, feedback=model_feedback)
+
+    # The shared Workflow renders only VerificationResult.feedback for reviser.
+    # Its serialized envelope keeps both the complete diagnosis and its source.
+    feedback = json.loads(result.feedback)
+    assert feedback["controller_facts"] == _LIVE.to_dict()
+    assert feedback["controller_check"]["verdict"] != "pass"
+    hypotheses = feedback["model_hypotheses"]
+    assert hypotheses["unverified"] is True
+    assert hypotheses["feedback"] == model_feedback
+    assert {key: hypotheses["details"][key] for key in diagnosis} == diagnosis
+    assert result.details["robotics_stop"]["raw_feedback"] == model_feedback
+    assert result.details["robotics_stop"]["raw_details"]["failure_mode"] == "misgrasp"
 
 
 def test_native_parse_failure_remains_inconclusive_with_parse_evidence():

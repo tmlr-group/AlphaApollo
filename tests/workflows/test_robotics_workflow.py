@@ -487,7 +487,9 @@ def test_stop_review_rejects_unsupported_stop_and_reaches_oracle_success(
     assert '"remaining_steps": 9' in contents or '"remaining_steps":9' in contents
 
 
-def test_stop_review_preserves_explicit_uncertified_voluntary_failure_stop(tmp_path, monkeypatch):
+def test_stop_review_rejects_model_assessed_unrecoverable_and_keeps_executing(
+    tmp_path, monkeypatch
+):
     method, _, backend, _, owned = _compose(
         tmp_path,
         monkeypatch,
@@ -504,8 +506,8 @@ def test_stop_review_preserves_explicit_uncertified_voluntary_failure_stop(tmp_p
         lifecycle_resources._shutdown_resources(owned)
     assert result.validity is EpisodeValidity.VALID, result.error
     assert result.outcome is EpisodeOutcome.FAILURE
-    assert result.policy_steps == 1
+    assert result.policy_steps == 2
     verification = _evidence(result)["workflow"]["verifications"][0]["output"]
-    assert verification["verdict"] == "pass"
+    assert verification["verdict"] == "fail"
     assert verification["certified"] is False
     assert verification["details"]["robotics_stop"]["raw_verdict"] == "pass"

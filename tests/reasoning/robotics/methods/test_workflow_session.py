@@ -60,9 +60,10 @@ class _Backend(FakeBackend):
         super().close()
 
 
-def _interaction(*, success_after: int | None = None, horizon: int = 10):
+def _interaction(*, success_after: int | None = None, horizon: int = 10, initial_observation=None):
     backend = _Backend(
-        initial_observation=RobotObservation(state={"private_state": "hidden"}),
+        initial_observation=initial_observation
+        or RobotObservation(state={"private_state": "hidden"}),
         transitions=tuple(
             RobotTransition(
                 observation=RobotObservation(state={"private_step": index}),
@@ -137,6 +138,7 @@ def _session(
     tool_ids=("vla_act", "finish", "review_history", "inspect_image"),
     session_type=WorkflowEpisodeSession,
     memory=None,
+    arm_names=(),
 ):
     adapter = _Adapter()
     session = session_type(
@@ -151,6 +153,7 @@ def _session(
         quarantine=lambda _error: None,
         tool_ids=tool_ids,
         memory=memory,
+        arm_names=arm_names,
     )
     return session, adapter
 
@@ -287,6 +290,65 @@ def test_stages_share_reset_state_history_and_do_not_fabricate_failure(monkeypat
         assert f"Stage {stage}: public predecessor result" in messages
         assert "keep-this-private" not in messages
         assert "private_step" not in messages
+
+
+def test_readonly_stage_receives_specialized_recovery_schema_without_tool_grants():
+    interaction, _backend = _interaction(
+        initial_observation=RobotObservation(
+            state={"robot0_eef_pos": [0.0, 0.0, 0.2], "robot0_eef_quat": [0.0, 0.0, 0.0, 1.0]}
+        )
+    )
+    session, _adapter = _session(tool_ids=("control_arm", "finish"), arm_names=("left", "right"))
+    generation = _Generation([("Plan only; no motion.", ())])
+    stages = _Stages(session, generation, [("reviser", ())])
+    with session.episode(interaction) as episode:
+        stages.run(episode)
+    request = generation.requests[0]
+    assert not request.tools
+    initial = stages.results[0].initial_observation
+    reference = json.loads(initial.split("before submitting it:\n", 1)[1])
+    assert reference == [
+        next(s for s in session.tool_specs() if s.tool_id == "control_arm").to_openai_tool()
+    ]
+    targets = reference[0]["function"]["parameters"]["properties"]["targets"]
+    assert targets["required"] == ["left", "right"]
+    assert interaction.policy_steps == 0
+
+
+def test_public_stage_history_is_bounded_and_keeps_claims_out_of_execution_facts():
+    interaction, _backend = _interaction(horizon=40)
+    session, _adapter = _session(budget=60)
+    claim = "I certainly put the cup away. " * 100
+    generation = _Generation(
+        [_call("vla_act", instruction="put the cup away", max_actions=1) for _ in range(15)]
+        + [_call("finish", status="success", summary=claim), ("Unverified diagnosis.", ())]
+    )
+    stages = _Stages(
+        session,
+        generation,
+        [("execute", ("vla_act", "finish")), ("review", ())],
+        stage_turns=20,
+    )
+    with session.episode(interaction) as episode:
+        stages.run(episode)
+        history = episode._history.snapshot()
+        history["execution_facts"].clear()
+        assert len(episode._history.snapshot()["execution_facts"]) == 12
+    initial = stages.results[1].initial_observation
+    prefix = initial.index('{"execution_facts"')
+    history = json.JSONDecoder().raw_decode(initial[prefix:])[0]
+    facts = history["execution_facts"]
+    assert len(facts) == 12
+    assert [fact["policy_steps_after"] for fact in facts] == list(range(4, 16))
+    assert all(fact["tool_id"] == "vla_act" for fact in facts)
+    assert "certainly" not in json.dumps(facts)
+    assert "private_step" not in initial
+    assert "keep-this-private" not in initial
+    report = history["model_reports"][0]
+    assert report["text"] == claim[:2000]
+    assert report["truncated"] is True
+    assert report["unverified"] is True
+    assert interaction.success is None
 
 
 @pytest.mark.parametrize("tool", ["vla_act", "finish", "review_history", "inspect_image"])

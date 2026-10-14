@@ -1,16 +1,19 @@
 """Adjudicate explicit robot stop reviews against controller-owned facts.
 
 The native AgentVerifier still owns model execution and JSON normalization.
-This opt-in adapter owns only the domain meaning of a stop recommendation;
-ordinary verifier passes and the shared Workflow executor remain unchanged.
+This opt-in adapter checks stop recommendations and passes diagnosis to the next
+Workflow role with controller facts separated from unverified model hypotheses.
+Ordinary verifier passes and the shared Workflow executor remain unchanged.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from alphaapollo.reasoning._immutable import _thaw_json
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
     VerificationRequest,
@@ -65,8 +68,8 @@ class RoboticsStopVerifier(Verifier):
 
     ``read_state`` is supplied by the bound episode session. This adapter does
     not read state from a candidate, request metadata, or the model's details.
-    An unrecoverable-scene recommendation remains a fallible model judgment;
-    the controller alone decides benchmark success.
+    Model-only reasons cannot stop the episode. The controller alone decides
+    benchmark success and whether the physical action budget is exhausted.
     """
 
     def __init__(
@@ -105,7 +108,24 @@ class RoboticsStopVerifier(Verifier):
         result = replace(
             raw,
             verdict=verdict,
-            feedback=feedback,
+            feedback=json.dumps(
+                {
+                    "controller_check": {
+                        "verdict": verdict,
+                        "reason": reason,
+                        "message": feedback,
+                    },
+                    "controller_facts": state.to_dict(),
+                    "model_hypotheses": {
+                        "unverified": True,
+                        "verdict": raw.verdict,
+                        "feedback": raw.feedback,
+                        "details": _thaw_json(raw.details),
+                    },
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
             details={
                 **raw.details,
                 "robotics_stop": {
@@ -126,12 +146,24 @@ class RoboticsStopVerifier(Verifier):
 
 def _adjudicate(result: VerificationResult, state: StopReviewState) -> tuple[str, str, str]:
     if result.verdict != "pass":
-        return result.verdict, result.feedback, "not_a_stop_recommendation"
+        return (
+            result.verdict,
+            "No stop recommendation was accepted; continue diagnosis and revision while "
+            "the controller permits another phase.",
+            "not_a_stop_recommendation",
+        )
     reason = result.details.get("stop_reason")
+    if isinstance(reason, str) and reason in {"unrecoverable", "low_gain"}:
+        return (
+            "fail",
+            "Model-only early stopping is disabled. Treat the diagnosis as an unverified "
+            "hypothesis and propose an executable correction; only controller-confirmed "
+            "success or exhaustion of the physical action budget justifies a stop.",
+            "model_only_stop_disabled",
+        )
     if not isinstance(reason, str) or reason not in {
         "completed",
         "budget_exhausted",
-        "unrecoverable",
         "continue",
     }:
         return (
@@ -153,7 +185,11 @@ def _adjudicate(result: VerificationResult, state: StopReviewState) -> tuple[str
                 "execution summary do not establish success; another bounded phase is warranted.",
                 "completion_not_confirmed",
             )
-        return result.verdict, result.feedback, "controller_confirmed_completion"
+        return (
+            "pass",
+            "The controller has confirmed task success.",
+            "controller_confirmed_completion",
+        )
     if reason == "budget_exhausted":
         if result.details.get("budget_kind") != "policy_steps":
             return (
@@ -170,14 +206,9 @@ def _adjudicate(result: VerificationResult, state: StopReviewState) -> tuple[str
                 "exhausted; continue with another bounded phase.",
                 "policy_budget_not_exhausted",
             )
-        return result.verdict, result.feedback, "controller_confirmed_policy_budget"
-    for field in ("observed_evidence", "why_no_useful_next_action"):
-        value = result.details.get(field)
-        if not isinstance(value, str) or not value.strip():
-            return (
-                "inconclusive",
-                f"An unrecoverable stop requires nonempty details.{field}; "
-                "the current review does not establish a reason to stop.",
-                "incomplete_unrecoverable_reason",
-            )
-    return result.verdict, result.feedback, "model_assessed_unrecoverable"
+        return (
+            "pass",
+            "The controller has confirmed exhaustion of the physical policy-step budget.",
+            "controller_confirmed_policy_budget",
+        )
+    raise AssertionError("recognized stop reason was not adjudicated")

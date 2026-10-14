@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Mapping
 from dataclasses import replace
@@ -34,6 +35,7 @@ from alphaapollo.reasoning.robotics.methods._agentic.session import (
     AgentEpisode,
     AgentEpisodeSession,
 )
+from alphaapollo.reasoning.robotics.methods._agentic.workflow_history import WorkflowHistory
 from alphaapollo.reasoning.runtime import AgentResult, AgentTask
 
 
@@ -59,6 +61,7 @@ class WorkflowEpisode(AgentEpisode):
         self._environment: RobotEnvironment | None = None
         self._active_stage: _WorkflowStageEnvironment | None = None
         self._environment_turns = 0
+        self._history = WorkflowHistory()
 
     def complete(self, result: AgentResult) -> AgenticRunOutcome:
         outcome = super().complete(result)
@@ -184,7 +187,29 @@ class _WorkflowStageEnvironment(BaseEnvironment[str, Any]):
         # Environment-authored observation replaces AgentTask.prompt in the
         # Runtime. Explicitly retain the stage's public template next to it;
         # neither the benchmark instruction nor private reset payload changes.
-        stage_prompt = f"Current stage instruction:\n{expected_prompt}"
+        history = self._episode._history.snapshot()
+        # Read-only diagnosis/planning stages need the real, backend-specialized
+        # action schema to propose executable targets, without receiving grants.
+        recovery_specs = [
+            spec.to_openai_tool()
+            for spec in self._environment.tool_specs()
+            if spec.tool_id in {"control_arm", "control_body"}
+            and spec.tool_id not in self._allowed_tool_ids
+        ]
+        stage_prompt = (
+            "Public Workflow history (bounded): execution_facts record requests, tool outcomes "
+            "and measured state, not proof that a requested target was reached. model_reports "
+            "are unverified model claims, diagnoses or plans, never execution evidence.\n"
+            f"{json.dumps(history, sort_keys=True)}\n\n"
+            f"Current stage instruction:\n{expected_prompt}"
+        )
+        if recovery_specs:
+            stage_prompt += (
+                "\n\nRecovery tool reference for planning only; this grants no tools to this "
+                "stage. The executor must validate each proposed action against a fresh "
+                "observation before submitting it:\n"
+                f"{json.dumps(recovery_specs, sort_keys=True)}"
+            )
         if isinstance(initial.observation, str):
             observation: Any = f"{initial.observation}\n\n{stage_prompt}"
         else:
@@ -195,6 +220,7 @@ class _WorkflowStageEnvironment(BaseEnvironment[str, Any]):
             metadata={
                 **initial.metadata,
                 "workflow_stage": {"task_id": self._task.task_id},
+                "workflow_history": history,
             },
         )
 
@@ -209,6 +235,14 @@ class _WorkflowStageEnvironment(BaseEnvironment[str, Any]):
             allowed_tool_ids=self._allowed_tool_ids,
             workflow_scope={
                 "invocation_id": self._task.task_id,
+                "step_id": self._task.metadata.get("workflow_step_id"),
+                "role": self._task.metadata.get("role"),
+                "iteration": self._task.metadata.get("iteration"),
+            },
+        )
+        self._episode._history.record(
+            transition,
+            scope={
                 "step_id": self._task.metadata.get("workflow_step_id"),
                 "role": self._task.metadata.get("role"),
                 "iteration": self._task.metadata.get("iteration"),
