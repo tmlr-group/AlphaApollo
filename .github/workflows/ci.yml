@@ -1,10 +1,11 @@
 name: Architecture foundation
 
 on:
+  workflow_dispatch:
   push:
-    branches: [main, refactor/architecture-vnext]
+    branches: [main, refactor/architecture-vnext, demo/robotics]
   pull_request:
-    branches: [main, refactor/architecture-vnext]
+    branches: [main, refactor/architecture-vnext, demo/robotics]
 
 permissions:
   contents: read
@@ -18,21 +19,45 @@ jobs:
         python-version: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@v4
-      - name: Verify pinned verl submodule
+      - name: Verify pinned OpenPI server source
         if: matrix.python-version == '3.10'
+        env:
+          GIT_LFS_SKIP_SMUDGE: "1"
         run: |
-          git submodule update --init --depth 1 third_party/verl
-          test "$(git -C third_party/verl rev-parse HEAD)" = "74cebc50d424d91a0de967291cf070907c05a47b"
+          git submodule update --init --depth 1 third_party/openpi
+          test "$(git -C third_party/openpi rev-parse HEAD)" = "15a9616a00943ada6c20a0f158e3adb39df2ccac"
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install -e ".[dev]"
-      - run: ruff check alphaapollo tests
-      - run: ruff format --check alphaapollo tests
-      - run: python -m pytest -q
+      - run: python -m pip install -e ".[dev,bio]"
+      - name: Install the pinned lightweight evaluation harness
+        run: |
+          git submodule update --init --depth 1 third_party/vla-evaluation-harness
+          python -m pip install -e third_party/vla-evaluation-harness
+          python - <<'PYTHON'
+          from alphaapollo.common.execution.robotics.backends.harness import resolve
+
+          resolve("vla_eval.benchmarks.robocasa365.benchmark", "RoboCasa365Benchmark")
+          PYTHON
+      - run: python -m pip check
+      - run: ruff check alphaapollo requirements tests
+      - run: ruff format --check alphaapollo requirements tests
+      - run: python -m pytest -q -ra --ignore=tests/learning tests
       - run: python -m alphaapollo._schema_export
-      - run: python -m compileall -q alphaapollo tests
+      - run: python -m compileall -q alphaapollo requirements tests
+      - name: Verify the pinned lightweight OpenPI client after the common suite
+        if: matrix.python-version == '3.10'
+        run: |
+          python -m pip install -e third_party/openpi/packages/openpi-client
+          python -c "from openpi_client import image_tools, websocket_client_policy"
+          python -m pytest -q \
+            tests/common/generation/vla/test_openpi.py \
+            tests/common/generation/vla/test_libero_openpi.py \
+            -k "call_site_contract_matches_the_pinned_real_client or call_site_contract_matches_the_pinned_real_image_tools"
 
   torch-contract:
     runs-on: ubuntu-latest
@@ -40,31 +65,55 @@ jobs:
       - uses: actions/checkout@v4
       - name: Initialize the pinned verl contract dependency
         run: |
-          git submodule update --init --depth 1 third_party/verl
-          test "$(git -C third_party/verl rev-parse HEAD)" = "74cebc50d424d91a0de967291cf070907c05a47b"
+          git submodule update --init --recursive --depth 1 third_party/verl
+          test "$(git -C third_party/verl rev-parse HEAD)" = "1876b06d0a3e4e71e06230be10af14492ca8a75b"
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: "3.12"
       - run: python -m pip install --upgrade pip
       - name: Install CPU torch and contract test dependencies
         run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-          python -m pip install -e ".[learning,test]" packaging
+          # SPIN comes from verl's recipe gitlink; the trainer and pretraining
+          # registry import these optional packages even for CPU contracts.
+          python -m pip install -e ".[learning,test]" -e third_party/verl \
+            fastapi==0.142.2 cachetools==7.2.0 megatron-core==0.18.0 triton==3.8.0
+          python -m pip check
       - name: Exercise Generation-to-Learning tensor and runtime contracts
         run: |
           python -c "import torch; print(torch.__version__)"
+          # Probe the registry in a fresh interpreter: an earlier optional engine
+          # import can otherwise leave partially imported Megatron modules cached.
+          python -c "from alphaapollo.learning.off_policy.pretrain.archs import ARCHS; print(tuple(ARCHS.names()))"
           PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" \
             python -c "from verl.protocol import DataProto; print(DataProto.__name__)"
-          PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" python -m pytest -q \
+          PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" python -m pytest -q -ra \
             tests/common/generation/test_base.py \
             tests/common/generation/test_openai_compatible.py \
             tests/common/generation/test_review_hardening.py \
             tests/common/generation/test_verl_llm_server.py \
-            tests/learning/test_dataproto_adapter.py \
-            tests/learning/test_real_verl_dataproto.py \
-            tests/learning/test_rollout_response_bridge.py \
-            tests/learning/test_rollout_tensors.py \
-            tests/learning/on_policy/test_runtime_contract.py
+            tests/learning
+
+  robotics-boundary:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -e ".[dev,data-parquet]"
+      - name: Confirm harness-only simulator boundary
+        run: |
+          test ! -e third_party/libero
+          test ! -e third_party/liberopro
+          git submodule update --init --depth 1 third_party/vla-evaluation-harness
+          python -m pytest -q \
+            tests/common/execution/robotics/test_containers.py \
+            tests/common/execution/robotics/test_sources.py \
+            tests/data_preprocess/robotics/test_prepare_libero.py \
+            tests/data_preprocess/robotics/test_prepare_liberopro.py \
+            tests/installation/test_robotics_install.py \
+            tests/installation/test_robotics_verify.py
 
   wheel:
     runs-on: ubuntu-latest
@@ -83,6 +132,17 @@ jobs:
           from importlib.resources import files
 
           from alphaapollo._schema_export import SCHEMA_OWNERS
+          from alphaapollo.common.execution.robotics.backends.libero.runtime import (
+              LIBERO_SUITES,
+              LIBEROPRO_SUITES,
+          )
+          from alphaapollo.data_preprocess.robotics._prepare_libero.catalog import (
+              libero_rows,
+              liberopro_task_names,
+          )
+
+          assert sum(len(libero_rows(suite)[0]) for suite in LIBERO_SUITES) == 130
+          assert sum(len(liberopro_task_names(suite)[0]) for suite in LIBEROPRO_SUITES) == 160
 
           for owner in SCHEMA_OWNERS:
               expected = {f"{name}.json" for name in owner.models}

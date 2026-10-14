@@ -21,6 +21,7 @@ from typing import Any
 
 from alphaapollo.reasoning.runtime.external.agents import (
     ClaudeCodeSession,
+    CodexAppServerSession,
     CodexSession,
     CodexViaPiSession,
     FakeExternalSession,
@@ -35,6 +36,7 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentSe
 __all__ = [
     "ClaudeCodeSession",
     "CodexSession",
+    "CodexAppServerSession",
     "CodexViaPiSession",
     "FakeExternalSession",
     "PiSession",
@@ -42,11 +44,13 @@ __all__ = [
     "available_agents",
     "normalize_mcp_servers",
     "session_factory",
+    "session_defaults",
 ]
 
 _AGENTS: dict[str, type[Any]] = {
     "claude_code": ClaudeCodeSession,
     "codex": CodexSession,
+    "codex_app_server": CodexAppServerSession,
     "codex_via_pi": CodexViaPiSession,
     "pi": PiSession,
     "fake": FakeExternalSession,
@@ -57,6 +61,14 @@ def available_agents() -> tuple[str, ...]:
     """Names accepted by :func:`session_factory`, in registration order."""
 
     return tuple(_AGENTS)
+
+
+def session_defaults(agent: str) -> dict[str, Any]:
+    """Return identity-relevant defaults owned by the registered Session."""
+
+    if agent not in _AGENTS:
+        raise ValueError(f"unknown external agent {agent!r}; available: {sorted(_AGENTS)}")
+    return dict(getattr(_AGENTS[agent], "CONFIG_DEFAULTS", {}))
 
 
 def session_factory(

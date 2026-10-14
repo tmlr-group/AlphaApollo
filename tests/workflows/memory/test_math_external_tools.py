@@ -364,7 +364,7 @@ def test_math_tools_feed_authoritative_results_into_existing_search(
             ]
         return CliRun("\n".join(json.dumps(row) for row in stream), "", 0, timed_out=False)
 
-    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.cli._spawn", spawn)
+    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.cli.host_cli_runner", spawn)
     (result,) = run_workflow(config)
     assert len(prompts) == 2
     assert prompt_timeouts == [expected_timeout]

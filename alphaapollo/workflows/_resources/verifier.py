@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Validate Verifier declarations and bind them to already constructed Runtimes."""
+
+"""Validate Verifiers and bind them to supplied Runtimes."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from alphaapollo.reasoning.verification import (
     create_custom_verifier,
     get_custom_verifier_factory,
 )
+from alphaapollo.workflows._resources import lifecycle as lifecycle_resources
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
@@ -39,14 +41,46 @@ from alphaapollo.workflows.config import (
     _thaw_json,
 )
 
-from .lifecycle import _shutdown_resources
-
 
 @dataclass(frozen=True, slots=True)
 class _AgentVerifierSpec:
     role: RoleConfig
     runtime_key: str
     config: AgentVerifierConfig
+
+
+def _validate_agent_verifier_role(role: RoleConfig) -> str:
+    where = f"agent verifier role {role.id!r}"
+    system_prompt = _non_empty_string(role.system_prompt, f"{where}.system_prompt")
+    if role.input_template is None or not role.input_template.strip():
+        raise ConfigError(f"{where}.input_template must be a non-empty string")
+    if role.output_format not in {"json", "verdict-line"}:
+        raise ConfigError(
+            f"{where}.output_format must be 'json' or 'verdict-line', got {role.output_format!r}"
+        )
+    return system_prompt
+
+
+def _validate_non_agent_verifier_role(role: RoleConfig, *, verifier_type: str) -> None:
+    """Reject AgentVerifier-only role fields for a non-agent Verifier."""
+
+    configured: list[str] = []
+    if role.system_prompt is not None:
+        configured.append("system_prompt")
+    if role.model is not None:
+        configured.append("model")
+    if role.input_template is not None:
+        configured.append("input_template")
+    if role.output_format is not None:
+        configured.append("output_format")
+    if role.tools:
+        configured.append("tools")
+    if configured:
+        raise ConfigError(
+            f"{verifier_type} verifier role {role.id!r} cannot configure "
+            "AgentVerifier-only fields: "
+            f"{configured}"
+        )
 
 
 def _validate_verifier_resource(name: str, resource: ResourceConfig, config: RunConfig) -> None:
@@ -118,91 +152,6 @@ def _validate_verifier_resource(name: str, resource: ResourceConfig, config: Run
         raise ConfigError(f"{where}.options.timeout_s must be finite and positive")
 
 
-def _resolve_verifier_specs(config: RunConfig) -> dict[str, _AgentVerifierSpec | None]:
-    """Resolve validated Verifier declarations and their compatible role bindings."""
-
-    roles = {role.id: role for role in config.workflow.roles}
-    by_target: dict[str, list[RoleConfig]] = {}
-    for step in config.workflow.steps:
-        if step.kind == "verifier":
-            role = roles[step.role]
-            by_target.setdefault(role.target, []).append(role)
-
-    resolved: dict[str, _AgentVerifierSpec | None] = {}
-    for target, target_roles in by_target.items():
-        resource = config.verifiers[target]
-        unique_roles = list(dict.fromkeys(target_roles))
-        first = unique_roles[0]
-        expected_signature = _verifier_role_signature(first)
-        for role in unique_roles[1:]:
-            if _verifier_role_signature(role) != expected_signature:
-                raise ConfigError(
-                    f"verifier target {target!r} is shared by conflicting role configurations"
-                )
-        if resource.type in {"custom", "lean4"}:
-            for role in unique_roles:
-                _validate_non_agent_verifier_role(role, verifier_type=resource.type)
-            resolved[target] = None
-            continue
-        system_prompt = _validate_agent_verifier_role(first)
-        options = _thaw_json(resource.options)
-        runtime_key = options["runtime"]
-        runtime_model = dict(config.runtimes[runtime_key].options)["model"]
-        try:
-            verifier_config = AgentVerifierConfig(
-                system_prompt=system_prompt,
-                input_template=first.input_template or "",
-                role=first.id,
-                model=first.model or runtime_model,
-                tools=first.tools,
-                output_format=first.output_format or "",
-            )
-        except (TypeError, ValueError) as exc:
-            raise ConfigError(
-                f"verifier role {first.id!r} cannot configure AgentVerifier: {exc}"
-            ) from exc
-        resolved[target] = _AgentVerifierSpec(
-            role=first,
-            runtime_key=runtime_key,
-            config=verifier_config,
-        )
-    return resolved
-
-
-def _validate_agent_verifier_role(role: RoleConfig) -> str:
-    where = f"agent verifier role {role.id!r}"
-    system_prompt = _non_empty_string(role.system_prompt, f"{where}.system_prompt")
-    if role.input_template is None or not role.input_template.strip():
-        raise ConfigError(f"{where}.input_template must be a non-empty string")
-    if role.output_format not in {"json", "verdict-line"}:
-        raise ConfigError(
-            f"{where}.output_format must be 'json' or 'verdict-line', got {role.output_format!r}"
-        )
-    return system_prompt
-
-
-def _validate_non_agent_verifier_role(role: RoleConfig, *, verifier_type: str) -> None:
-    """Reject AgentVerifier-only role fields for a non-agent Verifier."""
-
-    configured: list[str] = []
-    if role.system_prompt is not None:
-        configured.append("system_prompt")
-    if role.model is not None:
-        configured.append("model")
-    if role.input_template is not None:
-        configured.append("input_template")
-    if role.output_format is not None:
-        configured.append("output_format")
-    if role.tools:
-        configured.append("tools")
-    if configured:
-        raise ConfigError(
-            f"{verifier_type} verifier role {role.id!r} cannot configure "
-            "AgentVerifier-only fields: "
-            f"{configured}"
-        )
-
-
 def _verifier_role_signature(role: RoleConfig) -> tuple[object, ...]:
     return (
         role.id,
@@ -262,5 +211,54 @@ def _build_verifier(
         )
         return verifier, dependencies
     except BaseException:
-        _shutdown_resources(dependencies)
+        lifecycle_resources._shutdown_resources(dependencies)
         raise
+
+
+def _resolve_verifier_specs(config: RunConfig) -> dict[str, _AgentVerifierSpec | None]:
+    roles = {role.id: role for role in config.workflow.roles}
+    by_target: dict[str, list[RoleConfig]] = {}
+    for step in config.workflow.steps:
+        if step.kind == "verifier":
+            role = roles[step.role]
+            by_target.setdefault(role.target, []).append(role)
+
+    resolved: dict[str, _AgentVerifierSpec | None] = {}
+    for target, target_roles in by_target.items():
+        resource = config.verifiers[target]
+        unique_roles = list(dict.fromkeys(target_roles))
+        first = unique_roles[0]
+        expected_signature = _verifier_role_signature(first)
+        for role in unique_roles[1:]:
+            if _verifier_role_signature(role) != expected_signature:
+                raise ConfigError(
+                    f"verifier target {target!r} is shared by conflicting role configurations"
+                )
+        if resource.type in {"custom", "lean4"}:
+            for role in unique_roles:
+                _validate_non_agent_verifier_role(role, verifier_type=resource.type)
+            resolved[target] = None
+            continue
+        system_prompt = _validate_agent_verifier_role(first)
+        options = _thaw_json(resource.options)
+        runtime_key = options["runtime"]
+        runtime_model = dict(config.runtimes[runtime_key].options)["model"]
+        try:
+            verifier_config = AgentVerifierConfig(
+                system_prompt=system_prompt,
+                input_template=first.input_template or "",
+                role=first.id,
+                model=first.model or runtime_model,
+                tools=first.tools,
+                output_format=first.output_format or "",
+            )
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(
+                f"verifier role {first.id!r} cannot configure AgentVerifier: {exc}"
+            ) from exc
+        resolved[target] = _AgentVerifierSpec(
+            role=first,
+            runtime_key=runtime_key,
+            config=verifier_config,
+        )
+    return resolved

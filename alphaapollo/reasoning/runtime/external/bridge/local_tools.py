@@ -40,7 +40,6 @@ def build_tool_bridge(
         CgalSurfaceRemeshTool,
     )
     from alphaapollo.common.execution.tools.math import (
-        PYTHON_EXECUTE_SPEC,
         PYTHON_EXECUTE_TOOL_ID,
         REGINA_INSPECT_TOOL_ID,
         REGINA_PROPOSE_OR_APPLY_TOOL_ID,
@@ -61,13 +60,12 @@ def build_tool_bridge(
         if tool_id in PUBLIC_TOOL_IDS or tool_id == PYTHON_EXECUTE_TOOL_ID
     )
     if gateway_ids:
-        if PYTHON_EXECUTE_TOOL_ID in gateway_ids:
-            runtime = ExecutionRuntime(
-                catalog=ToolCatalog((*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC)),
-                additional_tools=(PythonExecuteTool(),),
-            )
-        else:
-            runtime = ExecutionRuntime()
+        runtime = ExecutionRuntime(
+            catalog=ToolCatalog(tuple(spec for spec in specs if spec.tool_id in gateway_ids)),
+            additional_tools=(PythonExecuteTool(),)
+            if PYTHON_EXECUTE_TOOL_ID in gateway_ids
+            else (),
+        )
         gateway = GatewayToolBridge(
             ToolGateway(runtime=runtime),
             allowed_tool_ids=gateway_ids,

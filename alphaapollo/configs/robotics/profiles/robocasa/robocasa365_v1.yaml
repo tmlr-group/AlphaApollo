@@ -1,0 +1,36 @@
+# RoboCasa365 official OpenPI protocol. One seed-7 environment per task,
+# consecutive unseeded resets, live sampled instructions, no settling,
+# five actions per policy query, and success checked after every action.
+# Each prepared row names a task and its official policy horizon.
+profile_id: robocasa365_v1
+authority_revision: 5a6beda9ff99da30b4e1b59320f6a32971d7c397
+benchmark: robocasa
+benchmark_revision: b4684e6ee37d377cc392e98302a6b916d588b415
+task_order_index: 0
+rollouts_per_task: 50
+numpy_seed: 7
+simulator_seed: 7
+simulator_seed_scope: task_environment
+camera_height: 256
+camera_width: 256
+settling_action: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+settling_steps: 0
+prediction_horizon: 50
+replan_steps: 5
+invalid_episode_retries: 0
+initial_state_selection: task_stream
+suites:
+  - name: atomic_seen
+    task_count: 18
+    policy_horizon: 1050
+    formal_score: true
+  - name: composite_seen
+    task_count: 16
+    policy_horizon: 4350
+    formal_score: true
+  - name: composite_unseen
+    task_count: 16
+    policy_horizon: 4350
+    formal_score: true
+
+success_metric: backend_task_success

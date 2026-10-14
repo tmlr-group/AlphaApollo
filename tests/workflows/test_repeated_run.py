@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import alphaapollo.workflows._resources.runtime as runtime_resources
 import alphaapollo.workflows.data as projection_module
 import alphaapollo.workflows.resources as workflow_resources
 import alphaapollo.workflows.scoring as cell_module
@@ -24,7 +25,6 @@ from alphaapollo.data_preprocess import read_records
 from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
@@ -39,6 +39,7 @@ from alphaapollo.workflows.records import (
     StepResult,
     WorkflowInput,
     WorkflowResult,
+    load_run_record,
 )
 from alphaapollo.workflows.report import _max_rounds, build_report, format_report_markdown
 from alphaapollo.workflows.run import run, run_batch
@@ -147,60 +148,30 @@ def test_repeated_run_does_not_require_private_scoring_data(tmp_path: Path) -> N
     assert summary["n_correct"] == 0
 
 
-def test_scoring_contract_fails_before_execution_for_unknown_grader(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.parametrize(
+    "grader_id,answer,message",
+    [
+        ("missing_grader", "2", "unknown grader_id"),
+        ("environment_success", "environment", "execution backend's success"),
+    ],
+)
+def test_scoring_rejects_unusable_graders_before_execution(
+    tmp_path, monkeypatch, grader_id, answer, message
+):
     raw = _mapping(tmp_path)
-    raw["scoring"] = {
-        "dataset_root": str(tmp_path),
-        "source_id": "private_data",
-        "version": "v1",
-    }
+    raw["scoring"] = {"dataset_root": str(tmp_path), "source_id": "private_data", "version": "v1"}
     task = SimpleNamespace(
         task_uid="p",
         statement="problem",
-        answer="2",
+        answer=answer,
         extra={},
         source_uri="local",
-        grader_id="missing_grader",
+        grader_id=grader_id,
     )
     monkeypatch.setattr(projection_module, "read_prepared", lambda *_args: [task])
-
-    with pytest.raises(ConfigError, match="unknown grader_id"):
+    with pytest.raises(ConfigError, match=message):
         projection_module.align_public_inputs_with_private_gold(
-            parse_run_config(raw),
-            [WorkflowInput("p", "problem")],
-        )
-
-
-def test_scoring_contract_fails_before_execution_for_an_environment_graded_id(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # ``environment_success`` resolves, so the old ``get_grader`` probe passed
-    # and the refusal surfaced once per cell inside the scorer's per-cell
-    # ``except Exception`` -- an hour of matrix for a config error (#256).
-    raw = _mapping(tmp_path)
-    raw["scoring"] = {
-        "dataset_root": str(tmp_path),
-        "source_id": "private_data",
-        "version": "v1",
-    }
-    task = SimpleNamespace(
-        task_uid="p",
-        statement="problem",
-        answer="environment",
-        extra={},
-        source_uri="local",
-        grader_id="environment_success",
-    )
-    monkeypatch.setattr(projection_module, "read_prepared", lambda *_args: [task])
-
-    with pytest.raises(ConfigError, match="execution backend's success"):
-        projection_module.align_public_inputs_with_private_gold(
-            parse_run_config(raw),
-            [WorkflowInput("p", "problem")],
+            parse_run_config(raw), [WorkflowInput("p", "problem")]
         )
 
 
@@ -217,7 +188,7 @@ def test_canonical_batch_preserves_result_and_trajectory_metrics_contract(
     assert record.completion_tokens > 0
     result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
     result = json.loads(result_path.read_text(encoding="utf-8"))
-    assert result["result_schema_version"] == 5
+    assert result["result_schema_version"] == 8
     assert result["trajectory_schema_version"] == TRAJECTORY_SCHEMA_VERSION
     assert result["metrics_reducer_version"] == METRICS_REDUCER_VERSION
     assert result["metrics_evidence_status"] == "complete"
@@ -238,6 +209,62 @@ def test_canonical_batch_preserves_result_and_trajectory_metrics_contract(
 
     resumed = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])
     assert resumed[0].resumed is True
+
+
+@pytest.mark.parametrize("schema_version", [5, 7, 8])
+def test_record_readers_preserve_official_verification_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, schema_version: int
+) -> None:
+    config = parse_run_config(_mapping(tmp_path))
+    run_batch(config, workdir=tmp_path / "run", problems=[_problem()])
+    result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+    evidence = {"benchmark": "horizon_math", "score": 12, "valid": True}
+    # Construct historical rows for both independently versioned branches.
+    result.update(
+        result_schema_version=schema_version, verification=evidence, rounds=1, verdict="pass"
+    )
+    result_path.write_text(json.dumps(result), encoding="utf-8")
+
+    def unexpected_model(*args, **kwargs):
+        pytest.fail("a compatible record with verification evidence must resume")
+
+    monkeypatch.setattr(runtime_resources, "_build_runtime", unexpected_model)
+    resumed = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])[0]
+    loaded = load_run_record(
+        result_path,
+        problem_id=result["problem_id"],
+        identity_digest=result["config_digest"],
+        fingerprint=result["problem_fingerprint"],
+    )
+
+    assert loaded is not None
+    assert resumed.resumed and loaded.resumed
+    assert resumed.verification == loaded.verification == evidence
+    assert resumed.to_json()["verification"] == evidence
+    report = build_report([resumed], model="fake", config_digest="test", seed_base=0, k=1)
+    assert report["official_summary"]["no_tool/horizon_math/p"]["best_score"] == 12
+
+
+@pytest.mark.parametrize("schema_version", [4, 5, 6, 7])
+def test_historical_verifier_rows_without_selected_evidence_keep_scores_unknown(
+    tmp_path: Path, schema_version: int
+) -> None:
+    config = parse_run_config(_mapping(tmp_path))
+    run_batch(config, workdir=tmp_path / "run", problems=[_problem()])
+    result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+    result.update(result_schema_version=schema_version, rounds=1)
+    result.pop("verification", None)
+    result_path.write_text(json.dumps(result), encoding="utf-8")
+
+    resumed = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])[0]
+
+    assert resumed.resumed is True
+    assert resumed.verification is None
+    report = build_report([resumed], model="fake", config_digest="test", seed_base=0, k=1)
+    assert "official_verification" not in report
+    assert "official_summary" not in report
 
 
 def test_fresh_batch_returns_partial_usage_evidence_in_memory(
@@ -957,18 +984,7 @@ def test_a_cut_off_reply_is_recorded_as_cut_off_without_changing_its_score(
     assert clipped.termination_reason == clean.termination_reason
     assert clipped.verdict == clean.verdict
 
-
-def test_the_report_counts_a_cut_off_reply_apart_from_every_other_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A clipped reply is the one column a reader fixes by raising a number."""
-
-    _clip_every_reply(monkeypatch)
-    config = parse_run_config(_mapping(tmp_path))
-    task = ScoredTask(id="p", problem="1+1?", gold_answer="2")
-
-    records = run_batch(config, workdir=tmp_path / "run", problems=[task])
-    report = build_report(records, model="offline", config_digest="d", seed_base=0, k=1)
+    report = build_report([clipped], model="offline", config_digest="d", seed_base=0, k=1)
     summary = report["conditions"]["no_tool"]
 
     assert summary["n_truncated_runs"] == 1
@@ -1037,6 +1053,28 @@ def test_a_pre_bump_result_ledger_is_rerun_rather_than_resumed(
     assert json.loads(result_path.read_text(encoding="utf-8"))["correct"] is None
 
 
+def _ensemble_outcome(outputs, selected, *, step_id="solve", role="solver"):
+    return WorkflowResult(
+        input_id="vote",
+        workflow_name="ensemble",
+        steps=tuple(
+            StepResult(
+                input_id="vote",
+                step_id=step_id,
+                role=role,
+                iteration=1,
+                branch_index=index,
+                output=output,
+            )
+            for index, output in enumerate(outputs)
+        ),
+        output=selected,
+        selected_step_id=step_id,
+        selected_branch_index=outputs.index(selected),
+        status="completed",
+    )
+
+
 def test_exact_text_vote_keeps_grouping_branches_with_no_extractable_answer() -> None:
     """The vote audit mirrors ``selection._output_key``, not scoring's rule.
 
@@ -1053,25 +1091,7 @@ def test_exact_text_vote_keeps_grouping_branches_with_no_extractable_answer() ->
         AgentResult(task_id="branch-2", final_text="  "),
     )
     selected = select_result(outputs, strategy="majority_vote", selection_key="exact_text")
-    outcome = WorkflowResult(
-        input_id="vote",
-        workflow_name="ensemble",
-        steps=tuple(
-            StepResult(
-                input_id="vote",
-                step_id="solve",
-                role="solver",
-                iteration=1,
-                branch_index=index,
-                output=output,
-            )
-            for index, output in enumerate(outputs)
-        ),
-        output=selected,
-        selected_step_id="solve",
-        selected_branch_index=outputs.index(selected),
-        status="completed",
-    )
+    outcome = _ensemble_outcome(outputs, selected)
 
     vote = cell_module._ensemble_vote(
         outcome,
@@ -1093,25 +1113,7 @@ def test_eval_declared_answer_vote_groups_equivalent_answers_and_abstains_empty(
         AgentResult(task_id="branch-1", final_text=r"Reasoning B. \boxed{\frac{84}{2}}"),
         AgentResult(task_id="branch-2", final_text="  "),
     )
-    outcome = WorkflowResult(
-        input_id="vote",
-        workflow_name="ensemble",
-        steps=tuple(
-            StepResult(
-                input_id="vote",
-                step_id="solve",
-                role="solver",
-                iteration=1,
-                branch_index=index,
-                output=output,
-            )
-            for index, output in enumerate(outputs)
-        ),
-        output=outputs[0],
-        selected_step_id="solve",
-        selected_branch_index=0,
-        status="completed",
-    )
+    outcome = _ensemble_outcome(outputs, outputs[0])
 
     vote = cell_module._ensemble_vote(
         outcome,
@@ -1135,25 +1137,7 @@ def test_terminal_verifier_vote_audit_matches_candidate_selection() -> None:
         strategy="majority_vote",
         selection_key="declared_answer",
     )
-    outcome = WorkflowResult(
-        input_id="verifier-vote",
-        workflow_name="ensemble",
-        steps=tuple(
-            StepResult(
-                input_id="verifier-vote",
-                step_id="verify",
-                role="verifier",
-                iteration=1,
-                branch_index=index,
-                output=output,
-            )
-            for index, output in enumerate(outputs)
-        ),
-        output=selected,
-        selected_step_id="verify",
-        selected_branch_index=outputs.index(selected),
-        status="completed",
-    )
+    outcome = _ensemble_outcome(outputs, selected, step_id="verify", role="verifier")
 
     vote = cell_module._ensemble_vote(
         outcome,

@@ -3,22 +3,47 @@
 `.agents/skills/write-clear-code/references/patterns.md` states the three rules
 that make the pattern work: the facade holds only re-exports, the implementations
 live in a sibling `_<facade>` package, and the split is recorded in the owning
-package's README module map. The per-facade `test_*_layout.py` files assert that
-individual public names are the split implementations; this file asserts the
-property that makes those names trustworthy — nothing else can be defined in a
-facade, so no public name can quietly become a second implementation.
+package's README module map. Identity checks here and beside domain tests pin
+canonical implementations. Static guards cover thin facades; fresh-interpreter
+checks cover lazy VLA exports.
 """
 
 from __future__ import annotations
 
 import ast
 import importlib
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from alphaapollo.common.execution._workspace.export import WorkspaceExporter as SplitExporter
+from alphaapollo.common.execution._workspace.lease import WorkspaceLease as SplitLease
+from alphaapollo.common.execution._workspace.snapshot import (
+    WorkspaceSnapshotter as SplitSnapshotter,
+)
+from alphaapollo.common.execution._workspace.store import ArtifactStore as SplitArtifactStore
+from alphaapollo.common.execution._workspace.store import (
+    InMemoryArtifactStore as SplitInMemoryArtifactStore,
+)
+from alphaapollo.common.execution._workspace.verifier import (
+    VerifierWorkspace as SplitVerifierWorkspace,
+)
+from alphaapollo.common.execution.workspace import (
+    ArtifactStore,
+    InMemoryArtifactStore,
+    VerifierWorkspace,
+    WorkspaceExporter,
+    WorkspaceLease,
+    WorkspaceSnapshotter,
+)
+
 _COMMON_ROOT = Path(__file__).resolve().parents[2] / "alphaapollo" / "common"
+
+
 _README = _COMMON_ROOT / "README.md"
+
 
 _FACADES = (
     "environment/default/environment.py",
@@ -94,3 +119,64 @@ def test_facade_implementations_live_in_a_private_sibling_package(relative: str)
 @pytest.mark.parametrize("relative", _FACADES)
 def test_facade_is_recorded_in_the_common_module_map(relative: str) -> None:
     assert relative in _README.read_text(encoding="utf-8")
+
+
+def test_star_import_preserves_all_public_object_identities(tmp_path: Path) -> None:
+    # Use a fresh interpreter: other tests may already have resolved the facade.
+    script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import alphaapollo.common.generation.vla as vla
+from alphaapollo.common.generation.vla import PublicVLAAdapter
+assert PublicVLAAdapter.__module__ == 'alphaapollo.common.generation.vla.base'
+assert 'numpy' not in sys.modules
+assert 'alphaapollo.reasoning' not in sys.modules
+assert 'alphaapollo.common.generation.vla.adapters' not in sys.modules
+assert set(vla.__all__) <= set(dir(vla))
+from alphaapollo.common.generation.vla import *
+from alphaapollo.common.generation.vla import adapters, base, openpi, result
+expected = {name: getattr(adapters, name) for name in adapters.__all__}
+expected.update(
+    VLAPolicy=base.VLAPolicy,
+    PublicVLAAdapter=base.PublicVLAAdapter,
+    OpenPIClientPolicy=openpi.OpenPIClientPolicy,
+    VLAResult=result.VLAResult,
+)
+assert set(vla.__all__) == set(expected)
+for name, implementation in expected.items():
+    assert globals()[name] is implementation, name
+    assert getattr(vla, name) is implementation, name
+    assert vars(vla)[name] is implementation, name
+assert not hasattr(vla, 'unknown_export')
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[2])],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_openpi_alias_and_benchmark_adapters_use_public_contract() -> None:
+    from alphaapollo.common.generation.vla import (
+        LiberoOpenPIAdapter,
+        PublicVLAAdapter,
+        RoboCasaOpenPIAdapter,
+    )
+    from alphaapollo.common.generation.vla.adapters._openpi import OpenPIAdapterProtocol
+
+    assert OpenPIAdapterProtocol is PublicVLAAdapter
+    assert issubclass(LiberoOpenPIAdapter, PublicVLAAdapter)
+    assert issubclass(RoboCasaOpenPIAdapter, PublicVLAAdapter)
+
+
+def test_workspace_facade_reexports_split_implementations() -> None:
+    assert ArtifactStore is SplitArtifactStore
+    assert InMemoryArtifactStore is SplitInMemoryArtifactStore
+    assert WorkspaceLease is SplitLease
+    assert WorkspaceSnapshotter is SplitSnapshotter
+    assert WorkspaceExporter is SplitExporter
+    assert VerifierWorkspace is SplitVerifierWorkspace

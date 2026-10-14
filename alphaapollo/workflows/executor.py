@@ -63,6 +63,7 @@ class _ExecutionSlot:
     executions: int = 0
     output: WorkflowStepOutput | None = None
     completed: bool = False
+    stopped_early: bool = False
 
     @property
     def key(self) -> tuple[int, int]:
@@ -84,6 +85,16 @@ class WorkflowExecutor:
     target.  Each group is sent through exactly one ``run_batch`` or
     ``verify_batch`` call, and the returned positions are matched back without
     sorting.  Workflow input order is restored when results are assembled.
+
+    ``stop_condition`` allows an external lifecycle owner to stop a single
+    input after a node has been recorded. It requires a single replica, either
+    a plan without an ensemble or an explicit ``branch_index``. The result retains
+    the last real output and its step id; its status is ``incomplete`` unless the
+    configured output node was reached. Callback exceptions propagate.
+
+    ``branch_index`` executes only that replica with its original identity and
+    returns its actual output, including abstentions. The caller owns selection
+    across independently executed replicas. Omit it for normal batched selection.
     """
 
     def __init__(
@@ -93,13 +104,27 @@ class WorkflowExecutor:
         verifiers: Mapping[str, Verifier],
         memory: WorkflowMemorySession | None = None,
         step_observer: Callable[[StepResult], None] | None = None,
+        *,
+        stop_condition: Callable[[], bool] | None = None,
+        branch_index: int | None = None,
     ) -> None:
         if not isinstance(workflow, Workflow):
             raise TypeError("workflow must be a Workflow")
+        if stop_condition is not None:
+            if not callable(stop_condition):
+                raise TypeError("stop_condition must be callable")
+            if workflow.config.ensemble is not None and branch_index is None:
+                raise ValueError("stop_condition does not support Workflow ensembles")
+        if branch_index is not None and (
+            type(branch_index) is not int or not 0 <= branch_index < workflow.ensemble_replicas
+        ):
+            raise ValueError("branch_index must select an existing Workflow replica")
         self.workflow = workflow
         self._runtimes = _validate_registry(runtimes, "runtimes", "run_batch")
         self._verifiers = _validate_registry(verifiers, "verifiers", "verify_batch")
         self._memory = memory
+        self._stop_condition = stop_condition
+        self._branch_index = branch_index
         if step_observer is not None and not callable(step_observer):
             raise TypeError("step_observer must be callable when provided")
         self._step_observer = step_observer
@@ -118,6 +143,8 @@ class WorkflowExecutor:
         materialized = _coerce_inputs(inputs)
         if not materialized:
             return []
+        if self._stop_condition is not None and len(materialized) != 1:
+            raise ValueError("stop_condition requires a single Workflow input")
         _validate_unique_input_ids(materialized)
         all_slots = tuple(
             _ExecutionSlot(
@@ -127,7 +154,11 @@ class WorkflowExecutor:
                 current_step=self.workflow.entry_step,
             )
             for input_index, workflow_input in enumerate(materialized)
-            for branch_index in range(self.workflow.ensemble_replicas)
+            for branch_index in (
+                range(self.workflow.ensemble_replicas)
+                if self._branch_index is None
+                else (self._branch_index,)
+            )
         )
         if self._memory is not None:
             for slot in all_slots:
@@ -501,7 +532,9 @@ class WorkflowExecutor:
                 output=output,
             )
 
-        if step.output:
+        stopped = self._stop_condition is not None and self._stop_condition()
+        if step.output or stopped:
+            slot.stopped_early = stopped and not step.output
             slot.output = output
             slot.completed = True
             return
@@ -572,11 +605,9 @@ class WorkflowExecutor:
             selected_branch: int | None = None
             selected_step_id: str | None = None
             if outputs:
-                strategy = (
-                    self.workflow.config.ensemble.strategy
-                    if self.workflow.config.ensemble is not None
-                    else "first"
-                )
+                strategy = "first"
+                if self._branch_index is None and self.workflow.config.ensemble is not None:
+                    strategy = self.workflow.config.ensemble.strategy
                 selection_key = (
                     self.workflow.config.ensemble.selection_key
                     if self.workflow.config.ensemble is not None
@@ -600,7 +631,9 @@ class WorkflowExecutor:
                     selected,
                 )
             steps = tuple(step for slot in slots for step in slot.history)
-            completed = len(outputs) == len(slots)
+            # Math memory may finish before the configured output node. An external
+            # Episode stop retains its last output but does not complete the graph.
+            completed = len(outputs) == len(slots) and not any(slot.stopped_early for slot in slots)
             assembled.append(
                 WorkflowResult(
                     input_id=workflow_input.input_id,

@@ -160,12 +160,9 @@ def run_tool_bundle_episode(
             ),
         )
     elif agent in {"pi", "codex_via_pi"}:
-        session_options["extra_args"] = (
-            "--no-extensions",
-            "--no-skills",
-            "--no-prompt-templates",
-            "--no-context-files",
-        )
+        # The Pi session owns discovery isolation so its explicit Apollo bridge
+        # extension remains available while user and project resources stay off.
+        session_options["isolate_discovery"] = True
     resource = ResourceConfig(
         type="external",
         options={

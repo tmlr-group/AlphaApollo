@@ -261,12 +261,8 @@ def test_initial_model_context_has_public_handles_and_feature_ids(tmp_path, monk
 
     def compose(resource, **_kwargs):
         if agent in {"pi", "codex_via_pi"}:
-            assert tuple(resource.options["session"]["extra_args"]) == (
-                "--no-extensions",
-                "--no-skills",
-                "--no-prompt-templates",
-                "--no-context-files",
-            )
+            assert resource.options["session"]["isolate_discovery"] is True
+            assert "extra_args" not in resource.options["session"]
         return Runtime()
 
     monkeypatch.setattr(composition, "compose_external_runtime", compose)

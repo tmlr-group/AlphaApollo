@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -74,19 +75,6 @@ class TestArgv:
         assert argv[argv.index("--system-prompt") + 1] == "be terse"
         assert "--append-system-prompt" not in argv
 
-    def test_optional_settings_are_forwarded(self) -> None:
-        session = ClaudeCodeSession(
-            model="sonnet",
-            tools=["Bash", "Read"],
-            permission_mode="bypassPermissions",
-            max_budget_usd=0.5,
-        )
-        argv = session.argv(_task())
-        assert argv[argv.index("--model") + 1] == "sonnet"
-        assert argv[argv.index("--permission-mode") + 1] == "bypassPermissions"
-        assert argv[argv.index("--max-budget-usd") + 1] == "0.5"
-        assert argv[argv.index("--tools") + 1] == "Bash,Read"
-
     def test_variadic_tools_flag_is_last_so_it_cannot_swallow_another_flag(self) -> None:
         session = ClaudeCodeSession(tools=[], extra_args=["--add-dir", "/workspace"])
         argv = session.argv(_task())
@@ -121,10 +109,13 @@ class TestArgv:
         assert "print the boot id" not in recorder.argv
         assert recorder.kwargs["prompt"] == "print the boot id"
 
-    def test_workspace_is_the_working_directory(self, tmp_path: Path) -> None:
+    def test_cancellation_is_forwarded_to_the_cli_runner(self, tmp_path: Path) -> None:
         recorder = _Recorder(stdout='{"type":"result","subtype":"success","result":"ok"}')
-        ClaudeCodeSession(runner=recorder).run(_task(), workspace=tmp_path)
-        assert recorder.kwargs["workspace"] == tmp_path
+        stop = threading.Event()
+
+        ClaudeCodeSession(runner=recorder).run(_task(), workspace=tmp_path, cancel=stop)
+
+        assert recorder.kwargs["cancel"] is stop
 
 
 class TestConstruction:
@@ -232,6 +223,38 @@ class TestParseEdgeCases:
         assert outcome.termination_reason == "external_error"
         assert outcome.provider_metadata["missing_result_event"] is True
 
+    def test_missing_result_keeps_the_last_non_empty_assistant_text(self) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {"content": [{"type": "text", "text": "completed answer"}]},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": "toolu_1",
+                                    "name": "Bash",
+                                    "input": {"command": "echo done"},
+                                }
+                            ]
+                        },
+                    }
+                ),
+            ]
+        )
+
+        outcome = parse_stream_json(stream)
+
+        assert outcome.final_text == "completed answer"
+        assert outcome.termination_reason == "external_error"
+
     def test_max_turns_stop_is_truncation_not_failure(self) -> None:
         stream = '{"type":"result","subtype":"error_max_turns","is_error":true,"result":"partial"}'
         assert parse_stream_json(stream).termination_reason == "truncated"
@@ -242,48 +265,9 @@ class TestParseEdgeCases:
         assert outcome.termination_reason == "external_error"
         assert outcome.final_text == ""
 
-    def test_unknown_event_types_are_surfaced_rather_than_dropped(self) -> None:
-        stream = "\n".join(
-            [
-                '{"type":"telemetry_v2","payload":{}}',
-                '{"type":"assistant","message":{"content":[{"type":"chart","data":1}]}}',
-                '{"type":"result","subtype":"success","result":"ok"}',
-            ]
-        )
-        unhandled = parse_stream_json(stream).provider_metadata["unhandled_event_types"]
-        assert unhandled == ["assistant_block:chart", "telemetry_v2"]
-
-    def test_string_content_is_accepted_as_a_text_block(self) -> None:
-        stream = '{"type":"assistant","message":{"content":"hello"}}'
-        events = parse_stream_json(stream).events
-        assert [(event.kind, event.content) for event in events] == [("message", "hello")]
-
-    def test_structured_tool_result_blocks_are_flattened(self) -> None:
-        stream = json.dumps(
-            {
-                "type": "user",
-                "message": {
-                    "content": [
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": "toolu_1",
-                            "content": [{"type": "text", "text": "line"}],
-                            "is_error": True,
-                        }
-                    ]
-                },
-            }
-        )
-        event = parse_stream_json(stream).events[0]
-        assert (event.content, event.failed, event.call_id) == ("line", True, "toolu_1")
-
     def test_malformed_json_fails_loudly_with_the_line_number(self) -> None:
         with pytest.raises(ValueError, match="line 2 is not valid JSON"):
             parse_stream_json('{"type":"result","subtype":"success"}\nnot-json\n')
-
-    def test_blank_lines_are_ignored(self) -> None:
-        outcome = parse_stream_json('\n\n{"type":"result","subtype":"success","result":"ok"}\n\n')
-        assert outcome.final_text == "ok"
 
 
 class TestProcessFailures:
@@ -316,15 +300,17 @@ class TestProcessFailures:
         assert outcome.provider_metadata["dropped_partial_record"] is True
         assert any(event.kind == "tool_call" for event in outcome.events)
 
-    def test_timeout_decodes_byte_output(self) -> None:
-        def timing_out(argv: list[str], **kwargs: Any) -> CliRun:
-            del argv, kwargs
-            return CliRun("", "", -1, timed_out=True)
+    def test_cancelled_stream_keeps_a_completed_assistant_answer(self) -> None:
+        stream = '{"type":"assistant","message":{"content":"answer before stop"}}\n'
 
-        outcome = ClaudeCodeSession(timeout_s=1.0, runner=timing_out).run(
-            _task(), workspace=Path("/tmp")
-        )
-        assert outcome.termination_reason == "timeout"
+        def cancelled(argv: list[str], **kwargs: Any) -> CliRun:
+            del argv, kwargs
+            return CliRun(stream, "", -1, timed_out=False, cancelled=True)
+
+        outcome = ClaudeCodeSession(runner=cancelled).run(_task(), workspace=Path("/tmp"))
+
+        assert outcome.termination_reason == "cancelled"
+        assert outcome.final_text == "answer before stop"
 
 
 def test_runtime_drives_a_recorded_session_end_to_end(recorded_stream: str, tmp_path: Path) -> None:

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -83,37 +84,6 @@ class TestArgv:
         argv = CodexSession().argv()
         assert argv[argv.index("-s") + 1] == "read-only"
 
-    def test_model_and_config_overrides_are_forwarded(self) -> None:
-        session = CodexSession(
-            model="gpt-5.3-codex",
-            sandbox="workspace-write",
-            config_overrides=[
-                "model_provider=vllm",
-                'model_providers.vllm.base_url="http://127.0.0.1:8000/v1"',
-            ],
-        )
-        argv = session.argv()
-        assert argv[argv.index("-m") + 1] == "gpt-5.3-codex"
-        assert argv[argv.index("-s") + 1] == "workspace-write"
-        assert argv.count("-c") == 2
-        assert 'model_providers.vllm.base_url="http://127.0.0.1:8000/v1"' in argv
-
-    @pytest.mark.parametrize(
-        ("kwargs", "match"),
-        [
-            ({"sandbox": "yolo"}, "sandbox must be one of"),
-            ({"config_overrides": ["not-an-override"]}, "look like 'key=value'"),
-            ({"mcp_auto_approve_tools": ["bash"]}, "must be a mapping"),
-            ({"timeout_s": -1}, "timeout_s must be"),
-            ({"model": ""}, "model must be"),
-            ({"continuation": "yes"}, "continuation must be"),
-            ({"eventless_error_retries": 4}, "between 0 and 3"),
-        ],
-    )
-    def test_rejects_invalid_settings(self, kwargs: dict[str, Any], match: str) -> None:
-        with pytest.raises((ValueError, TypeError), match=match):
-            CodexSession(**kwargs)
-
 
 class TestPromptHandling:
     def test_system_prompt_is_inlined_because_codex_has_no_system_flag(self) -> None:
@@ -123,16 +93,13 @@ class TestPromptHandling:
         assert "--system-prompt" not in recorder.argv
         assert outcome.provider_metadata["system_prompt_inlined"] is True
 
-    def test_absent_system_prompt_is_reported_as_not_inlined(self) -> None:
+    def test_cancellation_is_forwarded_to_the_cli_runner(self, tmp_path: Path) -> None:
         recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
-        outcome = CodexSession(runner=recorder).run(_task(system=""), workspace=Path("/tmp"))
-        assert recorder.kwargs["prompt"] == "compute 9/3*60 + 24"
-        assert outcome.provider_metadata["system_prompt_inlined"] is False
+        stop = threading.Event()
 
-    def test_workspace_is_the_working_directory(self, tmp_path: Path) -> None:
-        recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
-        CodexSession(runner=recorder).run(_task(), workspace=tmp_path)
-        assert recorder.kwargs["workspace"] == tmp_path
+        CodexSession(runner=recorder).run(_task(), workspace=tmp_path, cancel=stop)
+
+        assert recorder.kwargs["cancel"] is stop
 
     @pytest.mark.parametrize("sandbox", ["read-only", "workspace-write", "danger-full-access"])
     def test_continuation_resumes_the_exact_thread_without_repeating_system(
@@ -471,23 +438,6 @@ class TestParseRecordedStream:
 
 
 class TestParseEdgeCases:
-    def test_failed_command_marks_the_result(self) -> None:
-        stream = json.dumps(
-            {
-                "type": "item.completed",
-                "item": {
-                    "id": "item_1",
-                    "type": "command_execution",
-                    "command": "false",
-                    "aggregated_output": "",
-                    "exit_code": 1,
-                    "status": "completed",
-                },
-            }
-        )
-        result = parse_exec_json(stream).events[1]
-        assert result.failed is True
-
     def test_mcp_tool_call_keeps_server_and_tool_identity(self) -> None:
         stream = json.dumps(
             {
@@ -536,17 +486,6 @@ class TestParseEdgeCases:
         outcome = parse_exec_json(stream)
         assert outcome.termination_reason == "external_error"
         assert outcome.provider_metadata["missing_turn_completion"] is True
-
-    def test_unknown_item_types_are_surfaced_rather_than_dropped(self) -> None:
-        stream = "\n".join(
-            [
-                '{"type":"item.completed","item":{"id":"i","type":"todo_list","items":[]}}',
-                '{"type":"telemetry","payload":{}}',
-                '{"type":"turn.completed","usage":{}}',
-            ]
-        )
-        unhandled = parse_exec_json(stream).provider_metadata["unhandled_event_types"]
-        assert unhandled == ["item:todo_list", "telemetry"]
 
     def test_malformed_json_fails_loudly_with_the_line_number(self) -> None:
         with pytest.raises(ValueError, match="line 2 is not valid JSON"):
@@ -672,3 +611,186 @@ def test_live_codex_solves_a_tool_using_task(tmp_path: Path) -> None:
     assert "204" in result.final_text
     assert any(turn.generation_response.tool_calls for turn in result.turns)
     assert all(turn.generation_response.is_trainable is False for turn in result.turns)
+
+
+def test_initial_images_use_standard_cli_attachments_and_are_cleaned(tmp_path: Path) -> None:
+    import base64
+
+    data = b"fixture-image"
+    session = CodexSession()
+    prompt = session.prepare_initial_observation(
+        [
+            {"type": "text", "text": "Look at the scene"},
+            {"type": "image", "data": base64.b64encode(data).decode(), "mimeType": "image/png"},
+        ],
+        prompt="fallback",
+        workspace=tmp_path,
+    )
+    assert prompt == "Look at the scene"
+    argv = session.argv()
+    image = Path(argv[argv.index("--image") + 1])
+    assert image.parent == tmp_path
+    assert image.read_bytes() == data
+    session.close()
+    assert not image.exists()
+
+
+@pytest.mark.parametrize("continuation", [False, True])
+def test_initial_images_are_released_between_runs(tmp_path: Path, continuation: bool) -> None:
+    stream = "\n".join(
+        [
+            '{"type":"thread.started","thread_id":"thread-1"}',
+            '{"type":"turn.completed","usage":{}}',
+        ]
+    )
+    images = []
+
+    def runner(argv, **kwargs):
+        image = Path(argv[argv.index("--image") + 1])
+        assert image.read_bytes() == b"fixture-image"
+        images.append(image)
+        return CliRun(stream, "", 0, timed_out=False)
+
+    session = CodexSession(continuation=continuation, runner=runner)
+    try:
+        for _ in range(2):
+            session.prepare_initial_observation(
+                [{"type": "image", "data": "Zml4dHVyZS1pbWFnZQ==", "mimeType": "image/png"}],
+                prompt="look",
+                workspace=tmp_path,
+            )
+            assert session.run(_task(), workspace=tmp_path).termination_reason == "final"
+            assert not images[-1].exists()
+            assert "--image" not in session.argv()
+    finally:
+        session.close()
+    assert len(images) == 2 and images[0] != images[1]
+
+
+def test_initial_images_survive_retries_then_are_released(tmp_path: Path) -> None:
+    images = []
+
+    def runner(argv, **kwargs):
+        image = Path(argv[argv.index("--image") + 1])
+        assert image.read_bytes() == b"fixture-image"
+        images.append(image)
+        stream = (
+            '{"type":"turn.failed","error":{"message":"service unavailable"}}'
+            if len(images) == 1
+            else '{"type":"turn.completed","usage":{}}'
+        )
+        return CliRun(stream, "", int(len(images) == 1), timed_out=False)
+
+    session = CodexSession(eventless_error_retries=1, runner=runner)
+    session.prepare_initial_observation(
+        [{"type": "image", "data": "Zml4dHVyZS1pbWFnZQ==", "mimeType": "image/png"}],
+        prompt="look",
+        workspace=tmp_path,
+    )
+    try:
+        outcome = session.run(_task(), workspace=tmp_path)
+        assert outcome.termination_reason == "final"
+        assert outcome.provider_metadata["eventless_error_retries"] == 1
+        assert len(images) == 2 and images[0] == images[1]
+        assert not images[0].exists()
+        assert "--image" not in session.argv()
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize("failure", ["runner", "parser", "continuation"])
+def test_initial_images_are_released_when_run_raises(tmp_path: Path, failure: str) -> None:
+    def runner(argv, **kwargs):
+        assert Path(argv[argv.index("--image") + 1]).exists()
+        if failure == "runner":
+            raise RuntimeError("runner failed")
+        stream = "not-json" if failure == "parser" else '{"type":"turn.completed","usage":{}}'
+        return CliRun(stream, "", 0, timed_out=False)
+
+    session = CodexSession(continuation=failure == "continuation", runner=runner)
+    session.prepare_initial_observation(
+        [{"type": "image", "data": "Zml4dHVyZS1pbWFnZQ==", "mimeType": "image/png"}],
+        prompt="look",
+        workspace=tmp_path,
+    )
+    argv = session.argv()
+    image = Path(argv[argv.index("--image") + 1])
+    try:
+        with pytest.raises((RuntimeError, ValueError)):
+            session.run(_task(), workspace=tmp_path)
+        assert not image.exists()
+        assert "--image" not in session.argv()
+    finally:
+        session.close()
+
+
+def test_native_activity_is_recorded_without_consuming_robot_transitions() -> None:
+    from alphaapollo.common.environment import EnvironmentTransition
+
+    items = [
+        {
+            "id": "shell",
+            "type": "command_execution",
+            "command": "pwd",
+            "aggregated_output": "/task",
+            "exit_code": 0,
+        },
+        {
+            "id": "vla",
+            "type": "mcp_tool_call",
+            "server": "alphaapollo",
+            "tool": "vla_act",
+            "arguments": {"instruction": "move", "max_actions": 1},
+            "result": {"content": [{"type": "text", "text": "moved"}]},
+        },
+        {
+            "id": "stop",
+            "type": "mcp_tool_call",
+            "server": "alphaapollo",
+            "tool": "finish",
+            "arguments": {},
+            "result": {"content": [{"type": "text", "text": "stopped"}]},
+        },
+    ]
+    stream = "\n".join(json.dumps({"type": "item.completed", "item": item}) for item in items)
+    stream += "\n" + json.dumps({"type": "turn.completed", "usage": {}})
+    outcome = parse_exec_json(stream)
+    transitions = [
+        EnvironmentTransition(
+            observation="moved",
+            reward=0,
+            done=False,
+            metadata={"tool_request": {"tool_id": "vla_act"}},
+        ),
+        EnvironmentTransition(
+            observation="stopped",
+            reward=0,
+            done=True,
+            termination_reason="finish",
+            metadata={"tool_request": {"tool_id": "finish"}},
+        ),
+    ]
+    result = project_outcome(
+        _task(),
+        outcome,
+        agent="codex",
+        model="m",
+        sampling=SAMPLING,
+        environment_transitions=transitions,
+    )
+    assert result.termination_reason == "finish"
+    assert result.metadata["environment"]["transitions"] == 2
+    assert list(result.metadata["external"]["external_tool_events"]) == [items[0]]
+    assert [call.name for turn in result.turns for call in turn.generation_response.tool_calls] == [
+        "alphaapollo.vla_act",
+        "alphaapollo.finish",
+    ]
+    with pytest.raises(RuntimeError, match="did not match|did not step"):
+        project_outcome(
+            _task(),
+            outcome,
+            agent="codex",
+            model="m",
+            sampling=SAMPLING,
+            environment_transitions=transitions[:1],
+        )

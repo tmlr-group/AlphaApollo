@@ -20,6 +20,7 @@ import pytest
 _LEGACY_MODULES = (
     "alphaapollo.workflows.bio_memory",
     "alphaapollo.workflows.robotics_memory",
+    "alphaapollo.workflows.robotics_episode_memory",
     "alphaapollo.workflows.memory_adapter",
     "alphaapollo.workflows.unified_memory",
     "alphaapollo.workflows.verification_memory",
@@ -32,6 +33,7 @@ _PACKAGE_MODULES = (
     "alphaapollo.workflows.memory.unified",
     "alphaapollo.workflows.memory.bio",
     "alphaapollo.workflows.memory.robotics",
+    "alphaapollo.workflows._robotics.memory",
     "alphaapollo.workflows.memory.verification",
     "alphaapollo.workflows.memory._journal",
     "alphaapollo.workflows.memory.math",

@@ -1,10 +1,11 @@
-"""Canonical, import-light Reasoning Runtime and Verification surface.
+"""Canonical, import-light Reasoning Runtime, Robotics, and Verification surface.
 
 Names resolve lazily so importing this package does not pull in the Common
-integrations either subpackage needs. Scoring, resume, reporting, and workflow
-topology belong to ``alphaapollo.workflows``; superseded Runtime, Workflow,
-solver/session, and certification engines have no compatibility exports or
-import paths.
+integrations its subpackages need. Persistence, report rendering, concrete
+resource composition, and workflow topology belong to ``alphaapollo.workflows``;
+inference, evaluation, evidence semantics, and metric aggregation belong here.
+Superseded Runtime, Workflow, solver/session, and certification engines have no
+compatibility exports or import paths.
 """
 
 from __future__ import annotations

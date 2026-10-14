@@ -1,0 +1,90 @@
+# Robotics configuration
+
+This directory owns the packaged Robotics recipes. Concrete experiments remain
+under [`examples/robotics/configs/runs/`](../../../examples/robotics/configs/runs/).
+Shared Agent runtimes, datasets, and non-Robotics presets remain in the parent
+configuration directory.
+
+| Resource | Responsibility |
+| --- | --- |
+| `evaluation.yaml` | Compose the evaluation root and declare the execution mode, scoring, and required run inputs. |
+| `profiles/` | Define benchmark protocols: seeds, resets, camera shape, rollout counts, horizons, and success metrics. Reserved profile IDs are validated against these packaged resources. |
+| `deployment/openpi/` | Launch a managed OpenPI service or connect to an operator-owned service; declare endpoints, checkpoint identity, and timeouts. |
+| `environment/` | Select the simulator backend and artifact storage. Benchmark protocol values come from the profile. |
+| `preset/` | Define explicit multi-stage Robotics Workflow roles, prompts, stages, and transitions. |
+
+A run selects these resources independently. The Agent runtime controls the
+language-model loop; the OpenPI deployment supplies the robot action policy.
+All Agent runs use the shared Workflow executor. With `workflow: null`, the
+composer builds one Agent node from the driver's runtime and prompt options;
+selecting `preset/` replaces that shorthand with an explicit graph. Direct VLA
+runs use the policy without an Agent runtime or Workflow.
+
+```yaml
+defaults:
+  - robotics/evaluation
+  - robotics/deployment/openpi@deployment: local
+  - runtime@runtimes.robot_agent: alphaapollo
+  - robotics/environment@environment: libero
+  - _self_
+```
+
+This is a composition fragment, not a complete run. The run must still supply
+the dataset, driver, scope, run ID, output directory, and operator inputs.
+
+`evaluation.yaml` uses Hydra's `_global_` package and absolute group references.
+Moving resources under `robotics/` does not add a `robotics` key to the resolved
+RunConfig: the fields remain `evaluation_profile`, `deployment`, `environment`,
+`workflow`, and `runtimes`. The example above replaces the root's empty
+`environment: none` resource with the selected Robotics environment.
+
+## Diagnostic recovery presets
+
+| Preset | Shared-episode loop |
+| --- | --- |
+| `plan_execute_review` | Execute → independent diagnosis → revise → execute. |
+| `plan_execute_self_revise` | Execute → self-revise → execute, without an independent verifier. |
+
+The paired presets use identical actor prompts and grants. Only the executor has
+`control_arm`, `vla_act`, and `finish`; the planner and reviser cannot actuate.
+The reviser supplies concrete correction arguments and expected observations,
+and the executor checks the resulting observations before continuing the original
+VLA instruction. Keep runtime-level `tools: []`, because runtime grants are added
+to every role using that runtime.
+
+These presets no longer route a model `pass` to an early stop. Both continue
+until the environment terminates or a configured hard limit is reached.
+`finish` ends one executor stage. The graph allows 100 revision transitions;
+the paired examples use a total Environment-turn limit of 200 so stalled runs
+reach an auditable method budget before the graph fallback. A method limit is
+not physical budget exhaustion or benchmark success.
+
+See [the recovery experiment protocol](../../../docs/design/robotics-verifier-recovery-experiment.md)
+for paired configuration, physical budgets, prompt-policy limits, and evidence
+requirements. The concrete examples are
+[`libero_openpi_pi05_workflow.yaml`](../../../examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml)
+and [`libero_openpi_pi05_self_revise.yaml`](../../../examples/robotics/configs/runs/libero_openpi_pi05_self_revise.yaml).
+
+## Migrating existing defaults lists
+
+The old resource paths are removed. Update downstream Hydra references as
+follows; resolved field names, profile IDs, values, and CLI flags are unchanged.
+
+| Previous selection | Current selection |
+| --- | --- |
+| `robotics_evaluation` | `robotics/evaluation` |
+| `deployment/openpi@deployment: local` | `robotics/deployment/openpi@deployment: local` |
+| `override environment: robotics/libero` | `robotics/environment@environment: libero` |
+| `preset@workflow: robotics/plan_execute_review` | `robotics/preset@workflow: plan_execute_review` |
+| `override /evaluation_profile@evaluation_profile: robotics/robocasa/robocasa365_v1` | `override /robotics/profiles@evaluation_profile: robocasa/robocasa365_v1` |
+
+The same group changes apply to the `remote` and `robocasa365_external`
+deployments, the `robocasa` environment, and the other profiles. A standalone
+profile selection is now `robotics/profiles@evaluation_profile: <resource>`.
+Overrides of an already selected deployment use
+`override robotics/deployment/openpi@deployment: remote`.
+
+The environment selection no longer uses `override`: it selects a different
+group into the existing `environment` field, after the root's empty default.
+Benchmark settings still belong exclusively to `evaluation_profile`; changing
+the directory layout does not relax profile ownership or reserved-ID checks.

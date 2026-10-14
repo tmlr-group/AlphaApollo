@@ -1,705 +1,359 @@
-"""Contract tests for the benchmark-specific LIBERO-Pro preparer."""
+"""Contract tests for the native published-asset LIBERO-Pro preparer."""
 
-from __future__ import annotations
-
+import hashlib
+import io
 import json
-import subprocess
-import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
-from typing import Any
+from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.data_preprocess import read_manifest, read_prepared
-from alphaapollo.data_preprocess.robotics import prepare_liberopro as preparer
+from alphaapollo.data_preprocess.robotics import prepare_liberopro as pro
+from alphaapollo.data_preprocess.robotics._prepare_libero import catalog
 from alphaapollo.data_preprocess.robotics.prepare_liberopro import (
+    LIBEROPRO_ENVIRONMENT_VERSION,
+    LIBEROPRO_HF_REVISION,
     LIBEROPRO_SUITES,
-    PACKAGE_DISTRIBUTION,
-    SUPPORTED_PACKAGE_VERSION,
-    main,
+    LIBEROPRO_UNAVAILABLE_SUITES,
+    _instruction,
+    _normalizer,
+    _trusted_asset_manifest,
+    _verify_trusted_asset,
     prepare,
-    prepare_from_package,
 )
 
-_ENVIRONMENT_VERSION = f"{PACKAGE_DISTRIBUTION}=={SUPPORTED_PACKAGE_VERSION}"
+
+@pytest.fixture
+def published_cell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    suite = "libero_goal_object"
+    names = tuple(f"task_{index}" for index in range(10))
+    assets = tmp_path / "assets"
+    upstream = {}
+    for name in names:
+        for folder, extension, content in (
+            ("bddl_files", ".bddl", f'(define (:language "move {name}"))\n'),
+            ("init_files", ".pruned_init", "synthetic states, not a pickle"),
+        ):
+            relative = f"{folder}/{suite}/{name}{extension}"
+            path = assets / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+            upstream[relative] = pro._git_blob_oid(path)
+    entries = [{"type": "file", "path": path, "oid": oid} for path, oid in upstream.items()]
+    monkeypatch.setattr(pro, "LIBEROPRO_HF_TREE_SHA256", pro._hf_tree_digest(upstream))
+    monkeypatch.setattr(pro, "urlopen", lambda *args, **kwargs: io.StringIO(json.dumps(entries)))
+    monkeypatch.setattr(pro, "liberopro_task_names", lambda _: (names, "catalog-digest"))
+    pro._hf_file_oids.cache_clear()
+    yield assets, suite, names
+    pro._hf_file_oids.cache_clear()
 
 
-class _Suite:
-    def __init__(
-        self,
-        suite: str,
-        task_order_index: int,
-        *,
-        instruction: str = "put the cream cheese in the bowl",
-        initial_state_count: int = 2,
-    ) -> None:
-        self.suite = suite
-        self.task_order_index = task_order_index
-        self._task = SimpleNamespace(
-            name="put_the_cream_cheese_in_the_bowl",
-            language=instruction,
-            problem="Libero",
-            problem_folder=suite,
-            bddl_file="put_the_cream_cheese_in_the_bowl.bddl",
-            init_states_file="put_the_cream_cheese_in_the_bowl.pruned_init",
-        )
-        self._initial_states = [object() for _ in range(initial_state_count)]
-
-    def get_num_tasks(self) -> int:
-        return 1
-
-    def get_task(self, index: int) -> object:
-        if index != 0:
-            raise IndexError(index)
-        return self._task
-
-    def get_task_init_states(self, index: int) -> list[object]:
-        if index != 0:
-            raise IndexError(index)
-        return self._initial_states
-
-
-def _install_fake_package(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    suites: tuple[str, ...] = LIBEROPRO_SUITES,
-    installed_version: str = SUPPORTED_PACKAGE_VERSION,
-    instruction: str = "put the cream cheese in the bowl",
-    initial_state_count: int = 2,
+def test_asset_preparation_creates_usable_manifest_and_offline_cache(
+    published_cell, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(
-        preparer.importlib.metadata,
-        "version",
-        lambda distribution: (
-            installed_version
-            if distribution == PACKAGE_DISTRIBUTION
-            else pytest.fail(f"unexpected distribution {distribution!r}")
-        ),
+    assets, suite, _ = published_cell
+    manifest = pro.prepare_assets(asset_root=assets)
+    _, files = _trusted_asset_manifest(assets)
+    assert len(files) == 20
+    before = manifest.read_bytes()
+    assert pro.prepare_assets(asset_root=assets) == manifest
+    assert manifest.read_bytes() == before
+
+    def no_network(*args, **kwargs):
+        pytest.fail("prepared assets must work offline")
+
+    monkeypatch.setattr(pro, "urlopen", no_network)
+    pro._hf_file_oids.cache_clear()
+    monkeypatch.setattr(pro, "_initial_state_count", lambda _: 50)
+    dataset = prepare(
+        asset_root=assets, suite=suite, output_root=tmp_path / "output", output_format="jsonl"
     )
-    module = ModuleType("liberopro.liberopro.benchmark")
-    module.get_benchmark_dict = lambda: {
-        suite: (
-            lambda task_order_index=0, suite=suite: _Suite(
-                suite,
-                task_order_index,
-                instruction=instruction,
-                initial_state_count=initial_state_count,
-            )
-        )
-        for suite in suites
+    rows = [json.loads(line) for line in dataset.private_splits["test"].read_text().splitlines()]
+    assert len(rows) == 10
+    payloads = [json.loads(row["env_payload"]) for row in rows]
+    assert {payload["environment_version"] for payload in payloads} == {
+        LIBEROPRO_ENVIRONMENT_VERSION
     }
-    monkeypatch.setattr(
-        preparer.importlib,
-        "import_module",
-        lambda name: (
-            module
-            if name == "liberopro.liberopro.benchmark"
-            else pytest.fail(f"unexpected import {name!r}")
-        ),
+    assert all(payload["initial_state_count"] == 50 for payload in payloads)
+    assert all("initial_state_index" not in payload for payload in payloads)
+    assert all(payload["protocol"] == "openpi" for payload in payloads)
+
+
+@pytest.mark.parametrize(
+    "folder,extension", [("bddl_files", ".bddl"), ("init_files", ".pruned_init")]
+)
+def test_asset_preparation_rejects_modified_published_file(
+    published_cell, folder: str, extension: str
+) -> None:
+    assets, suite, names = published_cell
+    (assets / folder / suite / f"{names[0]}{extension}").write_text("modified", encoding="utf-8")
+    with pytest.raises(ValueError, match="pinned HF tree identity"):
+        pro.prepare_assets(asset_root=assets)
+    assert not (assets / "manifest.json").exists()
+    assert not (assets / ".cache").exists()
+
+
+def test_asset_preparation_rejects_incomplete_cell(published_cell) -> None:
+    assets, suite, names = published_cell
+    (assets / "init_files" / suite / f"{names[-1]}.pruned_init").unlink()
+    with pytest.raises(ValueError, match="incomplete LIBERO-Pro cell"):
+        pro.prepare_assets(asset_root=assets)
+    assert not (assets / "manifest.json").exists()
+
+
+def test_asset_preparation_rejects_empty_snapshot(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="no published LIBERO-Pro cell"):
+        pro.prepare_assets(asset_root=tmp_path)
+
+
+def test_asset_preparation_preserves_conflicting_manifest(published_cell) -> None:
+    assets, _, _ = published_cell
+    manifest = assets / "manifest.json"
+    original = json.dumps({"hf_revision": LIBEROPRO_HF_REVISION, "files": {"other.bddl": "0" * 64}})
+    manifest.write_text(original, encoding="utf-8")
+    with pytest.raises(ValueError, match="existing LIBERO-Pro manifest does not match"):
+        pro.prepare_assets(asset_root=assets)
+    assert manifest.read_text(encoding="utf-8") == original
+    assert not (assets / ".cache").exists()
+
+
+@pytest.mark.parametrize(
+    "folder,extension", [("bddl_files", ".bddl"), ("init_files", ".pruned_init")]
+)
+def test_prepare_checks_assets_before_loading_states(
+    published_cell, monkeypatch: pytest.MonkeyPatch, folder: str, extension: str
+) -> None:
+    assets, suite, names = published_cell
+    pro.prepare_assets(asset_root=assets)
+    (assets / folder / suite / f"{names[0]}{extension}").write_text("modified", encoding="utf-8")
+
+    def forbidden_load(*args):
+        pytest.fail("must reject modified assets before loading initial states")
+
+    monkeypatch.setattr(pro, "_initial_state_count", forbidden_load)
+    with pytest.raises(ValueError, match="does not match the trusted manifest"):
+        prepare(asset_root=assets, suite=suite)
+
+
+def test_cli_prepares_assets_without_loading_states(published_cell, monkeypatch, capsys) -> None:
+    assets, _, _ = published_cell
+
+    def forbidden_load(*args):
+        pytest.fail("asset preparation must never load initial states")
+
+    monkeypatch.setattr(pro, "_initial_state_count", forbidden_load)
+    assert pro.main(["--asset-root", str(assets), "--prepare-assets"]) == 0
+    assert capsys.readouterr().out.strip() == str(assets / "manifest.json")
+    assert (assets / "manifest.json").is_file()
+
+
+def test_asset_metadata_publish_does_not_replace_existing_file(tmp_path: Path) -> None:
+    path = tmp_path / "manifest.json"
+    path.write_text("existing", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        pro._write_new_asset_metadata(path, {"new": "value"})
+    assert path.read_text(encoding="utf-8") == "existing"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_native_profile_pins_published_asset_revision() -> None:
+    assert LIBEROPRO_HF_REVISION == "c86fc3b8293185a6f373677018ff3e37f8391602"
+    assert len(LIBEROPRO_SUITES) == 16
+    assert all(suite.endswith(("_object", "_swap", "_lan", "_task")) for suite in LIBEROPRO_SUITES)
+    assert LIBEROPRO_UNAVAILABLE_SUITES == (
+        "libero_goal_env",
+        "libero_spatial_env",
+        "libero_10_env",
+        "libero_object_env",
     )
 
 
-def _row(*, suite: str = "libero_goal_swap", **updates: object) -> dict[str, object]:
-    row: dict[str, object] = {
-        "task_id": "cream-cheese-task",
-        "language": "put the cream cheese in the bowl",
-        "problem": "Libero",
-        "suite": suite,
-        "task_order_index": 0,
-        "task_index": 0,
-        "task_name": "put_the_cream_cheese_in_the_bowl",
-        "problem_folder": suite,
-        "bddl_file": "put_the_cream_cheese_in_the_bowl.bddl",
-        "init_states_file": "put_the_cream_cheese_in_the_bowl.pruned_init",
-        "initial_state_index": 0,
-        "package_distribution": PACKAGE_DISTRIBUTION,
-        "package_version": SUPPORTED_PACKAGE_VERSION,
-        "environment_version": _ENVIRONMENT_VERSION,
-        "source_uri": "https://github.com/RLinf/LIBERO-PRO",
-        "source_revision": "upstream-row-claim",
-        "perturbation": "position",
-    }
-    row.update(updates)
-    return row
+def test_instruction_is_read_from_frozen_bddl(tmp_path: Path) -> None:
+    bddl = tmp_path / "task.bddl"
+    bddl.write_text('(define (:language "move the red mug"))\n', encoding="utf-8")
+    assert _instruction(bddl) == "move the red mug"
 
 
-def _write_jsonl(path: Path, rows: list[dict[str, object]]) -> None:
-    path.write_text(
-        "".join(f"{json.dumps(row, sort_keys=True)}\n" for row in rows),
+def test_instruction_matches_native_pddl_case_and_whitespace(tmp_path: Path) -> None:
+    bddl = tmp_path / "task.bddl"
+    bddl.write_text(
+        "(define (:language Pick the AKITA black bowl\n    and place it on the plate))\n",
         encoding="utf-8",
     )
+    assert _instruction(bddl) == "pick the akita black bowl and place it on the plate"
 
 
-@pytest.mark.parametrize("suite", LIBEROPRO_SUITES)
-def test_all_supported_liberopro_suites_use_the_shared_prepared_layout(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    suite: str,
+def test_packaged_catalog_has_all_published_cells() -> None:
+    counts = {suite: len(catalog.liberopro_task_names(suite)[0]) for suite in LIBEROPRO_SUITES}
+    assert counts == {suite: 10 for suite in LIBEROPRO_SUITES}
+    digests = {catalog.liberopro_task_names(suite)[1] for suite in LIBEROPRO_SUITES}
+    assert len(digests) == 1
+
+
+def test_environment_version_is_derived_from_pinned_source_and_assets(
+    published_cell, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / f"{suite}.jsonl"
-    _write_jsonl(source, [_row(suite=suite)])
-
-    prepared = prepare(
-        data_source=str(source),
-        suite=suite,
-        output_root=tmp_path / "prepared",
-        output_format="jsonl",
+    assets, suite, _ = published_cell
+    pro.prepare_assets(asset_root=assets)
+    monkeypatch.setattr(pro, "_initial_state_count", lambda _: 50)
+    options = dict(
+        asset_root=assets, suite=suite, output_root=tmp_path / "output", output_format="jsonl"
     )
+    original = prepare(**options)
+    reused = prepare(**options)
+    assert reused.build_id == original.build_id
+    with pytest.raises(ValueError, match="derived from the pinned source and assets"):
+        prepare(**options, environment_version="caller-label")
 
-    assert prepared.root == tmp_path / "prepared" / suite / "v1"
-    example = read_prepared(suite, "v1", tmp_path / "prepared")[0]
-    assert example.statement == "put the cream cheese in the bowl"
-    assert example.domain == "robotics"
-    assert example.group_id == suite
-    assert example.answer == "environment"
-    assert example.answer_type == "none"
-    assert example.grader_id == "environment_success"
-    assert example.builder_version == "1"
-    assert example.env_payload == {
-        "benchmark": "liberopro",
-        "environment_version": _ENVIRONMENT_VERSION,
-        "suite": suite,
-        "task_order_index": 0,
-        "task_index": 0,
-        "task_name": "put_the_cream_cheese_in_the_bowl",
-        "problem_folder": suite,
-        "bddl_file": "put_the_cream_cheese_in_the_bowl.bddl",
-        "init_states_file": "put_the_cream_cheese_in_the_bowl.pruned_init",
-        "initial_state_index": 0,
-        "package_distribution": PACKAGE_DISTRIBUTION,
-        "package_version": SUPPORTED_PACKAGE_VERSION,
-    }
-    assert example.extra["source_metadata"] == {
-        # ``problem`` is the official benchmark label, not an instruction, so
-        # it is neither promoted into the payload nor dropped on the way past.
-        "problem": "Libero",
-        "perturbation": "position",
-        "source_revision": "upstream-row-claim",
-        "source_uri": "https://github.com/RLinf/LIBERO-PRO",
-    }
-    assert example.source_uri == source.resolve().as_uri()
-    assert example.source_revision == "local"
+
+def test_trusted_manifest_rejects_modified_asset(tmp_path: Path) -> None:
+    asset = tmp_path / "bddl.bddl"
+    asset.write_text("original", encoding="utf-8")
+    digest = hashlib.sha256(asset.read_bytes()).hexdigest()
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"hf_revision": LIBEROPRO_HF_REVISION, "files": {"bddl.bddl": digest}}),
+        encoding="utf-8",
+    )
+    assert _trusted_asset_manifest(tmp_path)[1]["bddl.bddl"] == digest
+    asset.write_text("modified", encoding="utf-8")
+    with pytest.raises(ValueError, match="does not match the trusted manifest"):
+        _verify_trusted_asset(tmp_path, "bddl.bddl", {"bddl.bddl": digest})
 
 
 @pytest.mark.parametrize(
-    "suite",
-    ["libero_goal", "libero_goal_temp", "libero_goal_relation_ood", "unknown"],
+    ("files", "manifest_id", "message"),
+    [
+        ({"../escape.bddl": "a" * 64}, None, "safe paths"),
+        ({"bddl.bddl": "not-a-digest"}, None, "SHA-256"),
+        ({"bddl.bddl": "a" * 64}, "b" * 64, "declared manifest_id"),
+    ],
 )
-def test_liberopro_rejects_noncanonical_suite_scope(tmp_path: Path, suite: str) -> None:
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row()])
+def test_trusted_manifest_rejects_noncanonical_identity(
+    tmp_path: Path,
+    files: dict[str, str],
+    manifest_id: str | None,
+    message: str,
+) -> None:
+    manifest = {"hf_revision": LIBEROPRO_HF_REVISION, "files": files}
+    if manifest_id is not None:
+        manifest["manifest_id"] = manifest_id
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
+    with pytest.raises(ValueError, match=message):
+        _trusted_asset_manifest(tmp_path)
+
+
+def test_trusted_manifest_also_checks_pinned_upstream_identity(tmp_path: Path) -> None:
+    asset = tmp_path / "bddl.bddl"
+    asset.write_text("original", encoding="utf-8")
+    digest = hashlib.sha256(asset.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="pinned HF tree identity"):
+        _verify_trusted_asset(
+            tmp_path,
+            "bddl.bddl",
+            {"bddl.bddl": digest},
+            {"bddl.bddl": "0" * 40},
+        )
+
+
+def test_env_cell_fails_closed_until_published_mapping_exists(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="env assets are not published"):
+        prepare(asset_root=tmp_path, suite="libero_goal_env")
+
+
+def test_unknown_suite_fails_before_reading_assets(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unsupported LIBERO-Pro suite"):
-        prepare(
-            data_source=str(source),
-            suite=suite,
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
-        )
+        prepare(asset_root=tmp_path, suite="libero_goal_unknown")
 
 
-def test_liberopro_requires_the_supported_package_version(tmp_path: Path) -> None:
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row()])
-
-    with pytest.raises(ValueError, match="unsupported rpent-liberopro version"):
-        prepare(
-            data_source=str(source),
-            suite="libero_goal_swap",
-            package_version="0.2.0",
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
-        )
+def test_task_row_schema_cannot_use_the_legacy_dataset_version(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="dataset_version='v2'"):
+        prepare(asset_root=tmp_path, suite="libero_goal_object", dataset_version="v1")
 
 
-@pytest.mark.parametrize(
-    ("field", "value", "message"),
-    [
-        ("package_distribution", "other-package", "package_distribution"),
-        ("package_version", "0.1.0", "package_version"),
-        ("environment_version", "rpent-liberopro==0.1.0", "environment_version"),
-    ],
-)
-def test_liberopro_rejects_conflicting_row_build_identity(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    field: str,
-    value: str,
-    message: str,
-) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row(**{field: value})])
-
-    with pytest.raises(ValueError, match=message):
-        prepare(
-            data_source=str(source),
-            suite="libero_goal_swap",
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
-        )
-
-
-@pytest.mark.parametrize(
-    ("removed", "message"),
-    [
-        ("language", "task instruction"),
-        ("task_name", "task name"),
-        ("task_index", "task_index"),
-        ("bddl_file", "BDDL file"),
-        ("init_states_file", "initial-states file"),
-    ],
-)
-def test_liberopro_rejects_missing_execution_metadata(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    removed: str,
-    message: str,
-) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    row = _row()
-    row.pop(removed)
-    _write_jsonl(source, [row])
-
-    with pytest.raises(ValueError, match=message):
-        prepare(
-            data_source=str(source),
-            suite="libero_goal_swap",
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
-        )
-
-
-def test_liberopro_rejects_conflicting_instruction_aliases(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row(instruction="put the wine bottle in the bowl")])
-
-    with pytest.raises(ValueError, match="instruction is ambiguous"):
-        prepare(
-            data_source=str(source),
-            suite="libero_goal_swap",
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
-        )
-
-
-def test_liberopro_validates_metadata_against_the_installed_package(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row(language="put the wine bottle in the bowl")])
-
-    with pytest.raises(ValueError, match="does not match the installed package"):
-        prepare(
-            data_source=str(source),
-            suite="libero_goal_swap",
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
-        )
-
-
-@pytest.mark.parametrize(
-    "field",
-    ["task_name", "problem_folder", "bddl_file", "init_states_file"],
-)
-def test_liberopro_rejects_task_metadata_that_drifts_from_the_package(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    field: str,
-) -> None:
-    """Drift here refuses every episode at reset time, so it must fail at build."""
-
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row(**{field: "drifted_from_upstream"})])
-
-    with pytest.raises(ValueError, match=f"LIBERO-Pro {field} mismatch"):
-        prepare(
-            data_source=str(source),
-            suite="libero_goal_swap",
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
-        )
-
-
-def test_liberopro_rejects_a_row_from_another_suite(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row(suite="libero_object_lan")])
-
-    with pytest.raises(ValueError, match="does not match configured suite"):
-        prepare(
-            data_source=str(source),
-            suite="libero_goal_swap",
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
-        )
-
-
-def test_liberopro_refuses_a_revision_for_a_local_source(tmp_path: Path) -> None:
-    """A local file has no Hub commit; recording one would claim false provenance."""
-
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row()])
-
-    with pytest.raises(ValueError, match=r"revision 'deadbeef' was given for the local source"):
-        prepare(
-            data_source=str(source),
-            suite="libero_goal_swap",
-            revision="deadbeef",
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
-        )
-
-
-def test_liberopro_refuses_a_row_horizon_conflicting_with_the_build_horizon(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row(max_episode_steps=520)])
-
-    with pytest.raises(ValueError, match="does not match configured max_episode_steps 300"):
-        prepare(
-            data_source=str(source),
-            suite="libero_goal_swap",
-            max_episode_steps=300,
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
-        )
-
-
-def test_liberopro_records_unverified_license_provenance_by_default(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The upstream MIT package license does not license an arbitrary export."""
-
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row()])
-
-    prepare(
-        data_source=str(source),
-        suite="libero_goal_swap",
-        output_root=tmp_path / "prepared",
-        output_format="jsonl",
+def test_normalized_task_separates_registry_names_from_manifest_assets() -> None:
+    normalize = _normalizer(
+        suite="libero_goal_object", output_version=LIBEROPRO_ENVIRONMENT_VERSION
     )
-
-    example = read_prepared("libero_goal_swap", "v1", tmp_path / "prepared")[0]
-    assert example.dataset_license == "unverified"
-    assert example.original_content_owner == "unverified"
-    assert example.original_content_license == "unverified"
-
-
-def test_liberopro_identity_escapes_delimiters_in_task_ids(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row(task_id="cream:cheese")])
-
-    prepare(
-        data_source=str(source),
-        suite="libero_goal_swap",
-        output_root=tmp_path / "prepared",
-        output_format="jsonl",
+    example = normalize(
+        {
+            "asset_manifest_id": "manifest-1",
+            "suite": "libero_goal_object",
+            "perturbation": "object",
+            "task_index": 0,
+            "task_name": "task_0",
+            "problem_folder": "libero_goal_object",
+            "bddl_file": "bddl_files/libero_goal_object/task_0.bddl",
+            "init_states_file": "init_files/libero_goal_object/task_0.pruned_init",
+            "bddl_sha256": "bddl-digest",
+            "init_states_sha256": "init-digest",
+            "initial_state_count": 50,
+            "instruction": "move the mug",
+            "source_record_id": "libero_goal_object:0",
+        },
+        SimpleNamespace(source_id="hf", builder_version="1", source_order=0, split="test"),
     )
-
-    example = read_prepared("libero_goal_swap", "v1", tmp_path / "prepared")[0]
-    assert example.source_record_id == "cream%3Acheese:0"
-
-
-def test_liberopro_rejects_an_out_of_range_initial_state(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch, initial_state_count=2)
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row(initial_state_index=2)])
-
-    with pytest.raises(ValueError, match="out of range"):
-        prepare(
-            data_source=str(source),
-            suite="libero_goal_swap",
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
-        )
-
-
-def test_liberopro_identity_distinguishes_initial_states(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    first = _row()
-    second = _row(initial_state_index=1)
-    _write_jsonl(source, [first, second])
-
-    prepare(
-        data_source=str(source),
-        suite="libero_goal_swap",
-        output_root=tmp_path / "prepared",
-        output_format="jsonl",
+    assert example.env_payload["bddl_file"] == "task_0.bddl"
+    assert example.env_payload["init_states_file"] == "task_0.pruned_init"
+    assert example.env_payload["asset_bddl_path"] == "bddl_files/libero_goal_object/task_0.bddl"
+    assert example.env_payload["asset_init_states_path"] == (
+        "init_files/libero_goal_object/task_0.pruned_init"
     )
-
-    examples = read_prepared("libero_goal_swap", "v1", tmp_path / "prepared")
-    assert [example.source_record_id for example in examples] == [
-        "cream-cheese-task:0",
-        "cream-cheese-task:1",
-    ]
-    assert examples[0].task_uid != examples[1].task_uid
+    assert example.env_payload["initial_state_count"] == 50
+    assert example.env_payload["protocol"] == "openpi"
+    assert "initial_state_index" not in example.env_payload
 
 
-@pytest.mark.parametrize("value", [0, -1, True, "not-an-int"])
-def test_liberopro_rejects_invalid_episode_horizon(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    value: object,
+def test_prepare_emits_one_task_row_per_official_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row(max_episode_steps=value)])
-
-    with pytest.raises(ValueError, match="max_episode_steps"):
-        prepare(
-            data_source=str(source),
-            suite="libero_goal_swap",
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
+    suite = "libero_goal_object"
+    bddl_root = tmp_path / "bddl_files" / suite
+    init_root = tmp_path / "init_files" / suite
+    bddl_root.mkdir(parents=True)
+    init_root.mkdir(parents=True)
+    task_names = tuple(f"task_{index}" for index in range(10))
+    for name in task_names:
+        (bddl_root / f"{name}.bddl").write_text(
+            f'(define (:language "move {name}"))\n', encoding="utf-8"
         )
+        (init_root / f"{name}.pruned_init").write_bytes(b"states")
 
-
-def test_liberopro_carries_only_an_explicit_episode_horizon(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    row = _row()
-    row.pop("task_id")
-    _write_jsonl(source, [row])
-
-    prepare(
-        data_source=str(source),
-        suite="libero_goal_swap",
-        max_episode_steps=300,
-        output_root=tmp_path / "prepared",
-        output_format="jsonl",
+    monkeypatch.setattr(
+        "alphaapollo.data_preprocess.robotics.prepare_liberopro.liberopro_task_names",
+        lambda _: (task_names, "catalog-digest"),
     )
-
-    example = read_prepared("libero_goal_swap", "v1", tmp_path / "prepared")[0]
-    assert example.env_payload["max_episode_steps"] == 300
-    assert example.source_record_id == ("libero_goal_swap:0:0:put_the_cream_cheese_in_the_bowl:0")
-
-
-def test_liberopro_canonical_package_path_generates_one_row_per_initial_state(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch, initial_state_count=2)
-
-    prepared = prepare_from_package(
-        suite="libero_goal_swap",
-        task_order_index=3,
-        max_episode_steps=300,
-        output_root=tmp_path / "prepared",
-        output_format="jsonl",
+    monkeypatch.setattr(
+        "alphaapollo.data_preprocess.robotics.prepare_liberopro._initial_state_count",
+        lambda _: 50,
     )
-
-    manifest = read_manifest(prepared.manifest_path)
-    assert manifest.data_source == ("pypi://rpent-liberopro/0.1.1/libero_goal_swap/3")
-    assert manifest.source_revision == SUPPORTED_PACKAGE_VERSION
-    examples = read_prepared("libero_goal_swap", "v1", tmp_path / "prepared")
-    assert len(examples) == 2
-    assert [example.env_payload["initial_state_index"] for example in examples] == [0, 1]
-    assert all(example.env_payload["max_episode_steps"] == 300 for example in examples)
-    assert all(example.source_uri == "https://github.com/RLinf/LIBERO-PRO" for example in examples)
-    assert all(example.source_revision == SUPPORTED_PACKAGE_VERSION for example in examples)
-    # The package's ``problem`` label is read from the task record, so it has to
-    # arrive somewhere a reader can find it rather than being generated and lost.
-    assert all(example.extra["source_metadata"] == {"problem": "Libero"} for example in examples)
-    assert all("bddl_asset" not in example.env_payload for example in examples)
-    assert all("selected_state_sha256" not in example.env_payload for example in examples)
-    assert all("evaluation_seed" not in example.env_payload for example in examples)
-    assert all("pi05_model" not in example.env_payload for example in examples)
-
-
-def test_liberopro_canonical_path_fails_closed_for_an_empty_upstream_task(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch, initial_state_count=0)
-
-    with pytest.raises(ValueError, match="has no initial states"):
-        prepare_from_package(
-            suite="libero_spatial_task",
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
-        )
-
-    assert not (tmp_path / "prepared" / "libero_spatial_task" / "v1").exists()
-
-
-def test_liberopro_canonical_path_requires_the_exact_installed_package(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch, installed_version="0.1.0")
-
-    with pytest.raises(RuntimeError, match="expected '0.1.1'"):
-        prepare_from_package(
-            suite="libero_goal_swap",
-            output_root=tmp_path / "prepared",
-            output_format="jsonl",
-        )
-
-
-def test_liberopro_metadata_reuse_does_not_reimport_the_optional_package(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row()])
-    arguments: dict[str, Any] = {
-        "data_source": str(source),
-        "suite": "libero_goal_swap",
-        "output_root": tmp_path / "prepared",
-        "output_format": "jsonl",
-    }
-    built = prepare(**arguments)
-
-    def missing(_distribution: str) -> str:
-        raise preparer.importlib.metadata.PackageNotFoundError
-
-    monkeypatch.setattr(preparer.importlib.metadata, "version", missing)
-    reused = prepare(**arguments)
-    assert reused.build_id == built.build_id
-
-    with pytest.raises(RuntimeError, match="requires rpent-liberopro"):
-        prepare(dataset_version="v2", **arguments)
-
-
-def test_liberopro_build_options_prevent_stale_reuse(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row()])
-    output = tmp_path / "prepared"
-    prepare(
-        data_source=str(source),
-        suite="libero_goal_swap",
-        dataset_name="shared",
-        output_root=output,
-        output_format="jsonl",
+    monkeypatch.setattr(
+        "alphaapollo.data_preprocess.robotics.prepare_liberopro._trusted_asset_manifest",
+        lambda _: ("manifest-1", {}),
     )
-
-    with pytest.raises(ValueError, match="different spec"):
-        prepare(
-            data_source=str(source),
-            suite="libero_goal_swap",
-            dataset_name="shared",
-            max_episode_steps=300,
-            output_root=output,
-            output_format="jsonl",
-        )
-
-
-def test_liberopro_module_import_does_not_require_the_optional_package() -> None:
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import alphaapollo.data_preprocess.robotics.prepare_liberopro",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
+    monkeypatch.setattr(
+        "alphaapollo.data_preprocess.robotics.prepare_liberopro._hf_file_oids",
+        lambda _: {},
     )
-    assert result.returncode == 0, result.stderr
-
-
-def test_liberopro_cli_supports_metadata_and_canonical_modes(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_fake_package(monkeypatch)
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row()])
-
-    assert (
-        main(
-            [
-                "--data-source",
-                str(source),
-                "--suite",
-                "libero_goal_swap",
-                "--output-root",
-                str(tmp_path / "metadata"),
-                "--format",
-                "jsonl",
-            ]
-        )
-        == 0
+    monkeypatch.setattr(
+        "alphaapollo.data_preprocess.robotics.prepare_liberopro._verify_trusted_asset",
+        lambda *args: None,
     )
-    assert (
-        main(
-            [
-                "--from-installed-package",
-                "--suite",
-                "libero_goal_swap",
-                "--task-order-index",
-                "2",
-                "--output-root",
-                str(tmp_path / "canonical"),
-                "--format",
-                "jsonl",
-            ]
-        )
-        == 0
+    captured: dict[str, object] = {}
+
+    def capture(*args: object, **kwargs: object) -> object:
+        captured.update(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(
+        "alphaapollo.data_preprocess.robotics.prepare_liberopro.prepare_dataset", capture
     )
+    prepare(asset_root=tmp_path, suite=suite)
 
-
-def test_liberopro_cli_rejects_mode_specific_options(tmp_path: Path) -> None:
-    source = tmp_path / "rows.jsonl"
-    _write_jsonl(source, [_row()])
-
-    with pytest.raises(SystemExit):
-        main(
-            [
-                "--data-source",
-                str(source),
-                "--suite",
-                "libero_goal_swap",
-                "--task-order-index",
-                "1",
-            ]
-        )
-    with pytest.raises(SystemExit):
-        main(
-            [
-                "--from-installed-package",
-                "--suite",
-                "libero_goal_swap",
-                "--revision",
-                "deadbeef",
-            ]
-        )
+    rows = captured["source_rows"]
+    assert isinstance(rows, dict)
+    test_rows = rows["test"]
+    assert len(test_rows) == 10
+    assert {row["task_index"] for row in test_rows} == set(range(10))
+    assert all(row["initial_state_count"] == 50 for row in test_rows)
+    assert all("initial_state_index" not in row for row in test_rows)

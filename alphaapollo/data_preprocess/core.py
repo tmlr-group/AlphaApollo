@@ -424,7 +424,7 @@ def _reject_unread_data_source(request: BuildRequest) -> None:
     source of bytes the build never opened, and a Hub-shaped id would bypass
     the exact-revision guard both helpers enforce. A generated build must
     instead name its generator with a scheme-qualified pseudo-URI, for example
-    ``libero://checkout/<revision>/<suite>/<order>``.
+    ``libero://pinned/<revision>/<suite>/<order>``.
     """
 
     if Path(request.data_source).expanduser().exists():
@@ -440,7 +440,7 @@ def _reject_unread_data_source(request: BuildRequest) -> None:
             f"source_rows was given with data_source {request.data_source!r}; a "
             "generated build is not loaded from a file or the Hub, so data_source must "
             "be a scheme-qualified pseudo-URI naming the generator, for example "
-            "'libero://checkout/<revision>/<suite>/<order>'"
+            "'libero://pinned/<revision>/<suite>/<order>'"
         )
 
 

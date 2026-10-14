@@ -67,12 +67,17 @@ always reconstructed. The Environment half has two explicit modes:
   limits, timeout, and termination reason are retained; an unbridged/native
   tool event makes the run fail instead of being mislabeled as Environment-owned;
 - native and external runtimes initialize through the same `EnvironmentContext`
-  and seed resolver. A non-empty initial observation becomes the external
-  session's prompt, and init metadata is retained on the result;
+  and seed resolver. A non-empty text observation becomes the external session's
+  prompt. Rich observations use an explicit session attachment hook; pi and
+  `codex_via_pi` preserve text/image blocks, while a session without that
+  capability fails before launch instead of stringifying or dropping media.
+  Init metadata is retained on the result;
 - a terminal transition closes the Environment action boundary: later MCP calls
-  receive `environment_terminated` without another step. The agent's eventual
-  answer is preserved and the result records that it was produced after the
-  Environment bound;
+  receive a non-retryable `environment_terminated` without another step. Once
+  the terminal reply is sent, the Runtime grants `post_termination_grace_s`
+  (default 30 seconds) for a final answer, then cancels a still-running external
+  process tree. The episode keeps the Environment's termination reason while
+  process cancellation remains explicit in external metadata;
 - the request messages are a transcript reconstructed from observed events,
   flagged `provider_options["messages_reconstructed"]`, never presented as the
   context the external agent actually sent.

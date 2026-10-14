@@ -17,7 +17,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics.schemas import (
+    EpisodeResetContext,
     RobotAction,
+    RobotEpisodeStatus,
     RobotObservation,
     RobotResetResult,
     RobotTask,
@@ -231,7 +233,11 @@ def _reset_result(value: Any) -> RobotResetResult:
     )
 
 
-def _validate_reset_identity(task: RobotTask, result: RobotResetResult) -> None:
+def _validate_reset_identity(
+    task: RobotTask,
+    context: EpisodeResetContext,
+    result: RobotResetResult,
+) -> None:
     """Require the remote worker to identify the episode it actually opened."""
 
     environment = result.info.get("environment")
@@ -256,6 +262,15 @@ def _validate_reset_identity(task: RobotTask, result: RobotResetResult) -> None:
     }
     if mismatches:
         raise ValueError(f"robot.reset environment backend_metadata mismatch: {mismatches!r}")
+    remote_context = result.info.get("reset_context")
+    if not isinstance(remote_context, Mapping):
+        raise ValueError("robot.reset response is missing info.reset_context provenance")
+    expected_context = context.to_dict()
+    if dict(remote_context) != expected_context:
+        raise ValueError(
+            "robot.reset context mismatch: "
+            f"requested {expected_context!r}, remote returned {dict(remote_context)!r}"
+        )
 
 
 def _transition(value: Any) -> RobotTransition:
@@ -338,22 +353,47 @@ class RemoteBackend:
     def steps_used(self) -> int:
         return self._steps_used
 
-    def reset(self, task: RobotTask) -> RobotResetResult:
+    def status(self) -> RobotEpisodeStatus:
+        """Return the last synchronized atomic snapshot of the remote episode.
+
+        Refuses while the episode is unknown after a lost response, so a
+        stale local count can never be published as authoritative. The
+        worker protocol does not yet carry a settle audit, so
+        ``reset_settle_steps`` reports zero.
+        """
+
+        self._require_active("read status")
+        self._require_synchronized()
+        return RobotEpisodeStatus(
+            terminated=self._terminated,
+            truncated=self._truncated,
+            success=self._success,
+            termination_reason=self._termination_reason,
+            episode_steps_used=self._steps_used,
+        )
+
+    def reset(
+        self,
+        task: RobotTask,
+        context: EpisodeResetContext,
+    ) -> RobotResetResult:
         self._require_open()
         # Clear the cached episode before issuing or parsing reset.  A
         # timeout or schema error must not make the old episode runnable.
         self._invalidate_episode()
         if not isinstance(task, RobotTask):
             raise TypeError("task must be a RobotTask")
+        if not isinstance(context, EpisodeResetContext):
+            raise TypeError("context must be an EpisodeResetContext")
         result = _reset_result(
             self._transport.call(
                 "robot.reset",
-                args=(task.to_dict(),),
+                args=(task.to_dict(), context.to_dict()),
                 timeout_s=self._timeout_s,
             )
         )
         try:
-            _validate_reset_identity(task, result)
+            _validate_reset_identity(task, context, result)
         except Exception:
             try:
                 self._transport.call("robot.close", timeout_s=self._timeout_s)
@@ -402,8 +442,15 @@ class RemoteBackend:
             # known episode instead of under-counting the remote step budget.
             self._episode_unknown = True
             raise
+        expected_steps = self._steps_used + 1
+        if transition.steps_used != expected_steps:
+            self._episode_unknown = True
+            raise RuntimeError(
+                "remote transition steps_used must be cumulative and advance by one: "
+                f"expected {expected_steps}, got {transition.steps_used}"
+            )
         self._observation = transition.observation
-        self._steps_used += transition.steps_used
+        self._steps_used = transition.steps_used
         self._terminated = transition.terminated
         self._truncated = transition.truncated
         self._success = transition.success

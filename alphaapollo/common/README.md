@@ -6,7 +6,8 @@ Learning, and Evolving.
 ## Ownership
 
 - `artifacts/`: serializable artifact references and array descriptors.
-- `generation/`: one model generation and backend adapters (Issue #185).
+- `generation/`: model-generation transports: the text contract/backends
+  from Issue #185 and the provider-neutral VLA subpackage from #294, including optional inference servers.
 - `environment/`: task action projection and Environment transitions.
 - `execution/`: typed tools, isolated backends, sessions, and workspaces.
 - `grader/`: policy-free answer grading plus protected domain ranking graders.
@@ -19,9 +20,47 @@ Learning, and Evolving.
 Some established modules intentionally expose more than one closely related
 primitive. Their filenames are kept stable for import compatibility:
 
+- `execution/tools/robotics/perception.py` owns declared perception binding
+  capabilities, their ToolSpec projection, and request enforcement. The
+  [perception capability contract](../../docs/design/robotics-perception-capabilities.md)
+  describes route defaults and the distinction between operator declarations
+  and verified service identity.
+
+- `generation/base.py` and `generation/backends/` own text generation.
+  `generation/vla/` is a parallel VLA inference package: `base.py` owns
+  `VLAPolicy` for encoded inputs/raw outputs and `PublicVLAAdapter` for public
+  observations/validated action chunks. Direct and Agent evaluation consume the
+  latter; the OpenPI factory returns it. `OpenPIAdapterProtocol` remains an
+  identity alias for existing imports. `result.py` owns the provider-neutral
+  validated action result, and `adapters/` owns benchmark-specific model-boundary
+  conversion. The former execution-tool result paths remain compatibility
+  re-exports. This package owns no robot execution, Agent, or Workflow policy.
+  Its public names load on demand so serving entry points do not import
+  numerical adapters.
+- `generation/vla/serving/openpi/` owns the installed LIBERO OpenPI
+  launcher, source/runtime preflight, and Python server. The client stays in
+  `generation/vla/openpi.py`; model-boundary conversion stays in `adapters/`.
+  Serving has no Workflow dependency. Workflow consumes its packaged resources
+  and owns managed process startup, readiness, and shutdown. See the
+  [service deployment/support matrix](generation/vla/serving/openpi/README.md).
+  The [VLA transform and lifecycle table](../../docs/design/robotics-vla-adapter-lifecycle.md)
+  records the currently supported LIBERO and RoboCasa model boundaries and
+  resource ownership.
 - `environment/default/environment.py` is the stable default Environment facade.
   Tool bridges, the single-episode lifecycle, and outcome projection live in
   focused sibling modules under `environment/default/`.
+- `environment/robotics/environment.py` owns `RobotEnvironment`, its episode
+  lifecycle, tool routing, budget precedence and termination decisions. The
+  class stays at its established import path. `robotics/projection.py` owns
+  planner-visible observations and message assembly; `robotics/_recording.py`
+  owns audit event payloads, raw tool captures and event-sink failure isolation.
+  Recording receives the environment's session explicitly and never advances
+  or terminates it. Prose and tool observation paths remain separate because
+  their budget and advisory-claim semantics differ.
+- `environment/model_content.py` owns the transport-neutral block and encoded
+  image ceilings shared by Environment projections and external bridges, so a
+  projection cannot return content that the next boundary is guaranteed to
+  reject.
 - `environment/circle_packing/` owns the OpenEvolve-compatible task prompt,
   response projection, isolated candidate execution, and trusted packing
   evaluation. Benchmark code does not enter the generic execution or Learning
@@ -44,6 +83,16 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/output.py` owns backend-neutral bounded output capture and rendering.
   Podman runners and shell tools depend on this lower-level primitive instead
   of sandbox backends importing tool builtins.
+- `execution/robotics/` owns only policy-free robot contracts and Backend
+  capabilities. `schemas.py` owns action layouts, capabilities, requirements,
+  and match results; `protocol.py` owns the optional capability interface,
+  capability reading, and semantic matching. `episode.py` adapts a private
+  `RobotBackend` to the public `RobotEpisode` interface without adding that optional extension to its five
+  required methods. `orientation.py` owns stored-to-planner-visible raster and
+  pixel transforms; `protocol.py`, `schemas.py`, `geometry.py`, and `backends/`
+  define the remaining shared primitives. Evaluation controllers,
+  interactions, evaluation methods, Profiles, manifests, and metrics live under
+  `alphaapollo.reasoning.robotics` and are not re-exported from Common.
 - `execution/sandbox/local.py` bounds wall clock, CPU time and open files, and
   bounds address space where the platform enforces `RLIMIT_AS` (macOS does not,
   and says so). It does **not** bound process count at any setting: `RLIMIT_NPROC`
@@ -70,6 +119,30 @@ primitive. Their filenames are kept stable for import compatibility:
   Protected labels do not cross this grading boundary. Bio grading code imports
   this package directly; the former `execution/bio/evaluation/` compatibility
   package has been removed.
+- `execution/tools/mcp.py` owns MCP server projection for every tool bridge;
+  `execution/tools/mcp_content.py` validates shared inline text/image blocks.
+  The external runtime content module re-exports these converters for compatibility.
+- `execution/tools/robotics/__init__.py` keeps the public tool imports. Its
+  `catalog.py` owns the executable, finish, and observation declarations;
+  `primitives.py` and `control_arm.py` declare their own action requirements;
+  `executor.py` binds and combines those requirements, calls the shared Robotics
+  protocol matcher, and dispatches granted tool families through one cleanup
+  owner. The [action capability contract](../../docs/design/robotics-action-capabilities.md)
+  records the support and refusal matrix. `build_robotics_tool_executors`
+  accepts explicit `tool_ids`, optional
+  providers, VLA action limits, and already-bound executor overrides. It checks
+  grants and required providers before construction, builds only granted
+  executable families, and leaves finish/observation handlers to RobotEnvironment.
+  Omitting `tool_ids` retains the full executable catalog and requires both
+  providers. `RoboticsToolExecutor.close()` closes shared handlers once; it
+  preserves each handler's ownership of or borrowing from its provider/Episode.
+- `execution/tools/robotics/serving/sam3.py` owns the optional SAM3 MCP
+  perception server and the installed `alphaapollo-sam3` command. It reads
+  public image artifacts and writes numbered overlays in the shared ArtifactStore.
+  `robotics/perception.py` keeps tool contracts and depth grounding;
+  `robotics/mcp.py` keeps client adaptation. The operator owns the server process;
+  Workflow connects to its configured endpoint. The source example delegates to
+  this package. See the [service guide](execution/tools/robotics/serving/README.md).
 - `execution/tools/bio/scientific.py` owns the STATE-facing ToolSpecs and typed
   executor. `environment/bio/environment.py` binds that executor to the shared
   `DefaultEnvironment` grant and budget policy.
@@ -117,3 +190,41 @@ global schema package.
 
 See the canonical [architecture design](../../docs/design/refactor/ARCHITECTURE.md)
 and [group merge guide](../../docs/design/refactor/MERGE-GUIDE.md).
+
+## Benchmark backend layout
+
+A benchmark package keeps its public Backend export in `__init__.py`. Use these
+single-word module names when the corresponding responsibility needs a file:
+
+| Module | Responsibility |
+| --- | --- |
+| `adapter.py` | Implement RobotBackend: task validation, reset, actions and lifecycle. |
+| `protocol.py` | Align the upstream harness with the benchmark's official evaluation rules. |
+| `observation.py` | Convert images and robot state; retain depth and camera geometry. |
+| `runtime.py` | Verify simulator versions and imported source locations. |
+| `tasks.py` | Resolve task registries and initial states, when this outgrows `adapter.py`. |
+
+LIBERO, RoboCasa and RoboDojo implement these responsibilities under their
+respective `execution/robotics/backends/<benchmark>/` packages. Their public
+Backend imports remain stable. `control.py` contains motion conversion where
+it is substantial; do not create empty modules to match a layout.
+
+Shared `backends/harness.py` verifies the pinned harness and owns the MuJoCo
+simulator thread. RoboDojo uses the same verified harness loader, with
+`robodojo/worker.py` and `session.py` owning one isolated Isaac worker per case.
+Its `rpc.py` retains the pinned native codec, while `protocol.py` enforces the
+frozen-layout reset and exact native termination semantics. `contracts.py`
+owns its task/action catalog; `robodojo_protocol.py` only preserves old imports.
+`robotics/services.py` owns bounded process-group cleanup; policy serving lives
+in `generation/vla/serving/robodojo.py`, independently of evaluation methods.
+
+`robotics/sources.py` reads the shared `robotics/versions.json` manifest and
+locates sources when requested; benchmark-specific validation belongs in
+`runtime.py`. `robotics/containers.py` owns the supported MuJoCo images;
+RoboDojo uses the operator's existing Isaac and policy environments.
+See [harness installation](../../docs/environments/robotics-harness.md) and
+[RoboDojo setup and scope](../../examples/robotics/ROBODOJO.md).
+
+Robotics `execution/robotics/evidence.py` records context-local execution boundaries
+for the existing Episode and Environment snapshots; see the
+[execution readback contract](../../docs/design/robotics-execution-readback.md).

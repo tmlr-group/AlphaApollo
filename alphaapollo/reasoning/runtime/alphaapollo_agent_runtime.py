@@ -245,16 +245,40 @@ class _PerSlotEnvironmentBatch:
         seed: int | None,
     ) -> None:
         self._tasks = tuple(tasks)
-        self._environments: list[Any] = []
+        self._environments: list[Any] = [None] * len(tasks)
         self._initialized = [False] * len(tasks)
         self._seed = seed
-        self._executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=max(len(tasks), 1),
-            thread_name_prefix="alphaapollo-environment",
-        )
+        # One single-worker executor per slot, and the Environment is built on
+        # the worker that will drive it. A slot's Environment may own resources
+        # that are legal only on the thread that created them -- an offscreen
+        # GL context is the case this batch actually meets: MuJoCo under OSMesa
+        # binds the context to the creating thread, and rendering from another
+        # one silently returns a partially written buffer instead of failing.
+        # A shared pool broke that two ways at once: the Environment was built
+        # on the caller's thread and stepped on a worker, and with more than one
+        # task consecutive steps of one Environment could land on different
+        # workers. Per-slot affinity fixes both and keeps slots concurrent.
+        self._executors: list[concurrent.futures.ThreadPoolExecutor] = []
         try:
-            for task in tasks:
-                self._environments.append(factory(task))
+            self._executors = [
+                concurrent.futures.ThreadPoolExecutor(
+                    max_workers=1,
+                    thread_name_prefix=f"alphaapollo-environment-{index}",
+                )
+                for index in range(len(tasks))
+            ]
+            creations = [
+                executor.submit(factory, task)
+                for executor, task in zip(self._executors, tasks, strict=True)
+            ]
+            first_error: BaseException | None = None
+            for index, creation in enumerate(creations):
+                try:
+                    self._environments[index] = creation.result()
+                except BaseException as exc:
+                    first_error = first_error or exc
+            if first_error is not None:
+                raise first_error
         except BaseException:
             _close_best_effort(self)
             raise
@@ -272,8 +296,10 @@ class _PerSlotEnvironmentBatch:
         if tuple(tasks) != self._tasks:
             raise RuntimeError("Environment batch initialized with different tasks")
         futures = [
-            self._executor.submit(invoke_environment_init, environment, task, seed=self._seed)
-            for task, environment in zip(tasks, self._environments, strict=True)
+            executor.submit(invoke_environment_init, environment, task, seed=self._seed)
+            for executor, task, environment in zip(
+                self._executors, tasks, self._environments, strict=True
+            )
         ]
         results: list[Any | None] = [None] * len(futures)
         first_error: BaseException | None = None
@@ -306,7 +332,7 @@ class _PerSlotEnvironmentBatch:
                 continue
             if action is None:
                 raise RuntimeError("active Environment slot received no action")
-            futures[index] = self._executor.submit(environment.step, action)
+            futures[index] = self._executors[index].submit(environment.step, action)
         for index, future in futures.items():
             transitions[index] = future.result()
         return transitions
@@ -321,22 +347,36 @@ class _PerSlotEnvironmentBatch:
     def terminate(self, active_mask: Sequence[bool], reason: str) -> None:
         if len(active_mask) != len(self._environments):
             raise RuntimeError("Environment batch terminate cardinality mismatch")
-        futures: list[concurrent.futures.Future[Any]] = []
-        for initialized, environment, active in zip(
-            self._initialized, self._environments, active_mask, strict=True
+        # Teardown runs one slot at a time, in slot order. Each slot has its own
+        # worker now, so submitting them all at once would let two Environments
+        # tear down concurrently and in an arbitrary order -- an observable
+        # change for anything that records teardown, and no faster in any way
+        # that matters. One slot's failure must still not skip the next, so
+        # errors are collected and the first is raised once every slot is done.
+        first_error: BaseException | None = None
+        for index, (initialized, environment, active) in enumerate(
+            zip(self._initialized, self._environments, active_mask, strict=True)
         ):
             if not initialized or not active:
                 continue
             terminate = getattr(environment, "terminate", None)
             if callable(terminate):
-                futures.append(self._executor.submit(terminate, reason))
-        for future in futures:
-            future.result()
+                try:
+                    self._executors[index].submit(terminate, reason).result()
+                except BaseException as exc:
+                    first_error = first_error or exc
+        if first_error is not None:
+            raise first_error
 
     def close(self) -> None:
-        futures: list[concurrent.futures.Future[Any]] = []
         closed: set[int] = set()
-        for environment in self._environments:
+        first_error: BaseException | None = None
+        # Failed factories retain empty slots so later Environments still close
+        # on their original workers while construction unwinds.
+        # One slot at a time and in slot order, for the reason terminate is.
+        for index, environment in enumerate(self._environments):
+            if environment is None:
+                continue
             identity = id(environment)
             if identity in closed:
                 continue
@@ -344,14 +384,14 @@ class _PerSlotEnvironmentBatch:
             close = getattr(environment, "close", None)
             if not callable(close):
                 continue
-            futures.append(self._executor.submit(close))
-        first_error: BaseException | None = None
-        for future in futures:
             try:
-                future.result()
+                # Released on the thread that created it, for the same reason it
+                # is stepped there.
+                self._executors[index].submit(close).result()
             except BaseException as exc:
                 first_error = first_error or exc
-        self._executor.shutdown(wait=True)
+        for executor in self._executors:
+            executor.shutdown(wait=True)
         if first_error is not None:
             raise first_error
 

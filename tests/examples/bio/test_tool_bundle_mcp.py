@@ -15,14 +15,17 @@ from tests.examples.bio.test_tool_bundle_runtime import setup_environment
 
 def test_bio_specs_require_the_environment_socket_catalog():
     pytest.importorskip("mcp")
-    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import _tool_specs
+    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import _resolve_tools
 
     assert (
-        tuple(spec.tool_id for spec in _tool_specs(FIRST_RELEASE_TOOL_IDS, include_bio=True))
+        tuple(
+            spec.tool_id
+            for spec in _resolve_tools(FIRST_RELEASE_TOOL_IDS, environment_owned=True).specs
+        )
         == FIRST_RELEASE_TOOL_IDS
     )
     with pytest.raises(KeyError):
-        _tool_specs(("bio_retrieve",))
+        _resolve_tools(("bio_retrieve",))
 
 
 def test_unknown_external_grant_fails_before_session_creation(monkeypatch):

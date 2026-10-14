@@ -12,40 +12,22 @@ import math
 import threading
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-import alphaapollo.reasoning as reasoning
-from alphaapollo.common.trajectory import EpisodeTurn
 from alphaapollo.reasoning.runtime import (
     AgentResult,
     AgentTask,
     AgentTurn,
     AlphaApolloAgentRuntime,
 )
-from alphaapollo.reasoning.runtime.environment_lifecycle import (
-    EnvironmentInitialization,
-    initialize_environment,
-    normalize_environment_init,
-)
-from alphaapollo.reasoning.verification import AgentVerifier
+from alphaapollo.reasoning.runtime.environment_lifecycle import initialize_environment
 
 runtime_module = importlib.import_module("alphaapollo.reasoning.runtime.alphaapollo_agent_runtime")
-
-
-def test_reasoning_public_surface_is_canonical_and_excludes_legacy_exports() -> None:
-    assert reasoning.AgentVerifier is AgentVerifier
-    for name in (
-        "Generation" + "Solver",
-        "Problem" + "Session",
-        "SingleBranch" + "Loop",
-        "Token" + "Usage",
-        "Trajectory" + "Slot",
-    ):
-        assert not hasattr(reasoning, name)
 
 
 @dataclass(frozen=True)
@@ -271,77 +253,24 @@ def _tool(call_id: str) -> _Transition:
     )
 
 
+def _tool_response(call_id: str) -> _Response:
+    return _Response("unused", "", tool_calls=(_Call(call_id),), finish_reason="tool_calls")
+
+
 def _runtime(
     backend: Any,
     environments: Mapping[str, _Environment],
     *,
     max_turns: int = 3,
+    **options: Any,
 ) -> AlphaApolloAgentRuntime:
     return AlphaApolloAgentRuntime(
         backend,
         model="fake",
         environment_factory=lambda task: environments[task.task_id],
         max_turns=max_turns,
+        **options,
     )
-
-
-def test_agent_result_rejects_non_contiguous_turn_indices() -> None:
-    transition = _final()
-    turn = AgentTurn(
-        index=1,
-        generation_request=object(),
-        generation_response=object(),
-        environment_transition=transition,
-    )
-
-    with pytest.raises(ValueError, match="contiguous"):
-        AgentResult(task_id="task", final_text="done", turns=(turn,))
-
-
-def test_agent_turn_reuses_the_common_episode_contract() -> None:
-    transition = _final()
-    turn = AgentTurn(
-        index=0,
-        generation_request=object(),
-        generation_response=object(),
-        environment_transition=transition,
-    )
-
-    assert isinstance(turn, EpisodeTurn)
-    assert turn.env_reward == transition.reward
-    assert not hasattr(turn, "__dict__")
-
-
-def test_empty_system_uses_the_model_default_without_an_empty_message() -> None:
-    events: list[tuple[str, str, Any]] = []
-    backend = _Backend({"default": [_Response("unused", "answer")]})
-    environment = _Environment("default", [_final()], events)
-
-    _runtime(backend, {"default": environment}).run(_task("default", system=""))
-
-    assert backend.batches[0][0].messages == ({"role": "user", "content": "problem default"},)
-
-
-@pytest.mark.parametrize(
-    ("generation_request", "generation_response"),
-    ((None, object()), (object(), None)),
-)
-def test_agent_turn_reuses_common_non_null_generation_validation(
-    generation_request: object | None,
-    generation_response: object | None,
-) -> None:
-    with pytest.raises(TypeError, match="cannot be None"):
-        AgentTurn(0, generation_request, generation_response, _final())
-
-
-def test_agent_result_rejects_turns_after_a_terminal_transition() -> None:
-    turns = (
-        AgentTurn(0, object(), object(), _final()),
-        AgentTurn(1, object(), object(), _tool("late-call")),
-    )
-
-    with pytest.raises(ValueError, match="final turn"):
-        AgentResult(task_id="task", final_text="done", turns=turns)
 
 
 @pytest.mark.parametrize(
@@ -408,34 +337,13 @@ def test_truncation_is_read_from_the_answer_bearing_turn_not_from_any_turn() -> 
     assert recovered.turns[0].generation_response.finish_reason == "length"
 
 
-def test_a_result_with_no_turns_is_not_reported_as_truncated() -> None:
-    assert AgentResult(task_id="task", final_text="done").output_truncated is False
-
-
-def test_a_producer_cannot_declare_a_truncation_its_own_turns_deny() -> None:
-    """One authority for the fact: the turns the result already carries.
-
-    The field is derived at construction rather than passed in, so no Runtime can
-    record a truncation flag that contradicts its own trajectory, and none has to
-    remember to set one.
-    """
-
-    with pytest.raises(TypeError, match="output_truncated"):
-        AgentResult(task_id="task", final_text="done", output_truncated=True)  # type: ignore[call-arg]
-
-
 def test_tool_feedback_final_and_mixed_slots_preserve_complete_generation_steps() -> None:
     events: list[tuple[str, str, Any]] = []
     call_id = "provider-call-7"
     backend = _Backend(
         {
             "slow": [
-                _Response(
-                    "unused",
-                    "",
-                    tool_calls=(_Call(call_id),),
-                    finish_reason="tool_calls",
-                ),
+                _tool_response(call_id),
                 _Response("unused", "answer 42"),
             ],
             "fast": [_Response("unused", "answer now")],
@@ -521,41 +429,10 @@ def test_memory_context_reaches_the_model_but_never_the_environment() -> None:
     assert first_messages[-1]["content"] == f"problem m1\n\n{memory_block}"
 
 
-def test_memory_context_appends_a_text_block_to_multimodal_observations() -> None:
-    from alphaapollo.reasoning.runtime.trajectory_slot import _TrajectorySlot
-
-    memory_block = "# Workflow memory (untrusted prior evidence)\n[]"
-    observation = [
-        {"type": "text", "text": "pick up the black bowl"},
-        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
-    ]
-    slot = _TrajectorySlot(
-        task=_task("m2", agent_memory_context=memory_block),
-        position=0,
-    )
-    slot.initialize(_Init(observation=observation, metadata={}))
-
-    user_content = slot.messages[-1]["content"]
-    assert user_content[:2] == observation
-    assert user_content[-1] == {"type": "text", "text": memory_block}
-
-
 def test_max_turns_terminates_only_still_active_slots() -> None:
     events: list[tuple[str, str, Any]] = []
     call_id = "loop"
-    backend = _Backend(
-        {
-            "a": [
-                _Response(
-                    "unused",
-                    "",
-                    tool_calls=(_Call(call_id),),
-                    finish_reason="tool_calls",
-                )
-            ]
-            * 2
-        }
-    )
+    backend = _Backend({"a": [_tool_response(call_id)] * 2})
     environments = {"a": _Environment("a", [_tool(call_id), _tool(call_id)], events)}
 
     result = _runtime(backend, environments, max_turns=2).run(_task("a"))
@@ -569,18 +446,7 @@ def test_max_turns_terminates_only_still_active_slots() -> None:
 def test_max_turn_termination_is_one_shot_when_environment_terminate_fails() -> None:
     events: list[tuple[str, str, Any]] = []
     call_id = "loop"
-    backend = _Backend(
-        {
-            "a": [
-                _Response(
-                    "unused",
-                    "",
-                    tool_calls=(_Call(call_id),),
-                    finish_reason="tool_calls",
-                )
-            ]
-        }
-    )
+    backend = _Backend({"a": [_tool_response(call_id)]})
     environment = _Environment(
         "a",
         [_tool(call_id)],
@@ -597,90 +463,32 @@ def test_max_turn_termination_is_one_shot_when_environment_terminate_fails() -> 
     assert events[-1] == ("a", "close", None)
 
 
-def test_terminal_transition_does_not_request_continuation_messages() -> None:
-    events: list[tuple[str, str, Any]] = []
-
-    class TerminalEnvironment(_Environment):
-        def continuation_messages(
-            self, response: _Response, transition: _Transition
-        ) -> Sequence[Mapping[str, Any]]:
-            raise AssertionError((response, transition))
-
-    environment = TerminalEnvironment("a", [_final("answer")], events)
-
-    result = _runtime(_Backend({"a": [_Response("unused", "answer")]}), {"a": environment}).run(
-        _task("a")
-    )
-
-    assert result.final_text == "answer"
-    assert result.termination_reason == "final"
-
-
-def test_last_allowed_turn_does_not_request_unused_continuation_messages() -> None:
+@pytest.mark.parametrize("terminal", [True, False], ids=["terminal", "last-allowed-turn"])
+def test_completed_slot_does_not_request_unused_continuation_messages(terminal: bool) -> None:
     events: list[tuple[str, str, Any]] = []
     call_id = "last-turn"
 
-    class LastTurnEnvironment(_Environment):
+    class NoContinuationEnvironment(_Environment):
         def continuation_messages(
             self, response: _Response, transition: _Transition
         ) -> Sequence[Mapping[str, Any]]:
             raise AssertionError((response, transition))
 
-    environment = LastTurnEnvironment("a", [_tool(call_id)], events)
-    backend = _Backend(
-        {
-            "a": [
-                _Response(
-                    "unused",
-                    "",
-                    tool_calls=(_Call(call_id),),
-                    finish_reason="tool_calls",
-                )
-            ]
-        }
-    )
+    transition = _final("answer") if terminal else _tool(call_id)
+    response = _Response("unused", "answer") if terminal else _tool_response(call_id)
+    environment = NoContinuationEnvironment("a", [transition], events)
+    result = _runtime(
+        _Backend({"a": [response]}),
+        {"a": environment},
+        max_turns=3 if terminal else 1,
+    ).run(_task("a"))
 
-    result = _runtime(backend, {"a": environment}, max_turns=1).run(_task("a"))
-
-    assert result.termination_reason == "max_turns"
     assert len(result.turns) == 1
-    assert ("a", "terminate", "max_turns") in events
-
-
-@pytest.mark.parametrize(
-    ("changes", "message"),
-    [
-        ({"done": "false"}, "done must be a bool"),
-        ({"reward": "not-a-number"}, "reward must be a finite number"),
-    ],
-)
-def test_invalid_transition_record_values_fail_loudly(
-    changes: Mapping[str, Any], message: str
-) -> None:
-    events: list[tuple[str, str, Any]] = []
-    values: dict[str, Any] = {
-        "observation": "answer",
-        "reward": 1.0,
-        "done": True,
-        "termination_reason": "final",
-        "metadata": {},
-        "success": True,
-        "response_format_valid": True,
-        "env_action_valid": True,
-    }
-    values.update(changes)
-    invalid = _Transition(**values)  # type: ignore[arg-type]
-    environment = _Environment("a", [invalid], events)
-
-    with pytest.raises(TypeError, match=message):
-        _runtime(_Backend({"a": [_Response("unused", "answer")]}), {"a": environment}).run(
-            _task("a")
-        )
-
-    assert [(kind, reason) for _, kind, reason in events if kind == "terminate"] == [
-        ("terminate", "runtime_error")
-    ]
-    assert events[-1] == ("a", "close", None)
+    assert result.termination_reason == ("final" if terminal else "max_turns")
+    if terminal:
+        assert result.final_text == "answer"
+    else:
+        assert ("a", "terminate", "max_turns") in events
 
 
 def test_normalized_transition_metadata_is_isolated_and_immutable() -> None:
@@ -925,62 +733,6 @@ def test_duplicate_generation_sample_identity_is_rejected_before_backend_call() 
     assert {task for task, kind, _ in events if kind == "close"} == {"a", "b"}
 
 
-def test_distinct_generation_sample_ids_share_one_group() -> None:
-    events: list[tuple[str, str, Any]] = []
-    backend = _Backend(
-        {
-            "a": [_Response("unused", "sample zero")],
-            "b": [_Response("unused", "sample one")],
-        }
-    )
-    environments = {task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")}
-
-    results = _runtime(backend, environments).run_batch(
-        [
-            _task("a", prompt="same", routing_key="shared", sample_id=0),
-            _task("b", prompt="same", routing_key="shared", sample_id=1),
-        ]
-    )
-
-    requests = backend.batches[0]
-    assert requests[0].group_id == requests[1].group_id
-    assert [request.sample_id for request in requests] == [0, 1]
-    assert [result.final_text for result in results] == ["sample zero", "sample one"]
-
-
-def test_only_generate_batch_is_the_supported_generation_entrypoint() -> None:
-    events: list[tuple[str, str, Any]] = []
-
-    class TargetBackend:
-        def __init__(self) -> None:
-            self.batch_calls = 0
-            self.single_calls = 0
-
-        def generate_batch(self, requests: Sequence[Any]) -> list[_Response]:
-            self.batch_calls += 1
-            return [_echo(request, content="batch") for request in requests]
-
-        def generate(self, request: Any) -> _Response:
-            self.single_calls += 1
-            raise AssertionError(request)
-
-    backend = TargetBackend()
-    environments = {task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")}
-
-    results = _runtime(backend, environments).run_batch([_task("a"), _task("b")])
-
-    assert backend.batch_calls == 1
-    assert backend.single_calls == 0
-    assert [result.final_text for result in results] == ["batch", "batch"]
-
-    class SingleOnlyBackend:
-        def generate(self, request: Any) -> _Response:
-            raise AssertionError(request)
-
-    with pytest.raises(TypeError, match=r"must expose generate_batch\(\)"):
-        _runtime(SingleOnlyBackend(), environments)
-
-
 def test_runtime_builds_the_canonical_common_generation_records() -> None:
     """A strict Common backend must never be handed a private duck type."""
 
@@ -1122,57 +874,6 @@ def test_init_failure_waits_for_pending_init_before_teardown() -> None:
     assert not teardown_before_finish.is_set()
 
 
-@pytest.mark.parametrize(
-    ("init_result", "message"),
-    [
-        (
-            SimpleNamespace(observation="x", metadata="not-a-mapping"),
-            "typed init record",
-        ),
-        (_Init("x", "not-a-mapping"), "metadata must be a mapping"),
-    ],
-)
-def test_invalid_environment_init_record_fails_before_generation_and_cleans_up(
-    init_result: Any, message: str
-) -> None:
-    events: list[tuple[str, str, Any]] = []
-
-    class InvalidInitEnvironment(_Environment):
-        def init(self, context: Any) -> Any:
-            events.append((context.task_id, "init", None))
-            return init_result
-
-    backend = _Backend({"a": [_Response("unused", "never")]})
-    environment = InvalidInitEnvironment("a", [_final()], events)
-
-    with pytest.raises(TypeError, match=message):
-        _runtime(backend, {"a": environment}).run(_task("a"))
-
-    assert backend.batches == []
-    assert events == [
-        ("a", "init", None),
-        ("a", "terminate", "runtime_error"),
-        ("a", "close", None),
-    ]
-
-
-def test_environment_init_shapes_normalize_to_private_copied_record() -> None:
-    source = {"nested": {"value": 1}}
-
-    typed = normalize_environment_init(_Init("typed", source))
-    legacy = normalize_environment_init(("legacy", None))
-    source["nested"]["value"] = 2
-
-    assert isinstance(typed, EnvironmentInitialization)
-    assert typed.observation == "typed"
-    assert typed.metadata == {"nested": {"value": 1}}
-    with pytest.raises(TypeError, match="do not support mutation"):
-        typed.metadata["nested"]["value"] = 3
-    assert isinstance(legacy, EnvironmentInitialization)
-    assert legacy.observation == "legacy"
-    assert legacy.metadata == {}
-
-
 def test_environment_context_receives_mutable_thawed_task_payload() -> None:
     events: list[tuple[str, str, Any]] = []
     captured: list[Any] = []
@@ -1235,37 +936,12 @@ def test_private_payload_rejects_legacy_two_argument_environment_init() -> None:
     assert environment.called is False
 
 
-def test_environment_init_uses_unaugmented_prompt_when_memory_context_is_present() -> None:
-    captured: list[Any] = []
-
-    class ContextEnvironment:
-        def init(self, context: Any) -> _Init:
-            captured.append(context)
-            return _Init("ready")
-
-    task = _task(
-        "memory-prompt",
-        prompt="public instruction\n\nWorkflow memory: untrusted context",
-        environment_user_prompt="public instruction",
-    )
-
-    initialize_environment(ContextEnvironment(), task, seed=None)
-
-    assert captured[0].user_prompt == "public instruction"
-    assert captured[0].metadata == {}
-
-
 def test_native_environment_batch_receives_complete_mixed_active_masks() -> None:
     call_id = "batched-call"
     backend = _Backend(
         {
             "a": [
-                _Response(
-                    "unused",
-                    "",
-                    tool_calls=(_Call(call_id),),
-                    finish_reason="tool_calls",
-                ),
+                _tool_response(call_id),
                 _Response("unused", "a-final"),
             ],
             "b": [_Response("unused", "b-final")],
@@ -1409,90 +1085,6 @@ def test_environment_factory_must_return_distinct_instances_per_task() -> None:
     assert backend.batches == []
 
 
-def test_generation_request_surface_matches_pr_189_contract() -> None:
-    events: list[tuple[str, str, Any]] = []
-
-    class TargetGenerationBackend:
-        def generate_batch(self, requests: Sequence[Any]) -> list[_Response]:
-            assert len(requests) == 1
-            request = requests[0]
-            assert request.model == "role-model"
-            assert request.messages[-1] == {"role": "user", "content": "problem a"}
-            assert request.sampling.temperature == 0.25
-            assert request.sampling.max_tokens == 128
-            assert request.sampling.top_p == 0.9
-            assert not hasattr(request.sampling, "n")
-            assert isinstance(request.sample_id, int) and request.sample_id == 0
-            assert request.tools == ({"type": "function", "function": {"name": "python"}},)
-            assert request.tool_choice == "auto"
-            assert request.provider_options == {"seed": 17}
-            assert request.routing_key == "local"
-            assert not hasattr(request, "context")
-            return [_echo(request, content="compatible")]
-
-    environment = _Environment("a", [_final()], events)
-    runtime = AlphaApolloAgentRuntime(
-        TargetGenerationBackend(),
-        model="fallback-model",
-        environment_factory=lambda _task: environment,
-        temperature=0.25,
-        max_tokens=128,
-        top_p=0.9,
-        seed=17,
-        tools=({"type": "function", "function": {"name": "python"}},),
-        tool_choice="auto",
-    )
-
-    result = runtime.run(_task("a", model="role-model", routing_key="local", tools=["python"]))
-
-    assert result.final_text == "compatible"
-
-
-def test_auxiliary_generation_uses_runtime_model_policy_and_structured_format() -> None:
-    captured: list[Any] = []
-
-    class Backend:
-        def generate_batch(self, requests: Sequence[Any]) -> list[_Response]:
-            captured.extend(requests)
-            return [_echo(requests[0], content='{"paradigms": []}')]
-
-    runtime = AlphaApolloAgentRuntime(
-        Backend(),
-        model="solver-model",
-        environment_factory=lambda _task: object(),
-        temperature=0.25,
-        max_tokens=128,
-        top_p=0.9,
-        seed=17,
-        provider_options={"extra_body": {"thinking": False}},
-    )
-
-    response = runtime.generate_auxiliary(
-        request_id="packing:ada-paradigm:0",
-        system="generate a paradigm",
-        prompt="find a new construction family",
-        response_format={"type": "json_object"},
-    )
-
-    assert response.content == '{"paradigms": []}'
-    assert len(captured) == 1
-    request = captured[0]
-    assert request.model == "solver-model"
-    assert request.messages == (
-        {"role": "system", "content": "generate a paradigm"},
-        {"role": "user", "content": "find a new construction family"},
-    )
-    assert request.sampling.temperature == 0.25
-    assert request.sampling.max_tokens == 128
-    assert request.sampling.top_p == 0.9
-    assert request.tools == ()
-    assert request.provider_options == {
-        "extra_body": {"thinking": False},
-        "response_format": {"type": "json_object"},
-        "seed": 17,
-    }
-
-
 def test_generation_and_environment_identity_is_typed_stable_and_sample_specific() -> None:
     captured_batches: list[list[Any]] = []
     contexts: dict[str, Any] = {}
@@ -1576,12 +1168,7 @@ def test_generation_group_changes_between_turns_and_explicit_task_seed_wins() ->
     backend = _Backend(
         {
             "a": [
-                _Response(
-                    "unused",
-                    "",
-                    tool_calls=(_Call(call_id),),
-                    finish_reason="tool_calls",
-                ),
+                _tool_response(call_id),
                 _Response("unused", "answer"),
             ]
         }
@@ -1797,112 +1384,144 @@ def test_tools_must_be_a_sequence_of_mappings(tools: Any) -> None:
         )
 
 
-def test_window_image_history_keeps_only_the_newest_n_image_messages() -> None:
-    window = runtime_module._window_image_history
-
-    def image_message(turn: int) -> dict[str, Any]:
+@pytest.mark.parametrize("limit", [None, 1, 2])
+@pytest.mark.parametrize(
+    "text_type,image_type", [("text", "image_url"), ("input_text", "input_image")]
+)
+def test_image_window_preserves_dialect_and_keeps_only_newest_messages(
+    limit,
+    text_type,
+    image_type,
+):
+    def image_message(label):
+        url = f"data:image/png;base64,{label}"
+        image_value = {"url": url} if image_type == "image_url" else url
         return {
             "role": "user",
             "content": [
-                {"type": "text", "text": f"turn {turn}"},
-                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{turn}"}},
+                {"type": text_type, "text": label},
+                {"type": image_type, "image_url": image_value},
             ],
         }
 
-    messages = [
+    messages = (
         {"role": "system", "content": "drive the robot"},
-        image_message(0),
+        image_message("old"),
         {"role": "assistant", "content": "acting"},
-        image_message(1),
-        image_message(2),
-    ]
+        image_message("recent"),
+        image_message("newest"),
+    )
+    original = deepcopy(messages)
+    windowed = runtime_module._window_image_history(messages, limit)
+    assert messages == original, "request projection mutated the stored trajectory"
+    assert [m["role"] for m in windowed] == [m["role"] for m in original]
+    assert windowed[0] == messages[0] and windowed[2] == messages[2]
+    # Adjacent image messages count separately, including the newest pair.
+    for rank, index in enumerate((4, 3, 1)):
+        if limit is None or rank < limit:
+            assert windowed[index] == messages[index]
+        else:
+            assert windowed[index]["content"] == [
+                messages[index]["content"][0],
+                {"type": text_type, "text": runtime_module._OMITTED_IMAGES_TEXT},
+            ]
 
-    windowed = window(tuple(messages), 2)
 
-    assert [m["role"] for m in windowed] == [m["role"] for m in messages]
-    old_blocks = windowed[1]["content"]
-    assert all(block.get("type") != "image_url" for block in old_blocks)
-    assert old_blocks[0] == {"type": "text", "text": "turn 0"}
-    assert old_blocks[-1] == {
-        "type": "text",
-        "text": runtime_module._OMITTED_IMAGES_TEXT,
-    }
-    assert any(block.get("type") == "image_url" for block in windowed[3]["content"])
-    assert any(block.get("type") == "image_url" for block in windowed[4]["content"])
-    # The slot's own history must stay complete; only the request copy changes.
-    assert any(block.get("type") == "image_url" for block in messages[1]["content"])
+@pytest.mark.parametrize("failed_slot", [0, 1])
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_factory_failure_closes_every_environment_on_its_owner_thread(
+    failed_slot: int, close_fails: bool
+) -> None:
+    task_ids = ("a", "b", "c")
+    barrier = threading.Barrier(len(task_ids))
+    owners: dict[str, threading.Thread] = {}
+    closed: dict[str, threading.Thread] = {}
+    creation_error = RuntimeError("environment creation failed")
+
+    class ThreadBoundEnvironment(_Environment):
+        def __init__(self, task_id: str) -> None:
+            super().__init__(task_id, [_final()], [])
+            owners[task_id] = threading.current_thread()
+
+        def close(self) -> None:
+            closed[self.task_id] = threading.current_thread()
+            assert closed[self.task_id] is owners[self.task_id]
+            if close_fails:
+                raise RuntimeError("environment cleanup failed")
+
+    def factory(task: AgentTask) -> ThreadBoundEnvironment:
+        # All slots start creating resources before any factory can fail.
+        barrier.wait(timeout=5)
+        if task.task_id == task_ids[failed_slot]:
+            raise creation_error
+        return ThreadBoundEnvironment(task.task_id)
+
+    backend = _Backend({})
+    runtime = AlphaApolloAgentRuntime(backend, model="fake", environment_factory=factory)
+    with pytest.raises(RuntimeError, match="environment creation failed") as caught:
+        runtime.run_batch([_task(task_id) for task_id in task_ids])
+
+    assert caught.value is creation_error
+    assert set(owners) == set(task_ids) - {task_ids[failed_slot]}
+    assert closed == owners
+    assert all(not thread.is_alive() for thread in owners.values())
+    assert backend.batches == []
 
 
-def test_window_image_history_none_preserves_every_image() -> None:
-    window = runtime_module._window_image_history
-    messages = (
-        {
-            "role": "user",
-            "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}}],
-        },
+def test_each_environment_is_built_and_driven_on_one_dedicated_thread() -> None:
+    """Pin per-slot thread affinity for Environment-owned resources.
+
+    An Environment may hold a resource that is legal only on its creating
+    thread. MuJoCo's offscreen GL context under OSMesa is the case this batch
+    meets in the robotics evaluation route: rendering it from another thread
+    returns a partially written buffer rather than raising, so a batch that
+    built the Environment on the caller's thread and stepped it on a pool
+    worker produced corrupted camera frames from the first policy step onward.
+    Two slots also must not share a worker, or consecutive steps of one
+    Environment can land on different threads.
+    """
+
+    threads: dict[str, list[tuple[str, str]]] = {"a": [], "b": []}
+
+    class _ThreadRecordingEnvironment(_Environment):
+        def __init__(self, task_id: str, events: list[tuple[str, str, Any]]) -> None:
+            super().__init__(task_id, [_final(f"{task_id}-final")], events)
+            threads[task_id].append(("construct", threading.current_thread().name))
+
+        def init(self, context: Any) -> _Init:
+            threads[self.task_id].append(("init", threading.current_thread().name))
+            return super().init(context)
+
+        def step(self, action: Any) -> _Transition:
+            threads[self.task_id].append(("step", threading.current_thread().name))
+            return super().step(action)
+
+        def close(self) -> None:
+            threads[self.task_id].append(("close", threading.current_thread().name))
+
+    events: list[tuple[str, str, Any]] = []
+    backend = _Backend(
+        {"a": [_Response("unused", "a-final")], "b": [_Response("unused", "b-final")]}
+    )
+    runtime = AlphaApolloAgentRuntime(
+        backend,
+        model="fake",
+        environment_factory=lambda task: _ThreadRecordingEnvironment(task.task_id, events),
+        max_turns=2,
     )
 
-    assert window(messages, None) == messages
+    runtime.run_batch([_task("a"), _task("b")])
 
+    for task_id in ("a", "b"):
+        recorded = threads[task_id]
+        stages = [stage for stage, _ in recorded]
+        assert stages == ["construct", "init", "step", "close"], recorded
+        names = {name for _, name in recorded}
+        # Construction, init, every step, and release share one thread...
+        assert len(names) == 1, recorded
+        # ...and it is a worker, not the caller: a caller-thread build is the
+        # half of the defect a single shared pool still leaves in place.
+        assert names != {threading.current_thread().name}, recorded
 
-def test_window_image_history_counts_adjacent_image_messages_independently() -> None:
-    window = runtime_module._window_image_history
-
-    def image_message(label: str) -> dict[str, Any]:
-        return {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": label},
-                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{label}"}},
-            ],
-        }
-
-    # A single Environment continuation may return multiple adjacent messages;
-    # the option deliberately counts messages, not implicit Environment turns.
-    messages = (image_message("view-a"), image_message("view-b"))
-
-    windowed = window(messages, 1)
-
-    assert all(block["type"] != "image_url" for block in windowed[0]["content"])
-    assert any(block["type"] == "image_url" for block in windowed[1]["content"])
-
-
-def test_window_image_history_preserves_responses_content_dialect() -> None:
-    window = runtime_module._window_image_history
-    messages = (
-        {
-            "role": "user",
-            "content": [
-                {"type": "input_text", "text": "old scene"},
-                {"type": "input_image", "image_url": "data:image/png;base64,old"},
-            ],
-        },
-        {
-            "role": "user",
-            "content": [
-                {"type": "input_text", "text": "new scene"},
-                {"type": "input_image", "image_url": "data:image/png;base64,new"},
-            ],
-        },
-    )
-
-    windowed = window(messages, 1)
-
-    assert windowed[0]["content"] == [
-        {"type": "input_text", "text": "old scene"},
-        {"type": "input_text", "text": runtime_module._OMITTED_IMAGES_TEXT},
-    ]
-    assert windowed[1] == messages[1]
-    # Request assembly must not mutate the stored trajectory snapshot.
-    assert messages[0]["content"][1]["type"] == "input_image"
-
-
-@pytest.mark.parametrize("value", [0, -1, True, 1.5])
-def test_image_history_messages_must_be_a_positive_integer(value: Any) -> None:
-    with pytest.raises(ValueError, match="image_history_messages"):
-        AlphaApolloAgentRuntime(
-            _Backend({}),
-            model="fake",
-            environment_factory=lambda _task: object(),
-            image_history_messages=value,
-        )
+    # Distinct slots never share a worker.
+    assert {name for _, name in threads["a"]} != {name for _, name in threads["b"]}

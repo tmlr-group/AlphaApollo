@@ -21,7 +21,7 @@ MODE = "final_response_with_tools"
 
 
 @pytest.mark.parametrize("tool_id", MATH_TOOL_IDS)
-def test_math_tool_grant_uses_tools_endpoint_and_candidate_evaluator(tool_id):
+def test_math_tool_grant_uses_tools_endpoint_and_candidate_evaluator(tool_id, tmp_path):
     config = load_run_config(ROOT / "examples/circle_packing/configs/topk.yaml")
     resource = ResourceConfig(
         type="external",
@@ -33,9 +33,9 @@ def test_math_tool_grant_uses_tools_endpoint_and_candidate_evaluator(tool_id):
         },
     )
     config = replace(config, runtimes={"solver": resource})
-    runtime_resources._validate_runtime_resource("solver", resource)
+    specs = {"solver": runtime_resources._validate_runtime_resource("solver", resource)}
     resources._validate_environment_requirement(config, {})
-    resources._validate_tool_composition(config, {})
+    resolved = resources._validate_tool_composition(config, {}, specs)
     session = runtime_resources._external_session_options(
         resource, (tool_id,), where="solver", environment_backed=True
     )
@@ -43,6 +43,25 @@ def test_math_tool_grant_uses_tools_endpoint_and_candidate_evaluator(tool_id):
     assert args[-2:] == ["--tool-socket", ".alphaapollo-tools.json"]
     assert args[args.index("--tools") + 1] == tool_id
     assert session["mcp_auto_approve_tools"] == {"alphaapollo": [tool_id]}
+
+    runtime = runtime_resources._build_external_runtime(
+        resolved["solver"], environment_factory=lambda task: None
+    )
+    try:
+        owner = runtime._tool_bridge_factory(tmp_path)
+        try:
+            proxy = EnvironmentSocketToolBridge(tmp_path / ".alphaapollo-tools.json")
+            payload = proxy.dispatch(
+                {"id": "invalid", "function": {"name": tool_id, "arguments": {}}},
+                ExecutionContext(session_id="constructed-runtime"),
+            ).observation_payload()
+            assert payload["error"]["code"] == "invalid_arguments"
+            assert not owner.errors
+        finally:
+            owner.close()
+    finally:
+        runtime.close()
+    assert not (tmp_path / ".alphaapollo-tools.json").exists()
 
 
 @pytest.mark.parametrize("tool_id", MATH_TOOL_IDS)

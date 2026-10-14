@@ -16,7 +16,8 @@
 
 Unscoreable samples remain visible and count conservatively in accuracy
 denominators. Token totals retain evidence status whenever provider usage is
-partial or unavailable.
+partial or unavailable. The module CLI rebuilds Robotics reports from saved
+Episode evidence via the shared readers in ``records``.
 """
 
 from __future__ import annotations
@@ -32,7 +33,9 @@ from alphaapollo.common.trajectory.metrics import (
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
 )
-from alphaapollo.workflows.records import RunRecord
+from alphaapollo.workflows.records import (
+    RunRecord,
+)
 
 __all__ = [
     "build_report",
@@ -47,7 +50,7 @@ __all__ = [
 
 
 def every_run_failed(report: Mapping[str, Any]) -> bool:
-    """True when every run in this report ended in a typed error.
+    """True when every run failed to produce a scoreable measurement.
 
     A run that never produced an answer and a run that answered wrongly both
     land on ``pass_at_1: 0.000``, and the two mean opposite things: the first is
@@ -632,6 +635,7 @@ def decoding_summary(
 
 
 def format_report_markdown(report: dict[str, Any]) -> str:
+
     prov = report["provenance"]
     lines = [
         "# AlphaApollo Workflow run report",
@@ -835,3 +839,10 @@ def _plan_mode_markdown(plan_mode: dict[str, Any] | None) -> list[str]:
     if len(consensus["runs"]) > _MAX_VOTE_ROWS:
         lines.append(f"\n_{len(consensus['runs']) - _MAX_VOTE_ROWS} further votes in report.json_")
     return lines
+
+
+if __name__ == "__main__":
+    raise SystemExit(
+        "The Robotics report command moved to: "
+        "python -m alphaapollo.workflows.robotics report RUN_DIRECTORY --output REPORT_DIRECTORY"
+    )

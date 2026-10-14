@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Own composed execution resources and preserve ordered, idempotent cleanup."""
+
+"""Own execution resources and preserve ordered, idempotent cleanup."""
 
 from __future__ import annotations
 

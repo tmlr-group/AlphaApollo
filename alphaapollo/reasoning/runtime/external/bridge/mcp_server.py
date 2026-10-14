@@ -47,29 +47,90 @@ import signal
 import stat
 import sys
 import uuid
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 
 import anyio
+from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
+from alphaapollo.common.environment.default import ToolBridge
 from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
     TOOL_RESULT_FEEDBACK_MODES,
     ExecutionContext,
+    ToolSpec,
+    list_tool_specs,
 )
-from alphaapollo.common.execution.tools.mcp import build_mcp_server as build_server
+from alphaapollo.common.execution.tools.mcp import ResolvedMCPTools, build_resolved_mcp_server
 from alphaapollo.reasoning.runtime.external.bridge.local_tools import (
     build_tool_bridge as _local_tool_bridge,
 )
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME as SERVER_NAME,
 )
-from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
-    resolve_bridge_tool_specs as _tool_specs,
-)
 
 __all__ = ["SERVER_NAME", "build_server", "main"]
+
+
+def build_server(
+    bridge: ToolBridge,
+    context: ExecutionContext,
+    *,
+    tool_ids: Sequence[str] = PUBLIC_TOOL_IDS,
+    tool_result_feedback: str = "guided",
+    name: str = SERVER_NAME,
+    environment_owned: bool = False,
+    specs: Sequence[ToolSpec] | None = None,
+    failure_guidance: Mapping[str, str] | None = None,
+) -> Server:
+    """Build an MCP server that dispatches ``tool_ids`` through ``bridge``.
+
+    ``tool_ids`` is resolved against the canonical catalog here, so an unknown or
+    internal id fails at construction instead of at the first call.  It only
+    decides what is advertised; whether a call is permitted remains the bridge's
+    own allowlist, which the caller is expected to set to the same ids.
+    """
+
+    return build_resolved_mcp_server(
+        bridge,
+        context,
+        tools=_resolve_tools(
+            tool_ids, bridge=bridge, environment_owned=environment_owned, specs=specs
+        ),
+        name=name,
+        failure_guidance=failure_guidance,
+        tool_result_feedback=tool_result_feedback,
+    )
+
+
+def _resolve_tools(
+    tool_ids: Sequence[str],
+    *,
+    bridge: ToolBridge | None = None,
+    environment_owned: bool = False,
+    specs: Sequence[ToolSpec] | None = None,
+) -> ResolvedMCPTools:
+    """Select this entry point's catalog once, preserving its legacy defaults."""
+
+    if isinstance(tool_ids, (str, bytes)) or not tool_ids:
+        raise ValueError("tool_ids must be a non-empty sequence of tool ids")
+    describe = getattr(bridge, "tool_specs", None) if environment_owned else None
+    environment_specs = describe() if callable(describe) else None
+    if environment_specs is not None:
+        # The executor's catalog is authoritative, including an empty grant.
+        specs = environment_specs
+    if specs is None:
+        from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
+
+        # Legacy Environment bridges may serve Bio without publishing a catalog.
+        # An advertised catalog, including an empty one, remains authoritative.
+        specs = (*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS)
+        if environment_owned:
+            from alphaapollo.common.execution.tools.bio import BIO_TOOL_SPECS
+
+            specs = (*specs, *BIO_TOOL_SPECS)
+    return ResolvedMCPTools(tool_ids, specs=specs)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -133,17 +194,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     tool_ids = expand_math_tool_ids(
         tuple(part.strip() for part in args.tools.split(",") if part.strip())
     )
-    specs = _tool_specs(tool_ids, include_bio=args.environment_socket is not None)
     context = ExecutionContext(
         session_id=args.session_id or f"mcp-bridge-{uuid.uuid4().hex[:12]}",
         timeout_s=args.timeout_s,
     )
     if endpoint is None:
+        resolved = _resolve_tools(tool_ids)
         if "matlab_execute" in tool_ids:
             _clear_proxy_environment()
         bridge = _local_tool_bridge(
             tool_ids,
-            specs=specs,
+            specs=resolved.specs,
             max_tool_calls=args.max_tool_calls,
         )
     else:
@@ -152,11 +213,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
         bridge = EnvironmentSocketToolBridge(endpoint)
-    server = build_server(
+        resolved = _resolve_tools(
+            tool_ids, bridge=bridge, environment_owned=args.environment_socket is not None
+        )
+    server = build_resolved_mcp_server(
         bridge,
         context,
-        tool_ids=tool_ids,
-        specs=specs,
+        tools=resolved,
         failure_guidance=(
             math_tool_failure_guidance(tool_ids) if args.tool_result_feedback == "guided" else None
         ),

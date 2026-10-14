@@ -12,20 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Validate and build generic Environments and adapt generation responses.
 
-The composition entry point supplies domain-specific task adaptation and tool
-catalogs. These builders do not import that entry point or construct robotics
-resources.
-"""
+"""Validate and build generic Environments and adapt their responses."""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
+from alphaapollo.reasoning.runtime.evidence import (
+    generation_provenance_record as _generation_provenance_record,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    json_value as _json_value,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    wire_generation_tool_call as _wire_generation_tool_call,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
@@ -33,14 +39,6 @@ from alphaapollo.workflows.config import (
     _non_empty_string,
     _positive_int,
 )
-from alphaapollo.workflows.data import (
-    _generation_provenance_record,
-    _json_value,
-    _wire_generation_tool_call,
-)
-
-if TYPE_CHECKING:
-    from alphaapollo.common.execution.tools import ToolCatalog
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +111,11 @@ class _OwnedEnvironment:
     def __init__(self, environment: object) -> None:
         self._environment = environment
         self._closed = False
+
+    def tool_specs(self) -> tuple[ToolSpec, ...] | None:
+        """Preserve the wrapped Environment's optional, possibly dynamic catalog."""
+        describe = getattr(self._environment, "tool_specs", None)
+        return describe() if callable(describe) else None
 
     def init(self, context: object) -> object:
         return self._environment.init(context)  # type: ignore[attr-defined, no-any-return]
@@ -444,7 +447,6 @@ def _build_environment(environment_type: str, options: Mapping[str, Any], task: 
 def _tool_schemas(
     catalog: ToolCatalog, tool_ids: Sequence[str], *, runtime_name: str
 ) -> tuple[Mapping[str, Any], ...]:
-    """Resolve ordered grants against the catalog selected by composition."""
     schemas: list[Mapping[str, Any]] = []
     for tool_id in tool_ids:
         try:

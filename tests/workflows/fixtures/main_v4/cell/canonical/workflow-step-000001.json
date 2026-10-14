@@ -1,0 +1,112 @@
+{
+  "incremental_step_schema_version": 1,
+  "sequence": 1,
+  "step": {
+    "input_id": "p0000-no_tool-s000",
+    "step_id": "solve",
+    "role": "solver",
+    "iteration": 1,
+    "branch_index": 0,
+    "output": {
+      "kind": "agent",
+      "task_id": "p0000-no_tool-s000:branch-0:solve:iteration-1",
+      "trajectory_ref": "p0000-no_tool-s000:branch-0:solve:iteration-1",
+      "termination_reason": "final",
+      "final_text": "The final answer is 2",
+      "metadata": {
+        "problem_id": "p",
+        "year": "2024",
+        "workflow_input_id": "p0000-no_tool-s000",
+        "workflow_name": "eval_test",
+        "workflow_step_id": "solve",
+        "branch_index": 0,
+        "iteration": 1,
+        "actor": "solver",
+        "role": "solver",
+        "environment_user_prompt": "Public problem p: compute one plus one."
+      }
+    }
+  },
+  "agent_trajectory": {
+    "agent_trajectory_schema_version": 1,
+    "task_id": "p0000-no_tool-s000:branch-0:solve:iteration-1",
+    "final_text": "The final answer is 2",
+    "termination_reason": "final",
+    "output_truncated": false,
+    "metadata": {
+      "problem_id": "p",
+      "year": "2024",
+      "workflow_input_id": "p0000-no_tool-s000",
+      "workflow_name": "eval_test",
+      "workflow_step_id": "solve",
+      "branch_index": 0,
+      "iteration": 1,
+      "actor": "solver",
+      "role": "solver",
+      "environment_user_prompt": "Public problem p: compute one plus one."
+    },
+    "turns": [
+      {
+        "index": 0,
+        "generation_request": {
+          "request_id": "p0000-no_tool-s000:branch-0:solve:iteration-1:0",
+          "model": "offline",
+          "messages": [
+            {
+              "role": "system",
+              "content": "Solve the public problem."
+            },
+            {
+              "role": "user",
+              "content": "Public problem p: compute one plus one."
+            }
+          ],
+          "sampling": {
+            "temperature": 0.0,
+            "max_tokens": 32,
+            "top_p": 1.0
+          },
+          "group_id": "p0000-no_tool-s000:eval_test:solve:iteration-1:0:1960a9b6704e51af",
+          "sample_id": 0,
+          "tools": [],
+          "tool_choice": null,
+          "provider_options": {
+            "seed": 0
+          },
+          "routing_key": "p0000-no_tool-s000:eval_test:solve:iteration-1"
+        },
+        "generation_response": {
+          "request_id": "p0000-no_tool-s000:branch-0:solve:iteration-1:0",
+          "group_id": "p0000-no_tool-s000:eval_test:solve:iteration-1:0:1960a9b6704e51af",
+          "sample_id": 0,
+          "content": "The final answer is 2",
+          "reasoning_content": null,
+          "finish_reason": "stop",
+          "tool_calls": [],
+          "usage": {
+            "prompt_tokens": 16,
+            "completion_tokens": 5,
+            "total_tokens": 21
+          },
+          "backend_metadata": {
+            "backend": "fake"
+          },
+          "prompt_token_ids": null,
+          "response_token_ids": null,
+          "response_logprobs": null,
+          "provenance": null
+        },
+        "environment_transition": {
+          "observation": "",
+          "reward": 0.0,
+          "done": true,
+          "success": null,
+          "response_format_valid": true,
+          "env_action_valid": true,
+          "termination_reason": "model_output",
+          "metadata": {}
+        }
+      }
+    ]
+  }
+}

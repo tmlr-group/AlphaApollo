@@ -92,14 +92,15 @@ Requires Python >= 3.10.
 python -m pip install -e .          # core: hydra-core, omegaconf, pydantic, numpy, pyyaml
 python -m pip install -e ".[api]"   # OpenAI-compatible model transport
 python -m pip install -e ".[data]"  # dataset preparation (datasets, pyarrow)
-python -m pip install -e ".[dev]"   # tests and lint
+python -m pip install -e ".[dev]"   # shared test tools and lint; domain extras are separate
 ```
 
 The core install has no eager torch, Ray, verl, vLLM, or SGLang dependency.
 Other extras declared in `pyproject.toml`: `mcp`, `test`, `learning`, `math`,
 `data-parquet`, `environments`, `search-retriever`, `sokoban`.
-[`INSTALL.md`](INSTALL.md) covers the training environment and the pinned verl
-submodule; [`installation.sh`](installation.sh) automates the common path.
+[`INSTALL.md`](INSTALL.md) covers CPU validation, separate domain environments,
+and the pinned verl submodule. For [`installation.sh`](installation.sh), see
+its current validation boundary in the installation guide.
 
 ### Environment notes
 
@@ -290,13 +291,9 @@ the same layout:
 - `python -m alphaapollo.data_preprocess.prepare_custom_data` — knows nothing
   about your data. You state `--question-key`, `--answer-key`, `--id-key`,
   `--metadata-keys`, and `--grader-id`.
-- `python -m alphaapollo.data_preprocess.robotics.prepare_robocasa` — the
-  vendored RoboCasa365 task suite. No text answer: the scene triplet rides in
-  the private `env_payload` and `grader_id="environment_success"` names the
-  simulator as the oracle.
 
-The first two take a Hub repo id or a local `.parquet` / `.jsonl` / `.json` path
-via `--data-source`; `prepare_robocasa` reads its vendored snapshot. Output is **Parquet by default**; `--format jsonl` and
+Both take a Hub repo id or a local `.parquet` / `.jsonl` / `.json` path
+via `--data-source`. Output is **Parquet by default**; `--format jsonl` and
 `--format json` are supported. A build lands under `$ALPHAAPOLLO_DATA_DIR` (or
 `~/.alphaapollo/data_preprocess`) unless `--output-root` says otherwise:
 
@@ -381,10 +378,10 @@ as a seam under construction; see
 
 ## Tests
 
-```bash
-python -m pip install -e ".[dev]"
-python -m pytest
-```
+Follow [CPU development and validation](INSTALL.md#cpu-development-and-validation)
+for the Python 3.10/3.13 environment, dependency installation, and check commands.
+Learning contracts and real Robotics integration use separate environments;
+`.[dev]` alone does not install every optional test dependency.
 
 ## License
 

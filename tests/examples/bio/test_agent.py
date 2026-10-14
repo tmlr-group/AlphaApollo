@@ -139,11 +139,14 @@ def test_external_bridge_declaration_uses_bio_entrypoint(tmp_path: Path) -> None
     assert declaration["args"][declaration["args"].index("--max-tool-calls") + 1] == "4"
 
 
-def test_bio_unlimited_tools_preserve_all_result_rows(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("row_count", "call_count"), [(2500, 20), (200_000, 1)])
+def test_bio_unlimited_tools_preserve_all_result_rows(
+    tmp_path: Path, row_count: int, call_count: int
+) -> None:
     memory = pytest.importorskip("mcp.shared.memory")
     executor = _executor(tmp_path)
     store = executor._store
-    rows = [{"candidate_id": f"G{i // 100}", "gene": f"feature{i}"} for i in range(2500)]
+    rows = [{"candidate_id": f"G{i // 100}", "gene": f"feature{i}"} for i in range(row_count)]
     ref = store.ref(
         store.put(
             json.dumps({"data": {"rows": rows}}).encode(),
@@ -156,9 +159,13 @@ def test_bio_unlimited_tools_preserve_all_result_rows(tmp_path: Path) -> None:
 
     async def exercise():
         async with memory.create_connected_server_and_client_session(server) as client:
-            for _ in range(20):
+            for _ in range(call_count):
                 result = await client.call_tool("artifact_get", {"artifact_id": ref.id})
                 assert not result.isError
+                assert json.loads(result.content[0].text) == result.structuredContent
+                if row_count == 200_000:
+                    # Bio's complete JSON result can exceed the multimodal bridge ceiling.
+                    assert len(result.content[0].text) > 8 * 1024 * 1024
                 content = json.loads(result.structuredContent["stdout"])["content"]
                 assert content["data"]["rows"] == rows
 

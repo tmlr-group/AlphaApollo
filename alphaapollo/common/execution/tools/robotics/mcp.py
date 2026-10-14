@@ -23,7 +23,12 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Protocol, runtime_checkable
 
-from alphaapollo.common.execution.robotics import RobotAction
+from alphaapollo.common.execution.robotics import RobotAction, RobotActionLayout
+from alphaapollo.common.execution.robotics.evidence import (
+    actions_from_occurrence,
+    occurrence,
+    record_service_receipt,
+)
 from alphaapollo.common.execution.tools.robotics.perception import (
     PerceptionProvider,
     PerceptionRequest,
@@ -32,8 +37,8 @@ from alphaapollo.common.execution.tools.robotics.perception import (
 from alphaapollo.common.execution.tools.robotics.vla import (
     VLAProvider,
     VLARequest,
-    VLAResult,
 )
+from alphaapollo.common.generation.vla.result import VLAResult
 
 
 class MCPProviderError(RuntimeError):
@@ -408,8 +413,12 @@ class MCPVLAProvider(VLAProvider):
     provider: str
     model: str | None = None
     tool_name: str = "vla_act"
+    # An operator binding declaration, not a claim verified by the remote service.
+    action_layout: RobotActionLayout | None = None
 
     def __post_init__(self) -> None:
+        if self.action_layout is not None and not isinstance(self.action_layout, RobotActionLayout):
+            raise TypeError("action_layout must be RobotActionLayout or None")
         if not isinstance(self.client, MCPToolClient):
             raise TypeError("client must implement MCPToolClient")
         for name, value in (("provider", self.provider), ("tool_name", self.tool_name)):
@@ -419,13 +428,14 @@ class MCPVLAProvider(VLAProvider):
             raise ValueError("model must be non-empty when provided")
 
     def predict(self, request: VLARequest) -> VLAResult:
-        payload = _mapping_result(
-            self.client.call_tool(
-                self.tool_name,
-                request.to_payload(),
-                timeout_s=request.timeout_s,
-            )
-        )
+        arguments = request.to_payload()
+        with occurrence("policy_client", remote_model_evidence="unavailable") as client_scope:
+            response = self.client.call_tool(self.tool_name, arguments, timeout_s=request.timeout_s)
+        payload = _mapping_result(response)
+        metadata = payload.get("metadata")
+        if client_scope is not None and isinstance(metadata, Mapping):
+            receipt = metadata.get("inference_receipt")
+            record_service_receipt(client_scope, receipt)
         raw_actions = payload.get("actions")
         if not isinstance(raw_actions, Sequence) or isinstance(
             raw_actions,
@@ -448,6 +458,11 @@ class MCPVLAProvider(VLAProvider):
                 raise MCPProviderError(f"actions[{index}].arguments must be a mapping")
             if not isinstance(provenance, Mapping):
                 raise MCPProviderError(f"actions[{index}].provenance must be a mapping")
+            provenance = {
+                key: value
+                for key, value in provenance.items()
+                if key not in {"execution_parent", "inference_execution", "provider_execution"}
+            }
             normalized_provenance = dict(provenance)
             normalized_provenance.update({"provider": provider, "transport": "mcp"})
             if model is not None:
@@ -461,8 +476,10 @@ class MCPVLAProvider(VLAProvider):
             except (TypeError, ValueError) as exc:
                 raise MCPProviderError(f"invalid actions[{index}]: {exc}") from exc
             actions.append(action)
+        if client_scope is not None:
+            client_scope.journal.update(client_scope.parent_id, exposed_action_count=len(actions))
         return VLAResult(
-            actions=tuple(actions),
+            actions=actions_from_occurrence(actions, client_scope),
             provider=provider,
             model=model,
             metadata=metadata,
@@ -472,6 +489,48 @@ class MCPVLAProvider(VLAProvider):
         close = getattr(self.client, "close", None)
         if callable(close):
             close()
+
+
+def _require_planner_visible_geometry(
+    request: PerceptionRequest,
+    payload: Mapping[str, Any],
+) -> None:
+    """Refuse a perception result whose pixel frame cannot be trusted.
+
+    The orientation transform lives in the remote service, which is the one
+    part of this path that can be deployed independently of the client. A
+    stale server ignores the orientation it is sent and returns stored-frame
+    pixels that everything downstream -- the planner, the grounding chain,
+    ``back_project`` -- will read as planner-visible. Nothing fails; the
+    coordinates are just wrong, which is this bug family's signature.
+
+    A server that applies the transform says so, by stamping its result
+    metadata with ``pixel_frame: planner_visible``. The stamp is demanded only
+    when a view actually declares a non-identity orientation: for identity
+    frames the two coordinate systems coincide and an older server is still
+    correct, so it is not broken retroactively.
+    """
+
+    from alphaapollo.common.execution.robotics.orientation import (
+        PlannerImageTransform,
+        planner_image_transform,
+    )
+
+    views = getattr(request.observation, "rgb_views", ()) or ()
+    if all(
+        planner_image_transform(view.orientation) is PlannerImageTransform.IDENTITY
+        for view in views
+    ):
+        return
+    metadata = payload.get("metadata")
+    stamp = metadata.get("pixel_frame") if isinstance(metadata, Mapping) else None
+    if stamp != "planner_visible":
+        raise MCPProviderError(
+            "a stored view declares a non-identity orientation, but the perception "
+            "service did not acknowledge planner-visible pixel geometry "
+            "(metadata.pixel_frame); the service is likely older than this client "
+            "and would return stored-frame pixels -- upgrade it"
+        )
 
 
 @dataclass(slots=True)
@@ -499,19 +558,21 @@ class MCPPerceptionProvider(PerceptionProvider):
         tool_name = (
             self.segment_tool_name if request.operation == "segment" else self.detect_tool_name
         )
-        payload = _mapping_result(
-            self.client.call_tool(
-                tool_name,
-                request.to_payload(),
-                timeout_s=request.timeout_s,
-            )
-        )
+        arguments = request.to_payload()
+        with occurrence("policy_client", remote_model_evidence="unavailable") as client_scope:
+            response = self.client.call_tool(tool_name, arguments, timeout_s=request.timeout_s)
+        payload = _mapping_result(response)
+        metadata = payload.get("metadata")
+        if client_scope is not None and isinstance(metadata, Mapping):
+            receipt = metadata.get("inference_receipt")
+            record_service_receipt(client_scope, receipt)
         raw_items = payload.get("items")
         if not isinstance(raw_items, Sequence) or isinstance(
             raw_items,
             (str, bytes, bytearray),
         ):
             raise MCPProviderError("perception MCP result must contain an items sequence")
+        _require_planner_visible_geometry(request, payload)
         provider, model, metadata = _provider_fields(
             payload,
             default_provider=self.provider,

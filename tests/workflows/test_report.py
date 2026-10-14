@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import alphaapollo.workflows._resources.runtime as runtime_resources
 from alphaapollo.common.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -19,7 +20,6 @@ from alphaapollo.common.trajectory.metrics import (
 )
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.workflows import scoring as scoring_module
-from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.main import main as run_cli
 from alphaapollo.workflows.records import RunRecord, ScoredTask
