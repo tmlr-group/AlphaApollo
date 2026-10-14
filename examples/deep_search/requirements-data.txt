@@ -1,0 +1,5 @@
+# Optional local dataset preparation dependencies.
+# Official BrowseComp-ZH XLSX input, tested with 3.1.5.
+openpyxl==3.1.5
+# Same supported range as the repository's existing data extra.
+pyarrow>=15,<26
