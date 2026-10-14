@@ -85,6 +85,7 @@ def build_robotics_episode_plan(
     )
     backend_config = config.environment.options.get("backend")
     task_validator = None
+    robodojo_resume_cursor = None
     if isinstance(backend_config, Mapping):
         backend_type = backend_config.get("type")
         task_validator = {
@@ -92,6 +93,18 @@ def build_robotics_episode_plan(
             "robocasa": validate_robocasa_task,
             "robodojo": validate_robodojo_task,
         }.get(backend_type)
+        if backend_type == "robodojo":
+            command = backend_config.get("options", {}).get("worker_command", ())
+            if "--resume-layout-cursor" in command:
+                try:
+                    if command.count("--resume-layout-cursor") != 1:
+                        raise ValueError("duplicate resume cursor")
+                    index = command.index("--resume-layout-cursor")
+                    robodojo_resume_cursor = int(command[index + 1])
+                except (ValueError, IndexError) as exc:
+                    raise ConfigError(
+                        "worker_command requires one integer --resume-layout-cursor"
+                    ) from exc
     try:
         rows = tuple(
             PreparedRobotRow.from_task_payload(
@@ -117,6 +130,7 @@ def build_robotics_episode_plan(
                 run_manifest_digest=run_manifest_digest,
                 formal_execution=formal_execution,
                 task_validator=task_validator,
+                robodojo_resume_layout_cursor=robodojo_resume_cursor,
             )
         )
     except PreparedRobotRowError as exc:

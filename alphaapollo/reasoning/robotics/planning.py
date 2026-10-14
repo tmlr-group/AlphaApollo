@@ -209,6 +209,7 @@ class EvaluationPlanRequest:
     run_manifest_digest: str = "0" * 64
     formal_execution: bool = False
     task_validator: RobotTaskValidator | None = field(default=None, repr=False, compare=False)
+    robodojo_resume_layout_cursor: int | None = None
 
     def __post_init__(self) -> None:
         _non_empty_string(
@@ -657,14 +658,26 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
     if not episodes:
         raise PlanConfigurationError("robotics evaluation coverage schedules no Episodes")
     if profile.benchmark == "robodojo":
+        resume_cursor = request.robodojo_resume_layout_cursor
+        if resume_cursor is not None and (
+            request.requested_scope != "diagnostic" or resume_cursor < 0
+        ):
+            raise PlanConfigurationError(
+                "RoboDojo resume requires diagnostic scope and a nonnegative cursor"
+            )
         next_layout = {}
         previous_task = None
         for episode in episodes:
             case = episode.task.backend_metadata["case"]
             task_key = (case["runtime_task"], case["eval_seed"])
+            first_layout = 0
+            if resume_cursor is not None and task_key not in next_layout:
+                first_layout = case["layout_id"]
+                if first_layout > resume_cursor:
+                    raise PlanConfigurationError("RoboDojo resume cursor precedes selected rollout")
             if (task_key != previous_task and task_key in next_layout) or case[
                 "layout_id"
-            ] != next_layout.get(task_key, 0):
+            ] != next_layout.get(task_key, first_layout):
                 raise PlanConfigurationError(
                     "RoboDojo task streams require contiguous layouts from zero, "
                     "without returning to an earlier task"
