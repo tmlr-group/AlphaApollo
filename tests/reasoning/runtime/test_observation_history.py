@@ -1,4 +1,4 @@
-"""Public observation recall stores exactly the pixels already shown to Codex."""
+"""Shared observation recall stores exactly the public feedback shown to the model."""
 
 import base64
 import io
@@ -11,6 +11,11 @@ from alphaapollo.common.execution.tools import mcp_content
 from alphaapollo.reasoning.runtime.external.agents._codex_observations import (
     CodexObservationHistory,
 )
+from alphaapollo.reasoning.runtime.observation_history import ObservationHistory
+
+
+def test_codex_compatibility_import_is_shared_observation_history():
+    assert CodexObservationHistory is ObservationHistory
 
 
 def _image_block():
@@ -33,7 +38,7 @@ def _recall(blocks):
 def test_recall_preserves_exact_oriented_bytes_and_public_text(tmp_path):
     image = _image_block()
     blocks = [{"type": "text", "text": '{"visible_views":["agentview"]}'}, image]
-    result = CodexObservationHistory(tmp_path).record(blocks)
+    result = ObservationHistory(tmp_path).record(blocks)
     assert result[:-1] == blocks
     recall = _recall(result)
     assert recall == {
@@ -58,8 +63,8 @@ def test_each_feedback_and_episode_has_independent_records(tmp_path):
     second_workspace = tmp_path / "episode-two"
     first_workspace.mkdir()
     second_workspace.mkdir()
-    first = CodexObservationHistory(first_workspace)
-    second = CodexObservationHistory(second_workspace)
+    first = ObservationHistory(first_workspace)
+    second = ObservationHistory(second_workspace)
     a = _recall(first.record([_image_block(), _image_block()]))
     b = _recall(first.record([{"type": "text", "text": "terminal"}]))
     c = _recall(second.record([{"type": "text", "text": "different seed"}]))
@@ -71,7 +76,7 @@ def test_each_feedback_and_episode_has_independent_records(tmp_path):
     assert len((first_workspace / a["index_path"]).read_text().splitlines()) == 2
     assert len((second_workspace / c["index_path"]).read_text().splitlines()) == 1
     with pytest.raises(FileExistsError):
-        CodexObservationHistory(first_workspace)
+        ObservationHistory(first_workspace)
 
 
 @pytest.mark.parametrize(
@@ -85,7 +90,7 @@ def test_each_feedback_and_episode_has_independent_records(tmp_path):
     ],
 )
 def test_malformed_content_leaves_no_partial_record(tmp_path, blocks):
-    history = CodexObservationHistory(tmp_path)
+    history = ObservationHistory(tmp_path)
     with pytest.raises((TypeError, ValueError)):
         history.record(blocks)
     assert list((tmp_path / "observations").iterdir()) == [tmp_path / "observations/history.jsonl"]
@@ -94,7 +99,7 @@ def test_malformed_content_leaves_no_partial_record(tmp_path, blocks):
 
 
 def test_recall_metadata_also_respects_shared_content_limits(tmp_path, monkeypatch):
-    history = CodexObservationHistory(tmp_path)
+    history = ObservationHistory(tmp_path)
     monkeypatch.setattr(mcp_content, "_MAX_CONTENT_BLOCKS", 1)
     with pytest.raises(ValueError, match="block-count limit"):
         history.record([{"type": "text", "text": "valid but no space for recall"}])
@@ -102,7 +107,7 @@ def test_recall_metadata_also_respects_shared_content_limits(tmp_path, monkeypat
 
 
 def test_existing_record_is_never_overwritten(tmp_path):
-    history = CodexObservationHistory(tmp_path)
+    history = ObservationHistory(tmp_path)
     occupied = tmp_path / "observations/000000"
     occupied.mkdir()
     marker = occupied / "observation.json"
@@ -124,9 +129,9 @@ def test_symlinks_cannot_redirect_record_writes(tmp_path, target):
     if target == "observations":
         (workspace / "observations").symlink_to(outside, target_is_directory=True)
         with pytest.raises(FileExistsError):
-            CodexObservationHistory(workspace)
+            ObservationHistory(workspace)
     else:
-        history = CodexObservationHistory(workspace)
+        history = ObservationHistory(workspace)
         if target == "record":
             (workspace / "observations/000000").symlink_to(outside, target_is_directory=True)
         else:
@@ -140,7 +145,7 @@ def test_symlinks_cannot_redirect_record_writes(tmp_path, target):
 
 
 def test_replacing_history_index_is_rejected_before_record_creation(tmp_path):
-    history = CodexObservationHistory(tmp_path)
+    history = ObservationHistory(tmp_path)
     index = tmp_path / "observations/history.jsonl"
     index.rename(index.with_suffix(".original"))
     index.write_text("replacement")
@@ -156,5 +161,5 @@ def test_workspace_symlink_is_rejected(tmp_path):
     link = tmp_path / "link"
     link.symlink_to(actual, target_is_directory=True)
     with pytest.raises(ValueError, match="must not be a symlink"):
-        CodexObservationHistory(link)
+        ObservationHistory(link)
     assert list(actual.iterdir()) == []

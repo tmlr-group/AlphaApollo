@@ -10,17 +10,20 @@ import threading
 import time
 from collections import deque
 from dataclasses import replace
+from functools import wraps
 from pathlib import Path
 
 import pytest
 
 from alphaapollo.common.execution.tools.base import ToolSpec
+from alphaapollo.reasoning.runtime import environment_episode
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.agents import codex_app_server as module
 from alphaapollo.reasoning.runtime.external.agents.codex_app_server import (
     CodexAppServerSession,
     _StdioTransport,
 )
+from alphaapollo.reasoning.runtime.external_agent_runtime import _run_external_session
 
 
 def tool_call(call_id="call-1", *, turn="turn-1", thread="thread-1", tool="control_arm"):
@@ -247,6 +250,101 @@ def test_premature_completion_continues_same_thread(monkeypatch, tmp_path, task)
     ] == ["thread-1"] * 2
 
 
+@pytest.mark.parametrize("accepts_cancel", [False, True])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_runtime_preserves_legacy_codex_run_override(
+    monkeypatch, tmp_path, task, accepts_cancel, wrapped
+):
+    received_cancel = []
+
+    class WorkspaceOnlySession(CodexAppServerSession):
+        def run(self, task, *, workspace):
+            return super().run(task, workspace=workspace)
+
+    class CancelAwareSession(CodexAppServerSession):
+        def run(self, task, *, workspace, cancel=None):
+            received_cancel.append(cancel)
+            return super().run(task, workspace=workspace, cancel=cancel)
+
+    transport = ScriptedTransport([completed(), tool_call(turn="turn-2")])
+    bridge = Bridge([Result(terminal=True)])
+    closed_bridges = []
+    monkeypatch.setattr(bridge, "close", lambda: closed_bridges.append(True))
+    monkeypatch.setattr(module, "EnvironmentSocketToolBridge", lambda path, **options: bridge)
+    session_type = CancelAwareSession if accepts_cancel else WorkspaceOnlySession
+    if wrapped:
+        legacy_run = session_type.run
+
+        @wraps(legacy_run)
+        def logged_run(self, *args, **kwargs):
+            return legacy_run(self, *args, **kwargs)
+
+        session_type.run = logged_run
+    agent = session_type(
+        model="gpt-6-astra",
+        tools=("control_arm",),
+        transport_factory=lambda *args, **options: transport,
+    )
+    cancelled = threading.Event()
+    outcome = _run_external_session(agent, task, workspace=tmp_path, cancel=cancelled)
+
+    assert outcome.termination_reason == "final"
+    assert outcome.provider_metadata["premature_turn_continuations"] == 1
+    assert outcome.provider_metadata["environment_terminated"] is True
+    assert received_cancel == ([cancelled] if accepts_cancel else [])
+    assert [event.kind for event in outcome.events] == ["tool_call", "tool_result"]
+    assert [action["id"] for action in bridge.actions] == ["call-1"]
+    assert sum(method == "thread/start" for method, _ in transport.requests) == 1
+    assert [
+        params["threadId"] for method, params in transport.requests if method == "turn/start"
+    ] == ["thread-1"] * 2
+    recalls = [
+        json.loads(line)
+        for line in (tmp_path / "observations/history.jsonl").read_text().splitlines()
+    ]
+    assert [record["observation_index"] for record in recalls] == [0, 1]
+    initial = json.loads((tmp_path / recalls[0]["record_path"]).read_text())
+    assert initial["content"] == [{"type": "text", "text": task.prompt}]
+    assert transport.closed
+    assert closed_bridges == [True]
+
+
+def test_runtime_injects_episode_and_cancel_into_keyword_compatible_codex_override(
+    monkeypatch, tmp_path, task
+):
+    received = []
+
+    class KeywordSession(CodexAppServerSession):
+        def run(self, task, *, workspace, **kwargs):
+            received.append(dict(kwargs))
+            return super().run(task, workspace=workspace, **kwargs)
+
+    transport = ScriptedTransport([completed(), tool_call(turn="turn-2")])
+    bridge = Bridge([Result(terminal=True)])
+    monkeypatch.setattr(module, "EnvironmentSocketToolBridge", lambda path, **options: bridge)
+    agent = KeywordSession(
+        model="gpt-6-astra",
+        tools=("control_arm",),
+        transport_factory=lambda *args, **options: transport,
+    )
+    cancelled = threading.Event()
+    outcome = _run_external_session(agent, task, workspace=tmp_path, cancel=cancelled)
+
+    assert len(received) == 1
+    assert set(received[0]) == {"episode", "cancel"}
+    assert received[0]["cancel"] is cancelled
+    episode = received[0]["episode"]
+    assert isinstance(episode, environment_episode.EnvironmentEpisode)
+    assert episode.workspace == tmp_path.resolve()
+    assert episode.tools == task.tools
+    assert episode.metadata["premature_turn_continuations"] == 1
+    assert episode.metadata["environment_terminated"] is True
+    assert outcome.termination_reason == "final"
+    assert len((tmp_path / "observations/history.jsonl").read_text().splitlines()) == 2
+    assert len(bridge.actions) == 1
+    assert transport.turns == 2 and transport.closed
+
+
 def test_final_runtime_memory_suffix_and_initial_image_are_delivered_once(
     monkeypatch, tmp_path, task
 ):
@@ -307,7 +405,7 @@ def test_repeated_early_finish_is_external_error(monkeypatch, tmp_path, task):
     ],
 )
 def test_only_failed_transient_model_turns_retry(monkeypatch, tmp_path, task, error, retry):
-    monkeypatch.setattr(module, "_NETWORK_RETRY_DELAYS", (0, 0, 0))
+    monkeypatch.setattr(environment_episode, "_NETWORK_RETRY_DELAYS", (0, 0, 0))
     transport = ScriptedTransport(
         [completed(status="failed", error={"message": error}), tool_call(turn="turn-2")]
     )
@@ -362,6 +460,45 @@ def test_uncertain_action_never_retried(monkeypatch, tmp_path, task, result):
     outcome = session(monkeypatch, transport, bridge).run(task, workspace=tmp_path)
     assert outcome.termination_reason == "external_error"
     assert len(bridge.actions) == 1 and transport.turns == 1
+
+
+@pytest.mark.parametrize("uncertain", [False, True])
+@pytest.mark.parametrize("reply_fails", [False, True])
+def test_terminal_reporting_waits_for_reply_and_certain_progress(
+    monkeypatch, tmp_path, task, uncertain, reply_fails
+):
+    transport = ScriptedTransport([tool_call(), tool_call("second")])
+    result = Result(terminal=True, uncertain=uncertain, failed=uncertain)
+    bridge = Bridge([result])
+    agent = session(monkeypatch, transport, bridge)
+    episode = environment_episode.EnvironmentEpisode(tmp_path, task.tools, agent.episode_options)
+    reply = transport.reply
+
+    def acknowledge(identifier, response):
+        assert "environment_terminated" not in episode.metadata
+        reply(identifier, response)
+        if reply_fails:
+            raise OSError("tool reply failed")
+
+    monkeypatch.setattr(transport, "reply", acknowledge)
+    outcome = agent.run(task, workspace=tmp_path, episode=episode)
+
+    assert len(transport.replies) == 1
+    assert transport.replies[0][1]["success"] is not uncertain
+    assert len(bridge.actions) == 1 and transport.turns == 1
+    assert [event.kind for event in outcome.events] == ["tool_call", "tool_result"]
+    assert json.loads(outcome.events[1].content) == result.payload
+    assert len((tmp_path / "observations/history.jsonl").read_text().splitlines()) == 2
+    if reply_fails or uncertain:
+        assert outcome.termination_reason == "external_error"
+        assert "environment_terminated" not in outcome.provider_metadata
+        assert ("tool reply failed" if reply_fails else "progress is uncertain") in (
+            outcome.provider_metadata["error"]
+        )
+    else:
+        assert outcome.termination_reason == "final"
+        assert outcome.provider_metadata["environment_terminated"] is True
+    assert transport.closed
 
 
 def test_preexecution_rejection_can_be_corrected(monkeypatch, tmp_path, task):

@@ -165,7 +165,8 @@ def test_codex_agentic_composition_exposes_both_actions_to_one_actual_session(
             assert session._model == "gpt-6-astra"
             assert session._effort == reasoning_effort
             assert session._settings.timeout_s == 7200
-            assert session._max_continuations == 2 and session._network_retries == 3
+            assert session.episode_options.max_continuations == 2
+            assert session.episode_options.network_retries == 3
 
             assert identity["driver"] == "agent"
             assert "policy_mode" not in identity

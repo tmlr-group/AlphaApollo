@@ -3,9 +3,9 @@
 
 """One persistent Codex app-server conversation for an Environment episode.
 
-The Environment owns physics, budgets and success. This adapter owns only the
-conversation and its process: a failed model stream may continue the same
-thread, but an ambiguous tool execution is never dispatched a second time.
+The Environment owns physics, budgets and success; the Runtime owns observation
+recall and continuation policy. This adapter translates that policy to Codex
+turns, routes dynamic tool RPCs, and owns the conversation's process.
 """
 
 from __future__ import annotations
@@ -28,6 +28,10 @@ from typing import Any
 from alphaapollo.common.execution.tools.mcp_content import mcp_content_blocks
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.environment_episode import (
+    EnvironmentEpisode,
+    EnvironmentEpisodeOptions,
+)
 from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
     ENVIRONMENT_SOCKET_NAME,
     EnvironmentSocketToolBridge,
@@ -38,8 +42,6 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalRunOutcome,
     encode_arguments,
 )
-
-from ._codex_observations import CodexObservationHistory
 
 __all__ = ["CodexAppServerSession"]
 
@@ -75,7 +77,7 @@ _PERMANENT = (
     "permission denied",
     "safety",
 )
-_NETWORK_RETRY_DELAYS = (5, 15, 30)
+_EPISODE_DEFAULTS = EnvironmentEpisodeOptions()
 
 
 class _Cancelled(Exception):
@@ -111,8 +113,8 @@ class CodexAppServerSession:
         "timeout_s": 7200,
         "sandbox": "workspace-write",
         "reasoning_effort": "low",
-        "max_continuations": 2,
-        "network_retries": 3,
+        "max_continuations": _EPISODE_DEFAULTS.max_continuations,
+        "network_retries": _EPISODE_DEFAULTS.network_retries,
     }
 
     def __init__(
@@ -141,26 +143,24 @@ class CodexAppServerSession:
             raise ValueError("tool names must be non-empty strings")
         if len(set(tools)) != len(tools):
             raise ValueError("tool names must be unique")
-        for name, value in (
-            ("max_continuations", max_continuations),
-            ("network_retries", network_retries),
-        ):
-            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 3:
-                raise ValueError(f"{name} must be an integer between 0 and 3")
+        self._episode_options = EnvironmentEpisodeOptions(max_continuations, network_retries)
         self._settings = CliSettings(cli=cli, timeout_s=timeout_s, env=env)
         if not math.isfinite(self._settings.timeout_s):
             raise ValueError("timeout_s must be finite")
         self._model, self._effort = model, reasoning_effort
         self._allowed_tools = frozenset(tools)
         self._sandbox = sandbox
-        self._max_continuations, self._network_retries = max_continuations, network_retries
         self._factory = transport_factory or _StdioTransport
         self._closed = False
         self._used = False
         self._transport: Any = None
-        self._history: CodexObservationHistory | None = None
         self._initial_blocks: list[dict[str, Any]] | None = None
         self._workspace: Path | None = None
+
+    @property
+    def episode_options(self) -> EnvironmentEpisodeOptions:
+        """Compatibility options consumed by the shared Runtime's episode owner."""
+        return self._episode_options
 
     def argv(self) -> list[str]:
         argv = [self._settings.cli, "app-server", "--stdio", "--strict-config"]
@@ -181,7 +181,12 @@ class CodexAppServerSession:
         )
 
     def run(
-        self, task: AgentTask, *, workspace: Path, cancel: threading.Event | None = None
+        self,
+        task: AgentTask,
+        *,
+        workspace: Path,
+        cancel: threading.Event | None = None,
+        episode: EnvironmentEpisode | None = None,
     ) -> ExternalRunOutcome:
         if self._closed or self._used:
             raise RuntimeError("CodexAppServerSession is single-use and is already used or closed")
@@ -195,16 +200,22 @@ class CodexAppServerSession:
         workspace = workspace.resolve()
         if self._workspace is not None and self._workspace != workspace:
             raise ValueError("initial observation belongs to a different workspace")
+        # ExternalAgentRuntime supplies the owner. Preserve direct Session.run
+        # callers by delegating to the identical shared implementation.
+        if episode is None:
+            episode = EnvironmentEpisode(workspace, tools, self.episode_options)
+        if (
+            episode.workspace != workspace
+            or episode.tools != tools
+            or episode.options != self.episode_options
+        ):
+            raise ValueError("Environment episode does not match this session invocation")
         self._used = True
-        if self._history is None:
-            self._history = CodexObservationHistory(workspace)
         # The Runtime can append authorized memory after prepare_initial_observation.
         # Its final task prompt is authoritative; cached images must not replace it.
-        initial = self._history.record(
-            [
-                {"type": "text", "text": task.prompt},
-                *(block for block in (self._initial_blocks or ()) if block["type"] == "image"),
-            ]
+        initial = episode.initial_content(
+            task.prompt,
+            [block for block in (self._initial_blocks or ()) if block["type"] == "image"],
         )
         events: list[ExternalEvent] = []
         metadata: dict[str, Any] = {
@@ -215,8 +226,6 @@ class CodexAppServerSession:
             "system_prompt_inlined": False,
             "image_history_window": None,
             "prompt_sha256": hashlib.sha256(task.system.encode()).hexdigest(),
-            "network_retries": 0,
-            "premature_turn_continuations": 0,
         }
         deadline = time.monotonic() + self._settings.timeout_s
         cancelled = cancel or threading.Event()
@@ -305,7 +314,15 @@ class CodexAppServerSession:
                 thread_id, _content_items(initial, initial=True), deadline, cancelled
             )
             return self._run_episode(
-                bridge, thread_id, turn_id, events, metadata, deadline, cancelled, tools=tools
+                bridge,
+                thread_id,
+                turn_id,
+                events,
+                metadata,
+                deadline,
+                cancelled,
+                tools=tools,
+                episode=episode,
             )
         except Exception as exc:
             reason = (
@@ -321,7 +338,7 @@ class CodexAppServerSession:
                 events=tuple(events),
                 termination_reason=reason,
                 usage=metadata.get("token_usage", {}),
-                provider_metadata=metadata,
+                provider_metadata={**metadata, **episode.metadata},
             )
         finally:
             watchdog_stop.set()
@@ -362,6 +379,7 @@ class CodexAppServerSession:
         cancel: threading.Event,
         *,
         tools: tuple[str, ...],
+        episode: EnvironmentEpisode,
     ) -> ExternalRunOutcome:
         call_ids: set[str] = set()
         completed_items: set[str] = set()
@@ -408,13 +426,7 @@ class CodexAppServerSession:
                 }
                 result = bridge.dispatch(action, None)
                 payload = result.observation_payload()
-                content = payload.get("content")
-                if isinstance(content, str):
-                    content = json.loads(content)
-                if not isinstance(content, Mapping):
-                    raise RuntimeError("Environment returned no structured public observation")
-                tool_result = content.get("tool", {})
-                blocks = self._history.record(result.content_blocks())
+                blocks = episode.record_tool_result(payload, result.content_blocks())
                 failed = payload.get("ok") is False
                 events.append(
                     ExternalEvent(
@@ -440,18 +452,13 @@ class CodexAppServerSession:
                 self._transport.reply(
                     message["id"], {"contentItems": _content_items(blocks), "success": not failed}
                 )
-                if isinstance(tool_result, Mapping) and tool_result.get("progress_uncertain"):
-                    raise RuntimeError(
-                        "Environment action progress is uncertain; refusing further actions"
-                    )
-                if content.get("environment_terminated") is True:
-                    metadata["environment_terminated"] = True
+                if episode.stop_after_tool_result():
                     metadata["unhandled_event_types"] = sorted(unhandled)
                     return ExternalRunOutcome(
                         final_text=final_text,
                         events=tuple(events),
                         usage=metadata.get("token_usage", {}),
-                        provider_metadata=metadata,
+                        provider_metadata={**metadata, **episode.metadata},
                     )
             elif method == "thread/tokenUsage/updated":
                 usage = params.get("tokenUsage", {}).get("total")
@@ -469,47 +476,29 @@ class CodexAppServerSession:
                     transient = any(value in lowered for value in _TRANSIENT) and not any(
                         value in lowered for value in _PERMANENT
                     )
-                    if not transient or metadata["network_retries"] >= self._network_retries:
-                        raise RuntimeError(f"Codex turn failed: {error}")
-                    metadata["network_retries"] += 1
-                    # Only terminal failed turns are eligible: no turn/start or
-                    # tool RPC with an ambiguous outcome is ever retried.
-                    until = min(
-                        deadline,
-                        time.monotonic() + _NETWORK_RETRY_DELAYS[metadata["network_retries"] - 1],
-                    )
-                    while time.monotonic() < until:
-                        self._check_deadline(deadline, cancel)
-                        cancel.wait(min(0.1, until - time.monotonic()))
-                    text = (
-                        "Continue this same episode after the failed model network stream. "
-                        "Read the latest observations/history.jsonl. "
-                        "Do not reset or replay executed actions."
+                    continuation = episode.failed_turn(
+                        f"Codex turn failed: {error}", retryable=transient
                     )
                 elif status == "completed":
-                    if not tools:
-                        # A tool-free stage submits its text to the Runtime,
-                        # which lets the Environment decide stage completion.
-                        metadata["unhandled_event_types"] = sorted(unhandled)
-                        return ExternalRunOutcome(
-                            final_text=final_text,
-                            events=tuple(events),
-                            usage=metadata.get("token_usage", {}),
-                            provider_metadata=metadata,
-                        )
-                    if metadata["premature_turn_continuations"] >= self._max_continuations:
-                        raise RuntimeError(
-                            "Codex repeatedly ended while the Environment episode was unfinished"
-                        )
-                    metadata["premature_turn_continuations"] += 1
-                    text = (
-                        "The same Environment episode is unfinished. Continue from its latest "
-                        "recorded observation; do not reset or replay executed actions."
-                    )
+                    continuation = episode.completed_turn()
                 else:
                     raise RuntimeError(f"Codex turn ended with status {status!r}")
+                if continuation is None:
+                    metadata["unhandled_event_types"] = sorted(unhandled)
+                    return ExternalRunOutcome(
+                        final_text=final_text,
+                        events=tuple(events),
+                        usage=metadata.get("token_usage", {}),
+                        provider_metadata={**metadata, **episode.metadata},
+                    )
+                # Waiting and starting a Codex turn are communication effects;
+                # the Runtime policy supplies both the delay and continuation.
+                until = min(deadline, time.monotonic() + continuation.delay_s)
+                while time.monotonic() < until:
+                    self._check_deadline(deadline, cancel)
+                    cancel.wait(min(0.1, until - time.monotonic()))
                 turn_id = self._start_turn(
-                    thread_id, [{"type": "text", "text": text}], deadline, cancel
+                    thread_id, [{"type": "text", "text": continuation.prompt}], deadline, cancel
                 )
             elif method == "item/completed":
                 if params.get("threadId") != thread_id or params.get("turnId") != turn_id:

@@ -26,6 +26,8 @@ reasoning/
 │   ├── evidence.py                 # canonical runtime trajectory projection
 │   ├── trajectory_slot.py          # per-task mutable state that loop drives
 │   ├── external_agent_runtime.py   # third-party agents behind the same contract
+│   ├── environment_episode.py      # per-invocation continuation policy and public feedback
+│   ├── observation_history.py      # exact public text/image recall in Runtime workspaces
 │   └── external/                   # one module per agent vendor; see below
 ├── robotics/
 │   ├── profile.py                  # immutable benchmark evaluation authority
@@ -60,11 +62,42 @@ YAML and prepared data, selects concrete resources, supplies persistence
 callbacks, and calls the Reasoning evaluator.
 
 `runtime/external/` is the registry the composition root selects a vendor
-through: `cli.py` owns spawning, timeouts, and the process group for all of
-them; `agents/` holds one module per vendor supplying only its argument vector
-and its stream parser; `bridge/` serves AlphaApollo's own tools to an agent
-that would otherwise use its own, and only `bridge/mcp_server.py` needs the
-optional `mcp` extra.
+through: `cli.py` owns spawning, timeouts, and process groups for print-mode
+agents; `agents/` holds their protocol adapters, including the bidirectional
+Codex app-server transport. `bridge/` serves AlphaApollo's tools to external
+agents, and only `bridge/mcp_server.py` needs the optional `mcp` extra.
+
+`ExternalAgentRuntime` creates a fresh `EnvironmentEpisode` for a session that
+declares `episode_options` and accepts `episode` in `run()`. This shared owner
+decides whether an unfinished Environment needs another model turn, bounds
+recovery of definitively failed model streams, and archives public feedback
+using `ObservationHistory`. It does not retry ambiguous tool execution or
+interpret model text as Environment success. Tool-free Workflow stages return
+their text normally. Providers classify their own wire errors and carry out
+the requested continuation on the same conversation; deadlines, cancellation,
+RPC identity checks and process cleanup remain transport responsibilities.
+Episode metadata is a reporting snapshot: changing it cannot alter recovery
+budgets. Terminal status is reported only after tool acknowledgement and the
+uncertain-progress check.
+
+The capability requires a fresh invocation workspace. Observation files keep
+the existing `observations/history.jsonl` layout and exact delivered text/image
+bytes; Runtime workspace retention and cleanup govern their lifetime. These
+files are public model input, not a ledger of model conclusions. Robotics'
+structured execution facts and model hypotheses remain separately represented
+by its Workflow history. The old `external.agents._codex_observations` import
+re-exports the shared `ObservationHistory` as `CodexObservationHistory`.
+
+Both `agent: codex` (CLI with MCP) and `agent: codex_app_server` (dynamic tool RPC)
+remain available. App-server's existing `session.max_continuations` and
+`session.network_retries` options map to the shared policy without changing
+defaults. Its direct `Session.run()` entry point delegates to the same policy
+for compatibility. Runtime checks the actual `run()` signature before injecting
+episode state, so subclasses retaining the old signature can still delegate to
+that entry point. CLI invocation, eventless transport retries, image attachments
+and explicit resume retain their existing semantics; they do not implicitly opt
+into Environment continuation or file history. No recipe or default transport
+changes are required.
 
 ### Robotics evidence rejection diagnostics
 

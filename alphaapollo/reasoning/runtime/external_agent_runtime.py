@@ -68,6 +68,10 @@ from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentTask,
     AgentTurn,
 )
+from alphaapollo.reasoning.runtime.environment_episode import (
+    EnvironmentEpisode,
+    EnvironmentEpisodeOptions,
+)
 from alphaapollo.reasoning.runtime.environment_lifecycle import (
     EnvironmentInitialization,
     initialize_environment,
@@ -200,7 +204,12 @@ class ExternalAuxiliaryError(RuntimeError):
 
 @runtime_checkable
 class ExternalAgentSession(Protocol):
-    """One external agent invocation channel, owned by :class:`ExternalAgentRuntime`."""
+    """One external agent invocation channel, owned by :class:`ExternalAgentRuntime`.
+
+    A session may declare ``episode_options: EnvironmentEpisodeOptions`` and
+    accept ``episode`` in run() to use Runtime-owned continuation and recall.
+    This opt-in leaves ordinary CLI invocation/resume semantics unchanged.
+    """
 
     def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome: ...
 
@@ -261,16 +270,22 @@ def _run_external_session(
     workspace: Path,
     cancel: threading.Event | None,
 ) -> ExternalRunOutcome:
-    """Pass per-run cancellation only to sessions that declare the capability."""
+    """Bind per-invocation episode state and supported cancellation to the session."""
 
     run = session.run
-    if cancel is None or not _accepts_cancel(run):
-        return run(task, workspace=workspace)
-    return run(task, workspace=workspace, cancel=cancel)
+    kwargs: dict[str, Any] = {"workspace": workspace}
+    options = getattr(session, "episode_options", None)
+    if options is not None and _accepts_keyword(run, "episode"):
+        if not isinstance(options, EnvironmentEpisodeOptions):
+            raise TypeError("session.episode_options must be EnvironmentEpisodeOptions")
+        kwargs["episode"] = EnvironmentEpisode(workspace, task.tools, options)
+    if cancel is not None and _accepts_keyword(run, "cancel"):
+        kwargs["cancel"] = cancel
+    return run(task, **kwargs)
 
 
-def _accepts_cancel(run: Callable[..., ExternalRunOutcome]) -> bool:
-    """Whether a session's ``run`` accepts ``cancel`` or arbitrary keywords."""
+def _accepts_keyword(run: Callable[..., ExternalRunOutcome], name: str) -> bool:
+    """Respect the actual override's signature before supplying optional state."""
 
     try:
         parameters = inspect.signature(run).parameters
@@ -278,8 +293,11 @@ def _accepts_cancel(run: Callable[..., ExternalRunOutcome]) -> bool:
         return False
     if any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
         return True
-    cancel = parameters.get("cancel")
-    return cancel is not None and cancel.kind is not inspect.Parameter.POSITIONAL_ONLY
+    parameter = parameters.get(name)
+    return parameter is not None and parameter.kind in {
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    }
 
 
 def _external_initial_prompt(
@@ -1606,7 +1624,7 @@ class ExternalAgentRuntime(AgentRuntime):
             if self._tool_bridge_factory is not None:
                 tool_socket = self._tool_bridge_factory(workspace)
             started = time.perf_counter()
-            outcome = session.run(task, workspace=workspace)
+            outcome = _run_external_session(session, task, workspace=workspace, cancel=None)
             evidence["backend_metadata"]["runtime_seconds"] = time.perf_counter() - started
             if not isinstance(outcome, ExternalRunOutcome):
                 raise TypeError("auxiliary session must return ExternalRunOutcome")

@@ -16,8 +16,10 @@
 
 Print-mode sessions share the one-shot runner in ``external.cli``. The separate
 ``codex_app_server`` session owns its bidirectional process and persistent
-episode conversation; ``_codex_observations`` owns its public feedback files.
-Trajectory projection and Environment lifecycle remain in ExternalAgentRuntime.
+conversation. Shared ``runtime.environment_episode`` owns continuation policy
+and uses ``runtime.observation_history`` for public feedback files;
+``_codex_observations`` is only an import compatibility alias. Trajectory
+projection, episode state creation and workspace cleanup belong to ExternalAgentRuntime.
 """
 
 from alphaapollo.reasoning.runtime.external.agents.claude_code import ClaudeCodeSession
