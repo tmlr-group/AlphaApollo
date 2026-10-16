@@ -77,6 +77,21 @@ def test_one_row_per_task_and_reset_owned_instruction(tmp_path: Path):
     assert rows[0].builder_version == "5"
 
 
+def test_diagnostic_horizon_extension_preserves_official_catalog(tmp_path: Path):
+    build(tmp_path, catalog(tmp_path), extra_episode_steps=1000, scene_split="target")
+    rows = read_prepared("robocasa365_all", "v1", tmp_path / "prepared", split="train")
+    assert [row.env_payload["max_episode_steps"] for row in rows] == [2200, 5350]
+    assert all(row.env_payload["extra_episode_steps"] == 1000 for row in rows)
+    assert all(row.env_payload["split"] == "target" for row in rows)
+
+
+@pytest.mark.parametrize("extra", [-1, True, 1.5, "1000"])
+def test_invalid_horizon_extension_fails_before_build(tmp_path, extra):
+    with pytest.raises(ValueError, match="extra_episode_steps"):
+        build(tmp_path, catalog(tmp_path), extra_episode_steps=extra)
+    assert not (tmp_path / "prepared").exists()
+
+
 def test_target_split_is_explicit_and_fingerprinted(tmp_path: Path):
     path = catalog(tmp_path)
     build(tmp_path, path, scene_split="target")

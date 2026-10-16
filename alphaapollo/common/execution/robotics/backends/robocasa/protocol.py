@@ -80,6 +80,9 @@ class Benchmark(RoboCasa365Benchmark):
     def reset(self, task: dict[str, Any]) -> Any:
         name = task["name"]
         episode = task.get("episode_idx", 0)
+        extra = task.get("extra_episode_steps", 0)
+        if type(extra) is not int or extra < 0:
+            raise ValueError("RoboCasa extra_episode_steps must be a nonnegative integer")
         if type(episode) is not int or episode < 0:
             raise ValueError("RoboCasa episode_idx must be a nonnegative integer")
         if self._broken or (self._current_task is not None and self._env is None):
@@ -111,7 +114,7 @@ class Benchmark(RoboCasa365Benchmark):
             obs, _ = self._env.reset()
             self._steps = 0
             self._success = False
-            self._horizon = upstream._task_horizon(name)
+            self._horizon = upstream._task_horizon(name) + extra
             self._next_episode += 1
             self._recorder.record_video(self._extract_frame(obs))
             return obs

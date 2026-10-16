@@ -220,7 +220,7 @@ def test_agent_capability_dependencies_fail_before_resource_acquisition(
     ("field", "value"),
     [
         ("max_vla_actions", 0),
-        ("max_vla_actions", 101),
+        ("max_vla_actions", 201),
         ("max_vla_actions", True),
         ("tool_timeout_s", 0),
         ("tool_timeout_s", float("inf")),
