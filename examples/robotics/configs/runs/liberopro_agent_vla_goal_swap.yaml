@@ -1,0 +1,21 @@
+defaults:
+  - libero_openpi_pi05_agentic
+  - ../agent_vla/liberopro
+  - ../agent_vla/no_finish
+  - override /robotics/deployment/openpi@deployment: remote
+  - _self_
+
+evaluation_profile:
+  profile_id: liberopro-agent-vla-goal-swap-hplus1000
+  suites:
+    - {name: libero_goal_swap, task_count: 10, policy_horizon: 1300, formal_score: false}
+
+runtimes:
+  robot_agent:
+    options:
+      max_turns: 7800
+
+execution:
+  run_id: liberopro-agent-vla-goal-swap
+  coverage:
+    suites: [libero_goal_swap]
