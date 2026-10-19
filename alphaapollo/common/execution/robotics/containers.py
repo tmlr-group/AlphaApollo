@@ -26,6 +26,22 @@ VERSIONS = json.loads(Path(__file__).with_name("versions.json").read_text(encodi
 REVISION = VERSIONS["vla-evaluation-harness"]
 SOURCES = "/opt/alphaapollo/sources"
 CATALOG = {
+    "vlabench": {
+        "recipe": "vlabench",
+        "conda": "vlabench",
+        "pins": {
+            "VLABENCH_REF": VERSIONS["vlabench"],
+            "RRT_ALGORITHMS_REF": VERSIONS["rrt-algorithms"],
+        },
+        "sources": {"vlabench": "/app/VLABench", "rrt-algorithms": "/app/rrt-algorithms"},
+        "mirrors": {
+            "VLABENCH_REF": ("vlabench", "https://github.com/OpenMOSS/VLABench.git"),
+            "RRT_ALGORITHMS_REF": (
+                "rrt-algorithms",
+                "https://github.com/motion-planning/rrt-algorithms.git",
+            ),
+        },
+    },
     "libero": {
         "recipe": "libero",
         "conda": "libero",
@@ -301,9 +317,20 @@ def render(checkout: Path, environment: str) -> tuple[str, list[str]]:
         "libero": ("/app/libero/.git",),
         "liberopro": ("/app/libero-pro/.git",),
         "robocasa": ("/app/robosuite/.git", "/app/robocasa365/.git"),
+        "vlabench": ("/app/rrt-algorithms/.git", "/app/VLABench/.git"),
     }[environment]:
         recipe = replace(recipe, f"rm -rf {location}", "true")
     changes.append("Retain the simulator repositories' original .git directories")
+    if environment == "vlabench":
+        # Upstream explicitly swallows a failed download. An image built without
+        # the assets cannot exercise this benchmark, so preserve the failure.
+        recipe = replace(
+            recipe,
+            "python scripts/download_assets.py || \\\n"
+            '    echo "WARNING: Asset download failed — may need manual download"',
+            "python scripts/download_assets.py",
+        )
+        changes.append("Fail the VLABench image build when asset download fails")
     if environment == "robocasa":
         download = (
             "RUN cd /app/robocasa365 \\\n"
@@ -354,9 +381,11 @@ def render(checkout: Path, environment: str) -> tuple[str, list[str]]:
     recipe = replace(recipe, marker, "# AlphaApollo provides the explicit command entrypoint.")
     lines = recipe.splitlines()
     commands = [line for line in lines if line.startswith("CMD ")]
-    if len(commands) != 1:
-        raise ValueError("upstream recipe must have one CMD")
-    recipe = replace(recipe, commands[0], "")
+    expected_commands = 0 if environment == "vlabench" else 1
+    if len(commands) != expected_commands:
+        raise ValueError(f"upstream recipe must have {expected_commands} CMD instructions")
+    if commands:
+        recipe = replace(recipe, commands[0], "")
     sources = {**spec["sources"], "vla-evaluation-harness": "/workspace"}
     links = " && ".join(f"ln -s {path} {SOURCES}/{name}" for name, path in sources.items())
     if environment == "robocasa":
@@ -366,6 +395,19 @@ def render(checkout: Path, environment: str) -> tuple[str, list[str]]:
             f"{VERSIONS['robocasa-openpi']}"
             "#subdirectory=packages/openpi-client' 'numpy==2.2.5'\n"
         )
+    elif environment == "vlabench":
+        # The client package needs neither simulator submodule. The pinned fork
+        # references a LIBERO commit that its submodule remote no longer serves.
+        # Scope Git's skip policy to this install and retain VCS provenance.
+        openpi_client = (
+            "RUN GIT_CONFIG_COUNT=2 "
+            "GIT_CONFIG_KEY_0=submodule.third_party/aloha.update GIT_CONFIG_VALUE_0=none "
+            "GIT_CONFIG_KEY_1=submodule.third_party/libero.update GIT_CONFIG_VALUE_1=none "
+            "uv pip install --no-cache-dir "
+            "'openpi-client @ git+https://github.com/Shiduo-zh/openpi.git@"
+            f"{VERSIONS['vlabench-openpi']}#subdirectory=packages/openpi-client' 'numpy==1.25.0'\n"
+        )
+        changes.append("Skip unused OpenPI simulator submodules while installing the pinned client")
     else:
         openpi_client = (
             "RUN uv pip install --no-cache-dir "

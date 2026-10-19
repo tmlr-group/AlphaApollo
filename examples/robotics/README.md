@@ -20,6 +20,11 @@ For RoboCasa365 with the v24 four-tool Agent and metric-depth segmentation,
 see [RoboCasa v24](ROBOCASA_V24.md) and
 `configs/runs/robocasa365_openpi_pi05_v24.yaml`.
 
+For diagnostic VLABench Track 1 through the pinned harness, see
+[VLABench integration](../../docs/robotics/vlabench.md) and
+`configs/runs/vlabench_openpi_pi0_direct.yaml`. The guide records the external
+OpenPI contract, protocol differences and current validation limits.
+
 ## Canonical OpenPI evaluation runs
 
 The run leaves under `configs/runs/` exercise the shared evaluator through its

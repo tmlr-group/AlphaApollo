@@ -118,7 +118,7 @@ class RobotEvaluationProfile:
     benchmark: str
     benchmark_revision: str
     rollouts_per_task: int
-    numpy_seed: int
+    numpy_seed: int | None
     simulator_seed: int
     simulator_seed_scope: str
     camera_height: int
@@ -152,7 +152,9 @@ class RobotEvaluationProfile:
             self.rollouts_per_task,
             "evaluation_profile.rollouts_per_task",
         )
-        for name in ("numpy_seed", "simulator_seed", "invalid_episode_retries"):
+        if self.numpy_seed is not None:
+            _require_non_negative_int(self.numpy_seed, "evaluation_profile.numpy_seed")
+        for name in ("simulator_seed", "invalid_episode_retries"):
             _require_non_negative_int(getattr(self, name), f"evaluation_profile.{name}")
         if self.simulator_seed_scope not in {"task_environment", "episode"}:
             raise ProfileError(
@@ -166,7 +168,7 @@ class RobotEvaluationProfile:
         ):
             _require_positive_int(getattr(self, name), f"evaluation_profile.{name}")
 
-        if self.benchmark in {"robocasa", "robodojo"}:
+        if self.benchmark in {"robocasa", "robodojo", "vlabench"}:
             if type(self.settling_steps) is not int or self.settling_steps != 0:
                 raise ProfileError(f"{self.benchmark} requires settling_steps=0")
         else:
@@ -229,6 +231,18 @@ class RobotEvaluationProfile:
             )
         if self.success_metric != "backend_task_success":
             raise ProfileError("evaluation_profile.success_metric must be 'backend_task_success'")
+        if self.benchmark == "vlabench" and (
+            self.initial_state_selection != "rollout_index"
+            or self.simulator_seed_scope != "episode"
+            or self.rollouts_per_task != 50
+            or self.invalid_episode_retries != 0
+            or self.prediction_horizon != 50
+            or self.replan_steps != 5
+        ):
+            raise ProfileError(
+                "VLABench requires 50 configured episodes, rollout_index, episode scope, "
+                "50-action predictions, five-step replanning and no retries"
+            )
         memory_comparison = self.profile_id == "robodojo_harness_memory60_v1"
         if self.benchmark == "robodojo" and (
             self.initial_state_selection != "rollout_index"

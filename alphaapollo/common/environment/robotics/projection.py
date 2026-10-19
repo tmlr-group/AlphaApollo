@@ -273,6 +273,8 @@ def direct_pose_proprioception(observation: PublicRobotObservation) -> dict[str,
         value = getattr(proprio, name)
         if value is not None:
             result[name] = list(value)
+    if proprio.gripper_closed is not None:
+        result["gripper_closed"] = proprio.gripper_closed
     return result
 
 
@@ -389,6 +391,7 @@ _PUBLIC_PROPRIO_FIELDS = frozenset(
     {
         "joint_positions_rad",
         "gripper_joint_positions_m",
+        "gripper_closed",
         "end_effector_position_m",
         "end_effector_quaternion_xyzw",
         "end_effector_frame",

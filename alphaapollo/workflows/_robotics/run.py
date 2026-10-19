@@ -27,6 +27,7 @@ from alphaapollo.common.execution.robotics.backends import (
     validate_libero_task,
     validate_robocasa_task,
     validate_robodojo_task,
+    validate_vlabench_task,
 )
 from alphaapollo.reasoning.robotics import (
     EpisodeSpec,
@@ -92,6 +93,7 @@ def build_robotics_episode_plan(
             "libero": validate_libero_task,
             "robocasa": validate_robocasa_task,
             "robodojo": validate_robodojo_task,
+            "vlabench": validate_vlabench_task,
         }.get(backend_type)
         if backend_type == "robodojo":
             command = backend_config.get("options", {}).get("worker_command", ())

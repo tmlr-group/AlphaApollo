@@ -32,8 +32,14 @@ from alphaapollo.common.generation.vla.adapters.robocasa_openpi import (
     RoboCasaOpenPIEvidenceError,
     RoboCasaOpenPIProtocolError,
 )
+from alphaapollo.common.generation.vla.adapters.vlabench_openpi import (
+    VLABENCH_OPENPI_ADAPTER_IDENTITY,
+    VLABenchOpenPIAdapter,
+)
 
 __all__ = [
+    "VLABENCH_OPENPI_ADAPTER_IDENTITY",
+    "VLABenchOpenPIAdapter",
     "LIBERO_OPENPI_ADAPTER_IDENTITY",
     "LiberoOpenPIAdapter",
     "LiberoOpenPIAdapterError",

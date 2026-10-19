@@ -73,7 +73,8 @@ download behavior.
 | `robotics/deployment/openpi/remote` | External service matching the LIBERO adapter identity; also used with LIBERO-Pro's LIBERO-compatible policy contract | Benchmark setup is separate; the evaluator does not launch or stop the server. |
 | `smoke_openpi_server.py` | One `pi05_libero` request with its existing 8-value state and `(10, 7)` action contract | Not a general Robotics policy smoke. |
 | `robotics/deployment/openpi/robocasa365_external` | RoboCasa365's separate OpenPI fork and `pi05_pretrain_human300` identity | Operator-owned RoboCasa/model environments; not the managed LIBERO server. |
-| CALVIN, RoboTwin, in-flight VLABench | No support added by this service package | Dataset preparation or an open integration PR is not a runnable supported server recipe. |
+| `robotics/deployment/openpi/vlabench_external` | VLABench Track 1, separate Shiduo OpenPI fork, `pi0_ft_vlabench_primitive` identity | External π0 server and harness simulator image; see the [integration guide](../../../../../../docs/robotics/vlabench.md). Managed serving remains unsupported. |
+| CALVIN, RoboTwin | No support added by this service package | Dataset preparation or an open integration PR is not a runnable supported server recipe. |
 
 ## Pin ownership and upgrade checks
 

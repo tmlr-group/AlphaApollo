@@ -401,6 +401,15 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
                 )
         else:
             semantic_metadata.pop("initial_state_index", None)
+        if profile.benchmark == "vlabench":
+            policy_horizon = metadata.get("max_episode_steps")
+            if (
+                type(policy_horizon) is not int
+                or not 0 < policy_horizon <= profile.suite(suite).policy_horizon
+            ):
+                raise PreparedRobotRowError(
+                    "VLABench horizon must be positive and within the Profile suite ceiling"
+                )
         if profile.benchmark == "robodojo":
             case = metadata.get("case")
             if not isinstance(case, Mapping) or type(metadata.get("max_episode_steps")) is not int:
@@ -419,7 +428,7 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
             PROFILE_OWNED_OPTION_KEYS.difference(
                 {"task_order_index", "max_episode_steps"}
                 if (task_stream and profile.benchmark == "robocasa")
-                or profile.benchmark == "robodojo"
+                or profile.benchmark in {"robodojo", "vlabench"}
                 else {"task_order_index"}
             ).intersection(semantic_metadata)
         )

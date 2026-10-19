@@ -122,6 +122,8 @@ def public_proprioception_payload(
         if (value := getattr(proprioception, name)) is not None
     }
     payload["end_effector_frame"] = proprioception.end_effector_frame
+    if proprioception.gripper_closed is not None:
+        payload["gripper_closed"] = proprioception.gripper_closed
     return payload
 
 

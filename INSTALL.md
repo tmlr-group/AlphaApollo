@@ -129,4 +129,8 @@ prerequisites, verification, and environment ownership.
 
 RoboCasa365 uses a separate container-backed harness installation; follow
 [`docs/environments/robotics-harness.md`](docs/environments/robotics-harness.md).
-Neither Robotics installation is part of the base or development extras.
+VLABench Track 1 uses `requirements/install.sh robotics --env vlabench` and an
+external π0 server with its own pinned OpenPI environment. See
+[`docs/robotics/vlabench.md`](docs/robotics/vlabench.md) for the harness contract,
+server commands, diagnostic scope and measured results.
+These Robotics installations are not part of the base or development extras.

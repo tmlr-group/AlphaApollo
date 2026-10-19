@@ -37,10 +37,10 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
     if resource.type == "fake":
         _fake_robot_backend_spec(value)
         return
-    if resource.type not in {"libero", "remote", "robocasa", "robodojo"}:
+    if resource.type not in {"libero", "remote", "robocasa", "robodojo", "vlabench"}:
         raise ConfigError(
             "environment.options.backend.type must be 'fake', 'libero', 'remote', or "
-            f"'robocasa', or 'robodojo', got {resource.type!r}"
+            f"'robocasa', 'robodojo', or 'vlabench', got {resource.type!r}"
         )
     if artifact_root is None:
         raise ConfigError(
@@ -54,6 +54,9 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
         return
     if resource.type == "libero":
         _validate_libero_backend_options(resource.options)
+        return
+    if resource.type == "vlabench":
+        _vlabench_options(resource.options)
         return
     options = _closed_options(
         resource.options,
@@ -216,6 +219,55 @@ def _validate_libero_backend_options(value: object) -> None:
             options["record_dir"],
             "environment.options.backend.options.record_dir",
         )
+
+
+def _vlabench_options(value: object) -> dict:
+    from alphaapollo.common.execution.robotics.backends.vlabench.contracts import (
+        ENVIRONMENT_VERSION,
+    )
+
+    options = dict(
+        _closed_options(
+            value,
+            allowed={
+                "environment_version",
+                "camera_height",
+                "camera_width",
+                "record_dir",
+                "record_fps",
+            },
+            required=set(),
+            where="environment.options.backend.options",
+        )
+    )
+    if options.get("environment_version", ENVIRONMENT_VERSION) != ENVIRONMENT_VERSION:
+        raise ConfigError("VLABench requires the pinned environment_version")
+    for key in ("camera_height", "camera_width"):
+        if key in options and (type(options[key]) is not int or options[key] != 480):
+            raise ConfigError(f"VLABench {key} must be 480")
+    if "record_dir" in options:
+        _non_empty_string(options["record_dir"], "VLABench record_dir")
+    if "record_fps" in options and (
+        type(options["record_fps"]) is not int or options["record_fps"] <= 0
+    ):
+        raise ConfigError("VLABench record_fps must be a positive integer")
+    return options
+
+
+def _vlabench_robot_backend(
+    value: object, *, artifact_store: object, camera_height=None, camera_width=None
+) -> object:
+    from alphaapollo.common.execution.robotics.backends import VLABenchBackend
+
+    resource = _nested_resource(value, where="environment.options.backend")
+    if resource.type != "vlabench":
+        raise ConfigError("environment.options.backend.type must be 'vlabench'")
+    options = _vlabench_options(resource.options)
+    if camera_height is not None:
+        options["camera_height"] = camera_height
+    if camera_width is not None:
+        options["camera_width"] = camera_width
+    return VLABenchBackend(artifact_store=artifact_store, **options)
 
 
 def _robot_observation(value: object, *, where: str) -> object:

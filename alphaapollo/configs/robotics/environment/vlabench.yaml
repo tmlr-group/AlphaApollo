@@ -1,0 +1,7 @@
+type: robotics
+options:
+  artifact_root: ???
+  backend:
+    type: vlabench
+    options:
+      environment_version: vlabench-cf588fe60c0c7282174fe979f5913170cfe69017+mujoco-3.2.2
