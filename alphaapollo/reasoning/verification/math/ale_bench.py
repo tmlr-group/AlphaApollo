@@ -488,6 +488,8 @@ class AleBenchVerifier(Verifier):
         )
         if rank is not None:
             feedback += f" Estimated rank {rank}, performance {performance} (maximize)."
+        if self._evaluation_split == "public":
+            feedback += "\n" + _public_case_feedback(cases)
         return VerificationResult(
             request_id=request.request_id,
             verdict=verdict,
@@ -829,6 +831,30 @@ def _text_sha256(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _public_case_feedback(cases: Sequence[Mapping[str, Any]]) -> str:
+    """Expose only public case metrics, never serialize the full judge result."""
+    accepted = sum(case["judge_result"] == _ACCEPTED for case in cases)
+    lines = [f"Accepted: {accepted}/{len(cases)} public cases (zero-based case indices)."]
+    seen_diagnostics: set[str] = set()
+    for index, case in enumerate(cases):
+        lines.append(
+            f"Public case {index}: {case['judge_result']}; "
+            f"score={case['raw_score']}; "
+            f"execution_time_seconds={case['execution_time_seconds']}."
+        )
+        for field in ("message", "error"):
+            diagnostic = case.get(field)
+            if isinstance(diagnostic, str) and diagnostic not in seen_diagnostics:
+                seen_diagnostics.add(diagnostic)
+                lines.append(diagnostic)
+    # Five public cases can repeat the same compiler stderr. Deduplicate first,
+    # then cap the total prompt addition to three existing 4,000-character logs.
+    text = "\n".join(lines)
+    limit = 12000
+    marker = "\n[Public case feedback truncated]"
+    return text if len(text) <= limit else text[: limit - len(marker)] + marker
+
+
 def _case_metrics(value: object) -> list[dict[str, Any]]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or not value:
         raise RuntimeError("ALE-Bench case_results must be a non-empty sequence")
@@ -861,7 +887,10 @@ def _case_metrics(value: object) -> list[dict[str, Any]]:
         for source_name, target_name in (("error_str", "error"), ("message", "message")):
             text = _optional_text_field(case, source_name)
             if text:
-                metric[target_name] = text[:4000]
+                marker = "\n[Diagnostic truncated]"
+                metric[target_name] = (
+                    text if len(text) <= 4000 else text[: 4000 - len(marker)] + marker
+                )
         metrics.append(metric)
     return metrics
 

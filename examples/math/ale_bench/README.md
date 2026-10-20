@@ -77,6 +77,13 @@ are preserved in native result records and reports. The example directory
 contains no execution entry point or benchmark implementation.
 
 For public-feedback iteration, prepare `config_iterative.yaml` with `--rounds N`.
+The next round's `{feedback}` includes the accepted-case count, zero-based public
+case indices, statuses, scores, execution times, and available judge/compiler
+diagnostics. Identical diagnostics appear once. Each diagnostic is limited to
+4,000 characters and the public-case feedback addition to 12,000 characters;
+both limits carry explicit truncation markers. Private evaluation keeps the
+aggregate feedback only. The adapter does not serialize raw inputs, outputs,
+reference answers, or the complete `details` record into the revision prompt.
 
 ## File submissions
 

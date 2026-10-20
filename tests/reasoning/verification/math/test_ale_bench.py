@@ -766,6 +766,89 @@ def test_rejected_submission_has_no_common_score() -> None:
         "output has the wrong number of lines"
     )
     assert result.details["metrics"]["cases"][0]["message"] == "format check failed"
+    assert "Accepted: 1/2 public cases" in result.feedback
+    assert "Public case 0: WRONG_ANSWER; score=0;" in result.feedback
+    assert "output has the wrong number of lines" in result.feedback
+    assert "format check failed" in result.feedback
+    assert "Public case 1: ACCEPTED; score=4251; execution_time_seconds=0.14." in result.feedback
+
+
+@pytest.mark.parametrize(
+    ("judge_result", "diagnostic"),
+    [
+        # Diagnostics captured from the ahc001 BF16 screening run.
+        ("WRONG_ANSWER", "Wrong answer.\nrectangles 3 and 4 overlap"),
+        (
+            "COMPILATION_ERROR",
+            "Failed to compile the code.\nStandard error:\n"
+            "Main.cpp:165:50: error: cannot convert 'Company*' to 'int*' in initialization",
+        ),
+        ("RUNTIME_ERROR", "Segmentation fault"),
+        ("TIME_LIMIT_EXCEEDED", "Time limit exceeded"),
+    ],
+)
+def test_public_feedback_keeps_diagnostics_once_without_raw_judge_payload(
+    judge_result: str, diagnostic: str
+) -> None:
+    judged = deepcopy(_fixture("accepted_public.json"))
+    judged["overall_judge_result"] = judge_result
+    judged["overall_absolute_score"] = 0
+    for case in judged["case_results"]:
+        case.update(
+            judge_result=judge_result,
+            absolute_score=0,
+            message=diagnostic,
+            error_str=diagnostic,
+            input="DO_NOT_SERIALIZE_INPUT",
+            output="DO_NOT_SERIALIZE_OUTPUT",
+            expected_value="DO_NOT_SERIALIZE_REFERENCE",
+        )
+    task = _task_input()
+    result = _verifier({"ahc017": FakeAleSession(judged)}, (task,)).verify(_request(task))
+
+    assert result.feedback.count(diagnostic) == 1
+    assert "Accepted: 0/2 public cases" in result.feedback
+    assert f"Public case 0: {judge_result}" in result.feedback
+    assert f"Public case 1: {judge_result}" in result.feedback
+    assert "DO_NOT_SERIALIZE" not in result.feedback
+
+
+def test_private_feedback_does_not_expose_case_diagnostics() -> None:
+    judged = deepcopy(_fixture("accepted_private.json"))
+    for case in judged["case_results"]:
+        case["message"] = "PRIVATE_CASE_DIAGNOSTIC"
+        case["error_str"] = "PRIVATE_CASE_ERROR"
+    task = _task_input()
+    result = _verifier(
+        {"ahc017": FakeAleSession(judged)}, (task,), evaluation_split="private"
+    ).verify(_request(task))
+
+    assert "PRIVATE_CASE" not in result.feedback
+    assert "Public case" not in result.feedback
+    assert "execution_time_seconds" not in result.feedback
+    assert result.details["metrics"]["cases"][0]["message"] == "PRIVATE_CASE_DIAGNOSTIC"
+
+
+def test_public_feedback_bounds_and_marks_long_diagnostics() -> None:
+    judged = deepcopy(_fixture("accepted_public.json"))
+    judged["case_results"] = [
+        {
+            **judged["case_results"][0],
+            "judge_result": "COMPILATION_ERROR",
+            "message": f"Main.cpp:{index}: error: " + "x" * 5000,
+        }
+        for index in range(5)
+    ]
+    judged["overall_judge_result"] = "COMPILATION_ERROR"
+    task = _task_input()
+    result = _verifier({"ahc017": FakeAleSession(judged)}, (task,)).verify(_request(task))
+
+    summary, diagnostics = result.feedback.split("\n", 1)
+    assert "COMPILATION_ERROR" in summary
+    assert len(diagnostics) <= 12000
+    assert "[Diagnostic truncated]" in diagnostics
+    assert diagnostics.endswith("[Public case feedback truncated]")
+    assert "Main.cpp:0: error:" in diagnostics
 
 
 @pytest.mark.parametrize(
