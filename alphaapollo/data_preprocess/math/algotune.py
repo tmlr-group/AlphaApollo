@@ -1,4 +1,4 @@
-"""Project an official AlgoTune checkout onto AlphaApollo Workflow inputs."""
+"""Project an official AlgoTune checkout onto public Math task data."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import hashlib
 import re
 from pathlib import Path
 
-from alphaapollo.workflows import WorkflowInput
+from alphaapollo.data_preprocess.math.task import MathTask
 
 SOURCE_URL = "https://github.com/oripress/AlgoTune"
 SOURCE_REVISION = "dff9914c10800c7a031c9e8c3d4d1c8cd1b38906"
@@ -16,7 +16,7 @@ _TASK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_]*\Z")
 _CATEGORY = re.compile(r"(?im)^Category:\s*([a-z0-9_-]+)\s*$")
 
 
-def load_tasks(upstream_root: Path) -> tuple[WorkflowInput, ...]:
+def load_tasks(upstream_root: Path) -> tuple[MathTask, ...]:
     """Load every task from an official-shaped ``AlgoTuneTasks`` directory.
 
     The task implementation is deliberately not imported here. AlgoTune's task
@@ -29,7 +29,7 @@ def load_tasks(upstream_root: Path) -> tuple[WorkflowInput, ...]:
     if not tasks_root.is_dir():
         raise ValueError(f"AlgoTune checkout has no task directory: {tasks_root}")
 
-    tasks: list[WorkflowInput] = []
+    tasks: list[MathTask] = []
     for task_root in sorted(tasks_root.iterdir(), key=lambda path: path.name):
         if not task_root.is_dir() or task_root.name.startswith((".", "__")):
             continue
@@ -55,7 +55,7 @@ def load_tasks(upstream_root: Path) -> tuple[WorkflowInput, ...]:
         if category_match is None:
             raise ValueError(f"AlgoTune task {task_id!r} has no Category field")
         tasks.append(
-            WorkflowInput(
+            MathTask(
                 input_id=task_id,
                 problem=description,
                 metadata={

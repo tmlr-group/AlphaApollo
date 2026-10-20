@@ -16,6 +16,7 @@ from alphaapollo.data_preprocess.math.horizon_math.problem import (
     HorizonMathDataError,
     load_tasks,
 )
+from alphaapollo.data_preprocess.math.task import MathTask
 from alphaapollo.reasoning.verification import VerificationRequest
 from alphaapollo.reasoning.verification.math.horizon_math import (
     HorizonMathEvaluationError,
@@ -24,7 +25,6 @@ from alphaapollo.reasoning.verification.math.horizon_math import (
 )
 from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
 from alphaapollo.workflows.data import load_prepared_inputs
-from alphaapollo.workflows.records import WorkflowInput
 
 FIXTURE_SOURCE = Path(__file__).parent / "fixtures" / "horizon_math"
 HORIZON_ROOT = Path(__file__).resolve().parents[4] / "examples" / "math" / "horizon_math"
@@ -45,7 +45,7 @@ _DETAIL_KEYS = {
 }
 
 
-def _request(task: WorkflowInput, number: int) -> VerificationRequest:
+def _request(task: MathTask, number: int) -> VerificationRequest:
     return VerificationRequest(
         request_id=f"request-{number}",
         problem=task.problem,
@@ -99,7 +99,7 @@ def test_load_tasks_projects_only_public_catalog_fields(upstream_root: Path) -> 
         "best_known_demo",
         "construction_demo",
     )
-    assert all(isinstance(task, WorkflowInput) for task in tasks)
+    assert all(isinstance(task, MathTask) for task in tasks)
     assert tasks[0].metadata["evaluation_mode"] == "ground_truth_computable"
     assert set(tasks[0].metadata) == {
         "benchmark",

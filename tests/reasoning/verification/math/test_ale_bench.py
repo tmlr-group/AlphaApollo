@@ -24,8 +24,10 @@ from alphaapollo.data_preprocess.math.ale_bench import (
     AleBenchDataError,
     load_catalog,
     load_tasks,
+    task_from_problem,
     workflow_input,
 )
+from alphaapollo.data_preprocess.math.task import MathTask, metadata_record
 from alphaapollo.reasoning.verification import VerificationRequest
 from alphaapollo.reasoning.verification.math.ale_bench import AleBenchVerifier, create_verifier
 from alphaapollo.workflows.config import load_workflow_config, read_config_mapping
@@ -103,8 +105,8 @@ def _task_input(
     *,
     score_direction: str = "minimize",
     statement: str | None = None,
-) -> WorkflowInput:
-    return workflow_input(
+) -> MathTask:
+    return task_from_problem(
         SimpleNamespace(
             metadata=SimpleNamespace(
                 problem_id=task_id,
@@ -122,7 +124,7 @@ def _task_input(
 
 
 def _request(
-    task: WorkflowInput,
+    task: MathTask,
     candidate: str = "int main() { return 0; }",
     *,
     request_id: str = "candidate-1",
@@ -186,7 +188,7 @@ def _write_dataset(root: Path, *tasks: tuple[str, str]) -> None:
 
 def _verifier(
     sessions: dict[str, FakeAleSession],
-    tasks: tuple[WorkflowInput, ...],
+    tasks: tuple[MathTask, ...],
     **options: Any,
 ) -> AleBenchVerifier:
     return AleBenchVerifier(
@@ -195,6 +197,27 @@ def _verifier(
         session_factory=lambda task_id: (sessions[task_id], "1.6.1"),
         **options,
     )
+
+
+def test_verifier_accepts_historical_workflow_inputs() -> None:
+    task = _task_input()
+    workflow_task = WorkflowInput(
+        input_id=task.input_id,
+        problem=task.problem,
+        metadata=task.metadata,
+    )
+    session = FakeAleSession(_fixture("accepted_public.json"))
+    verifier = _verifier({task.input_id: session}, (workflow_task,))
+
+    result = verifier.verify(_request(task))
+
+    assert result.verdict == "pass"
+    assert len(session.calls) == 1
+
+
+def test_workflow_input_alias_returns_independent_task_data() -> None:
+    assert workflow_input is task_from_problem
+    assert isinstance(_task_input(), MathTask)
 
 
 @pytest.fixture
@@ -237,7 +260,7 @@ def test_load_tasks_preserves_official_statement_verbatim(
 
     assert len(tasks) == 1
     task = tasks[0]
-    assert isinstance(task, WorkflowInput)
+    assert isinstance(task, MathTask)
     assert task.input_id == "ahc017"
     assert task.problem == statement
     assert task.metadata["benchmark"] == "ale_bench"
@@ -270,7 +293,7 @@ def test_load_tasks_preserves_official_statement_verbatim(
     assert task.metadata["public_assets_sha256"] == hashlib.sha256(canonical_assets).hexdigest()
     assert len(task.metadata["catalog_sha256"]) == 64
     assert len(task.metadata["archive_sha256"]) == 64
-    public_projection = f"{task.problem}\n{dict(task.metadata)!r}\n{dict(task.task_payload)!r}"
+    public_projection = f"{task.problem}\n{metadata_record(task.metadata)!r}"
     assert "99991" not in public_projection
     assert "must-not-enter-workflow-input" not in public_projection
     assert str((tmp_path / "ahc017.zip").resolve()) not in public_projection
@@ -1625,7 +1648,13 @@ def test_file_submission_workflow_compiles_frozen_cpp(tmp_path: Path) -> None:
         workflow = Workflow.from_config(load_workflow_config(PACKAGE_ROOT / "workflow.yaml"))
         result = WorkflowExecutor(
             workflow, runtimes={"solver": runtime}, verifiers={"benchmark": verifier}
-        ).run(task)
+        ).run(
+            WorkflowInput(
+                input_id=task.input_id,
+                problem=task.problem,
+                metadata=task.metadata,
+            )
+        )
         assert result.output.verdict == "pass"
         assert session.calls[0][1] == source
     finally:

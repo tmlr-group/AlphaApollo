@@ -1,4 +1,4 @@
-# Prepare this recipe with alphaapollo.data_preprocess.math.prepare first.
+# Prepare this recipe with alphaapollo.workflows.prepare_math first.
 version: 1
 workflow: workflow.yaml
 dataset:

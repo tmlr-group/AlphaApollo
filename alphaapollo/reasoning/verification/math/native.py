@@ -13,9 +13,9 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
+from alphaapollo.data_preprocess.math.task import metadata_record
 from alphaapollo.reasoning.verification.base import VerificationResult, Verifier
 from alphaapollo.reasoning.verification.math.ale_bench import CandidateSourceError
-from alphaapollo.workflows.config import _jsonable
 
 
 class PreparedMathVerifier(Verifier):
@@ -56,7 +56,7 @@ class PreparedMathVerifier(Verifier):
             task = catalog.get(row["id"])
             if task is None or row["problem"] != task.problem:
                 raise ValueError("prepared Math task does not match official catalog")
-            expected = _jsonable(task.metadata)
+            expected = metadata_record(task.metadata)
             actual = {k: v for k, v in row.items() if k not in {"id", "problem"} and v is not None}
             actual.pop("public_asset_directory", None)
             expected.pop("public_asset_directory", None)
@@ -193,17 +193,3 @@ class PreparedMathVerifier(Verifier):
                     first_error = first_error or exc
         if first_error is not None:
             raise first_error
-
-
-def validate_private_final(workflow, target):
-    """Private judge output must never become input to another workflow step."""
-    roles = {role.id: role for role in workflow.roles}
-    finish = next((step for step in workflow.steps if step.id == "finish"), None)
-    if (
-        finish is None
-        or finish.kind != "verifier"
-        or roles[finish.role].target != target
-        or not finish.output
-        or any(edge.source == "finish" for edge in workflow.transitions)
-    ):
-        raise ValueError("private_final requires a terminal output verifier step named finish")

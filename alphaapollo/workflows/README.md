@@ -10,10 +10,13 @@ preset to prepared data, runtimes, verifiers, an Environment, and persistence.
 alphaapollo/workflows/
 ├── __init__.py       # Small public API: config, records, executor, and run_workflow.
 ├── main.py           # General Workflow CLI shim; delegates parsing and execution to run.py.
+├── prepare_math.py   # Math recipe preparation: config, graph and prepared-data binding.
 ├── run.py            # Application runner: one run or repeated/resumable scored cells.
 ├── robotics.py       # Independent Robotics CLI/API, planning and execution.
 ├── config.py         # Immutable config models, Hydra composition, and static graph checks.
 ├── resources.py      # General Workflow validation and resource composition.
+├── _math/
+│   └── resources.py  # Math memory validation, Circle Packing construction, mutation adaptation.
 ├── _resources/       # Shared resource mechanisms consumed by both execution routes.
 │   ├── runtime.py    # Runtime validation, construction, tool grants, model backends.
 │   ├── verifier.py   # Verifier validation, role bindings, construction.
@@ -65,6 +68,14 @@ Robotics owns `compose_robotics_evaluation_resources` in `_robotics/resources.py
 exposed by the public `robotics` API. It validates and resolves runtime/verifier
 bindings before acquiring policy, method and backend resources. Shared builders
 in `_resources` have no Robotics dependency.
+
+Math owns memory-composition validation, Circle Packing option validation and
+construction, and SEARCH/REPLACE adaptation under `_math/resources.py`.
+The general composer explicitly dispatches to these domain entry points and
+retains runtime/verifier binding and lifecycle ownership. Its owned-Environment
+wrapper closes the Math adapter, which delegates to the underlying evaluator.
+The existing `resources.py` name and public imports remain unchanged: renaming
+the entry point adds no ownership benefit and would overlap the General workstream.
 
 The Robotics controller owns each physical episode. Direct VLA keeps its
 existing policy method. All Agent methods use the shared Workflow executor and
@@ -281,6 +292,11 @@ grep recall, and the per-branch scratchpad; `semantic` preserves the original
 thin-memory path. Omitting the block preserves the existing execution and
 config digest. The contract, journal, Bio modes, and live AIME recipe are
 documented in `docs/design/reasoning-memory.md`.
+
+MathMemory (`adapter: math`) uses SkyDiscover's per-run search population for
+context selection and does not recall earlier runs. It rejects `cross_run: true`
+before constructing resources. Keep `cross_run: false` to use same-run
+checkpoints and resume, persistent evidence writes, and scratchpad hooks.
 
 The dedicated Robotics application runs an episode loop and reaches memory through `_robotics/memory.py` instead of the
 Workflow executor: one session per run, scoped to the benchmark task
