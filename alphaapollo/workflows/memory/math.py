@@ -1679,6 +1679,12 @@ def _validated_math_memory_settings(
 ) -> _MathMemorySettings:
     if config.adapter != "math":
         raise ValueError("MathMemory requires memory.adapter='math'")
+    if config.cross_run:
+        raise ValueError(
+            "MathMemory does not support memory.cross_run=true; set memory.cross_run=false. "
+            "Same-run checkpoints, resume, persistent evidence writes, and scratchpads "
+            "remain supported."
+        )
     search_name = math_search_name(workflow_name)
     options = _validated_options(config.options)
     database_options = options["database"]
