@@ -258,6 +258,47 @@ def test_model_retrieval_is_task_bound_and_artifact_backed(tmp_path, monkeypatch
     assert queried == ["TP53"]
 
 
+def test_integral_float_limit_reaches_database_query_through_bridge(tmp_path, monkeypatch):
+    from alphaapollo.common.environment.bio import build_bio_tool_bridge
+    from alphaapollo.common.execution import ArtifactStore, ExecutionContext
+
+    limits = []
+
+    def query(client, source, candidate, **kwargs):
+        limits.append(kwargs["limit"])
+        return [], []
+
+    monkeypatch.setattr(retrieval, "query_database", query)
+    executor = scientific.BioScientificToolExecutor(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        state_predictor=lambda **kwargs: None,
+        benchmark_validator=lambda **kwargs: None,
+        state_revision="unused",
+        benchmark_revision="unused",
+        frozen_candidate_ids=["TP53"],
+        allowed_tool_ids=["bio_database_retrieve"],
+        database_retriever=DatabaseRetriever(config(tmp_path), ["uniprot"]),
+    )
+    bridge = build_bio_tool_bridge(executor)
+    try:
+        result = bridge.dispatch(
+            {
+                "id": "float-limit",
+                "function": {
+                    "name": "bio_database_retrieve",
+                    "arguments": {"candidate_ids": ["TP53"], "max_records_per_candidate": 5.0},
+                },
+            },
+            ExecutionContext(session_id="integer-retrieval", branch_id="main"),
+        )
+        assert result.response is not None
+        assert result.response.exit_code == 0, result.response.stderr
+        assert limits == [5]
+        assert type(limits[0]) is int
+    finally:
+        bridge.close()
+
+
 def test_retry_after_longer_than_budget_defers_next_call_without_sleep(tmp_path):
     headers = Message()
     headers["Retry-After"] = "3600"

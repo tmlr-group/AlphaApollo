@@ -380,13 +380,10 @@ def _external_session_options(
         if mode != "no_builtin":
             raise ValueError(f"bridged {agent} requires tool_mode='no_builtin'")
         options["tool_mode"] = mode
-        # Keep only the explicitly loaded Bio bridge, independent of user pi plugins.
-        options["extra_args"] = (
-            "--no-extensions",
-            "--no-skills",
-            "--no-prompt-templates",
-            "--no-context-files",
-        )
+        if options.get("isolate_discovery", True) is not True:
+            raise ValueError(f"bridged {agent} requires isolate_discovery=True")
+        # The session owns discovery isolation and preserves the explicit Bio bridge.
+        options["isolate_discovery"] = True
     else:
         raise ValueError("Apollo-Bio MCP execution supports claude_code, pi, or codex_via_pi")
     return options
