@@ -382,6 +382,13 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
                         f"{profile.benchmark} initial_state_count must cover all Profile rollouts"
                     )
             elif profile.benchmark == "robocasa":
+                extra = metadata.get("extra_episode_steps", 0)
+                if type(extra) is not int or extra < 0:
+                    raise PreparedRobotRowError("RoboCasa extra_episode_steps must be nonnegative")
+                if request.requested_scope == "formal" and extra:
+                    raise PreparedRobotRowError(
+                        "formal RoboCasa evaluation requires official horizons"
+                    )
                 policy_horizon = metadata.get("max_episode_steps")
                 if (
                     type(policy_horizon) is not int

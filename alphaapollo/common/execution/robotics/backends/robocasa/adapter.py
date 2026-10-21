@@ -73,6 +73,9 @@ def validate(task: RobotTask) -> None:
     if not isinstance(name, str) or not name.strip() or name != name.strip():
         raise _Invalid("RoboCasa task_name must be a nonempty canonical name")
     horizon = metadata.get("max_episode_steps")
+    extra = metadata.get("extra_episode_steps", 0)
+    if type(extra) is not int or extra < 0:
+        raise _Invalid("RoboCasa extra_episode_steps must be a nonnegative integer")
     if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
         raise _Invalid("RoboCasa max_episode_steps must be a positive integer")
     interval = metadata.get("success_check_interval", 1)
@@ -237,6 +240,7 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
                     {
                         **matches[0],
                         "episode_idx": context.initial_state_index,
+                        "extra_episode_steps": metadata.get("extra_episode_steps", 0),
                     }
                 )
             )

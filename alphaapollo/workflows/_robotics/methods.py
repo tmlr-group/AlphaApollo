@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.execution.tools.robotics.perception import PerceptionCapabilities
+from alphaapollo.common.execution.tools.robotics.vla import MAX_ACTIONS_LIMIT
 from alphaapollo.reasoning.robotics.controller import (
     InteractiveRoboticsEvaluationMethod,
     RoboticsEvaluationMethod,
@@ -186,8 +187,8 @@ def _resolve_agent_capabilities(
 
 def _agent_limits(options: Mapping[str, Any]) -> tuple[int, int | float | None]:
     maximum = _positive_int(options.get("max_vla_actions", 25), "driver.options.max_vla_actions")
-    if maximum > 100:
-        raise ConfigError("driver.options.max_vla_actions must be <= 100")
+    if maximum > MAX_ACTIONS_LIMIT:
+        raise ConfigError(f"driver.options.max_vla_actions must be <= {MAX_ACTIONS_LIMIT}")
     timeout = options.get("tool_timeout_s")
     if timeout is not None:
         _positive_finite_number(timeout, "driver.options.tool_timeout_s")

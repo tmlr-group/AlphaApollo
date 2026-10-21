@@ -383,6 +383,19 @@ def test_robocasa_stream_expands_one_task_into_ordered_unseeded_resets():
     assert all(spec.task.backend_metadata["max_episode_steps"] == 12 for spec in plan)
 
 
+@pytest.mark.parametrize("extra", [-1, True, 1.5, "1000"])
+def test_robocasa_stream_rejects_invalid_horizon_extension(extra):
+    with pytest.raises(PreparedRobotRowError, match="extra_episode_steps"):
+        build_episode_plan(_robocasa_stream_request(extra_episode_steps=extra))
+
+
+def test_robocasa_horizon_extension_is_diagnostic_only():
+    request = _robocasa_stream_request(max_episode_steps=17, extra_episode_steps=5)
+    assert all(spec.policy_horizon == 17 for spec in build_episode_plan(request))
+    with pytest.raises(PreparedRobotRowError, match="requires official horizons"):
+        build_episode_plan(replace(request, requested_scope="formal"))
+
+
 def _libero_stream_request(**metadata_changes):
     profile = _profile(initial_state_selection="task_stream", rollouts_per_task=3)
     metadata = dict(_row(0).backend_metadata)
