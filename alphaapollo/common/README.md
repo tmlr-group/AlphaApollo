@@ -93,6 +93,16 @@ primitive. Their filenames are kept stable for import compatibility:
   define the remaining shared primitives. Evaluation controllers,
   interactions, evaluation methods, Profiles, manifests, and metrics live under
   `alphaapollo.reasoning.robotics` and are not re-exported from Common.
+  The JSON-bearing `RobotTask`, `RobotObservation`, `RobotAction`,
+  `RobotResetResult`, and `RobotTransition` records support `record.copy(**changes)`
+  for validated updates: existing frozen JSON is thawed and frozen again, and
+  supplied changes replace whole fields using the normal constructor contract.
+  For example, `task.copy(instruction="pick up the cup")` preserves nested task
+  metadata. Pass plain JSON for changed JSON fields; use `record.to_dict()` when
+  editing an existing payload. Direct `dataclasses.replace` is not the supported
+  copy operation for these records. Reset and transition copies retain their typed
+  observation unless explicitly replaced; use `observation.copy()` when an
+  independent observation (including its artifact references) is needed.
 - `execution/sandbox/local.py` bounds wall clock, CPU time and open files, and
   bounds address space where the platform enforces `RLIMIT_AS` (macOS does not,
   and says so). It does **not** bound process count at any setting: `RLIMIT_NPROC`
