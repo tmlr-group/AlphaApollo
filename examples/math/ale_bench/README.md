@@ -63,7 +63,7 @@ See the [shared evaluation guide](../EVALUATION.md). Prepare selected public
 inputs, then run the generated configuration with the native Workflow CLI:
 
 ```bash
-python -m alphaapollo.data_preprocess.math.prepare \
+python -m alphaapollo.workflows.prepare_math \
   --config examples/math/ale_bench/config.yaml \
   --task-ids 0 --output runs/ale_bench-prepared
 python -m alphaapollo.workflows.main --config runs/ale_bench-prepared/run.yaml \
@@ -77,6 +77,13 @@ are preserved in native result records and reports. The example directory
 contains no execution entry point or benchmark implementation.
 
 For public-feedback iteration, prepare `config_iterative.yaml` with `--rounds N`.
+The next round's `{feedback}` includes the accepted-case count, zero-based public
+case indices, statuses, scores, execution times, and available judge/compiler
+diagnostics. Identical diagnostics appear once. Each diagnostic is limited to
+4,000 characters and the public-case feedback addition to 12,000 characters;
+both limits carry explicit truncation markers. Private evaluation keeps the
+aggregate feedback only. The adapter does not serialize raw inputs, outputs,
+reference answers, or the complete `details` record into the revision prompt.
 
 ## File submissions
 

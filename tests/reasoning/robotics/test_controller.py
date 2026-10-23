@@ -231,6 +231,31 @@ def test_driver_receives_only_public_episode_context_and_observation() -> None:
     assert result.actions[0].transition.observation.state["private_state_canary"] == "state-secret"
 
 
+def test_controller_updates_instruction_preserving_nested_task_metadata() -> None:
+    metadata = {"private": [{"values": [1, 2]}]}
+    task = RobotTask("task", "robocasa", "before reset", "v1", backend_metadata=metadata)
+    backend = FakeBackend(
+        initial_observation=RobotObservation(state={"instruction": "after reset"}),
+        transitions=(_transition(1, success=True),),
+    )
+
+    class InspectingDriver(_InteractiveDriver):
+        def run_episode(self, interaction: EpisodeInteraction) -> AgenticRunOutcome:
+            assert interaction.task is not task
+            assert interaction.task.instruction == "after reset"
+            assert interaction.task.to_dict()["backend_metadata"] == metadata
+            return super().run_episode(interaction)
+
+    result = run_robot_episode(
+        _spec(task=task, settling_steps=0), InspectingDriver(_action()), backend
+    )
+
+    assert result.validity is EpisodeValidity.VALID
+    assert result.outcome is EpisodeOutcome.SUCCESS
+    assert task.instruction == "before reset"
+    assert task.to_dict()["backend_metadata"] == metadata
+
+
 def test_invalid_public_observation_projection_is_protocol_invalid_before_driver_call() -> None:
     backend = _backend(
         RobotTransition(

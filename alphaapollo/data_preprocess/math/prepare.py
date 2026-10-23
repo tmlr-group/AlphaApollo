@@ -1,20 +1,18 @@
-"""Prepare selected official Math tasks for the canonical Workflow CLI.
+"""Load official Math catalogs and write public datasets with provenance.
 
-This command writes public JSONL and a native RunConfig. It never runs a solver,
-implements repetition, or creates a second evaluation configuration schema.
+Workflow configuration is owned by ``alphaapollo.workflows.prepare_math``.
+The old recipe CLI fails with an explicit migration message instead of importing
+that application back into the data layer.
 """
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import shutil
 from pathlib import Path
 
-import yaml
-
-from alphaapollo.workflows.config import _jsonable, compose_config_mapping, parse_run_config
+from alphaapollo.data_preprocess.math.task import metadata_record
 
 BENCHMARKS = ("ale_bench", "horizon_math", "algotune")
 
@@ -65,70 +63,15 @@ def select_tasks(catalog, *, indices=None, official_ids=None, all_tasks=False):
     return tuple(indices)
 
 
-def prepare(
-    config_path,
-    output,
-    *,
-    indices=None,
-    official_ids=None,
-    all_tasks=False,
-    list_tasks=False,
-    rounds=None,
-):
-    source = Path(config_path).resolve()
-    raw = compose_config_mapping(source)
-    if isinstance(raw["workflow"], str):
-        raw["workflow"] = compose_config_mapping(source.parent / raw["workflow"])
-    if rounds is not None:
-        if type(rounds) is not int or rounds < 1:
-            raise ValueError("rounds must be a positive integer")
-        resource = next(iter(raw["verifiers"].values()))
-        options = resource["options"]["config"]
-        if options.get("mode", "official") != "iterative":
-            raise ValueError("--rounds requires an iterative recipe")
-        options["revision_budget"] = rounds - 1
-        workflow = raw["workflow"]
-        revisions = [edge for edge in workflow["transitions"] if edge["target"] == "revise"]
-        if len(revisions) != 1:
-            raise ValueError("iterative recipe must have one bounded edge to revise")
-        revisions[0]["max_iterations"] = rounds - 1
-        if rounds == 1:
-            workflow["steps"] = [step for step in workflow["steps"] if step["id"] != "revise"]
-            workflow["transitions"] = [
-                edge
-                for edge in workflow["transitions"]
-                if "revise" not in (edge["source"], edge["target"])
-            ]
-    config = parse_run_config(raw, base_dir=source.parent)
-    if len(config.verifiers) != 1:
-        raise ValueError("Math recipe requires exactly one official verifier")
-    resource = next(iter(raw["verifiers"].values()))
-    name = resource["options"]["name"]
-    if name not in {"math." + benchmark for benchmark in BENCHMARKS}:
-        raise ValueError("recipe must select a packaged Math verifier")
-    benchmark = name.removeprefix("math.")
-    options = resource["options"]["config"]
-    if options.get("private_final"):
-        from alphaapollo.reasoning.verification.math.native import validate_private_final
-
-        validate_private_final(config.workflow, next(iter(config.verifiers)))
-    for key in ("upstream_root", "data_dir", "generation_file"):
-        if key in options:
-            path = Path(options[key]).expanduser()
-            options[key] = str((source.parent / path).resolve())
-    catalog = load_catalog(benchmark, options)
-    if list_tasks:
-        return [{"task_id": i, "official_task_id": t.input_id} for i, t in enumerate(catalog)]
-    selected = select_tasks(
-        catalog, indices=indices, official_ids=official_ids, all_tasks=all_tasks
-    )
+def write_dataset(benchmark, catalog, selected, output, options):
+    """Write the selected public task rows, assets and manifest into a new directory."""
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     try:
         rows = []
         for i in selected:
             task = catalog[i]
-            metadata = _jsonable(task.metadata)
+            metadata = metadata_record(task.metadata)
             # Persist only public image files; never copy the official task zip.
             public_dir = metadata.get("public_asset_directory")
             if public_dir:
@@ -164,58 +107,29 @@ def prepare(
             "dataset_sha256": hashlib.sha256(data.read_bytes()).hexdigest(),
         }
         (output / "task_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-        if isinstance(raw["workflow"], str):
-            raw["workflow"] = compose_config_mapping(source.parent / raw["workflow"])
-        raw["dataset"] = {
-            "path": str(data),
-            "format": "jsonl",
-            "id_key": "id",
-            "input_key": "problem",
-            "metadata_keys": keys,
-        }
-        options["prepared_inputs"] = str(data)
-        options["prepared_sha256"] = manifest["dataset_sha256"]
-        raw.setdefault("execution", {})["limit"] = len(rows)
-        raw["output"] = {"directory": str(output / "runs"), "format": "jsonl"}
-        # Resolve any pre-existing runtime workspace relative to this preparation.
-        for runtime in raw.get("runtimes", {}).values():
-            if runtime["type"] == "external":
-                runtime["options"]["workspace_root"] = str(output / "workspaces")
-        parse_run_config(raw, base_dir=output)
-        (output / "run.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
     except BaseException:
         shutil.rmtree(output)
         raise
-    return {"config": str(output / "run.yaml"), "tasks": len(rows)}
+    return data, tuple(keys), manifest["dataset_sha256"]
+
+
+_MIGRATION = (
+    "Math recipe preparation moved to alphaapollo.workflows.prepare_math; "
+    "run python -m alphaapollo.workflows.prepare_math with the same arguments. "
+    "Python callers should import prepare from alphaapollo.workflows.prepare_math."
+)
+
+
+def prepare(*args, **kwargs):
+    """Explain migration of the former Workflow recipe API."""
+    raise ValueError(_MIGRATION)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--output", type=Path)
-    selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--task-ids", nargs="+", type=int)
-    selection.add_argument("--official-task-ids", nargs="+")
-    selection.add_argument("--all-tasks", action="store_true")
-    parser.add_argument("--list-tasks", action="store_true")
-    parser.add_argument("--rounds", type=int, help="Total proposals in an iterative recipe")
-    args = parser.parse_args(argv)
-    if not args.list_tasks and args.output is None:
-        parser.error("--output is required when preparing data")
-    try:
-        result = prepare(
-            args.config,
-            args.output,
-            indices=args.task_ids,
-            official_ids=args.official_task_ids,
-            all_tasks=args.all_tasks,
-            list_tasks=args.list_tasks,
-            rounds=args.rounds,
-        )
-    except (OSError, ValueError, TypeError, KeyError) as exc:
-        parser.exit(2, f"Math data preparation failed: {exc}\n")
-    print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
+    import sys
+
+    print(_MIGRATION, file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

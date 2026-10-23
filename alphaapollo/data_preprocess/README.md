@@ -15,6 +15,11 @@ sources by benchmark:
 - `robotics/prepare_libero.py` normalizes metadata-only LIBERO task records.
 - `core.py` owns stable identity, validation, public/private separation, and builds.
 - `io.py` owns source loading, Parquet/JSON/JSONL I/O, manifests, and atomic commits.
+- `math/task.py` owns immutable public benchmark tasks and JSON provenance.
+  `math/prepare.py` loads/selects catalogs and exports public datasets, assets
+  and manifests. Recipe configuration and `run.yaml` generation belong to
+  `alphaapollo.workflows.prepare_math`; the former data-layer recipe CLI gives
+  a migration error. Math loaders do not construct Workflow records.
 - `bio/task_package.py` owns the frozen public discovery index and STATE
   compatibility report.
 - `bio/perturbhd/` owns canonical PerturbHD source/split evidence, public and

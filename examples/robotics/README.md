@@ -1,5 +1,10 @@
 # Robotics demo
 
+For the opt-in **Apollo Agent+VLA (formerly Z-prime)** LIBERO-PRO T/S and
+RoboCasa Target50 experiments, see [the experiment recipes](APOLLO_AGENT_VLA.md).
+They use only `vla_act` and explicit extended budgets; existing recipes retain
+their defaults.
+
 The installed LIBERO model-service command is `alphaapollo-openpi-libero`.
 See the [service support and deployment matrix](../../alphaapollo/common/generation/vla/serving/openpi/README.md)
 for source-checkout versus wheel usage, separate simulator/model environments,

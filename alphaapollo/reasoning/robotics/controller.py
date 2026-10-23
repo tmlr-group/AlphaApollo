@@ -15,7 +15,7 @@ settling and completes each Driver attempt before assembling the result.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
 from typing import Protocol, runtime_checkable
@@ -614,11 +614,7 @@ def run_robot_episode(
 
         interaction = EpisodeInteraction(
             backend=backend,
-            task=replace(
-                spec.task,
-                instruction=_instruction(spec.task, reset.observation),
-                backend_metadata=spec.task.to_dict()["backend_metadata"],
-            ),
+            task=spec.task.copy(instruction=_instruction(spec.task, reset.observation)),
             reset_context=reset_context,
             reset=reset,
             observation=observation,

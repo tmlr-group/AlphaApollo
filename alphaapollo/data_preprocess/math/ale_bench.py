@@ -1,4 +1,4 @@
-"""Load an external ALE-Bench dataset into AlphaApollo Workflow inputs."""
+"""Load an external ALE-Bench dataset into public Math task data."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.workflows.records import WorkflowInput
+from alphaapollo.data_preprocess.math.task import MathTask
 
 BENCHMARK_NAME = "ale_bench"
 SOURCE_REPOSITORY = "https://github.com/SakanaAI/ALE-Bench"
@@ -50,7 +50,7 @@ class AleBenchDataError(ValueError):
     """An ALE-Bench catalog or task archive violates the adapter contract."""
 
 
-def load_tasks(data_dir: Path) -> tuple[WorkflowInput, ...]:
+def load_tasks(data_dir: Path) -> tuple[MathTask, ...]:
     """Load every task named by an official dataset checkout's catalog."""
 
     return load_catalog(data_dir)
@@ -62,7 +62,7 @@ def load_catalog(
     source_revision: str = ALE_BENCH_SOURCE_REVISION,
     catalog_filename: str = "problem_ids.txt",
     _materialize_public_assets: bool = False,
-) -> tuple[WorkflowInput, ...]:
+) -> tuple[MathTask, ...]:
     """Load tasks in the order declared by one official catalog file."""
 
     root = Path(data_dir)
@@ -84,7 +84,7 @@ def load_catalog(
     for task_id in task_ids:
         _validate_task_id(task_id)
     catalog_sha256 = hashlib.sha256(catalog_bytes).hexdigest()
-    tasks: list[WorkflowInput] = []
+    tasks: list[MathTask] = []
     try:
         for task_id in task_ids:
             tasks.append(
@@ -110,7 +110,7 @@ def load_task(
     source_revision: str = ALE_BENCH_SOURCE_REVISION,
     catalog_sha256: str | None = None,
     _materialize_public_assets: bool = False,
-) -> WorkflowInput:
+) -> MathTask:
     """Load one official ``<task_id>.zip`` archive without importing ALE-Bench."""
 
     _validate_task_id(task_id)
@@ -157,7 +157,7 @@ def load_task(
         if _materialize_public_assets:
             _materialize_public_files(public_asset_directory, public_files)
     try:
-        return workflow_input(
+        return task_from_problem(
             {
                 "metadata": metadata,
                 "constraints": _mapping_field(data, "constraints", where="data.json"),
@@ -174,7 +174,7 @@ def load_task(
         raise
 
 
-def workflow_input(
+def task_from_problem(
     problem: object,
     *,
     public_assets: Mapping[str, Any] | None = None,
@@ -182,8 +182,8 @@ def workflow_input(
     source_revision: str = ALE_BENCH_SOURCE_REVISION,
     catalog_sha256: str | None = None,
     archive_sha256: str | None = None,
-) -> WorkflowInput:
-    """Project an official ALE-Bench ``Problem`` onto ``WorkflowInput``."""
+) -> MathTask:
+    """Project an official ALE-Bench ``Problem`` onto public task data."""
 
     revision = _source_revision(source_revision)
     metadata = _object_field(problem, "metadata", where="problem")
@@ -241,13 +241,17 @@ def workflow_input(
         public_metadata["catalog_sha256"] = _sha256(catalog_sha256, where="catalog_sha256")
     if archive_sha256 is not None:
         public_metadata["archive_sha256"] = _sha256(archive_sha256, where="archive_sha256")
-    return WorkflowInput(
+    return MathTask(
         input_id=task_id,
         # The dataset is CC BY-ND 4.0. Keep the official statement unchanged;
         # AlphaApollo-specific response instructions belong to the Workflow.
         problem=statement,
         metadata=public_metadata,
     )
+
+
+# Existing callers keep their import; the result is now independent Math data.
+workflow_input = task_from_problem
 
 
 def _managed_directory_path(value: Path | str, *, where: str) -> str:
@@ -639,5 +643,6 @@ __all__ = [
     "load_catalog",
     "load_task",
     "load_tasks",
+    "task_from_problem",
     "workflow_input",
 ]

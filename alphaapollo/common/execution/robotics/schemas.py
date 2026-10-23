@@ -3,14 +3,19 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Transport-independent records exchanged with robot execution backends."""
+"""Transport-independent records exchanged with robot execution backends.
+
+``copy(**changes)`` thaws existing JSON fields; replacements must satisfy the
+constructor contract and replace whole fields. Reset/transition copies reuse
+their typed observation unless replaced.
+"""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import MappingProxyType
 from typing import Any, Literal
@@ -164,6 +169,12 @@ class RobotTask:
             "backend_metadata": _thaw_json(self.backend_metadata),
         }
 
+    def copy(self, **changes: Any) -> RobotTask:
+        return replace(
+            self,
+            **{"backend_metadata": _thaw_json(self.backend_metadata), **changes},
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class RobotObservation:
@@ -192,6 +203,16 @@ class RobotObservation:
             "timestamp": self.timestamp,
             "backend_metadata": _thaw_json(self.backend_metadata),
         }
+
+    def copy(self, **changes: Any) -> RobotObservation:
+        return replace(
+            self,
+            **{
+                "state": _thaw_json(self.state),
+                "backend_metadata": _thaw_json(self.backend_metadata),
+                **changes,
+            },
+        )
 
 
 class RobotCameraRole(str, Enum):
@@ -947,6 +968,16 @@ class RobotAction:
             "provenance": _thaw_json(self.provenance),
         }
 
+    def copy(self, **changes: Any) -> RobotAction:
+        return replace(
+            self,
+            **{
+                "arguments": _thaw_json(self.arguments),
+                "provenance": _thaw_json(self.provenance),
+                **changes,
+            },
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class RobotResetResult:
@@ -965,6 +996,9 @@ class RobotResetResult:
             "observation": self.observation.to_dict(),
             "info": _thaw_json(self.info),
         }
+
+    def copy(self, **changes: Any) -> RobotResetResult:
+        return replace(self, **{"info": _thaw_json(self.info), **changes})
 
 
 @dataclass(frozen=True, slots=True)
@@ -1024,6 +1058,9 @@ class RobotTransition:
             "termination_reason": self.termination_reason,
             "info": _thaw_json(self.info),
         }
+
+    def copy(self, **changes: Any) -> RobotTransition:
+        return replace(self, **{"info": _thaw_json(self.info), **changes})
 
 
 __all__ = [

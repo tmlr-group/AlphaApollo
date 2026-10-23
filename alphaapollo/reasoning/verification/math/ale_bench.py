@@ -26,9 +26,9 @@ from alphaapollo.data_preprocess.math.ale_bench import (
     load_catalog,
     release_public_asset_directory,
 )
+from alphaapollo.data_preprocess.math.task import MathTask, bind_math_task
 from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
 from alphaapollo.reasoning.verification.math.support import audit_git_checkout
-from alphaapollo.workflows.records import WorkflowInput
 
 _ACCEPTED = "ACCEPTED"
 _INTERNAL_ERROR = "INTERNAL_ERROR"
@@ -120,7 +120,7 @@ class AleBenchVerifier(Verifier):
     def __init__(
         self,
         *,
-        task_inputs: Sequence[WorkflowInput],
+        task_inputs: Sequence[MathTask],
         source_revision: str,
         session_factory: SessionFactory,
         archive_digest: ArchiveDigestResolver | None = None,
@@ -140,11 +140,10 @@ class AleBenchVerifier(Verifier):
             or isinstance(task_inputs, (str, bytes))
             or not task_inputs
         ):
-            raise ValueError("task_inputs must contain at least one ALE-Bench WorkflowInput")
-        checked_inputs: dict[str, WorkflowInput] = {}
-        for task in task_inputs:
-            if not isinstance(task, WorkflowInput):
-                raise TypeError("task_inputs must contain WorkflowInput objects")
+            raise ValueError("task_inputs must contain at least one ALE-Bench MathTask")
+        checked_inputs: dict[str, MathTask] = {}
+        for task_input in task_inputs:
+            task = bind_math_task(task_input)
             task_id = _non_empty_text(task.input_id, where="task input_id")
             if task_id in checked_inputs:
                 raise ValueError(f"task_inputs contains duplicate task {task_id!r}")
@@ -218,7 +217,7 @@ class AleBenchVerifier(Verifier):
         self._n_public_cases = n_public_cases
         public_asset_directories = tuple(
             task.metadata.get("public_asset_directory")
-            for task in task_inputs
+            for task in checked_inputs.values()
             if task.metadata.get("public_asset_directory") is not None
         )
         self._asset_finalizer = (
@@ -243,7 +242,7 @@ class AleBenchVerifier(Verifier):
 
     def _claim_private_evaluations(
         self,
-        prepared: Sequence[tuple[VerificationRequest, WorkflowInput, str]],
+        prepared: Sequence[tuple[VerificationRequest, MathTask, str]],
     ) -> None:
         """Consume the final private evaluation before any judge side effect."""
 
@@ -318,7 +317,7 @@ class AleBenchVerifier(Verifier):
     def _prepare_request(
         self,
         request: VerificationRequest,
-    ) -> tuple[VerificationRequest, WorkflowInput, str]:
+    ) -> tuple[VerificationRequest, MathTask, str]:
         if not isinstance(request, VerificationRequest):
             raise TypeError("requests must contain VerificationRequest objects")
         task_id = _request_task_id(request.metadata)
@@ -349,7 +348,7 @@ class AleBenchVerifier(Verifier):
         self,
         request: VerificationRequest,
         *,
-        task: WorkflowInput,
+        task: MathTask,
         submitted_code: str,
     ) -> VerificationResult:
         task_id = task.input_id
@@ -389,7 +388,7 @@ class AleBenchVerifier(Verifier):
         if self._source_audit is not None:
             self._source_audit()
 
-    def _assert_archive_unchanged(self, task: WorkflowInput) -> None:
+    def _assert_archive_unchanged(self, task: MathTask) -> None:
         if self._archive_digest is None:
             return
         actual = self._archive_digest(task.input_id)
@@ -403,7 +402,7 @@ class AleBenchVerifier(Verifier):
         self,
         request: VerificationRequest,
         *,
-        task: WorkflowInput,
+        task: MathTask,
         submitted_code: str,
         session: object,
         toolkit_version: str,
@@ -488,6 +487,8 @@ class AleBenchVerifier(Verifier):
         )
         if rank is not None:
             feedback += f" Estimated rank {rank}, performance {performance} (maximize)."
+        if self._evaluation_split == "public":
+            feedback += "\n" + _public_case_feedback(cases)
         return VerificationResult(
             request_id=request.request_id,
             verdict=verdict,
@@ -499,7 +500,7 @@ class AleBenchVerifier(Verifier):
             false_positive_risk=self._false_positive_risk,
         )
 
-    def _validate_session_identity(self, session: object, *, task: WorkflowInput) -> str:
+    def _validate_session_identity(self, session: object, *, task: MathTask) -> str:
         """Bind an official session to the selected immutable task metadata."""
 
         task_id = task.input_id
@@ -829,6 +830,30 @@ def _text_sha256(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _public_case_feedback(cases: Sequence[Mapping[str, Any]]) -> str:
+    """Expose only public case metrics, never serialize the full judge result."""
+    accepted = sum(case["judge_result"] == _ACCEPTED for case in cases)
+    lines = [f"Accepted: {accepted}/{len(cases)} public cases (zero-based case indices)."]
+    seen_diagnostics: set[str] = set()
+    for index, case in enumerate(cases):
+        lines.append(
+            f"Public case {index}: {case['judge_result']}; "
+            f"score={case['raw_score']}; "
+            f"execution_time_seconds={case['execution_time_seconds']}."
+        )
+        for field in ("message", "error"):
+            diagnostic = case.get(field)
+            if isinstance(diagnostic, str) and diagnostic not in seen_diagnostics:
+                seen_diagnostics.add(diagnostic)
+                lines.append(diagnostic)
+    # Five public cases can repeat the same compiler stderr. Deduplicate first,
+    # then cap the total prompt addition to three existing 4,000-character logs.
+    text = "\n".join(lines)
+    limit = 12000
+    marker = "\n[Public case feedback truncated]"
+    return text if len(text) <= limit else text[: limit - len(marker)] + marker
+
+
 def _case_metrics(value: object) -> list[dict[str, Any]]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or not value:
         raise RuntimeError("ALE-Bench case_results must be a non-empty sequence")
@@ -861,7 +886,10 @@ def _case_metrics(value: object) -> list[dict[str, Any]]:
         for source_name, target_name in (("error_str", "error"), ("message", "message")):
             text = _optional_text_field(case, source_name)
             if text:
-                metric[target_name] = text[:4000]
+                marker = "\n[Diagnostic truncated]"
+                metric[target_name] = (
+                    text if len(text) <= 4000 else text[: 4000 - len(marker)] + marker
+                )
         metrics.append(metric)
     return metrics
 

@@ -116,6 +116,7 @@ def prepare(
     suite: str,
     source_revision: str,
     scene_split: str = "pretrain",
+    extra_episode_steps: int = 0,
     dataset_license: str = "unverified",
     original_content_owner: str = "unverified",
     original_content_license: str = "unverified",
@@ -134,6 +135,8 @@ def prepare(
         raise ValueError(f"RoboCasa suite must be one of {sorted(SUITES | {'all'})}")
     if scene_split not in {"pretrain", "target"}:
         raise ValueError("RoboCasa scene_split must be pretrain or target")
+    if type(extra_episode_steps) is not int or extra_episode_steps < 0:
+        raise ValueError("RoboCasa extra_episode_steps must be a nonnegative integer")
     if len(splits) != 1:
         raise ValueError("RoboCasa prepares exactly one dataset split per build")
     source_path = Path(data_source).expanduser().resolve() if data_source else SNAPSHOT_PATH
@@ -181,7 +184,8 @@ def prepare(
                 "task_order_index": 0,
                 "task_index": task_indexes[row_suite, name],
                 "split": scene_split,
-                "max_episode_steps": raw["horizon"],
+                "max_episode_steps": raw["horizon"] + extra_episode_steps,
+                **({"extra_episode_steps": extra_episode_steps} if extra_episode_steps else {}),
             },
             extra={"source_suite_key": "suite", "source_fields": sorted(raw)},
             grader_id="environment_success",
@@ -205,6 +209,7 @@ def prepare(
             "suite": suite,
             "source_revision": source_revision,
             "scene_split": scene_split,
+            **({"extra_episode_steps": extra_episode_steps} if extra_episode_steps else {}),
             "snapshot_protocol_version": SNAPSHOT_PROTOCOL_VERSION,
         },
     )
@@ -252,6 +257,12 @@ def _parser() -> argparse.ArgumentParser:
         help="License of the upstream content the manifest derives from.",
     )
     parser.add_argument("--scene-split", choices=("pretrain", "target"), default="pretrain")
+    parser.add_argument(
+        "--extra-episode-steps",
+        type=int,
+        default=0,
+        help="Diagnostic extension of each official task horizon.",
+    )
     parser.add_argument("--output-root", type=Path, default=default_root())
     parser.add_argument("--dataset-name", default=None)
     parser.add_argument("--dataset-version", default="v1")
@@ -271,6 +282,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         environment_version=args.environment_version,
         suite=args.suite,
         scene_split=args.scene_split,
+        extra_episode_steps=args.extra_episode_steps,
         source_revision=args.source_revision,
         dataset_license=args.dataset_license,
         original_content_owner=args.original_content_owner,

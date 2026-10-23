@@ -1,4 +1,4 @@
-"""Load the public HorizonMath catalog into AlphaApollo Workflow inputs."""
+"""Load the public HorizonMath catalog into public Math task data."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.workflows.records import WorkflowInput
+from alphaapollo.data_preprocess.math.task import MathTask
 
 UPSTREAM_REPOSITORY = "https://github.com/ewang26/HorizonMath"
 UPSTREAM_REVISION = "a138d4fa960027203efd010824f8cbc53f2396d4"
@@ -26,18 +26,18 @@ class HorizonMathDataError(ValueError):
     """The supplied HorizonMath checkout does not satisfy the adapter contract."""
 
 
-def load_tasks(upstream_root: Path) -> tuple[WorkflowInput, ...]:
-    """Project the official public catalog onto AlphaApollo's Workflow input type.
+def load_tasks(upstream_root: Path) -> tuple[MathTask, ...]:
+    """Project the official public catalog onto independent Math task records.
 
     Numeric ground truth, test-point answers, baselines, and validator internals
     deliberately stay in the upstream checkout. Only task identity and
-    prompt-safe taxonomy cross into ``WorkflowInput.metadata``; the Verifier
+    prompt-safe taxonomy cross into ``MathTask.metadata``; the Verifier
     owns dataset provenance once for the whole catalog.
     """
 
     records, _ = _load_problem_records(upstream_root)
     return tuple(
-        WorkflowInput(
+        MathTask(
             input_id=record["id"],
             problem=record["prompt"],
             metadata=_task_metadata(record),

@@ -261,3 +261,44 @@ def test_builtin_factory_registers_math_without_importing_skydiscover() -> None:
     adapter = build_workflow_memory_adapter("math")
 
     assert isinstance(adapter, MathMemoryAdapter)
+
+
+@pytest.mark.parametrize("run_id", ["first-run", "second-run"])
+def test_math_cross_run_is_rejected_before_resources_or_search_dependencies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_id: str
+) -> None:
+    raw = _run_config(
+        {
+            "adapter": "math",
+            "mode": "persistent",
+            "cross_run": True,
+            "persistent_backend": "sqlite",
+            "persistent_config": {"path": str(tmp_path / "memory.sqlite")},
+        }
+    )
+    raw["environment"] = {"type": "circle_packing"}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    def must_not_create(*_args: object, **_kwargs: object) -> object:
+        pytest.fail("unsupported cross-run memory must fail before resource construction")
+
+    monkeypatch.setattr("alphaapollo.workflows._resources.runtime._build_runtime", must_not_create)
+    monkeypatch.setattr(
+        "alphaapollo.workflows.memory.math._load_skydiscover_prompt_builder", must_not_create
+    )
+    with pytest.raises(ConfigError, match="cross_run.*false"):
+        compose_resources(config)
+
+    from alphaapollo.workflows.memory.math import MathMemorySession
+
+    with pytest.raises(ValueError, match="cross_run.*false"):
+        MathMemorySession(
+            config.memory,
+            workflow_name="math_topk",
+            run_id=run_id,
+            journal_path=tmp_path / f"{run_id}.jsonl",
+            environment_factory=must_not_create,
+            runtime=object(),
+        )
+    assert not (tmp_path / f"{run_id}.jsonl").exists()
+    assert not (tmp_path / "memory.sqlite").exists()

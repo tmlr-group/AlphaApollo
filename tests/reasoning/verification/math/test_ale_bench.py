@@ -24,8 +24,10 @@ from alphaapollo.data_preprocess.math.ale_bench import (
     AleBenchDataError,
     load_catalog,
     load_tasks,
+    task_from_problem,
     workflow_input,
 )
+from alphaapollo.data_preprocess.math.task import MathTask, metadata_record
 from alphaapollo.reasoning.verification import VerificationRequest
 from alphaapollo.reasoning.verification.math.ale_bench import AleBenchVerifier, create_verifier
 from alphaapollo.workflows.config import load_workflow_config, read_config_mapping
@@ -103,8 +105,8 @@ def _task_input(
     *,
     score_direction: str = "minimize",
     statement: str | None = None,
-) -> WorkflowInput:
-    return workflow_input(
+) -> MathTask:
+    return task_from_problem(
         SimpleNamespace(
             metadata=SimpleNamespace(
                 problem_id=task_id,
@@ -122,7 +124,7 @@ def _task_input(
 
 
 def _request(
-    task: WorkflowInput,
+    task: MathTask,
     candidate: str = "int main() { return 0; }",
     *,
     request_id: str = "candidate-1",
@@ -186,7 +188,7 @@ def _write_dataset(root: Path, *tasks: tuple[str, str]) -> None:
 
 def _verifier(
     sessions: dict[str, FakeAleSession],
-    tasks: tuple[WorkflowInput, ...],
+    tasks: tuple[MathTask, ...],
     **options: Any,
 ) -> AleBenchVerifier:
     return AleBenchVerifier(
@@ -195,6 +197,27 @@ def _verifier(
         session_factory=lambda task_id: (sessions[task_id], "1.6.1"),
         **options,
     )
+
+
+def test_verifier_accepts_historical_workflow_inputs() -> None:
+    task = _task_input()
+    workflow_task = WorkflowInput(
+        input_id=task.input_id,
+        problem=task.problem,
+        metadata=task.metadata,
+    )
+    session = FakeAleSession(_fixture("accepted_public.json"))
+    verifier = _verifier({task.input_id: session}, (workflow_task,))
+
+    result = verifier.verify(_request(task))
+
+    assert result.verdict == "pass"
+    assert len(session.calls) == 1
+
+
+def test_workflow_input_alias_returns_independent_task_data() -> None:
+    assert workflow_input is task_from_problem
+    assert isinstance(_task_input(), MathTask)
 
 
 @pytest.fixture
@@ -237,7 +260,7 @@ def test_load_tasks_preserves_official_statement_verbatim(
 
     assert len(tasks) == 1
     task = tasks[0]
-    assert isinstance(task, WorkflowInput)
+    assert isinstance(task, MathTask)
     assert task.input_id == "ahc017"
     assert task.problem == statement
     assert task.metadata["benchmark"] == "ale_bench"
@@ -270,7 +293,7 @@ def test_load_tasks_preserves_official_statement_verbatim(
     assert task.metadata["public_assets_sha256"] == hashlib.sha256(canonical_assets).hexdigest()
     assert len(task.metadata["catalog_sha256"]) == 64
     assert len(task.metadata["archive_sha256"]) == 64
-    public_projection = f"{task.problem}\n{dict(task.metadata)!r}\n{dict(task.task_payload)!r}"
+    public_projection = f"{task.problem}\n{metadata_record(task.metadata)!r}"
     assert "99991" not in public_projection
     assert "must-not-enter-workflow-input" not in public_projection
     assert str((tmp_path / "ahc017.zip").resolve()) not in public_projection
@@ -766,6 +789,89 @@ def test_rejected_submission_has_no_common_score() -> None:
         "output has the wrong number of lines"
     )
     assert result.details["metrics"]["cases"][0]["message"] == "format check failed"
+    assert "Accepted: 1/2 public cases" in result.feedback
+    assert "Public case 0: WRONG_ANSWER; score=0;" in result.feedback
+    assert "output has the wrong number of lines" in result.feedback
+    assert "format check failed" in result.feedback
+    assert "Public case 1: ACCEPTED; score=4251; execution_time_seconds=0.14." in result.feedback
+
+
+@pytest.mark.parametrize(
+    ("judge_result", "diagnostic"),
+    [
+        # Diagnostics captured from the ahc001 BF16 screening run.
+        ("WRONG_ANSWER", "Wrong answer.\nrectangles 3 and 4 overlap"),
+        (
+            "COMPILATION_ERROR",
+            "Failed to compile the code.\nStandard error:\n"
+            "Main.cpp:165:50: error: cannot convert 'Company*' to 'int*' in initialization",
+        ),
+        ("RUNTIME_ERROR", "Segmentation fault"),
+        ("TIME_LIMIT_EXCEEDED", "Time limit exceeded"),
+    ],
+)
+def test_public_feedback_keeps_diagnostics_once_without_raw_judge_payload(
+    judge_result: str, diagnostic: str
+) -> None:
+    judged = deepcopy(_fixture("accepted_public.json"))
+    judged["overall_judge_result"] = judge_result
+    judged["overall_absolute_score"] = 0
+    for case in judged["case_results"]:
+        case.update(
+            judge_result=judge_result,
+            absolute_score=0,
+            message=diagnostic,
+            error_str=diagnostic,
+            input="DO_NOT_SERIALIZE_INPUT",
+            output="DO_NOT_SERIALIZE_OUTPUT",
+            expected_value="DO_NOT_SERIALIZE_REFERENCE",
+        )
+    task = _task_input()
+    result = _verifier({"ahc017": FakeAleSession(judged)}, (task,)).verify(_request(task))
+
+    assert result.feedback.count(diagnostic) == 1
+    assert "Accepted: 0/2 public cases" in result.feedback
+    assert f"Public case 0: {judge_result}" in result.feedback
+    assert f"Public case 1: {judge_result}" in result.feedback
+    assert "DO_NOT_SERIALIZE" not in result.feedback
+
+
+def test_private_feedback_does_not_expose_case_diagnostics() -> None:
+    judged = deepcopy(_fixture("accepted_private.json"))
+    for case in judged["case_results"]:
+        case["message"] = "PRIVATE_CASE_DIAGNOSTIC"
+        case["error_str"] = "PRIVATE_CASE_ERROR"
+    task = _task_input()
+    result = _verifier(
+        {"ahc017": FakeAleSession(judged)}, (task,), evaluation_split="private"
+    ).verify(_request(task))
+
+    assert "PRIVATE_CASE" not in result.feedback
+    assert "Public case" not in result.feedback
+    assert "execution_time_seconds" not in result.feedback
+    assert result.details["metrics"]["cases"][0]["message"] == "PRIVATE_CASE_DIAGNOSTIC"
+
+
+def test_public_feedback_bounds_and_marks_long_diagnostics() -> None:
+    judged = deepcopy(_fixture("accepted_public.json"))
+    judged["case_results"] = [
+        {
+            **judged["case_results"][0],
+            "judge_result": "COMPILATION_ERROR",
+            "message": f"Main.cpp:{index}: error: " + "x" * 5000,
+        }
+        for index in range(5)
+    ]
+    judged["overall_judge_result"] = "COMPILATION_ERROR"
+    task = _task_input()
+    result = _verifier({"ahc017": FakeAleSession(judged)}, (task,)).verify(_request(task))
+
+    summary, diagnostics = result.feedback.split("\n", 1)
+    assert "COMPILATION_ERROR" in summary
+    assert len(diagnostics) <= 12000
+    assert "[Diagnostic truncated]" in diagnostics
+    assert diagnostics.endswith("[Public case feedback truncated]")
+    assert "Main.cpp:0: error:" in diagnostics
 
 
 @pytest.mark.parametrize(
@@ -1625,7 +1731,13 @@ def test_file_submission_workflow_compiles_frozen_cpp(tmp_path: Path) -> None:
         workflow = Workflow.from_config(load_workflow_config(PACKAGE_ROOT / "workflow.yaml"))
         result = WorkflowExecutor(
             workflow, runtimes={"solver": runtime}, verifiers={"benchmark": verifier}
-        ).run(task)
+        ).run(
+            WorkflowInput(
+                input_id=task.input_id,
+                problem=task.problem,
+                metadata=task.metadata,
+            )
+        )
         assert result.output.verdict == "pass"
         assert session.calls[0][1] == source
     finally:

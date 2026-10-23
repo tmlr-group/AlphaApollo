@@ -65,6 +65,19 @@ def start(benchmark, episode=0, name="CoffeeSetupMug"):
     asyncio.run(benchmark.start_episode({"name": name, "episode_idx": episode}))
 
 
+def test_diagnostic_extension_reaches_native_termination(created, monkeypatch):
+    value = module.Benchmark()
+    asyncio.run(value.start_episode({"name": "CoffeeSetupMug", "extra_episode_steps": 1000}))
+    assert value.horizon() == 1008
+    # Keep success false, so this measures the extended horizon itself.
+    created[0].step = lambda action: ({}, 0, False, False, {"success": False})
+    monkeypatch.setattr(module.upstream, "decode_action", lambda action: {})
+    for _ in range(1007):
+        assert not value.step({}).done
+    assert value.step({}).done
+    value.cleanup()
+
+
 def test_seeds_construction_once_and_resets_without_reseeding(created):
     value = module.Benchmark(seed=7, enable_depth=True)
     start(value)

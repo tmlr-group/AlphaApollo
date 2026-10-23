@@ -242,26 +242,9 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         )
         return
     if resource.type == "circle_packing":
-        from alphaapollo.common.environment.circle_packing import DEFAULT_TIMEOUT_SECONDS
+        from alphaapollo.workflows._math.resources import validate_circle_packing
 
-        options = _closed_options(
-            resource.options,
-            allowed={"sandbox_image", "timeout_s"},
-            required=set(),
-            where="environment.options",
-        )
-        _non_empty_string(
-            options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
-            "environment.options.sandbox_image",
-        )
-        timeout = options.get("timeout_s", DEFAULT_TIMEOUT_SECONDS)
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout)
-            or timeout <= 0
-        ):
-            raise ConfigError("environment.options.timeout_s must be finite and positive")
+        validate_circle_packing(resource)
         return
     if resource.type == "appworld":
         options = _closed_options(
@@ -368,15 +351,9 @@ def _build_environment(environment_type: str, options: Mapping[str, Any], task: 
             safety_checks=options.get("safety_checks", True),
         )
     elif environment_type == "circle_packing":
-        from alphaapollo.common.environment.circle_packing import (
-            DEFAULT_TIMEOUT_SECONDS,
-            CirclePackingEnvironment,
-        )
+        from alphaapollo.workflows._math.resources import build_circle_packing
 
-        environment = CirclePackingEnvironment(
-            sandbox_image=options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
-            timeout_s=options.get("timeout_s", DEFAULT_TIMEOUT_SECONDS),
-        )
+        environment = build_circle_packing(options)
     else:
         from alphaapollo.common.environment.default import (
             DefaultEnvironment,

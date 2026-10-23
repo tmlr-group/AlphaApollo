@@ -1,14 +1,24 @@
 # Math benchmark information flow
 
-Official catalogs are loaded by `alphaapollo.data_preprocess.math.prepare`.
-Preparation selects tasks, writes public JSONL, and pins the mapping and digest
-in a manifest. Official answers and private seeds stay with the evaluator.
-ALE public image files are copied into a public-only asset directory.
+`alphaapollo.data_preprocess.math.prepare` loads official catalogs into immutable
+`MathTask` data records, selects tasks, writes public JSONL, and pins the mapping
+and digest in a manifest. It does not import Workflow configuration or execution.
+Official answers and private seeds stay with the evaluator. ALE public image
+files are copied into a public-only asset directory.
+
+`alphaapollo.workflows.prepare_math` owns the preparation CLI and Python API:
+it calls the data layer and then binds the resulting files to a native RunConfig.
+Workflow graph edits, iteration counts, private-final topology validation,
+runtime workspace paths, and `run.yaml` generation belong here. The old
+data-layer recipe command reports this migration without forwarding execution.
+The generated dataset and manifest formats are unchanged.
 
 Execution uses `alphaapollo.workflows.main`. The packaged Math verifier factory
 checks the prepared digest and catalog provenance and preflights selected tasks
 before constructing solver steps. Existing Workflow transitions own iteration;
 existing repeated-run scheduling owns task/repetition cells and workspaces.
+Workflow's input reader constructs `WorkflowInput` from the public dataset;
+lower-level loaders and verifiers depend only on the Math data contract.
 
 At each public evaluation, the official verifier binds its judgment to a
 candidate reference. The Math adapter retains the best valid finite score.
