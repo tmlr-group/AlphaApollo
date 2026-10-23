@@ -625,6 +625,6 @@ def _install_search_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
         memory, "_load_skydiscover_prompt_builder", lambda *_args, **_kwargs: PromptBuilder()
     )
     monkeypatch.setattr(
-        "alphaapollo.workflows.resources._load_math_diff_tools",
+        "alphaapollo.workflows._math.resources._load_math_diff_tools",
         lambda: (apply, extract, lambda diffs: repr(diffs)),
     )

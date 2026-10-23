@@ -63,7 +63,7 @@ See the [shared evaluation guide](../EVALUATION.md). Prepare selected public
 inputs, then run the generated configuration with the native Workflow CLI:
 
 ```bash
-python -m alphaapollo.data_preprocess.math.prepare \
+python -m alphaapollo.workflows.prepare_math \
   --config examples/math/ale_bench/config.yaml \
   --task-ids 0 --output runs/ale_bench-prepared
 python -m alphaapollo.workflows.main --config runs/ale_bench-prepared/run.yaml \

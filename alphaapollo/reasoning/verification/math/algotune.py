@@ -20,13 +20,13 @@ from alphaapollo.data_preprocess.math.algotune import (
     load_tasks,
     validate_task_id,
 )
+from alphaapollo.data_preprocess.math.task import MathTask, bind_math_task
 from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
 from alphaapollo.reasoning.verification.math.support import (
     audit_git_checkout,
     candidate_process_environment,
     run_candidate_process,
 )
-from alphaapollo.workflows import WorkflowInput
 
 _MODEL_NAME = "alphaapollo"
 _FENCED_CODE = re.compile(r"```(?:python|py)?[^\n]*\n(.*?)```", flags=re.DOTALL | re.IGNORECASE)
@@ -60,7 +60,7 @@ class AlgoTuneVerifier(Verifier):
         self,
         evaluator: AlgoTuneEvaluator,
         *,
-        task_inputs: Mapping[str, WorkflowInput],
+        task_inputs: Mapping[str, MathTask],
         source_revision: str = SOURCE_REVISION,
         evaluation_settings: Mapping[str, Any] | None = None,
         dataset_provenance: DatasetProvenanceResolver | None = None,
@@ -69,10 +69,16 @@ class AlgoTuneVerifier(Verifier):
             raise ValueError(f"AlgoTune adapter supports source revision {SOURCE_REVISION} only")
         if not isinstance(task_inputs, Mapping) or not task_inputs:
             raise ValueError("task_inputs must contain at least one AlgoTune task")
-        checked_inputs: dict[str, WorkflowInput] = {}
-        for task_id, task in task_inputs.items():
+        checked_inputs: dict[str, MathTask] = {}
+        for task_id, task_input in task_inputs.items():
             validated_id = validate_task_id(task_id)
-            if not isinstance(task, WorkflowInput) or task.input_id != validated_id:
+            try:
+                task = bind_math_task(task_input)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"task_inputs contains an invalid task for {validated_id!r}"
+                ) from exc
+            if task.input_id != validated_id:
                 raise ValueError(f"task_inputs contains an invalid task for {validated_id!r}")
             if task.metadata.get("source_revision") != source_revision:
                 raise ValueError(f"task_inputs contains mismatched provenance for {validated_id!r}")

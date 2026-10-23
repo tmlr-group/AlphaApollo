@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from alphaapollo.data_preprocess.math.algotune import SOURCE_REVISION, load_tasks
+from alphaapollo.data_preprocess.math.task import MathTask
 from alphaapollo.reasoning.verification import VerificationRequest, Verifier
 from alphaapollo.reasoning.verification.math.algotune import AlgoTuneVerifier, create_verifier
 from alphaapollo.workflows import WorkflowInput
@@ -76,7 +77,7 @@ def test_load_tasks_projects_official_layout_without_importing_task_modules() ->
     task_root = FIXTURE_ROOT / "AlgoTuneTasks" / "toy_speed"
 
     assert len(tasks) == 1
-    assert isinstance(tasks[0], WorkflowInput)
+    assert isinstance(tasks[0], MathTask)
     assert tasks[0].input_id == "toy_speed"
     assert tasks[0].problem == (task_root / "description.txt").read_text(encoding="utf-8").strip()
     assert dict(tasks[0].metadata) == {
@@ -103,6 +104,28 @@ def test_load_tasks_rejects_an_incomplete_official_task(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="missing_source.*missing_source.py"):
         load_tasks(tmp_path)
+
+
+def test_verifier_accepts_historical_workflow_inputs() -> None:
+    task = load_tasks(FIXTURE_ROOT)[0]
+    workflow_input = WorkflowInput(
+        input_id=task.input_id,
+        problem=task.problem,
+        metadata=task.metadata,
+    )
+    evaluator = _FakeEvaluator((True, 2.0, ""))
+    verifier = AlgoTuneVerifier(evaluator, task_inputs={task.input_id: workflow_input})
+
+    result = verifier.verify(_request())
+
+    assert result.verdict == "pass"
+    assert result.details["raw_score"] == 2.0
+    assert len(evaluator.calls) == 1
+
+
+def test_verifier_preserves_value_error_for_invalid_task_inputs() -> None:
+    with pytest.raises(ValueError, match="invalid task for 'toy_speed'"):
+        AlgoTuneVerifier(_FakeEvaluator((True, 2.0, "")), task_inputs={"toy_speed": object()})
 
 
 def test_preflight_binds_selected_dataset_without_scoring_or_importing_task() -> None:
@@ -633,7 +656,7 @@ def test_verifier_rejects_mismatched_workflow_input_identity() -> None:
     assert evaluator.calls == []
 
 
-def _request_for(task: WorkflowInput) -> VerificationRequest:
+def _request_for(task: MathTask) -> VerificationRequest:
     return VerificationRequest(
         request_id=f"{task.input_id}:verify",
         problem=task.problem,

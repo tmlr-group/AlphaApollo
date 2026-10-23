@@ -41,7 +41,7 @@ See the [shared evaluation guide](../EVALUATION.md). Prepare selected public
 inputs, then run the generated configuration with the native Workflow CLI:
 
 ```bash
-python -m alphaapollo.data_preprocess.math.prepare \
+python -m alphaapollo.workflows.prepare_math \
   --config examples/math/algotune/config.yaml \
   --task-ids 0 --output runs/algotune-prepared
 python -m alphaapollo.workflows.main --config runs/algotune-prepared/run.yaml \

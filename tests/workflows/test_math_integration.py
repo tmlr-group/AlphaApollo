@@ -9,9 +9,10 @@ from typing import Any
 import pytest
 import yaml
 
-from alphaapollo.data_preprocess.math import prepare
+from alphaapollo.data_preprocess.math import prepare as math_data
 from alphaapollo.reasoning.verification import VerificationResult, Verifier
 from alphaapollo.reasoning.verification.math import ale_bench, horizon_math
+from alphaapollo.workflows import prepare_math as prepare
 from alphaapollo.workflows.config import execution_label, load_run_config, run_config_for_cell
 from alphaapollo.workflows.main import main
 from alphaapollo.workflows.records import WorkflowInput
@@ -110,7 +111,7 @@ def setup_run(
         )
         for i in range(2)
     )
-    monkeypatch.setattr(prepare, "load_catalog", lambda *args: tasks)
+    monkeypatch.setattr(math_data, "load_catalog", lambda *args: tasks)
     events = []
 
     class Judge(Verifier):
@@ -234,7 +235,7 @@ def test_changed_prepared_data_is_rejected(tmp_path, monkeypatch):
 def test_selection_rejects_ambiguous_or_invalid_ids(kwargs):
     task = WorkflowInput(input_id="official", problem="P")
     with pytest.raises(ValueError):
-        prepare.select_tasks((task,), **kwargs)
+        math_data.select_tasks((task,), **kwargs)
 
 
 def test_output_is_not_overwritten(tmp_path, monkeypatch):
@@ -490,7 +491,7 @@ def test_checked_in_iterative_recipe_lists_and_prepares_default_rounds(
     task = WorkflowInput(
         input_id="task", problem="P", metadata={"benchmark": benchmark, "task_id": "task"}
     )
-    monkeypatch.setattr(prepare, "load_catalog", lambda *args: (task,))
+    monkeypatch.setattr(math_data, "load_catalog", lambda *args: (task,))
     assert prepare.main(["--config", str(recipe), "--list-tasks"]) == 0
     assert json.loads(capsys.readouterr().out)[0]["official_task_id"] == "task"
     result = prepare.prepare(recipe, tmp_path / "prepared", indices=[0])
