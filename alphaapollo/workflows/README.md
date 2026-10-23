@@ -269,6 +269,13 @@ samples, concurrency, limits, and resume policy, while optional `scoring` joins
 private gold only after execution. Repeated runs write isolated per-cell
 trajectories/results plus aggregate JSON and Markdown reports.
 
+If a later Workflow step fails, the cell recovers token and tool counts from
+validated completed-step checkpoints in its current `canonical/` directory.
+The failed result reports `metrics_evidence_status: partial` and identifies
+in-flight activity as unknown. A retry archives the previous attempt before
+execution; recovery reads only the new attempt. A failure with no usable model
+turns reports accounting as `unavailable`. Failed cells always rerun on resume.
+
 Optional `memory: {adapter: verification, mode: working, profile: full,
 top_k: 3}` stores entries projected by a Workflow memory adapter and injects
 same-input, same-branch recalls into later agent steps. `verification` is the

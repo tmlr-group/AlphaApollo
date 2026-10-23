@@ -19,6 +19,7 @@ from alphaapollo.common.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_REDUCER_VERSION,
     materialize_trajectory_metrics,
+    reduce_trajectory_evidence,
 )
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.data_preprocess import read_records
@@ -128,6 +129,17 @@ def _mapping(tmp_path: Path, *, k: int = 1, concurrency: int = 1) -> dict:
             "concurrency": concurrency,
         },
     }
+
+
+def _two_step_mapping(tmp_path: Path) -> dict:
+    raw = _mapping(tmp_path)
+    raw["workflow"]["steps"] = [
+        {"id": "draft", "kind": "agent", "role": "solver"},
+        {"id": "finish", "kind": "agent", "role": "solver", "output": True},
+    ]
+    raw["workflow"]["entry_step"] = "draft"
+    raw["workflow"]["transitions"] = [{"source": "draft", "target": "finish"}]
+    return raw
 
 
 def test_repeated_run_does_not_require_private_scoring_data(tmp_path: Path) -> None:
@@ -1317,6 +1329,266 @@ def test_failure_after_provider_work_is_not_materialized_as_complete_zero_cost(
     assert result["prompt_tokens"] == result["completion_tokens"] == 0
     assert result["metrics_evidence_status"] != "complete"
     assert "FailedAfterOneTurn" in result["error"]
+
+
+def test_later_step_failure_recovers_completed_checkpoint_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _two_step_mapping(tmp_path)
+    original = runtime_resources._FakeBackend._generate_one
+    calls = 0
+
+    def fail_after_completed_step(self, request):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("later step failed")
+        return replace(original(self, request), usage={"prompt_tokens": 16, "completion_tokens": 5})
+
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", fail_after_completed_step)
+    record = run_batch(parse_run_config(raw), workdir=tmp_path / "partial", problems=[_problem()])[
+        0
+    ]
+
+    assert record.termination_reason == "error"
+    assert record.correct is None
+    assert (record.prompt_tokens, record.completion_tokens) == (16, 5)
+    assert record.metrics_evidence_status == "partial"
+    assert any("in-flight" in gap for gap in record.metrics_evidence_gaps)
+    result = json.loads((tmp_path / "partial/no_tool/p0000/sample-000/result.json").read_text())
+    assert result["prompt_tokens"] == 16
+    assert result["completion_tokens"] == 5
+    assert result["metrics_evidence_status"] == "partial"
+    assert "later step failed" in result["error"]
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_failed_checkpoint_usage_is_isolated_from_retry_and_successful_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resume: bool
+) -> None:
+    config = parse_run_config(_two_step_mapping(tmp_path))
+    original = runtime_resources._FakeBackend._generate_one
+    calls = 0
+    fail_on = 2
+
+    def generate(self, request):
+        nonlocal calls
+        calls += 1
+        if calls == fail_on:
+            raise RuntimeError("attempt failed")
+        return replace(original(self, request), usage={"prompt_tokens": 16, "completion_tokens": 5})
+
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", generate)
+    root = tmp_path / "run"
+    first = run_batch(config, workdir=root, problems=[_problem()])[0]
+    assert first.metrics_evidence_status == "partial"
+    assert first.prompt_tokens == 16
+
+    fail_on = 3  # The retry fails before completing any step.
+    second = run_batch(config, workdir=root, problems=[_problem()], resume=resume)[0]
+    assert second.termination_reason == "error" and not second.resumed
+    assert second.metrics_evidence_status == "unavailable"
+    assert second.prompt_tokens == second.completion_tokens == 0
+    archived = root / "no_tool/p0000/sample-000/attempts/attempt-000"
+    assert json.loads((archived / "result.json").read_text())["prompt_tokens"] == 16
+    assert (archived / "canonical/workflow-step-000001.json").is_file()
+
+    fail_on = -1
+    third = run_batch(config, workdir=root, problems=[_problem()], resume=resume)[0]
+    assert third.metrics_evidence_status == "complete"
+    assert (third.prompt_tokens, third.completion_tokens) == (32, 10)
+    assert not third.resumed and calls == 5
+    cached = run_batch(config, workdir=root, problems=[_problem()], resume=True)[0]
+    assert cached.resumed and calls == 5
+    assert (cached.prompt_tokens, cached.completion_tokens) == (32, 10)
+
+
+def test_later_failure_recovers_agent_verifier_checkpoint_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _two_step_mapping(tmp_path)
+    raw["workflow"]["roles"].append(
+        {
+            "id": "judge",
+            "target": "judge",
+            "system_prompt": "Check the candidate.",
+            "input_template": "{problem}\n{candidate}",
+            "output_format": "json",
+        }
+    )
+    raw["workflow"]["steps"].insert(1, {"id": "review", "kind": "verifier", "role": "judge"})
+    raw["workflow"]["transitions"] = [
+        {"source": "draft", "target": "review"},
+        {"source": "review", "target": "finish"},
+    ]
+    raw["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "solver"}}}
+    original = runtime_resources._FakeBackend._generate_one
+    calls = 0
+
+    def generate(self, request):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise RuntimeError("failure after review")
+        return replace(original(self, request), usage={"prompt_tokens": 16, "completion_tokens": 5})
+
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", generate)
+    record = run_batch(parse_run_config(raw), workdir=tmp_path / "run", problems=[_problem()])[0]
+    assert record.termination_reason == "error"
+    assert record.metrics_evidence_status == "partial"
+    assert (record.prompt_tokens, record.completion_tokens) == (32, 10)
+    events = [
+        json.loads(line) for line in Path(record.trajectory_location).read_text().splitlines()
+    ]
+    assert [event["payload"].get("role") for event in events[:-1]] == ["solver", "verifier"]
+
+
+@pytest.mark.parametrize("provider", ["pi", "claude_code", "native_shape"])
+def test_checkpoint_projection_matches_successful_token_and_tool_accounting(
+    tmp_path: Path, provider: str
+) -> None:
+    from alphaapollo.common.environment.base import EnvironmentTransition
+    from alphaapollo.common.generation import SamplingOptions
+    from alphaapollo.reasoning.runtime import AgentTask
+    from alphaapollo.reasoning.runtime.external.agents.claude_code import parse_stream_json
+    from alphaapollo.reasoning.runtime.external.agents.pi import parse_mode_json
+    from alphaapollo.reasoning.runtime.external_agent_runtime import project_outcome
+
+    config = parse_run_config(_two_step_mapping(tmp_path))
+    selected = "pi" if provider == "native_shape" else provider
+    fixture = Path(__file__).parents[1] / f"reasoning/runtime/fixtures/{selected}_bash_stream.jsonl"
+    parser = parse_mode_json if selected == "pi" else parse_stream_json
+    agent = project_outcome(
+        AgentTask(task_id="capture:branch-0:draft:iteration-1", system="system", prompt="problem"),
+        parser(fixture.read_text()),
+        agent=selected,
+        model="fixture",
+        sampling=SamplingOptions(temperature=1.0, max_tokens=4096),
+    )
+    if provider == "native_shape":
+        # Construct the native Environment-owned tool shape over a captured turn.
+        # Environment tool evidence takes priority over external tool events.
+        turns = tuple(
+            replace(
+                turn,
+                environment_transition=EnvironmentTransition(
+                    observation="rejected",
+                    reward=0.0,
+                    done=False,
+                    metadata={
+                        "tool_request": {"tool_id": "python_execute", "arguments": {}},
+                        "tool_error": {
+                            "stage": "catalog",
+                            "code": "invalid_arguments",
+                            "attempted": False,
+                        },
+                    },
+                ),
+            )
+            for turn in agent.turns
+        )
+        agent = replace(agent, turns=turns)
+    step = StepResult("capture", "draft", "solver", 1, 0, agent)
+    projection_module.IncrementalWorkflowRecorder(config.output.directory).record(step)
+    outcome = WorkflowResult(
+        input_id="capture",
+        workflow_name=config.workflow.name,
+        steps=(step,),
+        output=agent,
+        selected_step_id="draft",
+        selected_branch_index=0,
+        status="completed",
+    )
+    success_path = tmp_path / "success.jsonl"
+    partial_path = tmp_path / "partial.jsonl"
+    projection_module.write_trajectory_projection(outcome, success_path, session_id="capture")
+    assert projection_module.write_checkpoint_trajectory_projection(
+        config, partial_path, input_id="capture", session_id="capture"
+    )
+    expected, _ = reduce_trajectory_evidence(success_path)
+    actual, gaps = reduce_trajectory_evidence(partial_path)
+    assert actual == expected
+    assert actual.prompt_tokens > 0 and actual.completion_tokens > 0
+    assert actual.solver_tool_calls > 0
+    if provider == "native_shape":
+        assert actual.solver_python_tool_failures == actual.solver_tool_calls
+    assert any("in-flight" in gap for gap in gaps)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "json",
+        "input",
+        "step",
+        "role",
+        "branch",
+        "iteration",
+        "identity",
+        "schema",
+        "sequence",
+        "turn",
+        "marker",
+        "duplicate",
+        "extra_corrupt",
+    ],
+)
+def test_checkpoint_recovery_rejects_damaged_or_foreign_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    config = parse_run_config(_two_step_mapping(tmp_path))
+    root = tmp_path / "run"
+    directory = root / "no_tool/p0000/sample-000/canonical"
+    original = runtime_resources._FakeBackend._generate_one
+    calls = 0
+
+    def generate(self, request):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            path = directory / "workflow-step-000001.json"
+            payload = json.loads(path.read_text())
+            if damage == "json":
+                path.write_text("{")
+            elif damage == "marker":
+                (directory / ".alphaapollo-workflow-run").unlink()
+            elif damage == "extra_corrupt":
+                (directory / "workflow-step-000002.json").write_text("{")
+            else:
+                if damage in {"input", "step", "role", "branch", "iteration"}:
+                    key = {"input": "input_id", "step": "step_id", "branch": "branch_index"}.get(
+                        damage, damage
+                    )
+                    payload["step"][key] = 100 if damage in {"branch", "iteration"} else "foreign"
+                elif damage == "identity":
+                    payload["agent_trajectory"]["task_id"] = "foreign"
+                elif damage == "schema":
+                    payload["incremental_step_schema_version"] = True
+                elif damage == "sequence":
+                    payload["sequence"] = 99
+                elif damage == "turn":
+                    payload["agent_trajectory"]["turns"][0]["index"] = 2
+                elif damage == "duplicate":
+                    payload["sequence"] = 2
+                    path = directory / "workflow-step-000002.json"
+                path.write_text(json.dumps(payload))
+            raise RuntimeError("original execution failure")
+        return replace(original(self, request), usage={"prompt_tokens": 16, "completion_tokens": 5})
+
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", generate)
+    record = run_batch(config, workdir=root, problems=[_problem()])[0]
+    assert record.termination_reason == "error"
+    assert not record.resumed and record.correct is None
+    result = json.loads((directory.parent / "result.json").read_text())
+    assert "original execution failure" in result["error"]
+    if damage in {"duplicate", "extra_corrupt"}:
+        assert (record.prompt_tokens, record.completion_tokens) == (16, 5)
+        assert record.metrics_evidence_status == "partial"
+        assert any("checkpoint" in gap for gap in record.metrics_evidence_gaps)
+    else:
+        assert record.prompt_tokens == record.completion_tokens == 0
+        assert record.metrics_evidence_status == "unavailable"
+        assert "checkpoint recovery" in result["error"]
 
 
 def test_max_rounds_uses_transition_iteration_bound(tmp_path: Path) -> None:
