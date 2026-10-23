@@ -511,13 +511,7 @@ class ControllerBackendProxy:
             )
         self._interaction.raise_if_fatal()
         self._initialized = True
-        # The controller's reset evidence is already deeply frozen, so a shallow
-        # dict() would hand nested mappingproxy values back to a DTO that deep
-        # copies what it is given. Thaw the whole tree at this boundary.
-        return RobotResetResult(
-            observation=self._interaction.observation,
-            info=_thaw_json(self._interaction.reset.info),
-        )
+        return self._interaction.reset.copy(observation=self._interaction.observation)
 
     def action_capabilities(self):
         self._require_initialized()
