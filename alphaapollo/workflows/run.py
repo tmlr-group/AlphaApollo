@@ -119,6 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
+        validate_composition_config(config)
         if _needs_repeated_run(config):
             shard = _parse_shard(namespace.shard)
             total_inputs = len(load_prepared_inputs(config))
@@ -260,6 +261,7 @@ def run_workflow(
 
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
+    validate_composition_config(config)
     if memory_adapter is not None and config.memory is None:
         raise ValueError("memory_adapter requires config.memory to be enabled")
     materialized_inputs = (

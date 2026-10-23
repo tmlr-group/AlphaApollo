@@ -139,6 +139,12 @@ def _validate_schema(schema: object, *, path: str) -> None:
             _validate_schema(items, path=f"{path}[]")
 
 
+def normalize_integer_argument(value: Any) -> Any:
+    """Normalize JSON integral floats; leave other values for strict type validation."""
+
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
 def _validate_value(value: Any, schema: Mapping[str, Any], *, path: str) -> str | None:
     expected = schema.get("type")
     if expected == "object":
@@ -199,8 +205,7 @@ def _validate_value(value: Any, schema: Mapping[str, Any], *, path: str) -> str 
     if expected == "integer":
         # JSON Schema counts integral floats (25.0) as integers, and models
         # routinely emit them; rejecting each one burns a planner turn.
-        if isinstance(value, float) and value.is_integer():
-            value = int(value)
+        value = normalize_integer_argument(value)
         if isinstance(value, bool) or not isinstance(value, int):
             return f"{path} must be an integer"
         return _numeric_bounds_problem(value, schema, path=path)

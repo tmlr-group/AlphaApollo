@@ -656,6 +656,7 @@ class RunConfig:
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
     scoring: ScoringConfig | None = None
     memory: MemoryConfig | None = None
+    # Parsed for Bio-specific tooling; generic execution rejects this unsupported option.
     grading: BioGradingConfig | None = None
 
     def __post_init__(self) -> None:

@@ -133,6 +133,10 @@ The main dependency paths are:
   → `persist_results()`.
 - Repeated or scored execution: `run()` → `run_batch()` → `scoring.run_cell()`
   → `run_workflow()` → post-execution grading → `report.build_report()`.
+- Generic execution rejects the Bio-specific `grading` field before loading inputs
+  or constructing resources. Its parser and digest remain compatible. Use
+  `python -m examples.bio.run_gene_discovery` for the supported Bio grading path;
+  generic prepared-answer scoring continues to use `scoring`.
 - Robotics evaluation: `robotics.run_robotics_evaluation()` validates and routes
   to `_robotics.run` for a single run or `_robotics.ensemble` for independent
   replicas. Each replica calls the same package-internal single-run implementation.
@@ -264,6 +268,13 @@ unified runner executes a Workflow once by default; `execution` adds repeated
 samples, concurrency, limits, and resume policy, while optional `scoring` joins
 private gold only after execution. Repeated runs write isolated per-cell
 trajectories/results plus aggregate JSON and Markdown reports.
+
+If a later Workflow step fails, the cell recovers token and tool counts from
+validated completed-step checkpoints in its current `canonical/` directory.
+The failed result reports `metrics_evidence_status: partial` and identifies
+in-flight activity as unknown. A retry archives the previous attempt before
+execution; recovery reads only the new attempt. A failure with no usable model
+turns reports accounting as `unavailable`. Failed cells always rerun on resume.
 
 Optional `memory: {adapter: verification, mode: working, profile: full,
 top_k: 3}` stores entries projected by a Workflow memory adapter and injects
