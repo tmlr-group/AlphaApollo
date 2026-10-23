@@ -437,7 +437,7 @@ def test_packaged_hydra_groups_are_installed_as_resources() -> None:
     assert root.joinpath("bio", "drug_discovery.yaml").is_file()
 
 
-def test_bio_grading_group_composes_into_the_run_config(tmp_path: Path) -> None:
+def test_bio_grading_group_parses_without_enabling_generic_execution(tmp_path: Path) -> None:
     primary = tmp_path / "bio.yaml"
     primary.write_text(
         """\

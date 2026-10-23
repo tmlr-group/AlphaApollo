@@ -7,9 +7,11 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+
+from alphaapollo.common.execution.tools.registry import normalize_integer_argument
 
 from .database_sources import ENDPOINTS, RATE_CEILINGS, query_database
 from .retrieval_http import RetrievalHttpClient, RetrievalUnavailable
@@ -102,7 +104,7 @@ class DatabaseRetrieveInput(BaseModel):
             "inactive sources are rejected."
         ),
     )
-    max_records_per_candidate: int = Field(
+    max_records_per_candidate: Annotated[int, BeforeValidator(normalize_integer_argument)] = Field(
         default=5,
         ge=1,
         le=20,

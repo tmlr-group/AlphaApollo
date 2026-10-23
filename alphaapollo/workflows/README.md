@@ -133,6 +133,10 @@ The main dependency paths are:
   → `persist_results()`.
 - Repeated or scored execution: `run()` → `run_batch()` → `scoring.run_cell()`
   → `run_workflow()` → post-execution grading → `report.build_report()`.
+- Generic execution rejects the Bio-specific `grading` field before loading inputs
+  or constructing resources. Its parser and digest remain compatible. Use
+  `python -m examples.bio.run_gene_discovery` for the supported Bio grading path;
+  generic prepared-answer scoring continues to use `scoring`.
 - Robotics evaluation: `robotics.run_robotics_evaluation()` validates and routes
   to `_robotics.run` for a single run or `_robotics.ensemble` for independent
   replicas. Each replica calls the same package-internal single-run implementation.

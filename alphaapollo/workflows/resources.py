@@ -140,6 +140,12 @@ def _validate_composition_config(
 def _resolve_composition_config(config: RunConfig) -> _ResolvedComposition:
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
+    if config.grading is not None:
+        raise ConfigError(
+            "Generic workflow execution does not support Bio grading. Use a Bio-specific "
+            "entry point such as python -m examples.bio.run_gene_discovery, which consumes "
+            "the grading configuration, or remove grading from the generic run."
+        )
     runtimes = {
         name: runtime_resources._validate_runtime_resource(name, resource)
         for name, resource in config.runtimes.items()

@@ -14,9 +14,11 @@ import statistics
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+
+from alphaapollo.common.execution.tools.registry import normalize_integer_argument
 
 _STRICT = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
 
@@ -84,7 +86,7 @@ class DifferentialExpressionInput(BaseModel):
             " cells and their bound control reference."
         ),
     )
-    top_n: int = Field(
+    top_n: Annotated[int, BeforeValidator(normalize_integer_argument)] = Field(
         default=100,
         ge=1,
         le=500,
@@ -109,7 +111,7 @@ class PathwayEnrichInput(BaseModel):
             "receipt ID."
         ),
     )
-    top_n: int = Field(
+    top_n: Annotated[int, BeforeValidator(normalize_integer_argument)] = Field(
         default=10,
         ge=1,
         le=100,

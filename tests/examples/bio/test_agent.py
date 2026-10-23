@@ -586,21 +586,60 @@ def test_tool_artifact_extraction_accepts_text_results_and_absent_refs():
     ) == ("primary", "matrix")
 
 
-def test_bio_pi_disables_discovered_resources_but_keeps_explicit_bridge():
+@pytest.mark.parametrize("agent", ["pi", "codex_via_pi"])
+def test_bio_pi_disables_discovered_resources_but_keeps_explicit_bridge(agent):
     options = agent_runtime._external_session_options(
-        agent="codex_via_pi",
+        agent=agent,
         model="test",
         bridge={"command": "python", "args": []},
         supplied=None,
     )
-    assert options["extra_args"] == (
-        "--no-extensions",
-        "--no-skills",
-        "--no-prompt-templates",
-        "--no-context-files",
-    )
+    assert options["isolate_discovery"] is True
+    assert not options.get("extra_args")
     assert options["tool_mode"] == "no_builtin"
     assert agent_runtime.BIO_BRIDGE_SERVER_NAME in options["mcp_servers"]
+    session = agent_runtime.registered_session_factory(agent, options)()
+    try:
+        argv = session.argv(AgentTask(task_id="isolation", system="Rules", prompt="Rank genes"))
+        for flag in (
+            "--no-extensions",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-context-files",
+        ):
+            assert argv.count(flag) == 1
+        assert "--no-builtin-tools" in argv
+        assert "-e" in argv
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize("agent", ["pi", "codex_via_pi"])
+def test_bio_pi_rejects_explicit_discovery_opt_out(agent):
+    with pytest.raises(ValueError, match="isolate_discovery=True"):
+        agent_runtime._external_session_options(
+            agent=agent, model="test", bridge=None, supplied={"isolate_discovery": False}
+        )
+
+
+@pytest.mark.parametrize("agent", ["pi", "codex_via_pi"])
+@pytest.mark.parametrize(
+    "supplied,error",
+    [
+        ({"extra_args": ["--extension", "untrusted.ts"]}, "unchecked CLI"),
+        ({"mcp_servers": {"foreign": {"command": "untrusted"}}}, "non-Bio MCP"),
+        ({"model": "different-model"}, "model must match"),
+        ({"tool_mode": "coding"}, "tool_mode='no_builtin'"),
+    ],
+)
+def test_bio_isolated_sessions_keep_bridge_restrictions(agent, supplied, error):
+    with pytest.raises(ValueError, match=error):
+        agent_runtime._external_session_options(
+            agent=agent,
+            model="test",
+            bridge={"command": "python", "args": []},
+            supplied=supplied,
+        )
 
 
 def test_structured_final_rationale_is_lossless_and_does_not_change_ranking():

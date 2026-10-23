@@ -301,6 +301,51 @@ def _config(tmp_path: Path) -> RunConfig:
     return parse_run_config(_run_mapping(tmp_path), base_dir=tmp_path)
 
 
+@pytest.mark.parametrize("samples", [1, 2])
+@pytest.mark.parametrize("entry", ["run", "run_workflow", "run_batch", "main", "compose"])
+def test_generic_execution_rejects_bio_grading_before_inputs_or_resources(
+    tmp_path, monkeypatch, capsys, samples, entry
+):
+    import importlib.resources
+
+    import yaml
+
+    raw = _run_mapping(tmp_path)
+    raw["execution"] = {"samples": samples}
+    raw["grading"] = yaml.safe_load(
+        importlib.resources.files("alphaapollo.configs")
+        .joinpath("grader/bio_perturb_hd.yaml")
+        .read_text()
+    )
+    config = parse_run_config(raw, base_dir=tmp_path)
+    assert config.grading is not None
+    digest = workflow_run.config_digest(config)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("unsupported Bio grading reached input loading or resource construction")
+
+    monkeypatch.setattr(workflow_run, "load_prepared_inputs", forbidden)
+    monkeypatch.setattr(workflow_resources, "_environment_factory", forbidden)
+    if entry == "main":
+        source = tmp_path / "config.json"
+        source.write_text(json.dumps(raw))
+        assert workflow_main.main(["--config", str(source)]) == 2
+        error = capsys.readouterr().err
+        assert "Bio grading" in error and "examples.bio.run_gene_discovery" in error
+    else:
+        with pytest.raises(ConfigError, match="Bio grading"):
+            if entry == "compose":
+                with workflow_resources.compose_resources(config):
+                    forbidden()
+            elif entry == "run_batch":
+                workflow_run.run_batch(config, workdir=tmp_path / "batch")
+            else:
+                getattr(workflow_run, entry)(config)
+    assert workflow_run.config_digest(config) == digest
+    assert not config.output.directory.exists()
+    assert not (tmp_path / "batch").exists()
+
+
 def test_run_workflow_reuses_memory_run_id_when_resuming(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
