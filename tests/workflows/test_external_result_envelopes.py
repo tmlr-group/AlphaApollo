@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 
 import pytest
 
 from alphaapollo.common.generation import SamplingOptions, ToolCall
 from alphaapollo.common.trajectory.schemas import TrajectoryEventType
-from alphaapollo.reasoning.runtime import AgentTask, AgentTurn
+from alphaapollo.reasoning.runtime import AgentTask
+from alphaapollo.reasoning.runtime.evidence import wire_generation_tool_call
 from alphaapollo.reasoning.runtime.external.agents.codex import parse_exec_json
 from alphaapollo.reasoning.runtime.external.agents.pi import parse_mode_json
 from alphaapollo.reasoning.runtime.external_agent_runtime import project_outcome
@@ -52,8 +52,13 @@ def test_codex_application_json_uses_native_status(native, failed, application_d
         model="test",
         sampling=SamplingOptions(temperature=0.0, max_tokens=64),
     )
+    turn = agent.turns[0]
     events = _external_tool_event_payloads(
-        agent.turns[0], role="solver", round_index=1, turn_index=0
+        [wire_generation_tool_call(call) for call in turn.generation_response.tool_calls],
+        turn.environment_transition.metadata,
+        role="solver",
+        round_index=1,
+        turn_index=0,
     )
     event_type, payload = events[0]
     assert event_type == (
@@ -65,27 +70,16 @@ def test_codex_application_json_uses_native_status(native, failed, application_d
     assert payload.get("attempted") is None
 
 
-def _turn(name, response, failed=False):
-    return AgentTurn(
-        index=0,
-        generation_request=object(),
-        generation_response=SimpleNamespace(
-            tool_calls=(ToolCall(id="one", name=name, arguments="{}"),)
-        ),
-        environment_transition=SimpleNamespace(
-            observation="",
-            reward=0.0,
-            done=False,
-            termination_reason=None,
-            metadata={
-                "external": {
-                    "tool_result_events": [
-                        {"call_id": "one", "content": json.dumps(response), "failed": failed}
-                    ]
-                }
-            },
-        ),
-    )
+def _tool_evidence(name, response, failed=False):
+    calls = [wire_generation_tool_call(ToolCall(id="one", name=name, arguments="{}"))]
+    metadata = {
+        "external": {
+            "tool_result_events": [
+                {"call_id": "one", "content": json.dumps(response), "failed": failed}
+            ]
+        }
+    }
+    return calls, metadata
 
 
 @pytest.mark.parametrize("name", ["alphaapollo.python_execute", "mcp__alphaapollo__python_execute"])
@@ -95,8 +89,9 @@ def test_known_apollo_envelope_retains_failure_fields_and_id_validation(name):
         "ok": False,
         "error": {"stage": "catalog", "code": "invalid_arguments", "attempted": False},
     }
+    calls, metadata = _tool_evidence(name, response)
     event, payload = _external_tool_event_payloads(
-        _turn(name, response), role="solver", round_index=1, turn_index=0
+        calls, metadata, role="solver", round_index=1, turn_index=0
     )[0]
     assert event == TrajectoryEventType.TOOL_FAILED
     assert payload["response"] == response
@@ -106,9 +101,8 @@ def test_known_apollo_envelope_retains_failure_fields_and_id_validation(name):
         False,
     )
     with pytest.raises(TrajectoryEvidenceError, match="expected"):
-        _external_tool_event_payloads(
-            _turn(name, {"tool_id": "bash"}), role="solver", round_index=1, turn_index=0
-        )
+        calls, metadata = _tool_evidence(name, {"tool_id": "bash"})
+        _external_tool_event_payloads(calls, metadata, role="solver", round_index=1, turn_index=0)
 
 
 @pytest.mark.parametrize(
@@ -123,8 +117,9 @@ def test_known_apollo_envelope_retains_failure_fields_and_id_validation(name):
 )
 def test_unqualified_or_other_server_names_do_not_establish_apollo_provenance(name):
     response = {"tool_id": "fixture", "ok": False, "error": {"code": "data"}}
+    calls, metadata = _tool_evidence(name, response)
     event, payload = _external_tool_event_payloads(
-        _turn(name, response), role="solver", round_index=1, turn_index=0
+        calls, metadata, role="solver", round_index=1, turn_index=0
     )[0]
     assert event == TrajectoryEventType.TOOL_CALLED
     assert payload["response"] == {"content": json.dumps(response)}
@@ -153,8 +148,13 @@ def test_pi_bare_tools_preserve_content_and_normalized_execution_status(name, fa
         model="test",
         sampling=SamplingOptions(temperature=0, max_tokens=64),
     )
+    turn = result.turns[0]
     event, payload = _external_tool_event_payloads(
-        result.turns[0], role="solver", round_index=1, turn_index=0
+        [wire_generation_tool_call(call) for call in turn.generation_response.tool_calls],
+        turn.environment_transition.metadata,
+        role="solver",
+        round_index=1,
+        turn_index=0,
     )[0]
     assert event == (TrajectoryEventType.TOOL_FAILED if failed else TrajectoryEventType.TOOL_CALLED)
     assert payload["response"] == {"content": content}
