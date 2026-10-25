@@ -31,9 +31,15 @@ from alphaapollo.reasoning.verification import (
 )
 from alphaapollo.reasoning.verification.base import _validate_result_batch
 from alphaapollo.workflows.config import _thaw_json
+from alphaapollo.workflows.graph import (
+    condition_matches as _graph_condition_matches,
+)
+from alphaapollo.workflows.graph import (
+    select_transition as _graph_select_transition,
+)
+from alphaapollo.workflows.plans import WorkflowPlan
 from alphaapollo.workflows.records import (
     StepResult,
-    Workflow,
     WorkflowInput,
     WorkflowResult,
     WorkflowResumeStep,
@@ -99,7 +105,7 @@ class WorkflowExecutor:
 
     def __init__(
         self,
-        workflow: Workflow,
+        workflow: WorkflowPlan,
         runtimes: Mapping[str, AgentRuntime],
         verifiers: Mapping[str, Verifier],
         memory: WorkflowMemorySession | None = None,
@@ -108,7 +114,7 @@ class WorkflowExecutor:
         stop_condition: Callable[[], bool] | None = None,
         branch_index: int | None = None,
     ) -> None:
-        if not isinstance(workflow, Workflow):
+        if not isinstance(workflow, WorkflowPlan):
             raise TypeError("workflow must be a Workflow")
         if stop_condition is not None:
             if not callable(stop_condition):
@@ -563,14 +569,13 @@ class WorkflowExecutor:
         slot: _ExecutionSlot,
         output: WorkflowStepOutput,
     ) -> tuple[int, str | None] | None:
-        for index, transition in self.workflow.transitions_from(slot.current_step):
-            if transition.max_iterations is not None and (
-                slot.transition_counts.get(index, 0) >= transition.max_iterations
-            ):
-                continue
-            if _condition_matches(transition.condition, output):
-                return index, transition.target
-        return None
+        outcome = "agent" if isinstance(output, AgentResult) else output.verdict
+        selected = _graph_select_transition(
+            self.workflow.transitions_from(slot.current_step),
+            slot.transition_counts,
+            outcome,
+        )
+        return None if selected is None else (selected[0], selected[1].target)
 
     def _assemble_results(
         self,
@@ -652,7 +657,7 @@ def _validated_memory_provenance(
     value: object,
     *,
     history: Sequence[StepResult],
-    workflow: Workflow,
+    workflow: WorkflowPlan,
     workflow_input: WorkflowInput,
     branch_index: int,
 ) -> tuple[StepResult, ...]:
@@ -919,17 +924,5 @@ def _output_text(output: WorkflowStepOutput | None) -> str:
 
 
 def _condition_matches(condition: str, output: WorkflowStepOutput) -> bool:
-    if condition == "always":
-        return True
-    if not isinstance(output, VerificationResult):
-        return False
-    verdict = output.verdict
-    if condition == "passed":
-        return verdict == "pass"
-    if condition == "failed":
-        return verdict == "fail"
-    if condition == "inconclusive":
-        return verdict == "inconclusive"
-    if condition == "not_passed":
-        return verdict != "pass"
-    return False
+    outcome = "agent" if isinstance(output, AgentResult) else output.verdict
+    return _graph_condition_matches(condition, outcome)

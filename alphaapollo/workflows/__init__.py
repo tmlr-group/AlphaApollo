@@ -23,6 +23,7 @@ from alphaapollo.workflows.config import (
     load_workflow_config,
 )
 from alphaapollo.workflows.executor import WorkflowExecutionError, WorkflowExecutor
+from alphaapollo.workflows.plans import WorkflowPlan
 from alphaapollo.workflows.records import StepResult, Workflow, WorkflowInput, WorkflowResult
 from alphaapollo.workflows.run import run_workflow
 
@@ -42,6 +43,7 @@ __all__ = [
     "TransitionConfig",
     "Workflow",
     "WorkflowConfig",
+    "WorkflowPlan",
     "WorkflowExecutionError",
     "WorkflowExecutor",
     "WorkflowInput",
