@@ -37,6 +37,9 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 const ENV_KEY = "ALPHAAPOLLO_MCP_SERVERS";
 const INITIAL_CONTENT_ENV_KEY = "ALPHAAPOLLO_INITIAL_CONTENT_PATH";
 const IMAGE_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES";
+const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
+const SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:";
+const SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:";
 const IMAGE_EVIDENCE_DETAILS_KEY = "alphaapolloImageEvidence";
 const IMAGE_ISOLATION_ERROR_DETAILS_KEY = "alphaapolloImageIsolationError";
 const IMAGE_ISOLATION_STDERR_PREFIX = "ALPHAAPOLLO_PI_IMAGE_ISOLATION_FAILURE:";
@@ -432,6 +435,50 @@ class McpStdioClient {
 export default async function (pi: ExtensionAPI) {
   const declared = JSON.parse(process.env[ENV_KEY] ?? "{}") as Record<string, StdioServer>;
   const initialContentPath = process.env[INITIAL_CONTENT_ENV_KEY];
+  // PiSession validates these options before starting Pi. Keep this opt-in so
+  // configured-default sessions retain the provider's own sampling behavior.
+  const samplingRaw = process.env[SAMPLING_ENV_KEY];
+  let sampling: Record<string, number> | undefined;
+  let samplingFailure: string | undefined;
+  if (samplingRaw !== undefined) {
+    try {
+      sampling = JSON.parse(samplingRaw);
+      if (sampling === null || typeof sampling !== "object" || Array.isArray(sampling)) {
+        throw new Error("invalid sampling object");
+      }
+    } catch {
+      samplingFailure = "invalid sampling configuration";
+    }
+  }
+  const failSampling = (context: { abort(): void }, reason: string): void => {
+    samplingFailure = reason;
+    context.abort();
+    pi.setActiveTools([]);
+    process.exitCode = 1;
+    process.stderr.write(`${SAMPLING_FAILURE_PREFIX}${reason}\n`);
+  };
+  if (samplingRaw !== undefined) {
+    pi.on("before_provider_request", (event, context) => {
+      if (
+        samplingFailure !== undefined ||
+        context.model?.api !== "openai-completions" ||
+        event.payload === null ||
+        typeof event.payload !== "object" ||
+        Array.isArray(event.payload)
+      ) {
+        failSampling(context, samplingFailure ?? "sampling requires openai-completions payloads");
+        return null;
+      }
+      const payload = { ...(event.payload as Record<string, unknown>), ...sampling };
+      // OpenAI-compatible providers use either spelling for the output cap.
+      if (sampling?.max_tokens !== undefined && "max_completion_tokens" in payload) {
+        payload.max_completion_tokens = sampling.max_tokens;
+        delete payload.max_tokens;
+      }
+      process.stderr.write(`${SAMPLING_APPLIED_PREFIX}${JSON.stringify(sampling)}\n`);
+      return payload;
+    });
+  }
   const clients: McpStdioClient[] = [];
   const owners = new Map<string, string>();
   let initialContent: PiContent[] | undefined;
@@ -505,11 +552,18 @@ export default async function (pi: ExtensionAPI) {
     });
   }
 
-  if (initialContentPath !== undefined) {
+  if (initialContentPath !== undefined || samplingRaw !== undefined) {
     // The input hook runs before model validation and _runAgentPrompt.  Pi
     // catches before_agent_start failures and continues, so sidecar I/O must
     // happen here to make a malformed observation fail before robot action.
     pi.on("input", async (_event, context) => {
+      if (samplingRaw !== undefined && (
+        samplingFailure !== undefined || context.model?.api !== "openai-completions"
+      )) {
+        failSampling(context, samplingFailure ?? "sampling requires the openai-completions API");
+        return { action: "handled" };
+      }
+      if (initialContentPath === undefined) return { action: "continue" };
       if (initialContentRejected) return { action: "handled" };
       if (initialContent !== undefined) return { action: "continue" };
       try {

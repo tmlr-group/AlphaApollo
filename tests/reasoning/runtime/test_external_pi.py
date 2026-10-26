@@ -35,6 +35,7 @@ from alphaapollo.reasoning.runtime.external.agents.pi import (
     EXTENSION_PATH,
     IMAGE_HISTORY_ENV,
     INITIAL_CONTENT_ENV,
+    SAMPLING_ENV,
     SERVERS_ENV,
     CodexViaPiSession,
     PiConfiguredDefaultIdentity,
@@ -152,6 +153,7 @@ class TestArgv:
             SERVERS_ENV: '{"stale":{"command":"do-not-run"}}',
             INITIAL_CONTENT_ENV: "stale-sidecar.json",
             IMAGE_HISTORY_ENV: "99",
+            SAMPLING_ENV: '{"temperature":2}',
             "KEEP_ME": "yes",
         }
         plain_recorder = _Recorder()
@@ -980,14 +982,15 @@ def _supports_transform_types() -> bool:
     return probe.returncode == 0
 
 
-def test_pi_extension_preserves_mcp_image_content() -> None:
+@pytest.mark.parametrize("contract", [_CONTRACT, FIXTURES / "pi_extension_sampling_contract.mjs"])
+def test_pi_extension_contract(contract: Path) -> None:
     if not _supports_transform_types():
         if os.environ.get("CI"):
             pytest.fail("CI must provide Node.js with TypeScript transform support")
         pytest.skip("a Node.js release with TypeScript transform support is required")
 
     completed = subprocess.run(
-        [_NODE, "--experimental-transform-types", str(_CONTRACT)],
+        [_NODE, "--experimental-transform-types", str(contract)],
         check=False,
         capture_output=True,
         text=True,
@@ -995,6 +998,45 @@ def test_pi_extension_preserves_mcp_image_content() -> None:
     )
 
     assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize(
+    "sampling",
+    [
+        {"temperature": float("nan")},
+        {"temperature": -1},
+        {"temperature": 3},
+        {"top_p": 0},
+        {"top_p": 1.1},
+        {"max_tokens": 0},
+        {"seed": 1.5},
+        {"seed": 2**53},
+        {"seed": True},
+        {"typo": 1},
+    ],
+)
+def test_pi_rejects_invalid_sampling_before_execution(sampling: dict) -> None:
+    with pytest.raises(ValueError):
+        PiSession(sampling=sampling)
+
+
+def test_pi_sampling_requires_extension_acknowledgement(tmp_path: Path) -> None:
+    sampling = {"temperature": 0, "top_p": 1, "seed": 7, "max_tokens": 16384}
+    recorder = _Recorder(stdout=_stream(_assistant_message([{"type": "text", "text": "done"}])))
+    session = PiSession(sampling=sampling, runner=recorder)
+    with pytest.raises(RuntimeError, match="did not acknowledge"):
+        session.run(_task(), workspace=tmp_path)
+    assert "-e" in recorder.argv
+    assert json.loads(recorder.kwargs["env"][SAMPLING_ENV]) == sampling
+    recorder.stderr = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:" + json.dumps(sampling)
+    outcome = session.run(_task(), workspace=tmp_path)
+    assert outcome.provider_metadata["sampling"] == sampling
+    assert outcome.provider_metadata["sampling_applied_requests"] == 1
+    recorder.stderr += "\nALPHAAPOLLO_PI_SAMPLING_FAILURE:unsupported API"
+    with pytest.raises(RuntimeError, match="unsupported API"):
+        session.run(_task(), workspace=tmp_path)
+    with pytest.raises(ValueError, match="configured_default"):
+        PiSession(configured_default=True, sampling=sampling)
 
 
 @pytest.mark.parametrize("missing_usage", [None, {}, {"input": True, "output": -1}])

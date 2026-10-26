@@ -281,6 +281,36 @@ PiSession(
 )
 ```
 
+### Explicit Pi sampling
+
+For Pi providers using the `openai-completions` API, optional `session.sampling`
+sets explicit request parameters through the bundled extension (validated with
+Pi 0.80.10):
+
+```yaml
+session:
+  thinking: xhigh
+  sampling:
+    temperature: 0
+    top_p: 1
+    seed: 7
+    max_tokens: 16384
+```
+
+Omitted fields retain Pi's provider defaults. Supported fields are `temperature`
+(0–2), `top_p` (greater than 0, at most 1), integer `seed`, and positive integer
+`max_tokens`. The output cap follows the provider's `max_tokens` or
+`max_completion_tokens` spelling. `configured_default: true` cannot be combined
+with explicit sampling. Unsupported provider APIs stop before the first model
+request; missing extension acknowledgement or request-hook errors fail the run.
+The outcome records the requested sampling and the number of acknowledged
+requests. This acknowledgement confirms extension application; capture the HTTP
+request separately when auditing a benchmark's wire settings.
+
+Configure the context window, thinking-level mapping, and compaction in Pi's
+model/settings files. They are independent from sampling; `thinking: xhigh`
+alone does not prove a provider maps that value to its wire protocol.
+
 ### Other MCP servers
 
 `session.mcp_servers` is the standard `mcpServers` shape, so a third-party

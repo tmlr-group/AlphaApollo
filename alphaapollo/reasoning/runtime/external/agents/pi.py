@@ -66,6 +66,7 @@ __all__ = [
     "EXTENSION_PATH",
     "IMAGE_HISTORY_ENV",
     "INITIAL_CONTENT_ENV",
+    "SAMPLING_ENV",
     "SERVERS_ENV",
     "CodexViaPiSession",
     "PiConfiguredDefaultIdentity",
@@ -93,6 +94,11 @@ INITIAL_CONTENT_ENV = "ALPHAAPOLLO_INITIAL_CONTENT_PATH"
 #: Model-request image window enforced by the bundled extension.
 IMAGE_HISTORY_ENV = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES"
 
+#: Explicit OpenAI Chat Completions overrides, applied by the bundled extension.
+SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
+_SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
+_SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:"
+
 _INITIAL_CONTENT_VERSION = 1
 _MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024
 _PREFLIGHT_TIMEOUT_S = 10.0
@@ -100,7 +106,33 @@ _STARTUP_STDERR_LIMIT = 2_000
 _PROVIDER_ERROR_LIMIT = 2_000
 _IMAGE_ISOLATION_ERROR_DETAILS_KEY = "alphaapolloImageIsolationError"
 _IMAGE_ISOLATION_STDERR_PREFIX = "ALPHAAPOLLO_PI_IMAGE_ISOLATION_FAILURE:"
-_SESSION_ENV_KEYS = (SERVERS_ENV, INITIAL_CONTENT_ENV, IMAGE_HISTORY_ENV)
+_SESSION_ENV_KEYS = (SERVERS_ENV, INITIAL_CONTENT_ENV, IMAGE_HISTORY_ENV, SAMPLING_ENV)
+
+
+def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | float]:
+    if sampling is None:
+        return {}
+    if not isinstance(sampling, Mapping):
+        raise TypeError("sampling must be a mapping")
+    unknown = set(sampling) - {"temperature", "top_p", "seed", "max_tokens"}
+    if unknown:
+        raise ValueError(f"unsupported Pi sampling fields: {sorted(unknown)}")
+    result = dict(sampling)
+    for name, value in result.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"sampling.{name} must be a number")
+        if name in ("seed", "max_tokens"):
+            if not isinstance(value, int) or abs(value) > 2**53 - 1:
+                raise ValueError(f"sampling.{name} must be a JavaScript-safe integer")
+            if name == "max_tokens" and value < 1:
+                raise ValueError("sampling.max_tokens must be positive")
+        elif not math.isfinite(value):
+            raise ValueError(f"sampling.{name} must be finite")
+        elif name == "temperature" and not 0 <= value <= 2:
+            raise ValueError("sampling.temperature must be between 0 and 2")
+        elif name == "top_p" and not 0 < value <= 1:
+            raise ValueError("sampling.top_p must be greater than 0 and at most 1")
+    return result
 
 
 def _clean_session_environment(source: Mapping[str, str]) -> dict[str, str]:
@@ -237,6 +269,7 @@ class PiSession:
         isolate_discovery: bool = False,
         configured_default: bool = False,
         image_history_messages: int | None = None,
+        sampling: Mapping[str, Any] | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
@@ -248,10 +281,13 @@ class PiSession:
             raise TypeError("isolate_discovery must be a bool")
         if not isinstance(configured_default, bool):
             raise TypeError("configured_default must be a bool")
-        if configured_default and any(value is not None for value in (model, provider, thinking)):
+        if configured_default and any(
+            value is not None for value in (model, provider, thinking, sampling)
+        ):
             raise ValueError(
-                "configured_default cannot be combined with model, provider, or thinking"
+                "configured_default cannot be combined with model, provider, thinking, or sampling"
             )
+        self._sampling = _normalize_sampling(sampling)
         if image_history_messages is not None and (
             isinstance(image_history_messages, bool)
             or not isinstance(image_history_messages, int)
@@ -285,6 +321,10 @@ class PiSession:
             if scoped_env is None:
                 scoped_env = _clean_session_environment(os.environ)
             scoped_env[IMAGE_HISTORY_ENV] = str(image_history_messages)
+        if self._sampling:
+            if scoped_env is None:
+                scoped_env = _clean_session_environment(os.environ)
+            scoped_env[SAMPLING_ENV] = json.dumps(self._sampling, sort_keys=True)
         self._settings = CliSettings(
             cli=cli,
             timeout_s=timeout_s,
@@ -329,6 +369,7 @@ class PiSession:
             self._bridged
             or self._initial_content_path is not None
             or self._image_history_messages is not None
+            or self._sampling
         ):
             # Keep robot runs deterministic: explicit extensions still load
             # with this flag, while user/project auto-discovery is disabled.
@@ -399,6 +440,34 @@ class PiSession:
                 f"multimodal observation{detail}"
             )
         outcome = parse_mode_json(run.stdout)
+        if self._sampling:
+            applied = 0
+            for line in run.stderr.splitlines():
+                if line.startswith(_SAMPLING_FAILURE_PREFIX):
+                    raise RuntimeError(
+                        "pi sampling failed: " + line.removeprefix(_SAMPLING_FAILURE_PREFIX)
+                    )
+                if line.startswith(_SAMPLING_APPLIED_PREFIX):
+                    if json.loads(line.removeprefix(_SAMPLING_APPLIED_PREFIX)) != self._sampling:
+                        raise RuntimeError(
+                            "pi sampling acknowledgement does not match configuration"
+                        )
+                    applied += 1
+            if not applied:
+                raise RuntimeError("pi extension did not acknowledge explicit sampling")
+            if any(
+                error.get("event") == "before_provider_request"
+                for error in outcome.provider_metadata.get("extension_errors", ())
+            ):
+                raise RuntimeError("pi provider request extension failed with explicit sampling")
+            outcome = replace(
+                outcome,
+                provider_metadata={
+                    **outcome.provider_metadata,
+                    "sampling": dict(self._sampling),
+                    "sampling_applied_requests": applied,
+                },
+            )
         if self._configured_default:
             outcome = _verify_configured_default_identity(outcome)
         image_isolation_failure = _image_isolation_failure_reason(
