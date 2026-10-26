@@ -165,11 +165,18 @@ class TieredMemory:
             if entry.visible_to(reader) and self._entry_gate(entry)
         )
         visible_count = len(self._working.snapshot(reader=reader))
-        return self._working.query(
+        working_candidates = self._working.query(
             query,
             reader=reader,
-            top_k=max(top_k, visible_count + len(candidates)),
-            additional_candidates=candidates,
+            top_k=max(top_k, visible_count),
+        )
+        if not candidates:
+            return working_candidates
+        return self._working.rank_candidates(
+            query,
+            (*working_candidates, *candidates),
+            reader=reader,
+            top_k=max(top_k, len(working_candidates) + len(candidates)),
         )
 
     def _lexical(

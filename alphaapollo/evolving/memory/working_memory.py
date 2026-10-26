@@ -127,36 +127,44 @@ class WorkingMemory:
             self._vectors[entry_id] = vector
             return entry_id
 
-    def query(
+    def query(self, query: str, *, reader: MemoryScope, top_k: int = 5) -> tuple[MemoryEntry, ...]:
+        if not query.strip():
+            raise ValueError("memory query must be non-empty")
+        if top_k < 1:
+            raise ValueError("top_k must be positive")
+        return self.rank_candidates(query, self.snapshot(reader=reader), reader=reader, top_k=top_k)
+
+    def rank_candidates(
         self,
         query: str,
+        candidates: Sequence[MemoryEntry],
         *,
         reader: MemoryScope,
         top_k: int = 5,
-        additional_candidates: Sequence[MemoryEntry] = (),
     ) -> tuple[MemoryEntry, ...]:
-        """Rank stored and transient candidates with the same normalized embedder.
+        """Rank only the supplied pool with this index's normalized embedder.
 
-        Additional candidates are scope-filtered and deduplicated before encoding;
-        they never enter the stored index or change its write order.
+        Candidates are scope-filtered and deduplicated before encoding. Stored
+        vectors are reused; other candidates never enter the index or write order.
         """
 
         if not query.strip():
             raise ValueError("memory query must be non-empty")
         if top_k < 1:
             raise ValueError("top_k must be positive")
-        with self._lock:
-            visible: dict[str, tuple[MemoryEntry, FloatVector | None]] = {
-                entry_id: (entry, self._vectors[entry_id])
-                for entry_id, entry in self._entries.items()
-                if entry.visible_to(reader)
-            }
-            expected_dimension = self._dimension
-        for entry in additional_candidates:
+        visible: dict[str, MemoryEntry] = {}
+        for entry in candidates:
             if entry.visible_to(reader):
-                visible.setdefault(canonical_entry_id(entry), (entry, None))
+                visible.setdefault(canonical_entry_id(entry), entry)
         if not visible:
             return ()
+        with self._lock:
+            vectors = {
+                entry_id: self._vectors[entry_id]
+                for entry_id in visible
+                if entry_id in self._vectors
+            }
+            expected_dimension = self._dimension
         query_vector = self._encode_one(query)
         if expected_dimension is not None and query_vector.size != expected_dimension:
             raise WorkingMemoryError(
@@ -164,7 +172,8 @@ class WorkingMemory:
                 f"got {query_vector.size}"
             )
         scored: list[tuple[float, str, MemoryEntry]] = []
-        for entry_id, (entry, vector) in visible.items():
+        for entry_id, entry in visible.items():
+            vector = vectors.get(entry_id)
             if vector is None:
                 vector = self._encode_one(entry.content)
             if vector.size != query_vector.size:
