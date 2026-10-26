@@ -100,6 +100,7 @@ def test_real_pi_compacts_and_accounts_for_every_request(tmp_path: Path, summary
     agent_dir.mkdir()
     model = {
         "id": "fixture",
+        "input": ["text", "image"],
         "reasoning": True,
         "contextWindow": 262144,
         "maxTokens": 16384,

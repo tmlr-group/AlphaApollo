@@ -377,7 +377,8 @@ for: the tool the model called was named `bash`.
 Long direct-control episodes can exhaust a 256K context before the simulator's
 step horizon. Freeze the history policy before scoring. For the Pi baseline,
 use an isolated `PI_CODING_AGENT_DIR` with the model's `contextWindow: 262144`,
-`maxTokens: 16384`, and `thinkingLevelMap: {"xhigh": "xhigh"}`. Its `settings.json`
+`maxTokens: 16384`, `input: ["text", "image"]`, and
+`thinkingLevelMap: {"xhigh": "xhigh"}`. Its `settings.json`
 contains:
 
 ```json
