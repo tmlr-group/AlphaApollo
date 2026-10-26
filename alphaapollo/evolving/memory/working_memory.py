@@ -127,36 +127,51 @@ class WorkingMemory:
             self._vectors[entry_id] = vector
             return entry_id
 
-    def query(self, query: str, *, reader: MemoryScope, top_k: int = 5) -> tuple[MemoryEntry, ...]:
+    def query(
+        self,
+        query: str,
+        *,
+        reader: MemoryScope,
+        top_k: int = 5,
+        additional_candidates: Sequence[MemoryEntry] = (),
+    ) -> tuple[MemoryEntry, ...]:
+        """Rank stored and transient candidates with the same normalized embedder.
+
+        Additional candidates are scope-filtered and deduplicated before encoding;
+        they never enter the stored index or change its write order.
+        """
+
         if not query.strip():
             raise ValueError("memory query must be non-empty")
         if top_k < 1:
             raise ValueError("top_k must be positive")
         with self._lock:
-            visible = [
-                (entry_id, entry)
+            visible: dict[str, tuple[MemoryEntry, FloatVector | None]] = {
+                entry_id: (entry, self._vectors[entry_id])
                 for entry_id, entry in self._entries.items()
                 if entry.visible_to(reader)
-            ]
+            }
             expected_dimension = self._dimension
+        for entry in additional_candidates:
+            if entry.visible_to(reader):
+                visible.setdefault(canonical_entry_id(entry), (entry, None))
         if not visible:
             return ()
         query_vector = self._encode_one(query)
-        if query_vector.size != expected_dimension:
+        if expected_dimension is not None and query_vector.size != expected_dimension:
             raise WorkingMemoryError(
                 f"embedder dimension changed: expected {expected_dimension}, "
                 f"got {query_vector.size}"
             )
-        with self._lock:
-            visible = [
-                (entry_id, entry)
-                for entry_id, entry in self._entries.items()
-                if entry.visible_to(reader)
-            ]
-            scored = [
-                (float(query_vector @ self._vectors[entry_id]), entry_id, entry)
-                for entry_id, entry in visible
-            ]
+        scored: list[tuple[float, str, MemoryEntry]] = []
+        for entry_id, (entry, vector) in visible.items():
+            if vector is None:
+                vector = self._encode_one(entry.content)
+            if vector.size != query_vector.size:
+                raise WorkingMemoryError(
+                    f"embedder dimension changed: expected {query_vector.size}, got {vector.size}"
+                )
+            scored.append((float(query_vector @ vector), entry_id, entry))
         scored.sort(key=lambda item: (-item[0], item[1]))
         return tuple(item[2] for item in scored[:top_k])
 
