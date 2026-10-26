@@ -98,6 +98,8 @@ IMAGE_HISTORY_ENV = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES"
 SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
 _SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
 _SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:"
+_COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:"
+_COMPACTION_FAILURE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_FAILURE:"
 
 _INITIAL_CONTENT_VERSION = 1
 _MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024
@@ -440,6 +442,31 @@ class PiSession:
                 f"multimodal observation{detail}"
             )
         outcome = parse_mode_json(run.stdout)
+        compaction_requests = []
+        compaction_failure = None
+        for line in run.stderr.splitlines():
+            if line.startswith(_COMPACTION_USAGE_PREFIX):
+                compaction_requests.append(json.loads(line.removeprefix(_COMPACTION_USAGE_PREFIX)))
+            elif line.startswith(_COMPACTION_FAILURE_PREFIX):
+                compaction_failure = line.removeprefix(_COMPACTION_FAILURE_PREFIX)
+        if compaction_requests or compaction_failure:
+            outcome = replace(
+                outcome,
+                usage=_aggregate_usage(
+                    [
+                        *outcome.provider_metadata.get("usage_by_message", ()),
+                        *(request.get("usage") for request in compaction_requests),
+                    ]
+                ),
+                termination_reason="external_error"
+                if compaction_failure
+                else outcome.termination_reason,
+                provider_metadata={
+                    **outcome.provider_metadata,
+                    "compaction_requests": compaction_requests,
+                    **({"compaction_error": compaction_failure} if compaction_failure else {}),
+                },
+            )
         if self._sampling:
             applied = 0
             for line in run.stderr.splitlines():
@@ -621,6 +648,7 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     last_assistant_stop_reason: str | None = None
     last_provider_error: str | None = None
     image_isolation_errors: list[dict[str, Any]] = []
+    compactions: list[dict[str, Any]] = []
 
     for number, line in _numbered_json_lines(stdout):
         stripped = line.strip()
@@ -696,6 +724,8 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
             image_isolation_error = _image_isolation_error(record, jsonl_line=number)
             if image_isolation_error is not None:
                 image_isolation_errors.append(image_isolation_error)
+        elif record_type == "compaction_end":
+            compactions.append(dict(record))
         elif record_type in {
             "agent_start",
             "turn_start",
@@ -706,7 +736,6 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
             "queue_update",
             "agent_end",
             "compaction_start",
-            "compaction_end",
             "auto_retry_start",
             "auto_retry_end",
         }:
@@ -731,6 +760,8 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
         metadata["unhandled_event_types"] = sorted(set(unhandled))
     if extension_errors:
         metadata["extension_errors"] = extension_errors
+    if compactions:
+        metadata["compactions"] = compactions
     if image_isolation_errors:
         metadata["image_isolation_errors"] = image_isolation_errors
     if assistant_identities:

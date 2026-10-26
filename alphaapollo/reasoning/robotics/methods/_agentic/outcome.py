@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -29,7 +29,38 @@ class AgenticRunFailure(RuntimeError):
         self.evidence = MappingProxyType(
             _json_mapping(evidence, path="$.agentic_run_failure.evidence")
         )
+        trajectory = self.evidence.get("trajectory", {})
+        turns = trajectory.get("turns") if isinstance(trajectory, Mapping) else None
+        self.usage = MappingProxyType(
+            agent_usage(turn.get("generation_response", {}).get("usage", {}) for turn in turns)
+            if isinstance(turns, list)
+            and all(
+                isinstance(turn, Mapping) and isinstance(turn.get("generation_response"), Mapping)
+                for turn in turns
+            )
+            else {}
+        )
         super().__init__(message.strip())
+
+
+def agent_usage(records: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """Count each projected response once and normalize Pi's token field names."""
+    usage: dict[str, int] = {"agent_turns": 0}
+    for raw in records:
+        usage["agent_turns"] += 1
+        if not isinstance(raw, Mapping):
+            continue
+        values = dict(raw)
+        if "prompt_tokens" not in values and "input" in values:
+            parts = [values.get(key, 0) for key in ("input", "cacheRead", "cacheWrite")]
+            if all(type(value) is int and value >= 0 for value in parts):
+                values["prompt_tokens"] = sum(parts)
+        if "completion_tokens" not in values and "output" in values:
+            values["completion_tokens"] = values["output"]
+        for key, value in values.items():
+            if isinstance(key, str) and type(value) is int and value >= 0:
+                usage[key] = usage.get(key, 0) + value
+    return usage
 
 
 def _non_negative_int(value: object, *, name: str) -> int:

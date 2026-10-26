@@ -40,6 +40,8 @@ const IMAGE_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES";
 const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
 const SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:";
 const SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:";
+const COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:";
+const COMPACTION_FAILURE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_FAILURE:";
 const IMAGE_EVIDENCE_DETAILS_KEY = "alphaapolloImageEvidence";
 const IMAGE_ISOLATION_ERROR_DETAILS_KEY = "alphaapolloImageIsolationError";
 const IMAGE_ISOLATION_STDERR_PREFIX = "ALPHAAPOLLO_PI_IMAGE_ISOLATION_FAILURE:";
@@ -458,6 +460,18 @@ export default async function (pi: ExtensionAPI) {
     process.stderr.write(`${SAMPLING_FAILURE_PREFIX}${reason}\n`);
   };
   if (samplingRaw !== undefined) {
+    const applySampling = (payload: unknown): Record<string, unknown> => {
+      if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+        throw new Error("sampling requires an object payload");
+      }
+      const result = { ...(payload as Record<string, unknown>), ...sampling };
+      if (sampling?.max_tokens !== undefined && "max_completion_tokens" in result) {
+        result.max_completion_tokens = sampling.max_tokens;
+        delete result.max_tokens;
+      }
+      process.stderr.write(`${SAMPLING_APPLIED_PREFIX}${JSON.stringify(sampling)}\n`);
+      return result;
+    };
     pi.on("before_provider_request", (event, context) => {
       if (
         samplingFailure !== undefined ||
@@ -469,14 +483,51 @@ export default async function (pi: ExtensionAPI) {
         failSampling(context, samplingFailure ?? "sampling requires openai-completions payloads");
         return null;
       }
-      const payload = { ...(event.payload as Record<string, unknown>), ...sampling };
-      // OpenAI-compatible providers use either spelling for the output cap.
-      if (sampling?.max_tokens !== undefined && "max_completion_tokens" in payload) {
-        payload.max_completion_tokens = sampling.max_tokens;
-        delete payload.max_tokens;
+      return applySampling(event.payload);
+    });
+    pi.on("session_before_compact", async (event, context) => {
+      // Pi 0.80.10's native summarizer bypasses the Agent's onPayload and
+      // message_end hooks. Reuse its compaction algorithm, but account for and
+      // configure every summary request just like an ordinary agent request.
+      try {
+        if (samplingFailure !== undefined || context.model?.api !== "openai-completions") {
+          throw new Error(samplingFailure ?? "compaction requires openai-completions");
+        }
+        const { compact } = await import("@earendil-works/pi-coding-agent");
+        const { streamSimple } = await import("@earendil-works/pi-ai/compat");
+        const auth = await context.modelRegistry.getApiKeyAndHeaders(context.model);
+        if (!auth.ok) throw new Error(auth.error);
+        const compaction = await compact(
+          event.preparation, context.model, auth.apiKey, auth.headers,
+          event.customInstructions, event.signal, pi.getThinkingLevel(),
+          async (model, messages, options) => {
+            const stream = streamSimple(model, messages, {
+              ...options, maxRetries: 0, onPayload: applySampling,
+            });
+            const response = await stream.result();
+            process.stderr.write(`${COMPACTION_USAGE_PREFIX}${JSON.stringify({
+              provider: response.provider, model: response.model, usage: response.usage,
+              stop_reason: response.stopReason,
+            })}\n`);
+            if (response.stopReason !== "stop" || !response.content.some(
+              (block) => block.type === "text" && block.text.trim().length > 0,
+            )) {
+              throw new Error("compaction did not produce a complete non-empty summary");
+            }
+            return stream;
+          }, auth.env,
+        );
+        return { compaction };
+      } catch (error) {
+        // Returning cancel is essential: Pi catches handler exceptions and
+        // would otherwise fall back to an unconfigured, unaccounted summary.
+        samplingFailure = `compaction failed: ${String(error)}`;
+        context.abort();
+        pi.setActiveTools([]);
+        process.exitCode = 1;
+        process.stderr.write(`${COMPACTION_FAILURE_PREFIX}${samplingFailure}\n`);
+        return { cancel: true };
       }
-      process.stderr.write(`${SAMPLING_APPLIED_PREFIX}${JSON.stringify(sampling)}\n`);
-      return payload;
     });
   }
   const clients: McpStdioClient[] = [];

@@ -371,3 +371,57 @@ ALPHAAPOLLO_LIVE_MATH_TOOLS=1 \
 
 The gated live pi test additionally asserts the property the extension exists
 for: the tool the model called was named `bash`.
+
+### Pi context compaction and accounting
+
+Long direct-control episodes can exhaust a 256K context before the simulator's
+step horizon. Freeze the history policy before scoring. For the Pi baseline,
+use an isolated `PI_CODING_AGENT_DIR` with the model's `contextWindow: 262144`,
+`maxTokens: 16384`, and `thinkingLevelMap: {"xhigh": "xhigh"}`. Its `settings.json`
+contains:
+
+```json
+{
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 32768,
+    "keepRecentTokens": 20000
+  },
+  "retry": {"enabled": false, "provider": {"maxRetries": 0}}
+}
+```
+
+These are experiment settings, not changes to PiSession defaults. Save and hash
+both Pi configuration files with the campaign manifest. Pi 0.80.10 checks
+compaction after an agent loop or before a new prompt; a continuous tool loop
+can first receive a context-overflow error. Its native recovery compacts history
+and continues the same session without replaying completed actions. This
+recovery is separate from transport retries. Record recovered overflow requests
+and compaction events; an unrecovered overflow remains system-invalid. This
+history policy differs from a run with compaction disabled, even when the model
+and context capacity match.
+
+With explicit `session.sampling`, the bundled extension reuses Pi's native
+compaction algorithm and prompts while applying the same sampling fields and
+thinking level to summary requests. Pi's ordinary payload/message hooks do not
+cover its native summarizer in 0.80.10. The extension therefore captures summary
+usage separately and adds it once to session usage. Missing, blank, truncated
+or failed summaries stop the session instead of falling back to an unconfigured
+request. `compaction_requests` and `compactions` retain the corresponding evidence.
+The no-explicit-sampling path keeps Pi's own behavior; its summary costs are not
+available from ordinary assistant events alone.
+
+Robotics normalizes Pi's `input + cacheRead + cacheWrite` to `prompt_tokens` and
+`output` to `completion_tokens`, retaining the original fields. Failed workflows
+also retain measured usage from their completed trajectory. One invocation's
+aggregate usage is attributed to its final projected turn, not every tool turn.
+Audit raw HTTP usage when validating costs, including invalid attempts and
+summary requests; generic metric-coverage flags do not certify every Robotics
+metric. No compaction event or successful transport call implies task success.
+
+The local-provider regression uses the real pinned CLI without a model or GPU:
+
+```bash
+ALPHAAPOLLO_TEST_PI_CLI=/path/to/pi python -m pytest -q \
+  tests/reasoning/runtime/test_external_pi_compaction.py
+```
