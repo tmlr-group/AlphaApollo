@@ -43,7 +43,7 @@ Trace suspicious behavior before reporting it. Do not invent findings to make th
 
 ## 4. Run proportionate checks
 
-Start with targeted tests and static checks for changed files. Expand toward the commands in `AGENTS.md` when feasible. Ask before GPU, credentialed, network-heavy, or long-running validation.
+Choose checks by impact using `DEVELOPMENT.md` and `docs/development/validation.md`. Start with affected tests/static checks; add contract, full CPU, install, or real runtime checks when applicable. Governance and skill changes need document and workflow-scenario checks, not unrelated runtime suites. For GPU, credentialed, network-heavy, or long-running validation, use existing task authorization and budget; ask only when they do not cover the work.
 
 Distinguish clearly among:
 
@@ -52,6 +52,8 @@ Distinguish clearly among:
 - checks not run, with the reason.
 
 A passing test suite does not replace code-path review.
+
+Separate concrete blockers from optional suggestions. A single substantive review is the ordinary route; do not launch `review-fix-loop` unless the user explicitly requests multi-round hardening. An AI review is supporting evidence, not the independent human approval required for class B. After a fix, review the affected portions and apply the same response/decision deadlines from `DEVELOPMENT.md`.
 
 ## 5. Write the review
 

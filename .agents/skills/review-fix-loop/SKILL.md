@@ -1,11 +1,13 @@
 ---
 name: review-fix-loop
-description: Repeatedly review and repair an existing pull request until the same final HEAD passes three consecutive substantive reviews with no actionable findings. Use when asked to harden, repeatedly review, or autonomously finish a PR, or to write a durable goal prompt for that workflow. Do not use for a one-off review that should only report findings without changing code.
+description: Repeatedly review and repair an existing pull request until the same final HEAD passes three consecutive substantive reviews with no actionable findings. Use only when the user explicitly requests iterative multi-round review/fix hardening or a durable goal prompt for that workflow. Ordinary PR completion, careful checking, and one-off review do not trigger this procedure.
 ---
 
 # Iterative PR Review and Fix
 
 Run a review/fix state machine over one existing pull request, or express the same state machine as a durable goal prompt when the user requests a prompt instead of execution.
+
+This is an explicitly requested strengthening of `DEVELOPMENT.md`, not the default landing gate. Its AI review rounds do not replace the independent human approval required for class B, and do not authorize merging.
 
 ## Establish authority and state
 

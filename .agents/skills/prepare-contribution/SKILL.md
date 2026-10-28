@@ -1,11 +1,13 @@
 ---
 name: prepare-contribution
-description: Drafts, checks, creates, and updates AlphaApollo GitHub issues and pull requests using repository templates, duplicate searches, and evidence from the codebase. Use when asked to file, write, polish, validate, open, or update a bug report, feature proposal, engineering issue, PR title, PR description, or contribution-readiness check.
+description: Draft, check, create, or update an AlphaApollo GitHub issue or pull request using repository templates, related-work searches, and codebase evidence. Use when the task calls for an issue/PR artifact; use land-change for ordinary change classification and landing without a required issue/PR.
 ---
 
 # Prepare AlphaApollo Contributions
 
-Produce a submission-ready Issue or PR grounded in repository evidence. Draft by default. Create, edit, close, or otherwise mutate a GitHub artifact only when the user explicitly requests that action; an explicit request is sufficient confirmation.
+Produce a submission-ready Issue or PR grounded in repository evidence. Draft by default. A user request to create or update an artifact is sufficient confirmation. Previously authorized delivery to main also covers creating/updating the short PR required by server rules unless the user explicitly excludes that route. Other artifact mutations need their own task authorization; creating or assigning a PR alone does not authorize merge.
+
+Apply `DEVELOPMENT.md` when classifying changes. Do not turn ordinary class A work into a mandatory issue/PR or review queue. When a PR is requested or required, follow this workflow and current server rules; class B requires one independent human approval before merge, not before opening the PR.
 
 ## 1. Load the source of truth
 
@@ -53,7 +55,7 @@ For a PR:
 - Call out API, schema, configuration, dependency, runtime, and migration risks.
 - Follow every PR-template section and mark a checklist item complete only when its statement is true.
 
-Ask before running checks that require GPUs, large downloads, credentials, or long external jobs. Run proportionate local checks when the user asks to make the contribution ready.
+Select checks using `docs/development/validation.md`. Before GPU, large-download, credentialed, or long external work, check the existing task scope and budget; ask only if the necessary authorization is missing. Run proportionate local checks when the user asks to make the contribution ready.
 
 ## 5. Check readiness
 
@@ -79,7 +81,7 @@ Return, in order:
 
 When checking an existing draft, list concrete gaps first, then provide a corrected draft. Preserve the author's intent and avoid unnecessary rewriting.
 
-When the user explicitly requests creation or an update:
+When creation or an update is covered by the task authorization above:
 
 1. verify the repository and target issue or PR;
 2. apply only the prepared title/body/metadata changes;

@@ -19,8 +19,16 @@ python -m pip install -e ".[dev]"   # API + shared test tools + Ruff
 
 ## CPU development and validation
 
-The CPU CI job targets Python **3.10 and 3.13**. Use a fresh environment
-for each version, then run the following commands from the repository root:
+Select the required checks using [DEVELOPMENT.md](DEVELOPMENT.md#4-验证要求)
+and [the validation matrix](docs/development/validation.md). Pure documentation
+changes do not require a runtime installation; governance/skill changes require
+appropriate document and workflow-scenario checks. Local code changes use
+affected tests and static checks; broad or unbounded runtime changes require the
+full relevant suite. These rules do not bypass required server checks.
+
+The CPU CI job targets Python **3.10 and 3.13**. When the full CPU environment
+and suite are required, use a fresh environment for each version and run the
+following commands from the repository root:
 
 ```bash
 python -m venv .venv-dev
@@ -59,9 +67,11 @@ the explicit setup above, or use `--extras dev,bio --skip-verify` to create the
 environment and then install the harness and run the listed checks.
 
 The workflow definition is [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
-If Actions is disabled or unavailable, execute the applicable jobs manually
-before merge and record the candidate commit, OS/Python, install commands,
-check results, and skipped/unavailable checks in the PR. A disabled workflow or
+If Actions is disabled or unavailable, execute the checks selected by the
+development policy manually before landing; when a full job is applicable,
+execute that job's checks. Record the candidate commit, OS/Python, install
+commands, results, and skipped/unavailable checks in one task, PR, or commit
+record. Missing necessary proof still blocks landing. A disabled workflow or
 an edited workflow file is not evidence of a successful CI run.
 
 ## Learning

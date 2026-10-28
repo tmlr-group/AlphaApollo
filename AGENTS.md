@@ -14,9 +14,9 @@ This file applies to the whole repository. Prefer the nearest nested `AGENTS.md`
 
 ## Working agreements
 
-- Search open and closed issues and PRs before starting work. Link related or overlapping work instead of creating avoidable duplicates.
-- Keep each change focused on one issue. State explicit non-goals for broad refactors.
-- Preserve public APIs, serialized schemas, configuration defaults, and CLI behavior unless the issue approves a breaking change.
+- Search related work when preparing an issue/PR or when overlap is plausible; link existing work instead of creating duplicates. Class A changes do not require a new issue or PR unless current server rules require one.
+- Keep each change focused on one independently verifiable outcome. State explicit non-goals for broad refactors.
+- Preserve public APIs, serialized schemas, configuration defaults, and CLI behavior unless the authorized scope includes a reviewed migration under `DEVELOPMENT.md`.
 - Put tests near the affected domain and cover failure paths, cleanup, and compatibility where relevant.
 - Use commit and PR titles such as `fix(reasoning): validate verifier tools` or `feat(workflows): add plan preset`.
 - Do not claim a command passed unless it was run in the current workspace. Record skipped checks and the reason.
@@ -25,41 +25,42 @@ This file applies to the whole repository. Prefer the nearest nested `AGENTS.md`
 
 ## Validation
 
-Follow [INSTALL.md](INSTALL.md#cpu-development-and-validation) for environment
-setup and validation boundaries. The CPU suite is tested on Python 3.10 and 3.13;
-Learning contracts and real Robotics installation use separate environments.
+Select validation by impact using [DEVELOPMENT.md](DEVELOPMENT.md#4-验证要求)
+and [the local validation matrix](docs/development/validation.md).
+[INSTALL.md](INSTALL.md#cpu-development-and-validation) defines environment
+setup and the full CPU suite on Python 3.10 and 3.13; Learning contracts and real
+Robotics installation use separate environments. Pure prose changes need diff,
+link, and accuracy checks; governance/skill changes also need workflow-scenario
+checks. Neither automatically requires installing the runtime or running the CPU suite.
 
-```bash
-python -m pip install -e ".[dev,bio]"
-git submodule update --init --depth 1 third_party/vla-evaluation-harness
-python -m pip install -e third_party/vla-evaluation-harness
-python -m pip check
-```
-
-Start with targeted tests, then run the CPU checks (Node.js 24 is needed for the
-browser and external-agent bridge tests):
-
-```bash
-ruff check alphaapollo requirements tests
-ruff format --check alphaapollo requirements tests
-python -m pytest -q -ra --ignore=tests/learning tests
-python -m alphaapollo._schema_export
-python -m compileall -q alphaapollo requirements tests
-git diff --check
-```
-
-Run the separate Learning/Robotics checks when the change affects those domains.
-If CI cannot run, record the candidate commit, environment, exact manual commands,
-results, and skipped checks in the PR; do not describe disabled CI as passing.
+Start code validation with affected tests and existing static checks. Add
+producer/consumer and failure/compatibility checks for affected contracts; run
+the full relevant CPU suite when impact is broad or cannot be bounded reliably.
+Run separate Learning/Robotics checks when those domains are affected. CI being
+unavailable does not waive applicable checks: record the candidate, environment,
+actual commands, results, and skipped checks in one task, PR, or commit record.
+Do not describe disabled CI or skipped runtime checks as passing.
 
 Component schema changes must include regenerated adjacent JSON Schema artifacts. Changes that touch optional GPU, environment, or training integrations should document any checks that could not run locally.
 
+## Main integration policy
+
+- Follow `DEVELOPMENT.md` for A/B classification, validation, review deadlines, branch cleanup, and cross-repository dependencies. Classify the entire pending range from target main to candidate head by semantics, not filenames or the last commit.
+- Use `$land-change` when choosing direct-main versus reviewed landing or preparing to land an authorized change. Class A needs applicable verification but no ordinary human review; class B needs one independent human reviewer. Mixed changes use the higher class.
+- Human review has a 4-working-hour response and 8-working-hour decision deadline, including re-review. Escalate to the backup on timeout; timeout is never approval. Do not require repeated clean AI reviews by default.
+- Bind evidence to the actual candidate and environment. If main advances or fixes change the candidate, inspect the final diff and rerun affected checks. Keep concurrent agents in separate working directories and preserve unrelated changes.
+- Honor the requested outcome: local-only work does not authorize remote writes, and PR creation alone does not authorize merge. Authorized delivery to main may use a server-required short PR unless the user excludes that route. Previously granted authorization remains valid; do not repeatedly ask for it. Policy adoption itself does not authorize extra messages, branch deletion, paid experiments, deployment, or permissions changes.
+- Follow current server PR and approval requirements. Never force-push main, bypass protection, or weaken checks to manufacture a pass. Verify remote results before claiming publication; query uncertain results before retrying.
+- Development skills live in `.agents/skills/`; do not change product runtime skills or dependency pins to install this workflow.
+
 ## Contribution and review
 
-- Follow the forms under `.github/ISSUE_TEMPLATE/` and `.github/PULL_REQUEST_TEMPLATE.md`.
+- Follow the matching form under `.github/ISSUE_TEMPLATE/` or `.github/PULL_REQUEST_TEMPLATE.md` when creating that artifact; the forms do not make issues/PRs mandatory for class A.
 - Repository skills are under `.agents/skills/`, where Codex discovers project-scoped skills.
 - Use `$write-clear-code` when implementing or refactoring code to keep ownership, reuse, file boundaries, and control flow simple and navigable.
-- Use `$prepare-contribution` to search for related work and draft, check, create, or update an issue or PR.
+- Use `$prepare-contribution` when the task actually calls for drafting, checking, creating, or updating an issue or PR; ordinary landing uses `$land-change`.
 - Use `$review-pr` for an evidence-first PR review against the actual base branch.
+- Use `$review-fix-loop` only when the user explicitly requests iterative, multi-round hardening; ordinary PR completion or careful checking does not trigger its three-round procedure.
 - Review the diff and relevant code paths yourself; do not rely on the PR summary, checkboxes, CI, or another AI review as evidence.
 - Review correctness, contracts, compatibility, and tests before style. Report only actionable findings introduced by the change, with a concrete impact and code location.
+- Separate blockers from optional improvements. AI review is supporting evidence and does not supply the independent human approval required for class B.
