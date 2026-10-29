@@ -664,6 +664,8 @@ async function contextJourney() {
     await apply.focus();
     await apply.press("Enter");
     await expect.poll(async () => (await get()).tasks.length).toBe(before + 1);
+    const accepted = (await get()).tasks.at(-1).id;
+    await expect(page.locator("#task-id")).toHaveText(accepted);
     await expect(page.locator("#task-status")).toHaveText(
       /completed|failed|interrupted/,
       { timeout: 90000 },
@@ -683,8 +685,24 @@ async function contextJourney() {
     return data;
   }
   const constraints = "Reply in English. Cite file paths.";
-  await create("Context research fixture");
-  await send(plan.prompt, plan.expected, "followup");
+  if (plan.source_conversation) {
+    await page
+      .locator("#conversation-select")
+      .selectOption(plan.source_conversation);
+    await expect(page.locator("#conversation-title")).toHaveText(
+      "Context research fixture",
+    );
+    await page.locator("#branch-boundary").selectOption(plan.source_task);
+    await page.locator("#conversation-name").fill("Recovered context");
+    await page.locator("#branch-conversation").click();
+    await expect(page.locator("#conversation-title")).toHaveText(
+      "Recovered context branch",
+    );
+    await page.locator("#context-panel > summary").click();
+  } else {
+    await create("Context research fixture");
+    await send(plan.prompt, plan.expected, "followup");
+  }
   await configure(2048, constraints);
   await send(
     "Repeat the release token and cite its source file.",
