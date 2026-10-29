@@ -685,6 +685,40 @@ async function contextJourney() {
     return data;
   }
   const constraints = "Reply in English. Cite file paths.";
+  if (plan.csv) {
+    await create("CSV analysis fixture");
+    await send(
+      "Use read once on measurements.csv with offset 0. Quote its contents.",
+      plan.csv.first_value,
+      "followup",
+    );
+    const answer = await send(
+      "Use calculate to add the two values in the earlier measurements.csv read. Report the sum and its file path.",
+      plan.csv.sum,
+      "followup",
+    );
+    const calls = answer.tasks.flatMap((task) =>
+      task.evidence.trajectory.flatMap((turn) => turn.tools),
+    );
+    expect(
+      calls.some(
+        (call) =>
+          call.name === "read" && call.result?.stdout.includes("sample,value"),
+      ),
+    ).toBe(true);
+    expect(
+      calls.some(
+        (call) =>
+          call.name === "calculate" && call.result?.stdout === plan.csv.sum,
+      ),
+    ).toBe(true);
+    await page.screenshot({
+      path: join(destination, "csv-desktop.png"),
+      fullPage: true,
+    });
+    report.passed = errors.length === 0;
+    return;
+  }
   if (plan.source_conversation) {
     await page
       .locator("#conversation-select")
