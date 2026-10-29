@@ -85,9 +85,12 @@ editing is offered.
 
 Reuse the environment, model and serving manifest from
 [the recovery guide](mac-recovery-resume.md#reproduction). Register the existing
-`examples/local_inference/readonly_stream.yaml` profile with a freshly generated
+`examples/local_inference/conversation.yaml` profile with a freshly generated
 public fixture manifest. Create a conversation with the chosen project/profile,
 queue a short read request, Apply, then select a completed answer to branch.
+The profile inherits the established backend and limits, with an explicit system
+instruction to reuse earlier tool evidence for follow-ups. The original read-only
+profile remains unchanged.
 
 ```bash
 python -m pip install --no-deps --no-build-isolation -e '.[web]'

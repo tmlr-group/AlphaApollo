@@ -508,10 +508,10 @@ async function conversationJourney() {
       timeout: 90000,
     });
     const task = (await getConversation()).tasks.at(-1);
+    report.tasks.push(task);
     expect(task.evidence.outputs.map((o) => o.text).join("\n")).toContain(
       expected,
     );
-    report.tasks.push(task);
     return task;
   }
   if (mode === "conversations-retained") {
