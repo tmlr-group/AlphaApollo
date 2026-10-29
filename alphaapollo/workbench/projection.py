@@ -147,6 +147,8 @@ def tool_projection(response, transition):
             status = "completed" if executed.get("exit_code") == 0 else "failed"
         elif matching and error:
             status = "rejected"
+        elif error.get("stage") == "parse" and not error.get("attempted", False):
+            status = "rejected"
         elif transition:
             status = "not executed"
         result.append(
@@ -158,7 +160,7 @@ def tool_projection(response, transition):
                 "attempted": attempted,
                 "result": pick(executed, ("stdout", "stderr", "exit_code")) if attempted else None,
                 "error": pick(error, ("stage", "code", "message", "attempted"))
-                if matching
+                if matching or status == "rejected"
                 else None,
             }
         )

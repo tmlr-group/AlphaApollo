@@ -14,7 +14,7 @@ def prepare(destination):
     token = "ASTER-" + secrets.token_hex(4).upper()
     a, b = 100 + secrets.randbelow(800), 10 + secrets.randbelow(80)
     files = {
-        "notes/aster.txt": f"Aster experiment release token: {token}\nSource: synthetic fixture.\n",
+        "notes/aster.txt": f"Aster experiment release record\nRelease token: {token}\n",
         "notes/birch.txt": "Birch experiment status: queued. It has no release token.\n",
         "activity.log": "09:00 Aster notes published in notes/aster.txt\n09:10 Birch queued\n",
         "measurements.csv": f"sample,value\na,{a}\nb,{b}\n",
@@ -46,9 +46,9 @@ def prepare(destination):
             "expected_error": "path_unavailable",
         },
         "stream": {
-            "prompt": "Use calculate to add 19 and 23. After the result, write a short explanation "
-            "and list the integers from 1 to 60 separated by spaces.",
-            "expected": "42",
+            "prompt": "Use calculate once to multiply 137 by 29. "
+            "After the tool result, explain in four sentences how it answers my question.",
+            "expected": "3973",
         },
     }
     (destination / "acceptance.json").write_text(json.dumps(plan, indent=2))

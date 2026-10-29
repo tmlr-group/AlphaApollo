@@ -132,7 +132,7 @@ try {
     if (toolMode && scenarios[index] === "stream") {
       await expect(
         page.locator("#live-activity .stream-text").last(),
-      ).toContainText("42");
+      ).toContainText(plan.stream.expected);
       await expect(page.locator("#task-status")).toHaveText("running");
       await page.screenshot({
         path: join(destination, "provider-partial.png"),

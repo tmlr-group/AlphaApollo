@@ -161,6 +161,34 @@ def test_delivery_failure_is_visible_without_changing_canonical_execution(worksp
     assert "unavailable" in progress_view(root)["notice"]
 
 
+def test_tool_projection_does_not_join_mismatched_tools_or_leak_sensitive_fields():
+    from alphaapollo.workbench.projection import tool_arguments, tool_projection
+
+    response = {
+        "tool_calls": [
+            {"id": "c", "function": {"name": "read", "arguments": '{"api_key":"SYNTHETIC-CANARY"}'}}
+        ]
+    }
+    transition = {
+        "metadata": {
+            "tool_request": {"call_id": "c", "tool_id": "calculate"},
+            "tool_response": {
+                "call_id": "c",
+                "tool_id": "calculate",
+                "stdout": "wrong",
+                "exit_code": 0,
+            },
+        }
+    }
+    call = tool_projection(response, transition)[0]
+    assert call["result"] is None and not call["attempted"]
+    assert "SYNTHETIC-CANARY" not in call["arguments"]
+    assert "SYNTHETIC-CANARY" not in tool_arguments('{"api_key":"SYNTHETIC-CANARY')
+    error = {"stage": "parse", "code": "multiple_tool_calls", "attempted": False}
+    call = tool_projection(response, {"metadata": {"tool_error": error}})[0]
+    assert call["status"] == "rejected" and call["error"]["code"] == "multiple_tool_calls"
+
+
 def test_fake_model_uses_real_tool_and_canonical_observation(workspace, tmp_path, monkeypatch):
     from alphaapollo.common.generation.base import (
         BackendCapabilities,
