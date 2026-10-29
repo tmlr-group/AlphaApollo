@@ -444,6 +444,89 @@ test("conversation drafts, pending input and selection survive refresh and delay
   expect(state.count()).toBe(0);
 });
 
+test("context saves preserve newer edits and render memory as text without dispatch", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  const conversation = {
+    id: "a",
+    title: "Context fixture",
+    project_id: "local",
+    profile_id: "tiny",
+    parent: null,
+    tasks: [],
+    inputs: [],
+    workspace_notice: "Synthetic",
+    context: {
+      enabled: true,
+      budget_tokens: 2048,
+      constraints: "Initial",
+      memory_ids: [],
+    },
+    project_notes: [
+      {
+        id: "f".repeat(64),
+        entry: { content: "<img src=x onerror=window.unsafe=true>" },
+      },
+    ],
+    context_report: null,
+  };
+  await context.route("**/bootstrap", (route) =>
+    route.fulfill({
+      json: {
+        api_version: 1,
+        capabilities: { conversations: true },
+        projects: [{ id: "local", name: "Fixture" }],
+        profiles: [
+          { id: "tiny", project_id: "local", name: "Controlled", settings },
+        ],
+      },
+    }),
+  );
+  let release, arrived;
+  const waiting = new Promise((resolve) => {
+    arrived = resolve;
+  });
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  await context.route("**/conversations**", async (route) => {
+    const parts = new URL(route.request().url()).pathname.split("/");
+    if (parts.length === 4)
+      return route.fulfill({
+        json: { api_version: 1, conversations: [conversation], notices: [] },
+      });
+    if (parts[5] === "context") {
+      conversation.context = route.request().postDataJSON();
+      arrived();
+      await held;
+    }
+    return route.fulfill({ json: { api_version: 1, conversation } });
+  });
+  await page.goto("http://127.0.0.1:49991/");
+  await page.locator("#conversation-select").selectOption("a");
+  await expect(page.locator("#conversation-title")).toHaveText(
+    "Context fixture",
+  );
+  await page.locator("#context-panel > summary").click();
+  await expect(page.locator("#project-notes")).toContainText("<img");
+  await page.locator("#context-constraints").fill("Submitted constraints");
+  await page.locator("#save-context").click();
+  await waiting;
+  await page.locator("#context-constraints").fill("Newer unsaved constraints");
+  await page.locator("#context-constraints").focus();
+  release();
+  await expect(page.locator("#context-settings-note")).toContainText("Unsaved");
+  await page.waitForTimeout(700);
+  await expect(page.locator("#context-constraints")).toHaveValue(
+    "Newer unsaved constraints",
+  );
+  await expect(page.locator("#context-constraints")).toBeFocused();
+  expect(await page.evaluate(() => window.unsafe)).toBeUndefined();
+  expect(state.count()).toBe(0);
+});
+
 test("history, safe artifacts, missing usage, comparison and keyboard focus", async ({
   page,
   context,

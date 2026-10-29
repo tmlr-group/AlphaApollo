@@ -631,7 +631,9 @@ class TaskService:
                 }
                 evidence = project_run(self.directory(task_id)) if detail else {}
                 if item.get("ancestry"):
-                    item["ancestry"] = {k: v for k, v in item["ancestry"].items() if k != "binding"}
+                    item["ancestry"] = {
+                        k: v for k, v in item["ancestry"].items() if k not in {"binding", "context"}
+                    }
                 if task_id in self.recovered_ids and job["status"] in ACTIVE:
                     item["failure"] = {
                         "category": "worker_surviving",
@@ -649,6 +651,8 @@ class TaskService:
                     progress_view(self.state / task_id) if task_id in self.jobs else None
                 )
                 item["artifacts"] = ["answer", "trajectory", "configuration", "provenance"]
+                if task_id in self.jobs and (self.state / task_id / "context.json").exists():
+                    item["artifacts"].append("context")
                 item["operations"] = (
                     operation_views(
                         self.state / task_id,

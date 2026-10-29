@@ -11,9 +11,9 @@ from importlib.resources import files
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .projection import artifact_projection
+from .projection import artifact_projection, context_projection
 from .service import RequestError, elapsed
-from .storage import read_bytes
+from .storage import read_bytes, read_json
 
 ASSETS = {
     "/": ("index.html", "text/html"),
@@ -271,7 +271,12 @@ class Handler(BaseHTTPRequestHandler):
                         raise RequestError(
                             "unknown_artifact", "Artifact is not registered for this task.", 404
                         )
-                    if artifact_id == "operations":
+                    if artifact_id == "context" and "context" in task["artifacts"]:
+                        self.reply(
+                            200,
+                            context_projection(read_json(service.state / parts[3], "context.json")),
+                        )
+                    elif artifact_id == "operations":
                         self.reply(200, task["operations"])
                     elif artifact_id == "read-boundary":
                         self.reply(200, task["recovery"])

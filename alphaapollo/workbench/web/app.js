@@ -12,6 +12,9 @@ let timer,
 let conversationId = localStorage.getItem("alpha-conversation") || "";
 let conversation = null;
 let conversationSignature = "";
+let contextDirty = false;
+let contextSignature = "";
+let contextRevision = 0;
 const draftKey = (id) => `alpha-draft:${id || "independent"}`;
 function saveDraft() {
   localStorage.setItem(draftKey(conversationId), $("prompt").value);
@@ -31,10 +34,19 @@ function inputMode() {
 }
 function selectConversation(id) {
   saveDraft();
+  localStorage.setItem(
+    `alpha-note-draft:${conversationId}`,
+    $("memory-content").value,
+  );
   conversationId = id;
+  $("memory-content").value =
+    localStorage.getItem(`alpha-note-draft:${id}`) || "";
   localStorage.setItem("alpha-conversation", id);
   conversation = null;
   conversationSignature = "";
+  contextSignature = "";
+  contextDirty = false;
+  contextRevision++;
   $("input-mode").value = id ? "followup" : "new";
   $("prompt").value = localStorage.getItem(draftKey(id)) || "";
   selected = "";
@@ -779,6 +791,7 @@ async function refreshConversations() {
   show("conversation-panel", true);
   set("conversation-title", data.title);
   set("conversation-workspace", data.workspace_notice);
+  renderContext(data);
   set(
     "conversation-ancestry",
     data.parent
@@ -833,10 +846,16 @@ async function refreshConversations() {
 }
 
 async function conversationAction(action, body, id = conversationId) {
+  const submittedRevision = contextRevision;
   try {
     const data = await api(`conversations/${id}/${action}`, body);
     if (id !== conversationId) return;
     set("conversation-error", "");
+    if (action === "context" && submittedRevision === contextRevision) {
+      contextDirty = false;
+      contextSignature = "";
+      localStorage.removeItem(`alpha-context-draft:${id}`);
+    }
     if (action === "branch") selectConversation(data.conversation.id);
     if (action === "apply" && data.conversation.tasks.length)
       choose(data.conversation.tasks.at(-1).id);
@@ -845,6 +864,100 @@ async function conversationAction(action, body, id = conversationId) {
     if (id === conversationId) set("conversation-error", error.message);
   }
 }
+
+function renderContext(data) {
+  let config = data.context;
+  if (!config) return;
+  const key = json([data.id, config, data.project_notes]);
+  if (key !== contextSignature && !contextDirty) {
+    const draft = localStorage.getItem(`alpha-context-draft:${data.id}`);
+    if (draft) {
+      try {
+        config = JSON.parse(draft);
+        contextDirty = true;
+      } catch {
+        localStorage.removeItem(`alpha-context-draft:${data.id}`);
+      }
+    }
+    contextSignature = key;
+    $("context-enabled").checked = config.enabled;
+    $("context-budget").value = config.budget_tokens;
+    $("context-constraints").value = config.constraints;
+    $("project-notes").replaceChildren(
+      ...(data.project_notes || []).map((note) => {
+        const section = document.createElement("section");
+        const text = document.createElement("p");
+        text.textContent = note.entry.content;
+        const label = document.createElement("label");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.dataset.memoryId = note.id;
+        checkbox.checked = config.memory_ids.includes(note.id);
+        checkbox.addEventListener("change", dirtyContext);
+        label.append(checkbox, " Include in future requests (save settings)");
+        const remove = document.createElement("button");
+        remove.textContent = "Remove project note";
+        remove.addEventListener("click", () =>
+          conversationAction("remove-memory", { id: note.id }, data.id),
+        );
+        section.append(text, label, remove);
+        return section;
+      }),
+    );
+  }
+  set(
+    "context-settings-note",
+    contextDirty
+      ? "Unsaved context choices. Save before Apply."
+      : `Profile ${data.profile_id} · ${config.enabled ? "bounded context enabled" : "ordinary history; bounded context off"}. Counting happens before each generation.`,
+  );
+  set("memory-error", data.memory_error || "");
+  const report = data.context_report;
+  const last = report?.requests?.at(-1);
+  set(
+    "context-status",
+    last
+      ? `${last.status} · input ${last.input_tokens ?? "unknown"} + output reserve ${last.output_reserved} + margin ${last.margin_tokens} / ${last.budget_tokens}. ${report.summary ? `Extractive compaction covers ${report.sources.length} completed tasks.` : "No compaction."} ${last.error || "Preflight count; actual usage is recorded separately."}`
+      : "No bounded request recorded. Saving settings or notes does not invoke the model.",
+  );
+  set("context-report", report ? json(report) : "No context evidence yet.");
+}
+
+function dirtyContext() {
+  contextRevision++;
+  contextDirty = true;
+  localStorage.setItem(
+    `alpha-context-draft:${conversationId}`,
+    JSON.stringify(contextForm()),
+  );
+  set("context-settings-note", "Unsaved context choices. Save before Apply.");
+}
+function contextForm() {
+  return {
+    enabled: $("context-enabled").checked,
+    budget_tokens: Number($("context-budget").value),
+    constraints: $("context-constraints").value,
+    memory_ids: [...$("project-notes").querySelectorAll("input:checked")].map(
+      (input) => input.dataset.memoryId,
+    ),
+  };
+}
+for (const id of ["context-enabled", "context-budget", "context-constraints"]) {
+  $(id).addEventListener("input", dirtyContext);
+}
+$("save-context").addEventListener("click", () =>
+  conversationAction("context", {
+    enabled: $("context-enabled").checked,
+    budget_tokens: Number($("context-budget").value),
+    constraints: $("context-constraints").value,
+    memory_ids: [...$("project-notes").querySelectorAll("input:checked")].map(
+      (input) => input.dataset.memoryId,
+    ),
+  }),
+);
+$("save-memory").addEventListener("click", () =>
+  conversationAction("save-memory", { content: $("memory-content").value }),
+);
 
 async function queueConversationInput() {
   const id = conversationId;
