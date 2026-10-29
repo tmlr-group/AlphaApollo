@@ -358,8 +358,37 @@ pre {
   margin: 14px 0 0;
 }
 #answer {
-  font: 18px/1.7 inherit;
+  font-size: 16px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   min-height: 36px;
+}
+#answer pre {
+  background: #f3f6f1;
+  border-radius: 6px;
+  padding: 12px;
+}
+#answer h4 {
+  margin: 12px 0 4px;
+}
+#output-scroll {
+  max-height: 65vh;
+  overflow: auto;
+  overflow-anchor: none;
+  padding: 4px;
+  margin-top: 12px;
+}
+#output-scroll:focus-visible {
+  outline: 3px solid #d69430;
+  outline-offset: 2px;
+}
+#jump-latest {
+  margin-top: 10px;
+  width: 100%;
+}
+#context-summary {
+  font-size: 12px;
 }
 .answer-card {
   border-top: 3px solid #679876;
@@ -443,6 +472,9 @@ th {
   background: #f4f7f1;
 }
 #submission-error,
+#control-error:not(:empty),
+#conversation-error:not(:empty),
+#memory-error:not(:empty),
 #task-notice:not(:empty) {
   background: #fff0df;
   color: #7d4424;
@@ -605,6 +637,11 @@ footer {
 .tool-card summary {
   cursor: pointer;
   font-weight: 600;
+}
+.tool-card[data-state="failed"],
+.tool-card[data-state="rejected"],
+.tool-card[data-state="denied"] {
+  border-left: 4px solid #a24b2c;
 }
 .tool-card pre {
   max-height: 18rem;

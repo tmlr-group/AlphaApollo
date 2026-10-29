@@ -27,6 +27,7 @@ if (
     "conversations",
     "conversations-retained",
     "context",
+    "daily",
   ].includes(mode)
 )
   throw new Error("Unknown acceptance mode");
@@ -41,7 +42,8 @@ const plan =
   controlMode ||
   resumeMode ||
   conversationMode ||
-  mode === "context"
+  mode === "context" ||
+  mode === "daily"
     ? JSON.parse(await readFile(planFile, "utf8"))
     : null;
 async function fixtureSnapshot() {
@@ -59,7 +61,21 @@ const context = await browser.newContext({
   ...(plan?.storage_state ? { storageState: plan.storage_state } : {}),
 });
 context.setDefaultTimeout(15000);
-const watchdog = setTimeout(() => browser.close(), 180000);
+if (
+  mode === "daily" &&
+  (!Array.isArray(plan.steps) ||
+    plan.steps.length > 20 ||
+    !Number.isFinite(plan.duration_s || 0) ||
+    (plan.duration_s || 0) < 0 ||
+    (plan.duration_s || 0) > 1200)
+)
+  throw new Error(
+    "Daily plan must contain at most 20 steps and last at most 1200 seconds.",
+  );
+const watchdog = setTimeout(
+  () => browser.close(),
+  mode === "daily" ? ((plan.duration_s || 0) + 180) * 1000 : 180000,
+);
 let page = await context.newPage();
 const errors = [];
 const networkFailures = [],
@@ -103,6 +119,179 @@ const report = {
   browser: browser.version(),
   started: new Date().toISOString(),
 };
+
+// The plan contains user questions and independent acceptance expectations.
+// Tool requests still come only from the live model and the existing runtime.
+async function dailyJourney() {
+  const started = Date.now();
+  const attempts = new Map();
+  for (const [index, step] of plan.steps.entries()) {
+    const count = (attempts.get(step.scenario) || 0) + 1;
+    if (count > 3) throw new Error("At most three attempts per scenario");
+    attempts.set(step.scenario, count);
+    const scheduled =
+      started +
+      ((plan.duration_s || 0) * 1000 * index) /
+        Math.max(1, plan.steps.length - 1);
+    while (Date.now() < scheduled) {
+      // Exercise navigation and persistence during an attended, finite session.
+      await page.locator("#prompt").fill(`Unsent daily-use draft ${index}`);
+      await page.reload();
+      await expect(page.locator("#prompt")).toHaveValue(
+        `Unsent daily-use draft ${index}`,
+      );
+      await expect(page.locator("#connection")).toContainText("Connected");
+      await page.waitForTimeout(
+        Math.min(10000, Math.max(0, scheduled - Date.now())),
+      );
+    }
+    await page.locator("#new-task").click();
+    await page.locator("#profile").selectOption(step.profile_id);
+    await page.locator("#prompt").fill(step.prompt);
+    const acknowledged = page.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" && r.url().endsWith("/api/v1/tasks"),
+    );
+    await page.locator("#prompt").press("Control+Enter");
+    const receipt = await (await acknowledged).json();
+    if (!receipt.task) throw new Error(JSON.stringify(receipt));
+    const id = receipt.task.id;
+    const scenario = {
+      name: step.scenario,
+      attempt: count,
+      id,
+      prompt: step.prompt,
+      started: Date.now(),
+      decisions: [],
+    };
+    report.scenarios.push(scenario);
+    await expect(page.locator("#task-id")).toHaveText(id);
+    let reloaded = false,
+      stopped = false;
+    const deadline = Date.now() + 90000;
+    while (Date.now() < deadline) {
+      const status = await page.locator("#task-status").textContent();
+      if (["completed", "failed", "stopped", "interrupted"].includes(status))
+        break;
+      const text = await page.locator("#live-activity").innerText();
+      if (step.reload && !reloaded && text.includes("partial")) {
+        scenario.before_reload = text;
+        await page.screenshot({
+          path: join(destination, `${index}-running.png`),
+          fullPage: true,
+        });
+        await page.reload();
+        await expect(page.locator("#task-id")).toHaveText(id);
+        reloaded = true;
+      }
+      if (step.stop && !stopped && /partial/.test(text) && text.length > 80) {
+        scenario.partial = text;
+        await page.locator("#stop-task").focus();
+        await page.locator("#stop-task").press("Enter");
+        stopped = true;
+      }
+      const decision = page
+        .getByRole("button", {
+          name:
+            step.decision === "deny" ? "Deny this action" : "Allow this action",
+        })
+        .first();
+      if (
+        step.decision &&
+        (await decision.isVisible()) &&
+        (await decision.isEnabled())
+      ) {
+        const operation = await decision
+          .locator("..")
+          .getAttribute("data-operation");
+        if (!scenario.decisions.includes(operation)) {
+          await page.screenshot({
+            path: join(
+              destination,
+              `${index}-permission-${scenario.decisions.length}.png`,
+            ),
+            fullPage: true,
+          });
+          await decision.focus();
+          await decision.press("Enter");
+          scenario.decisions.push(operation);
+        }
+      }
+      await page.waitForTimeout(80);
+    }
+    const task = await page.evaluate(
+      async (taskId) =>
+        (await (await fetch(`/api/v1/tasks/${taskId}`)).json()).task,
+      id,
+    );
+    report.tasks.push(task);
+    const answer = task.evidence.outputs.map((o) => o.text).join("\n");
+    const calls = task.evidence.trajectory
+      .flatMap((t) => t.tools)
+      .filter((c) => c.attempted && c.status === "completed");
+    scenario.status = task.status;
+    scenario.answer = answer;
+    scenario.reloaded = reloaded;
+    scenario.passed =
+      task.status === (step.stop ? "stopped" : "completed") &&
+      (!step.expected || answer.includes(step.expected)) &&
+      (!step.path || answer.includes(step.path)) &&
+      (step.tools || []).every((name) => calls.some((c) => c.name === name)) &&
+      (!step.decision ||
+        task.operations.some(
+          (o) =>
+            o.state === (step.decision === "deny" ? "denied" : "completed"),
+        )) &&
+      (!step.reload || reloaded);
+    scenario.finished = Date.now();
+    for (const summary of await page.locator(".tool-card > summary").all()) {
+      await summary.focus();
+      await summary.press("Enter");
+    }
+    await page.locator(".task-heading").evaluate((e) => e.scrollIntoView());
+    await page.screenshot({
+      path: join(destination, `${index}-desktop.png`),
+      fullPage: true,
+    });
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await page.screenshot({
+      path: join(destination, `${index}-laptop.png`),
+      fullPage: true,
+    });
+    if (
+      await page.evaluate(
+        () => document.documentElement.scrollWidth > innerWidth,
+      )
+    )
+      throw new Error("Laptop horizontal overflow");
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    if (
+      ["accepted", "running", "stop_requested", "stopping"].includes(
+        task.status,
+      )
+    )
+      throw new Error(
+        "Task did not settle; stop dispatch and preserve evidence",
+      );
+    if (
+      task.status === "completed" &&
+      (await page.locator("#compare-button").isEnabled())
+    ) {
+      await page.locator("#compare-button").click();
+      await expect(page.locator("#comparison")).toContainText("Record");
+      await page.screenshot({
+        path: join(destination, `${index}-comparison.png`),
+        fullPage: true,
+      });
+    }
+  }
+  report.elapsed_s = (Date.now() - started) / 1000;
+  report.passed = report.scenarios.every((s) => s.passed) && !errors.length;
+  if (!report.passed)
+    throw new Error(
+      "Daily acceptance has failed scenarios; inspect the retained report.",
+    );
+}
 async function ordinaryJourney() {
   await page.screenshot({
     path: join(destination, "history-desktop.png"),
@@ -688,12 +877,13 @@ async function contextJourney() {
   if (plan.csv) {
     await create("CSV analysis fixture");
     await send(
-      "Use read once on measurements.csv with offset 0. Quote its contents.",
+      "Use read once on measurements.csv with offset 1. Quote its contents.",
       plan.csv.first_value,
       "followup",
     );
     const answer = await send(
-      "Use calculate to add the two values in the earlier measurements.csv read. Report the sum and its file path.",
+      plan.csv.prompt ||
+        "Use calculate to add the two values in the earlier measurements.csv read. Report the sum and its file path.",
       plan.csv.sum,
       "followup",
     );
@@ -909,6 +1099,7 @@ try {
     if (!report.passed)
       throw new Error("Recovery journey failed; evidence retained");
   } else if (mode === "context") await contextJourney();
+  else if (mode === "daily") await dailyJourney();
   else await ordinaryJourney();
 } catch (error) {
   report.failure = String(error);
