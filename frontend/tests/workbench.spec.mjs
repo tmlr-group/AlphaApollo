@@ -92,6 +92,44 @@ test("stop hides pending decisions and rejects delayed pre-stop snapshots", asyn
 });
 
 const root = new URL("../../alphaapollo/workbench/web/", import.meta.url);
+
+test("approved test failure stays visible beside a false model success claim", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  const task = {
+    ...structuredClone(completed),
+    id: "test-failure",
+    status: "running",
+    events: [{ seq: 1, state: "running" }],
+    operations: [
+      {
+        id: "c".repeat(64),
+        state: "pending",
+        proposal: {
+          tool: "run_tests",
+          arguments: { command: "project_tests" },
+          revisions: {},
+        },
+      },
+    ],
+  };
+  task.evidence.outputs[0].text = "All tests passed.";
+  state.tasks.push(task);
+  await page.goto("http://127.0.0.1:49991/#test-failure");
+  const allow = page.getByRole("button", { name: "Allow this action" });
+  await allow.focus();
+  await allow.press("Enter");
+  await expect(page.locator("#operations")).toContainText("run_tests · failed");
+  await expect(page.locator("#operations")).toContainText(
+    "Controlled test failure",
+  );
+  await expect(page.locator("#task-title")).toBeFocused();
+  await expect(
+    page.getByText("All tests passed.", { exact: true }).first(),
+  ).toBeVisible();
+});
 const settings = {
   model: "fixture-model",
   sampling: { max_tokens: 128 },
@@ -169,7 +207,7 @@ async function fixture(context) {
       const task = tasks.find((t) => t.id === url.pathname.split("/")[4]);
       const decision = route.request().postDataJSON();
       const operation = task.operations.find((o) => o.id === decision.id);
-      operation.state = decision.decision === "allow" ? "completed" : "denied";
+      operation.state = decision.decision === "allow" ? "failed" : "denied";
       operation.result = {
         exit_code: decision.decision === "allow" ? 1 : null,
         stderr: "Controlled test failure; no model claim overrides this.",

@@ -144,7 +144,7 @@ second profile `text`. Add `stop_profile: text` and `edit_profile: scoped` to th
 standalone acceptance plan and choose driver mode `control`. This avoids asking
 a tool-oriented system prompt to behave like a text-only generator. No fake
 provider is used by either profile. Inspect `browser-report.json`, each task's
-`progress.jsonl`, `operations/`, `stopped.json`, `request.json`, `worker.log` and
+`progress.json`/`progress.jsonl`, `operations/`, `stopped.json`, `request.json`, `worker.log` and
 `run/{local-run.json,workflow_results.jsonl,trajectories.jsonl}` where present.
 
 ```bash
@@ -168,5 +168,96 @@ the application/worker must import from the installed wheel.
 
 ## Validation results
 
-See the sanitized results table added after the bounded real trials. Raw machine
-identity, model manifests, browser logs and task evidence stay outside Git.
+Measured on 2026-10-30 HKT: Mac mini Mac16,10, Apple M4, 16 GiB, macOS 26.5.2,
+native arm64 Python 3.14.6. llama.cpp `b11960 / 8642541b2` reported Apple M4 and
+25/25 layers offloaded. Model SHA-256 is
+`74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db`.
+Process-to-readiness was 0.784 seconds; filesystem cache was not cold.
+
+| Acceptance | Status and evidence |
+| --- | --- |
+| Task 20 / A | Complete for supported client scope. Actual streaming text was stopped; final-candidate next task returned `17` for `8 + 9` on the same service |
+| B | Complete with a controlled fixture: actual approved `run_tests`, TERM-ignoring child, cancellation receipt with exit 130 and actual signal return code, child dead/zombie; not model capability evidence |
+| C | **Incomplete**: three source edit/test journeys failed before an authorized effect |
+| D | **Live gate incomplete**: three denial journeys never reached a valid edit proposal. Deterministic GUI/backend denial verifies unchanged files and no spawn |
+| E/F/G | Complete deterministic coverage: changed arguments/revisions, path/symlink escape, disallowed command, bypass, duplicate decisions, completion/Stop race, invalid receipts and storage failure |
+| H | **Incomplete**: one clean-wheel model journey repeated the multiple-tool-call failure |
+| Task 24B overall | **Partial**: engineering/containment tests pass; the real sequential edit/test capability is not established |
+
+Final application candidate: `74508f17dc608148d6db45019a7bdab8444ee0ff`.
+Subsequent changes are documentation and an additional browser regression test;
+application assets/settings did not change. Final assets SHA-256:
+`0748e671db9029396ddfe469ffda0dd5ddd4a9d4198ff4346547943f2bff1927`.
+
+| Check | Actual result |
+| --- | --- |
+| `python scripts/check_dev.py` | 376 passed, 28.69s pytest / **29.71s total**, lint/format/CLI/import/resources/fake workflow/pip check passed |
+| `pnpm --dir frontend run check` and `run build` | Passed; browser-native assets |
+| `pnpm --dir frontend test` | **10 passed in 12.9s**, actual Chrome with controlled API fixtures |
+| `python scripts/check_wheel.py --web --live ...` | Passed, new GUI/base-only environments, real local answer `5`, package origins under wheel site-packages |
+| Actual wheel GUI, text profile | Passed: `6 + 7 → 13`, 43 prompt / 3 completion tokens, 0.615s task wall time |
+| Actual wheel GUI, scoped profile | Failed model gate; valid Apollo completion reporting parser rejection, no side effect |
+
+Wheel: `alphaapollo-3.1.0.dev0-py3-none-any.whl`, SHA-256
+`b4c8d5418953a41be2dc1fe33d237a97e69f0d5a46b4b137ec7fcb55ddd60ad1`.
+It was built from the clean candidate above. Base-only imports and CLI help pass
+without OpenAI, Torch or Node. No hosted model, fake response or direct server
+probe is counted as real inference. Full training/robotics/CPU suites were not run.
+
+Every live attempt is retained, including failures:
+
+1. `browser-1`, candidate `bc2d3185`: the scoped model called `run_tests` instead
+   of generating requested text. It waited for approval. The driver also found
+   an operations-artifact refresh bug. No action was approved; GUI Stop settled
+   the pending task. The refresh bug was fixed and regression-tested.
+2. `browser-2`, `9b9f1d08`: text-profile Stop passed. Both edit/denial attempts
+   tried editing README before reading; backend policy rejected them.
+3. `browser-3`, `ac233385`: text Stop passed. After a read-first prompt correction,
+   both tool journeys generated read/edit/test together in one response. Strict
+   parsing rejected all calls. No tool was executed.
+4. `browser-4`, final candidate: reduced read arguments and requested native
+   `parallel_tool_calls=false`. Both journeys still produced three calls at once.
+   The model reported: “The tool execution has been rejected due to the fact
+   that it accepts exactly one tool call.” Contract/permissions were not weakened.
+5. `browser-wheel-text` succeeded; `browser-wheel-actions` reproduced the same
+   rejected three-call response. The requested patch/test was never applied.
+6. `final-stop-recovery.json`, final application candidate: partial actual text,
+   confirmed client Stop, then successful `17`. Server logs observed cancellation
+   of task 790 followed by slot release/idle; a later `/slots` snapshot reported
+   all four slots idle. These observations do not establish per-request GPU
+   termination, so the application still reports backend outcome unknown.
+
+All scoped fixture settings and immutable test hashes remained unchanged. No
+transport/runner failure occurred in the settled final trials. The initial driver
+timeout is retained separately from model failures. No browser console/network
+failure was recorded. Desktop and 1,024px laptop viewport screenshots were visually
+inspected, with no horizontal overflow; narrow 390px captures were also retained.
+Chrome full-page stitched captures repeated some viewport content, so separate
+viewport captures were used for visual review. Keyboard decisions, focus, literal
+diff rendering, composer preservation and a false model-success claim beside a
+failed test receipt were verified by controlled browser tests, not claimed as
+successful live agent actions.
+
+The live window was approximately 15 minutes, including UI waits and intervening
+development, below the 45-minute cap. There were at most three edit/denial attempts
+in the source checkout and one installed-wheel edit attempt; no larger model or
+alternate provider was tried. Missing cancelled-response usage remains unknown.
+Tiny-model output quality prevents completing C/D/H; a larger/new model requires
+the user's explicit choice, not a silent fallback.
+
+Raw evidence is under the machine-local `alphaapollo-local/evidence/stop-permissions-20261030`
+cache directory, including `summary.json`, all `browser-*` reports/screenshots,
+`tasks-1` through `tasks-4`, `final-stop-recovery.json`, server logs/manifests,
+`post-run-slots.json`, fast/frontend logs, `wheel-manifest.json` and
+`wheel-location.txt`. The latter points to the external disposable wheel tree.
+These paths and raw machine provenance are not tracked. Task-owned GUIs were
+stopped. Model-server cleanup was rejected twice by automatic approval review,
+which did not accept the startup ownership evidence; explicit confirmation was
+requested. `services-status.json` records the remaining loopback server and
+closed GUI ports. No unrelated service was stopped.
+
+Bundle 3 should consume existing operation IDs and settled/uncertain receipts,
+preserve applied effects, and require reconciliation before any retry. It should
+not presume the tiny model has completed Task 24's agentic gate. Resolving that
+capability gap is an explicit prerequisite for claiming end-to-end recovery of
+an approved edit/test workflow.
