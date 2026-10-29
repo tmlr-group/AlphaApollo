@@ -690,7 +690,7 @@ async function contextJourney() {
       .locator("#conversation-select")
       .selectOption(plan.source_conversation);
     await expect(page.locator("#conversation-title")).toHaveText(
-      "Context research fixture",
+      plan.source_title || "Context research fixture",
     );
     await page.locator("#branch-boundary").selectOption(plan.source_task);
     await page.locator("#conversation-name").fill("Recovered context");
@@ -735,6 +735,10 @@ async function contextJourney() {
     ),
   ).toBe(true);
   await page.setViewportSize({ width: 1440, height: 1000 });
+  if (plan.context_only) {
+    report.passed = errors.length === 0;
+    return;
+  }
   await create("Approved memory fixture");
   await page.locator("#memory-content").fill(plan.memory);
   await page.locator("#save-memory").click();
