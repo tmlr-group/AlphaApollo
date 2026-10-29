@@ -237,6 +237,77 @@ def test_output_budget_and_timeout_stop_owned_process():
                 path.unlink(missing_ok=True)
 
 
+def test_stop_approved_scoped_process_preserves_failed_receipt(tmp_path):
+    import subprocess
+
+    root = tmp_path.resolve() / "workspace"
+    root.mkdir()
+    folder = tmp_path.resolve() / "task"
+    folder.mkdir()
+    marker = folder / "child.pid"
+    script = (
+        "import os, signal, time\n"
+        "deadline = time.monotonic() + 6\n"
+        'print("slow fixture started", flush=True)\n'
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        " signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f" open({str(marker)!r}, 'w').write(str(os.getpid()))\n"
+        "while time.monotonic() < deadline: time.sleep(.01)\n"
+    )
+    contents = {"settings.json": '{"multiplier": 1}\n', "test_project.py": script}
+    for name, body in contents.items():
+        (root / name).write_text(body)
+    revisions = {name: hashlib.sha256(body.encode()).hexdigest() for name, body in contents.items()}
+    control = TaskControl(folder, time.monotonic() + 10)
+    executor = ScopedWorkspaceExecutor(
+        str(root), revisions, "settings.json", "test_project.py", control
+    )
+    request = ToolRequest("slow-test", "run_tests", {"command": "project_tests"})
+    responder = decide(control)
+
+    def cancel():
+        end = time.monotonic() + 3
+        while not marker.exists() and time.monotonic() < end:
+            time.sleep(0.01)
+        control.cancel()
+
+    canceller = threading.Thread(target=cancel)
+    try:
+        assert executor.preflight(request, CONTEXT) is None
+        responder.join(timeout=4)
+        assert operation_views(folder)[0]["state"] == "approved"
+        assert not marker.exists()
+        canceller.start()
+        start = time.monotonic()
+        with pytest.raises(StopRequested):
+            executor.execute(request, CONTEXT)
+        assert time.monotonic() - start < 3
+        canceller.join(timeout=4)
+        record = operation_views(folder)[0]
+        assert record["state"] == "failed"
+        result = record["result"]
+        assert result["cancelled"] and not result["timed_out"]
+        assert result["exit_code"] == 130
+        assert result["process_returncode"] in {-signal.SIGTERM, -signal.SIGKILL}
+        assert "slow fixture started" in result["stdout"]
+        assert not control.cleanup_errors
+        status = subprocess.run(
+            ["/bin/ps", "-o", "stat=", "-p", marker.read_text()],
+            capture_output=True,
+            text=True,
+            timeout=1,
+        )
+        assert status.returncode in {0, 1} and not status.stderr
+        assert not status.stdout.strip() or status.stdout.strip().startswith("Z")
+    finally:
+        control.cancel()
+        responder.join(timeout=4)
+        if canceller.ident is not None:
+            canceller.join(timeout=4)
+        executor.close()
+
+
 def test_already_stopped_does_not_spawn(monkeypatch):
     control = RunControl()
     control.cancel()

@@ -20,6 +20,7 @@ if (
     "tools-wheel",
     "control",
     "control-wheel",
+    "control-actions",
   ].includes(mode)
 )
   throw new Error("Unknown acceptance mode");
@@ -97,7 +98,9 @@ try {
   const scenarios = controlMode
     ? mode === "control-wheel"
       ? ["approve"]
-      : ["stop", "deny", "approve"]
+      : mode === "control-actions"
+        ? ["deny", "approve"]
+        : ["stop", "deny", "approve"]
     : toolMode
       ? mode === "tools-wheel"
         ? ["calculation"]

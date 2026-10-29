@@ -11,7 +11,7 @@ import os
 import sys
 import tempfile
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from alphaapollo.common.execution.sandbox._podman.runner import streaming_runner
@@ -21,7 +21,20 @@ from .readonly import READ_ONLY_SPECS, ReadOnlyWorkspaceExecutor, _read_register
 from .registry import ToolCatalog
 
 SCOPED_SPECS = (
-    *READ_ONLY_SPECS,
+    *(
+        replace(
+            spec,
+            parameters={
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+        )
+        if spec.tool_id == "read"
+        else spec
+        for spec in READ_ONLY_SPECS
+    ),
     ToolSpec(
         tool_id="edit",
         description="Propose an exact replacement in the registered settings JSON. "

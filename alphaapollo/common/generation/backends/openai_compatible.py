@@ -323,6 +323,14 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             if request.tool_choice is not None:
                 kwargs["tool_choice"] = request.tool_choice
         kwargs.update(request.provider_options)
+        if (
+            self._local_profile
+            and self._local_profile.get("mode") == "scoped_tools"
+            and request.tools
+        ):
+            # The selected runtime admits one tool per turn. llama.cpp supports
+            # this request option; parsing/policy still reject multiple calls.
+            kwargs["parallel_tool_calls"] = False
         # ``request.routing_key`` is deliberately NOT sent, and specifically not as
         # the ``X-Request-Id`` header. Measured against vLLM 0.19.1 (qwen3.5-27b,
         # 2026-08-16): the server does adopt that header -- the completion returns as
@@ -415,6 +423,11 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             backend_metadata={
                 "response_id": getattr(raw, "id", None),
                 "model": getattr(raw, "model", None),
+                **(
+                    {"parallel_tool_calls_requested": False}
+                    if "parallel_tool_calls" in kwargs
+                    else {}
+                ),
                 **({"stream_timing": raw.stream_timing} if self._stream else {}),
             },
             prompt_token_ids=prompt_ids,
