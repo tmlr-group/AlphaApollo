@@ -185,7 +185,7 @@ try {
         } else {
           const deadline = Date.now() + 45000;
           while (Date.now() < deadline) {
-            const status = await page.locator("#task-status").innerText();
+            const status = await page.locator("#task-status").textContent();
             if (
               ["completed", "failed", "stopped", "interrupted"].includes(status)
             )
