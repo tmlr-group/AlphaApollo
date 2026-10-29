@@ -56,6 +56,10 @@ for a new conversation. This is conservative across application upgrades.
 - **Independent task:** existing standalone execution.
 - **Conversation input:** persist a follow-up, then click **Apply pending input**
   after the active worker settles. One not-yet-applied input per conversation.
+- **Answer from history:** explicitly request one fresh answer with no additional
+  tools. Apollo omits tool schemas and rejects native or legacy tool actions; a
+  natural-language instruction alone is not enforcement. Ordinary follow-up
+  retains its current read-only tools.
 - **Steer:** persist the instruction and request Stop for this conversation's active
   task. After confirmed settlement, explicitly Apply a new attempt. Its prompt
   retains the original goal and adds the new instruction; it uses the last completed

@@ -24,6 +24,10 @@ class RunControl(CancellationToken):
         """Committed conversation prefix; the runtime appends its new user input."""
         return None
 
+    def history_answer_only(self):
+        """Explicitly restrict a history answer to one generation and no tools."""
+        return False
+
     def commit_turn(self, turn, messages):
         """Optional durable boundary. Failure must prevent another dispatch."""
 

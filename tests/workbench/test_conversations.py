@@ -82,7 +82,10 @@ def conversation(service, request, monkeypatch):
     return store, raw, observed
 
 
-def test_followup_uses_exact_committed_tool_context_and_new_user_once(conversation, monkeypatch):
+@pytest.mark.parametrize("answer_only", [False, True])
+def test_followup_uses_exact_committed_tool_context_and_new_user_once(
+    conversation, monkeypatch, answer_only
+):
     store, raw, observed = conversation
     saved = completed_history(store.service.state / "first")
     assert saved["messages"][-1]["role"] == "assistant"
@@ -113,6 +116,7 @@ def test_followup_uses_exact_committed_tool_context_and_new_user_once(conversati
     recipe["output"]["directory"] = str(folder / "run")
     control = TaskControl(folder, time.monotonic() + 30)
     control.history = validate_history(store.service.state, saved, recipe)
+    control.answer_from_history = answer_only
     run_workflow(
         parse_run_config(recipe),
         inputs=[WorkflowInput("followup", "Repeat that token only")],
@@ -121,8 +125,23 @@ def test_followup_uses_exact_committed_tool_context_and_new_user_once(conversati
     assert list(received[0].messages) == saved["messages"] + [
         {"role": "user", "content": "Repeat that token only"}
     ]
-    assert received[0].tools  # Ordinary follow-up retains current read-only grants.
+    assert bool(received[0].tools) is not answer_only
     assert len(received) == 1 and len(observed) == 3  # No old read replay.
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "<python_code>print(1)</python_code>",
+        {"tool_calls": [{"id": "x", "function": {"name": "read", "arguments": "{}"}}]},
+    ],
+)
+def test_history_answer_refuses_tool_ingress(conversation, action):
+    store, _, _ = conversation
+    control = TaskControl(store.service.state, time.monotonic() + 30)
+    control.answer_from_history = True
+    with pytest.raises(ValueError, match="no new tool"):
+        control.validate_action(action)
 
 
 def queue(store, identity="a", message="next", mode="followup"):

@@ -533,12 +533,17 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 ):
                     raise ValueError("Conversation system context differs from current policy")
                 slots[0].messages = [dict(m) for m in (*prefix, initial_messages[-1])]
+                history_answer_only = self._execution_control.history_answer_only()
+            else:
+                history_answer_only = False
             if answer_only:
                 if len(slots) != 1 or self._max_turns < 2:
                     raise ValueError(
                         "Answer continuation requires one slot and remaining turn budget"
                     )
                 slots[0].messages = [dict(message) for message in _normalize_messages(continuation)]
+
+            answer_only = answer_only or history_answer_only
 
             for _ in range(1 if answer_only else self._max_turns):
                 active_mask = [slot.active for slot in slots]

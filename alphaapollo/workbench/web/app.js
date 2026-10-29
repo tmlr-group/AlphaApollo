@@ -810,7 +810,7 @@ async function refreshConversations() {
       const section = document.createElement("section");
       section.dataset.inputId = item.id;
       const text = document.createElement("p");
-      text.textContent = `${item.state} · ${item.mode === "steer" ? "Stop / new attempt" : "Follow-up"} · ${item.prompt}`;
+      text.textContent = `${item.state} · ${item.mode === "steer" ? "Stop / new attempt" : item.mode === "answer" ? "Answer from history / no tools" : "Follow-up"} · ${item.prompt}`;
       section.append(text);
       if (item.state === "queued") {
         for (const action of ["apply", "remove"]) {

@@ -65,6 +65,7 @@ def main():
                 control.history = validate_history(
                     folder.parent, conversation["source"], request["recipe"]
                 )
+            control.answer_from_history = conversation["mode"] == "answer"
             bound_history(control.history or [], request["prompt"])
         profile["dispatch_deadline"] = deadline
         control.check()

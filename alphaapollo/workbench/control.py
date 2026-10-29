@@ -28,16 +28,20 @@ class TaskControl(RunControl):
         self.boundary_binding = None
         self.resume = None
         self.history = None
+        self.answer_from_history = False
 
     def history_messages(self):
         return self.history
+
+    def history_answer_only(self):
+        return self.answer_from_history
 
     def continuation_messages(self):
         return self.resume["messages"] if self.resume else None
 
     def validate_action(self, action):
         super().validate_action(action)
-        if self.resume:
+        if self.resume or self.answer_from_history:
             from alphaapollo.common.environment.default.projection import normalize
 
             if normalize(action) is not None:

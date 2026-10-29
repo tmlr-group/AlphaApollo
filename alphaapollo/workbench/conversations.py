@@ -110,7 +110,7 @@ class Conversations:
                     or not isinstance(i.get("id"), str)
                     or not ID.fullmatch(i["id"])
                     or i.get("state") not in {"queued", "removed"}
-                    or i.get("mode") not in {"followup", "steer"}
+                    or i.get("mode") not in {"followup", "answer", "steer"}
                     or not isinstance(i.get("prompt"), str)
                     for i in record["inputs"]
                 )
@@ -270,10 +270,11 @@ class Conversations:
             or not body["prompt"].strip()
             or len(body["prompt"]) > 4000
             or not isinstance(body["mode"], str)
-            or body["mode"] not in {"followup", "steer"}
+            or body["mode"] not in {"followup", "answer", "steer"}
         ):
             raise RequestError(
-                "input_invalid", "Use a short input, safe identity and followup or steer mode."
+                "input_invalid",
+                "Use a short input, safe identity and followup, answer or steer mode.",
             )
         prior = next((i for i in record["inputs"] if i["id"] == body["id"]), None)
         if prior:
@@ -291,6 +292,10 @@ class Conversations:
             return
         ids = self.tasks(record)
         head = ids[-1] if ids else None
+        if body["mode"] == "answer" and not head:
+            raise RequestError(
+                "history_required", "Complete an answer before answering from its history."
+            )
         if body["head"] != head:
             raise RequestError(
                 "stale_conversation",
@@ -457,6 +462,9 @@ class Conversations:
             "mode": item["mode"],
             "source": source,
             "binding": identity,
+            "limits": {"fresh_turns": 1, "additional_tools": 0}
+            if item["mode"] == "answer"
+            else None,
         }
         item["source"] = source
         self.save(record)

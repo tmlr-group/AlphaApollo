@@ -488,9 +488,10 @@ async function conversationJourney() {
     await expect(page.locator("#conversation-title")).toHaveText(name);
     return (await getConversation()).id;
   }
-  async function send(prompt, expected) {
+  async function send(prompt, expected, inputMode = "followup") {
     const before = (await getConversation()).tasks.length;
     await page.locator("#prompt").fill(prompt);
+    await page.locator("#input-mode").selectOption(inputMode);
     await page.locator("#submit").click();
     const apply = page.getByRole("button", {
       name: "Apply pending input",
@@ -550,6 +551,7 @@ async function conversationJourney() {
     const fork = await send(
       "Without using tools, write Branch: followed by the release token from the earlier read.",
       plan.expected,
+      "answer",
     );
     await page.locator("#conversation-select").selectOption(parent);
     await expect(page.locator("#conversation-title")).toHaveText(
@@ -559,6 +561,7 @@ async function conversationJourney() {
     const follow = await send(
       "Without using tools, write Parent: followed by the release token from the earlier read.",
       plan.expected,
+      "answer",
     );
     expect(fork.evidence.outputs[0].text).not.toEqual(
       follow.evidence.outputs[0].text,
