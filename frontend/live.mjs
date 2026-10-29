@@ -684,8 +684,8 @@ async function contextJourney() {
   }
   const constraints = "Reply in English. Cite file paths.";
   await create("Context research fixture");
-  await configure(2048, constraints);
   await send(plan.prompt, plan.expected, "followup");
+  await configure(2048, constraints);
   await send(
     "Repeat the release token and cite its source file.",
     plan.expected,
