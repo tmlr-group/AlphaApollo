@@ -704,13 +704,14 @@ async function contextJourney() {
     await send(plan.prompt, plan.expected, "followup");
   }
   await configure(2048, constraints);
-  await send(
-    "Without using tools, write Result: followed by the release token from the earlier read and its file path.",
-    plan.expected,
-  );
+  if (!plan.compaction_only)
+    await send(
+      "Without using tools, write Result: followed by the release token from the earlier read and its file path.",
+      plan.expected,
+    );
   await configure(plan.stress_budget, constraints);
   const compacted = await send(
-    "Without using tools, write Result: followed by the release token from the earlier read and its file path.",
+    "Give the exact release token and source path shown in the extracted history. Do not use tools.",
     plan.expected,
   );
   expect(compacted.context_report.summary).toContain(plan.expected);
