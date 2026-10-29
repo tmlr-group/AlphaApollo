@@ -139,6 +139,13 @@ class TaskService:
                     job = read_json(path.parent, "task.json")
                     if job["id"] != path.parent.name or not ID.fullmatch(job["id"]):
                         raise ValueError("invalid task identity")
+                    # Visibility changes cannot make a legacy worker's unknown
+                    # ownership safe. Quarantine before filtering project data.
+                    if job.get("legacy_ownership_unknown") or (
+                        job["status"] in ACTIVE and job.get("ownership_version") != 1
+                    ):
+                        job["legacy_ownership_unknown"] = True
+                        self.legacy_quarantine.add(job["id"])
                     if job["project_id"] not in self.projects:
                         continue
                     if job["status"] not in TERMINAL | ACTIVE:
@@ -154,11 +161,6 @@ class TaskService:
                         raise ValueError("invalid task events")
                     self.jobs[job["id"]] = job
                     self.recovered_ids.add(job["id"])
-                    if job.get("legacy_ownership_unknown") or (
-                        job["status"] in ACTIVE and job.get("ownership_version") != 1
-                    ):
-                        job["legacy_ownership_unknown"] = True
-                        self.legacy_quarantine.add(job["id"])
                 except (OSError, ValueError, KeyError, TypeError):
                     # Preserve corrupt records and surface a bounded notice in inventory.
                     self.legacy_quarantine.add(path.parent.name)

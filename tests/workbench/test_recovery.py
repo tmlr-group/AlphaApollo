@@ -374,6 +374,31 @@ def test_corrupt_records_and_receipts_remain_visible(registry, tmp_path):
         service.shutdown()
 
 
+def test_removed_project_does_not_release_legacy_worker_quarantine(registry, tmp_path):
+    state = tmp_path / "removed-project"
+    folder = state / "hidden"
+    folder.mkdir(parents=True)
+    atomic_json(
+        folder / "task.json",
+        {
+            "id": "hidden",
+            "project_id": "removed",
+            "status": "running",
+            "events": [{"seq": 1, "state": "running"}],
+            "worker_pid": 1,
+        },
+    )
+    service = TaskService(registry, state)
+    try:
+        assert "hidden" not in service.jobs
+        assert "hidden" in service.legacy_quarantine
+        install_profile(service)
+        with pytest.raises(RequestError, match="Legacy workers"):
+            service.submit(submission())
+    finally:
+        service.shutdown()
+
+
 @pytest.mark.parametrize("receipt", ["completed", "started"])
 def test_write_counter_preserved_and_ambiguous_effect_never_replayed(
     service, registry, monkeypatch, receipt
