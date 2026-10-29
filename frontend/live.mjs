@@ -267,7 +267,9 @@ async function dailyJourney() {
         .getAttribute("data-call-id");
       await evidenceButton.focus();
       await evidenceButton.press("Enter");
-      await expect(page.locator("#artifact-content")).toContainText(callId);
+      if (task.evidence.trajectory.length)
+        await expect(page.locator("#artifact-content")).toContainText(callId);
+      else await expect(page.locator("#artifact-content")).toHaveText("[]");
       await page.locator("#close-artifact").press("Enter");
     }
     await page.locator(".task-heading").evaluate((e) => e.scrollIntoView());
