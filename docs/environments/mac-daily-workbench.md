@@ -271,6 +271,15 @@ model repeatedly stops after a read, chooses invalid paths/operands, or claims
 effects that never occurred. A different/larger model requires an explicit user
 choice; this bundle does not change the approved model. Keep tasks 26–30 separate.
 
+Delivery branch: `codex/mac-daily-workbench`, pushed successfully over SSH.
+Exactly one Draft PR creation attempt targeted `codex/mac-context-memory` and
+returned GitHub API **404 Not Found**. The exact-head overlap search returned
+422 repository-access failure. No PR was created. The alternate signed-in browser
+route was unavailable because the Mac was locked. `draft-pr.md` in the local
+evidence directory contains the completed repository-template body. After restoring
+connector repository access or unlocking the signed-in browser, create one Draft
+PR against the predecessor branch; do not merge either branch or close #626.
+
 ### Guarantees and limits
 
 The real runtime still validates complete tool arguments before execution.
