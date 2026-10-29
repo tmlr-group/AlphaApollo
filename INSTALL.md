@@ -25,6 +25,11 @@ full CPU, Learning, Robotics, or Bio installation below.
 
 ## CPU development and validation
 
+The optional [local Alpha workbench](docs/environments/alpha-workbench.md) uses
+`pip install '.[web]'` and packaged browser assets. End users need no Node build;
+frontend development dependencies and their lockfile live under `frontend/`.
+Base imports and the existing CLI do not start or require the workbench service.
+
 The CPU CI job targets Python **3.10 and 3.13**. Use a fresh environment
 for each version, then run the following commands from the repository root:
 

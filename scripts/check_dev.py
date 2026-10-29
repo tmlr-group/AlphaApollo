@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = [
+    "tests/workbench",
     "tests/installation/test_development.py",
     "tests/common/generation/test_base.py",
     "tests/common/generation/test_openai_compatible.py",
@@ -23,10 +24,13 @@ TESTS = [
     "tests/workflows/test_main.py::test_injected_fake_run_preserves_order_persists_and_cleans_up",
 ]
 LINT_PATHS = [
+    "alphaapollo/workbench",
+    "tests/workbench",
     "scripts/doctor.py",
     "scripts/check_dev.py",
     "scripts/check_package.py",
     "scripts/check_wheel.py",
+    "scripts/check_workbench.py",
     "examples/local_inference",
     "tests/installation/test_development.py",
     "alphaapollo/common/generation",

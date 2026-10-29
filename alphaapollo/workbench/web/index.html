@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Alpha · Local workbench</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#workspace">Skip to workspace</a>
+    <div class="shell">
+      <aside class="sidebar" aria-label="Projects and task history">
+        <div class="brand">
+          <span class="mark">α</span>
+          <div>Alpha<small>RESEARCH WORKBENCH</small></div>
+        </div>
+        <nav aria-label="Modules">
+          <span class="active-module">◉ Run</span
+          ><span>Evaluate <small>Unavailable</small></span
+          ><span>Improve <small>Unavailable</small></span>
+        </nav>
+        <label for="project">PROJECT</label
+        ><select id="project"></select>
+        <button id="new-task" class="primary">＋ New task</button>
+        <div class="section-label">
+          TASK HISTORY <span id="history-count">0</span>
+        </div>
+        <p id="history-empty" class="muted">
+          Your recorded tasks will appear here.
+        </p>
+        <div id="history"></div>
+        <div class="sidebar-footer">
+          <span class="status-dot"></span> Local workspace
+          <small>One active task at a time</small>
+        </div>
+      </aside>
+      <main id="workspace" tabindex="-1">
+        <header>
+          <div>
+            <span class="eyebrow">APOLLO / RUN</span>
+            <h1 id="page-title">A small model. A clear record.</h1>
+          </div>
+          <div>
+            <span id="connection" role="status">Connecting…</span
+            ><button id="reconnect" hidden>Reconnect</button>
+          </div>
+        </header>
+        <section id="composer" class="card">
+          <div class="card-title">
+            <h2>Start a task</h2>
+            <span class="tag">LOCAL INFERENCE</span>
+          </div>
+          <p class="muted">
+            Ask one short question. Alpha keeps the answer and its execution
+            record together.
+          </p>
+          <form id="task-form">
+            <label for="prompt">Your input</label
+            ><textarea
+              id="prompt"
+              required
+              maxlength="4000"
+              rows="4"
+              placeholder="What is 17 + 25? Reply with only the number."
+            ></textarea>
+            <div class="form-footer">
+              <div class="profile-field">
+                <label for="profile">Model profile</label
+                ><select id="profile" required></select
+                ><small id="profile-caption"></small>
+              </div>
+              <button id="submit" class="primary" type="submit">
+                Run task <span aria-hidden="true">↗</span>
+              </button>
+            </div>
+          </form>
+          <p id="submission-error" role="alert" hidden></p>
+          <p class="fine">
+            A new task is an independent run. Closing this page leaves an
+            accepted task running.
+          </p>
+        </section>
+        <div id="empty-workspace" class="welcome">
+          <span class="large-symbol">⌁</span>
+          <h2>From question to evidence</h2>
+          <p>
+            Choose a recorded task to inspect its answer, model identity and
+            artifacts.
+          </p>
+        </div>
+        <section id="task-view" hidden>
+          <div class="task-heading">
+            <div>
+              <h2 id="task-title"></h2>
+              <code id="task-id"></code>
+            </div>
+            <span id="task-status" class="badge"></span>
+          </div>
+          <p id="task-notice" role="status"></p>
+          <div class="workspace-grid">
+            <div class="conversation">
+              <article class="card">
+                <span class="eyebrow">INPUT</span>
+                <pre id="task-input"></pre>
+              </article>
+              <article class="card answer-card">
+                <div class="card-title">
+                  <h3>Answer</h3>
+                  <span id="elapsed" class="muted"></span>
+                </div>
+                <pre id="answer">Waiting for recorded output.</pre>
+                <p id="generation-note" class="fine"></p>
+              </article>
+              <article class="card">
+                <h3>Execution timeline</h3>
+                <ol id="timeline"></ol>
+                <details>
+                  <summary>Trajectory &amp; tool records</summary>
+                  <div id="trajectory"></div>
+                </details>
+              </article>
+            </div>
+            <aside class="details-panel" aria-label="Run details">
+              <section class="card">
+                <h3>Recorded usage</h3>
+                <div id="usage"></div>
+                <p class="fine">
+                  Unavailable counts stay unknown. Request latency is not time
+                  to first token.
+                </p>
+              </section>
+              <section class="card">
+                <h3>Evidence</h3>
+                <div id="artifacts" class="artifact-list"></div>
+                <details>
+                  <summary>Effective configuration</summary>
+                  <pre id="configuration"></pre>
+                </details>
+                <details>
+                  <summary>Model &amp; run identity</summary>
+                  <pre id="identity"></pre>
+                </details>
+              </section>
+            </aside>
+          </div>
+          <section id="artifact-panel" class="card" hidden>
+            <div class="card-title">
+              <h3 id="artifact-title">Artifact</h3>
+              <button id="close-artifact">Close artifact</button>
+            </div>
+            <pre id="artifact-content"></pre>
+            <img id="artifact-image" alt="Registered research plot" hidden />
+          </section>
+          <section class="card">
+            <div class="card-title">
+              <h3>Compare recorded runs</h3>
+              <span class="tag">EVIDENCE ONLY</span>
+            </div>
+            <label for="compare-select">Another completed task</label>
+            <div class="compare-controls">
+              <select id="compare-select"></select
+              ><button id="compare-button">Compare</button>
+            </div>
+            <p class="fine">
+              Shows recorded differences. No new evaluation or quality score is
+              computed.
+            </p>
+            <div id="comparison" class="table-scroll"></div>
+          </section>
+        </section>
+        <footer>
+          Alpha workbench · Run is available. Evaluation and adaptive
+          improvement are future integrations.
+        </footer>
+      </main>
+    </div>
+  </body>
+</html>
