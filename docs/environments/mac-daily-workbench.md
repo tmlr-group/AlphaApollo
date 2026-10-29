@@ -1,5 +1,9 @@
 # Daily local workbench acceptance
 
+**Partial bundle:** supported streaming, Stop, recovery, conversations and bounded
+context paths pass. Task 24's search/read chain, filtered aggregate, approved
+edit/test and actual denial gates remain incomplete with this 0.5B model.
+
 Bundle 6 starts from `codex/mac-context-memory` at
 `4418a69c9e3e8b3098c15f7cef78e44f3e330ebe`. That branch is pushed but its
 Draft PR could not be created with the available connector credentials.
@@ -101,10 +105,13 @@ interpreter with `-I` outside every checkout and use copied standalone recipes.
 
 ## Validation results
 
-The application candidate after the live-discovered hash-event fix is
-`af994f92ffdc27a048a56ce817b8db50ca4bf31d`. Earlier trial `trials-1` used
-`1c396347` and is retained as superseded GUI evidence. Its genuine model
-failures still count; no successful application acceptance is inferred from it.
+The final application candidate is `748bcfcf2cf09e352eb7265970cbd42a50882adb`,
+with browser asset SHA-256
+`5072321162a5d739c9bedaaefa0f9fd1e15899a938f21e968733a09df84c4e76`.
+Later commits change the acceptance driver, fixtures and documentation only.
+Earlier trial `trials-1` used `1c396347`; `trials-2`, `csv-1`, source context,
+source recovery and the initial mixed session used `af994f92`. They remain
+superseded GUI evidence; their genuine model failures still count.
 
 Actual machine: native arm64 Apple M4 Mac mini, 16 GiB, macOS 26.5.2 (25F84),
 Python 3.14.6. Same official `Qwen/Qwen2.5-0.5B-Instruct-GGUF` artifact,
@@ -115,8 +122,9 @@ reports four server slots and 2,048 context tokens per slot; the retained startu
 manifest records Metal and 25/25 layers offloaded. Client concurrency is one;
 this does not measure or control every process using the server.
 
-The source fast command passed 436 tests in 34.69 seconds overall (pytest
-33.49 seconds). Nineteen actual Chrome fixture tests passed in 25.2 seconds.
+The final application fast command passed 437 tests in 35.44 seconds overall
+(pytest 34.09 seconds). Twenty-one actual Chrome fixture tests passed in 25.9
+seconds; the final screenshot-only fixture refinement also passed separately.
 Formatting, asset validation, `pip check` and `git diff --check` passed.
 API version remains 1; no Python API, schema, dependency or submodule pin changed.
 
@@ -137,12 +145,131 @@ retained completion after a second restart.
 | `trials-2` S3/S4 | Only README read; falsely claimed test success, no proposal/edit/test/denial | Model capability; fixture hashes unchanged |
 | `trials-2` read recovery | Genuine read and correct token/path | Read passed; cannot imply a preceding denial |
 | `csv-1` | Read keep values 137/50 and drop values 999/888; actually calculated 1+137=138 instead of187 | Model operand selection, not calculator error |
+| Initial 15-minute mixed session | 9 completions, 1 stopped partial request; correct 3973 and 17 calculations and two exact-token reads | System checks passed; answer-quality caveats below |
+| `final-mixed-15min` | First calculation passed, Stop preserved an interrupted tool request; driver incorrectly expected its call ID in canonical `[]` | Fixed acceptance-driver assertion; no fabricated canonical completion |
+
+The initial mixed session lasted 901.74 seconds and recorded six actual tool
+executions, three policy rejections, 18 finalized model responses and one partial
+request. Known usage was 13,274 prompt / 471 completion tokens; partial-request
+usage was unavailable. Both requested 150-word explanations were one sentence.
+Both missing-file prompts generated a read of `actual_error.txt`, then misleadingly
+described the requested `missing.txt`. The traversal rejection was accurately
+reported. Stop interrupted a streamed `ls` request despite a no-tools instruction;
+no tool executed and backend termination remained unknown.
+
+The tool-card endpoint can be available while its canonical trajectory is still
+empty. Partial stream evidence remains in the progress record; opening the
+canonical artifact must not invent a completed response or tool execution.
+
+The final `final-mixed-15min-2` session passed in **901.697 seconds** on clean
+driver candidate `d89f316e`, with the same final application bytes as `748bcfcf`.
+Ten tasks settled: nine completions and one stopped task, six actual tools
+(four calculations, two reads), and four policy rejections. Two reloads retained
+the same tasks, keyboard submission/tool expansion/artifact inspection worked,
+and unsent drafts survived repeated reloads between scheduled tasks. Browser
+console and network errors were empty. Correct answers included `3973`, `17`
+and `ASTER-0BBD6396` with `notes/aster.txt`.
+
+There were 18 canonical model responses plus one finalized `ls` response retained
+only in stopped-task progress. Its nonexistent path was rejected; the next response
+streamed `I'm sorry, but I` before Stop. Known usage was 13,957 prompt / 499
+completion tokens; the interrupted request's usage remains unavailable. The same
+wrong-filename and short-explanation quality failures recurred. This session
+establishes repeated browser/runtime operation, not perfect instruction following.
+No completed response was truncated. The owned GUI service exited normally.
 
 The first pixel-anchor fixture assertion was too strict about fractional layout
 coordinates (0.25-pixel rounding). It now requires less than one pixel of drift
 and passes after growing the duplicated live answer by twenty lines. Initial
 laptop screenshots captured immediately after viewport resize showed compositor
 duplication; stable fresh-context viewport captures are the visual review evidence.
+One private screenshot command selected the `.conversations` directory rather
+than a task ID and failed before inspecting a task; the corrected capture used
+the recorded task ID. It issued no inference.
+
+### Clean installed GUI
+
+The wheel `alphaapollo-3.1.0.dev0-py3-none-any.whl` has SHA-256
+`287934d384d3aa8ebb1a0c17c3c5c88817a81c7a52620b2ac9af86094c46589c`.
+It was built from clean `748bcfcf`; the installed web assets match the final
+checkout byte-for-byte. Every GUI launch used the disposable interpreter with
+`-I`, outside all source checkouts, with copied standalone recipes/fixtures.
+All 18 wheel run-identity records report `editable=false` and resolve Apollo
+and the workbench to that environment's `site-packages`. Runtime Git revision
+and dirty state remain unknown for the wheel; the build manifest supplies source
+provenance, separate from the driver's checkout identity. The base-only
+installation passed CLI/import checks without OpenAI, Torch or Node runtime
+dependencies. The existing setuptools license-table deprecation warning remains
+unrelated to this change.
+
+| Wheel journey | Result and actual evidence |
+| --- | --- |
+| Read, compaction and memory, 5 tasks | Passed, 18.12 s; `ASTER-2D9707B1` retained, input 331 → 263 at stress budget 576; selected `BEACON-33181F76`, then exclusion/removal verified |
+| Conversations/branches, 4 tasks | Passed, 16.10 s; root/branch retained `ASTER-7D2A945A`; independent fixture returned `ASTER-8C92FDF5`; exact parent-history prefixes and restart without dispatch verified |
+| Restart/resume, saved read + 1 answer | Passed, 8.71 s; `ASTER-8793FC23`, no repeated read, completion retained across another restart |
+| Edit/test and denial | Failed; both read README then falsely claimed test success. No proposal, approval, denial, edit or test occurred; every fixture hash stayed unchanged. Separate allowed read passed |
+| Search then read, 2 tasks | Failed; actual grep found `ASTER-D1E9473B`, but subsequent read used the entire `path:line:matched text` as a filename and was rejected |
+| Filtered CSV, 2 tasks | Failed; actual read returned keep values 859/26 and distractors 999/888. No-tool extraction emitted literal `<tool_call>` text, so the calculator step was not dispatched |
+
+Times include browser/service overhead, not model-only latency. The private daily
+orchestration wrapper returns after preserving the report even on browser failure;
+its return code is not the acceptance verdict. The actual browser driver returned
+nonzero for all three failed wheel capability journeys.
+
+### Final requirements-to-evidence matrix
+
+| Task / scenario | Status | Scope of evidence |
+| --- | --- | --- |
+| 19, streaming | Complete for the selected backend | Real native stream, partial text/tools, source and wheel; ordered/reconnect fault fixtures |
+| 20 / S5, Stop | Complete for supported client scope | Final real partial-text Stop and subsequent successful task; actual owned slow-child cancellation/cleanup in deterministic tests |
+| 21, service restart | Complete for supported scope | Final wheel owned-service restart, durable task/conversation history, no automatic dispatch |
+| 22 / S7, resume | Complete for saved-read boundary | Real wheel explicit resume without repeated read; confirmed-write and uncertain-effect replay protection are deterministic fixtures |
+| 23 / S8, conversations | Complete for supported modes | Final wheel branch/follow-up/history isolation; queue/Apply and Stop/new-attempt steering fixtures |
+| 24 / S1 | Partial | Three search/read attempts failed across candidates; genuine direct read/citation repeatedly passes |
+| 24 / S2 | Partial | Two filtered-CSV attempts failed; first wrong operands, second unusable extraction; earlier unfiltered CSV success is not substituted |
+| 24 / S3 | Partial | Two submitted edit/test attempts failed, including clean wheel; no actual edit/test success |
+| 24 / S4 | Partial | Three submitted denial attempts never reached an approval proposal; allowed reads pass, denial/unchanged-files guarantee is fixture-verified only |
+| S6, disconnect/reload | Complete for local browser scope | Final mixed session reloads same task; controlled disconnect/order races; no remote-machine claim |
+| 25 / S9, context/memory | Complete for tested bounded profile | Final wheel compaction, exact evidence retention, opt-in note inclusion/exclusion/removal; branch/project isolation tests |
+| S10, errors | Engineering checks pass; model quality partial | Real missing-path/traversal rejection; unavailable model, malformed arguments, oversized output and failed-test cases use controlled fixtures |
+
+Across all candidates, **55 tasks** (50 completed, five stopped) and every failed
+attempt were preserved. There were 90 unique finalized model responses: 87
+canonical turns, two committed saved reads and one progress-only response. Three
+interrupted requests have unknown usage. Known usage totals 60,827 prompt / 2,415
+completion tokens, with request-ID deduplication of mirrored progress records.
+Thirty tools actually executed: 18 reads, ten calculations, two greps. No completed
+canonical response was truncated. Five explanations ignored the requested length;
+four missing-file answers attributed the wrong file's error to the requested file.
+
+First owned GUI start through last stop was **2,415.75 s (40.26 min)**, including
+development gaps; summed owned-service windows were **2,027.86 s (33.80 min)**.
+Both are below the 45-minute live budget. All **19 owned GUI service instances**
+exited and their PIDs were absent on final inspection. The pre-existing loopback
+model server remains healthy and was not stopped. No new model was downloaded.
+
+### Evidence and handoff
+
+Local evidence is under `$HOME/Library/Caches/alphaapollo-local/evidence/daily-workbench-20261030/`.
+`aggregate.json`, `process-checks.json`, `final-assets.json`, per-run `candidate.json`,
+`origin.json`, `installed-wheel.json`, `plan.json`, service receipts and browser
+reports bind each attempt to its package/configuration and actual output. Original
+`tasks/<id>/run/trajectories.jsonl`, progress, checkpoints, operations and context
+records remain authoritative; a browser `passed` flag alone does not certify
+answer quality. Private orchestration scripts and exact invoked commands are
+retained alongside the logs for machine-local reproduction.
+
+Actual final screenshots include `final-visual-correct-task/{1440,1024}-tool.png`,
+the final mixed session's running/comparison captures, and wheel context and
+conversation desktop/laptop captures. `controlled-browser-final/` contains clearly
+separate permission, denial, failed-test and recovery fixtures. No manual human
+browser test is claimed: these are actual Chrome automation plus image inspection.
+
+Before declaring the fourth group complete, establish the missing task 24 model
+gates without weakening policy or treating prose as a tool request. The current
+model repeatedly stops after a read, chooses invalid paths/operands, or claims
+effects that never occurred. A different/larger model requires an explicit user
+choice; this bundle does not change the approved model. Keep tasks 26–30 separate.
 
 ### Guarantees and limits
 
