@@ -463,6 +463,7 @@ test("approved test failure stays visible beside a false model success claim", a
         proposal: {
           tool: "run_tests",
           arguments: { command: "project_tests" },
+          command: ["registered Python", "-I", "-B", "test_project.py"],
           revisions: {},
         },
       },
@@ -482,6 +483,9 @@ test("approved test failure stays visible beside a false model success claim", a
   await expect(
     page.getByText("All tests passed.", { exact: true }).first(),
   ).toBeVisible();
+  await page
+    .locator("#operations")
+    .evaluate((element) => element.scrollIntoView({ block: "start" }));
   await page.screenshot({
     path: testInfo.outputPath("fixture-failed-test.png"),
   });
