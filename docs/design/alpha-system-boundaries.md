@@ -1,10 +1,54 @@
-# RFC: Responsibility Boundaries for AlphaApollo, AlphaDiana, AlphaHebe, and AlphaCore
+# RFC: Product Direction and Responsibility Boundaries for AlphaApollo, AlphaDiana, AlphaHebe, and AlphaCore
 
 Status: Proposed, pending discussion and agreement. Created: 2026-10-28. Updated: 2026-10-29.
 
 This document proposes target boundaries for the four systems and a phased migration plan. The proposal has not been implemented. If adopted, Apollo's formal evaluation responsibilities move to Diana, reusable execution mechanisms and fixed training/optimization jobs move to Core, and Hebe controls adaptive improvement campaigns. Apollo retains inference and the bindings needed to train or modify an Apollo target. Publishing this document does not approve every interface change; existing interfaces retain their semantics until compatibility decisions are made.
 
-## 1. Proposed decisions and eight usage scenarios
+## 1. Product direction, responsibilities, and eight usage scenarios
+
+> **Open agents bring frontier science to everyone**
+
+The product is an open-source personal research agent system, with open models as the preferred starting point and useful operation on personal computers as a design requirement. The initial users are individual researchers and technical practitioners working in **math, biology, and robotics**. The long-term ambition is an excellent personal AI system for research and everyday work; the first delivery focuses on research workflows rather than every category of personal automation.
+
+### 1.1 Personal research as the initial product focus
+
+Prioritize a complete work chain: **literature and evidence -> code and data -> experiment execution -> result validation -> reproducible research artifacts**. Everyday capabilities such as file organization, notes, reminders, and progress tracking should support that chain. Users should work with projects, tasks, and artifacts without first learning the four-repository architecture.
+
+Access means more than source availability: straightforward installation, affordable execution, useful results, portable data/artifacts, and the ability to replace a model without rebuilding the user's workspace. Open models are preferred, while users may explicitly choose other providers or remote compute. Document software licensing, model-weight availability, and model usage terms separately; the slogan does not imply that every optional model or dependency has the same license.
+
+### 1.2 Three domains with distinct evidence standards
+
+| Domain | Initial workflow focus | Required evidence and limits |
+|---|---|---|
+| Math | Problem decomposition, proof search, symbolic computation, counterexample search, and formal checking where appropriate | Preserve the actual statement, assumptions, derivation/proof or counterexample, checker identity, and unresolved parts. Numerical checks or model agreement must not be presented as a formal proof; formal checking also requires checking statement fidelity and admitted assumptions. |
+| Biology | Reproduce computational methods, analyze versioned datasets, run controlled comparisons, and evaluate generalization; start with a narrow task supported by existing code, such as the PerturbHD direction | Record data provenance, preprocessing, permitted splits, code/environment, randomness, statistics, and outputs. Distinguish predictive improvement, statistical association, and evidence for a biological mechanism; computation alone does not establish experimental validation. |
+| Robotics | Run policies in a selected simulation benchmark, inspect failures, modify candidates, and repeat controlled comparisons | Record policy/environment versions, initial states, seeds, horizons, action traces, validity/success definitions, and resource cost. Report simulation and real-world evidence separately; high-level agent orchestration and low-level control have different timing requirements. |
+
+The domains share execution, identity, artifact, scheduling, and resource mechanisms, but retain their own task representations, tool composition, result interpretation, and acceptance protocols. A single scalar or a generic judge cannot replace these distinctions. A useful domain tool includes input/output contracts, installable versions, resource needs, failure/recovery behavior, and inspectable outputs, not just a callable function.
+
+Choose one bounded end-to-end example per domain and deliver them incrementally. Reuse the existing small AIME migration pilot for the execution/evaluation interface, then extend to research workflows; passing that pilot alone is not evidence of broad mathematical research capability. Biology and robotics examples should each identify a concrete baseline, dataset/environment, and independent comparison protocol before implementation.
+
+### 1.3 Open-model-first operation on personal computers
+
+A supported local profile must complete its declared tasks using local model inference and required local analysis components without a mandatory paid model API or remote judge. Initial downloads and tasks that intentionally retrieve online literature/data may need a network connection; local inference must not be marketed as proof that every configured tool is offline. Each profile declares its network and external-service requirements.
+
+Provide hardware-aware setup that selects a tested model/backend, quantization, context budget, and concurrency configuration. Account for model weights, KV caches, active jobs, domain computation, and simulator memory together. Capacity-oriented settings must not silently sacrifice task quality, interactive usability, or the resources needed by tools.
+
+Define tested device/workload profiles for ordinary CPU or integrated-GPU machines, more capable personal computers, and discrete-GPU workstations as appropriate. Record supported OS/runtime combinations, memory/disk needs, model and tool versions, task scope, and measured performance. Exact minimum specifications remain to be established by tests; this RFC does not promise equal capabilities on every PC or that all training and simulation workloads fit locally.
+
+Remote models, lab machines, and cloud training remain optional execution choices with explicit data-transfer and cost settings. Unsupported local work should produce a clear limitation or offer an explicit alternative, never silently switch to a paid or remote provider. Keep useful local inference and research workflows available independently of those choices.
+
+### 1.4 Differentiation to establish and measure
+
+The intended advantage is **more trustworthy research work completed on a fixed device and budget**, supported by durable execution, deep domain workflows, independent evaluation, and measured improvement. These are development objectives, not claims of demonstrated superiority over other systems.
+
+- Long-horizon execution preserves goals, hypotheses, constraints, evidence, failed attempts, and experiment branches across interruptions and restarts. Reconcile uncertain side effects before resuming; a larger context window alone does not establish this capability.
+- Efficiency is measured end to end: successful task completion, interactive latency, total time, memory, energy where measurable, and monetary cost. Larger models, more tokens per second, higher concurrency, and more tools are useful only when they improve these outcomes without weakening validity.
+- Prefer proven upstream inference and scientific-computing backends; Core makes them easy to install, configure, schedule, and test together. Invest in new kernels or backend changes when measurements identify a concrete bottleneck.
+- Hebe should first improve affordable surfaces such as workflows, tool selection, retrieval, prompts, model routing, caching, and scheduling. Model fine-tuning is an optional budgeted job, not a requirement for every user's improvement loop.
+- Diana should distinguish useful development feedback from independent acceptance. Evaluate changes on tasks not used for optimization, report regressions and resource costs, and retain a usable prior version. Expensive evaluation or background optimization is opt-in or explicitly scheduled within a budget, not mandatory on every interaction.
+
+### 1.5 Responsibilities
 
 | System | Core responsibility | Main outputs |
 |---|---|---|
@@ -19,7 +63,7 @@ Apollo's pure inference includes long sessions, concurrent tasks/branches, tool 
 
 Diana continues to support external harnesses. Its base installation should not require Apollo or GPU training packages. Core must not import any application.
 
-### 1.1 Scenario matrix
+### 1.6 Scenario matrix
 
 These are target behaviors, not claims about commands currently implemented. Core is used in every row; install only the applications and optional backends needed for that scenario.
 
@@ -38,7 +82,7 @@ A candidate Diana evaluator must not grade its own correctness against a standar
 
 External agents do not all belong inside Diana. Diana owns their evaluation adapters; their packages/source remain independently owned. The agent or an integration plugin owns its snapshot/materialization binding, while Hebe controls allowed changes during a campaign.
 
-### 1.2 Simple entry points with optional components
+### 1.7 Simple entry points with optional components
 
 Proposed commands share a thin dispatcher and recipe format:
 
@@ -230,7 +274,29 @@ Apollo should not receive the complete BenchmarkTask and rely on a promise not t
 
 Preserve the existing separation between protected promotion tasks and training/search tasks, feedback authorization, and evaluator identity. [E19]
 
-## 7. Four target repository structures
+## 7. Unified GUI and four target repository structures
+
+### 7.1 One workbench with optional business modules
+
+Provide one unified GUI organized around projects, tasks, research evidence, and artifacts. The three applications own business UI modules, not three mandatory standalone GUI products:
+
+| Workbench module | Owner | Behavior |
+|---|---|---|
+| Run | Apollo | Chat/task execution, sessions, concurrent branches, tool permissions, and candidate/model loading |
+| Evaluate | Diana | Dataset evaluation, saved-trajectory measurement, comparisons, coverage, and reports |
+| Improve | Hebe | Improvement targets, campaign budgets, candidate history, experiments, and promotion decisions |
+
+An Apollo-only installation opens a useful Run workspace without installing or starting Diana or Hebe. Evaluate and Improve become available when their components are explicitly installed or connected. Fixed training/optimization jobs remain accessible through the Apollo target/job UI without enabling Hebe; the Improve module represents adaptive campaigns. Domain views supply math, biology, and robotics context within the same project, not separate products.
+
+Core owns reusable presentation and communication packages: design components, layout/theme primitives, generic charts/tables, log/trace/artifact viewers, and transport/event-reconnection helpers. Applications own their API routes, business client bindings, permissions, forms, workflow semantics, and domain interpretation. A shared chart does not define a Diana metric, and a shared trajectory viewer does not grant Apollo access to protected evaluation fields.
+
+The thin workbench shell owns navigation and optional module composition; it is a product composition layer outside the Core libraries. Initially it can ship with Apollo's optional interface distribution and connect Diana/Hebe modules through versioned APIs and separately packaged UI modules. It must not introduce hard imports of Diana/Hebe into Apollo's inference package or mandatory cross-application dependencies in shared UI. No fifth repository is required by this proposal; a separate console repository can be considered later if independent ownership/release needs justify it.
+
+Backend services own durable task state, scheduling, execution, authorization, and recovery. Closing or reconnecting the GUI does not cancel a background task; an explicit cancel action does. Backend services must remain running for work to continue, and restart recovery requires persisted state. Each service enforces its own permissions and sends only authorized data projections; the frontend is not the security boundary or the authoritative scoring engine.
+
+Web and desktop surfaces should reuse the same business modules where practical. A desktop wrapper handles installation, local-service lifecycle, and native integration; its exit behavior must clearly distinguish closing a window from stopping services. Modules may later be deployed independently, without duplicating their implementation or requiring users to operate three separate GUIs.
+
+### 7.2 Target source locations
 
 These are responsibility locations, not a request to create empty directories or immediately move every application into a `src/` layout. Existing APIs and paths require compatibility review. Application-specific recipes stay with their application; shared examples stay in Core.
 
@@ -245,6 +311,11 @@ AlphaApollo/
     inputs/                  # public task projections and domain conversion
     targets/                 # validate/materialize/load Apollo model or harness
     integrations/            # Apollo-specific provider/rollout bindings
+  interfaces/                # optional interface distribution, not base inference
+    api/                     # Apollo service routes and business client bindings
+    web/                     # Run module, including fixed job controls
+    workbench/               # thin optional module shell, initially shipped here
+    desktop/                 # optional wrapper for the same web modules
   recipes/                   # solve, fixed training, fixed harness optimization
   tests/
   docs/
@@ -263,6 +334,9 @@ AlphaDiana/
     results/                 # persistence and identity-linked rescoring
     training/                # controlled sampling/capture when Diana is used
     targets/                 # candidate judge/measurement bindings
+  interfaces/
+    api/                     # Diana service routes and business client bindings
+    web/                     # Evaluate module and domain result views
   recipes/
   tests/
   docs/
@@ -277,6 +351,9 @@ AlphaHebe/
     data/                    # adaptive selection/synthesis/curriculum policy
     integrations/            # Diana calls and target/job/plugin bindings
     targets/                 # isolated candidate Hebe campaign binding
+  interfaces/
+    api/                     # Hebe service routes and business client bindings
+    web/                     # Improve module
   recipes/
   tests/
   docs/
@@ -296,6 +373,8 @@ AlphaCore/
     jobs/                    # specified training/optimization jobs and algorithms
     cli/                     # thin optional-provider dispatcher
   packages/
+    ui/                      # independently built/tested shared frontend components
+    client/                  # neutral transport/events; no application business API
     verl-adapter/
       pyproject.toml
       src/alphacore_verl/     # separate optional distribution and import namespace
@@ -305,10 +384,11 @@ AlphaCore/
   environments/              # independently runnable environment profiles
   compatibility/             # dependency policy and tested combinations
   examples/
+    ui/                      # component examples without application dependencies
   docs/
 ~~~
 
-Core directory names use `tools/`, `workflows/`, `sandbox/`, and `packages/verl-adapter/`, without an `alpha-` prefix. Python imports retain the unique `alphacore` namespace; do not introduce generic top-level imports such as `tools`. There is one authoritative standalone `alphahebe` distribution after migration, not a second copy packaged inside Apollo.
+Core directory names use `tools/`, `workflows/`, `sandbox/`, `packages/ui/`, `packages/client/`, and `packages/verl-adapter/`, without an `alpha-` prefix. Python imports retain the unique `alphacore` namespace; do not introduce generic top-level imports such as `tools`. There is one authoritative standalone `alphahebe` distribution after migration, not a second copy packaged inside Apollo.
 
 ## 8. AlphaCore packaging and public APIs
 
@@ -317,6 +397,8 @@ Core directory names use `tools/`, `workflows/`, `sandbox/`, and `packages/verl-
 Start with one regular `alphacore` Python package (proposed distribution name `alpha-core`), instead of a separate distribution for every directory. Keep contracts/identity imports lightweight, with optional dependencies and lazy provider imports for model SDKs, datasets/Arrow, sandbox providers, robotics, and training. Retain Python >=3.10 as the proposed base; specialized workers may require newer versions. Core's base install must not require Torch/CUDA, simulators, or any application.
 
 Use a separate distribution only where dependency isolation or release cadence justifies it. The optional `packages/verl-adapter/` package has a distinct `alphacore_verl` import namespace and adapts to a pinned official verl installation. It does not contribute another regular `alphacore/__init__.py` or bundle the upstream framework.
+
+Frontend packages use their own package manifests, build dependencies, and release/tests; they are not Python extras that force a Node toolchain into the base installation. Installing Python Core must not build the GUI, and using shared UI must not install Python training dependencies. Shared frontend contracts and event versions receive the same compatibility discipline as Python/wire APIs.
 
 Illustrative imports below are proposed APIs, not exports added by this RFC:
 
@@ -475,21 +557,29 @@ Git submodules remain an optional way to pin source for a consumer, not the defa
 
 Development can proceed across branches, but each integration test/campaign records an exact compatible commit set. CI and release validation build/install wheels, load packaged resources, run outside source roots, and test supported dependency combinations. Source migration, environment alignment, and version upgrades remain separate reviewable changes.
 
+### 9.3 End-user installation and local profiles
+
+Sibling checkouts and editable installation are the contributor workflow. The end-user target is one installer or supported launcher with guided model/backend setup, visible download/resource requirements, and a working Run workspace. Users should not need to clone four repositories, manage Python environments, install Node, or understand training frameworks to complete the baseline local tasks.
+
+Ship or manage only the components required by the selected profile. Domain tools, Evaluate, Improve, and heavy backends are optional additions. Provide diagnostics for unsupported hardware/dependencies and explicit choices for optional remote execution. Keep model, provider, tool, and task artifacts portable through versioned exports; changing providers should not erase project history.
+
+Installer/update packaging, supported operating systems, model download sources, and minimum device specifications require dedicated validation. No installer, frontend package, API service, or device guarantee is implemented by this documentation PR.
+
 ## 10. Migration sequence
 
 | Phase | Deliverable | Gate |
 |---|---|---|
-| B0: Boundary decisions | This RFC, owners, eight-scenario/API/schema inventory, namespace plan, and exact baselines | Resolve interface-affecting decisions and bundled-Hebe/pin transition; do not require every issue to close |
+| B0: Boundary decisions | Product direction, domain pilots, device/workload profiles, GUI ownership, eight-scenario/API/schema inventory, namespace plan, and exact baselines | Name owners and measurable acceptance criteria; resolve interface-affecting decisions and bundled-Hebe/pin transition without waiting for every issue to close |
 | B1: Execution/evaluation interface | Diana Apollo adapter, explicit public inputs, and raw evidence contracts | Fixed-task inference behavior is unchanged; protected inputs do not leak into inference |
-| B2: Small end-to-end pilot | Select one text benchmark and move scoring/report plus required loaders/reducers | Compare replay of fixed evidence, covering valid, incorrect, invalid, failed, and missing-usage cases; one scoring owner after cutover |
-| B3: Remaining measurement ownership | Hebe judge measurement → Diana; then individual Math/Bio/Robotics benchmarks | Preserve protected splits, environment/resource identities, and measurement policy; accept each module independently |
-| B4: Independently usable Core | Extract shared contracts/data, tools, generation, workflow/runtime, sandbox/robotics mechanisms in small units; establish independent packaging/tests | Reuse is demonstrated or an independently useful infrastructure contract is justified; no application dependencies; conformance, wheel and identity checks pass. Coordinate memory/context work with Apollo #611 |
-| B5: Fixed jobs and Apollo loop | Core job runner/backend + Apollo target binding; user jobs without Hebe; Hebe invokes the same jobs and Diana | Demonstrate standalone fixed train/optimize, numerical/publication checks, and a selected candidate actually loaded by a subsequent Apollo run |
-| B6: Additional targets and efficiency | Diana/Core/Hebe/external target bindings; fixed reference evaluation; reproducible Core performance campaigns | Demonstrate scenarios 5–8 with isolated candidate code, fixed budgets/protocols, actual candidate identity, and explicit activation |
+| B2: Small end-to-end pilot | Reuse Diana #124's AIME pilot and move scoring/report plus required loaders/reducers; establish the first Run/Evaluate task-to-evidence handoff | Compare fixed evidence across valid, incorrect, invalid, failed, and missing-usage cases; one scoring owner after cutover. This pilot does not establish general research or GUI acceptance |
+| B3: Remaining measurement ownership | Hebe judge measurement → Diana; then bounded math/biology/robotics workflows and their domain result views | Preserve protected splits and domain-specific evidence standards; reproduce each selected baseline and accept modules independently |
+| B4: Independently usable Core | Extract shared runtime/tools/environment mechanisms, UI/client primitives, local resource profiles, and independent packaging/tests | No application dependencies; conformance, wheel/frontend isolation, and declared local-profile checks pass. Coordinate memory/context work with Apollo #611 |
+| B5: Fixed jobs and Apollo loop | Core jobs + Apollo target binding; optional Improve module; Hebe invokes the same jobs and Diana under explicit budgets | Fixed train/optimize works without Hebe; numerical/publication checks and selected-version loading pass; held-out tasks show improvement/regressions and cost |
+| B6: Additional targets and efficiency | Diana/Core/Hebe/external targets, reproducible efficiency campaigns, and broader supported research/device profiles | Demonstrate scenarios 5–8 with fixed reference evaluation, actual candidate identity, explicit activation, and quality-constrained resource measurements |
 
 Apollo's embedded alphahebe and the standalone Hebe have diverged. Before a migration that runs them together, decide on one distribution source and align APIs; do not simply delete the copy. Merge necessary fixes for the selected components into each repository's main and pin an actually validated set of commits and environments. Unrelated development can continue; experimental branches do not all need to merge.
 
-Core packaging, identity inventory, independent tests, and sibling development support can be prepared alongside B0/B1. B2 need not wait for every benchmark or all of B4. B3 and B4 proceed per component; do not make either a global barrier to a narrow B5 pilot. Move code, callers, resources, and compatibility tests together.
+Core packaging, identity inventory, independent tests, and sibling development support can be prepared alongside B0/B1. B2 need not wait for every benchmark or all of B4. B3 and B4 proceed per component; do not make either a global barrier to a narrow B5 pilot. Move code, callers, resources, and compatibility tests together. GUI delivery can progress incrementally across B1–B5; it must not block API/CLI integration or weaken standalone operation. Reuse the existing engine, result store, and reports behind the workbench rather than building a second workflow/evaluation system in the frontend.
 
 B5 must at least verify that SFT updates weights and that Diana can reload the checkpoint; GRPO performs at least two sampling/update rounds and uses the new publication; and numerical tolerances for tensors/logprobs/advantages on fixed inputs are declared in advance. Cover complete groups, masks, tokenizer/template identity, baseline invariance, and failure cleanup. Internal training diagnostics do not replace Diana's independent promotion evaluation.
 
@@ -507,7 +597,8 @@ Core owns its own CI and runnable environment profiles; contributors must be abl
 | Provider/backend conformance | Actual backend behavior, reset and state isolation, resource cleanup, timeout/failure paths, publication identity where applicable |
 | Packaging | Built-wheel installation outside source roots, declared dependencies/resources/entry points, actual import origins, no application imports in base Core |
 | Performance | Reproducible cold/warm start, throughput, latency distributions, concurrency scaling, token/resource cost, and environment identity |
-| Consumer integration | Separate Apollo/Diana/Hebe jobs verify adoption of shared APIs; these do not become prerequisites for Core's standalone unit suite |
+| Shared frontend | UI/client build, component/interaction checks, accessibility, event reconnect/version handling, and fixtures independent of application services; no Node requirement for Python-only Core |
+| Consumer integration | Separate Apollo/Diana/Hebe jobs verify adoption of shared APIs and business UI modules; these do not become prerequisites for Core's standalone unit suite |
 
 Core owns local correctness and performance regression checks. Diana owns independent experiment-level comparisons when evaluating a Core candidate; Hebe chooses candidate changes and uses that evidence. A stopwatch or a Core assertion does not need to be relocated into Diana merely because it measures something.
 
@@ -529,6 +620,18 @@ Efficiency acceptance is constrained by preserved behavior, evidence completenes
 - Roll back a complete pinned run combination. Preserve new artifacts and use their corresponding readers; old environments must not rewrite unknown formats.
 - List unexecuted GPU/provider/container checks as not run. Import smoke tests do not replace end-to-end acceptance.
 
+### 11.3 Product and domain acceptance
+
+These are future acceptance requirements, not results claimed by this RFC:
+
+- A first-time user completes a declared local baseline task through the installed workbench without cloning repositories, manually managing language runtimes, or supplying a paid model API key. Record download/setup time separately from task time, along with installation failures and recovery steps.
+- Supported device profiles record OS/hardware, model/backend/quantization, context and concurrency limits, tool versions, memory/disk peaks, allowed network use, and scope-specific quality/latency targets. No silent remote fallback occurs.
+- Run works without Diana/Hebe. Optional Evaluate/Improve modules connect through compatible APIs; fixed training/optimization does not require Improve. Navigation preserves project/task/artifact identity without exposing protected evaluation data to unauthorized consumers.
+- Long tasks survive GUI reconnects; declared service-restart recovery preserves goals, evidence, checkpoints, and action completion state without replaying confirmed side effects. Cancellation and unavailable services are visible and recoverable where supported.
+- Each selected math, biology, and robotics example has a reproducible baseline, domain-specific acceptance evidence, documented limitations, and a report that separates checked results from hypotheses or unverified claims.
+- Compare task acceptance rate, reproducibility, human interventions, end-to-end time, peak resources, and total cost under fixed device/model/budget conditions. Report quality and efficiency together rather than using model size, context length, concurrency, or tool count as proxies for success.
+- Improvement campaigns preserve held-out tasks/protocols, account for optimization cost as well as later execution savings, expose regressions, and support selecting a prior validated version. Personal-device defaults do not assume continuous background training.
+
 ## 12. Roles of the document and tracking issue
 
 Use both:
@@ -545,15 +648,18 @@ Section 14 lists existing related work and its relationship to this proposal. Th
 
 ## 13. Decisions still to confirm
 
+The slogan, initial personal-research focus, three domains, open-model-first/local direction, and unified workbench guide this proposal. They do not mark the whole RFC Accepted or any implementation gate complete. The remaining technical decisions include:
+
 1. Whether to accept this definition of pure inference: retain online public verification and test-time search; move formal evaluation to Diana; expose fixed training/optimization through Core with Apollo bindings and adaptive campaigns through Hebe.
 2. Align with the small initial AIME deliverable already proposed in Diana #124 and confirm exact tasks and execution baselines. Do not start a duplicate pilot or assume the existing implementations are equivalent.
 3. Whether the public APIs/CLIs selected for cutover may introduce breaking changes, and what compatibility period is required. Relocation must not silently remove entry points.
 4. Which exact commits/environments and namespace/pin transition form the migration baseline. A combination of current main branches is not automatically a supported run combination.
-5. Exact plugin/recipe/API naming, first optional backends, Core performance workloads and acceptance tolerances, and maintainers and child issues for each component. This document does not preassign people or deadlines.
+5. Exact plugin/recipe/API and frontend module naming, first optional backends, performance workloads/tolerances, and maintainers and child issues for each component. This document does not preassign people or deadlines.
+6. The first bounded research workflow per domain, minimum tested device/OS profiles, installer/update packaging, and GUI/API compatibility and accessibility gates. Keep these measurable; do not infer device support or research capability from the slogan.
 
 ## 14. Related work and coordination
 
-The following statuses are a snapshot refreshed on 2026-10-29 and must be rechecked before implementation. Related open/closed issues and PRs were searched across all three repositories using terms including AlphaCore, measurement, evaluation, boundaries, and native, and the directly related items below were read. Publishing this RFC does not automatically close, reassign, or accept those tasks.
+The following statuses are a snapshot refreshed on 2026-10-29 and must be rechecked before implementation. Related open/closed issues and PRs were searched across all three repositories using terms including AlphaCore, measurement, evaluation, boundaries, native, GUI, and local, and the directly related items below were read. Publishing this RFC does not automatically close, reassign, or accept those tasks.
 
 | Existing work | Status | Relationship to this RFC |
 |---|---|---|
