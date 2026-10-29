@@ -17,16 +17,16 @@ indexes, exact committed-history follow-ups, branches, held input and browser dr
 The predecessor's live model edit/test acceptance remains partial; this phase
 supports the registered single-solver read-only profile and makes no write-agent claim.
 
-| Task 23 requirement | Implementation / evidence plan |
+| Task 23 requirement | Status and evidence |
 | --- | --- |
-| A: real read and follow-up | Genuine tool result in canonical request history; independently generated fixture token |
-| B: isolated conversations | Separate identities and registered workspaces; no inherited history/approvals |
-| C: branch and distinct continuations | Completed answer boundary, fixed artifact digest and ancestor references |
-| D: input during a slow run | Controlled task-owned subprocess; held until explicit Apply after settlement |
-| E: steering | Stop followed by explicit new attempt; original goal plus new instruction, no incomplete output |
-| F: refresh, draft and pending input | Browser tests and actual-browser journey; stable per-conversation draft and idempotency |
-| G: restart | Persisted pending input remains held; startup/GET never dispatch |
-| H: installed GUI | Repeat the real read/follow-up/branch journey outside all source checkouts |
+| A: real read and follow-up | Complete: real Qwen read, independently checked fixture token, exact canonical history comparison |
+| B: isolated conversations | Complete: two different real fixture facts and workspaces; independent histories, no copied tool/approval state |
+| C: branch and distinct continuations | Complete: parent and branch answer from the same committed boundary, fixed digest and independent heads |
+| D: input during a slow run | Complete with controlled subprocess: actual service/browser holds input and disables Apply until settlement |
+| E: steering | Complete with controlled subprocess: visible Stop request, explicit new attempt, original goal plus instruction; no live-model cancellation claim |
+| F: refresh, draft and pending input | Complete: actual-browser refresh plus delayed-acknowledgement and keyboard fixtures |
+| G: restart | Complete: actual service restart retains pending input and prior history without dispatch |
+| H: installed GUI | Complete: real read/follow-up/branch repeated from wheel site-packages outside checkouts |
 
 ## Data and execution contracts
 
@@ -78,6 +78,9 @@ is bounded to 16 messages and 6,000 serialized UTF-8 bytes per attempt. Later or
 tool turns may add messages. This is an input/storage bound,
 not a token estimate. Existing backend context/output/time limits still apply.
 No automatic trimming, summarization or cross-conversation memory is introduced.
+Steering checks the combined goal/instruction and retained completed history before
+persisting input or requesting Stop, including serialized UTF-8 size. Apply and
+the worker recheck the relevant identity and bounds.
 An HTTP disconnect or client Stop does not prove server-side inference terminated.
 
 Drafts and selected conversation are saved in browser local storage for this
@@ -131,12 +134,105 @@ checks; deterministic providers and real-model browser runs are reported separat
 
 ## Validation record
 
-Validation is recorded after the bounded live journey. Initial plan: two independent
-synthetic fixture facts, one real read per conversation, branch and parent follow-ups
-from the first answer, refresh with draft/pending input, service restart without
-dispatch, then repeat using the installed GUI. At most three attempts per scenario
-per candidate and 45 minutes of live inference. Raw logs, fixture tokens, browser
-state, screenshots and trajectories stay outside Git.
+Validated on 2026-10-30 HKT. Application candidate:
+`584de68594fc7da82e6579092846622eec7d9be3`, clean at both final real journeys and
+wheel build. The following documentation-only commit does not change the measured
+application. Native arm64 Mac mini, Apple M4, 16 GiB, macOS 26.5.2 (25F84),
+Python 3.14.6. Existing environment, model and backend were reused.
+
+Model: official `Qwen/Qwen2.5-0.5B-Instruct-GGUF`, revision
+`9217f5db79a29953eb74d5343926648285ec7e67`, Q4_K_M artifact
+`qwen2.5-0.5b-instruct-q4_k_m.gguf`, SHA256
+`74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db`.
+llama.cpp b11960 (`8642541b2`) served `qwen2.5-0.5b-instruct` on loopback;
+the preserved startup log reports Metal M4 and 25/25 layers offloaded. The backend
+has four slots, 8,192 total context / 2,048 per slot. These observations and local
+file verification are not cryptographic loaded-weight attestation.
+
+The conversation recipe uses temperature 0, top-p 1, output 256, at most four
+turns, three tool calls, client concurrency one, request timeout 60 seconds,
+zero retries, total output budget 1,024 and an attempt deadline of 180 seconds.
+Explicit Answer from history reduces execution to one fresh response and zero
+tools. One worker is admitted per state directory; this does not control other
+clients of the model server.
+
+| Command / check | Actual result |
+| --- | --- |
+| `python scripts/check_dev.py` | Passed: 420 tests in 33.10 s; whole command 34.21 s, including lint/format/import/resource/dependency checks |
+| `python -m pytest -q tests/reasoning/runtime/test_alphaapollo_agent_runtime.py tests/workflows/test_repeated_run.py` | Passed: 171 tests in 0.70 s; shared runtime unchanged by the later admission/UI corrections |
+| `pnpm --dir frontend run check` | Passed; asset SHA256 `96554745463e4651b03cba4abedfd1e4983e0e455827be6993190833522e0a52` |
+| `pnpm --dir frontend test` | Passed: 13 browser fixture tests in 16.5 s; frontend unchanged afterward |
+| Source real browser journey and restart | Four completed tasks, 16.94 s including browser/restart work; no browser/network failures |
+| `python scripts/check_wheel.py --web --constraints "$CONSTRAINTS"` | Passed: new wheel environment, offline fake workflow, resources, CLI, GUI smoke, dependency consistency and base-only isolation |
+| Copied `check_package.py --recipe workflow.yaml --output live --live --artifact-path "$MODEL" --server-manifest "$SERVER_MANIFEST"` using wheel Python with `-I` | Passed outside checkouts; real answer `5`, 43 prompt / 2 completion / 45 total tokens |
+| Installed GUI real browser journey and restart | Four completed tasks, 16.97 s including browser/restart work; no browser/network failures |
+| Controlled slow-worker browser journey | Passed: held input, removal, visible `stop_requested`, explicit Apply, exactly two attempts, original goal preserved |
+| Fixed desktop/laptop viewport inspection | Passed at 1440×1000 and 1024×768; no horizontal overflow or browser errors, no mutation during inspection |
+
+Full CPU Python 3.10/3.13, training, robotics and external sibling integration suites
+were not run; this phase changes the bounded local workbench. Validation above is
+local, not a claim about GitHub Actions.
+
+The plan was recorded before live validation: two independent synthetic facts,
+one read per conversation, branch and parent follow-ups, refresh with pending input
+and draft, restart without dispatch, then the installed GUI. Each candidate/form
+had one journey, within the three-attempt limit. All seven real browser journeys
+(including superseded candidates) launched 26 completed tasks; their combined GUI
+lifetimes were under two minutes. Separate CLI smoke runs were also short; no
+45-minute inference budget was approached. These are acceptance timings, not a
+performance benchmark or time-to-first-token measurement.
+
+Final source answers were `Branch: ASTER-AFE9B880` and `Parent: ASTER-AFE9B880`;
+the second conversation independently read `ASTER-593A7409`. The wheel produced
+`Branch: ASTER-1F7FEAFB` and `Parent: ASTER-1F7FEAFB`, while the independent
+conversation read `ASTER-895E70B2`. Each initial read was requested by the real
+model, authorized, executed on the generated fixture, returned to the model and
+shown in the browser. Independent checks compared every follow-up's first request
+with the source's exact canonical messages, final assistant message and new user
+message. The follow-ups executed no additional tools; both final journeys had no
+answer, formatting, truncation or execution failures.
+
+Final wheel: `alphaapollo-3.1.0.dev0-py3-none-any.whl`, SHA256
+`a6df90d6e5d477a356ee09ff8bddfaee99a127a3d4d946cd8c33bfae00698a5e`.
+Its import report resolves Apollo and the workbench to that disposable environment's
+`site-packages`, without editable imports or source-path overrides. Copied recipe
+and input fixtures supplied resources not distributed as examples. The browser
+driver is development tooling; application Python came from the wheel.
+
+### Preserved failures and limitations
+
+- First candidate `8403ea20`: the model read successfully but answered the follow-up
+  with “None of the provided tools can be used to answer the question.” The
+  quality gate failed; both tasks completed normally.
+- Candidate `1b2ae7f0`: the conversation prompt improved recall, but both follow-ups
+  re-read the file despite the instruction not to use tools, and one omitted its
+  requested prefix. The independent no-replay gate failed. This motivated the
+  explicit one-answer/no-tools mode; ordinary follow-up still permits tools.
+- `afc668ab` and `d92c41c2` passed their real journeys but were superseded by UI
+  polish and the pre-Stop UTF-8/history admission correction. Final evidence was
+  refreshed at `584de685` rather than reusing those measurements.
+- The first controlled browser driver tried to click a correctly disabled Apply
+  button and timed out. Correcting the fixture expectation produced a passing
+  actual-service journey. No model request was involved.
+- Some Chrome full-page captures tiled the top viewport after resize. Fixed-size
+  viewport recaptures verified the real layout and branch view without dispatch;
+  the original captures remain preserved as capture artifacts.
+- No live-model steering or guaranteed server-side cancellation is claimed.
+  Controlled workers test the advertised Stop/settle/Apply semantics. Unknown
+  backend outcomes and missing usage stay unknown.
+- Conversations currently require the single-solver read-only profile, fail closed
+  on changed application/workspace identity, and reject oversized history. Branches
+  share a registered filesystem. There is no automatic trimming, filesystem
+  isolation, remote execution or general cross-session memory.
+
+Raw evidence lives outside Git under the local evidence root's
+`conversations-20261030/`: final `source-admission/`, `wheel-admission/`,
+`controlled-browser-2/` and `wheel-visual/`; earlier attempts are preserved alongside.
+Each real task has `request.json`, `task.json`, `run/trajectories.jsonl`, outputs
+and local identity. Journey folders include origins, candidate, backend observations,
+service lifetimes, browser reports and screenshots. Browser storage files contain
+local session cookies and must remain private. All task-owned GUI/fixture services
+were stopped. The model server predated this bundle and was left running.
 
 ## Bundle 5 handoff
 
