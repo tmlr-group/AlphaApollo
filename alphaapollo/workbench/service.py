@@ -670,7 +670,15 @@ class TaskService:
             )
             return result
         if job["status"] not in {"interrupted", "stopped", "failed"}:
-            result["reason"] = "Continuation is offered only after the prior worker settles."
+            result["reason"] = (
+                "Completed continuation: one fresh answer generation, no new tools. "
+                "The parent retains its saved read and earlier outcome."
+                if job["status"] == "completed"
+                and (job.get("ancestry") or {}).get("kind") == "resume"
+                else "This task completed; no continuation is needed. A new attempt starts fresh."
+                if job["status"] == "completed"
+                else "Continuation is offered only after the prior worker settles."
+            )
             return result
         try:
             record = read_checkpoint(folder)
