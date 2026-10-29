@@ -218,6 +218,71 @@ function renderTask(task) {
   renderHistory();
   renderProgress(task);
   renderOperations(task);
+  renderRecovery(task);
+}
+
+function renderRecovery(task) {
+  set(
+    "recovery-note",
+    task.recovery?.reason || "Historical evidence; continuation unavailable.",
+  );
+  const ancestry = task.ancestry;
+  $("attempt-ancestry").replaceChildren();
+  if (ancestry) {
+    const link = document.createElement("a");
+    link.href = `#${ancestry.parent_id}`;
+    link.textContent = `${ancestry.kind === "resume" ? "Continued from" : "New attempt of"} ${ancestry.parent_id}`;
+    $("attempt-ancestry").append(link);
+  }
+  const profile = bootstrap?.profiles.find(
+    (p) => p.id === task.profile_id && p.project_id === task.project_id,
+  );
+  show(
+    "pause-read",
+    task.status === "running" &&
+      !ancestry &&
+      profile?.settings.profile.mode === "read_only_tools",
+  );
+  show("resume-task", !!task.recovery?.available);
+  show("restart-task", !!task.recovery?.new_attempt);
+}
+
+for (const [button, action] of [
+  ["pause-read", "pause-read"],
+  ["resume-task", "resume"],
+  ["restart-task", "restart"],
+]) {
+  $(button).addEventListener("click", async () => {
+    const task = current;
+    const originFocus = document.activeElement;
+    $(button).disabled = true;
+    const key = `alpha-${action}-${task.id}`;
+    const identity = sessionStorage.getItem(key) || crypto.randomUUID();
+    sessionStorage.setItem(key, identity);
+    const body = action === "pause-read" ? {} : { idempotency_key: identity };
+    if (action === "resume")
+      body.checkpoint_sha256 = task.recovery.checkpoint_sha256;
+    try {
+      const response = await api(
+        `tasks/${encodeURIComponent(task.id)}/${action}`,
+        body,
+      );
+      if (selected === task.id) {
+        set("control-error", "");
+        choose(response.task.id);
+        renderTask(response.task);
+        if (
+          document.activeElement === originFocus ||
+          document.activeElement === document.body
+        )
+          $("task-title").focus();
+      }
+    } catch (error) {
+      if (selected === task.id) set("control-error", error.message);
+    } finally {
+      $(button).disabled = false;
+    }
+  });
 }
 
 function freshTask(task) {
@@ -455,6 +520,7 @@ async function refresh() {
         }
         renderProgress(task);
         renderOperations(task);
+        renderRecovery(task);
         set(
           "elapsed",
           task.elapsed_s == null

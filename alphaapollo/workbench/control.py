@@ -25,6 +25,55 @@ class TaskControl(RunControl):
         self.folder, self.deadline = folder, deadline
         self.operations = folder / "operations"
         self.operations.mkdir(mode=0o700, exist_ok=True)
+        self.boundary_binding = None
+        self.resume = None
+
+    def continuation_messages(self):
+        return self.resume["messages"] if self.resume else None
+
+    def validate_action(self, action):
+        super().validate_action(action)
+        if self.resume:
+            from alphaapollo.common.environment.default.projection import normalize
+
+            if normalize(action) is not None:
+                raise ValueError("Answer continuation permits no new tool action; nothing executed")
+
+    def commit_turn(self, turn, messages):
+        if self.boundary_binding is None or turn.index != 0 or self.resume:
+            return
+        from alphaapollo.reasoning.runtime.evidence import _agent_turn_record, json_value
+
+        from .recovery import digest
+
+        canonical = _agent_turn_record(turn)
+        calls = canonical["generation_response"]["tool_calls"]
+        result = canonical["environment_transition"]["metadata"].get("tool_response", {})
+        if (
+            len(calls) != 1
+            or calls[0]["function"]["name"] != "read"
+            or result.get("tool_id") != "read"
+            or result.get("call_id") != calls[0]["id"]
+            or result.get("exit_code") != 0
+        ):
+            return
+        record = {
+            "version": 1,
+            "task_id": self.folder.name,
+            "policy": "one_answer_no_tools",
+            "binding": self.boundary_binding,
+            "turn": canonical,
+            "messages": json_value(messages),
+            "consumed_turns": 1,
+            "remaining_generation_limit": 1,
+            "additional_tool_limit": 0,
+        }
+        if (self.folder / "read-boundary.json").exists():
+            raise ValueError("Committed read boundary already exists; refusing replacement")
+        atomic_json(self.folder / "read-boundary.json", {**record, "sha256": digest(record)})
+        if (self.folder / "pause-read.json").exists():
+            self.cancel()
+            self.check()
 
     @property
     def cancelled(self):
@@ -72,7 +121,25 @@ def operation_views(folder, terminal=False):
             continue
         if len(records) >= 3:
             break
-        record = read_json(path.parent, path.name)
+        try:
+            record = read_json(path.parent, path.name)
+            if (
+                not isinstance(record, dict)
+                or not isinstance(record.get("proposal"), dict)
+                or not isinstance(record.get("state"), str)
+            ):
+                raise ValueError("invalid operation receipt")
+        except (OSError, ValueError):
+            records.append(
+                {
+                    "id": path.stem,
+                    "state": "uncertain",
+                    "proposal": {"tool": "Unavailable"},
+                    "notice": "Operation receipt is unreadable; reconciliation required. "
+                    "Original file preserved.",
+                }
+            )
+            continue
         if terminal and record["state"] in {"started", "approved", "pending"}:
             record.update(
                 state="uncertain", notice="No settled receipt; do not replay this action."

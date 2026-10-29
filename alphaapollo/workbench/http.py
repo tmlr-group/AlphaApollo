@@ -153,7 +153,13 @@ class Handler(BaseHTTPRequestHandler):
                 action = (
                     parts[4] if len(parts) == 5 and parts[:3] == ["api", "v1", "tasks"] else None
                 )
-                if path != "/api/v1/tasks" and action not in {"stop", "approval"}:
+                if path != "/api/v1/tasks" and action not in {
+                    "stop",
+                    "approval",
+                    "resume",
+                    "restart",
+                    "pause-read",
+                }:
                     raise RequestError(
                         "unknown_route", "Submission is the only supported operation.", 404
                     )
@@ -177,6 +183,14 @@ class Handler(BaseHTTPRequestHandler):
                     task, created = service.stop(parts[3]), False
                 elif action == "approval":
                     task, created = service.decide(parts[3], body), False
+                elif action in {"resume", "restart"}:
+                    task, created = service.continue_task(parts[3], body, resume=action == "resume")
+                elif action == "pause-read":
+                    if body != {}:
+                        raise RequestError(
+                            "invalid_pause", "Pause accepts an empty JSON object only."
+                        )
+                    task, created = service.pause_read(parts[3]), False
                 else:
                     task, created = service.submit(body)
                 self.reply(
@@ -232,6 +246,8 @@ class Handler(BaseHTTPRequestHandler):
                         )
                     if artifact_id == "operations":
                         self.reply(200, task["operations"])
+                    elif artifact_id == "read-boundary":
+                        self.reply(200, task["recovery"])
                     elif artifact_id in {"answer", "trajectory", "configuration", "provenance"}:
                         self.reply(200, artifact_projection(task["evidence"], artifact_id))
                     else:

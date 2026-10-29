@@ -40,7 +40,10 @@ def read_bytes(root: Path, name: str, limit: int = MAX_FILE_BYTES) -> bytes:
 
 
 def read_json(root: Path, name: str):
-    return json.loads(read_bytes(root, name))
+    try:
+        return json.loads(read_bytes(root, name))
+    except RecursionError as exc:
+        raise ValueError("JSON nesting exceeds the evidence reader limit") from exc
 
 
 def read_records(root: Path, name: str) -> list[dict]:
