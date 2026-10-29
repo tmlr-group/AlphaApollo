@@ -19,10 +19,12 @@ def read_bytes(root: Path, name: str, limit: int = MAX_FILE_BYTES) -> bytes:
         or any(p in {"..", "."} for p in relative.parts)
     ):
         raise ValueError("artifact reference is not a relative file")
-    root = root.resolve(strict=True)
-    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    # Registry loading canonicalizes roots once. Re-resolving here would allow
+    # a later root/ancestor symlink substitution to authorize a different tree.
+    absolute = Path(os.path.abspath(root))
+    directory = os.open(absolute.anchor, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        for part in relative.parts[:-1]:
+        for part in (*absolute.parts[1:], *relative.parts[:-1]):
             child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
             os.close(directory)
             directory = child

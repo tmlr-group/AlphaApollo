@@ -60,8 +60,12 @@ def pick(value, keys):
 def scalar(value):
     if isinstance(value, str):
         return text(value)
-    if isinstance(value, (int, float)) and math.isfinite(value):
-        return value
+    if isinstance(value, (int, float)):
+        try:
+            if math.isfinite(value):
+                return value
+        except OverflowError as exc:
+            raise ValueError("Evidence number exceeds the display range") from exc
     return None
 
 

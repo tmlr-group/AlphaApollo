@@ -339,7 +339,10 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> _Resolved
             validate_request(
                 profile, options["model"], SimpleNamespace(max_tokens=max_tokens), provider_options
             )
-            if options.get("tools") and profile.get("mode") != "read_only_tools":
+            if options.get("tools") and profile.get("mode") not in {
+                "read_only_tools",
+                "scoped_tools",
+            }:
                 raise ValueError("local profile does not support tools")
         except ValueError as exc:
             raise ConfigError(str(exc)) from exc

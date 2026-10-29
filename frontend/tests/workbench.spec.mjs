@@ -865,6 +865,94 @@ test("a delayed old task response cannot reopen a cleared selection", async ({
   await expect(page.locator("#task-view")).toBeHidden();
 });
 
+test("a delayed comparison cannot attach another task's result after navigation", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  state.tasks.push({
+    ...structuredClone(completed),
+    id: "other",
+    title: "Other task",
+  });
+  let release, seen;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const requested = new Promise((resolve) => {
+    seen = resolve;
+  });
+  await context.route("**/api/v1/tasks/other", async (route) => {
+    seen();
+    await gate;
+    await route.fallback();
+  });
+  await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  await page.locator("#compare-button").click();
+  await requested;
+  await page.getByRole("button", { name: /Other task/ }).click();
+  await expect(page.locator("#task-id")).toHaveText("other");
+  release();
+  await page.waitForTimeout(700);
+  await expect(page.locator("#comparison")).toBeEmpty();
+});
+
+test("task deep links select the owning conversation without losing another draft", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  state.tasks[0].ancestry = { kind: "conversation", conversation_id: "a" };
+  const conversations = ["a", "b"].map((id) => ({
+    id,
+    title: `Conversation ${id}`,
+    project_id: "local",
+    profile_id: "tiny",
+    parent: null,
+    inputs: [],
+    tasks: id === "a" ? state.tasks : [],
+    workspace_notice: "Shared workspace",
+  }));
+  await context.route("**/bootstrap", (route) =>
+    route.fulfill({
+      json: {
+        api_version: 1,
+        capabilities: { conversations: true },
+        projects: [{ id: "local", name: "Fixture" }],
+        profiles: [
+          { id: "tiny", project_id: "local", name: "Fixture", settings },
+        ],
+      },
+    }),
+  );
+  await context.route("**/conversations**", (route) => {
+    const id = new URL(route.request().url()).pathname.split("/")[4];
+    return route.fulfill({
+      json: {
+        api_version: 1,
+        ...(id
+          ? { conversation: conversations.find((item) => item.id === id) }
+          : { conversations, notices: [] }),
+      },
+    });
+  });
+  await page.goto("http://127.0.0.1:49991/");
+  await page.locator("#conversation-select").selectOption("b");
+  await expect(page.locator("#conversation-title")).toHaveText(
+    "Conversation b",
+  );
+  await page.locator("#prompt").fill("Private to B draft");
+  await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  await expect(page.locator("#task-id")).toHaveText("fixture-prior");
+  await expect(page.locator("#conversation-title")).toHaveText(
+    "Conversation a",
+  );
+  await expect(page.locator("#prompt")).toHaveValue("");
+  await page.locator("#conversation-select").selectOption("b");
+  await expect(page.locator("#prompt")).toHaveValue("Private to B draft");
+  expect(state.count()).toBe(0);
+});
+
 test("slow fixture survives reload, close, disconnect and ordered snapshot recovery", async ({
   page,
   context,

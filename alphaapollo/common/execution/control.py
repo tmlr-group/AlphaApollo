@@ -11,6 +11,7 @@ class RunControl(CancellationToken):
     def __init__(self):
         super().__init__()
         self.cleanup_errors = []
+        self.cleanup_unknown = []
 
     def check(self):
         if self.cancelled:

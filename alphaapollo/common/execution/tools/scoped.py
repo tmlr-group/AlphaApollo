@@ -282,6 +282,15 @@ class ScopedWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
                 }
                 if result_obj.exit_code == -1:
                     self.control.cleanup_errors.append("Tool process outcome is unknown.")
+                if not (
+                    result_obj.cancelled or result_obj.timed_out or result_obj.output_limit_exceeded
+                ):
+                    # A successful native parent may leave descendants running.
+                    # Never infer their termination from its return code or PID.
+                    result["descendant_cleanup"] = "unknown"
+                    self.control.cleanup_unknown.append(
+                        "A completed native test does not establish descendant termination."
+                    )
                 for capture in (result_obj.stdout_capture_path, result_obj.stderr_capture_path):
                     if capture is not None:
                         capture.unlink(missing_ok=True)

@@ -5,9 +5,11 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import runpy
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import openai
 import pytest
@@ -124,6 +126,58 @@ def endpoint(monkeypatch):
 
 def options(raw):
     return raw["runtimes"]["solver"]["options"]
+
+
+def test_scoped_runtime_tools_accept_supported_grants_before_dispatch(tmp_path):
+    prepare = runpy.run_path(str(ROOT / "examples/local_inference/prepare_edit_workspace.py"))[
+        "prepare"
+    ]
+    manifest = prepare(tmp_path / "fixture")
+    raw = compose_config_mapping(ROOT / "examples/local_inference/scoped_edit.yaml")
+    raw["environment"]["options"].update(workspace_root=manifest["root"], files=manifest["files"])
+    validate_composition_config(parse_run_config(raw))
+    options(raw)["tools"] = ["read", "edit", "run_tests"]
+    validate_composition_config(parse_run_config(raw))
+    options(raw)["tools"].append("bash")
+    with pytest.raises(ConfigError):
+        validate_composition_config(parse_run_config(raw))
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_local_identity_does_not_inherit_enclosing_repository(
+    raw, tmp_path, monkeypatch, installed
+):
+    from alphaapollo.workflows import local
+
+    origin = tmp_path / (
+        ".venv/site-packages/alphaapollo/__init__.py" if installed else "alphaapollo/__init__.py"
+    )
+    monkeypatch.setattr(local.alphaapollo, "__file__", str(origin))
+    calls = []
+
+    def git(args, **kwargs):
+        calls.append(args[3:])
+        result = (
+            str(tmp_path)
+            if args[3:] == ["rev-parse", "--show-toplevel"]
+            else "revision"
+            if args[3:] == ["rev-parse", "HEAD"]
+            else ""
+        )
+        return SimpleNamespace(returncode=0, stdout=result)
+
+    monkeypatch.setattr(local.subprocess, "run", git)
+    monkeypatch.setattr(
+        local.importlib.metadata,
+        "distribution",
+        lambda _: SimpleNamespace(version="fixture", read_text=lambda _: "{}"),
+    )
+    identity = local_run_record(parse_run_config(raw))["apollo"]
+    assert identity["revision"] == (None if installed else "revision")
+    assert identity["dirty"] is (None if installed else False)
+    assert not identity["editable"]
+    if installed:
+        assert ["rev-parse", "HEAD"] not in calls
 
 
 @pytest.mark.parametrize(

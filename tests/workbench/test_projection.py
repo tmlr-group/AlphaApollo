@@ -74,6 +74,37 @@ def test_read_is_read_only(evidence):
     assert (before.st_mtime_ns, before.st_mode) == (after.st_mtime_ns, after.st_mode)
 
 
+@pytest.mark.parametrize("replace_ancestor", [False, True])
+def test_registered_artifact_root_cannot_be_replaced_by_symlink(tmp_path, replace_ancestor):
+    parent = tmp_path / "approved"
+    root = parent / "run"
+    root.mkdir(parents=True)
+    (root / "answer.txt").write_text("approved")
+    assert read_bytes(root, "answer.txt") == b"approved"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    replacement = outside / "run" if replace_ancestor else outside
+    replacement.mkdir(exist_ok=True)
+    (replacement / "answer.txt").write_text("OUTSIDE_CANARY")
+    replaced = parent if replace_ancestor else root
+    replaced.rename(tmp_path / "original")
+    replaced.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError):
+        read_bytes(root, "answer.txt")
+
+
+def test_unrenderable_number_is_incomplete_evidence(evidence):
+    path = evidence / "local-run.json"
+    record = json.loads(path.read_text())
+    record["effective_configuration"]["runtimes"]["solver"]["options"]["sampling"]["max_tokens"] = (
+        10**400
+    )
+    path.write_text(json.dumps(record))
+    view = project_run(evidence)
+    assert not view["complete"]
+    assert view["notices"]
+
+
 def test_nested_values_cannot_bypass_projection(evidence):
     path = evidence / "local-run.json"
     row = json.loads(path.read_text())

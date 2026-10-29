@@ -90,8 +90,21 @@ let page = await context.newPage();
 const errors = [];
 const networkFailures = [],
   samples = [];
+const resourceSamples = [];
+const resourceSessions = [];
+let resourceSampling = false;
 let posts = 0;
 function observe(tab) {
+  // CDP counters describe this renderer, not physical unified-memory usage.
+  context
+    .newCDPSession(tab)
+    .then(async (session) => {
+      await session.send("Performance.enable");
+      resourceSessions.push({ tab, session });
+    })
+    .catch((error) =>
+      resourceSamples.push({ at: Date.now(), unavailable: String(error) }),
+    );
   tab.on("pageerror", (error) => errors.push(error.message));
   tab.on("requestfailed", (request) =>
     networkFailures.push({ url: request.url(), error: request.failure() }),
@@ -125,10 +138,47 @@ const report = {
   console_errors: errors,
   network_failures: networkFailures,
   progress_samples: samples,
+  renderer_resources: resourceSamples,
   scenarios: [],
   browser: browser.version(),
   started: new Date().toISOString(),
 };
+
+async function sampleResources() {
+  if (resourceSampling) return;
+  resourceSampling = true;
+  try {
+    for (const { tab, session } of resourceSessions) {
+      if (tab.isClosed()) continue;
+      try {
+        const { metrics } = await session.send("Performance.getMetrics");
+        resourceSamples.push({
+          at: Date.now(),
+          url: tab.url(),
+          scope: "Chrome renderer CDP; heap bytes are not physical memory",
+          metrics: Object.fromEntries(
+            metrics
+              .filter((m) =>
+                [
+                  "JSHeapUsedSize",
+                  "JSHeapTotalSize",
+                  "Nodes",
+                  "Documents",
+                  "JSEventListeners",
+                ].includes(m.name),
+              )
+              .map((m) => [m.name, m.value]),
+          ),
+        });
+      } catch (error) {
+        resourceSamples.push({ at: Date.now(), unavailable: String(error) });
+      }
+    }
+  } finally {
+    resourceSampling = false;
+  }
+}
+const resourceTimer = setInterval(sampleResources, 15000);
 
 // The plan contains user questions and independent acceptance expectations.
 // Tool requests still come only from the live model and the existing runtime.
@@ -1094,6 +1144,7 @@ async function contextJourney() {
 try {
   await page.goto(url);
   await expect(page.locator("#connection")).toContainText("Connected");
+  await sampleResources();
   if (conversationMode) await conversationJourney();
   else if (resumeMode) {
     if (mode === "resume-pause") {
@@ -1193,6 +1244,8 @@ try {
   throw error;
 } finally {
   clearTimeout(watchdog);
+  clearInterval(resourceTimer);
+  await sampleResources();
   report.finished = new Date().toISOString();
   await writeFile(
     join(destination, "browser-report.json"),

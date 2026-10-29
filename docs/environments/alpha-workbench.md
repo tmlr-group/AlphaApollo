@@ -54,6 +54,11 @@ directory. These files are outside Git and readable only through configured
 projects. The task index links to execution artifacts; it does not duplicate
 Apollo's trajectory, configuration-digest or model-identity schema.
 
+This guide records the tasks 12–18 implementation and its historical validation.
+For current behavior, including Stop, recovery and conversations, use
+[the integration audit](mac-integration-audit.md). Historical measurements
+below are not claims about a later build.
+
 ## Setup and launch
 
 Reuse the existing development interpreter and model installation. A new
@@ -63,6 +68,7 @@ environment can use the existing installer without changing system Python:
 bash installation.sh --python python3 --venv .venv --extras dev-light --skip-verify
 .venv/bin/python -m pip install -e '.[web]'
 .venv/bin/python -m pip check
+source .venv/bin/activate
 ```
 
 Use the verified interpreter rather than assuming `python3` has the right

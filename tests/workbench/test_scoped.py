@@ -90,7 +90,103 @@ def test_approved_patch_then_actual_test_and_no_replay(workspace):
     assert len(records) == 2 and all(r["state"] == "completed" for r in records)
     test = next(r for r in records if r["proposal"]["tool"] == "run_tests")
     assert test["result"]["process_returncode"] == 0
+    assert test["result"]["descendant_cleanup"] == "unknown"
+    assert control.cleanup_unknown
     assert test["proposal"]["context"]["branch_id"] == "attempt-1"
+
+
+def test_stop_receipt_does_not_certify_native_descendant_cleanup(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    from alphaapollo.workbench import worker
+
+    root, folder = tmp_path / "workspace", tmp_path / "task"
+    root.mkdir()
+    folder.mkdir()
+    release, late = tmp_path / "release-child", tmp_path / "late-write"
+    script = (
+        "import os, time\nfrom pathlib import Path\n"
+        "if os.fork() == 0:\n"
+        " deadline = time.monotonic() + 5\n"
+        f" while not Path({str(release)!r}).exists() and time.monotonic() < deadline:\n"
+        "  time.sleep(.01)\n"
+        f" if Path({str(release)!r}).exists():\n"
+        f"  Path({str(late)!r}).write_text(str(time.monotonic()))\n"
+        " os._exit(0)\nos._exit(0)\n"
+    )
+    contents = {"settings.json": '{"multiplier": 1}\n', "test_project.py": script}
+    for name, body in contents.items():
+        (root / name).write_text(body)
+    revisions = {name: hashlib.sha256(body.encode()).hexdigest() for name, body in contents.items()}
+    control = TaskControl(folder, time.monotonic() + 10)
+    atomic_json(
+        folder / "request.json",
+        {
+            "id": folder.name,
+            "attempt": "controlled-cleanup",
+            "prompt": "Synthetic cleanup fault",
+            "recipe": {
+                "runtimes": {
+                    "solver": {
+                        "options": {
+                            "backend": {
+                                "options": {"local_profile": {"limits": {"experiment_s": 10}}}
+                            }
+                        }
+                    }
+                }
+            },
+        },
+    )
+
+    def controlled_workflow(_config, **options):
+        assert options["execution_control"] is control
+        executor = ScopedWorkspaceExecutor(
+            str(root), revisions, "settings.json", "test_project.py", control
+        )
+        try:
+            result = executor.execute(
+                ToolRequest("test-1", "run_tests", {"command": "project_tests"}), CONTEXT
+            )
+            assert result.exit_code == 0
+            assert not control.cleanup_errors
+            control.cancel()
+            control.check()
+        finally:
+            executor.close()
+
+    monkeypatch.setattr(worker, "TaskControl", lambda *_: control)
+    monkeypatch.setattr(worker, "supports_boundary", lambda _: False)
+    monkeypatch.setattr(worker, "parse_run_config", lambda value: value)
+    monkeypatch.setattr(worker, "run_workflow", controlled_workflow)
+    monkeypatch.setattr(
+        worker, "threading", SimpleNamespace(Thread=lambda **_: SimpleNamespace(start=lambda: None))
+    )
+    monkeypatch.setattr(
+        worker, "signal", SimpleNamespace(SIGTERM=signal.SIGTERM, signal=lambda *_: None)
+    )
+    monkeypatch.setattr(sys, "argv", ["worker", str(folder), str(os.getppid())])
+    responder = decide(control)
+    try:
+        assert worker.main() == 130
+        receipt = json.loads((folder / "stopped.json").read_text())
+        receipt_at = time.monotonic()
+        assert receipt["client_dispatch"] == "confirmed_stopped"
+        assert receipt["owned_tool_cleanup"] == "unknown"
+        assert receipt["backend_outcome"] == "unknown"
+        assert not late.exists()
+        release.touch()
+        deadline = time.monotonic() + 3
+        while not late.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert float(late.read_text()) > receipt_at
+    finally:
+        release.touch()
+        responder.join(timeout=4)
+        deadline = time.monotonic() + 6
+        while not late.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
 
 
 @pytest.mark.parametrize("ambiguous", [False, True])

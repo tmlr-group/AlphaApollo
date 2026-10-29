@@ -55,7 +55,8 @@ def test_worker_exit_without_receipt_does_not_claim_stopped(service):
     assert "unknown" in job["failure"]["message"]
 
 
-def test_actual_stop_receipt_and_capacity_retained(service):
+@pytest.mark.parametrize("cleanup", ["confirmed", "unknown"])
+def test_actual_stop_receipt_and_capacity_retained(service, cleanup):
     job = active_job(service)
     sentinel = object()
     service.worker = sentinel
@@ -69,13 +70,14 @@ def test_actual_stop_receipt_and_capacity_retained(service):
         folder / "stopped.json",
         {
             "client_dispatch": "confirmed_stopped",
-            "owned_tool_cleanup": "confirmed",
+            "owned_tool_cleanup": cleanup,
             "backend_outcome": "unknown",
         },
     )
     service._settle(job, 130)
     assert job["status"] == "stopped"
     assert job["failure"]["backend_outcome"] == "unknown"
+    assert job["failure"]["owned_tool_cleanup"] == cleanup
 
 
 @pytest.mark.parametrize("receipt", ["{broken", "[]", "{}", '{"owned_tool_cleanup":"unknown"}'])
