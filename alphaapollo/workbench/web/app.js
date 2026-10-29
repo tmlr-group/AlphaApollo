@@ -9,6 +9,41 @@ let timer,
   signature = "",
   refreshing = false,
   submitting = false;
+let conversationId = localStorage.getItem("alpha-conversation") || "";
+let conversation = null;
+let conversationSignature = "";
+const draftKey = (id) => `alpha-draft:${id || "independent"}`;
+function saveDraft() {
+  localStorage.setItem(draftKey(conversationId), $("prompt").value);
+}
+function inputMode() {
+  if (!conversationId) $("input-mode").value = "new";
+  else if ($("input-mode").value === "new") $("input-mode").value = "followup";
+  set("composer-title", conversationId ? "Conversation input" : "Start a task");
+  set(
+    "input-mode-note",
+    conversationId
+      ? "Input belongs to the selected conversation. Queue it, then explicitly Apply after the worker settles. Drafts are saved in this browser."
+      : "A new task is independent. Closing this page leaves accepted work running.",
+  );
+  $("submit").textContent = conversationId ? "Queue input" : "Run task ↗";
+  $("profile").disabled = Boolean(conversationId);
+}
+function selectConversation(id) {
+  saveDraft();
+  conversationId = id;
+  localStorage.setItem("alpha-conversation", id);
+  conversation = null;
+  conversationSignature = "";
+  $("input-mode").value = id ? "followup" : "new";
+  $("prompt").value = localStorage.getItem(draftKey(id)) || "";
+  selected = "";
+  current = null;
+  location.hash = "";
+  show("task-view", false);
+  show("conversation-panel", Boolean(id));
+  inputMode();
+}
 const json = (value) => JSON.stringify(value, null, 2);
 const show = (id, visible) => {
   $(id).hidden = !visible;
@@ -84,7 +119,13 @@ function renderHistory() {
       const status = document.createElement("small");
       status.textContent = task.status;
       button.append(status);
-      button.addEventListener("click", () => choose(task.id));
+      button.addEventListener("click", () => {
+        if (!conversation?.tasks.some((t) => t.id === task.id)) {
+          const owner = task.ancestry?.conversation_id || "";
+          if (owner !== conversationId) selectConversation(owner);
+        }
+        choose(task.id);
+      });
       return button;
     }),
   );
@@ -500,6 +541,7 @@ async function refresh() {
       selectProfiles();
     }
     inventory = (await api("tasks")).tasks;
+    if (bootstrap.capabilities?.conversations) await refreshConversations();
     if (selected) {
       const requested = selected;
       const task = (
@@ -559,6 +601,7 @@ function choose(id) {
 }
 
 $("project").addEventListener("change", () => {
+  selectConversation("");
   selected = "";
   location.hash = "";
   current = null;
@@ -576,6 +619,7 @@ $("close-artifact").addEventListener("click", () =>
   show("artifact-panel", false),
 );
 $("new-task").addEventListener("click", () => {
+  selectConversation("");
   selected = "";
   current = null;
   location.hash = "";
@@ -589,6 +633,18 @@ $("new-task").addEventListener("click", () => {
 $("task-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (submitting) return;
+  if (conversationId) {
+    await queueConversationInput();
+    return;
+  }
+  if ($("input-mode").value !== "new") {
+    set(
+      "submission-error",
+      "Create or select a conversation for follow-up or steering.",
+    );
+    show("submission-error", true);
+    return;
+  }
   submitting = true;
   $("submit").disabled = true;
   show("submission-error", false);
@@ -692,4 +748,177 @@ window.addEventListener("hashchange", () => {
   selected = location.hash.slice(1);
   signature = "";
 });
+async function refreshConversations() {
+  const list = await api("conversations");
+  options(
+    $("conversation-select"),
+    [
+      { id: "", title: "Independent task" },
+      ...list.conversations.filter((c) => c.project_id === $("project").value),
+    ],
+    (c) => c.title,
+    conversationId,
+  );
+  if (!conversationId) return;
+  const requested = conversationId;
+  const data = (await api(`conversations/${requested}`)).conversation;
+  if (requested !== conversationId) return;
+  conversation = data;
+  $("project").value = data.project_id;
+  selectProfiles();
+  $("profile").value = data.profile_id;
+  inputMode();
+  if (!selected && data.tasks.length) choose(data.tasks.at(-1).id);
+  const next =
+    json(data) +
+    json(inventory.filter((t) => active.has(t.status)).map((t) => t.id));
+  if (next === conversationSignature) return;
+  conversationSignature = next;
+  show("conversation-panel", true);
+  set("conversation-title", data.title);
+  set("conversation-workspace", data.workspace_notice);
+  set(
+    "conversation-ancestry",
+    data.parent
+      ? `Branch of ${data.parent.conversation_id} at completed task ${data.parent.task_id}. Shared history; independent subsequent messages.`
+      : "Root conversation · committed answers are branch boundaries.",
+  );
+  options(
+    $("branch-boundary"),
+    data.tasks.filter((t) => t.status === "completed"),
+    (t) => t.title,
+    $("branch-boundary").value,
+  );
+  $("branch-conversation").disabled =
+    !$("branch-boundary").value || data.tasks.some((t) => active.has(t.status));
+  $("conversation-history").replaceChildren(
+    ...data.tasks.map((task) => {
+      const section = document.createElement("section");
+      const button = document.createElement("button");
+      button.textContent = `${task.status} · ${task.title} · execution evidence`;
+      button.addEventListener("click", () => choose(task.id));
+      const text = document.createElement("pre");
+      text.textContent =
+        task.evidence.outputs.map((o) => o.text).join("\n") ||
+        "No completed answer.";
+      section.append(button, text);
+      return section;
+    }),
+  );
+  $("conversation-pending").replaceChildren(
+    ...data.inputs.map((item) => {
+      const section = document.createElement("section");
+      section.dataset.inputId = item.id;
+      const text = document.createElement("p");
+      text.textContent = `${item.state} · ${item.mode === "steer" ? "Stop / new attempt" : "Follow-up"} · ${item.prompt}`;
+      section.append(text);
+      if (item.state === "queued") {
+        for (const action of ["apply", "remove"]) {
+          const button = document.createElement("button");
+          button.textContent =
+            action === "apply" ? "Apply pending input" : "Remove pending input";
+          button.disabled =
+            action === "apply" && inventory.some((t) => active.has(t.status));
+          button.addEventListener("click", () =>
+            conversationAction(action, { id: item.id }, requested),
+          );
+          section.append(button);
+        }
+      }
+      return section;
+    }),
+  );
+}
+
+async function conversationAction(action, body, id = conversationId) {
+  try {
+    const data = await api(`conversations/${id}/${action}`, body);
+    if (id !== conversationId) return;
+    set("conversation-error", "");
+    if (action === "branch") selectConversation(data.conversation.id);
+    if (action === "apply" && data.conversation.tasks.length)
+      choose(data.conversation.tasks.at(-1).id);
+    conversationSignature = "";
+  } catch (error) {
+    if (id === conversationId) set("conversation-error", error.message);
+  }
+}
+
+async function queueConversationInput() {
+  const id = conversationId;
+  const prompt = $("prompt").value;
+  if (
+    !conversation ||
+    conversation.id !== id ||
+    $("input-mode").value === "new"
+  ) {
+    set(
+      "submission-error",
+      "Wait for the selected conversation, or choose New task for independent input.",
+    );
+    show("submission-error", true);
+    return;
+  }
+  const body = {
+    prompt,
+    mode: $("input-mode").value,
+    head: conversation.tasks.at(-1)?.id || null,
+  };
+  const key = `alpha-input:${id}`;
+  let saved = JSON.parse(localStorage.getItem(key) || "null");
+  if (!saved || saved.fingerprint !== json(body))
+    saved = { id: crypto.randomUUID(), fingerprint: json(body) };
+  localStorage.setItem(key, json(saved));
+  submitting = true;
+  try {
+    await api(`conversations/${id}/input`, { ...body, id: saved.id });
+    localStorage.removeItem(key);
+    if (id === conversationId && $("prompt").value === prompt) {
+      $("prompt").value = "";
+      saveDraft();
+      show("submission-error", false);
+    }
+    conversationSignature = "";
+  } catch (error) {
+    if (id === conversationId) {
+      set("submission-error", error.message);
+      show("submission-error", true);
+    }
+  } finally {
+    submitting = false;
+  }
+}
+
+$("prompt").addEventListener("input", saveDraft);
+$("conversation-select").addEventListener("change", () =>
+  selectConversation($("conversation-select").value),
+);
+$("create-conversation").addEventListener("click", async () => {
+  const previous = conversationId;
+  const body = {
+    id: crypto.randomUUID(),
+    title: $("conversation-name").value,
+    project_id: $("project").value,
+    profile_id: $("profile").value,
+  };
+  try {
+    const data = await api("conversations", body);
+    if (previous === conversationId) selectConversation(data.conversation.id);
+  } catch (error) {
+    set("submission-error", error.message);
+    show("submission-error", true);
+  }
+});
+$("rename-conversation").addEventListener("click", () =>
+  conversationAction("rename", { title: $("conversation-name").value }),
+);
+$("branch-conversation").addEventListener("click", () =>
+  conversationAction("branch", {
+    id: crypto.randomUUID(),
+    task_id: $("branch-boundary").value,
+    title: $("conversation-name").value + " branch",
+  }),
+);
+$("prompt").value = localStorage.getItem(draftKey(conversationId)) || "";
+inputMode();
 refresh();

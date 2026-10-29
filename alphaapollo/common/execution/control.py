@@ -20,6 +20,10 @@ class RunControl(CancellationToken):
         """Trusted application continuation; None preserves ordinary execution."""
         return None
 
+    def history_messages(self):
+        """Committed conversation prefix; the runtime appends its new user input."""
+        return None
+
     def commit_turn(self, turn, messages):
         """Optional durable boundary. Failure must prevent another dispatch."""
 

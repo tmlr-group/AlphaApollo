@@ -23,6 +23,19 @@
         <label for="project">PROJECT</label
         ><select id="project"></select>
         <button id="new-task" class="primary">＋ New task</button>
+        <label for="conversation-select">CONVERSATIONS</label>
+        <select id="conversation-select">
+          <option value="">Independent task</option>
+        </select>
+        <label for="conversation-name">Conversation name</label>
+        <input
+          id="conversation-name"
+          maxlength="120"
+          value="New conversation"
+        />
+        <button id="create-conversation">
+          Create with selected project / profile
+        </button>
         <div class="section-label">
           TASK HISTORY <span id="history-count">0</span>
         </div>
@@ -48,7 +61,7 @@
         </header>
         <section id="composer" class="card">
           <div class="card-title">
-            <h2>Start a task</h2>
+            <h2 id="composer-title">Start a task</h2>
             <span class="tag">LOCAL INFERENCE</span>
           </div>
           <p class="muted">
@@ -56,6 +69,16 @@
             record together.
           </p>
           <form id="task-form">
+            <label for="input-mode">Input mode</label>
+            <select id="input-mode">
+              <option value="new">Independent task</option>
+              <option value="followup">
+                Conversation input · queue, then Apply
+              </option>
+              <option value="steer">
+                Steer · Stop, then explicitly Apply new attempt
+              </option>
+            </select>
             <label for="prompt">Your input</label
             ><textarea
               id="prompt"
@@ -76,10 +99,31 @@
             </div>
           </form>
           <p id="submission-error" role="alert" hidden></p>
-          <p class="fine">
+          <p class="fine" id="input-mode-note">
             A new task is an independent run. Closing this page leaves an
             accepted task running.
           </p>
+        </section>
+        <section id="conversation-panel" class="card" hidden>
+          <h2 id="conversation-title"></h2>
+          <p id="conversation-ancestry" class="fine"></p>
+          <p id="conversation-workspace" class="fine"></p>
+          <button id="rename-conversation">
+            Rename using conversation name
+          </button>
+          <label for="branch-boundary">Branch from completed answer</label>
+          <select id="branch-boundary"></select>
+          <button id="branch-conversation">Create conversation branch</button>
+          <h3>Committed history and execution evidence</h3>
+          <div id="conversation-history"></div>
+          <h3>Pending input</h3>
+          <p class="fine">
+            Apply is explicit after the active worker settles. Restart never
+            sends pending input automatically. Steering stops the current
+            attempt; incomplete output is omitted from the new attempt.
+          </p>
+          <div id="conversation-pending" aria-live="polite"></div>
+          <p id="conversation-error" role="alert"></p>
         </section>
         <div id="empty-workspace" class="welcome">
           <span class="large-symbol">⌁</span>

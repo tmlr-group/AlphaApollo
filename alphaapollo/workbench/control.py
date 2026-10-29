@@ -27,6 +27,10 @@ class TaskControl(RunControl):
         self.operations.mkdir(mode=0o700, exist_ok=True)
         self.boundary_binding = None
         self.resume = None
+        self.history = None
+
+    def history_messages(self):
+        return self.history
 
     def continuation_messages(self):
         return self.resume["messages"] if self.resume else None
