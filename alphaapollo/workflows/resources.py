@@ -315,7 +315,7 @@ def validate_composition_config(config: RunConfig) -> None:
     _validate_composition_config(config)
 
 
-def compose_resources(config: RunConfig) -> ExecutionResources:
+def compose_resources(config: RunConfig, *, event_observer=None) -> ExecutionResources:
     """Resolve one validated config into owned Runtime and Verifier registries."""
 
     if config.execution.mode != "workflow":
@@ -339,6 +339,7 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
                 ),
                 verifier_formats=verifier_formats.get(name, {}),
                 tools=_runtime_tool_schemas(config, verifier_specs, name),
+                **({"event_observer": event_observer} if event_observer else {}),
             )
             owned.extend((backend, runtime))
             runtimes[name] = runtime
@@ -363,7 +364,14 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
 
 
 def _validate_environment_resource(resource: ResourceConfig) -> None:
-    if resource.type not in {"appworld", "circle_packing", "default", "text_only", "none"}:
+    if resource.type not in {
+        "appworld",
+        "circle_packing",
+        "default",
+        "text_only",
+        "none",
+        "local_readonly",
+    }:
         raise ConfigError(
             "environment.type must be 'appworld', 'circle_packing', 'default', "
             "'text_only', or 'none', "
@@ -396,7 +404,11 @@ def _runtime_tool_schemas(
 
     common_specs = (*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS)
 
-    if _thaw_json(config.environment.options).get("tool_executor") == "regina":
+    if config.environment.type == "local_readonly":
+        from alphaapollo.common.execution.tools.readonly import READ_ONLY_SPECS
+
+        catalog = ToolCatalog(READ_ONLY_SPECS)
+    elif _thaw_json(config.environment.options).get("tool_executor") == "regina":
         catalog = ToolCatalog(REGINA_TOOL_SPECS)
     else:
         catalog = ToolCatalog(common_specs)

@@ -233,6 +233,23 @@ def _validate_continuation_messages(value: object) -> tuple[Mapping[str, Any], .
 
 
 def _validate_environment_resource(resource: ResourceConfig) -> None:
+    if resource.type == "local_readonly":
+        from alphaapollo.common.execution.tools.readonly import validate_workspace
+
+        options = _closed_options(
+            resource.options,
+            allowed={"workspace_root", "files", "max_tool_calls"},
+            required={"workspace_root", "files"},
+            where="environment.options",
+        )
+        try:
+            validate_workspace(options["workspace_root"], options["files"])
+            count = options.get("max_tool_calls", 3)
+            if type(count) is not int or not 1 <= count <= 3:
+                raise ValueError("local_readonly max_tool_calls must be 1–3")
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+        return
     if resource.type in {"text_only", "none"}:
         _closed_options(
             resource.options,
@@ -335,6 +352,20 @@ def _build_environment(environment_type: str, options: Mapping[str, Any], task: 
     if environment_type == "none":
         raise ConfigError(
             "environment.type 'none' was selected, but a runtime asked for an Environment"
+        )
+    if environment_type == "local_readonly":
+        from alphaapollo.common.environment.default import DefaultEnvironment, ExecutorToolBridge
+        from alphaapollo.common.execution.tools.readonly import ReadOnlyWorkspaceExecutor
+
+        executor = ReadOnlyWorkspaceExecutor(options["workspace_root"], options["files"])
+        return DefaultEnvironment(
+            tool_bridge=ExecutorToolBridge(
+                executor,
+                max_tool_calls=options.get("max_tool_calls", 3),
+                allowed_tool_ids=getattr(task, "tools", ()),
+            ),
+            max_steps=4,
+            max_observation_stream_bytes=1024,
         )
     if environment_type == "text_only":
         environment: object = _TextOnlyEnvironment()

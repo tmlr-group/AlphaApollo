@@ -45,8 +45,10 @@ def validate_profile(profile: Mapping) -> None:
         raise ValueError(
             "local_profile requires backend, served_model, artifact, context_tokens, limits"
         )
-    if profile.keys() - required - _EPHEMERAL:
+    if profile.keys() - required - _EPHEMERAL - {"mode"}:
         raise ValueError("unsupported local_profile options")
+    if profile.get("mode") not in {None, "read_only_tools"}:
+        raise ValueError("unsupported local profile mode")
     if profile["backend"] != "llama.cpp":
         raise ValueError("local_profile currently supports llama.cpp only")
     if not isinstance(profile["served_model"], str) or not profile["served_model"].strip():
@@ -68,6 +70,8 @@ def validate_profile(profile: Mapping) -> None:
     if not isinstance(limits, Mapping) or set(limits) != set(LIMIT_CEILINGS):
         raise ValueError(f"local_profile.limits must contain {sorted(LIMIT_CEILINGS)}")
     for name, maximum in LIMIT_CEILINGS.items():
+        if name == "turns" and profile.get("mode") == "read_only_tools":
+            maximum = 4
         bounded(limits[name], maximum, f"limits.{name}")
     if limits["output_tokens"] >= profile["context_tokens"]:
         raise ValueError("local output limit must leave room for input in the server context")
@@ -125,8 +129,15 @@ def validate_batch(profile: Mapping, requests: Sequence) -> None:
     bounded(len(requests), profile["limits"]["inputs"], "batch inputs")
     for request in requests:
         validate_request(profile, request.model, request.sampling, request.provider_options)
-        if request.tools:
+        if request.tools and profile.get("mode") != "read_only_tools":
             raise ValueError("local development profile does not support tools")
+        if profile.get("mode") == "read_only_tools":
+            from alphaapollo.common.execution.tools.readonly import READ_ONLY_TOOL_IDS
+
+            if any(
+                t.get("function", {}).get("name") not in READ_ONLY_TOOL_IDS for t in request.tools
+            ):
+                raise ValueError("local read-only profile received an unauthorized tool schema")
     bounded(
         sum(r.sampling.max_tokens for r in requests),
         profile["limits"]["total_output_tokens"],

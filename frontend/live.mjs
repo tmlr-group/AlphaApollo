@@ -1,18 +1,24 @@
 // Explicit opt-in acceptance against an already running local workbench.
 // Browser clicks submit real Apollo tasks; this is separate from fixture tests.
 import { chromium, expect } from "@playwright/test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 
-const [url, output, mode = "real"] = process.argv.slice(2);
+const [url, output, mode = "real", planFile] = process.argv.slice(2);
 if (!url || !output || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url))
   throw new Error(
     "Usage: node live.mjs http://127.0.0.1:PORT EVIDENCE_DIR [real|failure|recovery|wheel]",
   );
-if (!["real", "failure", "recovery", "wheel"].includes(mode))
+if (
+  !["real", "failure", "recovery", "wheel", "tools", "tools-wheel"].includes(
+    mode,
+  )
+)
   throw new Error("Unknown acceptance mode");
 const destination = resolve(output);
-await mkdir(destination, { recursive: true });
+await mkdir(destination); // Never overwrite earlier acceptance evidence.
+const toolMode = mode.startsWith("tools");
+const plan = toolMode ? JSON.parse(await readFile(planFile, "utf8")) : null;
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const context = await browser.newContext({
   viewport: { width: 1440, height: 1000 },
@@ -21,12 +27,44 @@ context.setDefaultTimeout(15000);
 const watchdog = setTimeout(() => browser.close(), 180000);
 let page = await context.newPage();
 const errors = [];
-page.on("pageerror", (error) => errors.push(error.message));
+const networkFailures = [],
+  samples = [];
+let posts = 0;
+function observe(tab) {
+  tab.on("pageerror", (error) => errors.push(error.message));
+  tab.on("requestfailed", (request) =>
+    networkFailures.push({ url: request.url(), error: request.failure() }),
+  );
+  tab.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/api/v1/tasks"))
+      posts++;
+  });
+  tab.on("response", async (response) => {
+    if (!response.url().includes("/events?")) return;
+    try {
+      const { task } = await response.json();
+      if (task?.progress)
+        samples.push({
+          at: Date.now(),
+          id: task.id,
+          status: task.status,
+          ...task.progress,
+        });
+    } catch {
+      /* A reload can discard an in-flight response body. */
+    }
+  });
+}
+observe(page);
+context.on("page", observe);
 const report = {
   mode,
   ui_url: url,
   tasks: [],
   console_errors: errors,
+  network_failures: networkFailures,
+  progress_samples: samples,
+  scenarios: [],
   browser: browser.version(),
   started: new Date().toISOString(),
 };
@@ -37,8 +75,14 @@ try {
     path: join(destination, "history-desktop.png"),
     fullPage: true,
   });
-  const prompts =
-    mode === "real"
+  const scenarios = toolMode
+    ? mode === "tools-wheel"
+      ? ["calculation"]
+      : Object.keys(plan)
+    : [];
+  const prompts = toolMode
+    ? scenarios.map((name) => plan[name].prompt)
+    : mode === "real"
       ? [
           "Count from 1 to 70 in order, separated by spaces.",
           "What is 17 + 25? Reply with only the number.",
@@ -65,6 +109,11 @@ try {
     const acknowledgement = await (await acknowledged).json();
     if (!acknowledgement.task) throw new Error(JSON.stringify(acknowledgement));
     const id = acknowledgement.task.id;
+    report.scenarios.push({
+      name: scenarios[index] || String(index),
+      id,
+      prompt: prompts[index],
+    });
     await expect(page.locator("#task-id")).toHaveText(id);
     if (mode === "real" && index === 0) {
       await expect(page.locator("#task-status")).toHaveText("running");
@@ -80,6 +129,23 @@ try {
       await page.goto(taskUrl);
       await expect(page.locator("#task-id")).toHaveText(id);
     }
+    if (toolMode && scenarios[index] === "stream") {
+      await expect(
+        page.locator("#live-activity .stream-text").last(),
+      ).toContainText("42");
+      await expect(page.locator("#task-status")).toHaveText("running");
+      await page.screenshot({
+        path: join(destination, "provider-partial.png"),
+        fullPage: true,
+      });
+      report.reload_during_run = {
+        id,
+        text: await page.locator("#live-activity").innerText(),
+        at: Date.now(),
+      };
+      await page.reload();
+      await expect(page.locator("#task-id")).toHaveText(id);
+    }
     await expect(page.locator("#task-status")).toHaveText(
       mode === "failure" ? "failed" : "completed",
       { timeout: 90000 },
@@ -90,10 +156,71 @@ try {
       id,
     );
     report.tasks.push(task);
+    if (toolMode) {
+      const scenario = scenarios[index],
+        expected = plan[scenario];
+      const calls = task.evidence.trajectory.flatMap((turn) => turn.tools);
+      const answer = task.evidence.outputs.map((o) => o.text).join("\n");
+      const successful = (name) =>
+        calls.filter(
+          (c) => c.name === name && c.status === "completed" && c.attempted,
+        );
+      let passed;
+      if (scenario === "fact")
+        passed =
+          successful("grep").length > 0 &&
+          successful("read").some((c) =>
+            c.result.stdout.includes(expected.expected),
+          ) &&
+          answer.includes(expected.expected) &&
+          answer.includes(expected.file);
+      else if (scenario === "missing")
+        passed =
+          calls.some(
+            (c) =>
+              c.error?.code === expected.expected_error &&
+              !c.attempted &&
+              c.result == null,
+          ) && answer.length > 0;
+      else
+        passed =
+          successful("calculate").some(
+            (c) => c.result.stdout === expected.expected,
+          ) && answer.includes(expected.expected);
+      const ids = calls.map((c) => c.call_id);
+      report.scenarios.at(-1).passed =
+        Boolean(passed) && new Set(ids).size === ids.length;
+      report.scenarios.at(-1).finish_reasons = task.evidence.trajectory.map(
+        (t) => t.finish_reason,
+      );
+      for (const card of await page.locator(".tool-card").all())
+        await card.locator("summary").click();
+      await expect(page.locator(".tool-card")).toHaveCount(calls.length);
+    }
     await page.screenshot({
       path: join(destination, `${mode}-${index}-desktop.png`),
       fullPage: true,
     });
+  }
+  if (toolMode) {
+    const streaming = report.tasks.find(
+      (t) => t.id === report.reload_during_run?.id,
+    );
+    if (streaming) {
+      const live = samples.filter(
+        (s) => s.id === streaming.id && s.status === "running",
+      );
+      const lengths = new Set(
+        live.flatMap((s) =>
+          s.requests.filter((r) => r.text).map((r) => r.text.length),
+        ),
+      );
+      report.native_text_visible_before_completion = lengths.size >= 2;
+      const requests = streaming.progress.requests;
+      report.reconnect_exactly_once =
+        new Set(requests.map((r) => r.request_id)).size === requests.length &&
+        posts === prompts.length;
+    }
   }
   if (mode !== "failure") {
     await page
@@ -136,7 +263,20 @@ try {
   )
     throw new Error("Narrow viewport overflow");
   if (errors.length) throw new Error("Browser console errors");
-  report.passed = true;
+  report.submission_posts = posts;
+  report.passed =
+    !toolMode ||
+    (report.scenarios.every((s) => s.passed) &&
+      (mode === "tools-wheel" ||
+        (report.native_text_visible_before_completion &&
+          report.reconnect_exactly_once)));
+  if (!report.passed)
+    throw new Error(
+      "One or more actual tool/streaming acceptance gates failed; evidence retained.",
+    );
+} catch (error) {
+  report.failure = String(error);
+  throw error;
 } finally {
   clearTimeout(watchdog);
   report.finished = new Date().toISOString();

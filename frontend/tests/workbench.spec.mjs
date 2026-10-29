@@ -233,3 +233,94 @@ test("a registered PNG is displayed as an inert image", async ({
     )
     .toBe(1);
 });
+
+test("provider snapshots preserve partial cards, reconnect and unavailable evidence", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  await page.goto("http://127.0.0.1:49991/");
+  await page.getByLabel("Your input").fill("Controlled tool sequence");
+  await page.getByRole("button", { name: "Run task" }).click();
+  const task = state.tasks.at(-1);
+  task.progress = {
+    version: 1,
+    seq: 2,
+    requests: [
+      {
+        request_id: "r:0",
+        text: "Searching",
+        state: "receiving",
+        tools: [
+          {
+            call_id: "c",
+            name: "read",
+            arguments: '{"path":',
+            status: "arguments incomplete",
+            attempted: false,
+            result: null,
+          },
+        ],
+      },
+    ],
+  };
+  await expect(page.locator(".tool-card")).toHaveCount(1);
+  await page.locator(".tool-card summary").click();
+  await expect(page.locator(".tool-card")).toContainText(
+    "partial; never executed",
+  );
+  task.progress.seq++;
+  const call = task.progress.requests[0].tools[0];
+  Object.assign(call, {
+    arguments: '{"path":"notes.txt"}',
+    status: "completed",
+    attempted: true,
+    result: {
+      stdout: '<img src=x onerror="window.unsafe=true"> FACT',
+      exit_code: 0,
+    },
+  });
+  task.progress.requests[0].state = "settled";
+  await expect(page.locator(".tool-card")).toHaveAttribute("open", "");
+  await expect(page.locator(".tool-card")).toContainText("FACT");
+  expect(await page.evaluate(() => window.unsafe)).toBeUndefined();
+  await page.reload();
+  await expect(page.locator(".tool-card")).toHaveCount(1);
+  expect(state.count()).toBe(1);
+  state.disconnect(true);
+  await expect(page.locator("#connection")).toContainText("Connection lost");
+  state.disconnect(false);
+  await expect(page.locator("#connection")).toContainText("Connected");
+  await expect(page.locator(".tool-card")).toHaveCount(1);
+  task.progress = {
+    version: 1,
+    seq: 0,
+    requests: [],
+    notice:
+      "Live evidence is unavailable; inspect the preserved canonical run.",
+  };
+  await expect(page.locator(".tool-card")).toHaveCount(0);
+  await expect(page.locator("#generation-note")).toContainText("unavailable");
+  expect(state.count()).toBe(1);
+});
+
+test("failed run keeps partial output distinct from canonical completion", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  const task = state.tasks[0];
+  task.status = "failed";
+  task.evidence = { ...evidence, outputs: [], trajectory: [] };
+  task.progress = {
+    version: 1,
+    seq: 2,
+    requests: [
+      { request_id: "r", text: "Partial only", state: "receiving", tools: [] },
+    ],
+  };
+  await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  await expect(page.locator(".stream-message h4")).toContainText("incomplete");
+  await expect(page.locator(".stream-text")).toHaveText("Partial only");
+  await expect(page.locator("#answer")).not.toContainText("Partial only");
+});

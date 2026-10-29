@@ -185,7 +185,9 @@ class Handler(BaseHTTPRequestHandler):
                         "run": True,
                         "evaluate": False,
                         "improve": False,
-                        "streaming": False,
+                        "streaming": any(
+                            p["settings"]["client"].get("stream") for p in service.profiles.values()
+                        ),
                         "cancellation": False,
                     },
                 }

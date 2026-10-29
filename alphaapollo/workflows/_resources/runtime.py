@@ -339,7 +339,7 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> _Resolved
             validate_request(
                 profile, options["model"], SimpleNamespace(max_tokens=max_tokens), provider_options
             )
-            if options.get("tools"):
+            if options.get("tools") and profile.get("mode") != "read_only_tools":
                 raise ValueError("local profile does not support tools")
         except ValueError as exc:
             raise ConfigError(str(exc)) from exc
@@ -840,6 +840,7 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
             "return_token_ids",
             "max_concurrency",
             "local_profile",
+            "stream",
         },
         required={"base_url"},
         where=f"{where}.options",
@@ -860,6 +861,11 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
     return_token_ids = options.get("return_token_ids", False)
     if not isinstance(return_token_ids, bool):
         raise ConfigError(f"{where}.options.return_token_ids must be a bool")
+    stream = options.get("stream", False)
+    if type(stream) is not bool or (stream and (return_token_ids or max_retries != 0)):
+        raise ConfigError(
+            "stream must be boolean and requires return_token_ids=false, max_retries=0"
+        )
     max_concurrency = options.get("max_concurrency", 1)
     if (
         isinstance(max_concurrency, bool)
@@ -991,6 +997,7 @@ def _build_runtime(
     environment_factory: Any,
     verifier_formats: Mapping[str, str],
     tools: Sequence[Mapping[str, Any]],
+    event_observer=None,
 ) -> tuple[object, object | None]:
     options = _thaw_json(resolved.options)
     if resolved.resource.type == "external":
@@ -1002,7 +1009,11 @@ def _build_runtime(
             None,
         )
     assert resolved.backend is not None
-    backend = _build_backend(resolved.backend, verifier_formats=verifier_formats)
+    backend = _build_backend(
+        resolved.backend,
+        verifier_formats=verifier_formats,
+        **({"event_observer": event_observer} if event_observer else {}),
+    )
     sampling = options["sampling"]
     try:
         runtime = AlphaApolloAgentRuntime(
@@ -1018,6 +1029,7 @@ def _build_runtime(
             tool_choice=sampling["tool_choice"],
             provider_options=sampling["provider_options"],
             image_history_messages=options["image_history_messages"],
+            **({"event_observer": event_observer} if event_observer else {}),
         )
     except BaseException:
         lifecycle_resources._shutdown_resources((backend,))
@@ -1057,7 +1069,9 @@ def _build_external_runtime(
     )
 
 
-def _build_backend(value: object, *, verifier_formats: Mapping[str, str]) -> object:
+def _build_backend(
+    value: object, *, verifier_formats: Mapping[str, str], event_observer=None
+) -> object:
     spec = (
         value
         if isinstance(value, ResourceConfig)
@@ -1093,6 +1107,8 @@ def _build_backend(value: object, *, verifier_formats: Mapping[str, str]) -> obj
             return_token_ids=options["return_token_ids"],
             max_concurrency=options["max_concurrency"],
             **({"local_profile": options["local_profile"]} if "local_profile" in options else {}),
+            **({"stream": options["stream"]} if "stream" in options else {}),
+            **({"event_observer": event_observer} if event_observer else {}),
         )
     )
 

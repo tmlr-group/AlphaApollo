@@ -6,6 +6,8 @@ import json
 import math
 from pathlib import Path
 
+from alphaapollo.common.trajectory.recorder import sanitize_capture_value
+
 from .storage import read_json, read_records
 
 
@@ -24,7 +26,7 @@ def scalar(value):
 
 def profile_view(value):
     return {
-        **pick(value, ("backend", "served_model", "context_tokens")),
+        **pick(value, ("backend", "served_model", "context_tokens", "mode")),
         "artifact": pick(
             value.get("artifact"), ("source", "revision", "filename", "sha256", "quantization")
         ),
@@ -58,10 +60,20 @@ def settings(raw):
         "backend": text(backend.get("type")),
         "sampling": pick(runtime.get("sampling"), ("temperature", "max_tokens", "top_p", "seed")),
         "max_turns": scalar(runtime.get("max_turns")),
-        "client": pick(options, ("timeout", "max_retries", "max_concurrency")),
+        "client": pick(options, ("timeout", "max_retries", "max_concurrency", "stream")),
         "profile": profile_view(profile),
-        "scope": "One admitted task, one input, one client request. "
+        "scope": "One admitted task, one input; each turn makes one client request. "
         "Other server clients are independent.",
+        "workspace": {
+            "mode": text(raw.get("workspace", {}).get("mode")),
+            "max_tool_calls": scalar(raw.get("workspace", {}).get("max_tool_calls")),
+            "files": pick(
+                raw.get("workspace", {}).get("files"),
+                list(raw.get("workspace", {}).get("files", {}))[:32],
+            ),
+        }
+        if isinstance(raw.get("workspace", {}).get("files", {}), dict)
+        else {},
     }
 
 
@@ -94,6 +106,63 @@ def identity(local, response):
         "notes": "Null means unavailable. File verification and server reports "
         "are distinct; no loaded-weight attestation. Acceleration is not in these records.",
     }
+
+
+def tool_arguments(value):
+    value = text(value)
+    if value is None:
+        return None
+    try:
+        parsed = json.loads(value)
+    except (ValueError, RecursionError):
+        _, flags, _ = sanitize_capture_value(value.replace('"', ""))
+        return "[Sensitive partial arguments withheld]" if flags else value
+    sanitized, flags, _ = sanitize_capture_value(parsed)
+    return json.dumps(sanitized) if flags else value
+
+
+def tool_projection(response, transition):
+    """Project only call arguments and the matching canonical tool outcome."""
+    metadata = transition.get("metadata", {})
+    executed = metadata.get("tool_response", {})
+    request = metadata.get("tool_request", {})
+    error = metadata.get("tool_error", {})
+    calls = response.get("tool_calls", [])
+    if not isinstance(calls, list) or len(calls) > 32:
+        raise ValueError("unsupported tool projection")
+    result = []
+    for call in calls:
+        call_id = call.get("id")
+        name = call.get("function", {}).get("name")
+        matching = (
+            isinstance(call_id, str)
+            and request.get("call_id") == call_id
+            and request.get("tool_id") == name
+        )
+        attempted = (
+            matching and executed.get("call_id") == call_id and executed.get("tool_id") == name
+        )
+        status = "awaiting validation"
+        if attempted:
+            status = "completed" if executed.get("exit_code") == 0 else "failed"
+        elif matching and error:
+            status = "rejected"
+        elif transition:
+            status = "not executed"
+        result.append(
+            {
+                "call_id": text(call_id),
+                "name": text(call.get("function", {}).get("name")),
+                "arguments": tool_arguments(call.get("function", {}).get("arguments")),
+                "status": status,
+                "attempted": attempted,
+                "result": pick(executed, ("stdout", "stderr", "exit_code")) if attempted else None,
+                "error": pick(error, ("stage", "code", "message", "attempted"))
+                if matching
+                else None,
+            }
+        )
+    return sanitize_capture_value(result)[0]
 
 
 def project_run(directory: Path) -> dict:
@@ -173,14 +242,7 @@ def project_run(directory: Path) -> dict:
                             response.get("backend_metadata", {}).get("request_timing"),
                             ("service_s", "queue_s"),
                         ),
-                        "tools": [
-                            {
-                                "requested_name": text(tool.get("function", {}).get("name")),
-                                "execution_status": "not projected",
-                            }
-                            for tool in response.get("tool_calls", [])[:32]
-                            if isinstance(tool, dict)
-                        ],
+                        "tools": tool_projection(response, turn.get("environment_transition", {})),
                     }
                 )
         if responses:

@@ -482,6 +482,13 @@ class ExecutorToolBridge:
                     tool_id=parsed.tool_id,
                 )
             )
+        preflight = getattr(self._executor, "preflight", None)
+        if callable(preflight):
+            error = preflight(parsed, context)
+            if error is not None:
+                if not isinstance(error, ToolError):
+                    raise TypeError("executor preflight must return ToolError or None")
+                return ToolBridgeResult(request=parsed, error=error)
         response = self._executor.execute(parsed, context)
         if not isinstance(response, ToolResponse):
             raise TypeError("ToolExecutor must return ToolResponse")
