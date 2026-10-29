@@ -482,6 +482,9 @@ footer {
   }
 }
 @media (max-width: 700px) {
+  table {
+    min-width: 640px;
+  }
   .shell {
     grid-template-columns: 1fr;
   }

@@ -35,6 +35,11 @@ def test_duplicate_trajectory_cannot_double_usage(evidence):
     assert not project_run(evidence)["complete"]
 
 
+def test_excessive_json_nesting_is_a_notice(evidence):
+    (evidence / "local-run.json").write_text("[" * 5000 + "0" + "]" * 5000)
+    assert not project_run(evidence)["complete"]
+
+
 def test_unsupported_schema_and_dangling_reference_fail_closed(evidence):
     path = evidence / "workflow_results.jsonl"
     row = json.loads(path.read_text())

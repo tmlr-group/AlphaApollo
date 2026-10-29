@@ -242,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(
                 exc.status, {"api_version": 1, "error": {"code": exc.code, "message": str(exc)}}
             )
-        except (ValueError, TypeError, KeyError, UnicodeError):
+        except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
             self.reply(
                 400,
                 {

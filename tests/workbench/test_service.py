@@ -154,3 +154,30 @@ def test_unknown_saved_state_is_visible_without_breaking_startup(registry, tmp_p
         assert service.view("bad")["failure"]["category"] == "record_invalid"
     finally:
         service.shutdown()
+
+
+def test_terminal_persistence_failure_releases_child_and_stops_admission(service, monkeypatch):
+    import alphaapollo.workbench.service as module
+
+    install_profile(service)
+    original_launch, original_write = subprocess.Popen, module.atomic_json
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda args, **kwargs: original_launch(
+            [sys.executable, "-c", "raise SystemExit(4)"], **kwargs
+        ),
+    )
+
+    def write(path, value):
+        if path.name == "task.json" and value["status"] == "failed":
+            raise OSError("injected terminal persistence failure")
+        original_write(path, value)
+
+    monkeypatch.setattr(module, "atomic_json", write)
+    task, _ = service.submit(submission())
+    deadline = time.monotonic() + 5
+    while service.worker is not None and time.monotonic() < deadline:
+        threading.Event().wait(0.02)
+    assert service.worker is None and service.closing
+    assert service.view(task["id"])["failure"]["category"] == "persistence_failed"

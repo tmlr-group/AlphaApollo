@@ -138,7 +138,14 @@ function renderTask(task) {
   set(
     "task-notice",
     task.failure?.message ||
-      (!active.has(task.status) ? evidence.notices.join(" ") : ""),
+      (!active.has(task.status)
+        ? evidence.notices.join(" ") ||
+          (evidence.trajectory.some(
+            (turn) => turn.output_truncated || turn.finish_reason === "length",
+          )
+            ? "The output reached its token budget and is truncated. Execution completed; the answer may be incomplete."
+            : "")
+        : ""),
   );
   $("timeline").replaceChildren(
     ...(task.events?.length

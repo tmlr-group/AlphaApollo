@@ -122,7 +122,9 @@ try {
     path: join(destination, `${mode}-narrow.png`),
     fullPage: false,
   });
-  await page.locator("#task-view").scrollIntoViewIfNeeded();
+  await page
+    .locator(".task-heading")
+    .evaluate((element) => element.scrollIntoView({ block: "start" }));
   await page.screenshot({
     path: join(destination, `${mode}-narrow-task.png`),
     fullPage: false,

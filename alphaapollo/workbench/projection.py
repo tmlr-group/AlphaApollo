@@ -197,7 +197,7 @@ def project_run(directory: Path) -> dict:
                 for field in fields
             }
         result["complete"] = True
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, UnicodeError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, UnicodeError, RecursionError):
         result["complete"] = False
         result["notices"].append(
             "Evidence is missing, incomplete, malformed, or exceeds the display limit. "
