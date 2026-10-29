@@ -174,8 +174,14 @@ Wheel validation is one explicit command; model access is opt-in:
 ```bash
 python scripts/check_wheel.py                  # isolated wheel + offline fake smoke
 python scripts/check_wheel.py --live \
-  --constraints "$EVIDENCE/dependencies.txt"  # adds real local inference
+  --constraints "$EVIDENCE/dependencies.txt" \
+  --artifact-path "$MODEL" --server-manifest "$EVIDENCE/server.json"
 ```
+
+For the current opt-in profile, define `MODEL` and create the retained server
+manifest using the [tasks 07–11 guide](mac-local-profiles.md). The original
+single-slot startup above remains sufficient for the original short smoke;
+the measured profile guide provides the fixed four-slot benchmark startup.
 
 It builds with the existing setuptools configuration, records filename/SHA-256
 and source revision/dirty state, creates a disposable venv outside Git checkouts,

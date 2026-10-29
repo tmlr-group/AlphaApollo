@@ -157,7 +157,7 @@ def test_local_recipe_is_small_and_uses_production_adapter():
     assert options["backend"]["type"] == "openai_compatible"
     assert options["backend"]["options"]["base_url"] == "http://127.0.0.1:8080/v1"
     assert options["backend"]["options"]["max_retries"] == 0
-    assert options["sampling"]["max_tokens"] == 64
+    assert options["sampling"]["max_tokens"] == 128
     assert options["max_turns"] == config.execution.concurrency == 1
 
 

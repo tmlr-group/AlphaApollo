@@ -150,6 +150,9 @@ def _resolve_composition_config(config: RunConfig) -> _ResolvedComposition:
         name: runtime_resources._validate_runtime_resource(name, resource)
         for name, resource in config.runtimes.items()
     }
+    from alphaapollo.workflows.local import validate_local_workflow
+
+    validate_local_workflow(config)
     math_resources.validate_memory_composition(config)
     _validate_environment_resource(config.environment)
     for name, resource in config.verifiers.items():

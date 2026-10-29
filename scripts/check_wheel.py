@@ -19,7 +19,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="also use the loopback model server")
     parser.add_argument("--constraints", type=Path, help="optional previously frozen dependencies")
+    parser.add_argument("--artifact-path", type=Path)
+    parser.add_argument("--server-manifest", type=Path)
     args = parser.parse_args()
+    if args.live and any(
+        path is None or not path.is_file() for path in (args.artifact_path, args.server_manifest)
+    ):
+        parser.error("--live requires --artifact-path and --server-manifest files")
     directory = Path(tempfile.mkdtemp(prefix="apollo-wheel-")).resolve()
     print(f"Wheel evidence and disposable environment: {directory}", flush=True)
     env = {
@@ -64,6 +70,7 @@ def main() -> int:
     shutil.copy2(ROOT / "examples/local_inference/workflow.yaml", directory / "workflow.yaml")
     run([py, "-I", "check_package.py", "--recipe", "workflow.yaml", "--output", "offline"])
     if args.live:
+        shutil.copy2(args.server_manifest, directory / "server-manifest.json")
         # Local smoke cannot inherit a proxy that sends loopback traffic elsewhere.
         for key in (
             "HTTP_PROXY",
@@ -84,6 +91,10 @@ def main() -> int:
                 "--output",
                 "live",
                 "--live",
+                "--artifact-path",
+                str(args.artifact_path.resolve()),
+                "--server-manifest",
+                str(directory / "server-manifest.json"),
             ]
         )
     record["checks_passed"] = True
