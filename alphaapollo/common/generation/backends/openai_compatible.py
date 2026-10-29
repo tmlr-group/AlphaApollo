@@ -246,10 +246,14 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             check_deadline(self._local_profile)
         response = self._one(request)
         if self._local_profile is not None:
+            from alphaapollo.common.generation.local import LocalModelMismatch, LocalModelUnknown
+
             if not response.content.strip():
                 raise GenerationError("local model returned no usable text")
+            if not response.backend_metadata.get("model"):
+                raise LocalModelUnknown("local model identity unavailable")
             if response.backend_metadata.get("model") != self._local_profile["served_model"]:
-                raise GenerationError("response model does not match the local profile")
+                raise LocalModelMismatch("response model does not match the local profile")
             response = with_backend_metadata(
                 response, {"local_identity": copy.deepcopy(self._local_identity)}
             )

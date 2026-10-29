@@ -138,6 +138,14 @@ class LocalBudgetExceeded(GenerationError):
     """No new HTTP request was dispatched by this worker."""
 
 
+class LocalModelMismatch(GenerationError):
+    """The server reported a different model than the local profile requested."""
+
+
+class LocalModelUnknown(GenerationError):
+    """The response omitted the required local model identifier."""
+
+
 def check_deadline(profile: Mapping) -> None:
     deadline = profile.get("dispatch_deadline")
     if deadline is not None and time.monotonic() >= deadline:
@@ -273,6 +281,15 @@ def diagnose_exception(exc: Exception) -> dict:
         "LocalBudgetExceeded": (
             "dispatch_budget",
             "Dispatch budget exhausted. Prior server computation may continue.",
+        ),
+        "LocalModelMismatch": (
+            "model_mismatch",
+            "Response model differs from the profile; verify the server alias. "
+            "This endpoint may ignore requested model selection.",
+        ),
+        "LocalModelUnknown": (
+            "model_identity_unavailable",
+            "Response omitted its model identifier; local profile requires a verifiable alias.",
         ),
     }.get(
         name,

@@ -84,7 +84,11 @@ def endpoint(monkeypatch):
                     "id": "controlled-response",
                     "object": "chat.completion",
                     "created": 1,
-                    "model": payload["model"],
+                    "model": None
+                    if mode == "model_identity_unavailable"
+                    else "different"
+                    if mode == "model_mismatch"
+                    else payload["model"],
                     "choices": [
                         {
                             "index": 0,
@@ -183,7 +187,16 @@ def test_seed_concurrency_order_evidence_and_preservation(raw, endpoint):
 
 
 @pytest.mark.parametrize(
-    "mode", ["transport", "timeout", "model_unavailable", "provider_rejected", "invalid_response"]
+    "mode",
+    [
+        "transport",
+        "timeout",
+        "model_unavailable",
+        "provider_rejected",
+        "invalid_response",
+        "model_mismatch",
+        "model_identity_unavailable",
+    ],
 )
 def test_diagnostic_categories_and_recovery(tmp_path, endpoint, mode):
     endpoint["mode"] = mode
