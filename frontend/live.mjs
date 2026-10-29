@@ -705,12 +705,12 @@ async function contextJourney() {
   }
   await configure(2048, constraints);
   await send(
-    "Repeat the release token and cite its source file.",
+    "Without using tools, write Result: followed by the release token from the earlier read and its file path.",
     plan.expected,
   );
   await configure(plan.stress_budget, constraints);
   const compacted = await send(
-    "Repeat the release token and cite its source file.",
+    "Without using tools, write Result: followed by the release token from the earlier read and its file path.",
     plan.expected,
   );
   expect(compacted.context_report.summary).toContain(plan.expected);
