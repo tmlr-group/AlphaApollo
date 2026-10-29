@@ -17,6 +17,12 @@ python -m pip install -e ".[test]"  # Shared test tools; domain extras remain se
 python -m pip install -e ".[dev]"   # API + shared test tools + Ruff
 ```
 
+For a small local inference environment and fast offline feedback, use
+`.[dev-light]` and the [Mac/local development guide](docs/environments/mac-local-development.md).
+It includes machine/import diagnostics, a repeatable installer, a bounded
+Qwen 0.5B example, and independent wheel validation. It does not replace the
+full CPU, Learning, Robotics, or Bio installation below.
+
 ## CPU development and validation
 
 The CPU CI job targets Python **3.10 and 3.13**. Use a fresh environment

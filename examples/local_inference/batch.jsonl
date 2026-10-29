@@ -1,0 +1,20 @@
+{"id":"arithmetic-001","question":"What is 2 + 3? Reply with only the number.","expected":"5"}
+{"id":"arithmetic-002","question":"What is 9 - 4? Reply with only the number.","expected":"5"}
+{"id":"arithmetic-003","question":"What is 3 times 4? Reply with only the number.","expected":"12"}
+{"id":"arithmetic-004","question":"What is 20 divided by 5? Reply with only the number.","expected":"4"}
+{"id":"arithmetic-005","question":"What is 7 + 8? Reply with only the number.","expected":"15"}
+{"id":"arithmetic-006","question":"What is 10 - 6? Reply with only the number.","expected":"4"}
+{"id":"instruction-001","question":"Reply with exactly this word: apple","expected":"apple"}
+{"id":"instruction-002","question":"Reply with exactly this word: blue","expected":"blue"}
+{"id":"instruction-003","question":"Write the word cat in uppercase. Reply with only that word.","expected":"CAT"}
+{"id":"instruction-004","question":"Write the word DOG in lowercase. Reply with only that word.","expected":"dog"}
+{"id":"extraction-001","question":"From 'Name: Maya; Age: 7', extract the name. Reply with only the name.","expected":"Maya"}
+{"id":"extraction-002","question":"From 'Color: green; Shape: circle', extract the color. Reply with only the color.","expected":"green"}
+{"id":"extraction-003","question":"From 'City: Paris; Country: France', extract the city. Reply with only the city.","expected":"Paris"}
+{"id":"extraction-004","question":"From 'Item: pen; Quantity: 3', extract the quantity. Reply with only the number.","expected":"3"}
+{"id":"classification-001","question":"Is 4 even or odd? Reply with only 'even' or 'odd'.","expected":"even"}
+{"id":"classification-002","question":"Is 7 even or odd? Reply with only 'even' or 'odd'.","expected":"odd"}
+{"id":"classification-003","question":"Classify 'cat' as animal or plant. Reply with only 'animal' or 'plant'.","expected":"animal"}
+{"id":"classification-004","question":"Classify 'rose' as animal or plant. Reply with only 'animal' or 'plant'.","expected":"plant"}
+{"id":"constrained-001","question":"Reply with exactly one character: A","expected":"A"}
+{"id":"constrained-002","question":"Reply with exactly one character: 7","expected":"7"}
