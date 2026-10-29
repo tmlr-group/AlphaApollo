@@ -96,3 +96,35 @@ def test_duplicate_host_is_rejected(server):
     assert response.status == 400
     response.read()
     conn.close()
+
+
+def test_registered_text_png_and_unavailable_artifacts(server):
+    import base64
+    from pathlib import Path
+
+    registered = server.service.histories["history-local-prior"]
+    root = Path(registered["directory"])
+    registered["artifacts"] = {
+        "notes": "notes.md",
+        "plot": "plot.png",
+        "missing": "missing.txt",
+        "unsupported": "raw.json",
+        "large": "large.txt",
+    }
+    (root / "notes.md").write_text("# Public fixture\n<script>inert text</script>")
+    (root / "plot.png").write_bytes(
+        base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8"
+            "/x8AAwMCAO+jHn8AAAAASUVORK5CYII="
+        )
+    )
+    (root / "raw.json").write_text('{"gold_answer":"CANARY"}')
+    (root / "large.txt").write_bytes(b"x" * (2 * 1024 * 1024 + 1))
+    prefix = "/api/v1/tasks/history-local-prior/artifacts/"
+    status, headers, body = request(server, prefix + "notes")
+    assert status == 200 and headers["Content-Type"].startswith("text/plain")
+    assert b"<script>inert text</script>" in body
+    assert request(server, prefix + "plot")[1]["Content-Type"] == "image/png"
+    assert request(server, prefix + "missing")[0] == 404
+    assert request(server, prefix + "unsupported")[0] == 415
+    assert request(server, prefix + "large")[0] == 400

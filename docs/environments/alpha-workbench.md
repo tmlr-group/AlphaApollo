@@ -260,6 +260,78 @@ runs are reported separately. Raw task files, machine provenance, logs and
 screenshots stay outside Git. The broad CPU/Learning/Robotics/Bio suites remain
 separate and their requirements are unchanged.
 
+## Measured acceptance on this Mac mini
+
+Tasks **12–18 are complete for the documented single-user local scope**.
+Final application code was measured at clean
+`df07ba84ccf3d4dadc04c0ac4079ad6929f6ef87`; subsequent changes only add
+artifact tests and this summary. Earlier `ce7e2211` measurements are retained
+but superseded for the changed UI. The final asset SHA-256 is
+`66af1ff466912f646e6fbbb8dc2334eb6abf7b60c28207de49b07eb2d4a11433`.
+
+Actual machine: Apple M4 Mac mini, 16 GiB, native arm64, macOS 26.5.2;
+Python 3.14.6, Node 24.22.1, pnpm 11.25.0, Playwright 1.64.1. The existing
+Qwen2.5-0.5B-Instruct Q4_K_M artifact and llama.cpp b11960 / `8642541b2`
+were reused. Startup logs confirm Apple M4 Metal and 25/25 layers offloaded;
+the device caption labels this as a startup-log observation. Initial process
+to readiness was 0.843 s; controlled recovery was 0.429 s, with filesystem
+cache uncontrolled. Canonical model identity still distinguishes declared,
+locally verified and server-reported fields, with no weight attestation.
+
+| Check | Observed result |
+| --- | --- |
+| Fast suite | 306 tests plus lint/format/CLI/resources/fake workflow and dependency checks; 18.85 s |
+| Focused backend/API coverage | 51 tests: origins/headers, invalid input, busy/idempotency, lifecycle, persistence errors, artifact bounds/privacy and missing evidence |
+| Independent browser fixture tests | 5 passed, 9.4 s: safe rendering, comparison, stale selection, reload/close/disconnect, input preservation, narrow layout and PNG display |
+| Real browser Run | Three final tasks completed through production Apollo; reload while running and close/reopen retained the same ID |
+| Failure and recovery | Task-owned model stopped deliberately; visible `transport` failure with unavailable usage; same model restarted and final three real tasks succeeded |
+| Restart/history | Prior completed tasks remained readable; an explicitly labeled unresolved-worker fixture became interrupted without replay |
+| Base isolation / installed GUI | Fresh base install imports/CLI without OpenAI or training packages; clean `[web]` wheel served assets/API outside all checkouts and completed real browser inference |
+| Visual inspection | Actual Chrome screenshots inspected at 1440×1000 and 390×844 for history, running/completed/error, provenance/artifacts and comparison; keyboard focus and overflow checked |
+
+Final real browser evidence:
+
+| Task ID | Input / actual output | Prompt / output tokens | Task wall time |
+| --- | --- | --- | --- |
+| `a2ee058d7dbd4ed68c8a35aa02ed3112` | Count 1–70 → 1–46, `length`, visibly truncated | 44 / 128 | 1.677 s |
+| `0be1233c458d4c85be5e7cee7d61a617` | 17 + 25 → `42` | 45 / 3 | 0.677 s |
+| `a68592c94f5b4e0c96eca7ce74c333ba` | Extract color → ` amber` (leading space preserved) | 46 / 2 | 0.716 s |
+| `e7d0d64ff1d3492698564739bff077ae` | Installed-wheel GUI: 6 + 7 → `13` | 43 / 3 | 0.723 s |
+
+These are execution checks, not a performance benchmark or formal quality
+evaluation. The tiny model had one intentionally exposed output-budget
+truncation and a whitespace formatting difference. The controlled outage task
+`34641e459f3f44488818d3ebe3c458fd` failed with an actionable unreachable-server
+message; no model output or zero-valued usage was invented. Initial browser
+automation also exposed a test-script race reading a previous task ID; it was
+fixed to use the submission acknowledgement, and the full acceptance was rerun.
+No unresolved transport or runner failures remain in the final real runs.
+
+Wheel: `alphaapollo-3.1.0.dev0-py3-none-any.whl`, SHA-256
+`a132b01af8c4753955233e6c859a4fe1712fc57ffdc2589e26ceaf00240a03ba`.
+The wheel manifest records clean source `df07ba84`; the worker's
+`local-run.json` records `editable=false`, the isolated interpreter and
+`site-packages/alphaapollo/__init__.py`. Git revision is unavailable inside
+the installed wheel and remains null; the build manifest provides the source
+link instead of manufacturing a runtime checkout identity.
+
+Raw evidence remains outside Git in the existing model cache under
+`evidence/workbench-20261029/`: `validation-summary.json`, `tasks/`,
+`browser-release/`, `browser-failure/`, `browser-wheel/`, `inspection/`,
+`wheel-validation/`, fast logs, immutable startup manifests and server logs.
+The original disposable wheel environment location is recorded in
+`wheel-service-pid.json`; essential wheel/run reports were copied into the
+cache for retention. Earlier `browser-initial/`, `browser-candidate/` and
+`browser-final/` evidence is explicitly superseded by `browser-release/`.
+
+All task-owned workbench/model processes were stopped after validation;
+`services-stopped.json` confirms exit and closed ports 8787, 8790 and 8080.
+Unrelated services and user browser tabs were preserved. The Chrome extension
+could not open loopback, so actual-browser validation used isolated Chrome
+profiles through Playwright. No browser mocks were used for the real runs.
+Full CPU, alternate-Python, Learning, Robotics, Bio and sibling integration
+suites were not run; this phase does not claim those compatibilities.
+
 ## Next bounded phase
 
 Task 19 should add a reviewed read-only Diana measurement adapter: register one

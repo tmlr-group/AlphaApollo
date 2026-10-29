@@ -208,3 +208,28 @@ test("submission failure keeps input; narrow layout has no horizontal overflow",
     ),
   ).toBe(true);
 });
+
+test("a registered PNG is displayed as an inert image", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  state.tasks[0].artifacts.push("plot");
+  await context.route("**/artifacts/plot", (route) =>
+    route.fulfill({
+      contentType: "image/png",
+      body: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jHn8AAAAASUVORK5CYII=",
+        "base64",
+      ),
+    }),
+  );
+  await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  await page.getByRole("button", { name: "↗ plot", exact: true }).click();
+  await expect(page.getByAltText("Registered research plot")).toBeVisible();
+  await expect
+    .poll(() =>
+      page.locator("#artifact-image").evaluate((image) => image.naturalWidth),
+    )
+    .toBe(1);
+});
