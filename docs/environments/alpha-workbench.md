@@ -334,7 +334,6 @@ suites were not run; this phase does not claim those compatibilities.
 
 ## Next bounded phase
 
-Task 19 should add a reviewed read-only Diana measurement adapter: register one
-public evaluation artifact, display its source/version and missing-data states,
-and test the ownership/privacy boundary. Keep launching evaluation and Hebe
-promotion unavailable until their separate execution contracts are implemented.
+The user-defined next bundle is [native streaming and read-only tools](workbench-streaming-tools.md)
+(tasks 19 / 24A). Its acceptance report supersedes the earlier suggested task
+numbering. Diana measurement and Hebe promotion remain separate future work.
