@@ -47,7 +47,8 @@ def prepare(destination):
         },
         "stream": {
             "prompt": "Use calculate once to multiply 137 by 29. "
-            "After the tool result, explain in four sentences how it answers my question.",
+            "After the tool result, write about 150 words explaining the observed result "
+            "and its arithmetic meaning. Do not use any other tool.",
             "expected": "3973",
         },
     }

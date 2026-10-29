@@ -130,10 +130,28 @@ try {
       await expect(page.locator("#task-id")).toHaveText(id);
     }
     if (toolMode && scenarios[index] === "stream") {
-      await expect(
-        page.locator("#live-activity .stream-text").last(),
-      ).toContainText(plan.stream.expected);
-      await expect(page.locator("#task-status")).toHaveText("running");
+      const first = await page.waitForFunction(() => {
+        const text = [...document.querySelectorAll(".stream-text")].at(
+          -1,
+        )?.textContent;
+        return document.getElementById("task-status").textContent ===
+          "running" &&
+          text &&
+          !text.startsWith("No assistant") &&
+          text.length > 5
+          ? text
+          : false;
+      });
+      const firstText = await first.jsonValue();
+      await page.waitForFunction((length) => {
+        const text = [...document.querySelectorAll(".stream-text")].at(
+          -1,
+        )?.textContent;
+        return (
+          document.getElementById("task-status").textContent === "running" &&
+          text?.length > length
+        );
+      }, firstText.length);
       await page.screenshot({
         path: join(destination, "provider-partial.png"),
         fullPage: true,
