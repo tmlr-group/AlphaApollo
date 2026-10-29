@@ -28,7 +28,9 @@ def command(args: list[str]) -> dict:
     return {
         "status": "ok" if result.returncode == 0 else "unavailable",
         "executable": executable,
-        "value": result.stdout.strip() if result.returncode == 0 else None,
+        "value": (result.stdout.strip() or result.stderr.strip())
+        if result.returncode == 0
+        else None,
     }
 
 

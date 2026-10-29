@@ -27,6 +27,18 @@ def test_unavailable_probe_is_not_zero():
     assert result["value"] is None
 
 
+def test_version_probe_accepts_successful_stderr_output():
+    result = doctor.command(
+        [
+            sys.executable,
+            "-c",
+            "import sys; print('backend version 1', file=sys.stderr)",
+        ]
+    )
+    assert result["status"] == "ok"
+    assert result["value"] == "backend version 1"
+
+
 def test_import_diagnostic_detects_wrong_checkout(tmp_path):
     result = doctor.module_record("alphaapollo", {"alphaapollo": ["alphaapollo"]}, tmp_path)
     assert "unexpected origin: outside expected checkout" in result["issues"]
