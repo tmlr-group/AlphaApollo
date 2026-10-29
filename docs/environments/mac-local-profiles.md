@@ -216,6 +216,84 @@ format/property checks, truncations and execution errors accompany costs.
 Observed client overlap does not prove concurrent GPU execution. Server RSS
 samples exclude any claim of exact physical unified/GPU memory use.
 
+## Measured result on this Mac mini
+
+Application candidate `95f2ab1c` was clean for the final real runs on 2026-10-29.
+Hardware: Apple M4 Mac mini, 16 GiB, native arm64, macOS 26.5.2; Python 3.14.6.
+The same official Qwen GGUF and llama.cpp b11960/`8642541b2` were reused.
+The log confirms 25/25 layers offloaded to GPU; `/props` reports four slots,
+2,048 tokens per slot and template SHA-256
+`4e9918361c284a93880606d182d64da6a9fe97cdc1f5c5a78c1c8840444246fc`.
+Process-to-ready time was 0.781 seconds with an uncontrolled warm filesystem
+cache. The three-request pilot predicted 152.10 seconds with its 2× margin;
+the full two-repetition plan was retained and saved before main dispatch.
+
+| Output cap | Client concurrency | Completed | Workflow wall s | Requests/s | Generation-window requests/s | Service median / p95 s |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 1 | 20 | 3.754 | 5.33 | 6.03 | 0.034 / 0.721 |
+| 128 | 2 | 20 | 2.666 | 7.50 | 9.06 | 0.056 / 0.924 |
+| 128 | 4 | 20 | 2.717 | 7.36 | 9.02 | 0.090 / 0.915 |
+| 256 | 1 | 20 | 3.982 | 5.02 | 5.67 | 0.035 / 0.739 |
+| 256 | 2 | 20 | 2.593 | 7.71 | 9.28 | 0.057 / 0.901 |
+| 256 | 4 | 20 | 2.579 | 7.76 | 9.39 | 0.090 / 0.895 |
+
+Main wall time was **18.306 seconds**, or **20.209 seconds including pilot**.
+All 120 main requests completed, with zero runner/transport errors and zero
+reported truncations. Each cell reported 478 completion tokens and passed
+14/20 exact/property checks; all 120 responses supplied token accounting.
+Observed maximum client overlap was exactly 1/2/4 in the corresponding cells.
+Server PID RSS peaked at 681,728 KiB across 71 samples; this is not exact physical
+unified memory or GPU memory, and is not a per-cell memory comparison.
+
+Outputs were identical across all cells/repetitions. Representative successes:
+`2 + 3 → 5`, `7 × 6 → 42`, extraction `blue`, uppercase `HELLO`.
+Every repetition had the same three strict-check failures:
+
+- `Plant.` instead of exact `plant`: punctuation/case formatting failure.
+- `Even` instead of exact `even`: case formatting failure.
+- Integers stopped at 40 rather than 60: instruction completeness failure,
+  finish reason `stop`, 111 generated tokens; not output-budget truncation.
+
+The story met the deliberately simple word-count/keyword property; that check
+does not certify narrative quality. Across main runs there were 24 formatting
+failures and 12 instruction-completeness failures, separate from execution errors.
+No response exceeded 111 completion tokens, so 256 did not exercise a larger
+generated workload or improve these outcomes. This small ordered, warm-cache
+experiment has only two repetitions, no randomized cell order or confidence
+intervals, and supports no general hardware/model benchmark claim.
+
+**Recommendation:** retain client concurrency 1 / output cap 128 for conservative
+interactive development: it has the lowest observed median service latency.
+Use concurrency 2 explicitly for batches: throughput improved over 1 in both
+budgets. Concurrency 4 had no useful consistent gain over 2 (slightly worse at
+128, approximately 0.6% better at 256), while increasing median latency. Keep
+the hard development caps rather than treating the recommendation as a global
+server admission controller.
+
+The initial measurements at `40c02b7a` are retained separately and superseded by
+the final run after a diagnostic correction. The final live failure injection
+demonstrated unreachable endpoint, a wrong requested alias, an intentionally
+tiny HTTP timeout, unsupported-options preflight, and recovery returning `5`.
+llama.cpp answered the wrong-alias request using its loaded model; Apollo refused
+the mismatch with the actionable `model_mismatch` diagnostic. The timed-out
+request's server termination and token accounting remain unknown. No unrelated
+service was disturbed. Invalid/empty responses, HTTP model-not-found/provider
+rejection, absent model identity and missing usage were controlled SDK transport
+tests, not claims about live backend failures.
+
+The final application candidate passed **255 fast-suite tests**, plus lint,
+format, dependency consistency, CLI, resource and fake-workflow checks, in
+**4.13 seconds**. A failed constituent propagated nonzero during validation;
+the existing explicit exit-7 contract remains covered. Prior phase's 20 saved
+records remained readable with the current inspector. Compilation passed.
+Full CPU/domain suites, other machines/backends/models and sibling integration
+are outside this lightweight validation; unchanged broader requirements remain.
+
+Raw `benchmark-final/plan.json`, per-cell JSON, `summary.json`/`summary.md`,
+trajectories, diagnostics and the exact server manifest stay outside Git. The
+delivery PR records their local locator, the final installed-wheel evidence and
+cleanup result. The reproduction commands above recreate the same bounded plan.
+
 ## Task 12 handoff
 
 The first read-only Alpha workbench can consume the existing result/trajectory
