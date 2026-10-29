@@ -146,6 +146,7 @@ def _read_checkpoint(folder):
         or record.get("consumed_turns") != 1
         or record.get("remaining_generation_limit") != 1
         or record.get("additional_tool_limit") != 0
+        or record.get("dispatch_stopped_at_boundary") is not True
         or not record["messages"]
     ):
         raise ValueError("Boundary is not a confirmed first read.")

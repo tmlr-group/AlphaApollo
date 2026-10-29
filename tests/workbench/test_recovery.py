@@ -104,6 +104,7 @@ def test_real_read_saved_then_new_generation_without_replaying_tool(boundary, mo
     )
     child = folder.parent / "child"
     child.mkdir()
+    atomic_json(child / "pause-read.json", {})
     raw["output"]["directory"] = str(child / "run")
     assert validate_resume(folder, raw, "Read notes.txt") == checkpoint
     control = TaskControl(child, time.monotonic() + 30)
@@ -221,6 +222,7 @@ def test_boundary_storage_failure_stops_before_next_request(boundary, monkeypatc
     (folder / "pause-read.json").unlink()
     child = folder.parent / "disk-failure"
     child.mkdir()
+    atomic_json(child / "pause-read.json", {})
     raw["output"]["directory"] = str(child / "run")
     control = TaskControl(child, time.monotonic() + 30)
     control.boundary_binding = binding(raw, "Read notes.txt")
@@ -235,6 +237,22 @@ def test_boundary_storage_failure_stops_before_next_request(boundary, monkeypatc
             execution_control=control,
         )
     assert len(observed) == 2
+    assert not (child / "read-boundary.json").exists()
+
+
+def test_ordinary_read_completion_cannot_resume_an_earlier_boundary(boundary):
+    folder, raw, _, observed = boundary
+    child = folder.parent / "ordinary"
+    child.mkdir()
+    raw["output"]["directory"] = str(child / "run")
+    control = TaskControl(child, time.monotonic() + 30)
+    control.boundary_binding = binding(raw, "Read notes.txt")
+    run_workflow(
+        parse_run_config(raw),
+        inputs=[WorkflowInput(child.name, "Read notes.txt")],
+        execution_control=control,
+    )
+    assert len(observed) == 3
     assert not (child / "read-boundary.json").exists()
 
 
@@ -257,6 +275,56 @@ def test_execution_lease_survives_parent_descriptor_close(service):
     released = execution_lease(service.state)
     assert released is not None
     released.close()
+
+
+def test_restarted_service_waits_for_survivor_and_then_admits_new_work(
+    registry, tmp_path, monkeypatch
+):
+    first = TaskService(registry, tmp_path / "survivor-state")
+    job = active_job(first)
+    job.update(ownership_version=1, attempt="surviving")
+    folder = first.state / job["id"]
+    atomic_json(folder / "task.json", job)
+    operation = "a" * 64
+    atomic_json(
+        folder / "operations" / (operation + ".json"),
+        {"id": operation, "state": "pending", "proposal": {"tool": "edit"}},
+    )
+    lease = execution_lease(first.state)
+    original = subprocess.Popen
+    child = original(
+        [sys.executable, "-c", "import sys;sys.stdin.read()"],
+        stdin=subprocess.PIPE,
+        pass_fds=(lease.fileno(),),
+    )
+    lease.close()
+    first.lock_file.close()  # Simulated service death; the owned child survives.
+    recovered = TaskService(registry, first.state)
+    try:
+        install_profile(recovered)
+        view = recovered.view(job["id"])
+        assert view["failure"]["category"] == "worker_surviving"
+        assert view["operations"][0]["state"] == "uncertain"
+        with pytest.raises(RequestError, match="approval cannot enable"):
+            recovered.decide(job["id"], {"id": operation, "decision": "allow"})
+        with pytest.raises(RequestError, match="still exiting"):
+            recovered.submit(submission())
+        child.communicate(timeout=5)
+        recovered.inventory()
+        assert recovered.jobs[job["id"]]["status"] == "interrupted"
+        monkeypatch.setattr(
+            subprocess,
+            "Popen",
+            lambda args, **kwargs: original(
+                [sys.executable, "-c", "raise SystemExit(4)"], **kwargs
+            ),
+        )
+        task, created = recovered.submit(submission())
+        assert created and task["id"] != job["id"]
+    finally:
+        if child.poll() is None:
+            child.communicate(timeout=5)
+        recovered.shutdown()
 
 
 @pytest.mark.parametrize("initial", ["accepted", "running"])
@@ -299,6 +367,9 @@ def test_corrupt_records_and_receipts_remain_visible(registry, tmp_path):
         assert view["operations"][0]["state"] == "uncertain"
         assert not view["recovery"]["available"]
         assert read_json(folder, "task.json") == original
+        install_profile(service)
+        with pytest.raises(RequestError, match="Legacy workers"):
+            service.submit(submission())
     finally:
         service.shutdown()
 

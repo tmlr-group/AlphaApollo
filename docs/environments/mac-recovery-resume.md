@@ -48,15 +48,16 @@ No stale PID is killed and no original evidence is discarded. New-protocol
 interrupted work permits ordinary new submissions after reconciliation.
 
 Resume supports only one local read-only solver step, unchanged input/model/config,
-and its first successful `read` turn. `read-boundary.json` contains the canonical
+and an explicitly paused first successful `read` turn. `read-boundary.json` contains the canonical
 turn, exact projector-produced conversation, consumed budget, and digest. It is
 an application companion record, not a replacement trajectory schema. A failed
 boundary write prevents another dispatch. Observational progress is never resume
 authority. Normal configurations outside this boundary retain their behavior.
 
-The **Pause after first read** control requests a committed boundary. If the read
-already finished, it requests ordinary Stop; an in-flight request can still have
-unknown server-side cost. **Resume saved read** creates a new attempt linked to
+The **Pause after first read** control must reach the worker before that boundary.
+The worker commits the read and disables dispatch before another request. An
+ordinary run that continues past the read has no resumable boundary; a late pause
+request cannot rewind it. **Resume saved read** creates a new attempt linked to
 the parent and digest. Application source/assets, interpreter/package origin,
 effective configuration, model checksum/server manifest and registered workspace
 contents/root identity are revalidated before dispatch. File verification and

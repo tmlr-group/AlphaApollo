@@ -241,7 +241,9 @@ class TaskService:
     def _completed(self, job):
         view = project_run(self.directory(job["id"]))
         return (
-            view["complete"]
+            isinstance(job.get("config_digest"), str)
+            and bool(job["config_digest"])
+            and view["complete"]
             and len(view["outputs"]) == 1
             and view["outputs"][0].get("text")
             and view["outputs"][0]["input_id"] == job["id"]

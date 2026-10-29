@@ -40,7 +40,12 @@ class TaskControl(RunControl):
                 raise ValueError("Answer continuation permits no new tool action; nothing executed")
 
     def commit_turn(self, turn, messages):
-        if self.boundary_binding is None or turn.index != 0 or self.resume:
+        if (
+            self.boundary_binding is None
+            or turn.index != 0
+            or self.resume
+            or not (self.folder / "pause-read.json").exists()
+        ):
             return
         from alphaapollo.reasoning.runtime.evidence import _agent_turn_record, json_value
 
@@ -67,13 +72,13 @@ class TaskControl(RunControl):
             "consumed_turns": 1,
             "remaining_generation_limit": 1,
             "additional_tool_limit": 0,
+            "dispatch_stopped_at_boundary": True,
         }
         if (self.folder / "read-boundary.json").exists():
             raise ValueError("Committed read boundary already exists; refusing replacement")
         atomic_json(self.folder / "read-boundary.json", {**record, "sha256": digest(record)})
-        if (self.folder / "pause-read.json").exists():
-            self.cancel()
-            self.check()
+        self.cancel()
+        self.check()
 
     @property
     def cancelled(self):
