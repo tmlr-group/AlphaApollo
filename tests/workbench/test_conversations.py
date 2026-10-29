@@ -370,3 +370,51 @@ def test_oversize_steering_is_rejected_before_stop(conversation, monkeypatch):
     finally:
         store.service.worker = None
         job["status"] = "completed"
+
+
+@pytest.mark.parametrize("retained_prefix", [False, True])
+def test_steering_byte_bound_is_checked_before_persistence_or_stop(
+    conversation, monkeypatch, retained_prefix
+):
+    store, _, _ = conversation
+    record = store.read("a")
+    if retained_prefix:
+        path = store.service.state / "first/run/trajectories.jsonl"
+        data = json.loads(path.read_text())
+        data["final_text"] = "x" * 5800
+        data["turns"][-1]["generation_response"]["content"] = data["final_text"]
+        path.write_text(json.dumps(data) + "\n")
+        active = copy.deepcopy(store.service.jobs["first"])
+        active.update(id="active", status="running", prompt="Original short goal")
+        active["ancestry"]["message_id"] = "active-message"
+        store.service.jobs["active"] = active
+        record["inputs"].append(
+            {
+                "id": "active-message",
+                "prompt": active["prompt"],
+                "mode": "followup",
+                "state": "queued",
+            }
+        )
+        store.save(record)
+        prompt = "New short instruction"
+    else:
+        active = store.service.jobs["first"]
+        active.update(status="running", prompt="字" * 1500)
+        prompt = "字" * 600
+    before = read_json(store.root, "a.json")
+    store.service.worker = object()
+    monkeypatch.setattr(
+        store.service, "stop", lambda *a: pytest.fail("oversized input stopped work")
+    )
+    try:
+        with pytest.raises(RequestError, match="6,000"):
+            store.mutate(
+                "a",
+                "input",
+                {"id": "steer", "prompt": prompt, "mode": "steer", "head": active["id"]},
+            )
+        assert read_json(store.root, "a.json") == before
+    finally:
+        store.service.worker = None
+        active["status"] = "stopped"

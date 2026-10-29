@@ -288,6 +288,7 @@ class Conversations:
                 and self.service.jobs[body["head"]]["status"] in ACTIVE
                 and prior["state"] != "removed"
             ):
+                self.validate_steering(record, body)
                 self.service.stop(body["head"])
             return
         ids = self.tasks(record)
@@ -319,17 +320,7 @@ class Conversations:
                 409,
             )
         if body["mode"] == "steer":
-            combined = (
-                self.service.jobs[head]["prompt"]
-                + "\n\nAdditional user instruction for this new attempt: "
-                + body["prompt"]
-            )
-            if len(combined) > 4000:
-                raise RequestError(
-                    "input_limit",
-                    "Goal plus steering exceeds 4,000 characters; "
-                    "shorten the instruction before Stop.",
-                )
+            self.validate_steering(record, body)
         source_sha = None
         if head and self.service.jobs[head]["status"] == "completed":
             try:
@@ -347,6 +338,32 @@ class Conversations:
         self.save(record)  # Durable user intent before Stop; a crash never launches it.
         if body["mode"] == "steer":
             self.service.stop(head)
+
+    def validate_steering(self, record, body):
+        """Refuse a known oversized continuation before interrupting work."""
+        combined = (
+            self.service.jobs[body["head"]]["prompt"]
+            + "\n\nAdditional user instruction for this new attempt: "
+            + body["prompt"]
+        )
+        if len(combined) > 4000:
+            raise RequestError(
+                "input_limit",
+                "Goal plus steering exceeds 4,000 characters; shorten the instruction before Stop.",
+            )
+        source = next(
+            (
+                t
+                for t in reversed(self.tasks(record))
+                if self.service.jobs[t]["status"] == "completed"
+            ),
+            None,
+        )
+        try:
+            messages = completed_history(self.service.state / source)["messages"] if source else []
+            bound_history(messages, combined)
+        except (ValueError, OSError) as exc:
+            raise RequestError("input_limit", str(exc), 409) from exc
 
     def branch(self, record, body):
         ids = self.tasks(record)
