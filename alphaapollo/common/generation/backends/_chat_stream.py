@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from alphaapollo.common.generation.base import GenerationError
 
 
-def receive_stream(client, kwargs, request, observer, timeout):
+def receive_stream(client, kwargs, request, observer, timeout, control=None):
     started = time.monotonic()
     sequence = 0
     content, reasoning, calls = [], [], {}
@@ -35,10 +35,14 @@ def receive_stream(client, kwargs, request, observer, timeout):
     emit("generation_started")
     stream = None
     try:
+        if control is not None:
+            control.check()
         stream = client.chat.completions.create(
             **kwargs, stream=True, stream_options={"include_usage": True}
         )
         for chunk in stream:
+            if control is not None:
+                control.check()
             received += 1
             if received > 16384 or time.monotonic() - started > timeout:
                 raise GenerationError("stream exceeds chunk or elapsed-time limit")

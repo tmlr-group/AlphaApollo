@@ -149,7 +149,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError("unknown_api", "Use a supported /api/v1 resource.", 404)
             service = self.server.service
             if mutation:
-                if path != "/api/v1/tasks":
+                parts = path.strip("/").split("/")
+                action = (
+                    parts[4] if len(parts) == 5 and parts[:3] == ["api", "v1", "tasks"] else None
+                )
+                if path != "/api/v1/tasks" and action not in {"stop", "approval"}:
                     raise RequestError(
                         "unknown_route", "Submission is the only supported operation.", 404
                     )
@@ -164,7 +168,17 @@ class Handler(BaseHTTPRequestHandler):
                 raw = self.rfile.read(size)
                 if len(raw) != size:
                     raise RequestError("incomplete_body", "Request body was incomplete.")
-                task, created = service.submit(json.loads(raw))
+                body = json.loads(raw)
+                if action == "stop":
+                    if body != {}:
+                        raise RequestError(
+                            "invalid_stop", "Stop accepts an empty JSON object only."
+                        )
+                    task, created = service.stop(parts[3]), False
+                elif action == "approval":
+                    task, created = service.decide(parts[3], body), False
+                else:
+                    task, created = service.submit(body)
                 self.reply(
                     202 if created else 200, {"api_version": 1, "task": task, "created": created}
                 )
@@ -188,7 +202,8 @@ class Handler(BaseHTTPRequestHandler):
                         "streaming": any(
                             p["settings"]["client"].get("stream") for p in service.profiles.values()
                         ),
-                        "cancellation": False,
+                        "cancellation": True,
+                        "action_approval": True,
                     },
                 }
             elif path == "/api/v1/tasks":
@@ -215,7 +230,9 @@ class Handler(BaseHTTPRequestHandler):
                         raise RequestError(
                             "unknown_artifact", "Artifact is not registered for this task.", 404
                         )
-                    if artifact_id in {"answer", "trajectory", "configuration", "provenance"}:
+                    if artifact_id == "operations":
+                        self.reply(200, task["operations"])
+                    elif artifact_id in {"answer", "trajectory", "configuration", "provenance"}:
                         self.reply(200, artifact_projection(task["evidence"], artifact_id))
                     else:
                         registered = service.histories[parts[3]]

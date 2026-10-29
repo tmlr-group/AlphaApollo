@@ -69,6 +69,26 @@ def test_native_deltas_are_observed_before_generator_finishes():
     assert stream.closed
 
 
+def test_stop_closes_partial_stream_and_preserves_unknown_usage():
+    from alphaapollo.common.execution.control import RunControl, StopRequested
+
+    control, events = RunControl(), []
+
+    def chunks():
+        yield chunk("partial")
+        control.cancel()
+        yield chunk("never displayed", finish="stop")
+
+    backend, request, stream = run(chunks(), events)
+    backend._execution_control = control
+    with pytest.raises(StopRequested):
+        backend.generate(request)
+    assert stream.closed
+    assert [e["text"] for e in events if e["kind"] == "text_delta"] == ["partial"]
+    assert events[-1]["kind"] == "generation_failed"
+    assert not any("usage" in e for e in events)
+
+
 def test_complete_tool_fragments_keep_provider_identity_and_missing_usage():
     events = []
 

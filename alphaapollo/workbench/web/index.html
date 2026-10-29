@@ -92,12 +92,18 @@
         <section id="task-view" hidden>
           <div class="task-heading">
             <div>
-              <h2 id="task-title"></h2>
+              <h2 id="task-title" tabindex="-1"></h2>
               <code id="task-id"></code>
             </div>
             <span id="task-status" class="badge"></span>
+            <button id="stop-task" hidden>Stop task</button>
           </div>
           <p id="task-notice" role="status"></p>
+          <p id="control-error" role="alert"></p>
+          <section
+            id="operations"
+            aria-label="Action permissions and receipts"
+          ></section>
           <div class="workspace-grid">
             <div class="conversation">
               <article class="card">
@@ -129,7 +135,7 @@
               <section class="card">
                 <h3>Recorded usage</h3>
                 <div id="usage"></div>
-                <p class="fine">
+                <p class="fine" id="usage-note">
                   Unavailable counts stay unknown. Request latency is not time
                   to first token.
                 </p>

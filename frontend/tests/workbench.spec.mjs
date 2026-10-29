@@ -1,6 +1,89 @@
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
+test("approval denial preserves composer, focus, literal diff and visible receipt", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  const task = {
+    ...structuredClone(completed),
+    id: "permissions",
+    status: "running",
+    events: [{ seq: 1, state: "running" }],
+    operations: [
+      {
+        id: "a".repeat(64),
+        state: "pending",
+        proposal: {
+          tool: "edit",
+          arguments: { path: "settings.json" },
+          diff: "-1\n+<img src=x>",
+          revisions: { "settings.json": "hash" },
+        },
+      },
+    ],
+  };
+  state.tasks.push(task);
+  await page.goto("http://127.0.0.1:49991/#permissions");
+  await page.getByLabel("Your input").fill("Preserve this draft");
+  const deny = page.getByRole("button", { name: "Deny this action" });
+  await deny.focus();
+  await deny.press("Enter");
+  await expect(page.locator("#operations")).toContainText("denied");
+  await expect(page.locator("#operations")).toContainText("<img src=x>");
+  await expect(page.locator("#operations img")).toHaveCount(0);
+  await expect(page.locator("#task-title")).toBeFocused();
+  await expect(page.getByLabel("Your input")).toHaveValue(
+    "Preserve this draft",
+  );
+});
+
+test("stop hides pending decisions and rejects delayed pre-stop snapshots", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  const task = {
+    ...structuredClone(completed),
+    id: "stop-race",
+    status: "running",
+    events: [{ seq: 1, state: "running" }],
+    operations: [
+      {
+        id: "b".repeat(64),
+        state: "pending",
+        proposal: { tool: "edit", arguments: {}, revisions: {} },
+      },
+    ],
+  };
+  state.tasks.push(task);
+  await page.goto("http://127.0.0.1:49991/#stop-race");
+  await expect(
+    page.getByRole("button", { name: "Allow this action" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Stop task", exact: true }).click();
+  await expect(page.locator("#task-status")).toHaveText("stop_requested");
+  await expect(
+    page.getByRole("button", { name: "Allow this action" }),
+  ).toHaveCount(0);
+  await context.route("**/tasks/stop-race/events?after=0", async (route) => {
+    await route.fulfill({
+      json: {
+        api_version: 1,
+        task: {
+          ...task,
+          status: "running",
+          events: [{ seq: 1, state: "running" }],
+        },
+      },
+    });
+  });
+  await page.waitForTimeout(350);
+  await expect(page.locator("#task-status")).toHaveText("stop_requested");
+  await expect(page.locator("#stop-task")).toBeDisabled();
+});
+
 const root = new URL("../../alphaapollo/workbench/web/", import.meta.url);
 const settings = {
   model: "fixture-model",
@@ -61,7 +144,31 @@ async function fixture(context) {
           },
         ],
       };
-    else if (route.request().method() === "POST") {
+    else if (
+      route.request().method() === "POST" &&
+      url.pathname.endsWith("/stop")
+    ) {
+      const task = tasks.find((t) => t.id === url.pathname.split("/")[4]);
+      task.status = "stop_requested";
+      task.events.push({
+        seq: (task.events.at(-1)?.seq || 0) + 1,
+        state: "stop_requested",
+      });
+      body = { task };
+    } else if (
+      route.request().method() === "POST" &&
+      url.pathname.endsWith("/approval")
+    ) {
+      const task = tasks.find((t) => t.id === url.pathname.split("/")[4]);
+      const decision = route.request().postDataJSON();
+      const operation = task.operations.find((o) => o.id === decision.id);
+      operation.state = decision.decision === "allow" ? "completed" : "denied";
+      operation.result = {
+        exit_code: decision.decision === "allow" ? 1 : null,
+        stderr: "Controlled test failure; no model claim overrides this.",
+      };
+      body = { task };
+    } else if (route.request().method() === "POST") {
       submissions++;
       const request = route.request().postDataJSON();
       if (request.prompt === "reject")

@@ -115,12 +115,13 @@ def _read_registered(root_fd, name):
 class ReadOnlyWorkspaceExecutor:
     """Own one immutable, verified snapshot for one Environment session."""
 
-    def __init__(self, root, files):
+    def __init__(self, root, files, control=None):
         validate_workspace(root, files)
         self.catalog = ToolCatalog(READ_ONLY_SPECS)
         self.policy = ExecutionPolicy(allowed_actors=frozenset({"solver"}))
         self._files, self._seen = {}, set()
         self._session, self._closed = None, False
+        self.control = control
         total = 0
         fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -147,6 +148,8 @@ class ReadOnlyWorkspaceExecutor:
         return str(path)
 
     def preflight(self, request, context):
+        if self.control is not None and self.control.cancelled:
+            return self._error(request, "stopped", "Stop requested; tool was not dispatched.")
         if self._closed:
             return self._error(request, "closed", "Read-only workspace is closed.")
         if self._session is not None and self._session != context:

@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const active = new Set(["accepted", "running"]);
+const active = new Set(["accepted", "running", "stop_requested", "stopping"]);
 let bootstrap,
   inventory = [],
   selected = location.hash.slice(1),
@@ -99,6 +99,8 @@ function renderHistory() {
 }
 
 function renderTask(task) {
+  if (!freshTask(task)) return;
+  if (current?.id !== task.id) set("control-error", "");
   current = task;
   set(
     "elapsed",
@@ -112,6 +114,12 @@ function renderTask(task) {
   set("task-id", task.id);
   set("task-status", task.status);
   $("task-status").dataset.state = task.status;
+  show("stop-task", !task.historical && active.has(task.status));
+  $("stop-task").disabled = !["accepted", "running"].includes(task.status);
+  $("stop-task").textContent =
+    task.status === "stop_requested" || task.status === "stopping"
+      ? "Stopping client…"
+      : "Stop task";
   const evidence = task.evidence;
   const first = evidence.outputs[0];
   set(
@@ -167,6 +175,23 @@ function renderTask(task) {
   );
   if (!evidence.trajectory.length)
     $("trajectory").textContent = "No completed trajectory available yet.";
+  let usage = evidence.usage;
+  const known = (task.progress?.requests || []).filter((r) => r.usage);
+  if (!usage && known.length) {
+    usage = {};
+    for (const key of ["prompt_tokens", "completion_tokens", "total_tokens"]) {
+      const counts = known
+        .map((r) => r.usage[key])
+        .filter((v) => typeof v === "number");
+      if (counts.length) usage[key] = counts.reduce((a, b) => a + b, 0);
+    }
+  }
+  set(
+    "usage-note",
+    !evidence.usage && known.length
+      ? "Partial known usage from completed responses. Interrupted or missing counts remain unknown."
+      : "Unavailable counts stay unknown. Request latency is not time to first token.",
+  );
   $("usage").replaceChildren(
     ...["prompt_tokens", "completion_tokens", "total_tokens"].map((key) => {
       const row = document.createElement("div");
@@ -174,7 +199,7 @@ function renderTask(task) {
       const name = document.createElement("span");
       name.textContent = key.replaceAll("_", " ");
       const value = document.createElement("strong");
-      value.textContent = evidence.usage?.[key] ?? "Unavailable";
+      value.textContent = usage?.[key] ?? "Unavailable";
       row.append(name, value);
       return row;
     }),
@@ -192,7 +217,113 @@ function renderTask(task) {
   set("comparison", "");
   renderHistory();
   renderProgress(task);
+  renderOperations(task);
 }
+
+function freshTask(task) {
+  return (
+    current?.id !== task.id ||
+    (task.events?.at(-1)?.seq || 0) >= (current.events?.at(-1)?.seq || 0)
+  );
+}
+let operationSignature = "";
+const decisionsInFlight = new Set();
+function renderOperations(task) {
+  const next =
+    task.id +
+    task.status +
+    json(task.operations || []) +
+    json([...decisionsInFlight]);
+  if (next === operationSignature) return;
+  operationSignature = next;
+  const focused = $("operations").contains(document.activeElement);
+  $("operations").replaceChildren(
+    ...(task.operations || []).map((operation) => {
+      const card = document.createElement("article");
+      card.className = "card operation-card";
+      card.dataset.operation = operation.id;
+      const heading = document.createElement("h3");
+      heading.textContent = `${operation.proposal.tool} · ${operation.state}`;
+      const details = document.createElement("pre");
+      details.textContent = `Operation: ${operation.id}\nProposed action:\n${json(operation.proposal.arguments)}\n${operation.proposal.diff || json(operation.proposal.command)}\nRevision binding:\n${json(operation.proposal.revisions)}`;
+      card.append(heading, details);
+      if (operation.result || operation.notice) {
+        const result = document.createElement("pre");
+        result.textContent =
+          operation.notice || `Recorded outcome:\n${json(operation.result)}`;
+        card.append(result);
+      }
+      if (operation.state === "pending" && task.status === "running") {
+        for (const decision of ["allow", "deny"]) {
+          const button = document.createElement("button");
+          button.disabled = decisionsInFlight.has(operation.id);
+          button.textContent =
+            decision === "allow" ? "Allow this action" : "Deny this action";
+          button.addEventListener("click", async () => {
+            if (decisionsInFlight.has(operation.id)) return;
+            decisionsInFlight.add(operation.id);
+            const originFocus = document.activeElement;
+            card.querySelectorAll("button").forEach((b) => (b.disabled = true));
+            try {
+              await api(`tasks/${encodeURIComponent(task.id)}/approval`, {
+                id: operation.id,
+                decision,
+              });
+              if (selected === task.id) {
+                set("control-error", "");
+                if (
+                  document.activeElement === originFocus ||
+                  document.activeElement === document.body
+                )
+                  $("task-title").focus();
+              }
+            } catch (error) {
+              decisionsInFlight.delete(operation.id);
+              if (selected === task.id) {
+                set("control-error", error.message);
+                card
+                  .querySelectorAll("button")
+                  .forEach((b) => (b.disabled = false));
+                if (
+                  document.activeElement === originFocus ||
+                  document.activeElement === document.body
+                )
+                  button.focus();
+              }
+            }
+          });
+          card.append(button);
+        }
+      }
+      return card;
+    }),
+  );
+  if (focused) $("task-title").focus();
+}
+
+$("stop-task").addEventListener("click", async () => {
+  const id = current?.id;
+  if (!id) return;
+  $("stop-task").disabled = true;
+  const originFocus = document.activeElement;
+  try {
+    const response = await api(`tasks/${encodeURIComponent(id)}/stop`, {});
+    if (selected === id) {
+      set("control-error", "");
+      renderTask(response.task);
+      if (
+        document.activeElement === originFocus ||
+        document.activeElement === document.body
+      )
+        $("task-title").focus();
+    }
+  } catch (error) {
+    if (selected === id) {
+      set("control-error", error.message);
+      $("stop-task").disabled = false;
+    }
+  }
+});
 
 function renderProgress(task) {
   const area = $("live-activity");
@@ -309,7 +440,7 @@ async function refresh() {
       const task = (
         await api(`tasks/${encodeURIComponent(requested)}/events?after=0`)
       ).task;
-      if (selected === requested) {
+      if (selected === requested && freshTask(task)) {
         current = task;
         if ($("project").value !== task.project_id) {
           $("project").value = task.project_id;
@@ -321,6 +452,7 @@ async function refresh() {
           signature = next;
         }
         renderProgress(task);
+        renderOperations(task);
         set(
           "elapsed",
           task.elapsed_s == null

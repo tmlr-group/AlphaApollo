@@ -268,6 +268,10 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
                 session.execution_context(timeout_s=self._tool_timeout_s),
             )
         except Exception as exc:
+            from alphaapollo.common.execution.control import StopRequested
+
+            if isinstance(exc, StopRequested):
+                raise
             return self._internal_failure(exc)
         if not isinstance(result, ToolBridgeResult):
             return self._internal_failure(

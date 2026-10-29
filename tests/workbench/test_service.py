@@ -52,7 +52,13 @@ def test_busy_idempotency_content_conflict_and_child_cleanup(service, monkeypatc
     assert launched[0].poll() is not None
     task = service.view(first["id"])
     assert task["status"] == "interrupted"
-    assert [e["seq"] for e in task["events"]] == [1, 2, 3]
+    assert [e["seq"] for e in task["events"]] == [1, 2, 3, 4]
+    assert [e["state"] for e in task["events"]] == [
+        "accepted",
+        "running",
+        "stop_requested",
+        "interrupted",
+    ]
     assert "not confirmed stopped" in task["failure"]["message"]
 
 

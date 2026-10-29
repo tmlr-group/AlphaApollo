@@ -418,6 +418,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         image_history_messages: int | None = None,
         observer: RuntimeObserver | None = None,
         event_observer: Callable[[dict], None] | None = None,
+        execution_control=None,
     ) -> None:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be non-empty")
@@ -483,6 +484,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         if event_observer is not None and not callable(event_observer):
             raise TypeError("event_observer must be callable")
         self._event_observer = event_observer
+        self._execution_control = execution_control
         if seed is not None and "seed" not in self._provider_options:
             self._provider_options["seed"] = seed
 
@@ -512,6 +514,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 active_mask = [slot.active for slot in slots]
                 if not any(active_mask):
                     break
+                if self._execution_control is not None:
+                    self._execution_control.check()
                 active_slots = [slot for slot in slots if slot.active]
                 current_stage = RuntimeStage.GENERATE
                 requests = [self._request_for(slot) for slot in active_slots]
@@ -552,6 +556,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 # Exactly one masked Environment batch step follows each active
                 # Generation batch. Inactive slots are never projected or stepped.
                 started = time.perf_counter()
+                if self._execution_control is not None:
+                    self._execution_control.check()
                 transitions = _align_transitions(
                     list(environment_batch.step(actions, active_mask)), active_mask
                 )
@@ -1089,4 +1095,6 @@ def _termination_reason(transition: Any) -> str:
 
 
 def _is_cancellation(exc: BaseException) -> bool:
-    return isinstance(exc, (KeyboardInterrupt, asyncio.CancelledError))
+    from alphaapollo.common.execution.control import StopRequested
+
+    return isinstance(exc, (KeyboardInterrupt, asyncio.CancelledError, StopRequested))

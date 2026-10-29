@@ -1,0 +1,81 @@
+"""Task-bound stop and action decisions; model/HTTP inputs cannot create grants.
+
+Receipts complement canonical tool transitions. A started action without a settled
+receipt is uncertain and must never be replayed automatically.
+"""
+
+import hashlib
+import json
+import time
+
+from alphaapollo.common.execution.control import RunControl
+
+from .storage import atomic_json, read_json
+
+
+def action_digest(proposal):
+    return hashlib.sha256(
+        json.dumps(proposal, sort_keys=True, allow_nan=False).encode()
+    ).hexdigest()
+
+
+class TaskControl(RunControl):
+    def __init__(self, folder, deadline):
+        super().__init__()
+        self.folder, self.deadline = folder, deadline
+        self.operations = folder / "operations"
+        self.operations.mkdir(mode=0o700, exist_ok=True)
+
+    @property
+    def cancelled(self):
+        if (self.folder / "stop.json").exists():
+            if not super().cancelled:
+                self.cancel()
+                atomic_json(self.folder / "stopping.json", {"dispatch_disabled": True})
+        return super().cancelled
+
+    def propose(self, proposal):
+        self.check()
+        digest = action_digest(proposal)
+        record = {"version": 1, "id": digest, "proposal": proposal, "state": "pending"}
+        target = self.operations / (digest + ".json")
+        if target.exists():
+            raise ValueError("operation identity already exists; automatic replay is forbidden")
+        atomic_json(target, record)
+        while time.monotonic() < self.deadline:
+            if self.cancelled:
+                self.receipt(digest, "denied", reason="Stopped before approval.")
+                self.check()
+            try:
+                decision = read_json(self.operations, digest + ".decision.json")
+            except FileNotFoundError:
+                self.wait(0.05)
+                continue
+            if decision != {"id": digest, "decision": "allow"}:
+                self.receipt(digest, "denied", reason="Action denied; nothing executed.")
+                return None
+            self.receipt(digest, "approved")
+            return digest
+        self.receipt(digest, "denied", reason="Approval deadline expired; nothing executed.")
+        return None
+
+    def receipt(self, identity, state, **result):
+        record = read_json(self.operations, identity + ".json")
+        record.update(state=state, result=result)
+        atomic_json(self.operations / (identity + ".json"), record)
+
+
+def operation_views(folder, terminal=False):
+    records = []
+    for path in sorted((folder / "operations").glob("*.json")):
+        if path.name.endswith(".decision.json"):
+            continue
+        if len(records) >= 3:
+            break
+        record = read_json(path.parent, path.name)
+        if terminal and record["state"] in {"started", "approved", "pending"}:
+            record.update(
+                state="uncertain", notice="No settled receipt; do not replay this action."
+            )
+        records.append(record)
+    return records

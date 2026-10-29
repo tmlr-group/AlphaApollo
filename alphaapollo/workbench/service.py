@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -16,15 +17,18 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from alphaapollo.common.execution.process_group import signal_process_group
 from alphaapollo.workflows.config import compose_config_mapping, config_digest, parse_run_config
 from alphaapollo.workflows.local import validate_local_workflow
 from alphaapollo.workflows.resources import validate_composition_config
 
+from .control import operation_views
 from .projection import pick, project_run, settings
 from .storage import atomic_json, read_json
 
 ID = re.compile(r"[a-zA-Z0-9_-]{1,80}\Z")
-TERMINAL = {"completed", "failed", "interrupted"}
+TERMINAL = {"completed", "failed", "interrupted", "stopped"}
+ACTIVE = {"accepted", "running", "stop_requested", "stopping"}
 
 
 class RequestError(Exception):
@@ -72,7 +76,10 @@ class TaskService:
                         raise ValueError("profile identifiers must be unique within each project")
                     source = Path(profile["recipe"]).resolve()
                     recipe = compose_config_mapping(source)
-                    if recipe.get("environment", {}).get("type") == "local_readonly":
+                    if recipe.get("environment", {}).get("type") in {
+                        "local_readonly",
+                        "local_scoped",
+                    }:
                         manifest_path = Path(profile["workspace_manifest"])
                         manifest = read_json(manifest_path.parent, manifest_path.name)
                         if set(manifest) != {"root", "files"}:
@@ -131,7 +138,7 @@ class TaskService:
                         raise ValueError("invalid task identity")
                     if job["project_id"] not in self.projects:
                         continue
-                    if job["status"] not in TERMINAL | {"accepted", "running"}:
+                    if job["status"] not in TERMINAL | ACTIVE:
                         raise ValueError("invalid saved task status")
                     self.jobs[job["id"]] = job
                     if job["status"] not in TERMINAL:
@@ -166,13 +173,21 @@ class TaskService:
         return self.state / task_id / "run"
 
     def _transition(self, job, status, failure=None):
-        allowed = {"accepted": {"running", "failed", "interrupted"}, "running": TERMINAL}
+        allowed = {
+            "accepted": {"running", "failed", "interrupted", "stop_requested"},
+            "running": TERMINAL | {"stop_requested"},
+            "stop_requested": TERMINAL | {"stopping"},
+            "stopping": TERMINAL,
+        }
         if status not in allowed.get(job["status"], set()):
             raise RuntimeError("invalid task transition")
         stamp = now()
         candidate = copy.deepcopy(job)
         candidate.update(status=status, failure=failure)
-        candidate["started_at" if status == "running" else "ended_at"] = stamp
+        if status == "running":
+            candidate["started_at"] = stamp
+        elif status in TERMINAL:
+            candidate["ended_at"] = stamp
         candidate["events"].append(
             {"seq": len(candidate["events"]) + 1, "state": status, "at": stamp}
         )
@@ -195,11 +210,11 @@ class TaskService:
     def _stop_worker(process):
         if process is None or process.poll() is not None:
             return
-        process.terminate()
+        signal_process_group(process, signal.SIGTERM)
         try:
             process.wait(timeout=3)
         except subprocess.TimeoutExpired:
-            process.kill()
+            signal_process_group(process, signal.SIGKILL)
             process.wait(timeout=3)
 
     def submit(self, request):
@@ -296,6 +311,7 @@ class TaskService:
                         stdin=subprocess.DEVNULL,
                         stdout=log,
                         stderr=log,
+                        start_new_session=True,
                     )
                 job["worker_pid"] = self.worker.pid
                 self._transition(job, "running")
@@ -343,6 +359,39 @@ class TaskService:
                 and view["identity"].get("config_digest") == job["config_digest"]
             ):
                 self._transition(job, "completed")
+            elif code == 130 and (self.state / job["id"] / "stopped.json").is_file():
+                required = {
+                    "client_dispatch": "confirmed_stopped",
+                    "owned_tool_cleanup": "confirmed",
+                    "backend_outcome": "unknown",
+                }
+                try:
+                    receipt = read_json(self.state / job["id"], "stopped.json")
+                    if not isinstance(receipt, dict) or any(
+                        receipt.get(key) != value for key, value in required.items()
+                    ):
+                        raise ValueError("invalid stop receipt")
+                except (OSError, ValueError):
+                    self._transition(
+                        job,
+                        "failed",
+                        {
+                            "category": "invalid_stop_receipt",
+                            "message": "Stop receipt is invalid; cleanup and backend "
+                            "outcome are unknown.",
+                        },
+                    )
+                else:
+                    self._transition(
+                        job,
+                        "stopped",
+                        {
+                            "category": "client_stopped",
+                            **required,
+                            "message": "Client dispatch stopped and owned tools closed. "
+                            "Model-server computation is not confirmed stopped.",
+                        },
+                    )
             else:
                 try:
                     failure = read_json(self.state / job["id"], "failure.json")
@@ -353,6 +402,55 @@ class TaskService:
                         "Model-side outcome may be unknown.",
                     }
                 self._transition(job, "failed", failure)
+
+    def stop(self, task_id):
+        with self.lock:
+            if task_id not in self.jobs:
+                raise RequestError("unknown_task", "Only a current task can be stopped.", 404)
+            job = self.jobs[task_id]
+            if job["status"] in TERMINAL or job["status"] in {"stop_requested", "stopping"}:
+                return self.view(task_id)
+            atomic_json(self.state / task_id / "stop.json", {"requested_at": now(), "id": task_id})
+            self._transition(job, "stop_requested")
+            return self.view(task_id)
+
+    def decide(self, task_id, decision):
+        if (
+            not isinstance(decision, dict)
+            or set(decision) != {"id", "decision"}
+            or decision["decision"] not in {"allow", "deny"}
+        ):
+            raise RequestError(
+                "invalid_decision", "Supply only operation id and allow/deny decision."
+            )
+        if not isinstance(decision["id"], str) or not re.fullmatch("[a-f0-9]{64}", decision["id"]):
+            raise RequestError("invalid_decision", "Choose an existing operation identity.")
+        with self.lock:
+            job = self.jobs.get(task_id)
+            if job is None or job["status"] != "running":
+                raise RequestError(
+                    "not_approvable", "Task is not running; approval cannot enable dispatch.", 409
+                )
+            folder = self.state / task_id / "operations"
+            try:
+                proposal = read_json(folder, decision["id"] + ".json")
+            except FileNotFoundError:
+                raise RequestError(
+                    "unknown_operation", "No such proposal belongs to this task.", 404
+                ) from None
+            target = folder / (decision["id"] + ".decision.json")
+            if target.exists():
+                if read_json(folder, target.name) != decision:
+                    raise RequestError(
+                        "decision_conflict", "The earlier decision cannot be replaced.", 409
+                    )
+            elif proposal["state"] != "pending":
+                raise RequestError(
+                    "stale_decision", "Proposal is no longer awaiting approval.", 409
+                )
+            else:
+                atomic_json(target, decision)
+            return self.view(task_id)
 
     def inventory(self):
         with self.lock:
@@ -372,6 +470,11 @@ class TaskService:
                 )
             elif task_id in self.jobs:
                 job = self.jobs[task_id]
+                if (
+                    job["status"] == "stop_requested"
+                    and (self.state / task_id / "stopping.json").exists()
+                ):
+                    self._transition(job, "stopping")
                 item = {
                     key: job.get(key)
                     for key in (
@@ -400,20 +503,54 @@ class TaskService:
                     progress_view(self.state / task_id) if task_id in self.jobs else None
                 )
                 item["artifacts"] = ["answer", "trajectory", "configuration", "provenance"]
+                item["operations"] = (
+                    operation_views(self.state / task_id, item["status"] in TERMINAL)
+                    if task_id in self.jobs
+                    else []
+                )
+                if item["operations"]:
+                    item["artifacts"].append("operations")
                 item["artifacts"] += list(self.histories.get(task_id, {}).get("artifacts", {}))
             return copy.deepcopy(item)
 
     def shutdown(self):
+        try:
+            self._shutdown_worker()
+        finally:
+            if self.monitor is not None:
+                try:
+                    self.monitor.join(timeout=3)
+                finally:
+                    self.lock_file.close()
+            else:
+                self.lock_file.close()
+
+    def _shutdown_worker(self):
         with self.lock:
             self.closing = True
             process = self.worker
+            for job in self.jobs.values():
+                if job["status"] in {"accepted", "running"}:
+                    try:
+                        self.stop(job["id"])
+                    except OSError:
+                        self._storage_failed(job)
+                        # The worker handler only sets its cancellation event,
+                        # so cleanup can still proceed when storage is broken.
+                        if process is not None and process.poll() is None:
+                            try:
+                                process.terminate()
+                            except ProcessLookupError:
+                                pass
         if process is not None:
             try:
-                process.wait(timeout=3)
+                # Tool cancellation polls at 20ms; the fixed command timeout is
+                # at most 10s. Give its owner time to reap children before fallback.
+                process.wait(timeout=12)
             except subprocess.TimeoutExpired:
                 with self.lock:
                     for job in self.jobs.values():
-                        if job["status"] == "running":
+                        if job["status"] in ACTIVE:
                             try:
                                 self._transition(
                                     job,
@@ -427,9 +564,6 @@ class TaskService:
                             except OSError:
                                 self._storage_failed(job)
                 self._stop_worker(process)
-        if self.monitor is not None:
-            self.monitor.join(timeout=3)
-        self.lock_file.close()
 
 
 def elapsed(task):

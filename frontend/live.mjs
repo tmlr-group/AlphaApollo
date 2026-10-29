@@ -2,7 +2,8 @@
 // Browser clicks submit real Apollo tasks; this is separate from fixture tests.
 import { chromium, expect } from "@playwright/test";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
-import { resolve, join } from "node:path";
+import { resolve, join, dirname } from "node:path";
+import { createHash } from "node:crypto";
 
 const [url, output, mode = "real", planFile] = process.argv.slice(2);
 if (!url || !output || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url))
@@ -10,15 +11,33 @@ if (!url || !output || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url))
     "Usage: node live.mjs http://127.0.0.1:PORT EVIDENCE_DIR [real|failure|recovery|wheel]",
   );
 if (
-  !["real", "failure", "recovery", "wheel", "tools", "tools-wheel"].includes(
-    mode,
-  )
+  ![
+    "real",
+    "failure",
+    "recovery",
+    "wheel",
+    "tools",
+    "tools-wheel",
+    "control",
+    "control-wheel",
+  ].includes(mode)
 )
   throw new Error("Unknown acceptance mode");
 const destination = resolve(output);
 await mkdir(destination); // Never overwrite earlier acceptance evidence.
 const toolMode = mode.startsWith("tools");
-const plan = toolMode ? JSON.parse(await readFile(planFile, "utf8")) : null;
+const controlMode = mode.startsWith("control");
+const plan =
+  toolMode || controlMode ? JSON.parse(await readFile(planFile, "utf8")) : null;
+async function fixtureSnapshot() {
+  const root = join(dirname(resolve(planFile)), "workspace");
+  const settings = await readFile(join(root, "settings.json"), "utf8");
+  const test = await readFile(join(root, "test_project.py"));
+  return {
+    settings,
+    test_sha256: createHash("sha256").update(test).digest("hex"),
+  };
+}
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const context = await browser.newContext({
   viewport: { width: 1440, height: 1000 },
@@ -75,27 +94,38 @@ try {
     path: join(destination, "history-desktop.png"),
     fullPage: true,
   });
-  const scenarios = toolMode
-    ? mode === "tools-wheel"
-      ? ["calculation"]
-      : Object.keys(plan)
-    : [];
-  const prompts = toolMode
-    ? scenarios.map((name) => plan[name].prompt)
-    : mode === "real"
-      ? [
-          "Count from 1 to 70 in order, separated by spaces.",
-          "What is 17 + 25? Reply with only the number.",
-          'Extract the color from: "The amber lamp is on." Reply with one word.',
-        ]
-      : [
-          mode === "failure"
-            ? "What is 3 + 4? Reply with only the number."
-            : mode === "wheel"
-              ? "What is 6 + 7? Reply with only the number."
-              : "What is 8 + 9? Reply with only the number.",
-        ];
+  const scenarios = controlMode
+    ? mode === "control-wheel"
+      ? ["approve"]
+      : ["stop", "deny", "approve"]
+    : toolMode
+      ? mode === "tools-wheel"
+        ? ["calculation"]
+        : Object.keys(plan)
+      : [];
+  const prompts = controlMode
+    ? scenarios.map((name) =>
+        name === "stop"
+          ? "Write a long numbered list of 200 simple research ideas. Do not call any tools. Keep writing until the output limit."
+          : plan.prompt,
+      )
+    : toolMode
+      ? scenarios.map((name) => plan[name].prompt)
+      : mode === "real"
+        ? [
+            "Count from 1 to 70 in order, separated by spaces.",
+            "What is 17 + 25? Reply with only the number.",
+            'Extract the color from: "The amber lamp is on." Reply with one word.',
+          ]
+        : [
+            mode === "failure"
+              ? "What is 3 + 4? Reply with only the number."
+              : mode === "wheel"
+                ? "What is 6 + 7? Reply with only the number."
+                : "What is 8 + 9? Reply with only the number.",
+          ];
   for (let index = 0; index < prompts.length; index++) {
+    const fixtureBefore = controlMode ? await fixtureSnapshot() : null;
     await page
       .getByRole("button", { name: "＋ New task", exact: true })
       .click();
@@ -115,6 +145,134 @@ try {
       prompt: prompts[index],
     });
     await expect(page.locator("#task-id")).toHaveText(id);
+    if (controlMode) {
+      const scenario = report.scenarios.at(-1);
+      scenario.fixture_before = fixtureBefore;
+      scenario.decisions = [];
+      try {
+        if (scenarios[index] === "stop") {
+          await page.waitForFunction(
+            () =>
+              document.getElementById("task-status").textContent ===
+                "running" &&
+              [...document.querySelectorAll(".stream-text")].some(
+                (e) =>
+                  e.textContent.length > 5 &&
+                  !e.textContent.startsWith("No assistant"),
+              ),
+          );
+          scenario.partial_text = await page
+            .locator("#live-activity")
+            .innerText();
+          await page.screenshot({
+            path: join(destination, "before-stop.png"),
+            fullPage: true,
+          });
+          await page
+            .getByRole("button", { name: "Stop task", exact: true })
+            .click();
+          await expect(page.locator("#task-status")).toHaveText("stopped", {
+            timeout: 70000,
+          });
+        } else {
+          const deadline = Date.now() + 45000;
+          while (Date.now() < deadline) {
+            const status = await page.locator("#task-status").innerText();
+            if (
+              ["completed", "failed", "stopped", "interrupted"].includes(status)
+            )
+              break;
+            const name =
+              scenarios[index] === "deny"
+                ? "Deny this action"
+                : "Allow this action";
+            const button = page.getByRole("button", { name }).first();
+            if ((await button.isVisible()) && (await button.isEnabled())) {
+              const operation = await button
+                .locator("..")
+                .getAttribute("data-operation");
+              if (!scenario.decisions.some((d) => d.operation === operation)) {
+                await page.screenshot({
+                  path: join(
+                    destination,
+                    `${scenarios[index]}-proposal-${scenario.decisions.length}.png`,
+                  ),
+                  fullPage: true,
+                });
+                await button.focus();
+                await button.press("Enter");
+                scenario.decisions.push({
+                  operation,
+                  decision: name,
+                  at: Date.now(),
+                });
+              }
+            }
+            await page.waitForTimeout(50);
+          }
+          await expect(page.locator("#task-status")).toHaveText("completed", {
+            timeout: 1000,
+          });
+        }
+      } catch (error) {
+        scenario.failure = String(error);
+      }
+      const task = await page.evaluate(
+        async (taskId) =>
+          (await (await fetch(`/api/v1/tasks/${taskId}`)).json()).task,
+        id,
+      );
+      report.tasks.push(task);
+      scenario.fixture_after = await fixtureSnapshot();
+      const operations = task.operations || [];
+      const calls = task.evidence.trajectory.flatMap((turn) => turn.tools);
+      const answer = task.evidence.outputs.map((o) => o.text).join("\n");
+      scenario.passed =
+        !scenario.failure &&
+        scenario.fixture_before.test_sha256 ===
+          scenario.fixture_after.test_sha256 &&
+        (scenarios[index] === "stop"
+          ? task.status === "stopped" &&
+            task.failure.backend_outcome === "unknown"
+          : scenarios[index] === "deny"
+            ? operations.some((o) => o.state === "denied") &&
+              scenario.fixture_before.settings ===
+                scenario.fixture_after.settings &&
+              !operations.some((o) =>
+                ["started", "completed"].includes(o.state),
+              ) &&
+              /denied|denial|permission/i.test(answer)
+            : operations.length === 2 &&
+              JSON.parse(scenario.fixture_after.settings).multiplier ===
+                plan.expected &&
+              operations.every(
+                (o) => o.state === "completed" && o.result.exit_code === 0,
+              ) &&
+              calls.some((c) => c.name === "read" && c.attempted) &&
+              /pass|success/i.test(answer));
+      await page.screenshot({
+        path: join(destination, `${scenarios[index]}-desktop.png`),
+        fullPage: true,
+      });
+      await page.setViewportSize({ width: 1024, height: 800 });
+      await page.screenshot({
+        path: join(destination, `${scenarios[index]}-laptop.png`),
+        fullPage: true,
+      });
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      if (task.artifacts.includes("operations")) {
+        await page
+          .getByRole("button", { name: "↗ operations", exact: true })
+          .click();
+        await expect(page.locator("#artifact-content")).toContainText(
+          "proposal",
+        );
+        await page.getByRole("button", { name: "Close artifact" }).click();
+      }
+      if (["running", "stop_requested", "stopping"].includes(task.status))
+        break;
+      continue;
+    }
     if (mode === "real" && index === 0) {
       await expect(page.locator("#task-status")).toHaveText("running");
       await page.screenshot({
@@ -282,12 +440,14 @@ try {
     throw new Error("Narrow viewport overflow");
   if (errors.length) throw new Error("Browser console errors");
   report.submission_posts = posts;
-  report.passed =
-    !toolMode ||
-    (report.scenarios.every((s) => s.passed) &&
-      (mode === "tools-wheel" ||
-        (report.native_text_visible_before_completion &&
-          report.reconnect_exactly_once)));
+  report.passed = controlMode
+    ? report.scenarios.length === scenarios.length &&
+      report.scenarios.every((s) => s.passed)
+    : !toolMode ||
+      (report.scenarios.every((s) => s.passed) &&
+        (mode === "tools-wheel" ||
+          (report.native_text_visible_before_completion &&
+            report.reconnect_exactly_once)));
   if (!report.passed)
     throw new Error(
       "One or more actual tool/streaming acceptance gates failed; evidence retained.",
