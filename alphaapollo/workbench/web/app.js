@@ -441,12 +441,14 @@ async function refresh() {
         await api(`tasks/${encodeURIComponent(requested)}/events?after=0`)
       ).task;
       if (selected === requested && freshTask(task)) {
+        if (current?.id !== task.id) set("control-error", "");
         current = task;
         if ($("project").value !== task.project_id) {
           $("project").value = task.project_id;
           selectProfiles();
         }
-        const next = task.id + task.status + json(task.events);
+        const next =
+          task.id + task.status + json(task.events) + json(task.artifacts);
         if (signature !== next) {
           renderTask(task);
           signature = next;

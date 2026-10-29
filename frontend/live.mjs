@@ -129,6 +129,14 @@ try {
     await page
       .getByRole("button", { name: "＋ New task", exact: true })
       .click();
+    if (controlMode && plan.stop_profile && scenarios[index] === "stop")
+      await page
+        .getByLabel("Model profile", { exact: true })
+        .selectOption(plan.stop_profile);
+    else if (controlMode && plan.edit_profile)
+      await page
+        .getByLabel("Model profile", { exact: true })
+        .selectOption(plan.edit_profile);
     await page.getByLabel("Your input").fill(prompts[index]);
     const acknowledged = page.waitForResponse(
       (response) =>

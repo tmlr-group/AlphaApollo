@@ -26,6 +26,13 @@ test("approval denial preserves composer, focus, literal diff and visible receip
   };
   state.tasks.push(task);
   await page.goto("http://127.0.0.1:49991/#permissions");
+  await expect(
+    page.getByRole("button", { name: "↗ operations", exact: true }),
+  ).toHaveCount(0);
+  task.artifacts.push("operations");
+  await expect(
+    page.getByRole("button", { name: "↗ operations", exact: true }),
+  ).toBeVisible();
   await page.getByLabel("Your input").fill("Preserve this draft");
   const deny = page.getByRole("button", { name: "Deny this action" });
   await deny.focus();
