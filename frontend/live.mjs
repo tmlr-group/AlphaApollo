@@ -55,23 +55,33 @@ async function fixtureSnapshot() {
     test_sha256: createHash("sha256").update(test).digest("hex"),
   };
 }
+if (
+  mode === "daily" &&
+  (!Array.isArray(plan.steps) ||
+    plan.steps.length === 0 ||
+    plan.steps.length > 20 ||
+    !Number.isFinite(plan.duration_s ?? 0) ||
+    (plan.duration_s ?? 0) < 0 ||
+    (plan.duration_s ?? 0) > 1200 ||
+    ((plan.duration_s ?? 0) > 0 && plan.steps.length < 2) ||
+    plan.steps.some(
+      (step) =>
+        !step ||
+        [step.scenario, step.profile_id, step.prompt].some(
+          (value) => typeof value !== "string" || !value.trim(),
+        ) ||
+        (step.decision && !["allow", "deny"].includes(step.decision)),
+    ))
+)
+  throw new Error(
+    "Daily plan needs 1–20 named steps with profile_id and prompt, allow/deny decisions, and 0–1200 seconds (at least two steps for timed sessions).",
+  );
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const context = await browser.newContext({
   viewport: { width: 1440, height: 1000 },
   ...(plan?.storage_state ? { storageState: plan.storage_state } : {}),
 });
 context.setDefaultTimeout(15000);
-if (
-  mode === "daily" &&
-  (!Array.isArray(plan.steps) ||
-    plan.steps.length > 20 ||
-    !Number.isFinite(plan.duration_s || 0) ||
-    (plan.duration_s || 0) < 0 ||
-    (plan.duration_s || 0) > 1200)
-)
-  throw new Error(
-    "Daily plan must contain at most 20 steps and last at most 1200 seconds.",
-  );
 const watchdog = setTimeout(
   () => browser.close(),
   mode === "daily" ? ((plan.duration_s || 0) + 180) * 1000 : 180000,
@@ -248,15 +258,27 @@ async function dailyJourney() {
       await summary.focus();
       await summary.press("Enter");
     }
+    const evidenceButton = page
+      .getByRole("button", { name: "View execution evidence", exact: true })
+      .first();
+    if (await evidenceButton.isVisible()) {
+      const callId = await evidenceButton
+        .locator("..")
+        .getAttribute("data-call-id");
+      await evidenceButton.focus();
+      await evidenceButton.press("Enter");
+      await expect(page.locator("#artifact-content")).toContainText(callId);
+      await page.locator("#close-artifact").press("Enter");
+    }
     await page.locator(".task-heading").evaluate((e) => e.scrollIntoView());
     await page.screenshot({
       path: join(destination, `${index}-desktop.png`),
-      fullPage: true,
+      fullPage: false,
     });
     await page.setViewportSize({ width: 1024, height: 800 });
     await page.screenshot({
       path: join(destination, `${index}-laptop.png`),
-      fullPage: true,
+      fullPage: false,
     });
     if (
       await page.evaluate(
@@ -874,6 +896,63 @@ async function contextJourney() {
     return data;
   }
   const constraints = "Reply in English. Cite file paths.";
+  if (plan.search) {
+    await create("Find and explain fixture");
+    await send(
+      "Use grep to search /workspace for Release token. Report the matching file path.",
+      plan.search.path,
+      "followup",
+    );
+    const answer = await send(
+      "Read the matching note from the earlier search. Quote its exact release token and file path.",
+      plan.search.expected,
+      "followup",
+    );
+    const firstCalls = answer.tasks[0].evidence.trajectory.flatMap(
+      (turn) => turn.tools,
+    );
+    const lastCalls = answer.tasks
+      .at(-1)
+      .evidence.trajectory.flatMap((turn) => turn.tools);
+    expect(
+      firstCalls.some(
+        (call) =>
+          call.name === "grep" &&
+          call.attempted &&
+          call.status === "completed" &&
+          call.result?.stdout.includes(plan.search.path),
+      ),
+    ).toBe(true);
+    expect(
+      lastCalls.some((call) => {
+        let arguments_;
+        try {
+          arguments_ = JSON.parse(call.arguments);
+        } catch {
+          return false;
+        }
+        return (
+          call.name === "read" &&
+          call.attempted &&
+          call.status === "completed" &&
+          call.result?.stdout.includes(plan.search.expected) &&
+          [plan.search.path, `/workspace/${plan.search.path}`].includes(
+            arguments_?.path,
+          )
+        );
+      }),
+    ).toBe(true);
+    expect(
+      answer.tasks
+        .at(-1)
+        .evidence.outputs.map((o) => o.text)
+        .join("\n"),
+    ).toContain(plan.search.path);
+    await page.locator(".task-heading").evaluate((e) => e.scrollIntoView());
+    await page.screenshot({ path: join(destination, "search-desktop.png") });
+    report.passed = errors.length === 0;
+    return;
+  }
   if (plan.csv) {
     await create("CSV analysis fixture");
     await send(
@@ -881,6 +960,8 @@ async function contextJourney() {
       plan.csv.first_value,
       "followup",
     );
+    if (plan.csv.extract_prompt)
+      await send(plan.csv.extract_prompt, plan.csv.first_value);
     const answer = await send(
       plan.csv.prompt ||
         "Use calculate to add the two values in the earlier measurements.csv read. Report the sum and its file path.",
@@ -893,13 +974,17 @@ async function contextJourney() {
     expect(
       calls.some(
         (call) =>
-          call.name === "read" && call.result?.stdout.includes("sample,value"),
+          call.name === "read" &&
+          call.status === "completed" &&
+          call.result?.stdout.includes(plan.csv.header || "sample,value"),
       ),
     ).toBe(true);
     expect(
       calls.some(
         (call) =>
-          call.name === "calculate" && call.result?.stdout === plan.csv.sum,
+          call.name === "calculate" &&
+          call.status === "completed" &&
+          call.result?.stdout === plan.csv.sum,
       ),
     ).toBe(true);
     await page.screenshot({

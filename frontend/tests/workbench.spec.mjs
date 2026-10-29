@@ -1,10 +1,39 @@
 import { test, expect } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+
+test("empty or undersized timed acceptance plans fail before browser launch", async ({}, testInfo) => {
+  const directory = testInfo.outputPath("plans");
+  await mkdir(directory, { recursive: true });
+  for (const [index, plan] of [
+    { steps: [] },
+    {
+      steps: [{ scenario: "S1", profile_id: "read", prompt: "Synthetic" }],
+      duration_s: 900,
+    },
+  ].entries()) {
+    const file = `${directory}/plan-${index}.json`;
+    await writeFile(file, JSON.stringify(plan));
+    const result = spawnSync(
+      process.execPath,
+      [
+        new URL("../live.mjs", import.meta.url).pathname,
+        "http://127.0.0.1:49991",
+        `${directory}/evidence-${index}`,
+        "daily",
+        file,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Daily plan needs");
+  }
+});
 
 test("approval denial preserves composer, focus, literal diff and visible receipt", async ({
   page,
   context,
-}) => {
+}, testInfo) => {
   const state = await fixture(context);
   const task = {
     ...structuredClone(completed),
@@ -36,6 +65,9 @@ test("approval denial preserves composer, focus, literal diff and visible receip
   await page.getByLabel("Your input").fill("Preserve this draft");
   const deny = page.getByRole("button", { name: "Deny this action" });
   await deny.focus();
+  await page.screenshot({
+    path: testInfo.outputPath("fixture-permission.png"),
+  });
   await deny.press("Enter");
   await expect(page.locator("#operations")).toContainText("denied");
   await expect(page.locator("#operations")).toContainText("<img src=x>");
@@ -44,6 +76,7 @@ test("approval denial preserves composer, focus, literal diff and visible receip
   await expect(page.getByLabel("Your input")).toHaveValue(
     "Preserve this draft",
   );
+  await page.screenshot({ path: testInfo.outputPath("fixture-denied.png") });
 });
 
 test("stop hides pending decisions and rejects delayed pre-stop snapshots", async ({
@@ -210,9 +243,14 @@ test("completed Markdown stays inert and stream reading position is preserved", 
   await expect(page.locator("#answer strong")).toHaveText("Verified");
   await expect(page.locator("#answer pre code")).toContainText("<img");
   await expect(page.locator("#answer img")).toHaveCount(0);
-  state.tasks[0].evidence.outputs = [{ text: "`unfinished\n**unfinished" }];
+  state.tasks[0].evidence.outputs = [
+    { text: "`unfinished\n**unfinished\n```hello```" },
+  ];
   state.tasks[0].events = [{ seq: 1, state: "completed" }];
-  await expect(page.locator("#answer")).toHaveText("`unfinished**unfinished");
+  await expect(page.locator("#answer")).toHaveText(
+    "`unfinished**unfinished```hello```",
+  );
+  await expect(page.locator("#answer pre")).toHaveCount(0);
   const task = state.tasks[0];
   task.status = "running";
   task.events = [{ seq: 2, state: "running" }];
@@ -269,10 +307,59 @@ test("completed Markdown stays inert and stream reading position is preserved", 
   ).toBeLessThan(40);
 });
 
-test("recovery remains explicit, preserves input, and blocks unsupported resume", async ({
+test("a live tool card opens the trajectory published after completion", async ({
   page,
   context,
 }) => {
+  const state = await fixture(context);
+  const task = state.tasks[0];
+  task.status = "running";
+  task.artifacts = [];
+  task.progress = {
+    requests: [
+      {
+        text: "",
+        state: "receiving",
+        tools: [
+          {
+            call_id: "late-evidence",
+            name: "read",
+            arguments: "{}",
+            status: "running",
+          },
+        ],
+      },
+    ],
+  };
+  await context.route("**/artifacts/trajectory", (route) =>
+    route.fulfill({
+      body: "Canonical late-evidence trajectory",
+      contentType: "text/plain",
+    }),
+  );
+  await context.route("**/artifacts/progress", (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  await page.locator(".tool-card summary").click();
+  await expect(
+    page.getByRole("button", { name: "View execution evidence" }),
+  ).toBeHidden();
+  task.status = "completed";
+  task.artifacts = ["trajectory"];
+  task.events = [{ seq: 1, state: "completed" }];
+  task.progress.requests[0].state = "completed";
+  task.progress.requests[0].tools[0].status = "completed";
+  await page.getByRole("button", { name: "View execution evidence" }).click();
+  await expect(page.locator("#artifact-content")).toHaveText(
+    "Canonical late-evidence trajectory",
+  );
+});
+
+test("recovery remains explicit, preserves input, and blocks unsupported resume", async ({
+  page,
+  context,
+}, testInfo) => {
   const state = await fixture(context);
   const parent = {
     ...structuredClone(completed),
@@ -321,6 +408,7 @@ test("recovery remains explicit, preserves input, and blocks unsupported resume"
     "Reconciliation required",
   );
   await expect(page.locator("#task-notice")).toContainText("Outcome unknown");
+  await page.screenshot({ path: testInfo.outputPath("fixture-recovery.png") });
 });
 
 test("delayed resume acknowledgement does not steal selection or composer focus", async ({
@@ -361,7 +449,7 @@ test("delayed resume acknowledgement does not steal selection or composer focus"
 test("approved test failure stays visible beside a false model success claim", async ({
   page,
   context,
-}) => {
+}, testInfo) => {
   const state = await fixture(context);
   const task = {
     ...structuredClone(completed),
@@ -394,6 +482,9 @@ test("approved test failure stays visible beside a false model success claim", a
   await expect(
     page.getByText("All tests passed.", { exact: true }).first(),
   ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("fixture-failed-test.png"),
+  });
 });
 const settings = {
   model: "fixture-model",

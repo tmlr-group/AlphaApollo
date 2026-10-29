@@ -83,7 +83,7 @@ function renderAnswer(text, completed) {
   const blocks = text.split(/(```[^\n]*\n[\s\S]*?(?:```|$))/g);
   target.replaceChildren(
     ...blocks.filter(Boolean).map((block) => {
-      const code = block.startsWith("```");
+      const code = /^```[^\n]*\n/.test(block);
       const element = document.createElement(code ? "pre" : "div");
       if (code) {
         const content = document.createElement("code");
@@ -96,7 +96,7 @@ function renderAnswer(text, completed) {
           const heading = line.match(/^#{1,3} (.*)$/);
           const row = document.createElement(heading ? "h4" : "div");
           const parts = (heading ? heading[1] : line).split(
-            /(`[^`]+`|\*\*[^*]+\*\*)/g,
+            /((?<!`)`[^`]+`(?!`)|\*\*[^*]+\*\*)/g,
           );
           for (const part of parts) {
             const codeSpan = /^`[^`]+`$/.test(part);
@@ -579,10 +579,7 @@ function renderProgress(task) {
         : request.state;
     section.children[0].textContent = `Model turn ${index + 1} · ${state}${state === "receiving" ? " · partial" : ""}`;
     const output = section.children[1];
-    const nearBottom =
-      output.scrollHeight - output.scrollTop - output.clientHeight < 40;
     output.textContent = request.text || "No assistant text in this turn.";
-    if (nearBottom) output.scrollTop = output.scrollHeight;
     const cards = section.children[2];
     while (cards.children.length > request.tools.length)
       cards.lastElementChild.remove();
@@ -597,10 +594,7 @@ function renderProgress(task) {
         const evidence = document.createElement("button");
         evidence.textContent = "View execution evidence";
         evidence.addEventListener("click", () =>
-          openArtifact(
-            task.id,
-            task.artifacts.includes("trajectory") ? "trajectory" : "progress",
-          ),
+          openArtifact(task.id, "trajectory"),
         );
         card.append(summary, args, result, evidence);
         cards.append(card);
@@ -614,9 +608,7 @@ function renderProgress(task) {
           ? json(call.error)
           : "No execution result yet.";
       card.dataset.state = call.status;
-      card.children[3].hidden = !task.artifacts.some((id) =>
-        ["trajectory", "progress"].includes(id),
-      );
+      card.children[3].hidden = !task.artifacts.includes("trajectory");
     }
   }
   if (active.has(task.status) && requests.length) {

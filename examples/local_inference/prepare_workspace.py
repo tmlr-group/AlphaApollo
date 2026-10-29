@@ -7,7 +7,7 @@ import secrets
 from pathlib import Path
 
 
-def prepare(destination):
+def prepare(destination, *, filtered_csv=False):
     destination.mkdir(mode=0o700)  # Refuse reuse; preserve every previous attempt.
     root = destination / "workspace"
     (root / "notes").mkdir(parents=True)
@@ -19,6 +19,10 @@ def prepare(destination):
         "activity.log": "09:00 Aster notes published in notes/aster.txt\n09:10 Birch queued\n",
         "measurements.csv": f"sample,value\na,{a}\nb,{b}\n",
     }
+    if filtered_csv:
+        files["measurements.csv"] = (
+            f"sample,group,value\na,keep,{a}\nb,drop,999\nc,keep,{b}\nd,drop,888\n"
+        )
     hashes = {}
     for name, content in files.items():
         data = content.encode()
@@ -52,6 +56,14 @@ def prepare(destination):
             "expected": "3973",
         },
     }
+    if filtered_csv:
+        plan["filtered_calculation"] = {
+            "prompt": "Read measurements.csv. Use calculate to add only values in group keep. "
+            "Exclude drop rows and report the result with the file path.",
+            "expected": str(a + b),
+            "header": "sample,group,value",
+            "file": "measurements.csv",
+        }
     (destination / "acceptance.json").write_text(json.dumps(plan, indent=2))
     return manifest
 
@@ -59,4 +71,6 @@ def prepare(destination):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    print(json.dumps(prepare(parser.parse_args().destination), indent=2))
+    parser.add_argument("--filtered-csv", action="store_true", help="Include two distractor rows")
+    args = parser.parse_args()
+    print(json.dumps(prepare(args.destination, filtered_csv=args.filtered_csv), indent=2))

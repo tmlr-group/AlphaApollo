@@ -625,8 +625,8 @@ footer {
   color: #4b6654;
 }
 .stream-text {
-  max-height: 14rem;
-  overflow: auto;
+  max-height: none;
+  overflow: visible;
 }
 .tool-card {
   border: 1px solid #d8e2d9;
