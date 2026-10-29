@@ -4,6 +4,15 @@ Status: Proposed, pending discussion and agreement. Created: 2026-10-28. Updated
 
 This document proposes target boundaries for the four systems and a phased migration plan. The proposal has not been implemented. If adopted, Apollo's formal evaluation responsibilities move to Diana, reusable execution mechanisms and fixed training/optimization jobs move to Core, and Hebe controls adaptive improvement campaigns. Apollo retains inference and the bindings needed to train or modify an Apollo target. Publishing this document does not approve every interface change; existing interfaces retain their semantics until compatibility decisions are made.
 
+**Boundary decisions recorded from the 2026-10-29 afternoon discussion:**
+
+1. Interfaces for public/open training and test datasets belong in **Diana**.
+2. Apollo's **running data** belongs in **Apollo**: sessions, messages, trajectories, execution observations, tool outputs, and recovery state.
+3. Shared **environment, tool, and memory mechanisms** are implemented in **Core**.
+4. **Workflow configurations and application-specific required data** stay in their respective systems.
+
+These decisions supersede the earlier proposal to place dataset interfaces in Core. They distinguish mechanism implementation from application policy and data ownership; they do not mark the whole RFC Accepted or any migration complete. Ownership identifies the responsible code/API and lifecycle, not a requirement to commit datasets or runtime artifacts into Git.
+
 ## 1. Product direction, responsibilities, and eight usage scenarios
 
 > **Open agents bring frontier science to everyone**
@@ -68,10 +77,10 @@ The strongest evidence for Alpha's value would be a reproducible mathematical re
 
 | System | Core responsibility | Main outputs |
 |---|---|---|
-| Apollo | Solve tasks; own the inference harness, sessions, action policies, and native target bindings | Answers, actions, raw trajectories, execution observations, loadable Apollo configurations |
-| Diana | Define and execute evaluation/measurement protocols for Apollo and other subjects | Scores, measurements, coverage, reports, protected evaluation evidence |
-| Hebe | Diagnose results and adaptively choose improvement actions across experiments | Candidate versions, campaign history, job requests, selection and promotion decisions |
-| Core | Supply reusable infrastructure and execute specified training/optimization jobs; develop and test these capabilities independently | Shared APIs, tools, workflow/runtime mechanisms, environment adapters, job receipts, conformance and performance evidence |
+| Apollo | Solve tasks; own the inference harness, running data, workflow configurations, action policies, and native target bindings | Answers, actions, sessions, raw trajectories, execution observations, loadable Apollo configurations |
+| Diana | Own public training/test dataset interfaces and evaluation/measurement protocols, configurations, and required data | Authorized dataset views/manifests, scores, measurements, coverage, reports, protected evaluation evidence |
+| Hebe | Diagnose results and adaptively choose improvement actions; own campaign configurations and required data | Candidate versions, campaign history, job requests, selection and promotion decisions |
+| Core | Implement shared environment/tool/memory and workflow/runtime mechanisms; execute specified jobs and test these capabilities independently | Neutral APIs and artifact IO, reusable mechanisms, job receipts, conformance and performance evidence |
 
 Ownership follows the decision being made, not whether code calls a model, uses a tool, contains a loop, or has `score` in its name. All three applications may call Core generation, tools, and workflow services directly.
 
@@ -86,7 +95,7 @@ These are target behaviors, not claims about commands currently implemented. Cor
 | # | User intent | Required composition | Entry point and expected result |
 |---|---|---|---|
 | 1 | Solve one problem, including long-running or concurrent reasoning | Apollo + Core; Diana only if explicitly requested | `alpha run`: run/resume an Apollo session, return the answer and execution evidence; no Hebe dependency |
-| 2 | Train Apollo's model or optimize its harness using a specified dataset, algorithm, objective, and budget | Apollo target binding + Core job runner/backend; Diana optional; no Hebe required | `alpha train` or `alpha optimize`: execute the fixed recipe and produce a checkpoint or candidate with a receipt |
+| 2 | Train Apollo's model or optimize its harness using a specified dataset, algorithm, objective, and budget | Apollo target binding + Core job runner/backend; Diana dataset interface for public training/test datasets, or its previously exported authorized artifacts; no Hebe or Diana evaluator required | `alpha train` or `alpha optimize`: execute the application-owned fixed recipe and produce a checkpoint or candidate with a receipt |
 | 3 | Test and evaluate Apollo over a complete dataset | Diana + its optional Apollo subject adapter + Apollo + Core; no Hebe | `alpha eval`: schedule all declared items/repeats, persist evidence, score, measure, and report |
 | 4 | Adaptively improve Apollo | Hebe + Diana + Apollo + Core | `alpha improve --target apollo`: propose/train candidates, evaluate, select, explicitly load the selected version for the next Apollo run |
 | 5 | Improve Diana, such as a judge or measurement workflow | Hebe + candidate Diana + a fixed reference evaluation path + Core; Apollo optional | `alpha improve --target diana`: measure candidate quality/cost against fixed labels, protocols, and independent assessment |
@@ -129,7 +138,10 @@ The distinction between `optimize` and `improve` is who controls the experiment:
 | Apollo common/trajectory/metrics.py | Move authoritative measurement reducers to Diana | It reconstructs measurements from persisted events and handles partial/unavailable evidence; event production stays with the executor. [E06] |
 | Apollo reasoning/robotics/evaluator.py, metrics.py, accounting.py | Move experiment protocols and measurement to Diana | Episode scheduling, validity, retries, statistics, and evidence accounting belong to evaluation. [E07] |
 | Apollo reasoning/robotics/controller.py | Split roles | Policy actions stay in Apollo; Diana's harness controls benchmark reset/initial-state, horizon, success, and validity protocols. |
-| Apollo benchmark data preparation and official evaluator bindings | Move to the corresponding Diana benchmark | Sources, membership, answers, scoring criteria, and official environment identities need to be managed together. |
+| Apollo benchmark data preparation and official evaluator bindings | Move source preparation to Diana datasets and evaluation bindings to the corresponding Diana benchmark | Sources, membership, answers, scoring criteria, and official environment identities need to be managed together. |
+| Public/open training and test dataset loaders, catalogs, and dataset-specific preparation | Move to Diana datasets; keep evaluation protocols in Diana benchmarks | Training data access and test data access have one interface owner, separate from the training engine. |
+| Apollo sessions, trajectories, observations, tool outputs, and recovery-state persistence | Keep ownership in Apollo; use Core storage and memory mechanisms | Diana consumes authorized evidence snapshots; ownership of derived measurements remains in Diana. |
+| Application workflow configs, prompts, and required domain data | Keep in the owning application | Extract reusable executors and mechanisms, not the application's configured behavior or data stores. |
 | Apollo learning and training recipes | Split fixed execution from adaptive control | Core executes specified jobs through backend adapters; Apollo supplies its target/rollout bindings. Users supply fixed recipes; Hebe chooses or revises recipes within adaptive campaigns. |
 | Generic Apollo tensor/config/backend adaptation | Optional Core adapter | For example, packages/verl-adapter; do not copy the official verl algorithm implementations. |
 | Scorer/runtime/evaluation/dataset/calibration in Hebe integrations/diana/measurement | Move the evaluation implementation to Diana | These files already declare evaluator ownership but are distributed by Hebe. [E08], [E09] |
@@ -156,6 +168,8 @@ Shared deterministic checkers can enter small common components when there is a 
 The existing VerificationResult contains Apollo AgentResult and cannot move directly into Core. Keep the native object or project it through neutral content references. [E05]
 
 ### 3.2 Raw observations and measurement interpretation
+
+Apollo owns its running data: session messages, trajectories, observations, tool outputs, execution artifacts, and recovery checkpoints. Core supplies storage, event, and memory mechanisms; Apollo controls its records, retention, access, and authorized exports. Diana may retain an immutable evidence snapshot or content reference for reproducible measurement, but owns the resulting evaluation records and reports. Hebe owns campaign state, candidate history, and permitted feedback. Each system retains its own operational records; Apollo is not a central log or data store for the other systems.
 
 - Request tokens, latency, tool calls, termination reasons, errors, and model publication: collected by the actual executor.
 - Online token/time budgets: controlled by the executing Apollo/Hebe/backend component.
@@ -185,6 +199,8 @@ Apollo's `capabilities/` composes these tools for a solver: role/task bindings, 
 
 Core owns reusable workflow execution mechanisms: step invocation, concurrency, state/checkpoint primitives, cancellation, explicit retry contracts, traces, and artifact references. It need not impose one DSL or copy Apollo's entire WorkflowConfig into a universal schema. Retry or resume of effects requires idempotency or reconciliation; completed actions must not be blindly replayed.
 
+Workflow configurations, prompts, task recipes, and application-specific required data remain with the application that uses them: Apollo solving/fixed-job configurations, Diana dataset/evaluation/measurement configurations, and Hebe campaign configurations. Each application loads its configuration and supplies permitted inputs to Core. Core owns mechanism-level options and its own test/example configurations, not a central catalog of production application workflows or their data.
+
 | Application | Workflow semantics retained by the application |
 |---|---|
 | Apollo | Problem solving, planning, verifier feedback, tool choice, session/branch orchestration |
@@ -203,18 +219,31 @@ An environment reset method is not by itself an isolation guarantee. Declare sup
 
 The creator of a resource closes it; consumers must not destroy borrowed sessions/clients. Success, failure, cancellation, and timeout require cleanup and explicit evidence status. Optimizing pooling, scheduling, or serialization must preserve these guarantees.
 
-## 4. Dataset responsibilities across four layers
+### 3.7 Memory mechanisms and application-owned contents
+
+Core implements reusable memory mechanisms: scoped storage, indexing/retrieval, context persistence, expiration/deletion, and backend lifecycle. Applications own their memory contents and configure scope, access, retention, and what to remember or retrieve. Apollo retains session/research memory, Diana retains its authorized evaluation context and reference data, and Hebe retains campaign knowledge and history. Shared mechanisms must not pool these contents or expose protected evaluation data across scopes. Coordinate extraction with Apollo #611; independently test isolation, deletion, and recovery in Core using its own fixtures.
+
+## 4. Dataset interfaces, running data, and application data
 
 | Content | Owner |
 |---|---|
-| DatasetRef, source revision, item/member identity, content digests, manifests, caching, and generic IO | Core data layer |
-| AIME/HLE/Math/Robotics/PerturbHD source adaptation, normalization, official splits, gold, hidden tests, and grader bindings | Diana benchmarks |
+| Public/open training and test dataset catalog, DatasetRef, source adapters, revisions, membership, splits, dataset-specific preparation, and authorized views/manifests | Diana datasets interface |
+| AIME/HLE/Math/Robotics/PerturbHD evaluation task binding, gold/hidden tests, calibration, protocol, and grader bindings | Diana benchmarks and evaluation data; reuse Diana datasets for public sources |
+| Running data: Apollo sessions, messages, trajectories, observations, tool results, execution artifacts, and recovery state | Apollo, using Core mechanisms |
+| Evaluation records, authorized evidence snapshots, reports, and evaluator reference/calibration data | Diana |
+| Campaign history, candidate artifacts, selection records, and campaign-specific required data | Hebe |
+| Workflow configurations, prompts, recipes, domain resources, and actual memory contents | Each owning application; Core retains its own mechanism/test/example configuration and fixtures |
 | Training selection/filtering/synthesis/curriculum policy and mixture weights | User recipe or Hebe adaptive campaign; reusable transforms and lineage mechanisms in Core |
 | Inference input rendering, public knowledge bases/RAG evidence, and model input/output conversion | Apollo |
+| Neutral ContentRef, checksums, generic artifact storage/IO, cache and memory backend mechanisms | Core; no public dataset catalog, source-specific loader, or split policy |
 | Padding, loss masks, torch Dataset, and verl collators | Optional training adapters |
-| Raw and derived data files, model weights, and large evaluation assets | External versioned storage or images; Git stores manifests/build recipes |
+| Physical dataset files, runtime artifacts, model weights, and large assets | Owner-controlled local/external versioned storage or images; Git stores code/configuration/manifests rather than bulk or private data |
 
-Core owns storage and reading mechanisms, not all data or the authority to grant access to protected assets.
+Diana owns dataset-facing APIs for both public training and test data, including Hugging Face dataset integration; the ownership is broader than official benchmark scoring. Keep the dataset interface lightweight and usable without importing Apollo, starting Diana's evaluator/service, or loading GPU packages. Shared dataset access does not mean training jobs must run evaluation.
+
+For a public training/test dataset, a fixed job or Hebe campaign uses Diana's dataset interface to resolve a pinned source/split and produce an authorized immutable input manifest. Core workers consume the prepared artifacts through neutral contracts without importing Diana. A previously exported manifest can be used in a separate worker environment, with provenance, purpose, and access rules preserved. User-provided inputs and Apollo-produced runtime exports need not become catalog datasets merely to be consumed by a job. Promoting runtime data into a reusable dataset requires an explicit versioned export and access decision; it is not automatic harvesting of session memory.
+
+Core owns generic storage and reading mechanisms, not dataset interfaces, application data, or the authority to grant access to protected assets. Applications may share authorized immutable references; this does not transfer ownership or permit cross-application reads by default.
 
 Despite the name of Apollo data_preprocess/core.py, PreparedExample requires answer and grader_id and contains public/private and evaluation semantics. It cannot become a shared DatasetRecord unchanged. [E13] Diana BenchmarkTask also contains ground_truth and cannot directly serve as Apollo's public input type. [E14]
 
@@ -226,9 +255,9 @@ Additional component decisions:
 - score_matrix in bio/target_scoring.py applies a frozen mapping to produce predictions. It is inference postprocessing and should not move to Diana merely because its name contains scoring. Fitting that mapping belongs to the Diana protocol if it is fixed benchmark calibration, or to a fixed training job/Hebe campaign if it is an optimized model policy. [E17]
 - SFT top-k/success thresholds belong to the user job or Hebe campaign policy. Do not apply SFT sample filtering to complete GRPO groups. [E10]
 
-A source split named train is not automatically permitted for a particular training run. Run purpose and benchmark protocol must be bound separately. When multiple solver responses correspond to one item, preserve calibration/holdout separation at the item level.
+Public availability of a test set does not authorize its use for optimization in a held-out comparison. A source split named train is not automatically permitted for a particular training run. Run purpose and benchmark protocol must be bound separately. When multiple solver responses correspond to one item, preserve calibration/holdout separation at the item level.
 
-Core's Parquet/HuggingFace support uses optional dependencies. Installing lightweight records must not force installation of Arrow, datasets, or Torch.
+Diana's source-specific loaders and optional Hugging Face dependencies remain in Diana. Core may provide optional format-level Parquet/Arrow IO where there is demonstrated reuse, without dataset names, source catalogs, or train/test policy. Installing lightweight records must not force installation of Arrow, datasets, or Torch. Core's own public/synthetic test fixtures and performance workloads remain independently available; they are not a competing training/test dataset service.
 
 ## 5. Target interfaces and dependency direction
 
@@ -237,9 +266,13 @@ These are proposed responsibility interfaces, not existing APIs or a requirement
 ~~~text
 Apollo:
   execute(public_task, execution_spec, capabilities) -> execution_outcome
+  runs: persist / resume / export_authorized_evidence
   target: snapshot / validate / materialize / load / actual_identity
 
 Diana:
+  datasets: DatasetRef / DatasetView
+  datasets.resolve(dataset_id, revision, split, purpose, access_context) -> DatasetView
+  datasets.export(view, access_context) -> authorized_input_manifest
   evaluate(subject_adapter, benchmark_spec, dataset_ref) -> evaluation_report
   analyze(execution_evidence, measurement_spec) -> measurement_report
   collect_training(sampling_plan, policy_context) -> training_batch_envelope
@@ -249,10 +282,10 @@ Hebe:
     -> candidate_artifacts + decision_history
 
 Core:
-  ContentRef / PolicyIdentity / DatasetRef
+  ContentRef / PolicyIdentity / neutral artifact manifests
   Shared training records / neutral execution and usage records
   Purpose-specific, versioned manifests and wire codecs
-  GenerationBackend / ToolRegistry / WorkflowRunner / SandboxSession
+  GenerationBackend / ToolRegistry / WorkflowRunner / SandboxSession / MemoryStore
   JobRunner.run(job_spec, target, feedback_provider) -> job_receipt
 ~~~
 
@@ -261,6 +294,10 @@ Diana's existing EvaluationRunner.compute and analyzer provide integration point
 ~~~mermaid
 flowchart TD
   U[User fixed recipe] --> J[Core job runner]
+  U --> DS[Diana dataset interface when a public dataset is selected]
+  H --> DS
+  DS --> M[Authorized immutable input manifests]
+  M --> J
   H[Hebe adaptive campaign] --> J
   H --> D[Diana evaluation]
   D --> S[Optional subject adapter]
@@ -276,12 +313,14 @@ flowchart TD
 
 The diagram shows calls/composition; feedback returns through artifacts. Core calls injected ports without importing application implementations. Diana's Apollo adapter may use Python or an isolated worker. Training, inference, and evaluation workers may use separate dependency environments.
 
+The optional data/job integration calls Diana's dataset API or consumes an earlier export; Apollo's base inference never imports it. DatasetRef and dataset access policy belong to Diana; Core manifests carry opaque source provenance and permitted artifact references rather than reimplementing the dataset interface. Dataset access does not activate the Evaluate GUI module or require a running evaluation service.
+
 A target binding belongs with the target or its plugin, not in a Core branch for each application. It describes supported mutable surfaces, snapshots a baseline, validates and materializes a candidate, and reports the identity actually loaded. A separate evaluator port invokes Diana or an explicitly configured development feedback provider. These are purpose-specific capabilities, not a requirement that every component implement a universal Agent API.
 
 ## 6. Input and evidence exchange
 
 1. Diana holds the complete benchmark task and protected targets, and explicitly constructs a public task projection.
-2. Apollo receives public inputs, permitted resources, and a fixed execution configuration, then returns candidates and raw evidence.
+2. Apollo receives public inputs, permitted resources, and an Apollo-owned execution configuration. It persists its running data and exports candidates and authorized immutable evidence.
 3. Diana associates the evidence with private targets and produces a report containing validity, coverage, and implementation identity.
 4. Hebe's integration layer projects authorized feedback and selects the next candidate or training data. Final evaluation information must not flow back into training without permission.
 5. Hebe produces a new version and Diana evaluates it under a fixed comparison protocol. Hebe records the promotion decision; Apollo explicitly loads the selected new version. The next run reports the actual loaded code/config/model identity, closing the experimental loop. Selection does not imply deployment or an automatic merge to main.
@@ -314,7 +353,7 @@ Web and desktop surfaces should reuse the same business modules where practical.
 
 ### 7.2 Target source locations
 
-These are responsibility locations, not a request to create empty directories or immediately move every application into a `src/` layout. Existing APIs and paths require compatibility review. Application-specific recipes stay with their application; shared examples stay in Core.
+These are responsibility locations, not a request to create empty directories or immediately move every application into a `src/` layout. Existing APIs and paths require compatibility review. Application workflow configurations, recipes, and required domain data stay with their application; shared mechanism examples and test fixtures stay in Core. Data/run directories below hold owning code, schemas, and manifests; actual private or large contents use configured local/external storage and are not committed to Git.
 
 ~~~text
 AlphaApollo/
@@ -324,15 +363,18 @@ AlphaApollo/
     workflows/               # solving workflow definitions and composition
     capabilities/            # bind Core tools to Apollo roles/tasks/permissions
     sessions/                # long-task and concurrent-branch orchestration
+    runs/                    # Apollo running-data persistence, recovery, export
+    data/                    # Apollo task/domain data and memory-content bindings
     inputs/                  # public task projections and domain conversion
     targets/                 # validate/materialize/load Apollo model or harness
-    integrations/            # Apollo-specific provider/rollout bindings
+    integrations/            # provider/rollout and optional Diana dataset/job bindings
   interfaces/                # optional interface distribution, not base inference
     api/                     # Apollo service routes and business client bindings
     web/                     # Run module, including fixed job controls
     workbench/               # thin optional module shell, initially shipped here
     desktop/                 # optional wrapper for the same web modules
   recipes/                   # solve, fixed training, fixed harness optimization
+  config/workflows/          # Apollo-owned workflow configurations and prompts
   tests/
   docs/
 
@@ -342,7 +384,12 @@ AlphaDiana/
     api.py                   # existing evaluation API, evolved compatibly
     engine/                  # evaluation scheduling, validity, lifecycle policy
     workflows/               # dataset evaluation and trajectory measurement
-    benchmarks/<benchmark>/  # task source, splits, gold, protocol, scorer binding
+    datasets/                # lightweight public training/test interfaces and SDK
+      catalog/               # source revisions, membership, and split definitions
+      providers/             # source-specific loaders, including Hugging Face
+      views/                 # authorized views, preparation, immutable exports
+    benchmarks/<benchmark>/  # bind dataset views to gold, protocols, and scorers
+    data/                    # Diana-specific reference/calibration data bindings
     harness/                 # subject adapters: Apollo, Pi, other agents
     scorer/                  # correctness and judge implementations
     measurement/             # domain measurement workflows and contracts
@@ -353,7 +400,8 @@ AlphaDiana/
   interfaces/
     api/                     # Diana service routes and business client bindings
     web/                     # Evaluate module and domain result views
-  recipes/
+  recipes/                   # dataset preparation, evaluation, measurement
+  config/workflows/          # Diana-owned workflow configurations and prompts
   tests/
   docs/
 
@@ -364,13 +412,14 @@ AlphaHebe/
     methods/                 # improvement-specific proposal and diagnosis
     control/                 # budget allocation, selection, promotion
     runs/                    # durable history, evidence references, export
-    data/                    # adaptive selection/synthesis/curriculum policy
+    data/                    # campaign data and adaptive selection/synthesis policy
     integrations/            # Diana calls and target/job/plugin bindings
     targets/                 # isolated candidate Hebe campaign binding
   interfaces/
     api/                     # Hebe service routes and business client bindings
     web/                     # Improve module
-  recipes/
+  recipes/                   # Hebe campaign configurations and improvement recipes
+  config/workflows/          # Hebe-owned workflow configurations and prompts
   tests/
   docs/
 
@@ -379,11 +428,12 @@ AlphaCore/
   src/alphacore/
     contracts/               # neutral tasks, results, evidence, training records
     identity/                # version/content identity and manifests
-    data/                    # dataset refs, integrity, caching, optional IO
+    storage/                 # generic artifact IO, integrity, caching; no dataset API
     generation/              # model invocation and optional provider adapters
-    runtime/                 # events, lifecycle, scheduling, scoped memory/context
+    runtime/                 # events, lifecycle, scheduling
+    memory/                  # scoped persistence/retrieval/context mechanisms
     tools/                   # reusable tool contracts and implementations
-    workflows/               # execution primitives, not application workflows
+    workflows/               # execution primitives; no application workflow configs
     sandbox/                 # session/pool/isolation implementations
     robotics/                # simulator/backend lifecycle and typed adapters
     jobs/                    # specified training/optimization jobs and algorithms
@@ -394,7 +444,7 @@ AlphaCore/
     verl-adapter/
       pyproject.toml
       src/alphacore_verl/     # separate optional distribution and import namespace
-  tests/                     # unit, contract, integration tests owned by Core
+  tests/                     # Core-owned tests and public/synthetic fixtures
   benchmarks/                # reproducible performance workloads, no private gold
   conformance/               # provider/backend behavior suites and fixtures
   environments/              # independently runnable environment profiles
@@ -410,7 +460,7 @@ Core directory names use `tools/`, `workflows/`, `sandbox/`, `packages/ui/`, `pa
 
 ### 8.1 One main package with optional capabilities
 
-Start with one regular `alphacore` Python package (proposed distribution name `alpha-core`), instead of a separate distribution for every directory. Keep contracts/identity imports lightweight, with optional dependencies and lazy provider imports for model SDKs, datasets/Arrow, sandbox providers, robotics, and training. Retain Python >=3.10 as the proposed base; specialized workers may require newer versions. Core's base install must not require Torch/CUDA, simulators, or any application.
+Start with one regular `alphacore` Python package (proposed distribution name `alpha-core`), instead of a separate distribution for every directory. Keep contracts/identity imports lightweight, with optional dependencies and lazy provider imports for model SDKs, format-level IO, memory backends, sandbox providers, robotics, and training. Public dataset catalogs/loaders and their dependencies belong to Diana's optional dataset capability. Retain Python >=3.10 as the proposed base; specialized workers may require newer versions. Core's base install must not require Torch/CUDA, simulators, or any application.
 
 Use a separate distribution only where dependency isolation or release cadence justifies it. The optional `packages/verl-adapter/` package has a distinct `alphacore_verl` import namespace and adapts to a pinned official verl installation. It does not contribute another regular `alphacore/__init__.py` or bundle the upstream framework.
 
@@ -423,10 +473,13 @@ from alphacore.tools import ToolSpec, ToolRegistry
 from alphacore.generation import GenerationBackend
 from alphacore.workflows import WorkflowRunner
 from alphacore.sandbox import SandboxSpec
+from alphacore.memory import MemoryStore
 from alphacore.jobs import JobSpec, JobRunner
 ~~~
 
 Apollo, Diana, and Hebe declare their actual Core dependency in `pyproject.toml` and import these public APIs normally. Each composes application policy with shared services and injects its target/evaluator/rollout ports. A fixed job and a Hebe campaign use the same `JobRunner`; Core has no hardcoded application imports or campaign policy.
+
+An optional application data/job integration may import `DatasetRef` and dataset access functions from `alphadiana.datasets`. Keep that import outside Apollo's base inference and Core, and ensure Diana's dataset module does not eagerly import its evaluator or subject adapters. A separately packaged SDK is an option if dependency isolation requires it; the API and implementation remain owned by Diana. Worker environments that receive already prepared manifests need neither this SDK nor a Diana service.
 
 Generic numerical/search algorithms can be shared Core jobs or adapters when reusable. Apollo retains its task-solving search composition; Diana retains evaluation design; Hebe retains adaptive choice of methods and cross-experiment policy. Do not relocate entire algorithm directories solely because they contain search or optimization.
 
@@ -484,11 +537,11 @@ A live handle is only for injection within a worker; cross-process communication
 
 Generation extraction should first preserve existing GenerationRequest/GenerationResponse/GenerationBackend behavior, batch identity, and ordering. [E21] Verify Diana's parameter-omission, partial-evidence, retry, and timeout rules individually; do not force them into a universal request object.
 
-The optional verl adapter can contain batch/tensor conversion, configuration resources, rollout integration, publication/checkpoint binding, and training receipts. Official verl continues to provide workers, the training engine, native loss/advantage computation, and parameter updates. Do not copy its source into another framework.
+The optional verl adapter can contain batch/tensor conversion, adapter-level configuration resources, rollout integration, publication/checkpoint binding, and training receipts. Application training workflow configurations and recipes remain in Apollo or Hebe. Official verl continues to provide workers, the training engine, native loss/advantage computation, and parameter updates. Do not copy its source into another framework.
 
 Apollo's current trainer already has a substantial custom fit(), so a thin adapter is the target, not the current state. [E22] Inspect extension points in the pinned upstream version before extracting the required hooks. Preserve numerical behavior; moving the whole trainer and maintaining a permanent upstream copy is insufficient.
 
-A user recipe or Hebe campaign supplies training plans, SFT selection, and reward/objective policy. Core invokes the configured rollout/feedback provider. When Diana is that provider, its controlled sampling, scoring, and publication checks remain authoritative; standalone jobs need not install Diana. SFT consumes selected data artifacts; GRPO preserves complete groups. Their filtering rules must not be mixed.
+A user recipe or Hebe campaign supplies training plans, SFT selection, and reward/objective policy. Public training/test datasets are resolved through Diana's dataset interface or supplied as its previously exported authorized artifacts; this does not require Diana evaluation. Core invokes the configured rollout/feedback provider. When Diana is that provider, its controlled sampling, scoring, and publication checks remain authoritative. A worker consuming prepared inputs can run without installing Diana, provided its selected feedback/rollout provider does not require Diana. SFT consumes selected data artifacts; GRPO preserves complete groups. Their filtering rules must not be mixed.
 
 ## 9. Development workflow and third-party version governance
 
@@ -567,6 +620,8 @@ Pure Python source edits are used by subsequent runs without reinstalling. Resta
 
 Each environment imports the same Core source but has its own dependency set. For in-process Diana-to-Apollo integration, install both compatible packages in the Diana integration environment. For incompatible training/robotics stacks, use an explicit worker interpreter or image and versioned artifacts/RPC. Separate environments do not make another process's package automatically importable.
 
+For public dataset preparation, an optional data/job environment also installs the lightweight Diana dataset capability from the sibling checkout. Keep dataset extras and import dependencies separate from evaluation and GPU stacks. An Apollo-only inference environment needs no Diana installation; a training worker may consume a prepared authorized manifest without installing the dataset SDK. Editable installs do not change which repository owns the interfaces, workflow configurations, or data.
+
 A shared editable checkout changes the code visible to all linked development environments. Record Core/application revisions, dirty state, effective resource digests, and actual import origins; use immutable snapshots and pinned environments for comparisons and promotion evidence. Freeze a candidate before evaluation instead of changing its checkout during a run.
 
 Git submodules remain an optional way to pin source for a consumer, not the default joint-development layout. Three Core submodules would be three independent checkouts, requiring deliberate pin updates rather than synchronizing edits. See [Git's submodule model](https://git-scm.com/docs/gitsubmodules). Existing Hebe submodule pins and provenance guards must be migrated explicitly, not disabled to make sibling imports work. Resolve Apollo's bundled `alphahebe` collision first and verify imported paths; neither editable installation nor submodules solve that collision by themselves. [E26], [E27]
@@ -585,12 +640,12 @@ Installer/update packaging, supported operating systems, model download sources,
 
 | Phase | Deliverable | Gate |
 |---|---|---|
-| B0: Boundary decisions | Product direction, domain pilots, device/workload profiles, GUI ownership, eight-scenario/API/schema inventory, namespace plan, and exact baselines | Name owners and measurable acceptance criteria; resolve interface-affecting decisions and bundled-Hebe/pin transition without waiting for every issue to close |
-| B1: Execution/evaluation interface | Diana Apollo adapter, explicit public inputs, and raw evidence contracts | Fixed-task inference behavior is unchanged; protected inputs do not leak into inference |
-| B2: Small end-to-end pilot | Reuse Diana #124's AIME pilot and move scoring/report plus required loaders/reducers; establish the first Run/Evaluate task-to-evidence handoff | Compare fixed evidence across valid, incorrect, invalid, failed, and missing-usage cases; one scoring owner after cutover. This pilot does not establish general research or GUI acceptance |
-| B3: Remaining measurement ownership | Hebe judge measurement → Diana; then bounded math/biology/robotics workflows and their domain result views | Preserve protected splits and domain-specific evidence standards; reproduce each selected baseline and accept modules independently |
-| B4: Independently usable Core | Extract shared runtime/tools/environment mechanisms, UI/client primitives, local resource profiles, and independent packaging/tests | No application dependencies; conformance, wheel/frontend isolation, and declared local-profile checks pass. Coordinate memory/context work with Apollo #611 |
-| B5: Fixed jobs and Apollo loop | Core jobs + Apollo target binding; optional Improve module; Hebe invokes the same jobs and Diana under explicit budgets | Fixed train/optimize works without Hebe; numerical/publication checks and selected-version loading pass; held-out tasks show improvement/regressions and cost |
+| B0: Boundary decisions | Record the four meeting decisions; product/domain/device/GUI scope, eight-scenario/API/schema inventory, namespace plan, and exact baselines | Name dataset, running-data, mechanism, and application-config owners; resolve remaining interfaces and bundled-Hebe/pin transition without waiting for every issue to close |
+| B1: Execution/evaluation interface | Diana Apollo adapter, explicit public inputs, Apollo-owned running data and authorized evidence exports | Fixed-task inference behavior is unchanged; protected inputs do not leak into inference; Diana reports and Hebe history retain their own owners |
+| B2: Small end-to-end pilot | Reuse Diana #124's AIME pilot; move dataset interfaces/loaders and scoring/report/reducers to Diana; establish the Run/Evaluate task-to-evidence handoff | Compare fixed evidence across valid, incorrect, invalid, failed, and missing-usage cases; one dataset-interface and scoring owner after cutover. This pilot does not establish general research or GUI acceptance |
+| B3: Remaining dataset and measurement ownership | Public training/test interfaces and Hebe judge measurement → Diana; then bounded math/biology/robotics workflows and their domain result views | Dataset access works independently of evaluator services; preserve protected splits, source identities, and domain evidence; accept modules independently |
+| B4: Independently usable Core | Extract environment/tool/memory and workflow/runtime mechanisms, UI/client primitives, local resource profiles, and independent packaging/tests | No application dependencies, dataset catalog, or application workflow/data relocation into Core; conformance, isolation, and local-profile checks pass. Coordinate memory/context with Apollo #611 |
+| B5: Fixed jobs and Apollo loop | Core jobs + Apollo target binding + Diana dataset interface or authorized input exports; optional Improve module; Hebe invokes the same jobs under explicit budgets | Fixed train/optimize works without Hebe or mandatory evaluation; numerical/publication checks and selected-version loading pass; held-out tasks show improvement/regressions and cost |
 | B6: Additional targets and efficiency | Diana/Core/Hebe/external targets, reproducible efficiency campaigns, and broader supported research/device profiles | Demonstrate scenarios 5–8 with fixed reference evaluation, actual candidate identity, explicit activation, and quality-constrained resource measurements |
 
 Apollo's embedded alphahebe and the standalone Hebe have diverged. Before a migration that runs them together, decide on one distribution source and align APIs; do not simply delete the copy. Merge necessary fixes for the selected components into each repository's main and pin an actually validated set of commits and environments. Unrelated development can continue; experimental branches do not all need to merge.
@@ -606,6 +661,8 @@ Complete necessary fixes independently. Review relocation, scoring-rule changes,
 ### 11.1 Core is independently developed and tested
 
 Core owns its own CI and runnable environment profiles; contributors must be able to develop and test it without installing Apollo, Diana, or Hebe. Use fake providers and public/synthetic fixtures for the default suite, and explicit optional environments for real providers, containers, GPU training, or simulators.
+
+Core's test fixtures, conformance workloads, and mechanism examples remain Core-owned. They must not require Diana's public dataset catalog or any application's workflow configurations or private data. Test dataset integration in Diana/consumer suites instead of making it a prerequisite for Core's standalone tests.
 
 | Suite | Evidence required |
 |---|---|
@@ -623,8 +680,11 @@ Efficiency acceptance is constrained by preserved behavior, evidence completenes
 ### 11.2 Cross-repository acceptance and rollback
 
 - Apollo's base package can run inference independently without Diana, Hebe, or the training stack.
-- Diana can evaluate Apollo in an optional environment while retaining other harnesses; Apollo does not import Diana in the reverse direction.
-- Fixed model training and harness optimization run with Apollo target bindings and Core jobs without Hebe; reward/evaluation dependencies are explicit.
+- Diana can evaluate Apollo in an optional environment while retaining other harnesses; Apollo's base inference does not import Diana. Optional dataset/job integration uses Diana's lightweight dataset interface or prepared exports.
+- Public training/test dataset interfaces, source loaders, splits, and authorized views have one owner in Diana. Verify dataset preparation without starting evaluator services, plus prepared-input workers without Diana imports.
+- Apollo owns running-data persistence and authorized exports; Diana owns evaluation records/reports, and Hebe owns campaign history. Shared memory/storage mechanisms preserve these scopes and retention rules.
+- Environment/tool/memory mechanisms are implemented and independently tested in Core. Workflow configurations and application-specific required data remain in their owner repositories; Core keeps its own mechanism options and fixtures.
+- Fixed model training and harness optimization run with Apollo target bindings and Core jobs without Hebe; dataset access and reward/evaluation dependencies are specified separately.
 - All eight scenarios have runnable examples and acceptance evidence before migration completion. Core runs its own tests without any application; scenarios 5–8 keep reference assessment outside candidate control.
 - Joint development uses verified editable imports from sibling checkouts; clean wheel tests independently validate packaging. Shared tools and workflow mechanisms preserve application permissions and semantics.
 - On identical evidence, preserve scores, denominators, coverage, error classifications, and historical digests that are designated unchanged.
@@ -664,13 +724,13 @@ Section 14 lists existing related work and its relationship to this proposal. Th
 
 ## 13. Decisions still to confirm
 
-The slogan, initial personal-research focus, three domains, open-model-first/local direction, and unified workbench guide this proposal. They do not mark the whole RFC Accepted or any implementation gate complete. The remaining technical decisions include:
+The slogan, initial personal-research focus, three domains, open-model-first/local direction, and unified workbench guide this proposal. The four ownership decisions recorded from the 2026-10-29 afternoon discussion govern this revision: Diana's public dataset interfaces, Apollo's running data, Core's environment/tool/memory mechanisms, and application-owned workflow configurations and required data. They do not mark the whole RFC Accepted or any implementation gate complete. The remaining technical decisions include:
 
 1. Whether to accept this definition of pure inference: retain online public verification and test-time search; move formal evaluation to Diana; expose fixed training/optimization through Core with Apollo bindings and adaptive campaigns through Hebe.
 2. Align with the small initial AIME deliverable already proposed in Diana #124 and confirm exact tasks and execution baselines. Do not start a duplicate pilot or assume the existing implementations are equivalent.
 3. Whether the public APIs/CLIs selected for cutover may introduce breaking changes, and what compatibility period is required. Relocation must not silently remove entry points.
 4. Which exact commits/environments and namespace/pin transition form the migration baseline. A combination of current main branches is not automatically a supported run combination.
-5. Exact plugin/recipe/API and frontend module naming, first optional backends, performance workloads/tolerances, and maintainers and child issues for each component. This document does not preassign people or deadlines.
+5. Exact dataset SDK/export schemas, plugin/recipe/API and frontend module naming, first optional backends, performance workloads/tolerances, and maintainers and child issues for each component. This document does not preassign people or deadlines.
 6. The first bounded research workflow per domain, minimum tested device/OS profiles, installer/update packaging, and GUI/API compatibility and accessibility gates. Keep these measurable; do not infer device support or research capability from the slogan.
 
 ## 14. Related work and coordination
