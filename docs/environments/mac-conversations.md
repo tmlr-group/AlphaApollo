@@ -73,8 +73,9 @@ disabled for conversation tasks so a context-dependent prompt cannot silently
 become an independent task.
 
 Limits: one worker per state directory; one pending input and 32 input records per
-conversation; existing 4,000-character prompt limit; at most 16 model messages and
-6,000 serialized UTF-8 bytes before dispatch. The latter is an input/storage bound,
+conversation; existing 4,000-character prompt limit; initial history plus new input
+is bounded to 16 messages and 6,000 serialized UTF-8 bytes per attempt. Later ordinary
+tool turns may add messages. This is an input/storage bound,
 not a token estimate. Existing backend context/output/time limits still apply.
 No automatic trimming, summarization or cross-conversation memory is introduced.
 An HTTP disconnect or client Stop does not prove server-side inference terminated.

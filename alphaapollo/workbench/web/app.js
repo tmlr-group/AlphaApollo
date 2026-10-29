@@ -269,11 +269,13 @@ function renderRecovery(task) {
   );
   const ancestry = task.ancestry;
   $("attempt-ancestry").replaceChildren();
-  if (ancestry) {
+  if (ancestry?.parent_id) {
     const link = document.createElement("a");
     link.href = `#${ancestry.parent_id}`;
-    link.textContent = `${ancestry.kind === "resume" ? "Continued from" : "New attempt of"} ${ancestry.parent_id}`;
+    link.textContent = `${ancestry.kind === "resume" ? "Continued from" : ancestry.kind === "conversation" ? "Conversation follows task" : "New attempt of"} ${ancestry.parent_id}`;
     $("attempt-ancestry").append(link);
+  } else if (ancestry?.kind === "conversation") {
+    set("attempt-ancestry", "First task in this conversation.");
   }
   const profile = bootstrap?.profiles.find(
     (p) => p.id === task.profile_id && p.project_id === task.project_id,

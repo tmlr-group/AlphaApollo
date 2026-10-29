@@ -20,6 +20,7 @@ body {
   margin: 0;
 }
 button,
+input,
 select,
 textarea {
   font: inherit;
@@ -44,6 +45,7 @@ button:disabled {
   cursor: not-allowed;
 }
 button:focus-visible,
+input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 summary:focus-visible,
@@ -85,6 +87,16 @@ a:focus-visible {
   font-weight: 650;
   letter-spacing: -0.6px;
   padding: 0 8px 18px;
+}
+.sidebar > * {
+  flex-shrink: 0;
+}
+#conversation-name {
+  min-width: 0;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
 .mark {
   background: #24634e;
