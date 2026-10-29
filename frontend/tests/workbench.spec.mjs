@@ -93,6 +93,21 @@ test("stop hides pending decisions and rejects delayed pre-stop snapshots", asyn
 
 const root = new URL("../../alphaapollo/workbench/web/", import.meta.url);
 
+test("a queued local hash change does not lose a rapid new task acknowledgement", async ({
+  page,
+  context,
+}) => {
+  await fixture(context);
+  await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  await expect(page.locator("#task-id")).toHaveText("fixture-prior");
+  await page.evaluate(() => {
+    document.getElementById("new-task").click();
+    document.getElementById("prompt").value = "Rapid new question";
+    document.getElementById("task-form").requestSubmit();
+  });
+  await expect(page.locator("#task-id")).toHaveText("fixture-running");
+});
+
 test("skip navigation and history keyboard focus survive polling", async ({
   page,
   context,

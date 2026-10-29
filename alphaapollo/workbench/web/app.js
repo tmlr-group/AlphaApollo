@@ -925,10 +925,14 @@ $("compare-button").addEventListener("click", async () => {
 });
 window.addEventListener("hashchange", () => {
   if (location.hash === "#workspace") return;
+  const id = location.hash.slice(1);
+  // choose/selectConversation already applied their own fragment change.
+  // Its queued browser event must not invalidate a subsequently submitted task.
+  if (id === selected) return;
   navigationRevision++;
   artifactRequest++;
   show("artifact-panel", false);
-  selected = location.hash.slice(1);
+  selected = id;
   signature = "";
 });
 async function refreshConversations() {
