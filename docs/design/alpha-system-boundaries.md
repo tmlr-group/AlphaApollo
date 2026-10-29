@@ -40,6 +40,10 @@ Remote models, lab machines, and cloud training remain optional execution choice
 
 ### 1.4 Differentiation to establish and measure
 
+Strong systems already address parts of this opportunity. Alpha should make the following a dependable, everyday experience for an individual researcher:
+
+> Ask questions, run experiments, validate results, and continuously improve the system on hardware and a budget they can afford.
+
 The intended advantage is **more trustworthy research work completed on a fixed device and budget**, supported by durable execution, deep domain workflows, independent evaluation, and measured improvement. These are development objectives, not claims of demonstrated superiority over other systems.
 
 - Long-horizon execution preserves goals, hypotheses, constraints, evidence, failed attempts, and experiment branches across interruptions and restarts. Reconcile uncertain side effects before resuming; a larger context window alone does not establish this capability.
@@ -47,6 +51,18 @@ The intended advantage is **more trustworthy research work completed on a fixed 
 - Prefer proven upstream inference and scientific-computing backends; Core makes them easy to install, configure, schedule, and test together. Invest in new kernels or backend changes when measurements identify a concrete bottleneck.
 - Hebe should first improve affordable surfaces such as workflows, tool selection, retrieval, prompts, model routing, caching, and scheduling. Model fine-tuning is an optional budgeted job, not a requirement for every user's improvement loop.
 - Diana should distinguish useful development feedback from independent acceptance. Evaluate changes on tasks not used for optimization, report regressions and resource costs, and retain a usable prior version. Expensive evaluation or background optimization is opt-in or explicitly scheduled within a budget, not mandatory on every interaction.
+
+Study the following systems as design references. They are comparison and learning priorities, not prescribed dependencies or claims that Alpha already exceeds their capabilities.
+
+| Reference | What Alpha should study |
+|---|---|
+| [OpenJarvis](https://github.com/open-jarvis/OpenJarvis) | Local system architecture: hardware-aware setup, inference backends, and the relationship between execution and learning |
+| [Biomni](https://github.com/snap-stanford/Biomni) | Domain depth: biomedical tools, data, and complete research workflows |
+| [AI Scientist](https://github.com/SakanaAI/AI-Scientist-v3) | Research workflows: experimental planning, execution, analysis, and inspectable evidence |
+| [Hermes Agent](https://github.com/NousResearch/hermes-agent) | Personal agent experience: setup, persistent context, reusable skills, and everyday usability |
+| [OpenEvolve](https://github.com/algorithmicsuperintelligence/openevolve) / [ShinkaEvolve](https://github.com/SakanaAI/ShinkaEvolve) | Improvement mechanisms: candidate generation, evaluator-driven search, and budgeted experimentation |
+
+The strongest evidence for Alpha's value would be a reproducible mathematical research task, biological data analysis, or robotics simulation experiment completed on a declared personal-computer configuration within a stated cost budget. Deliver these examples incrementally as described in section 1.2. For examples claiming improvement, Diana must independently measure whether Hebe's changes improve result quality against a frozen baseline and evaluation protocol, using tasks withheld from optimization and reporting regressions and total resource costs, including optimization costs. Record the candidate actually loaded by the subsequent Apollo run so the comparison demonstrates an applied improvement. These examples should substantiate both **frontier science** and **access for individual researchers**; they are future acceptance evidence, not capabilities established by publishing this RFC.
 
 ### 1.5 Responsibilities
 
