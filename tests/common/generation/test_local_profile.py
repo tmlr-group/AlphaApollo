@@ -373,3 +373,56 @@ def test_benchmark_unknown_accounting_stays_unknown():
     assert result["usage_samples"] == 0
     assert result["generation_requests_per_s"] == 1
     assert result["requests_per_s"] == 0.5
+
+
+@pytest.mark.parametrize(
+    "recipe,base",
+    [
+        ("qwen3_4b_readonly.yaml", "readonly_stream.yaml"),
+        ("qwen3_4b_scoped.yaml", "scoped_edit.yaml"),
+    ],
+)
+def test_qwen3_overlay_preserves_tool_scope_and_admission_limits(tmp_path, recipe, base):
+    recipes = ROOT / "examples/local_inference"
+    inherited = compose_config_mapping(recipes / base)
+    raw = compose_config_mapping(recipes / recipe)
+    runtime = options(raw)
+    backend = runtime["backend"]["options"]
+    profile = backend["local_profile"]
+    original = options(inherited)["backend"]["options"]
+    assert runtime["model"] == profile["served_model"] == "qwen3-4b"
+    assert backend["base_url"] == "http://127.0.0.1:8081/v1"
+    assert profile["context_tokens"] == 4096
+    assert profile["artifact"]["source"] == "Qwen/Qwen3-4B-GGUF"
+    assert profile["artifact"]["sha256"] != original["local_profile"]["artifact"]["sha256"]
+
+    # Opting into another model must not expand execution authority or budgets.
+    assert raw["workflow"]["roles"] == inherited["workflow"]["roles"]
+    assert raw["environment"] == inherited["environment"]
+    assert profile["mode"] == original["local_profile"]["mode"]
+    assert profile["limits"] == original["local_profile"]["limits"]
+    assert runtime["max_turns"] == options(inherited)["max_turns"] == 4
+    assert backend["max_concurrency"] == 1
+    assert backend["max_retries"] == 0
+    assert original["base_url"] == "http://127.0.0.1:8080/v1"
+    assert options(inherited)["model"] == "qwen2.5-0.5b-instruct"
+
+    prepare = runpy.run_path(str(recipes / "prepare_edit_workspace.py"))["prepare"]
+    manifest = prepare(tmp_path / "fixture")
+    raw["environment"]["options"].update(workspace_root=manifest["root"], files=manifest["files"])
+    config = parse_run_config(raw)
+    validate_composition_config(config)
+    validate_local_workflow(config, 1)
+    for change in ("tokens", "context", "turns"):
+        invalid = copy.deepcopy(raw)
+        changed = options(invalid)
+        if change == "tokens":
+            changed["sampling"]["max_tokens"] = 257
+        elif change == "context":
+            changed["backend"]["options"]["local_profile"]["context_tokens"] = 4097
+        else:
+            changed["max_turns"] = 5
+        with pytest.raises(ConfigError):
+            config = parse_run_config(invalid)
+            validate_composition_config(config)
+            validate_local_workflow(config, 1)

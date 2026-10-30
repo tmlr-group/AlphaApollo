@@ -9,6 +9,8 @@ inspection script, not supplied to the model.
 
 Follow the [development setup guide](../../docs/environments/mac-local-development.md)
 and [validated profile, server and benchmark guide](../../docs/environments/mac-local-profiles.md).
+An explicitly selected [Qwen3-4B tool profile](../../docs/environments/mac-qwen3-workbench.md)
+is available for the later workbench acceptance; the 0.5B defaults below remain unchanged.
 With the verified local server listening, run from the checkout:
 
 ```bash

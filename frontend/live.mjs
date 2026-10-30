@@ -900,7 +900,7 @@ async function contextJourney() {
     if ((await page.locator("#context-panel").getAttribute("open")) === null) {
       await page.locator("#context-panel > summary").click();
     }
-    await configure(2048);
+    await configure(plan.context_budget ?? 2048);
   }
   async function configure(budget, constraints = "") {
     await page.locator("#context-enabled").check();
@@ -1036,9 +1036,18 @@ async function contextJourney() {
         (call) =>
           call.name === "calculate" &&
           call.status === "completed" &&
-          call.result?.stdout === plan.csv.sum,
+          typeof call.result?.stdout === "string" &&
+          call.result.stdout.trim() !== "" &&
+          Number.isFinite(Number(call.result?.stdout)) &&
+          Number(call.result?.stdout) === Number(plan.csv.sum),
       ),
     ).toBe(true);
+    expect(
+      answer.tasks
+        .at(-1)
+        .evidence.outputs.map((o) => o.text)
+        .join("\n"),
+    ).toContain("measurements.csv");
     await page.screenshot({
       path: join(destination, "csv-desktop.png"),
       fullPage: true,

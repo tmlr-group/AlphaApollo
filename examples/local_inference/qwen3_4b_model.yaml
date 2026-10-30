@@ -1,0 +1,22 @@
+# Explicit opt-in runtime overlay. Start the documented non-thinking server first.
+runtimes:
+  solver:
+    options:
+      model: qwen3-4b
+      sampling:
+        temperature: 0.7
+        top_p: 0.8
+        max_tokens: 256
+        seed: 0
+      backend:
+        options:
+          base_url: http://127.0.0.1:8081/v1
+          local_profile:
+            served_model: qwen3-4b
+            context_tokens: 4096
+            artifact:
+              source: Qwen/Qwen3-4B-GGUF
+              revision: bc640142c66e1fdd12af0bd68f40445458f3869b
+              filename: Qwen3-4B-Q4_K_M.gguf
+              sha256: 7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5
+              quantization: Q4_K_M
