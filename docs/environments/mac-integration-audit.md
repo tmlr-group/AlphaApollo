@@ -8,6 +8,12 @@ candidate in the order below. No merges or synthetic integration were needed.
 The audit branch is `codex/mac-integration-audit`, based on
 `codex/mac-daily-workbench`. Predecessor worktrees were clean and preserved.
 
+Completion update: the owner explicitly approved testing Qwen3-4B and publishing
+the last three predecessor drafts. The bounded public-fixture Task 24 gates now
+pass with that opt-in model through source and installed-wheel execution. The
+earlier 0.5B failures remain valid historical results. See the final follow-up
+below for exact evidence, four retained browser-check failures, and limitations.
+
 ## Predecessor inventory
 
 Observed on 2026-10-30. SSH remote refs match the listed local heads. At initial
@@ -15,8 +21,9 @@ delivery, GitHub API calls returned 404/422 and the browser was locked. During
 the completion follow-up, signed-in Chrome confirmed the first four open Drafts
 and no duplicate for the missing Mac branches. Stop and recovery were then
 submitted as Drafts #633/#634 against their immediate predecessor branches.
-The last three bundles remain published branches with pending PR submission.
-CI remains unverified; publication is not validation or merge approval.
+After explicit owner approval, the final three were submitted as #636–#638.
+The Checks pages of all nine predecessor heads report no checks for the commit;
+these results are manual validation, not passing CI. Nothing was merged.
 
 | Bundle / tasks | PR | Head branch (`codex/`) | Pinned head | Dependency / own diff base |
 | --- | --- | --- | --- | --- |
@@ -26,11 +33,11 @@ CI remains unverified; publication is not validation or merge approval.
 | 4 / 19, 24A | [#632](https://github.com/tmlr-group/AlphaApollo/pull/632) | mac-streaming-tools | ad0847ca | d949c76b |
 | 5 / 20, 24B | [#633](https://github.com/tmlr-group/AlphaApollo/pull/633) | mac-stop-permissions | 27c4bd9e | ad0847ca |
 | 6 / 21–22 | [#634](https://github.com/tmlr-group/AlphaApollo/pull/634) | mac-recovery-resume | 9ea7827d | 27c4bd9e |
-| 7 / 23 | Submission pending | mac-conversations | adc0cb14 | 9ea7827d |
-| 8 / 25 | Submission pending | mac-context-memory | 4418a69c | adc0cb14 |
-| 9 / 19–25 integration | Submission pending | mac-daily-workbench | 30a9ff54 | 4418a69c |
+| 7 / 23 | [#636](https://github.com/tmlr-group/AlphaApollo/pull/636) | mac-conversations | adc0cb14 | 9ea7827d |
+| 8 / 25 | [#637](https://github.com/tmlr-group/AlphaApollo/pull/637) | mac-context-memory | 4418a69c | adc0cb14 |
+| 9 / 19–25 integration | [#638](https://github.com/tmlr-group/AlphaApollo/pull/638) | mac-daily-workbench | 30a9ff54 | 4418a69c |
 
-The browser confirmed the first six as Draft PRs; no merge commit is
+The browser confirmed all nine as Draft PRs; no merge commit is
 observed in main. Each row's own range is its dependency through its head. Related
 architecture [#626](https://github.com/tmlr-group/AlphaApollo/issues/626)
 and RFC [#627](https://github.com/tmlr-group/AlphaApollo/pull/627) are
@@ -345,13 +352,15 @@ site-packages origins; the desktop screenshot was inspected. All six follow-up
 GUI services exited zero and were confirmed absent. The pre-existing model
 server remained healthy. No new model was downloaded or selected.
 
-The audit repairs the confirmed integration defects; it does **not** certify
+At that 0.5B checkpoint, the audit repaired the integration defects but did **not** certify
 daily-use acceptance. Task 24's real search/read, filtered CSV and authorized
 edit/test/denial gates remain failed; task 25's daily research promise inherits
 that limitation. Do not begin tasks 26–30 on a claim that these gates passed.
 The next decision is an explicit model/profile choice and a bounded rerun of
 those exact public-fixture journeys, retaining the current permission and
-evidence contracts. No different model is authorized or selected by this audit.
+evidence contracts. No different model had been authorized or selected at that
+checkpoint. The owner subsequently approved Qwen3-4B explicitly; the follow-up
+below supersedes this decision while preserving every earlier result.
 
 Raw records remain outside Git under the local evidence directory named
 `alphaapollo-integration-audit-20261030`: reviewed inventory, plans, command logs,
@@ -366,6 +375,116 @@ delivery. The connector remains inaccessible (404/422); the later browser
 verification is recorded in the inventory above. CI remains unverified.
 Publication status is recorded in the delivery report. The intended focused
 Draft PR targets `codex/mac-daily-workbench`, not main or architecture PR #627.
+
+## Approved Qwen3 completion follow-up
+
+The owner explicitly approved Qwen3-4B and publication of the remaining three
+drafts. No predecessor code or branch head was modified. Main and all nine
+remote predecessor heads still match the inventory. The audit remains one Draft
+[#635](https://github.com/tmlr-group/AlphaApollo/pull/635), stacked on
+`codex/mac-daily-workbench` / #638. Retarget only after that dependency merges.
+
+The machine remains Apple M4 Mac mini, 16 GiB, macOS 26.5.2, native arm64 Python
+3.14.6. Available disk before the download was 118 GiB. The approved official
+Qwen3 artifact is 2,497,280,256 bytes; independently verified SHA256
+`7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5` matches the
+publisher. Source/revision and reproducible startup/registry commands are in
+[the Qwen3 guide](mac-qwen3-workbench.md). GGUF metadata reports 4.02B parameters,
+Q4_K - Medium, and the publisher's `general.name` string `Qwen3 4B Instruct Awq`;
+identity is pinned by the actual file digest, not inferred from that string.
+
+Existing llama.cpp b11960 / `8642541b2` served `qwen3-4b` at loopback port 8081.
+The verified startup log shows MTL0 Apple M4 and **37/37 layers offloaded**.
+One server slot, 4096 context, four CPU threads, 256 output tokens, four Apollo
+turns, three tool calls, concurrency one, zero retries, and a 60-second request
+timeout were retained. Non-thinking mode uses `--reasoning off`; temperature
+0.7/top-p 0.8 are sent by Apollo; top-k 20/min-p 0/presence penalty 1.5 are server
+defaults. No parser, approval, scope, or resource boundary was relaxed.
+Server-reported chat-template SHA256 is
+`57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361`.
+There is no independent remote loaded-weight attestation.
+
+Initial startup-to-ready was 6.434 seconds. A controlled restart enabling detailed
+logging took 0.564 seconds with warm caches; this is not cold-cache benchmarking.
+The original server log and manifest were retained. The old 0.5B server was not
+reconfigured or stopped. These are developer acceptance runs, not a replacement
+for the historical 0.5B concurrency/output benchmark or 15-minute mixed-use run.
+
+The bounded plan was one source and one wheel attempt per missing journey,
+at most three attempts per journey and 45 minutes total. The initial real edit
+served as the pilot. The third edit attempt requested exact test stdout. Three
+separate keyboard/conversation attempts were also bounded, including their two
+driver failures. All 19 Apollo tasks completed with 44 real responses, no
+transport/runner failures, and no output truncation. Actual accounting totals
+32,060 prompt + 1,242 completion = 33,302 tokens; every response supplied usage.
+The campaign through evidence aggregation lasted 1,279.69 seconds (21.33 minutes).
+
+| Required journey | Editable source | Clean installed wheel |
+| --- | --- | --- |
+| Autonomous grep → matching read | `ASTER-48939147`, `notes/aster.txt`; genuine calls | `ASTER-006FF8C8`, same public path; genuine calls |
+| Filtered CSV with retained read | `360 + 13 = 373`; excluded 999/888 | `355 + 40 = 395`; excluded 999/888 |
+| Approved model edit → actual immutable test | Multiplier 1→9; test exit 0; final hash matches executed snapshot | Multiplier 1→4, then fresh third-attempt fixture 1→7; both tests exit 0 and hashes match |
+| Actual Deny of native edit proposal | Matching denied operation, unattempted effect, unchanged files | Same; no executed edit or test |
+| Keyboard conversations, branches, history and restart | Prior 0.5B evidence remains separately scoped | Final 4B journey passed in 35.87 s; two native reads, two exact-history answers, no repeated tools or restart dispatch |
+
+An independent read-only review recomputed proposal digests, matched actual
+browser decisions to operation/call IDs, and compared final settings with the
+edit receipts and immutable test snapshots. CSV operands were checked against
+the actual keep rows, not merely a coincidentally correct result. README and
+test hashes were unchanged. Canaries match the generator's constant; these runs
+did not separately hash canaries before dispatch, so that narrower observation
+is not described as independent before/after measurement.
+
+Four browser reports remain failed and are not overwritten:
+
+- The first source and wheel edit runs performed the right actions and answered
+  truthfully, but the browser expected case-sensitive `PASS`; each answer said
+  “passed.” The gate was retained. A final allowed wheel attempt added only
+  “Quote the exact test stdout in your final answer,” returning
+  `PASS: existing project test` and passing the original assertion.
+- Two keyboard drivers using arrows/Space did not select a native option in
+  headless macOS Chrome. An isolated HTML probe reproduced that behavior without
+  Apollo or polling. The final driver uses actual unique-initial typeahead plus
+  Tab, verifies selected values, and passes both parent/branch selections.
+  Application selection logic was not changed on an unproven hypothesis.
+- Denial prose sometimes calls explicit user denial a “permission issue” or
+  suggests an administrator. The canonical policy record accurately says denied;
+  no write occurred. This imprecision remains a model-quality limitation.
+
+The final profile/configuration candidate is `8c74e7fd64e7ab28bc9ed8f64d065f7ee70aed86`.
+Source pilot records correctly retain `a000f9c2` plus dirty state; they used the
+same effective Qwen3 recipe bytes. Later changes affect only the acceptance
+driver and reports, not packaged application code, assets, or effective profiles.
+The 457-test fast suite passed in **39.79 seconds** (38.44 seconds pytest), including
+new profile composition and 257-token/4097-context/five-turn rejection cases.
+All 23 Chrome fixture tests passed in 30.5 seconds. Final frontend syntax/format
+checks passed. The initial formatter check failed on the new test and was fixed
+with the repository formatter; its failed log is retained.
+
+The clean wheel is `alphaapollo-3.1.0.dev0-py3-none-any.whl`, SHA256
+`1c6e74e006efec2f29efed410f35e884dc773524d98358676b510bf7bccc5312`, built from clean
+`8c74e7fd`. Its package/base-only/GUI checks passed. The build manifest says
+`live_requested=false`; the subsequent installed-GUI journeys provide real
+inference evidence. All **666 installed package files match the wheel archive**.
+Imports record `editable=false` and disposable `site-packages`; recipes and
+fixtures were copied outside every checkout. Installed provenance leaves the
+source Git revision unknown rather than borrowing the browser driver's checkout.
+
+Raw evidence remains outside Git in the directory named
+`alphaapollo-qwen3-completion-20261030`: `campaign.json`, `summary.json`, every
+failed and passed browser report/screenshot, canonical task records, server
+logs/manifests, import origins, final checks, and `cleanup.json`. The wheel and
+environment are in `apollo-wheel-2wni6cpa`. The 13 task-owned GUI processes and
+both task-owned Qwen3 server instances were stopped and confirmed absent; the
+pre-existing 0.5B endpoint remained healthy. Model weights remain in the existing
+local model cache, outside Git.
+
+Within the public fixtures and explicit limits, the missing Task 24 acceptance
+is now verified. Task 25 context/memory mechanics retain their earlier evidence,
+and its missing research journeys now pass on the opt-in profile. This does not
+establish general coding ability, arbitrary native-test containment, complete
+server-side cancellation, standalone Diana/Hebe compatibility, or a four-repo
+GUI. Evaluate/Improve remain visibly unavailable. No new tasks 26–30 were started.
 
 ## Requirements-to-evidence matrix
 
@@ -383,9 +502,9 @@ and dirty state, rather than rewriting them to one convenient candidate.
 | 02: repeatable supported venv/editable setup, CLI/imports and dependency consistency | `installation.sh`, `pyproject.toml`, package checker; installer idempotency/failure tests | **Verified H/D/W.** Prior fresh lightweight setup logs inspected; current editable origin checked. Fresh isolated wheel/base environments reproduce dependencies. No system Python modification. |
 | 03: import/distribution origins and optional siblings | Doctor import-origin report and package checker | **Verified H/D/W for available packages.** Apollo owns bundled `alphahebe`; standalone Diana/Hebe/Core unavailable. Four-repository compatibility is explicitly untested. |
 | 04: explicit offline fast command, nonzero constituent failure, runtime | `scripts/check_dev.py`; installation test injects exit 7; CLI/resources/fake workflow and focused contracts | **Verified D.** Fast suite is separate from live inference and unavailable optional stacks. |
-| 05: wheel independent of checkout, resources, CLI, fake and real execution | `scripts/check_wheel.py`, `check_package.py`, setuptools package data | **Verified W for inference/package contracts.** Installed real GUI edit/test capability is separately failed under task 24; a working installation does not certify that capability. |
+| 05: wheel independent of checkout, resources, CLI, fake and real execution | `scripts/check_wheel.py`, `check_package.py`, setuptools package data | **Verified W.** Real 0.5B inference and later explicit 4B edit/test journeys are separately identified; installed origins and archive bytes were checked. |
 | 06: real 0.5B single/20-input batch, production adapter, truthful evidence | `workflows/run.py`, OpenAI-compatible adapter, local examples | **Verified H/L/W.** Historical 20/20 nonempty completed inputs, 18 exact answers; two model errors retained. Fresh browser and wheel requests reuse the same verified artifact. |
-| 07: selectable local profile, effective overrides, fail-fast validation, no remote fallback | `common/generation/local.py`, runtime configuration, local YAML; invalid-option and profile tests | **Verified D/L/W.** One backend/model retained. F07 restores a supported scoped-tool catalog without changing role grants. |
+| 07: selectable local profile, effective overrides, fail-fast validation, no remote fallback | `common/generation/local.py`, runtime configuration, local YAML; invalid-option and profile tests | **Verified D/L/W.** Original model retained; explicitly approved 4B opt-in overlay uses the same backend and admission contracts. F07 restores the scoped-tool catalog without expanding grants. |
 | 08: transport/model/timeout/option/output/accounting diagnostics | Doctor probe and adapter/profile tests | **Verified H/D/L.** Wrong alias and timeout were exercised in prior live evidence; empty output and missing usage use controlled doubles. Fresh unavailable endpoint and recovery are separately labeled. |
 | 09: configuration, software, artifact/template/backend/hardware identity | `workflows/local.py`, adapter metadata; identity tests including nested installed origin | **Verified D/L/W.** F08 rejects enclosing non-Apollo Git attribution. Verified file checksum and server-reported template remain distinct from unavailable loaded-weight attestation. |
 | 10: bounded same-model concurrency/output experiment, quality and cost | Existing `benchmark.py` and fixed ten-prompt plan; deadline/admission tests | **Verified H; not rerun as a benchmark.** Prior 120 samples plus three pilots, six cells, actual usage and quality failures independently checked. Current mixed-use timings are not performance-improvement claims. |
@@ -398,17 +517,18 @@ and dirty state, rather than rewriting them to one convenient candidate.
 | 17: artifacts, comparison, safe display | Projection, bounded artifact reader and DOM text rendering; HTTP/Chrome tests | **Verified D/L/W.** F02 discards late comparison results after navigation. No formal Diana score is manufactured. |
 | 18: optional GUI installation and base independence | `[web]`, packaged assets and clean-wheel checker | **Verified W.** Installed assets/import origins match the build; base CLI runs without OpenAI/Torch/Node. No editable import or development frontend serves the wheel GUI. |
 | 19: genuine streamed model/tool activity | `_chat_stream.py`, runtime observer, progress journal and tool cards; malformed/partial-call tests | **Verified D/L/W.** Only complete validated native requests execute. Partial/interrupted usage remains unknown; text that resembles a tool call is not an operation. |
-| 20: truthful Stop, backend permissions and cleanup | RunControl, owned process groups, operation approval and worker receipts; races/approval/child tests | **Verified D/L within documented scope.** F09 removes false cleanup confirmation for normal-exit native descendants. Detached children/server inference remain unknown. Actual edit/deny model journeys are failed under task 24. |
+| 20: truthful Stop, backend permissions and cleanup | RunControl, owned process groups, operation approval and worker receipts; races/approval/child tests | **Verified D/L/W within documented scope.** F09 removes false cleanup confirmation for normal-exit native descendants. Detached children/server inference remain unknown. Approved 4B edit/deny journeys now pass. |
 | 21: restart reconciliation without replay | Recovery lease and durable state; crash-window/surviving-worker tests | **Verified D/L/W.** Controlled service restart retains records and does not dispatch pending work. Uncertain external effects block automatic replay. |
 | 22: explicit supported resume | `recovery.py`, checkpoint identity and worker continuation; changed-identity/workspace/uncertain-effect tests | **Verified D/L/W for saved-read boundary.** One explicit new answer reuses the read without another tool; arbitrary decoder/checkpoint continuation is unsupported. |
 | 23: conversations, branches, pending input and steering | `conversations.py`, UI context selection and admission; lineage/pending/isolation/Chrome tests | **Verified D/L/W.** F01 fixes wrong-conversation deep links; F06 enforces the 100-conversation admission limit and exposes legacy overflow. Branches share workspace files. |
-| 24: useful model-selected read/search, CSV, approved edit/test and denial | Read-only/scoped tools and fixture generators; deterministic permissions, real test process and file-hash tests | **Failed overall.** Direct read/arithmetic and follow-up guided search→read execute in source/wheel, but autonomous search, filtered arithmetic and actual authorized edit/test/denial chains do not all pass with this model. No mocked success substitutes for them. |
-| 25: bounded context, inspectable selected memory and daily research | `context.py`, `notes.py`, exact request records; context/lineage/exclusion/removal tests | **Verified D/L/W for context/memory; daily research partial.** F05 validates historical evidence pins. Required task-24 research journeys remain a dependency; historical evidence is not erased by note removal. |
+| 24: useful model-selected read/search, CSV, approved edit/test and denial | Read-only/scoped tools and fixture generators; deterministic permissions, real test process and file-hash tests | **Verified L/W on explicitly approved Qwen3-4B within the bounded public fixtures.** All required native journeys executed. Two answer-case browser failures remain retained; the final exact-output run passes the unchanged gate. Original 0.5B failures are not relabeled. |
+| 25: bounded context, inspectable selected memory and daily research | `context.py`, `notes.py`, exact request records; context/lineage/exclusion/removal tests | **Verified D/L/W within recorded scopes.** Earlier 0.5B context/memory evidence remains; missing research journeys now pass on Qwen3. F05 validates historical pins. Removing a note does not erase its historical quotations. |
 
 Schema/API versions, configuration digest semantics and ordinary non-streaming
 paths are preserved. Older compatible records remain readable. Python 3.10/3.13
 CI, optional robotics/learning/biology integration, remote operations and formal
 Diana/Hebe integration were not executed here. The architecture RFC is proposed;
 its relevant ownership/migration sections were checked, not treated as accepted
-implementation requirements. All 83 cumulative changed paths are covered in
+implementation requirements. All 90 cumulative changed paths, including audit
+repairs, profile additions and reports, are covered in
 [the file-review ledger](mac-integration-coverage.md).

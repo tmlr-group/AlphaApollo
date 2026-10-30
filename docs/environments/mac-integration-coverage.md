@@ -6,6 +6,21 @@ read in full; changes to large existing runtime/environment modules were read
 with their complete affected methods and relevant unchanged callers. This is
 explicit diff coverage, not a claim that every unchanged repository file was read.
 
+The final audit adds seven paths listed below, for 90 cumulative paths from the
+same main baseline. Follow-up edits to existing paths remain covered by their
+listed owner and targeted validation. The Qwen3 overlay and keyboard driver
+received a separate focused review; application APIs and assets were unchanged.
+
+| Additional audit path | Classification | Review |
+| --- | --- | --- |
+| `docs/environments/mac-integration-audit.md` | Evidence report and acceptance matrix | Root and evidence reviewers |
+| `docs/environments/mac-integration-coverage.md` | Review ledger | Root |
+| `docs/environments/mac-qwen3-workbench.md` | Reproducible explicit model profile | Root and inference reviewer |
+| `examples/local_inference/qwen3_4b_model.yaml` | Runtime-only model overlay | Development and inference reviewers |
+| `examples/local_inference/qwen3_4b_readonly.yaml` | Existing read-only policy composition | Development reviewer |
+| `examples/local_inference/qwen3_4b_scoped.yaml` | Existing scoped policy composition | Development reviewer |
+| `tests/workflows/test_main.py` | Cleanup regression spy corrected for existing constructor contract | Root and runtime reviewer |
+
 The only dependency lock is `frontend/pnpm-lock.yaml`: exact four-package pinned
 Playwright/Prettier resolution was checked against package.json and reproduced
 with offline frozen-lockfile installation. The browser assets are handwritten,

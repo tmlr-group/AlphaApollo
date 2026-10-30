@@ -744,24 +744,29 @@ async function ordinaryJourney() {
 async function conversationJourney() {
   async function selectConversationWithKeyboard(id) {
     const select = page.locator("#conversation-select");
-    const { selected, target } = await select.evaluate(
-      (element, value) => ({
-        selected: element.selectedIndex,
-        target: [...element.options].findIndex(
-          (option) => option.value === value,
-        ),
-      }),
-      id,
-    );
-    expect(target).toBeGreaterThanOrEqual(0);
+    const { prefix, matches } = await select.evaluate((element, value) => {
+      const choices = [...element.options];
+      const prefix = choices
+        .find((option) => option.value === value)
+        ?.textContent.trim()[0]
+        .toLowerCase();
+      return {
+        prefix,
+        matches: choices.filter((option) =>
+          option.textContent.trim().toLowerCase().startsWith(prefix),
+        ).length,
+      };
+    }, id);
+    expect(prefix).toBeTruthy();
+    expect(matches).toBe(1);
     await select.focus();
-    for (let index = 0; index < Math.abs(target - selected); index++) {
-      await select.press(target > selected ? "ArrowDown" : "ArrowUp");
-    }
-    await select.press("Enter");
+    // macOS headless Chrome does not open native select popups with arrows.
+    // Unique fixture initials exercise real keyboard typeahead/change events.
+    await select.press(prefix);
+    await select.press("Tab");
     await expect(select).toHaveValue(id);
     report.scenarios.push(
-      "Conversation selected with keyboard arrows and Enter",
+      "Conversation selected with keyboard typeahead and Tab",
     );
   }
   const getConversation = async () =>
