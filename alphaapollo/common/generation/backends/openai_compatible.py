@@ -262,7 +262,10 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         if budget:
             usage = _object_mapping(getattr(raw, "usage", None))
             if usage.get("prompt_tokens") != budget["prompt_tokens"]:
-                raise GenerationError("tokenize count disagrees with completion prompt usage")
+                raise GenerationError(
+                    f"tokenize count {budget['prompt_tokens']} disagrees with completion "
+                    f"prompt usage {usage.get('prompt_tokens')}"
+                )
         choices = getattr(raw, "choices", None)
         if not choices:
             raise GenerationError(f"request {request.request_id!r}: response contained no choices")
@@ -353,6 +356,14 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             "mm_processor_kwargs",
         }
         payload = {key: value for key, value in body.items() if key in render_keys}
+        # Chat completion aliases legacy reasoning_content before rendering;
+        # /tokenize skips that normalization. Keep the same reasoning history
+        # visible to both routes without modifying the completion messages.
+        payload["messages"] = [dict(message) for message in body["messages"]]
+        for message in payload["messages"]:
+            if message.get("role") == "assistant" and message.get("reasoning") is None:
+                if message.get("reasoning_content") is not None:
+                    message["reasoning"] = message["reasoning_content"]
         template = dict(payload.get("chat_template_kwargs") or {})
         # Chat completion injects these into the template; /tokenize does not.
         template.update(

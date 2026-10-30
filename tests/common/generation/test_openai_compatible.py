@@ -431,7 +431,17 @@ def test_context_budget_rejects_bypass_options(extra):
     assert not client.chat.completions.kwargs
 
 
-def test_context_budget_uses_real_sdk_tokenize_and_completion_routes():
+@pytest.mark.parametrize(
+    "reasoning_fields",
+    [
+        {},
+        {"reasoning_content": "preserved history"},
+        {"reasoning": None, "reasoning_content": "preserved history"},
+        {"reasoning": "canonical history", "reasoning_content": "legacy history"},
+        {"reasoning": "", "reasoning_content": "legacy history"},
+    ],
+)
+def test_context_budget_uses_real_sdk_tokenize_and_completion_routes(reasoning_fields):
     """Constructed HTTP fixture; exercises serialization, not a real model."""
     import json
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -446,8 +456,16 @@ def test_context_budget_uses_real_sdk_tokenize_and_completion_routes():
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             received.append((self.path, body))
+            assistant = next(
+                message for message in body["messages"] if message["role"] == "assistant"
+            )
+            reasoning = assistant.get("reasoning")
+            # vLLM chat normalizes this legacy field; /tokenize does not.
+            if self.path != "/tokenize" and reasoning is None:
+                reasoning = assistant.get("reasoning_content")
+            count = 123 + len(reasoning or "")
             if self.path == "/tokenize":
-                response = {"count": 123, "max_model_len": 262144, "tokens": []}
+                response = {"count": count, "max_model_len": 262144, "tokens": []}
             else:
                 response = {
                     "id": "fixture",
@@ -461,7 +479,11 @@ def test_context_budget_uses_real_sdk_tokenize_and_completion_routes():
                             "finish_reason": "stop",
                         }
                     ],
-                    "usage": {"prompt_tokens": 123, "completion_tokens": 1, "total_tokens": 124},
+                    "usage": {
+                        "prompt_tokens": count,
+                        "completion_tokens": 1,
+                        "total_tokens": count + 1,
+                    },
                 }
             data = json.dumps(response).encode()
             self.send_response(200)
@@ -480,12 +502,28 @@ def test_context_budget_uses_real_sdk_tokenize_and_completion_routes():
         timeout=5,
     )
     try:
-        request = replace(_req(), sampling=SamplingOptions(temperature=0, max_tokens=262144))
+        messages = [
+            {"role": "user", "content": "first"},
+            {"role": "assistant", "content": "answer", **reasoning_fields},
+            {"role": "user", "content": "continue"},
+        ]
+        request = replace(
+            _req(),
+            messages=messages,
+            sampling=SamplingOptions(temperature=0, max_tokens=262144),
+        )
         result = backend.generate_batch([request])[0]
         assert [path for path, body in received] == ["/tokenize", "/v1/chat/completions"]
-        assert received[0][1]["messages"] == received[1][1]["messages"]
-        assert received[1][1]["max_tokens"] == 262021
-        assert result.backend_metadata["context_budget"]["prompt_tokens"] == 123
+        assert received[1][1]["messages"] == messages
+        assert request.messages == messages
+        assert messages[1] == {"role": "assistant", "content": "answer", **reasoning_fields}
+        reasoning = reasoning_fields.get("reasoning")
+        if reasoning is None:
+            reasoning = reasoning_fields.get("reasoning_content")
+        count = 123 + len(reasoning or "")
+        assert received[0][1]["messages"][1].get("reasoning") == reasoning
+        assert received[1][1]["max_tokens"] == 262144 - count
+        assert result.backend_metadata["context_budget"]["prompt_tokens"] == count
     finally:
         backend._client.close()
         server.shutdown()
