@@ -26,7 +26,7 @@ lifecycle.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -202,6 +202,32 @@ ROBOCASA_OPENPI_ADAPTER_IDENTITY = RoboCasaOpenPIAdapterIdentity(
 )
 
 
+ISSUE613_OPENPI_REVISION = "ca4c6d710db75e276bc7c866a57bd7e4aee5b6e8"
+
+
+def robocasa_openpi_identity(
+    source_revision: str = OPENPI_SOURCE_REVISION,
+) -> RoboCasaOpenPIAdapterIdentity:
+    """Select an audited input/output contract, preserving the default pin.
+
+    The two upstream versions differ only in the example evaluator's horizon
+    multiplier. Apollo owns horizons and never invokes that evaluation loop.
+    """
+    if source_revision not in {OPENPI_SOURCE_REVISION, ISSUE613_OPENPI_REVISION}:
+        raise ValueError("unsupported RoboCasa OpenPI source revision")
+    return replace(
+        ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+        openpi_source_revision=source_revision,
+        image_transform_revision=IMAGE_TRANSFORM_REVISION.replace(
+            OPENPI_SOURCE_REVISION, source_revision
+        ),
+        action_extraction_revision=ACTION_EXTRACTION_REVISION.replace(
+            OPENPI_SOURCE_REVISION, source_revision
+        ),
+        state_revision=STATE_REVISION.replace(OPENPI_SOURCE_REVISION, source_revision),
+    )
+
+
 class RoboCasaOpenPIAdapterError(ValueError):
     """Base class for adapter-owned validation failures."""
 
@@ -228,6 +254,7 @@ class RoboCasaOpenPIAdapter:
         *,
         policy: VLAPolicy,
         load_artifact: ArtifactLoader,
+        source_revision: str = OPENPI_SOURCE_REVISION,
     ) -> None:
         if not isinstance(policy, VLAPolicy):
             raise TypeError("policy must implement VLAPolicy")
@@ -239,11 +266,12 @@ class RoboCasaOpenPIAdapter:
                 "the OpenPI policy must expose its provenance mapping"
             )
 
+        self._identity = robocasa_openpi_identity(source_revision)
         self._policy = policy
         self._load_artifact = load_artifact
         self._policy_provenance = validated_policy_provenance(
             policy_provenance,
-            source_revision=OPENPI_SOURCE_REVISION,
+            source_revision=source_revision,
             policy_config=OPENPI_POLICY_CONFIG,
             model_type=OPENPI_MODEL_TYPE,
             error_type=RoboCasaOpenPICompatibilityError,
@@ -271,7 +299,7 @@ class RoboCasaOpenPIAdapter:
             prompt=prompt,
             prepare_inputs=self._prepare_inputs,
             validate_actions=self._validated_actions,
-            adapter_identity=ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+            adapter_identity=self._identity,
             model_type=OPENPI_MODEL_TYPE,
             protocol_error=RoboCasaOpenPIProtocolError,
         )

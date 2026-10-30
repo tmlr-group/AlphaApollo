@@ -188,7 +188,14 @@ def _validate_robotics_evaluation_config(config: RoboticsRunConfig) -> _Robotics
             "cannot replay the same seeded task environment for an invalid retry"
         )
     adapter_identity = (
-        deployment_resources._openpi_adapter_for_benchmark(profile.benchmark)[0]
+        deployment_resources._openpi_adapter_for_benchmark(
+            profile.benchmark,
+            source_revision=(
+                config.deployment.options.get("expected", {}).get("openpi_source_revision")
+                if config.deployment
+                else None
+            ),
+        )[0]
         if config.deployment is not None
         else None
     )
@@ -582,7 +589,8 @@ def _bind_openpi_resources(
 
     assert config.evaluation_profile is not None
     adapter_identity, adapter_class = deployment_resources._openpi_adapter_for_benchmark(
-        config.evaluation_profile.benchmark
+        config.evaluation_profile.benchmark,
+        source_revision=deployment.expected.get("openpi_source_revision"),
     )
     assert deployment is not None
     api_key = deployment_resources._deployment_api_key(deployment)

@@ -1006,3 +1006,28 @@ def test_pixel_transform_rejects_invalid_coordinates(field, value, error, messag
 def test_planner_image_transform_rejects_unknown_orientation() -> None:
     with pytest.raises(ValueError, match="image orientation is unsupported"):
         planner_image_transform("sideways")
+
+
+def test_three_camera_calibrations_remain_structured_and_private_fields_are_removed():
+    # Three full-precision camera matrices exceed the generic 1 KiB allowance.
+    cameras = {
+        name: {
+            "width": 256,
+            "height": 256,
+            "intrinsics": [[0.1234567890123456] * 3 for _ in range(3)],
+            "extrinsics": [[0.1234567890123456] * 4 for _ in range(4)],
+            "hidden_object_positions": "PRIVATE_CANARY",
+        }
+        for name in ("fixed_camera", "wrist_camera", "camera_view_1")
+    }
+    payload = agent_tool_response_payload(
+        ToolResponse(
+            call_id="calibration",
+            tool_id="view_camera_meta",
+            stdout=json.dumps({"cameras": cameras}),
+        )
+    )
+    assert isinstance(payload["result"], dict)
+    assert len(payload["result"]["cameras"]) == 3
+    assert "PRIVATE_CANARY" not in json.dumps(payload)
+    assert payload["result"]["cameras"][0]["intrinsics"] == cameras["fixed_camera"]["intrinsics"]

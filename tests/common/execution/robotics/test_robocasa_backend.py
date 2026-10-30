@@ -291,3 +291,34 @@ def test_gym_float32_relative_pose_restores_measured_world_pose(base_angles):
     assert (actual * (base * relative).inv()).magnitude() < 1e-7
     for key, value in original.items():
         np.testing.assert_array_equal(fields[key], value)
+
+
+def test_issue613_pin_is_explicit_and_still_verified(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from alphaapollo.common.execution.robotics.backends.robocasa.adapter import validate
+
+    _stub_official_robocasa_runtime(monkeypatch, tmp_path)
+    revision = runtime.ISSUE613_ROBOCASA_REVISION
+    selected = task()
+    selected = replace(
+        selected,
+        environment_version=f"robocasa-{revision}+robosuite-{runtime.ROBOSUITE_REVISION}",
+        backend_metadata={**selected.backend_metadata, "source_revision": revision},
+    )
+    validate(selected)
+    with pytest.raises(RobotProtocolError, match="revision mismatch"):
+        runtime.verify(selected)
+    original_git = runtime._git_output
+    monkeypatch.setattr(
+        runtime,
+        "_git_output",
+        lambda path, *args: (
+            revision
+            if path.name == "robocasa" and args == ("rev-parse", "HEAD")
+            else original_git(path, *args)
+        ),
+    )
+    assert runtime.verify(selected)["revision"] == revision
+    with pytest.raises(RobotProtocolError, match="revision mismatch"):
+        runtime.verify(task())

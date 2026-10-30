@@ -1,0 +1,11 @@
+defaults:
+  - liberopro_agent_vla_spatial_swap
+  - ../agent_all_tools/liberopro
+  - _self_
+
+evaluation_profile:
+  profile_id: liberopro-agent-all-tools-spatial-swap-hplus1000
+  authority_revision: issue613-all-tools-v1
+
+execution:
+  run_id: liberopro-agent-all-tools-spatial-swap

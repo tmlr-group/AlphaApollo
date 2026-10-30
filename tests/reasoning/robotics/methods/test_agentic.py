@@ -702,12 +702,16 @@ def test_agentic_method_latches_an_invalid_runner_result() -> None:
     assert isinstance(interaction.fatal_error, TypeError)
 
 
-def test_evaluation_tool_grant_rejects_tools_the_composition_cannot_serve() -> None:
-    """Depth inspection needs a capability the attach-only Backend view lacks."""
-
-    for unsupported in ("view_camera_meta", "back_project"):
-        with pytest.raises(ValueError, match=f"cannot grant \\['{unsupported}'\\]"):
-            validate_evaluation_tool_ids(["vla_act", unsupported, "finish"])
+def test_evaluation_explicit_geometry_grants_keep_defaults_narrow() -> None:
+    runner = _runtime_runner(tool_ids=("view_camera_meta", "back_project", "vla_act"))
+    assert {spec.tool_id for spec in runner.tool_specs()} == {
+        "view_camera_meta",
+        "back_project",
+        "vla_act",
+    }
+    assert {spec.tool_id for spec in _runtime_runner().tool_specs()} == {"vla_act", "finish"}
+    with pytest.raises(ValueError, match="cannot grant"):
+        validate_evaluation_tool_ids(["check_task"])
 
 
 def test_generation_request_publishes_the_same_narrowed_schema_as_the_environment() -> None:
@@ -1045,3 +1049,65 @@ def test_reviewed_runner_binds_one_gate_to_all_motion_tools(monkeypatch, body_co
         assert len({id(handler) for handler in bindings[0].values()}) == 1
     finally:
         interaction._backend.close()
+
+
+def test_geometry_tools_execute_through_the_shared_agent_episode():
+    from alphaapollo.common.execution.robotics import RobotGroundedPoint
+    from tests.common.environment.test_robot_projection import _png_bytes
+
+    class GeometryBackend(FakeBackend):
+        def __init__(self, **kwargs):
+            kwargs["initial_observation"] = RobotObservation(
+                state={"step": 0},
+                artifact_refs=({"id": "frame", "type": "image/png"},),
+                backend_metadata={
+                    "artifact_roles": {"agentview_image": "frame"},
+                    "cameras": {
+                        "agentview_image": {
+                            "width": 2,
+                            "height": 2,
+                            "intrinsics": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                            "extrinsics": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+                        }
+                    },
+                },
+            )
+            super().__init__(**kwargs)
+
+        def back_project(self, *, camera, pixel_x, pixel_y):
+            assert self.steps_used == 0  # inspection did not advance physics
+            return RobotGroundedPoint(camera, pixel_x, pixel_y, 2, 2, 0.5, (0.1, 0.2, 0.3), 0)
+
+    class Generation:
+        calls = 0
+
+        def generate_batch(self, requests):
+            request = requests[0]
+            self.calls += 1
+            text = json.dumps(request.messages)
+            if self.calls == 2:
+                assert "intrinsics" in text and "extrinsics" in text
+            if self.calls == 3:
+                assert "world_xyz" in text and "depth_m" in text
+            names = ("view_camera_meta", "back_project", "vla_act", "view_env_state")
+            arguments = (
+                "{}",
+                '{"pixel":{"x":0,"y":0}}',
+                '{"instruction":"put the cup away","max_actions":1}',
+                "{}",
+            )
+            return _tool_response(
+                request, names[self.calls - 1], arguments[self.calls - 1], call_id=str(self.calls)
+            )
+
+    generation = Generation()
+    runner = _runtime_runner(
+        tool_ids=("view_camera_meta", "back_project", "vla_act", "view_env_state"),
+        load_artifact=lambda ref: _png_bytes(),
+    )
+    _bind_generation(runner, generation, max_turns=4)
+    interaction = _interaction(GeometryBackend)
+    outcome = runner(interaction)
+    assert generation.calls == 4
+    assert outcome.termination_reason == "max_turns"
+    assert interaction.policy_steps == 1

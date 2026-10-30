@@ -25,6 +25,9 @@ For RoboCasa365 with the v24 four-tool Agent and metric-depth segmentation,
 see [RoboCasa v24](ROBOCASA_V24.md) and
 `configs/runs/robocasa365_openpi_pi05_v24.yaml`.
 
+See [the independent all-tools condition](AGENT_ALL_TOOLS.md) for the new #613-aligned
+VLA + direct control + perception/geometry recipes and their unmeasured status.
+
 ## Canonical OpenPI evaluation runs
 
 The run leaves under `configs/runs/` exercise the shared evaluator through its

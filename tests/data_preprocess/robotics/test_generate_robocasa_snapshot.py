@@ -67,7 +67,7 @@ def test_catalog_digest_roundtrip_and_source_check(tmp_path: Path, monkeypatch):
     output = tmp_path / "catalog.jsonl"
     gen.write_catalog(output, rows, "a" * 64)
     assert _snapshot_rows(output, "all") == rows
-    monkeypatch.setattr(gen, "generate_rows", lambda source: (rows, "a" * 64))
+    monkeypatch.setattr(gen, "generate_rows", lambda source, source_revision: (rows, "a" * 64))
     assert gen.main(["--check", str(output), "--source-root", str(tmp_path)]) == 0
     altered = [dict(row) for row in rows]
     altered[0]["horizon"] += 1
@@ -98,6 +98,6 @@ def test_check_rejects_false_source_registry_digest(tmp_path: Path, monkeypatch)
     rows = gen._registry_rows(registry_source())
     output = tmp_path / "catalog.jsonl"
     gen.write_catalog(output, rows, "b" * 64)
-    monkeypatch.setattr(gen, "generate_rows", lambda source: (rows, "a" * 64))
+    monkeypatch.setattr(gen, "generate_rows", lambda source, source_revision: (rows, "a" * 64))
     with pytest.raises(ValueError, match="source registry digest"):
         gen.main(["--check", str(output), "--source-root", str(tmp_path)])

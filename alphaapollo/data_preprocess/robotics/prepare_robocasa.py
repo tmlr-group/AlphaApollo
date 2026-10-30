@@ -29,8 +29,10 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.execution.robotics.backends.robocasa.runtime import (
+    ISSUE613_ROBOCASA_REVISION,
     ROBOCASA_REVISION,
     ROBOSUITE_REVISION,
+    SUPPORTED_ROBOCASA_REVISIONS,
 )
 from alphaapollo.data_preprocess.core import (
     BuildRequest,
@@ -49,6 +51,10 @@ BUILDER_NAME = "robocasa"
 BUILDER_VERSION = "5"
 SNAPSHOT_PROTOCOL_VERSION = 3
 SNAPSHOT_PATH = Path(__file__).resolve().parent / "snapshots" / "robocasa365_target50.jsonl"
+SNAPSHOT_PATHS = {
+    ROBOCASA_REVISION: SNAPSHOT_PATH,
+    ISSUE613_ROBOCASA_REVISION: SNAPSHOT_PATH.with_name("robocasa365_target50_issue613.jsonl"),
+}
 SUITES = frozenset({"atomic_seen", "composite_seen", "composite_unseen"})
 ENVIRONMENT_VERSION = f"robocasa-{ROBOCASA_REVISION}+robosuite-{ROBOSUITE_REVISION}"
 _ROW_FIELDS = {"id", "suite", "task_name", "horizon"}
@@ -76,7 +82,9 @@ def _validate_rows(rows: list[dict[str, Any]]) -> None:
             raise ValueError(f"RoboCasa task {name!r} requires a positive integer horizon")
 
 
-def _snapshot_rows(path: Path, suite: str) -> list[dict[str, Any]]:
+def _snapshot_rows(
+    path: Path, suite: str, source_revision: str = ROBOCASA_REVISION
+) -> list[dict[str, Any]]:
     if not path.exists():
         raise FileNotFoundError(
             f"RoboCasa catalog missing: {path}; export it with "
@@ -94,7 +102,7 @@ def _snapshot_rows(path: Path, suite: str) -> list[dict[str, Any]]:
             "with generate_robocasa_snapshot, then rebuild prepared datasets"
         )
     if meta.get("upstream_pins") != {
-        "robocasa": ROBOCASA_REVISION,
+        "robocasa": source_revision,
         "robosuite": ROBOSUITE_REVISION,
     }:
         raise ValueError("RoboCasa catalog upstream pins disagree with the official protocol")
@@ -129,7 +137,10 @@ def prepare(
     if_exists: ExistingPolicy | str = ExistingPolicy.REUSE,
 ) -> PreparedDataset:
     """Build one private metadata row per official task, with no sampled scene."""
-    if environment_version != ENVIRONMENT_VERSION or source_revision != ROBOCASA_REVISION:
+    if (
+        source_revision not in SUPPORTED_ROBOCASA_REVISIONS
+        or environment_version != f"robocasa-{source_revision}+robosuite-{ROBOSUITE_REVISION}"
+    ):
         raise ValueError("RoboCasa preparation requires the official OpenPI source revisions")
     if suite not in SUITES | {"all"}:
         raise ValueError(f"RoboCasa suite must be one of {sorted(SUITES | {'all'})}")
@@ -139,8 +150,10 @@ def prepare(
         raise ValueError("RoboCasa extra_episode_steps must be a nonnegative integer")
     if len(splits) != 1:
         raise ValueError("RoboCasa prepares exactly one dataset split per build")
-    source_path = Path(data_source).expanduser().resolve() if data_source else SNAPSHOT_PATH
-    suite_rows = _snapshot_rows(source_path, suite)
+    source_path = (
+        Path(data_source).expanduser().resolve() if data_source else SNAPSHOT_PATHS[source_revision]
+    )
+    suite_rows = _snapshot_rows(source_path, suite, source_revision)
     task_indexes = {
         (suite_name, name): index
         for suite_name in SUITES
