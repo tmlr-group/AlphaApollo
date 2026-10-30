@@ -10,14 +10,13 @@ The audit branch is `codex/mac-integration-audit`, based on
 
 ## Predecessor inventory
 
-Observed on 2026-10-30. SSH remote refs match the listed local heads. GitHub API
-metadata requests returned 404 and scoped search returned 422 (repository access
-unavailable); the signed-in browser was locked. Current PR state, base metadata
-and CI are therefore **unverified**, not passing. The first four URLs are recorded
-in predecessor reports and their PR head refs were independently verified. The
-last five bundles have published branches and prepared PR text, but no verified
-PR: their reports explicitly record failed publication. This is a nine-bundle
-audit, not a claim that nine PRs exist.
+Observed on 2026-10-30. SSH remote refs match the listed local heads. At initial
+delivery, GitHub API calls returned 404/422 and the browser was locked. During
+the completion follow-up, signed-in Chrome confirmed the first four open Drafts
+and no duplicate for the missing Mac branches. Stop and recovery were then
+submitted as Drafts #633/#634 against their immediate predecessor branches.
+The last three bundles remain published branches with pending PR submission.
+CI remains unverified; publication is not validation or merge approval.
 
 | Bundle / tasks | PR | Head branch (`codex/`) | Pinned head | Dependency / own diff base |
 | --- | --- | --- | --- | --- |
@@ -25,13 +24,13 @@ audit, not a claim that nine PRs exist.
 | 2 / 07–11 | [#630](https://github.com/tmlr-group/AlphaApollo/pull/630) | mac-local-profiles | b306def5 | ae56731d |
 | 3 / 12–18 | [#631](https://github.com/tmlr-group/AlphaApollo/pull/631) | mac-workbench | d949c76b | b306def5 |
 | 4 / 19, 24A | [#632](https://github.com/tmlr-group/AlphaApollo/pull/632) | mac-streaming-tools | ad0847ca | d949c76b |
-| 5 / 20, 24B | Publication blocked | mac-stop-permissions | 27c4bd9e | ad0847ca |
-| 6 / 21–22 | Publication blocked | mac-recovery-resume | 9ea7827d | 27c4bd9e |
-| 7 / 23 | Publication blocked | mac-conversations | adc0cb14 | 9ea7827d |
-| 8 / 25 | Publication blocked | mac-context-memory | 4418a69c | adc0cb14 |
-| 9 / 19–25 integration | Publication blocked | mac-daily-workbench | 30a9ff54 | 4418a69c |
+| 5 / 20, 24B | [#633](https://github.com/tmlr-group/AlphaApollo/pull/633) | mac-stop-permissions | 27c4bd9e | ad0847ca |
+| 6 / 21–22 | [#634](https://github.com/tmlr-group/AlphaApollo/pull/634) | mac-recovery-resume | 9ea7827d | 27c4bd9e |
+| 7 / 23 | Submission pending | mac-conversations | adc0cb14 | 9ea7827d |
+| 8 / 25 | Submission pending | mac-context-memory | 4418a69c | adc0cb14 |
+| 9 / 19–25 integration | Submission pending | mac-daily-workbench | 30a9ff54 | 4418a69c |
 
-Historical reports describe the first four as open Draft PRs; no merge commit is
+The browser confirmed the first six as Draft PRs; no merge commit is
 observed in main. Each row's own range is its dependency through its head. Related
 architecture [#626](https://github.com/tmlr-group/AlphaApollo/issues/626)
 and RFC [#627](https://github.com/tmlr-group/AlphaApollo/pull/627) are
@@ -84,6 +83,7 @@ defect.
 | F09 / P2 | A registered native test forks a child and exits normally; later Stop claims all tools closed (`worker.py:106`). The child can still write. | Record normal-exit descendant cleanup as unknown in operation and Stop receipts. Preserve client-stop confirmation and old receipts. A real bounded child demonstrates the distinction; no historical PID is signalled. |
 | F10 / P2 | Setup/recovery recipes omit environment activation, launch before registry creation, omit continuation identity/restart, or request read offset zero. | Correct commands and identify historical guides as snapshots; preserve prior measured outcomes. |
 | F11 / P2 | The unchanged workflow cleanup test spies on the old `_OwnedEnvironment` constructor signature (`tests/workflows/test_main.py:991`) and fails before exercising cleanup. | Update the spy and test both ordinary and controlled execution, preserving the weak-reference assertion before persistence. The full 91-test module and wider workflow suite pass. |
+| F12 / P2 | `conversation.yaml` replaces the inherited grounding prompt, dropping search/read rules and treating assistant replies as factual authority. | Inherit one shared prompt; verify both recipes at the production generation boundary with a labeled fake provider. Fresh guided source/wheel search succeeds; autonomous and scoped model failures remain explicit. |
 
 F09 corrects the claim, not native process containment. Arbitrary operator test
 code can detach or leave children; this is not a sandbox. Use bounded registered
@@ -323,11 +323,27 @@ that the autonomous chain or daily research acceptance passed. Earlier audit
 measurements describe their original configuration; these new prompt
 settings must not be attributed retroactively to those runs.
 
+A second scoped trial explicitly requested one call per response. Both tasks
+read README.txt, then falsely claimed tests passed; neither generated an edit or
+test operation. A second CSV trial requested row extraction before calculation;
+its answer-only turn emitted tool-looking text rather than the requested values.
+That text was not executed. All attempts remain failed quality gates.
+
 The focused read-only/scoped suite passed 48 tests in 2.27 seconds; the initial
 sandboxed attempt could not inspect process state, so it was rerun with that
 access. The existing fast suite passed 455 tests in 39.21 seconds overall
 (37.97 seconds pytest). These checks validate composition and execution contracts,
 not the small model's answer quality.
+
+The clean wheel built from `b8356d70` passed package/base-isolation/GUI checks and
+real local answer `5` (43 prompt + 2 completion tokens; 0.578 seconds including
+runner overhead). Wheel SHA-256:
+`a6e4e76c87db4d240b40285e2797e32bd36e174d42d484a26bb7cd1141e1a1cd`.
+Its installed GUI repeated guided search/read with the copied current recipes,
+returning `ASTER-EBCB693D` and the real source path. Both tasks used isolated
+site-packages origins; the desktop screenshot was inspected. All six follow-up
+GUI services exited zero and were confirmed absent. The pre-existing model
+server remained healthy. No new model was downloaded or selected.
 
 The audit repairs the confirmed integration defects; it does **not** certify
 daily-use acceptance. Task 24's real search/read, filtered CSV and authorized
@@ -346,9 +362,9 @@ and wheel evidence. Fourteen task-owned GUI service PIDs were confirmed absent
 and GUI port 8791 closed; pre-existing model PID 28300 remains healthy.
 
 SSH verification found no drift in main or `codex/mac-daily-workbench` before
-delivery. GitHub repository metadata/search remained inaccessible (404/422),
-so CI and current PR states remain unverified. Publication status is recorded
-in the delivery report; no missing PR URL is invented. The intended focused
+delivery. The connector remains inaccessible (404/422); the later browser
+verification is recorded in the inventory above. CI remains unverified.
+Publication status is recorded in the delivery report. The intended focused
 Draft PR targets `codex/mac-daily-workbench`, not main or architecture PR #627.
 
 ## Requirements-to-evidence matrix
@@ -356,8 +372,9 @@ Draft PR targets `codex/mac-daily-workbench`, not main or architecture PR #627.
 `H` means inherited raw evidence independently inspected, not rerun in this
 audit. `D` means deterministic checks on the repaired application. `L` means
 fresh actual local-model/browser evidence. `W` means the fresh installed wheel.
-All current application checks use the bytes of `488916d5`; the later
-`92493f26` changes only a workflow test. Raw records retain their actual revision
+Initial application checks use the bytes of `488916d5`; the later
+`92493f26` changes only a workflow test. F12 and its follow-up checks use
+`b8356d70` example settings as described above. Raw records retain their actual revision
 and dirty state, rather than rewriting them to one convenient candidate.
 
 | Task / acceptance contract | Implementation and deterministic coverage | Real/build evidence and disposition |
@@ -385,7 +402,7 @@ and dirty state, rather than rewriting them to one convenient candidate.
 | 21: restart reconciliation without replay | Recovery lease and durable state; crash-window/surviving-worker tests | **Verified D/L/W.** Controlled service restart retains records and does not dispatch pending work. Uncertain external effects block automatic replay. |
 | 22: explicit supported resume | `recovery.py`, checkpoint identity and worker continuation; changed-identity/workspace/uncertain-effect tests | **Verified D/L/W for saved-read boundary.** One explicit new answer reuses the read without another tool; arbitrary decoder/checkpoint continuation is unsupported. |
 | 23: conversations, branches, pending input and steering | `conversations.py`, UI context selection and admission; lineage/pending/isolation/Chrome tests | **Verified D/L/W.** F01 fixes wrong-conversation deep links; F06 enforces the 100-conversation admission limit and exposes legacy overflow. Branches share workspace files. |
-| 24: useful model-selected read/search, CSV, approved edit/test and denial | Read-only/scoped tools and fixture generators; deterministic permissions, real test process and file-hash tests | **Failed overall.** Direct read and arithmetic execute, but required search→read, filtered arithmetic and actual authorized edit/test/denial chains do not all pass with this model. No mocked success substitutes for them. |
+| 24: useful model-selected read/search, CSV, approved edit/test and denial | Read-only/scoped tools and fixture generators; deterministic permissions, real test process and file-hash tests | **Failed overall.** Direct read/arithmetic and follow-up guided search→read execute in source/wheel, but autonomous search, filtered arithmetic and actual authorized edit/test/denial chains do not all pass with this model. No mocked success substitutes for them. |
 | 25: bounded context, inspectable selected memory and daily research | `context.py`, `notes.py`, exact request records; context/lineage/exclusion/removal tests | **Verified D/L/W for context/memory; daily research partial.** F05 validates historical evidence pins. Required task-24 research journeys remain a dependency; historical evidence is not erased by note removal. |
 
 Schema/API versions, configuration digest semantics and ordinary non-streaming
