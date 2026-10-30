@@ -742,6 +742,28 @@ async function ordinaryJourney() {
 }
 
 async function conversationJourney() {
+  async function selectConversationWithKeyboard(id) {
+    const select = page.locator("#conversation-select");
+    const { selected, target } = await select.evaluate(
+      (element, value) => ({
+        selected: element.selectedIndex,
+        target: [...element.options].findIndex(
+          (option) => option.value === value,
+        ),
+      }),
+      id,
+    );
+    expect(target).toBeGreaterThanOrEqual(0);
+    await select.focus();
+    for (let index = 0; index < Math.abs(target - selected); index++) {
+      await select.press(target > selected ? "ArrowDown" : "ArrowUp");
+    }
+    await select.press("Enter");
+    await expect(select).toHaveValue(id);
+    report.scenarios.push(
+      "Conversation selected with keyboard arrows and Enter",
+    );
+  }
   const getConversation = async () =>
     page.evaluate(async () => {
       const id = localStorage.getItem("alpha-conversation");
@@ -821,7 +843,7 @@ async function conversationJourney() {
       plan.expected,
       "answer",
     );
-    await page.locator("#conversation-select").selectOption(parent);
+    await selectConversationWithKeyboard(parent);
     await expect(page.locator("#conversation-title")).toHaveText(
       "Fixture conversation",
     );
@@ -835,7 +857,7 @@ async function conversationJourney() {
       follow.evidence.outputs[0].text,
     );
     const original = await getConversation();
-    await page.locator("#conversation-select").selectOption(child);
+    await selectConversationWithKeyboard(child);
     await expect(page.locator("#conversation-title")).toHaveText(
       "Alternative branch",
     );
