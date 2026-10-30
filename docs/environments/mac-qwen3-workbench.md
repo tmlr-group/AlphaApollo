@@ -73,8 +73,10 @@ python -I -m alphaapollo.workbench --registry "$EVIDENCE/registry.json" \
 Open `http://127.0.0.1:8791`. Select the profile and submit the public fixture
 prompt. Review and allow or deny each proposed action. Inspect canonical
 trajectories and operation receipts in the task evidence view. For a conversation,
-set its context budget to 4096 before using follow-up retrieval. The context
-estimate is advisory; the server enforces its actual context window.
+enable bounded context and set its budget to 4096 before follow-up retrieval.
+Display estimates are advisory. Before each dispatch, Apollo enforces the
+server-token-counted input plus reserved output plus 32-token margin against that
+budget; the backend separately enforces its actual context window.
 
 The existing browser driver is also reusable:
 

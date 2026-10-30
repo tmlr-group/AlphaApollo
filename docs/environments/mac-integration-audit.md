@@ -372,7 +372,8 @@ and GUI port 8791 closed; pre-existing model PID 28300 remains healthy.
 
 SSH verification found no drift in main or `codex/mac-daily-workbench` before
 delivery. The connector remains inaccessible (404/422); the later browser
-verification is recorded in the inventory above. CI remains unverified.
+verification is recorded in the inventory above. The predecessor Checks pages
+now report no checks for their commits; validation here remains manual.
 Publication status is recorded in the delivery report. The intended focused
 Draft PR targets `codex/mac-daily-workbench`, not main or architecture PR #627.
 
