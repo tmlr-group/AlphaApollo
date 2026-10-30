@@ -1028,6 +1028,63 @@ def test_three_camera_calibrations_remain_structured_and_private_fields_are_remo
         )
     )
     assert isinstance(payload["result"], dict)
-    assert len(payload["result"]["cameras"]) == 3
+    assert 1024 < len(json.dumps(payload["result"]).encode("utf-8")) < 8 * 1024
+    assert payload["result"]["cameras"] == [
+        {
+            "view": name,
+            **{key: value for key, value in camera.items() if key != "hidden_object_positions"},
+        }
+        for name, camera in cameras.items()
+    ]
     assert "PRIVATE_CANARY" not in json.dumps(payload)
-    assert payload["result"]["cameras"][0]["intrinsics"] == cameras["fixed_camera"]["intrinsics"]
+
+
+def test_single_back_projected_point_fits_ordinary_result_budget():
+    from alphaapollo.common.execution.robotics import RobotGroundedPoint
+
+    # Constructed numeric stress case, not a simulator capture: even large
+    # dimensions/counters and full-width float representations fit comfortably.
+    result = RobotGroundedPoint(
+        camera="camera_view_1000",
+        pixel_x=2**31 - 2,
+        pixel_y=2**31 - 2,
+        image_width=2**31 - 1,
+        image_height=2**31 - 1,
+        depth_m=1.7976931348623157e308,
+        world_xyz=(-1.7976931348623157e308, 1.2345678901234567e-200, 1.2345678901234567),
+        steps_used=2**63 - 1,
+        observation_timestamp="PRIVATE_TIMESTAMP",
+    ).to_dict()
+    payload = agent_tool_response_payload(
+        ToolResponse(call_id="point", tool_id="back_project", stdout=json.dumps(result))
+    )
+    result.pop("observation_timestamp")
+    assert len(json.dumps(result).encode("utf-8")) < 1024
+    assert payload["result"] == result
+
+
+@pytest.mark.parametrize(
+    ("tool_id", "output", "exit_code", "field"),
+    [
+        ("back_project", {"camera": "x" * 1500}, 0, "result"),
+        ("view_env_state", {"proprio": {"end_effector_frame": "x" * 1500}}, 0, "result"),
+        ("view_camera_meta", {"error": "x" * 1500}, 1, "error"),
+        (
+            "view_camera_meta",
+            {"cameras": {"fixed_camera": {"intrinsics": "x" * 9000}}},
+            0,
+            "result",
+        ),
+    ],
+)
+def test_geometry_allowance_does_not_unbound_other_results_or_failures(
+    tool_id, output, exit_code, field
+):
+    payload = agent_tool_response_payload(
+        ToolResponse(
+            call_id="oversized", tool_id=tool_id, stdout=json.dumps(output), exit_code=exit_code
+        )
+    )
+    assert isinstance(payload[field], str)
+    assert "truncated" in payload[field]
+    assert len(payload[field].encode("utf-8")) < 1500
