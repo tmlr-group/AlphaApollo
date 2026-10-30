@@ -1,6 +1,6 @@
 # RFC: Product Direction and Responsibility Boundaries for AlphaApollo, AlphaDiana, AlphaHebe, and AlphaCore
 
-Status: Proposed, pending discussion and agreement. Created: 2026-10-28. Updated: 2026-10-29.
+Status: Proposed, pending discussion and agreement. Created: 2026-10-28. Updated: 2026-10-30.
 
 This document proposes target boundaries for the four systems and a phased migration plan. The proposal has not been implemented. If adopted, Apollo's formal evaluation responsibilities move to Diana, reusable execution mechanisms and fixed training/optimization jobs move to Core, and Hebe controls adaptive improvement campaigns. Apollo retains inference and the bindings needed to train or modify an Apollo target. Publishing this document does not approve every interface change; existing interfaces retain their semantics until compatibility decisions are made.
 
@@ -14,6 +14,8 @@ This document proposes target boundaries for the four systems and a phased migra
 These decisions supersede the earlier proposal to place dataset interfaces in Core. They distinguish mechanism implementation from application policy and data ownership; they do not mark the whole RFC Accepted or any migration complete. Ownership identifies the responsible code/API and lifecycle, not a requirement to commit datasets or runtime artifacts into Git.
 
 **Benchmark ownership clarification:** Concrete benchmark interfaces, implementations, configurations, and evaluation entry points are owned by AlphaDiana. Migrate the corresponding benchmark code, configurations, and entry points from Apollo to Diana. This extends beyond moving dataset access or scoring alone; section 3.8 defines the complete boundary.
+
+**Direction recorded on 2026-10-30:** Develop one personal research product with independently usable Apollo execution, Diana system assessment/diagnosis and research-artifact verification, Hebe adaptive improvement, and Core mechanisms. All four repositories must provide useful, tested MacBook/Mac mini operation with resource-aware configurations; Mac model training is a staged integration target. The immediate priority through **Friday, 2026-11-13** is scoped refactoring across the four repositories, testing/debugging, and Mac adaptation (section 10.1). These requirements do not claim that the capabilities already work or that the full one-to-three-year vision is due in two weeks.
 
 ## 1. Product direction, responsibilities, and eight usage scenarios
 
@@ -47,6 +49,8 @@ Provide hardware-aware setup that selects a tested model/backend, quantization, 
 
 Define tested device/workload profiles for ordinary CPU or integrated-GPU machines, more capable personal computers, and discrete-GPU workstations as appropriate. Record supported OS/runtime combinations, memory/disk needs, model and tool versions, task scope, and measured performance. Exact minimum specifications remain to be established by tests; this RFC does not promise equal capabilities on every PC or that all training and simulation workloads fit locally.
 
+MacBook and Mac mini are first-class targets for all four repositories, with Apple Silicon as the initial native acceleration target. Core must test independently on Mac; Apollo must execute useful local tasks; Diana must evaluate and verify locally; Hebe must run bounded improvement campaigns without requiring model training. Publish per-profile capability support and actual device evidence. Section 9.4 defines memory-aware operation and the staged Mac training path.
+
 Remote models, lab machines, and cloud training remain optional execution choices with explicit data-transfer and cost settings. Unsupported local work should produce a clear limitation or offer an explicit alternative, never silently switch to a paid or remote provider. Keep useful local inference and research workflows available independently of those choices.
 
 ### 1.4 Differentiation to establish and measure
@@ -79,9 +83,9 @@ The strongest evidence for Alpha's value would be a reproducible mathematical re
 
 | System | Core responsibility | Main outputs |
 |---|---|---|
-| Apollo | Solve tasks; own the inference harness, running data, workflow configurations, action policies, and native target bindings | Answers, actions, sessions, raw trajectories, execution observations, loadable Apollo configurations |
-| Diana | Own public training/test dataset interfaces, concrete benchmarks and their configurations/evaluation entry points, and evaluation/measurement protocols and required data | Authorized dataset views/manifests, benchmark runs, scores, measurements, coverage, reports, protected evaluation evidence |
-| Hebe | Diagnose results and adaptively choose improvement actions; own campaign configurations and required data | Candidate versions, campaign history, job requests, selection and promotion decisions |
+| Apollo | Advance research tasks and projects; own the inference harness, running data, workflow configurations, action policies, and native target bindings | Answers, actions, research artifacts, recoverable sessions, raw trajectories, execution observations, loadable Apollo configurations |
+| Diana | Assess agent capability/efficiency/reliability, diagnose failures and bottlenecks, and verify research artifacts; own public training/test dataset interfaces, concrete benchmarks, protocols/configurations/evaluation entry points, and required data | Authorized dataset views/manifests, system profiles, diagnostic findings and hypotheses, claim-level verification reports, calibrated estimates where supported, protected evaluation evidence |
+| Hebe | Use authorized measurements and diagnostic evidence to choose and test improvement strategies under a budget; own campaign configurations and required data | Candidate versions, campaign history, job requests, measured tradeoffs, selection and promotion decisions, including a decision not to change |
 | Core | Implement shared environment/tool/memory and workflow/runtime mechanisms; execute specified jobs and test these capabilities independently | Neutral APIs and artifact IO, reusable mechanisms, job receipts, conformance and performance evidence |
 
 Ownership follows the decision being made, not whether code calls a model, uses a tool, contains a loop, or has `score` in its name. All three applications may call Core generation, tools, and workflow services directly.
@@ -126,6 +130,22 @@ Core's CLI discovers installed providers through declared plugin entry points. I
 A recipe identifies the target and baseline, mutable surfaces, data, method/objective, evaluation provider when needed, budget, and execution profile. Common status/log/cancel operations delegate to the owner; resume is offered only where recovery is implemented. Long sessions require bounded concurrency, persisted state, cancellation, and recovery of uncertain side effects, not just an async wrapper.
 
 The distinction between `optimize` and `improve` is who controls the experiment: a fixed optimization recipe can contain iterations, search, and candidate comparison. Hebe is needed when an outer campaign diagnoses results and chooses or changes methods, jobs, or resource allocation. Both paths call the same Core job runner and target binding. Training rewards may come from an environment, a user-supplied function, or Diana; formal Diana evaluation is optional for a standalone user job and required by campaigns that claim independent promotion evidence.
+
+### 1.8 One-to-three-year direction and independent use
+
+Build one research workbench around projects, tasks, experiments, evidence, and versions. Apollo is the daily execution partner; Diana makes system behavior and research outputs inspectable; Hebe improves reusable system behavior; Core supplies independently tested mechanisms. Repository boundaries do not require four user-facing products or four always-running services. Explicit Python APIs, CLI entry points, and versioned artifacts may connect local components; isolated workers or remote services are optional deployment choices.
+
+Apollo's scientific exploration can include repeated experiments, counterexample search, code changes, and user-requested training. A loop or a persistent change alone does not imply Hebe ownership. Fixed user recipes use the same target/job bindings directly; Hebe adds adaptive selection of methods, candidates, and resource allocation across a campaign. Apollo repairs a current task's artifact, Diana verifies its claims, and Hebe can investigate recurring failures to improve future tasks.
+
+The improvement loop may span tasks and versions. Apollo can finish without Diana or Hebe; Diana can assess saved evidence asynchronously or evaluate an external agent without Apollo; Hebe starts a budgeted campaign when evidence and expected benefit justify it. It need not run on every inference request. Core tests remain independent of all applications. Preserve the chain from task/input and loaded version through execution artifacts, measurements, candidate changes, independent acceptance, and actual subsequent activation.
+
+| Planning horizon | Product maturity sought | Evidence required |
+|---|---|---|
+| First year | Reliably complete one flagship research workflow on a declared personal-device budget, then extend to the other domains | Recoverable execution, reproducible outputs, domain-appropriate verification, and a small number of independently validated improvements actually loaded by Apollo |
+| Second year | Support sustained research projects and reusable gains across tasks | Projects continue across days/weeks; versioned workflows and artifacts remain usable; Diana identifies regressions; Hebe reports gains, regressions, optimization cost, and realized reuse benefit |
+| Third year | Enable external tools, environments, agents, and improvement methods to integrate through stable contracts | Other users can reproduce shared workflows and improvements from versioned inputs/protocols/evidence without requiring private user data or all four applications |
+
+These are planning horizons with acceptance gates, not delivery guarantees or claims of autonomous scientific discovery. Prioritize Apollo's daily usefulness and Diana's evidence quality; grow Hebe from a few demonstrated improvements. Improving Diana or Hebe itself requires a fixed reference and independent outer assessment. Measure verified research outcomes, human correction effort, total cost, and reproducibility per domain; model size, tool count, and collected trajectory volume alone do not establish value.
 
 ## 2. Migration inventory grounded in current code
 
@@ -207,7 +227,7 @@ Workflow configurations, prompts, task recipes, and application-specific require
 | Application | Workflow semantics retained by the application |
 |---|---|
 | Apollo | Problem solving, planning, verifier feedback, tool choice, session/branch orchestration |
-| Diana | Dataset evaluation and trajectory measurement: evidence validation, extraction, deterministic checks, model judges/tool calls, validity/coverage aggregation, versioned reports |
+| Diana | Dataset/system evaluation, trajectory diagnosis, and artifact verification: evidence validation, deterministic checks, model judges/tool calls, controlled comparisons, claim coverage, calibrated uncertainty where supported, versioned reports |
 | Hebe | Campaign diagnosis, method selection, job scheduling, candidate history, independent evaluation, selection/promotion |
 
 For example, Diana can run `immutable trajectory -> validate evidence -> extract features -> checks/model judges/tools -> classify validity -> aggregate -> measurement report` using Core directly. It does not need Apollo to call a model or tool. Preserve the distinction between primary scores, observational metrics, and analysis measurements; an observational metric must not silently alter the primary score. Rescoring creates a new identity-linked result over saved evidence.
@@ -235,6 +255,52 @@ Diana organizes the benchmark, invokes Apollo or another subject through an adap
 The shared `alpha eval` command is a thin dispatcher to Diana-owned evaluation entry points. It does not put benchmark registration or protocols in Core. Existing Apollo benchmark commands may temporarily forward to an explicitly installed Diana integration under an agreed compatibility plan; they must not retain a second benchmark implementation or introduce a Diana dependency into Apollo's base inference. Upstream benchmark packages remain upstream, with their Alpha integration and protocol/version binding owned by Diana.
 
 Core retains its own unit and conformance tests; internal performance-regression tests and fixtures live under `tests/performance/`. These validate Core mechanisms independently; they do not own concrete research benchmark definitions or formal benchmark evaluation. Migrate benchmark code, configurations, callers, documentation, and compatibility tests as one reviewable unit, preserving fixed-evidence behavior before removing the old implementation.
+
+### 3.9 Comprehensive system assessment and diagnosis
+
+Diana has two assessment paths: agent-system evaluation/diagnosis and research-artifact verification (section 3.10). They share evaluation execution, authorized evidence storage, and reporting mechanisms while retaining purpose-specific protocols. Comprehensive assessment means an explicit coverage profile, not a universal total score or a promise to test every capability.
+
+| System dimension | Evidence to report |
+|---|---|
+| Capability and quality | Domain/task coverage, task completion, constraints, tool use, planning, long-horizon behavior, and outcome validity |
+| Reliability | Repeated-run variation, failure types, cancellation, recovery after interruption, and behavior under tool/backend errors |
+| Efficiency | End-to-end task time, model/tool/environment time, latency and throughput under declared concurrency, peak resources, token use, human correction effort, and total cost |
+| Trustworthiness | Unsupported/incorrect claims, evidence coverage, appropriate abstention, and confidence calibration on the populations where it has been validated |
+
+Bind comparisons to task distributions, model/configuration identities, hardware/backends, quality thresholds, budgets, and available evidence. Preserve unknown usage and incomplete trajectories as unknown/incomplete. Distinguish cold/warm measurements and instrumentation overhead where material; faster execution with changed quality or workload is a tradeoff to report, not an equivalent-work efficiency gain.
+
+Diagnosis separates **observed symptoms**, **candidate explanations**, and **causes supported by controlled interventions**. Diana may use trace replay, ablations, controlled probes, tools, and model-assisted analysis to investigate a failure. Each finding includes evidence references, conditions, alternative explanations, uncertainty, and the scope actually tested. Model-generated explanations alone do not establish causality.
+
+Diana exposes authorized diagnostic findings to users and Hebe. Hebe turns them into improvement hypotheses, chooses interventions and budgets, and requests new measurements; a plausible diagnosis does not establish that a proposed fix will work. Development feedback and protected acceptance evidence remain separate. Repeatedly optimizing against final acceptance answers invalidates their independence; use authorized feedback projections and fixed held-out protocols. Reuse existing analysis and diagnosis APIs rather than building a competing evaluation engine.
+
+### 3.10 Research-artifact verification and confidence
+
+Diana owns objective, evidence-based assessment of versioned proofs, code, datasets/analyses, trained models, figures, experiment reports, and other supported research artifacts. Assess explicit claims under a declared protocol; do not interpret a generic approval as proof of scientific truth. Apollo retains its own produced artifacts and authorized exports; externally supplied artifacts retain their original owner and can be verified without Apollo. Diana owns its verification protocols, required reference data, evidence snapshots, and reports.
+
+An artifact verification workflow should:
+
+1. Freeze the artifact/content identity, inputs, relevant code/data/environment versions, and evaluation scope.
+2. Extract explicit claims and assumptions. Preserve the original statement and any user-approved scope so the verifier cannot silently replace a difficult claim with an easier one.
+3. Select checks, acceptance conditions, and a resource/time budget appropriate to the artifact and domain.
+4. Run checks such as execution/tests, citation/source verification, recomputation, independent reproduction or implementation, formal checking, counterexample search, and sensitivity analysis.
+5. Report supporting and contradicting evidence, unresolved assumptions, coverage gaps, failures, and uncertainty per claim.
+6. Return actionable findings to Apollo for revision, then verify the revised artifact as a new version.
+
+Models may help propose checks and find flaws. Repeated model agreement is not automatically independent evidence; spending more compute does not itself establish confidence. Preserve the domain distinctions in section 1.2, including formalization fidelity, computational versus experimental biology evidence, and simulation versus real-world robotics evidence.
+
+| Report field | Required semantics |
+|---|---|
+| Claim outcome | Supported under stated conditions, contradicted, insufficient evidence, or not checked; distinguish verifier execution failure from an artifact defect |
+| Coverage | Claims, assumptions, inputs, environments, and checks covered or omitted; show budget-limited and unsupported checks explicitly |
+| Evidence strength | Sources, reproducibility, independence/correlated failure risks, checker identity, and known limitations; qualitative labels require defined criteria |
+| Statistical uncertainty | Identify the estimated quantity, sampling procedure, and interval assumptions; an experimental interval is not automatically the probability that a scientific claim is true |
+| Calibrated confidence, when available | Define the correctness event and target population; record evaluator/calibrator version, independent labeled calibration/validation evidence, sample support, and demonstrated reliability. Unsupported or shifted populations remain uncalibrated |
+
+Do not present a judge's self-reported number as the artifact's probability of correctness. The calibration objective is agreement between predicted probabilities and observed correctness in an applicable population ([Guo et al., 2017](https://proceedings.mlr.press/v70/guo17a.html)); it does not by itself supply a calibrated probability for an arbitrary research claim. When the required evidence is absent, report that numeric confidence is unavailable and explain the evidence-based conclusion. Budget or verification depth must not mechanically determine a confidence score.
+
+Quick checks and deeper review are selectable, budgeted workflows. Important artifacts may justify extensive reproduction and adversarial checking; interruption or exhausted resources must retain partial evidence rather than becoming a pass. Bind every report and displayed verification status to the artifact digest, scope, evaluator/protocol versions, and relevant source/environment identities. Editing an artifact invalidates its current-version verification status until reassessed; historical reports remain readable.
+
+Apollo can request this optional Diana capability, repair findings, and accurately present supported claims and unresolved parts. The GUI must distinguish Apollo's own assertions from Diana's recorded verification and show pending, partial, stale, and unavailable states. Apollo-only use remains available and must not display a Diana verification badge without a matching report. Formal assessment of Diana's own verification accuracy uses independently established reference cases and an evaluator outside the candidate's mutable scope.
 
 ## 4. Dataset interfaces, running data, and application data
 
@@ -289,6 +355,8 @@ Diana:
   benchmarks: register / resolve benchmark interfaces, implementations, and protocols
   evaluate(subject_adapter, benchmark_spec, dataset_ref) -> evaluation_report
   analyze(execution_evidence, measurement_spec) -> measurement_report
+  diagnose(evidence_refs, diagnostic_spec) -> diagnostic_report
+  verify(artifact_ref, claim_spec, verification_spec) -> verification_report
   collect_training(sampling_plan, policy_context) -> training_batch_envelope
 
 Hebe:
@@ -331,6 +399,8 @@ The optional data/job integration calls Diana's dataset API or consumes an earli
 
 A target binding belongs with the target or its plugin, not in a Core branch for each application. It describes supported mutable surfaces, snapshots a baseline, validates and materializes a candidate, and reports the identity actually loaded. A separate evaluator port invokes Diana or an explicitly configured development feedback provider. These are purpose-specific capabilities, not a requirement that every component implement a universal Agent API.
 
+Diagnostic and verification reports are Diana-owned contracts. They reference immutable evidence and preserve the distinctions in sections 3.9/3.10; Core supplies neutral references and execution mechanisms, not a universal scientific confidence type. Hebe receives authorized findings and can request follow-up experiments without access to protected final-acceptance answers. Proposed `diagnose`/`verify` interfaces may be exposed as compatible extensions of existing Diana APIs; this RFC does not add runnable commands.
+
 ## 6. Input and evidence exchange
 
 1. Diana holds the complete benchmark task and protected targets, and explicitly constructs a public task projection.
@@ -338,6 +408,8 @@ A target binding belongs with the target or its plugin, not in a Core branch for
 3. Diana associates the evidence with private targets and produces a report containing validity, coverage, and implementation identity.
 4. Hebe's integration layer projects authorized feedback and selects the next candidate or training data. Final evaluation information must not flow back into training without permission.
 5. Hebe produces a new version and Diana evaluates it under a fixed comparison protocol. Hebe records the promotion decision; Apollo explicitly loads the selected new version. The next run reports the actual loaded code/config/model identity, closing the experimental loop. Selection does not imply deployment or an automatic merge to main.
+
+For user-requested artifact verification, Apollo exports the specific artifact and authorized evidence, Diana returns a claim-level report, and Apollo can revise its output before delivery. This feedback path needs no Hebe. System measurements can accumulate across completed tasks before Hebe begins a separate campaign; asynchronous use must retain identity, access, and budget controls and must not bind normal inference latency to background optimization.
 
 Apollo should not receive the complete BenchmarkTask and rely on a promise not to read ground_truth. Public projections require a field allowlist; files, directory mounts, and access credentials must also be isolated. Replacing an object with a DTO does not by itself prove access isolation.
 
@@ -347,12 +419,12 @@ Preserve the existing separation between protected promotion tasks and training/
 
 ### 7.1 One workbench with optional business modules
 
-Provide one unified GUI organized around projects, tasks, research evidence, and artifacts. The three applications own business UI modules, not three mandatory standalone GUI products:
+Provide one unified GUI organized around projects, tasks, experiments, research evidence, artifacts, and versions. Run, Evaluate, and Improve are actions/modules within that shared project context. The three applications own business UI modules, not three mandatory standalone GUI products:
 
 | Workbench module | Owner | Behavior |
 |---|---|---|
 | Run | Apollo | Chat/task execution, sessions, concurrent branches, tool permissions, and candidate/model loading |
-| Evaluate | Diana | Dataset evaluation, saved-trajectory measurement, comparisons, coverage, and reports |
+| Evaluate | Diana | Dataset/system evaluation, capability and efficiency profiles, diagnosis, artifact verification, claim coverage/uncertainty, and reports |
 | Improve | Hebe | Improvement targets, campaign budgets, candidate history, experiments, and promotion decisions |
 
 An Apollo-only installation opens a useful Run workspace without installing or starting Diana or Hebe. Evaluate and Improve become available when their components are explicitly installed or connected. Fixed training/optimization jobs remain accessible through the Apollo target/job UI without enabling Hebe; the Improve module represents adaptive campaigns. Domain views supply math, biology, and robotics context within the same project, not separate products.
@@ -381,7 +453,7 @@ AlphaApollo/
     data/                    # Apollo task/domain data and memory-content bindings
     inputs/                  # public task projections and domain conversion
     targets/                 # validate/materialize/load Apollo model or harness
-    integrations/            # provider/rollout and optional Diana dataset/job bindings
+    integrations/            # provider/rollout, optional Diana data/verification bindings
   interfaces/                # optional interface distribution, not base inference
     api/                     # Apollo service routes and business client bindings
     web/                     # Run module, including fixed job controls
@@ -397,7 +469,7 @@ AlphaDiana/
   alphadiana/
     api.py                   # existing evaluation API, evolved compatibly
     engine/                  # evaluation scheduling, validity, lifecycle policy
-    workflows/               # dataset evaluation and trajectory measurement
+    workflows/               # system evaluation, diagnosis, artifact verification
     datasets/                # lightweight public training/test interfaces and SDK
       catalog/               # source revisions, membership, and split definitions
       providers/             # source-specific loaders, including Hugging Face
@@ -408,6 +480,8 @@ AlphaDiana/
     harness/                 # subject adapters: Apollo, Pi, other agents
     scorer/                  # correctness and judge implementations
     measurement/             # domain measurement workflows and contracts
+    diagnostics/             # symptoms, evidence, controlled probes, hypotheses
+    verification/            # artifact claims, protocols, coverage, confidence policy
     analysis/                # reducers, coverage, statistics, reports
     results/                 # persistence and identity-linked rescoring
     training/                # controlled sampling/capture when Diana is used
@@ -415,8 +489,8 @@ AlphaDiana/
   interfaces/
     api/                     # Diana benchmark/evaluation entry points and clients
     cli/                     # Diana-owned evaluation commands; alpha eval dispatches here
-    web/                     # Evaluate module and domain result views
-  recipes/                   # dataset preparation, concrete benchmark runs, measurement
+    web/                     # profiles, diagnostic evidence, version-bound claim reports
+  recipes/                   # datasets, benchmarks, diagnostics, artifact verification
   config/benchmarks/         # benchmark configurations migrated from Apollo
   config/workflows/          # Diana-owned workflow configurations and prompts
   tests/
@@ -426,7 +500,7 @@ AlphaHebe/
   pyproject.toml
   alphahebe/
     campaigns/               # adaptive outer workflows and campaign recipes
-    methods/                 # improvement-specific proposal and diagnosis
+    methods/                 # improvement hypotheses and methods using Diana evidence
     control/                 # budget allocation, selection, promotion
     runs/                    # durable history, evidence references, export
     data/                    # campaign data and adaptive selection/synthesis policy
@@ -447,13 +521,13 @@ AlphaCore/
     identity/                # version/content identity and manifests
     storage/                 # generic artifact IO, integrity, caching; no dataset API
     generation/              # model invocation and optional provider adapters
-    runtime/                 # events, lifecycle, scheduling
+    runtime/                 # events, lifecycle, scheduling, hardware/resource detection
     memory/                  # scoped persistence/retrieval/context mechanisms
     tools/                   # reusable tool contracts and implementations
     workflows/               # execution primitives; no application workflow configs
     sandbox/                 # session/pool/isolation implementations
     robotics/                # simulator/backend lifecycle and typed adapters
-    jobs/                    # specified training/optimization jobs and algorithms
+    jobs/                    # specified jobs, algorithms, optional training backends
     cli/                     # thin optional-provider dispatcher
   packages/
     ui/                      # independently built/tested shared frontend components
@@ -653,15 +727,34 @@ Ship or manage only the components required by the selected profile. Domain tool
 
 Installer/update packaging, supported operating systems, model download sources, and minimum device specifications require dedicated validation. No installer, frontend package, API service, or device guarantee is implemented by this documentation PR.
 
+### 9.4 MacBook/Mac mini support and staged model training
+
+All four repositories must have an independently installable and tested Mac path; start native acceleration support with Apple Silicon. A supported profile must perform useful declared work, not just import successfully. Core runs independent mechanism/conformance tests; Apollo runs local inference and tools; Diana runs local assessment/verification; Hebe runs bounded non-training improvement experiments using authorized Diana feedback. Installing these base capabilities must not require CUDA, verl, or unrelated simulator/training dependencies. Record unsupported optional capabilities explicitly.
+
+Core supplies hardware/backend detection, available-memory probes, resource constraints, and scheduling mechanisms. Each application owns the workload configuration and policy selected from those capabilities. Select and validate the combined model/backend, quantization, context, batch/concurrency, tool/environment, and verification configuration. Budget OS/GUI headroom, weights, KV caches, concurrent jobs, simulator/tool memory, and training activations/gradients/optimizer state where applicable. Total installed RAM alone is insufficient; record chip/backend support, actual peak usage, memory pressure, and measured latency as well.
+
+Low-memory profiles can use smaller models, lower concurrency, model load/unload, queued verification, and sequential candidate evaluation. Do not require three resident model copies or simultaneous execution of all applications. Reducing verification scope must remain visible in the report and must not manufacture confidence. Publish measured profiles rather than an untested RAM-to-model lookup; each profile declares supported workloads, dependency versions, local/network requirements, and failure/cleanup behavior. Unsupported heavy simulators or algorithms remain outside that profile; any remote alternative requires an explicit user choice.
+
+Mac model training is a future Alpha integration requirement, not a statement that this documentation makes the current training chain portable. Upstream [MLX-LM](https://github.com/ml-explore/mlx-lm) already documents Apple Silicon generation and fine-tuning, including [LoRA and quantized-model fine-tuning](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/LORA.md). Evaluate a thin optional backend adapter against the same target/job contracts; retain the separately validated CUDA/verl path. Framework availability does not establish Alpha compatibility or numerical equivalence.
+
+| Stage | Work | Acceptance before claiming support |
+|---|---|---|
+| Local baseline | Four-repository operation, tests/debugging, and configuration/workflow improvement without training | Independent installs and Core tests, declared local model/tool/verification tasks, bounded Hebe candidate evaluation, actual provenance, no mandatory remote model/judge |
+| Initial Mac training | Fixed small-model SFT/LoRA recipes with a selected compatible backend | Parameters actually update; loss/masking semantics, memory limits, cancellation, save/resume, and adapter/checkpoint identities are tested; a user can run the fixed job without Hebe |
+| Trained-candidate handoff | Apollo loads the produced candidate; Diana compares it with the baseline; Hebe may call the same job path | Validate actual loaded weights/adapter/tokenizer/template, supported conversion if needed, numerical tolerances, held-out outcomes, regressions, and training plus verification cost |
+| Additional methods | Selected preference optimization, reinforcement learning, and larger supported profiles | Per-algorithm/backend/model acceptance, including repeated sampling/update publication where required; no implied all-algorithm or all-device support |
+
+Core owns backend execution/adaptation; Apollo owns target validation and loading; Diana owns public training/test dataset interfaces and independent evaluation; Hebe owns adaptive campaign decisions. Application training recipes remain with their owners. Mac support does not require porting the full verl stack or adding every backend to one Python environment. Run platform-specific checks on actual supported hosts and validate built wheels outside editable source trees.
+
 ## 10. Migration sequence
 
 | Phase | Deliverable | Gate |
 |---|---|---|
-| B0: Boundary decisions | Record the four meeting decisions; product/domain/device/GUI scope, eight-scenario/API/schema inventory, namespace plan, and exact baselines | Name dataset, running-data, mechanism, and application-config owners; resolve remaining interfaces and bundled-Hebe/pin transition without waiting for every issue to close |
+| B0: Boundary decisions | Record ownership decisions; product/domain/GUI scope, Diana diagnostic/verification contracts, Mac profiles, eight-scenario/API/schema inventory, namespace plan, and exact baselines | Name dataset, running-data, mechanism, and application-config owners; resolve remaining interfaces and bundled-Hebe/pin transition without waiting for every issue to close |
 | B1: Execution/evaluation interface | Diana Apollo adapter, explicit public inputs, Apollo-owned running data and authorized evidence exports | Fixed-task inference behavior is unchanged; protected inputs do not leak into inference; Diana reports and Hebe history retain their own owners |
 | B2: Small end-to-end pilot | Reuse Diana #124's AIME pilot; move its benchmark interface/implementation/configuration/evaluation entry point plus loaders/scoring/reports to Diana; establish the Run/Evaluate handoff | Compare fixed evidence across valid, incorrect, invalid, failed, and missing-usage cases; one benchmark owner after cutover, with explicit compatibility forwarding only. This pilot does not establish general research or GUI acceptance |
 | B3: Remaining benchmark, dataset, and measurement ownership | Migrate Apollo's remaining concrete benchmarks, configs, and evaluation entry points to Diana; migrate public training/test interfaces and Hebe judge measurement per component; add bounded domain workflows/views | One Diana owner per benchmark; preserve protocol/source identities, protected splits, and domain evidence; dataset access remains independent of evaluator services; accept modules independently |
-| B4: Independently usable Core | Extract environment/tool/memory and workflow/runtime mechanisms, UI/client primitives, local resource profiles, and independent packaging/tests | No application dependencies, dataset catalog, or application workflow/data relocation into Core; conformance, isolation, and local-profile checks pass. Coordinate memory/context with Apollo #611 |
+| B4: Independently usable Core | Extract environment/tool/memory and workflow/runtime mechanisms, UI/client primitives, measured Mac/local resource profiles, and independent packaging/tests | No application dependencies, dataset catalog, or application workflow/data relocation into Core; conformance, isolation, and profile-specific local checks pass. Coordinate memory/context with Apollo #611 |
 | B5: Fixed jobs and Apollo loop | Core jobs + Apollo target binding + Diana dataset interface or authorized input exports; optional Improve module; Hebe invokes the same jobs under explicit budgets | Fixed train/optimize works without Hebe or mandatory evaluation; numerical/publication checks and selected-version loading pass; held-out tasks show improvement/regressions and cost |
 | B6: Additional targets and efficiency | Diana/Core/Hebe/external targets, reproducible efficiency campaigns, and broader supported research/device profiles | Demonstrate scenarios 5–8 with fixed reference evaluation, actual candidate identity, explicit activation, and quality-constrained resource measurements |
 
@@ -671,7 +764,32 @@ Core packaging, identity inventory, independent tests, and sibling development s
 
 B5 must at least verify that SFT updates weights and that Diana can reload the checkpoint; GRPO performs at least two sampling/update rounds and uses the new publication; and numerical tolerances for tensors/logprobs/advantages on fixed inputs are declared in advance. Cover complete groups, masks, tokenizer/template identity, baseline invariance, and failure cleanup. Internal training diagnostics do not replace Diana's independent promotion evaluation.
 
+Apply these numerical gates to declared backend/algorithm combinations; staged Mac SFT/LoRA support does not imply Mac GRPO support. The Mac handoff additionally verifies Apollo's actual loading of the produced weights/adapter and Diana's independent comparison through the target binding. Record unsupported combinations instead of treating a successful job on another backend as portability evidence.
+
 Complete necessary fixes independently. Review relocation, scoring-rule changes, and version upgrades separately. A migration can use a one-time comparison on fixed evidence, but should not maintain two authoritative evaluators indefinitely. Prefer existing execution evidence for comparing old and new scoring so model randomness does not obscure migration differences.
+
+### 10.1 Immediate priority: 2026-10-30 through Friday, 2026-11-13
+
+The user-set two-week priority is **refactoring across all four repositories, testing/debugging, and Mac adaptation**. The window is October 30 through November 13 in Asia/Hong_Kong time, with full working weeks November 2–6 and November 9–13. Plan small accepted slices of B0–B5; this is not a deadline for all B0–B6 work, all eight scenarios, or the complete long-term product.
+
+Start with Diana as the first Core consumer and bring Apollo in promptly as the second real consumer. In parallel, move the selected complete benchmark slice from Apollo to Diana. Hebe can prepare contract and provenance changes immediately and adopt the validated interfaces as they stabilize. Do not wait for every unrelated issue/PR to close, and do not move Diana's entire engine, benchmark/task types, or result semantics into Core.
+
+| Window | Priority work | Reviewable output |
+|---|---|---|
+| October 30 preparation | Select exact component revisions, owners, relevant active PRs, supported Mac workload(s), and behavior baselines | Scoped child-task plan and compatibility matrix; baseline checks distinguish existing failures from migration regressions |
+| November 2–6 | Establish the minimal independently tested Core package and sibling editable/clean-wheel workflow; extract one genuinely shared mechanism with Diana; prepare Apollo adoption and the Diana #124 AIME handoff in parallel | One preserved-behavior Core/Diana slice, Apollo integration evidence as available, explicit public inputs/evidence contracts, first local install/smoke results for each repository |
+| November 9–13 | Complete the selected Apollo/Diana migration and second Core consumer; integrate Hebe's bounded non-training path; prioritize regression fixes, provenance, cleanup/recovery, and real Mac acceptance | Reviewed scoped changes across the four repositories, fixed-evidence benchmark parity, a bounded integrated local demonstration, supported-profile documentation, and unresolved blockers with owners/next checks |
+
+Repository responsibilities for this window:
+
+- **Core:** minimal packaging/API, independent tests, one shared environment/tool/runtime mechanism with demonstrated reuse, Mac-compatible dependency boundaries, and resource/identity contracts.
+- **Diana:** first Core adoption, sole ownership of the selected migrated benchmark, preserved scoring/coverage/failure semantics, and local evaluation/diagnostic checks. Define the claim/report contracts for deeper verification without promising a complete artifact-verification engine in this window.
+- **Apollo:** second Core adoption, a clean public execution seam, benchmark migration/compatibility forwarding, and local inference/tool/recovery checks. Resolve the bundled `alphahebe` ownership before co-installation or retain explicit isolated environments while that transition is incomplete.
+- **Hebe:** adapt target/Diana/Core contracts and source/import provenance without bypassing safeguards; verify the selected candidate is actually used in a bounded non-training campaign. Use one authoritative Hebe distribution in a co-installed profile.
+
+Testing and debugging are deliverables throughout both weeks, not a final-day activity. For the selected slices, record targeted unit/contract checks, fixed-evidence parity, failure/timeout/cancellation/cleanup cases, real imports and package resources in editable and clean-wheel environments, and a small actual local workflow. Freeze the compared code/config/data/backend versions; use a synthetic or recorded fixture to isolate a contract regression, then run the declared real-workload acceptance. A smoke run is not proof of scientific quality or broad platform coverage.
+
+By November 13, review each scoped deliverable against its recorded evidence and publish passed, failed, unsupported, and not-run checks separately. A component with unresolved blocking checks remains incomplete rather than being declared supported to meet the date. Keep the complete GUI, all-domain benchmark migration, exhaustive artifact verification, and general Mac model training on their staged plans. A small training feasibility probe may proceed if resourced, but it must not displace the three stated priorities or block the initial non-training local loop.
 
 ## 11. Independent Core validation, acceptance, and rollback
 
@@ -728,6 +846,18 @@ These are future acceptance requirements, not results claimed by this RFC:
 - Compare task acceptance rate, reproducibility, human interventions, end-to-end time, peak resources, and total cost under fixed device/model/budget conditions. Report quality and efficiency together rather than using model size, context length, concurrency, or tool count as proxies for success.
 - Improvement campaigns preserve held-out tasks/protocols, account for optimization cost as well as later execution savings, expose regressions, and support selecting a prior validated version. Personal-device defaults do not assume continuous background training.
 
+### 11.4 Diagnostic, verification, and Mac acceptance
+
+These gates extend the proposed architecture; no gate is completed by publishing this document.
+
+- Diana produces system profiles with declared task coverage, quality/reliability/efficiency conditions, missing evidence, and source/resource identity. Diagnostic reports distinguish observations, hypotheses, and intervention-supported findings; controlled cases test that unsupported causal assertions are not presented as established findings.
+- Artifact verification exercises supported, contradicted, incomplete, unchecked, and verifier-failure cases against independent references. Reports preserve claim/assumption scope, checks, evidence, resource expenditure, and unverified portions. Changed artifact or relevant protocol/source identity triggers reassessment rather than inheriting a current verification badge.
+- Numeric confidence has a defined correctness event/population and independent calibration/validation evidence; report false acceptance, missed defects, coverage/abstention, and calibration limitations. When evidence is insufficient or outside the validated scope, probability is unavailable. Test that additional judge votes or verification budget alone cannot create a verified status or probability.
+- Apollo and the workbench expose the actual Diana report, unresolved claims, pending/partial/stale states, and accurate delivery language. A bounded Apollo revision/verification flow works without Hebe; Hebe receives authorized diagnostic findings as hypotheses and cannot consume protected final-acceptance answers to optimize its candidate.
+- Each repository has independently validated Mac installation, applicable tests, and a declared useful local path; Core's suite needs no application. Test real package/resource origins outside editable checkouts, resource limits, failures, cancellation, cleanup, and declared recovery. Publish measured chip/OS/backend/model/workload/memory profiles, explicit unsupported combinations, and no mandatory remote inference/judge for the local baseline.
+- Mac training acceptance follows section 9.4: actual updates, saved/reloaded candidate identity, supported numerical semantics, resource/recovery checks, independent pre/post outcomes and costs. Additional algorithms and device profiles are accepted separately; no CUDA/verl or upstream feature claim substitutes for these tests.
+- Review the November 13 milestone against the scoped four-repository changes and actual test/debug/Mac evidence in section 10.1. Record incomplete checks, responsible follow-up, and deferred work; do not mark the full migration or long-term product complete because the time window ends.
+
 ## 12. Roles of the document and tracking issue
 
 Use both:
@@ -744,14 +874,15 @@ Section 14 lists existing related work and its relationship to this proposal. Th
 
 ## 13. Decisions still to confirm
 
-The slogan, initial personal-research focus, three domains, open-model-first/local direction, and unified workbench guide this proposal. The four ownership decisions recorded from the 2026-10-29 afternoon discussion govern this revision: Diana's public dataset interfaces, Apollo's running data, Core's environment/tool/memory mechanisms, and application-owned workflow configurations and required data. The benchmark clarification in section 3.8 also establishes Diana as the owner of concrete benchmark interfaces, implementations, configurations, and evaluation entry points, including their migration from Apollo. These decisions do not mark the whole RFC Accepted or any implementation gate complete. The remaining technical decisions include:
+The slogan, initial personal-research focus, three domains, open-model-first/local direction, and unified workbench guide this proposal. The four ownership decisions recorded from the 2026-10-29 afternoon discussion govern this revision: Diana's public dataset interfaces, Apollo's running data, Core's environment/tool/memory mechanisms, and application-owned workflow configurations and required data. The benchmark clarification in section 3.8 also establishes Diana as the owner of concrete benchmark interfaces, implementations, configurations, and evaluation entry points, including their migration from Apollo. The October 30 discussion adds Diana system diagnosis/artifact verification, calibrated uncertainty where supported, first-class Mac operation and staged training, and the near-term priorities through November 13. These decisions do not mark the whole RFC Accepted or any implementation gate complete. The remaining technical decisions include:
 
 1. Whether to accept this definition of pure inference: retain online public verification and test-time search; move formal evaluation to Diana; expose fixed training/optimization through Core with Apollo bindings and adaptive campaigns through Hebe.
 2. Align with the small initial AIME deliverable already proposed in Diana #124 and confirm exact tasks and execution baselines. Do not start a duplicate pilot or assume the existing implementations are equivalent.
 3. Whether the public APIs/CLIs selected for cutover may introduce breaking changes, and what compatibility period is required. Relocation must not silently remove entry points.
 4. Which exact commits/environments and namespace/pin transition form the migration baseline. A combination of current main branches is not automatically a supported run combination.
-5. Exact dataset SDK/export schemas, plugin/recipe/API and frontend module naming, first optional backends, performance workloads/tolerances, and maintainers and child issues for each component. This document does not preassign people or deadlines.
-6. The first bounded research workflow per domain, minimum tested device/OS profiles, installer/update packaging, and GUI/API compatibility and accessibility gates. Keep these measurable; do not infer device support or research capability from the slogan.
+5. Exact dataset SDK/export and diagnostic/verification report schemas, plugin/recipe/API and frontend module naming, first optional backends, performance workloads/tolerances, and maintainers/child issues for each component. The user-set November 13 priority window is recorded; individual assignments and detailed delivery commitments still require coordination.
+6. The first bounded research workflow per domain, measured Mac/device/OS profiles, initial training backend/model/algorithm, installer/update packaging, and GUI/API compatibility and accessibility gates. Keep these measurable; do not infer device support or research capability from the slogan.
+7. Verification protocols, independent reference cases, confidence-calibration populations/methods, acceptable false-acceptance and coverage criteria, and resource budgets per supported artifact class. Do not freeze a universal confidence scale before obtaining validation evidence.
 
 ## 14. Related work and coordination
 
@@ -773,6 +904,18 @@ The following statuses are a snapshot refreshed on 2026-10-29 and must be rechec
 | [Hebe PR #43: Native GRPO numerical and routing evidence](https://github.com/tmlr-group/AlphaHebe/pull/43) | Merged | Training adapter extraction must preserve its defined support scope, publication checks, and numerical acceptance requirements. |
 
 Hebe #11/#14 currently permit an evaluator-owned implementation to live as a Diana plugin distributed within Hebe. Physically moving formal evaluation logic into Diana is therefore a new ownership decision proposed by this RFC, not a claim that the current implementation violates the original requirements. Preserve existing workflows and acceptance criteria until the decision is accepted and migration is complete.
+
+Additional coordination refreshed on **2026-10-30**: searched open and closed issues/PRs across the three repositories for `Mac`, Diana `diagnosis`, and issues for `artifact confidence` (no match for the latter query). The entries below were read for scope/status; their reported tests were not rerun in this documentation update. Earlier entries above remain the October 29 snapshot.
+
+| Existing work | Refreshed status | Coordination |
+|---|---|---|
+| [Apollo PR #629: Mac local inference foundation](https://github.com/tmlr-group/AlphaApollo/pull/629) | Draft/Open | Reuse lightweight installation, diagnostics, import-origin checks, and clean-wheel validation rather than creating a parallel setup path. |
+| [Apollo PR #630: Bounded local model profiles](https://github.com/tmlr-group/AlphaApollo/pull/630) | Draft/Open, stacked on #629 | Reuse configuration/provenance/resource-profile work. Its bounded local developer experiment is not acceptance of the four-system migration or all Mac workloads. |
+| [Diana PR #89: Source-checked offline diagnosis](https://github.com/tmlr-group/AlphaDiana/pull/89) | Draft/Open, stacked on #82 | Reuse source-bound evidence, diagnostic hypotheses, review semantics, and lifecycle behavior; it does not establish general artifact-verification accuracy or calibrated confidence. |
+| [Diana #96: Composable execution and analysis APIs](https://github.com/tmlr-group/AlphaDiana/issues/96) | Closed | Preserve the execution/analysis separation and associated API work; a closed tracker is not proof that every live-provider or semantic-judge check is complete. |
+| [Diana PR #130: Native EvoX task evaluation migration](https://github.com/tmlr-group/AlphaDiana/pull/130) | Merged | Reuse the established benchmark/runtime boundary and explicit invalid-evaluation semantics. Hebe consumer cutover and broader Apollo/Core migration remain separate. |
+
+Search also found the open Apollo workbench PRs #631–#638. Coordinate overlapping interface/state work before editing those modules; the two-week refactor/testing/Mac priority does not create a second workbench implementation or require the entire UI stack to merge first.
 
 ## 15. Code evidence and baselines
 
