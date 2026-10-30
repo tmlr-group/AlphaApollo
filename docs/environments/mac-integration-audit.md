@@ -101,7 +101,7 @@ unknown; do not replay uncertain writes. No native-memory limit is claimed.
 The observed tiny-model search, filtered-CSV, authorized-edit/test and actual
 denial failures are a separate task-24 capability gap. A model's claim that tests
 passed does not override missing operations, unchanged file hashes, or a failed
-receipt. No larger/hosted model was substituted.
+receipt. No larger or hosted model was substituted in that initial 0.5B campaign.
 
 ## Reproduction and evidence boundaries
 
@@ -504,7 +504,7 @@ and dirty state, rather than rewriting them to one convenient candidate.
 | 03: import/distribution origins and optional siblings | Doctor import-origin report and package checker | **Verified H/D/W for available packages.** Apollo owns bundled `alphahebe`; standalone Diana/Hebe/Core unavailable. Four-repository compatibility is explicitly untested. |
 | 04: explicit offline fast command, nonzero constituent failure, runtime | `scripts/check_dev.py`; installation test injects exit 7; CLI/resources/fake workflow and focused contracts | **Verified D.** Fast suite is separate from live inference and unavailable optional stacks. |
 | 05: wheel independent of checkout, resources, CLI, fake and real execution | `scripts/check_wheel.py`, `check_package.py`, setuptools package data | **Verified W.** Real 0.5B inference and later explicit 4B edit/test journeys are separately identified; installed origins and archive bytes were checked. |
-| 06: real 0.5B single/20-input batch, production adapter, truthful evidence | `workflows/run.py`, OpenAI-compatible adapter, local examples | **Verified H/L/W.** Historical 20/20 nonempty completed inputs, 18 exact answers; two model errors retained. Fresh browser and wheel requests reuse the same verified artifact. |
+| 06: real 0.5B single/20-input batch, production adapter, truthful evidence | `workflows/run.py`, OpenAI-compatible adapter, local examples | **Verified H/L/W.** Historical 20/20 nonempty completed inputs, 18 exact answers; two model errors retained. Initial audit browser/wheel requests reuse that verified 0.5B artifact; approved Qwen3 follow-up evidence is separate. |
 | 07: selectable local profile, effective overrides, fail-fast validation, no remote fallback | `common/generation/local.py`, runtime configuration, local YAML; invalid-option and profile tests | **Verified D/L/W.** Original model retained; explicitly approved 4B opt-in overlay uses the same backend and admission contracts. F07 restores the scoped-tool catalog without expanding grants. |
 | 08: transport/model/timeout/option/output/accounting diagnostics | Doctor probe and adapter/profile tests | **Verified H/D/L.** Wrong alias and timeout were exercised in prior live evidence; empty output and missing usage use controlled doubles. Fresh unavailable endpoint and recovery are separately labeled. |
 | 09: configuration, software, artifact/template/backend/hardware identity | `workflows/local.py`, adapter metadata; identity tests including nested installed origin | **Verified D/L/W.** F08 rejects enclosing non-Apollo Git attribution. Verified file checksum and server-reported template remain distinct from unavailable loaded-weight attestation. |
