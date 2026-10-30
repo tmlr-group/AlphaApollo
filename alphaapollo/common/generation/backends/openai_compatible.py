@@ -359,7 +359,7 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             documents=body.get("documents"), reasoning_effort=body.get("reasoning_effort")
         )
         payload["chat_template_kwargs"] = template
-        counted = self._client.post(self._tokenize_url, cast_to=dict, body=payload)
+        counted = self._client.post(self._tokenize_url, cast_to=dict[str, Any], body=payload)
         count = counted.get("count")
         server_limit = counted.get("max_model_len")
         if type(count) is not int or count < 1:
