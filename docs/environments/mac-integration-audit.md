@@ -301,6 +301,34 @@ or server-side compute cancellation was measured.
 
 ## Delivery and remaining gate
 
+### Follow-up: shared grounding instructions
+
+A subsequent completion attempt found F12: `conversation.yaml` replaced the
+read-only system prompt, silently dropping its search-then-read instruction and
+promoting earlier assistant replies to factual authority. It now inherits the
+same grounding prompt as a first turn. Reuse is limited to observed successful
+tool results; assistant assertions remain unverified. The existing fake-provider
+integration check now exercises both recipes and verifies the effective prompt
+at the actual generation boundary. The scoped example also explicitly waits for
+each tool result and uses a goal-oriented question rather than repeating a tool
+sequence. Parsing, permissions, model, output budget and turn limits are unchanged.
+
+Fresh 0.5B browser attempts with these settings are retained separately in
+`alphaapollo-completion-20261030`. A guided two-message search/read conversation
+passed with genuine calls and the generated token. The single-request search
+still answered prematurely. Both scoped attempts invented an edit before reading
+and were rejected before approval. A CSV follow-up read the real rows but still
+calculated `1 + 1` instead of `891 + 56 = 947`. The guided success is not a claim
+that the autonomous chain or daily research acceptance passed. Earlier audit
+measurements describe their original configuration; these new prompt
+settings must not be attributed retroactively to those runs.
+
+The focused read-only/scoped suite passed 48 tests in 2.27 seconds; the initial
+sandboxed attempt could not inspect process state, so it was rerun with that
+access. The existing fast suite passed 455 tests in 39.21 seconds overall
+(37.97 seconds pytest). These checks validate composition and execution contracts,
+not the small model's answer quality.
+
 The audit repairs the confirmed integration defects; it does **not** certify
 daily-use acceptance. Task 24's real search/read, filtered CSV and authorized
 edit/test/denial gates remain failed; task 25's daily research promise inherits

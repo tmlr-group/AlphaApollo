@@ -212,7 +212,10 @@ def test_tool_projection_does_not_join_mismatched_tools_or_leak_sensitive_fields
     assert call["status"] == "rejected" and call["error"]["code"] == "multiple_tool_calls"
 
 
-def test_fake_model_uses_real_tool_and_canonical_observation(workspace, tmp_path, monkeypatch):
+@pytest.mark.parametrize("recipe", ["readonly_stream.yaml", "conversation.yaml"])
+def test_fake_model_uses_real_tool_and_canonical_observation(
+    workspace, tmp_path, monkeypatch, recipe
+):
     from alphaapollo.common.generation.base import (
         BackendCapabilities,
         GenerationBackend,
@@ -223,12 +226,19 @@ def test_fake_model_uses_real_tool_and_canonical_observation(workspace, tmp_path
     from alphaapollo.workflows._resources import runtime
     from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
 
+    recipes = Path(__file__).parents[2] / "examples/local_inference"
+    grounding = compose_config_mapping(recipes / "readonly_stream.yaml")["workflow"]["roles"][0][
+        "system_prompt"
+    ]
+
     class Fake(GenerationBackend):
         capabilities = BackendCapabilities(False, False, True, "remote_engine")
 
         def _generate_batch(self, requests):
             result = []
             for r in requests:
+                # First turns and follow-ups must reach the same grounding rules.
+                assert r.messages[0] == {"role": "system", "content": grounding}
                 if r.messages[-1]["role"] == "tool":
                     assert r.messages[-1]["tool_call_id"] == "model-read"
                     assert "CEDAR-7351" in r.messages[-1]["content"]
@@ -248,9 +258,7 @@ def test_fake_model_uses_real_tool_and_canonical_observation(workspace, tmp_path
             return result
 
     monkeypatch.setattr(runtime, "_build_backend", lambda *a, **k: Fake())
-    raw = compose_config_mapping(
-        Path(__file__).parents[2] / "examples/local_inference/readonly_stream.yaml"
-    )
+    raw = compose_config_mapping(recipes / recipe)
     root, files = workspace
     raw["environment"]["options"].update(workspace_root=str(root), files=files)
     raw["output"]["directory"] = str(tmp_path / "run")
