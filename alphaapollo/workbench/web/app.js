@@ -236,8 +236,27 @@ function selectProfiles() {
   inputMode();
 }
 
+function activityTime(item) {
+  return Math.max(
+    0,
+    ...[
+      item.created_at,
+      item.started_at,
+      item.ended_at,
+      ...(item.events || []).map((event) => event.at),
+    ].map((value) => {
+      const time = typeof value === "string" ? Date.parse(value) : NaN;
+      return Number.isFinite(time) ? time : 0;
+    }),
+  );
+}
+
 function renderHistory() {
-  const tasks = inventory.filter((t) => t.project_id === $("project").value);
+  const tasks = inventory
+    .filter((t) => t.project_id === $("project").value)
+    .sort(
+      (a, b) => activityTime(b) - activityTime(a) || a.id.localeCompare(b.id),
+    );
   const chats = conversationList.filter(
     (c) => c.project_id === $("project").value,
   );
@@ -251,7 +270,10 @@ function renderHistory() {
         status: latest?.status || "Chat",
         active: chat.id === conversationId,
         conversation: true,
-        order: latest ? tasks.indexOf(latest) : -1,
+        activityAt: Math.max(
+          activityTime(chat),
+          latest ? activityTime(latest) : 0,
+        ),
       };
     }),
     ...tasks
@@ -259,10 +281,10 @@ function renderHistory() {
       .map((task) => ({
         ...task,
         active: !conversationId && task.id === selected,
-        order: tasks.indexOf(task),
+        activityAt: activityTime(task),
         status: `Independent · ${task.status}`,
       })),
-  ].sort((a, b) => a.order - b.order);
+  ].sort((a, b) => b.activityAt - a.activityAt || a.id.localeCompare(b.id));
   const query = $("history-search").value.trim().toLocaleLowerCase();
   const visible = rows.filter((r) =>
     String(r.title || r.id)

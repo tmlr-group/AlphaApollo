@@ -52,6 +52,16 @@ def test_conversation_capacity_rejects_invisible_creation_and_branch(conversatio
     assert store.read("z-legacy")["id"] == "z-legacy"
 
 
+def test_inventory_exposes_saved_creation_time_without_inventing_legacy_dates(conversation):
+    store, _, _ = conversation
+    saved = store.read("a")
+    assert store.inventory()["conversations"][0]["created_at"] == saved["created_at"]
+    saved.pop("created_at")
+    store.save(saved)
+    assert store.inventory()["conversations"][0]["created_at"] is None
+    assert "created_at" not in store.read("a")
+
+
 @pytest.fixture
 def conversation(service, request, monkeypatch):
     _, raw, _, observed = request.getfixturevalue("boundary")

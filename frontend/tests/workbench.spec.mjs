@@ -272,6 +272,107 @@ async function chatFixture(
   return { state, chats, posts, controls };
 }
 
+test("chat history sorts by recorded activity across polling, follow-ups and reload", async ({
+  page,
+  context,
+}) => {
+  const { chats, state } = await chatFixture(context);
+  const stamp = (day) => `2026-10-${day}T12:00:00+00:00`;
+  const addChat = (id, title, day) => {
+    const chat = {
+      id,
+      title,
+      project_id: "local",
+      profile_id: "tiny",
+      parent: null,
+      created_at: stamp(day),
+      tasks: [],
+      inputs: [],
+    };
+    chats.set(id, chat);
+    return chat;
+  };
+  const old = addChat("old-chat", "Old chat with recent messages", "02");
+  addChat("old-empty", "Old empty chat", "01");
+  const other = addChat("other-chat", "Other chat", "04");
+  addChat("new-empty", "New empty chat", "12");
+  const addRun = (chat, id, day, status = "completed") => {
+    const task = {
+      ...structuredClone(completed),
+      id,
+      status,
+      created_at: stamp("03"),
+      ended_at: stamp(day),
+      ancestry: { conversation_id: chat.id },
+    };
+    chat.tasks.push(task);
+    state.tasks.push(task);
+    return task;
+  };
+  addRun(old, "z-old-run", "05", "failed");
+  addRun(other, "other-run", "11");
+  addRun(old, "a-new-run", "10");
+  state.tasks.push({
+    ...structuredClone(completed),
+    id: "independent",
+    title: "Independent recent run",
+    created_at: stamp("09"),
+    ended_at: stamp("13"),
+    events: [{ seq: 1, state: "completed", at: "2026-10-15T01:00:00+08:00" }],
+  });
+  state.tasks.push({
+    ...structuredClone(completed),
+    id: "bad-date",
+    title: "Unknown date",
+    created_at: "not-a-date",
+    ended_at: null,
+  });
+  const ids = () =>
+    page
+      .locator("#history button")
+      .evaluateAll((buttons) =>
+        buttons.map((button) => button.dataset.historyId),
+      );
+  const expected = [
+    "independent",
+    "new-empty",
+    "other-chat",
+    "old-chat",
+    "old-empty",
+    "bad-date",
+    "fixture-prior",
+  ];
+  await page.goto("http://127.0.0.1:49991/");
+  await expect.poll(ids).toEqual(expected);
+  const selected = page.locator('#history button[data-history-id="old-chat"]');
+  await expect(selected).toContainText("completed");
+  await selected.click();
+  await expect(page.locator("#page-title")).toHaveText(old.title);
+  await page.getByLabel("Your input").fill("A recent follow-up");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.locator("#answer")).toContainText("A recent follow-up");
+  const newest = old.tasks.at(-1);
+  newest.created_at = stamp("16");
+  newest.ended_at = stamp("16");
+  await expect
+    .poll(ids)
+    .toEqual(["old-chat", ...expected.filter((id) => id !== "old-chat")]);
+  await page.getByLabel("Your input").fill("Preserved draft");
+  await selected.focus();
+  const inventoryPoll = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/v1/tasks",
+  );
+  state.tasks.reverse(); // A service restart may return UUID/directory order.
+  await inventoryPoll;
+  await expect(selected).toBeFocused();
+  await expect(selected).toHaveAttribute("aria-current", "true");
+  await page.reload();
+  await expect
+    .poll(ids)
+    .toEqual(["old-chat", ...expected.filter((id) => id !== "old-chat")]);
+  await expect(page.getByLabel("Your input")).toHaveValue("Preserved draft");
+});
+
 test("Python enabling keeps this chat and draft, and blocks Send until acknowledged", async ({
   page,
   context,

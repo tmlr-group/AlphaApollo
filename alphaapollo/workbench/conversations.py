@@ -233,8 +233,11 @@ class Conversations:
                     record = self.read(path.stem)
                     values.append(
                         {
-                            k: record[k]
-                            for k in ("id", "title", "project_id", "profile_id", "parent")
+                            **{
+                                k: record[k]
+                                for k in ("id", "title", "project_id", "profile_id", "parent")
+                            },
+                            "created_at": record.get("created_at"),
                         }
                     )
                 except RequestError as exc:
