@@ -128,6 +128,76 @@ def options(raw):
     return raw["runtimes"]["solver"]["options"]
 
 
+@pytest.mark.parametrize("initial", ["accepted", "running"])
+def test_optional_manifest_preserves_completed_history_and_recovery(
+    raw, endpoint, tmp_path, monkeypatch, initial
+):
+    from alphaapollo.workbench.projection import project_run
+    from alphaapollo.workbench.service import TaskService
+    from alphaapollo.workbench.storage import atomic_json
+
+    state = tmp_path / "state"
+    folder = state / "saved"
+    raw["output"]["directory"] = str(folder / "run")
+    config = parse_run_config(raw)
+    run_workflow(config, inputs=[WorkflowInput("saved", "What is 2 + 3?")])
+
+    trajectory = json.loads((folder / "run/trajectories.jsonl").read_text())
+    response = trajectory["turns"][0]["generation_response"]
+    assert response["backend_metadata"]["local_identity"]["server_manifest"] is None
+
+    projected = project_run(folder / "run")
+    assert projected["complete"] and not projected["notices"]
+    assert projected["outputs"][0]["text"] == "5"
+    assert projected["usage"]["total_tokens"] == 12
+    manifest = projected["identity"]["server_manifest"]
+    assert manifest["sha256"] is None and manifest["backend_version"] is None
+    assert all(value is None for value in manifest["serving"].values())
+
+    registry = tmp_path / "registry.json"
+    atomic_json(
+        registry,
+        {
+            "version": 1,
+            "projects": [
+                {
+                    "id": "local",
+                    "name": "Synthetic",
+                    "profiles": [],
+                    "runs": [{"id": "prior", "directory": str(folder / "run")}],
+                }
+            ],
+        },
+    )
+    atomic_json(
+        folder / "task.json",
+        {
+            "id": "saved",
+            "project_id": "local",
+            "status": initial,
+            "ownership_version": 1,
+            "attempt": "nonce",
+            "config_digest": config_digest(config),
+            "events": [{"seq": 1, "state": initial}],
+        },
+    )
+    monkeypatch.setattr(
+        "alphaapollo.workbench.service.subprocess.Popen",
+        lambda *a, **k: pytest.fail("completed evidence must not replay"),
+    )
+    service = TaskService(registry, state)
+    try:
+        assert service.view("history-local-prior")["status"] == "completed"
+        recovered = service.view("saved")
+        assert recovered["status"] == "completed"
+        assert recovered["failure"]["category"] == "recovered_completion"
+        assert recovered["evidence"]["complete"]
+        assert service.worker is None
+        assert endpoint["calls"] == 1
+    finally:
+        service.shutdown()
+
+
 def test_scoped_runtime_tools_accept_supported_grants_before_dispatch(tmp_path):
     prepare = runpy.run_path(str(ROOT / "examples/local_inference/prepare_edit_workspace.py"))[
         "prepare"

@@ -127,6 +127,8 @@ def identity(local, response):
     verified = model.get("locally_verified", {})
     reported = model.get("server_reported", {})
     manifest = model.get("server_manifest", {})
+    if manifest is None:
+        manifest = {}
     return {
         "config_digest": text(local.get("config_digest")),
         "apollo": pick(local.get("apollo"), ("revision", "dirty", "distribution", "editable")),

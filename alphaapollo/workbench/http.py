@@ -29,6 +29,8 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.service = service
         self.session = secrets.token_urlsafe(32)
         super().__init__(("127.0.0.1", port), Handler)
+        # Cookies are host-scoped, so simultaneous loopback ports need distinct names.
+        self.cookie_name = f"alpha_session_{self.server_port}"
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.asset_digest = hashlib.sha256(
             b"".join(
@@ -66,7 +68,8 @@ class Handler(BaseHTTPRequestHandler):
         if cookie:
             self.send_header(
                 "Set-Cookie",
-                f"alpha_session={self.server.session}; HttpOnly; SameSite=Strict; Path=/",
+                f"{self.server.cookie_name}={self.server.session}; "
+                "HttpOnly; SameSite=Strict; Path=/",
             )
         self.end_headers()
         try:
@@ -104,7 +107,7 @@ class Handler(BaseHTTPRequestHandler):
         cookie = SimpleCookie()
         try:
             cookie.load(self.headers.get("Cookie", ""))
-            token = cookie.get("alpha_session")
+            token = cookie.get(self.server.cookie_name)
             valid = token is not None and secrets.compare_digest(token.value, self.server.session)
         except Exception:
             valid = False

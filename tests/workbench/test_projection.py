@@ -29,6 +29,19 @@ def test_incomplete_or_malformed_evidence_is_not_completed(evidence, filename):
     assert "malformed" in view["notices"][0]
 
 
+@pytest.mark.parametrize("manifest", [False, 0, "", [], "malformed"])
+def test_malformed_non_null_manifest_is_not_completed(evidence, manifest):
+    path = evidence / "trajectories.jsonl"
+    row = json.loads(path.read_text())
+    row["turns"][0]["generation_response"]["backend_metadata"]["local_identity"] = {
+        "server_manifest": manifest
+    }
+    path.write_text(json.dumps(row))
+    view = project_run(evidence)
+    assert not view["complete"]
+    assert "malformed" in view["notices"][0]
+
+
 def test_duplicate_trajectory_cannot_double_usage(evidence):
     path = evidence / "trajectories.jsonl"
     path.write_text(path.read_text() * 2)

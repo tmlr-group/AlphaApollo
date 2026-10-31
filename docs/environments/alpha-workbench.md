@@ -119,6 +119,12 @@ the actual URL. Use that exact host/port. The page establishes a per-service
 HttpOnly, SameSite=Strict session cookie; credentials are not placed in browser
 storage. There is no externally reachable binding or wildcard CORS.
 
+Cookie names include the bound port (`alpha_session_<port>`) so opening another
+workbench on the same host does not overwrite the first session. Browser cookies
+remain host-scoped; the port suffix prevents name collisions, not cross-port
+cookie transmission. After upgrading from the unsuffixed cookie, reload `/` on
+each workbench to establish its new session. Stored tasks are unaffected.
+
 Select a profile, enter a short input and click **Run task**. Its stable ID is
 also the URL fragment. Reload or return to that URL to reconnect. The next
 explicit **New task** starts an independent task, not a conversation turn.

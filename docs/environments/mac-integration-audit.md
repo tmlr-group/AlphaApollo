@@ -91,6 +91,8 @@ defect.
 | F10 / P2 | Setup/recovery recipes omit environment activation, launch before registry creation, omit continuation identity/restart, or request read offset zero. | Correct commands and identify historical guides as snapshots; preserve prior measured outcomes. |
 | F11 / P2 | The unchanged workflow cleanup test spies on the old `_OwnedEnvironment` constructor signature (`tests/workflows/test_main.py:991`) and fails before exercising cleanup. | Update the spy and test both ordinary and controlled execution, preserving the weak-reference assertion before persistence. The full 91-test module and wider workflow suite pass. |
 | F12 / P2 | `conversation.yaml` replaces the inherited grounding prompt, dropping search/read rules and treating assistant replies as factual authority. | Inherit one shared prompt; verify both recipes at the production generation boundary with a labeled fake provider. Fresh guided source/wheel search succeeds; autonomous and scoped model failures remain explicit. |
+| F13 / P2 | Review of `51112648`: two workbenches on different loopback ports overwrite the same host-scoped `alpha_session` cookie (`http.py:69`), causing 403 responses. | Use the actual bound port in both cookie issuance and authentication. A shared cookie jar exercises two real HTTP services, reloads, polling, authenticated action policy and wrong-token rejection. |
+| F14 / P2 | Review of `51112648`: the production adapter writes legal `server_manifest: null`; `projection.py:143` dereferences it and marks completed history incomplete/interrupted. | Normalize exactly `None` to an empty mapping. Production-adapter transport-double tests preserve completed history and saved-completion recovery without replay; malformed non-null values still fail closed. |
 
 F09 corrects the claim, not native process containment. Arbitrary operator test
 code can detach or leave children; this is not a sandbox. Use bounded registered
@@ -452,10 +454,13 @@ Four browser reports remain failed and are not overwritten:
   suggests an administrator. The canonical policy record accurately says denied;
   no write occurred. This imprecision remains a model-quality limitation.
 
-The final profile/configuration candidate is `8c74e7fd64e7ab28bc9ed8f64d065f7ee70aed86`.
+The Qwen3 campaign's profile/configuration candidate is
+`8c74e7fd64e7ab28bc9ed8f64d065f7ee70aed86`.
 Source pilot records correctly retain `a000f9c2` plus dirty state; they used the
-same effective Qwen3 recipe bytes. Later changes affect only the acceptance
-driver and reports, not packaged application code, assets, or effective profiles.
+same effective Qwen3 recipe bytes. Changes through `51112648` affect only the
+acceptance driver and reports, not packaged application code, assets, or effective
+profiles. The subsequent F13/F14 repairs below change HTTP/projection code and
+have their own validation; this wheel remains historical evidence for its build.
 The 457-test fast suite passed in **39.79 seconds** (38.44 seconds pytest), including
 new profile composition and 257-token/4097-context/five-turn rejection cases.
 All 23 Chrome fixture tests passed in 30.5 seconds. Final frontend syntax/format
@@ -486,6 +491,43 @@ and its missing research journeys now pass on the opt-in profile. This does not
 establish general coding ability, arbitrary native-test containment, complete
 server-side cancellation, standalone Diana/Hebe compatibility, or a four-repo
 GUI. Evaluate/Improve remain visibly unavailable. No new tasks 26–30 were started.
+
+## Review follow-up: session names and optional provenance (2026-10-31)
+
+Both reported P2 findings were independently reproduced on `51112648` before
+changing production code: the shared-cookie HTTP test returned 403, and both
+saved-completion cases (`accepted`/`running`) lost complete evidence. The fixes
+are F13/F14 above. Null provenance stays unknown; no backend version, serving
+settings or measured usage is fabricated. Existing task/result schemas are
+unchanged. Existing browser tabs must reload `/` to obtain the port-namespaced
+cookie; cookies themselves remain host-scoped.
+
+The existing editable environment on the M4 Mac mini (native Python 3.14.6) was
+reused. With that environment activated, the final code changes passed:
+
+| Command | Observed result |
+| --- | --- |
+| `python scripts/check_dev.py` | 465 passed; 38.66 s pytest, 39.85 s overall, including lint/format, imports/resources, CLI, dependency consistency and fake workflow |
+| `pnpm --dir frontend check` | Asset syntax and formatting passed; frontend bytes unchanged |
+| `python -m alphaapollo._schema_export` | Passed; no schema diff |
+| `git diff --check` | Passed |
+
+The HTTP regression uses two disposable loopback services and a shared stdlib
+cookie jar. It exercises authenticated GET and POST policy checks and rejects
+legacy-name, other-service and incorrect-token cookies. The optional-manifest
+regression uses the production adapter and real SDK with a controlled transport,
+then reads the persisted output and restarts the task service without another
+generation or worker dispatch. These are not live-model or browser E2E runs.
+Malformed non-null manifests remain incomplete evidence in five negative cases.
+
+No model server, model files or pre-existing service was changed. Live-model,
+clean-wheel and browser E2E campaigns were not repeated for these narrow
+HTTP/projection fixes; their earlier records retain their original candidate
+scope. Raw reproduction and final-check logs remain outside Git in
+`alphaapollo-review-fixes-20261031`. Open/closed related-work search for
+`alpha_session OR server_manifest` found the related recovery PR #634, with no
+separate overlapping fix; #635 remains stacked on #638. Connector 404/422 errors
+were bypassed using the already authorized signed-in browser for inspection.
 
 ## Requirements-to-evidence matrix
 
