@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .projection import artifact_projection, context_projection
-from .recovery import supports_boundary
+from .recovery import supports_conversation
 from .service import RequestError, elapsed
 from .storage import read_bytes, read_json
 
@@ -237,7 +237,9 @@ class Handler(BaseHTTPRequestHandler):
                                     "device_observation",
                                 )
                             },
-                            "conversation_supported": supports_boundary(p["recipe"]),
+                            "conversation_supported": supports_conversation(p["recipe"]),
+                            "python_profile_id": p.get("python_profile_id"),
+                            "python_enabled": p["recipe"]["environment"]["type"] == "local_python",
                         }
                         for p in service.profiles.values()
                     ],

@@ -39,6 +39,24 @@ function inputMode() {
           : "Independent execution · this profile does not carry chat history.",
   );
   $("profile").disabled = Boolean(conversationId);
+  const profile = bootstrap?.profiles.find(
+    (p) => p.id === $("profile").value && p.project_id === $("project").value,
+  );
+  $("submit").disabled = submitting || capabilityChanging || !profile;
+  show("enable-python", Boolean(profile?.python_profile_id));
+  $("enable-python").disabled =
+    submitting ||
+    capabilityChanging ||
+    Boolean(conversation?.tasks.some((t) => active.has(t.status))) ||
+    Boolean(conversation?.inputs.some((i) => i.state === "queued"));
+  set(
+    "python-scope",
+    profile?.python_enabled
+      ? "Python enabled · every program needs approval · no network or host files"
+      : profile?.python_profile_id
+        ? "Enable Python keeps your messages and adopts this app's current execution profile. Each program still needs approval."
+        : "",
+  );
   const hold = Boolean(conversationId && $("queue-only").checked);
   $("submit").setAttribute(
     "aria-label",
@@ -89,6 +107,7 @@ function selectConversation(id) {
   show("run-details", false);
   show("submission-error", false);
   set("conversation-error", "");
+  set("python-error", "");
   show("artifact-panel", false);
   show("conversation-panel", Boolean(id));
   inputMode();
@@ -156,6 +175,7 @@ function renderAnswer(text, completed, target = $("answer")) {
 }
 
 let historySignature = "";
+let capabilityChanging = false;
 
 async function api(path, body) {
   const response = await fetch(`/api/v1/${path}`, {
@@ -212,7 +232,7 @@ function selectProfiles() {
       ? `${profile.settings.sampling.max_tokens} output tokens · ${profile.settings.max_turns} turn · concurrency ${profile.settings.client.max_concurrency} · ${profile.device_observation?.device ? `${profile.device_observation.device} (startup-log observation)` : "device unavailable"}`
       : "No runnable profile is configured for this project.",
   );
-  $("submit").disabled = submitting || !profile;
+  $("submit").disabled = submitting || capabilityChanging || !profile;
   inputMode();
 }
 
@@ -606,6 +626,7 @@ function freshTask(task) {
 }
 let operationSignature = "";
 const decisionsInFlight = new Set();
+const revealedPythonActivity = new Set();
 function renderOperations(task) {
   const next =
     task.id +
@@ -623,8 +644,17 @@ function renderOperations(task) {
       const heading = document.createElement("h3");
       heading.textContent = `${operation.proposal.tool} · ${operation.state}`;
       const details = document.createElement("pre");
-      details.textContent = `Operation: ${operation.id}\nProposed action:\n${json(operation.proposal.arguments)}\n${operation.proposal.diff || json(operation.proposal.command)}\nRevision binding:\n${json(operation.proposal.revisions)}`;
+      const python = operation.proposal.tool === "run_python";
+      details.textContent = python
+        ? operation.proposal.arguments.code
+        : `Operation: ${operation.id}\nProposed action:\n${json(operation.proposal.arguments)}\n${operation.proposal.diff || json(operation.proposal.command)}\nRevision binding:\n${json(operation.proposal.revisions)}`;
       card.append(heading, details);
+      if (python) {
+        const scope = document.createElement("p");
+        scope.className = "fine";
+        scope.textContent = `This program only · disposable Docker container · no network or host files · ${operation.proposal.timeout_s}s maximum · 256 MiB memory · 1 CPU · 32 processes. Standard library only; files are discarded afterwards.`;
+        card.append(scope);
+      }
       if (operation.result || operation.notice) {
         const result = document.createElement("pre");
         result.textContent =
@@ -720,6 +750,16 @@ function renderProgress(task) {
     area.dataset.task = task.id;
   }
   const requests = task.progress?.requests || [];
+  for (const [index, request] of requests.entries()) {
+    const identity = `${task.id}:${request.request_id || index}`;
+    if (
+      request.tools.some((call) => call.name === "run_python") &&
+      !revealedPythonActivity.has(identity)
+    ) {
+      revealedPythonActivity.add(identity);
+      $("activity-details").open = true;
+    }
+  }
   while (area.children.length > requests.length) area.lastElementChild.remove();
   if (task.progress?.notice) set("generation-note", task.progress.notice);
   for (const [index, request] of requests.entries()) {
@@ -965,6 +1005,37 @@ $("project").addEventListener("change", () => {
   show("empty-workspace", true);
 });
 $("profile").addEventListener("change", selectProfiles);
+$("enable-python").addEventListener("click", async () => {
+  if (capabilityChanging) return;
+  const profile = bootstrap.profiles.find(
+    (p) => p.id === $("profile").value && p.project_id === $("project").value,
+  );
+  if (!profile?.python_profile_id) return;
+  const origin = conversationId;
+  const revision = navigationRevision;
+  capabilityChanging = true;
+  inputMode();
+  set("python-error", "");
+  try {
+    if (origin) {
+      await api(`conversations/${origin}/enable-python`, {
+        profile_id: profile.python_profile_id,
+        head: conversation?.tasks.at(-1)?.id || null,
+      });
+      if (conversationId === origin && navigationRevision === revision)
+        await refreshConversations();
+    } else {
+      $("profile").value = profile.python_profile_id;
+      selectProfiles();
+    }
+  } catch (error) {
+    if (conversationId === origin && navigationRevision === revision)
+      set("python-error", error.message);
+  } finally {
+    capabilityChanging = false;
+    inputMode();
+  }
+});
 $("reconnect").addEventListener("click", () => {
   failures = 0;
   refresh();
@@ -989,7 +1060,7 @@ $("new-task").addEventListener("click", () => {
 });
 $("task-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (submitting) return;
+  if (submitting || capabilityChanging) return;
   if (conversationId || (!selected && supportsChat())) {
     await sendChatMessage();
     return;

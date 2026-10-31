@@ -36,9 +36,13 @@ def execution_lease(state):
 
 
 def supports_boundary(recipe):
+    return recipe["environment"]["type"] == "local_readonly" and supports_conversation(recipe)
+
+
+def supports_conversation(recipe):
     workflow = recipe["workflow"]
     return (
-        recipe["environment"]["type"] == "local_readonly"
+        recipe["environment"]["type"] in {"local_readonly", "local_python"}
         and len(workflow["steps"]) == 1
         and workflow["steps"][0]["kind"] == "agent"
         and not workflow["steps"][0].get("input_template")
@@ -54,7 +58,7 @@ def supports_boundary(recipe):
 
 def binding(recipe, prompt):
     """Exact local reuse identity in addition to the historical config digest."""
-    if not supports_boundary(recipe):
+    if not supports_conversation(recipe):
         raise ValueError("Continuation requires one read-only solver step with remaining turns.")
     raw = copy.deepcopy(recipe)
     raw["output"].pop("directory", None)
@@ -62,8 +66,6 @@ def binding(recipe, prompt):
     local = backend["local_profile"]
     local.pop("dispatch_deadline", None)
     options = raw["environment"]["options"]
-    if raw["environment"]["type"] != "local_readonly":
-        raise ValueError("Only the read-only first-read boundary supports continuation.")
     workspace = ReadOnlyWorkspaceExecutor(options["workspace_root"], options["files"])
     workspace.close()
     root = os.stat(options["workspace_root"], follow_symlinks=False)
@@ -159,6 +161,8 @@ def _read_checkpoint(folder):
 
 
 def validate_resume(folder, recipe, prompt):
+    if not supports_boundary(recipe):
+        raise ValueError("Saved-read resume requires a read-only profile.")
     if any((folder / "operations").glob("*.json")):
         raise ValueError("Reconciliation required: operation receipts forbid automatic reuse.")
     record = read_checkpoint(folder)

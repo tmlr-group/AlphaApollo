@@ -128,7 +128,7 @@ const root = new URL("../../alphaapollo/workbench/web/", import.meta.url);
 
 async function chatFixture(
   context,
-  { lose = "", supported = true, busy = false } = {},
+  { lose = "", supported = true, busy = false, python = false } = {},
 ) {
   const state = await fixture(context, false);
   const chats = new Map();
@@ -147,10 +147,23 @@ async function chatFixture(
             project_id: "local",
             name: "Controlled chat",
             settings,
+            ...(python ? { python_profile_id: "python" } : {}),
             ...(supported === undefined
               ? {}
               : { conversation_supported: supported }),
           },
+          ...(python
+            ? [
+                {
+                  id: "python",
+                  project_id: "local",
+                  name: "Approved Python",
+                  settings,
+                  conversation_supported: true,
+                  python_enabled: true,
+                },
+              ]
+            : []),
         ],
       },
     }),
@@ -182,6 +195,10 @@ async function chatFixture(
     const chat = chats.get(
       body?.id && action === "create" ? body.id : parts[4],
     );
+    if (action === "enable-python") {
+      if (controls.wait) await controls.wait;
+      chat.profile_id = body.profile_id;
+    }
     if (action === "input" && controls.rejectInput)
       return route.fulfill({
         status: 409,
@@ -254,6 +271,116 @@ async function chatFixture(
   });
   return { state, chats, posts, controls };
 }
+
+test("Python enabling keeps this chat and draft, and blocks Send until acknowledged", async ({
+  page,
+  context,
+}) => {
+  const { chats, posts, controls } = await chatFixture(context, {
+    python: true,
+  });
+  await page.goto("http://127.0.0.1:49991/");
+  await page.getByLabel("Your input").fill("Write Python first");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.locator("#answer")).toContainText("Write Python first");
+  const chat = [...chats.values()][0];
+  const initial = posts.length;
+  let release;
+  controls.wait = new Promise((resolve) => {
+    release = resolve;
+  });
+  controls.waitAction = "enable-python";
+  await page.getByLabel("Your input").fill("Run the code now");
+  await page
+    .getByRole("button", {
+      name: "Enable Python · ask before each run",
+      exact: true,
+    })
+    .click();
+  await expect(page.locator("#submit")).toBeDisabled();
+  await page.getByLabel("Your input").press("Enter");
+  await page.waitForTimeout(150);
+  expect(posts.slice(initial).map((p) => p.action)).toEqual(["enable-python"]);
+  expect(chat.profile_id).toBe("tiny");
+  release();
+  controls.wait = null;
+  await expect(page.locator("#python-scope")).toContainText("Python enabled");
+  await expect(page.locator("#submit")).toBeEnabled();
+  await expect(page.getByLabel("Your input")).toHaveValue("Run the code now");
+  expect(chats.size).toBe(1);
+  expect(chat.tasks).toHaveLength(1);
+  expect(chat.profile_id).toBe("python");
+  await expect(page.locator("#conversation-history")).toContainText(
+    "Write Python first",
+  );
+  expect(posts.at(-1).body.head).toBe(chat.tasks[0].id);
+});
+
+test("Python proposal is exact inert code and activity respects collapse after polling", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  const task = {
+    ...structuredClone(completed),
+    id: "python-proof",
+    status: "running",
+    events: [{ seq: 1, state: "running" }],
+    operations: [
+      {
+        id: "d".repeat(64),
+        state: "pending",
+        proposal: {
+          tool: "run_python",
+          arguments: { code: 'print("<img src=x>")\nprint(333 * 444)' },
+          timeout_s: 10,
+        },
+      },
+    ],
+    progress: {
+      version: 1,
+      seq: 1,
+      requests: [
+        {
+          request_id: "python-r",
+          text: "",
+          state: "settled",
+          tools: [
+            {
+              call_id: "code",
+              name: "run_python",
+              arguments: '{"code":"print(333 * 444)"}',
+              status: "pending",
+              attempted: false,
+              result: null,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  state.tasks.push(task);
+  await page.goto("http://127.0.0.1:49991/#python-proof");
+  await expect(page.locator("#operations")).toContainText(
+    'print("<img src=x>")',
+  );
+  await expect(page.locator("#operations img")).toHaveCount(0);
+  await expect(page.locator("#operations")).toContainText(
+    "no network or host files",
+  );
+  await expect(page.locator("#activity-details")).toHaveAttribute("open", "");
+  await page.locator("#activity-details > summary").click();
+  await page.waitForTimeout(600);
+  await expect(page.locator("#activity-details")).not.toHaveAttribute("open");
+  await page.getByLabel("Your input").fill("Preserved after denial");
+  await page
+    .getByRole("button", { name: "Deny this action", exact: true })
+    .click();
+  await expect(page.locator("#operations")).toContainText("denied");
+  await expect(page.getByLabel("Your input")).toHaveValue(
+    "Preserved after denial",
+  );
+});
 
 test("chat-first Send, follow-up, searchable history, themes and supplied logos", async ({
   page,

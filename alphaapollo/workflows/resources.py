@@ -375,6 +375,7 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         "none",
         "local_readonly",
         "local_scoped",
+        "local_python",
     }:
         raise ConfigError(
             "environment.type must be 'appworld', 'circle_packing', 'default', "
@@ -413,7 +414,11 @@ def _runtime_tool_schemas(
 
     common_specs = (*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS)
 
-    if config.environment.type == "local_scoped":
+    if config.environment.type == "local_python":
+        from alphaapollo.common.execution.tools.approved_python import PYTHON_SPECS
+
+        catalog = ToolCatalog(PYTHON_SPECS)
+    elif config.environment.type == "local_scoped":
         from alphaapollo.common.execution.tools.scoped import SCOPED_SPECS
 
         catalog = ToolCatalog(SCOPED_SPECS)
