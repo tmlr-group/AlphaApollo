@@ -178,7 +178,7 @@ alphaapollo-openpi-libero = "alphaapollo.common.generation.vla.serving.openpi:ma
 include-package-data = true
 
 [tool.setuptools.package-data]
-"alphaapollo.workbench" = ["web/*.html", "web/*.js", "web/*.css"]
+"alphaapollo.workbench" = ["web/*.html", "web/*.js", "web/*.css", "web/*.png"]
 "alphaapollo.common.execution.robotics" = ["versions.json"]
 "alphaapollo.common.execution.tools.robotics.serving" = ["README.md"]
 "alphaapollo.common.generation.vla.serving.openpi" = ["*.sh", "README.md"]

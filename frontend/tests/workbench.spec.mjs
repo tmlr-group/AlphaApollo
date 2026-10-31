@@ -126,6 +126,490 @@ test("stop hides pending decisions and rejects delayed pre-stop snapshots", asyn
 
 const root = new URL("../../alphaapollo/workbench/web/", import.meta.url);
 
+async function chatFixture(
+  context,
+  { lose = "", supported = true, busy = false } = {},
+) {
+  const state = await fixture(context, false);
+  const chats = new Map();
+  const posts = [];
+  let lost = false;
+  const controls = { busy, wait: null, waitAction: null, rejectInput: false };
+  await context.route("**/bootstrap", (route) =>
+    route.fulfill({
+      json: {
+        api_version: 1,
+        capabilities: { conversations: true },
+        projects: [{ id: "local", name: "Public chat fixtures" }],
+        profiles: [
+          {
+            id: "tiny",
+            project_id: "local",
+            name: "Controlled chat",
+            settings,
+            ...(supported === undefined
+              ? {}
+              : { conversation_supported: supported }),
+          },
+        ],
+      },
+    }),
+  );
+  await context.route("**/conversations**", async (route) => {
+    const parts = new URL(route.request().url()).pathname.split("/");
+    const action = parts[5] || (parts.length === 4 ? "create" : "get");
+    const post = route.request().method() === "POST";
+    const body = post ? route.request().postDataJSON() : null;
+    if (post) posts.push({ action, body: structuredClone(body) });
+    if (parts.length === 4 && !post)
+      return route.fulfill({
+        json: {
+          api_version: 1,
+          conversations: [...chats.values()].map(
+            ({ tasks, inputs, ...chat }) => chat,
+          ),
+          notices: [],
+        },
+      });
+    if (action === "create" && !chats.has(body.id))
+      chats.set(body.id, {
+        ...body,
+        parent: null,
+        tasks: [],
+        inputs: [],
+        workspace_notice: "Public fixture",
+      });
+    const chat = chats.get(
+      body?.id && action === "create" ? body.id : parts[4],
+    );
+    if (action === "input" && controls.rejectInput)
+      return route.fulfill({
+        status: 409,
+        json: {
+          error: {
+            code: "stale_conversation",
+            message:
+              "Conversation advanced; review its latest task before submitting.",
+          },
+        },
+      });
+    if (action === "input" && !chat.inputs.some((i) => i.id === body.id))
+      chat.inputs.push({ ...body, state: "queued" });
+    if (action === "apply") {
+      if (controls.busy)
+        return route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              message:
+                "Worker busy. Message held; send it after the worker settles.",
+            },
+          },
+        });
+      const input = chat.inputs.find((i) => i.id === body.id);
+      if (input.state === "removed")
+        return route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: "input_removed",
+              message: "Removed input cannot be applied.",
+            },
+          },
+        });
+      if (input.state !== "applied") {
+        const task = {
+          ...structuredClone(completed),
+          id: `reply-${body.id}`,
+          prompt: input.prompt,
+          title: input.prompt,
+          ancestry: {
+            kind: "conversation",
+            conversation_id: chat.id,
+            message_id: input.id,
+          },
+        };
+        task.evidence.outputs = [
+          { input: input.prompt, text: `Fixture answer: ${input.prompt}` },
+        ];
+        state.tasks.unshift(task);
+        chat.tasks.push(task);
+        input.state = "applied";
+        input.task_id = task.id;
+      }
+    }
+    if (action === "remove")
+      chat.inputs.find((i) => i.id === body.id).state = "removed";
+    if (
+      post &&
+      controls.wait &&
+      (!controls.waitAction || controls.waitAction === action)
+    )
+      await controls.wait;
+    if (post && action === lose && !lost) {
+      lost = true;
+      return route.abort();
+    }
+    return route.fulfill({ json: { api_version: 1, conversation: chat } });
+  });
+  return { state, chats, posts, controls };
+}
+
+test("chat-first Send, follow-up, searchable history, themes and supplied logos", async ({
+  page,
+  context,
+}, testInfo) => {
+  const { chats, posts, state } = await chatFixture(context);
+  await page.goto("http://127.0.0.1:49991/");
+  await expect(page.locator("#inspector")).toBeHidden();
+  for (const name of ["apollo", "diana", "hebe"]) {
+    await expect
+      .poll(() =>
+        page
+          .locator(`.systems img[src="/${name}.png"]`)
+          .evaluate((img) => img.naturalWidth),
+      )
+      .toBeGreaterThan(0);
+  }
+  await page.locator("#prompt").fill("First public question");
+  await page.locator("#prompt").press("Enter");
+  await expect(page.locator("#answer")).toContainText("First public question");
+  await expect(page.locator("#prompt")).toHaveValue("");
+  const first = [...chats.values()][0];
+  await page.locator("#prompt").fill("A follow-up");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.locator("#answer")).toContainText("A follow-up");
+  expect(first.tasks).toHaveLength(2);
+  expect(
+    posts.filter((p) => p.action === "input").map((p) => p.body.head),
+  ).toEqual([null, first.tasks[0].id]);
+  await expect(page.locator("#conversation-history .user-message")).toHaveCount(
+    2,
+  );
+  await expect(page.locator("#history button")).toHaveCount(2); // chat + independent fixture
+  await page.locator("#prompt").fill("First chat draft");
+  await page.locator("#new-task").click();
+  await page.locator("#prompt").fill("Second separate chat");
+  await page.locator("#prompt").press("Enter");
+  await expect(page.locator("#answer")).toContainText("Second separate chat");
+  await expect(page.locator("#conversation-history")).not.toContainText(
+    "A follow-up",
+  );
+  await page.locator("#history-search").fill("First public");
+  await expect(page.locator("#history button")).toHaveCount(1);
+  await page.locator("#history button").click();
+  await expect(page.locator("#prompt")).toHaveValue("First chat draft");
+  await expect(page.locator("#conversation-history .user-message")).toHaveCount(
+    2,
+  );
+  await expect(page.locator("#conversation-history")).not.toContainText(
+    "Second separate chat",
+  );
+  const before = posts.length;
+  await page.locator("#theme-toggle").click();
+  const theme = await page.locator("html").getAttribute("data-theme");
+  await page.screenshot({ path: testInfo.outputPath("chat-theme.png") });
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await expect(page.locator("#page-title")).toHaveText("First public question");
+  await expect(page.locator("#prompt")).toHaveValue("First chat draft");
+  expect(posts).toHaveLength(before);
+  expect(state.count()).toBe(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator("#sidebar")).toBeHidden();
+  await page.getByRole("button", { name: "Toggle chat history" }).click();
+  await expect(page.locator("#sidebar")).toBeVisible();
+  await page.locator("#history button").first().click();
+  await expect(page.locator("#sidebar")).toBeHidden();
+  await page.screenshot({ path: testInfo.outputPath("chat-mobile.png") });
+  await page.locator("#details-toggle").press("Enter");
+  await expect(page.locator("#close-details")).toBeFocused();
+  await expect(page.locator("#inspector")).toHaveAttribute(
+    "aria-modal",
+    "true",
+  );
+  await page.keyboard.press("Shift+Tab");
+  expect(
+    await page.evaluate(() =>
+      document.getElementById("inspector").contains(document.activeElement),
+    ),
+  ).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#details-toggle")).toBeFocused();
+  await expect(page.locator("#workspace")).not.toHaveAttribute("inert");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+});
+
+for (const lose of ["create", "input", "apply"])
+  test(`lost ${lose} acknowledgement requires explicit retry and never duplicates a run`, async ({
+    page,
+    context,
+  }) => {
+    const { chats, posts } = await chatFixture(context, { lose });
+    await page.goto("http://127.0.0.1:49991/");
+    await page.locator("#prompt").fill("Retry this public question");
+    await page.locator("#submit").click();
+    await expect(page.locator("#submission-error")).toBeVisible();
+    const count = posts.length;
+    await page.reload();
+    await expect(page.locator("#connection")).toContainText("Connected");
+    await page.waitForTimeout(650);
+    expect(posts).toHaveLength(count);
+    await page.locator("#submit").click();
+    await expect(page.locator("#answer")).toContainText(
+      "Retry this public question",
+    );
+    await expect(page.locator("#prompt")).toHaveValue("");
+    expect(chats.size).toBe(1);
+    const chat = [...chats.values()][0];
+    expect(chat.inputs).toHaveLength(1);
+    expect(chat.tasks).toHaveLength(1);
+    const inputs = posts.filter((p) => p.action === "input");
+    for (const input of inputs) expect(input.body).toEqual(inputs[0].body);
+    expect(inputs[0].body.head).toBe(null);
+    expect(
+      await page.evaluate(() =>
+        Object.keys(localStorage).filter((k) => k.startsWith("alpha-send:")),
+      ),
+    ).toEqual([]);
+  });
+
+for (const action of ["apply", "remove"])
+  test(`pending ${action} acknowledgement cleans retry state after navigation`, async ({
+    page,
+    context,
+  }) => {
+    const { chats, posts, controls } = await chatFixture(context, {
+      busy: true,
+    });
+    await page.goto("http://127.0.0.1:49991/");
+    await page.locator("#prompt").fill("Held public question");
+    await page.locator("#submit").click();
+    await expect(page.locator("#submission-error")).toContainText(
+      "Worker busy",
+    );
+    await expect(page.locator("#conversation-pending")).toContainText(
+      "Held public question",
+    );
+    controls.busy = false;
+    let release;
+    controls.wait = new Promise((resolve) => {
+      release = resolve;
+    });
+    await page
+      .getByRole("button", {
+        name:
+          action === "apply" ? "Send pending message" : "Remove pending input",
+        exact: true,
+      })
+      .click();
+    await expect.poll(() => posts.at(-1).action).toBe(action);
+    await page.locator("#new-task").click();
+    await page.locator("#prompt").fill("Another draft");
+    release();
+    controls.wait = null;
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            Object.keys(localStorage).filter((k) => k.startsWith("alpha-send:"))
+              .length,
+        ),
+      )
+      .toBe(0);
+    await expect(page.locator("#prompt")).toHaveValue("Another draft");
+    await page.locator("#submit").click();
+    await expect(page.locator("#answer")).toContainText("Another draft");
+    expect(chats.size).toBe(2);
+  });
+
+test("Enter during IME composition does not send; Shift+Enter adds a line", async ({
+  page,
+  context,
+}) => {
+  const { posts } = await chatFixture(context);
+  await page.goto("http://127.0.0.1:49991/");
+  await page.locator("#prompt").fill("中文问题");
+  await page
+    .locator("#prompt")
+    .dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  await page
+    .locator("#prompt")
+    .dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
+  await page.locator("#prompt").press("Shift+Enter");
+  expect(posts).toHaveLength(0);
+  await expect(page.locator("#prompt")).toHaveValue("中文问题\n");
+  await page.locator("#prompt").press("Enter");
+  await expect(page.locator("#answer")).toContainText("中文问题");
+});
+
+test("unsupported profile stays explicit and independent", async ({
+  page,
+  context,
+}) => {
+  const { state, posts } = await chatFixture(context, { supported: false });
+  await page.goto("http://127.0.0.1:49991/");
+  await expect(page.locator("#input-mode-note")).toContainText(
+    "Independent execution",
+  );
+  await page.locator("#prompt").fill("A scoped task");
+  await page.locator("#submit").click();
+  await expect(page.locator("#task-status")).toHaveText("running");
+  expect(state.count()).toBe(1);
+  expect(posts).toHaveLength(0);
+});
+
+test("polling discovers the first reply before its delayed ACK without retaining a resend draft", async ({
+  page,
+  context,
+}) => {
+  const { chats, controls } = await chatFixture(context);
+  let release;
+  controls.wait = new Promise((resolve) => {
+    release = resolve;
+  });
+  controls.waitAction = "apply";
+  await page.goto("http://127.0.0.1:49991/");
+  await page.locator("#prompt").fill("Delayed acknowledgement");
+  await page.locator("#submit").click();
+  await expect(page.locator("#answer")).toContainText(
+    "Delayed acknowledgement",
+  );
+  release();
+  await expect(page.locator("#prompt")).toHaveValue("");
+  expect([...chats.values()][0].tasks).toHaveLength(1);
+});
+
+test("a lost Remove ACK is reconciled without dispatch and allows a corrected message", async ({
+  page,
+  context,
+}) => {
+  const { chats, controls } = await chatFixture(context, {
+    busy: true,
+    lose: "remove",
+  });
+  await page.goto("http://127.0.0.1:49991/");
+  await page.locator("#prompt").fill("Remove this queued message");
+  await page.locator("#submit").click();
+  await expect(page.locator("#submission-error")).toContainText("Worker busy");
+  await page.getByRole("button", { name: "Remove pending input" }).click();
+  await expect(page.locator("#conversation-pending")).toBeEmpty();
+  await page.reload();
+  await expect(page.locator("#connection")).toContainText("Connected");
+  controls.busy = false;
+  await page.locator("#prompt").fill("Corrected message");
+  await page.locator("#submit").click();
+  await expect(page.locator("#answer")).toContainText("Corrected message");
+  expect([...chats.values()][0].tasks).toHaveLength(1);
+});
+
+test("blank input and definitively rejected input can be corrected", async ({
+  page,
+  context,
+}) => {
+  const { posts, controls } = await chatFixture(context);
+  await page.goto("http://127.0.0.1:49991/");
+  await page.locator("#prompt").fill("   ");
+  await page.locator("#submit").click();
+  await expect(page.locator("#submission-error")).toContainText(
+    "Enter a message",
+  );
+  expect(posts).toHaveLength(0);
+  controls.rejectInput = true;
+  await page.locator("#prompt").fill("Stale message");
+  await page.locator("#submit").click();
+  await expect(page.locator("#submission-error")).toContainText(
+    "Conversation advanced",
+  );
+  controls.rejectInput = false;
+  await page.locator("#prompt").fill("Corrected message");
+  await page.locator("#submit").click();
+  await expect(page.locator("#answer")).toContainText("Corrected message");
+});
+
+test("selecting an old chat turn never shows the newer answer while its request is delayed", async ({
+  page,
+  context,
+}) => {
+  const { chats } = await chatFixture(context);
+  await page.goto("http://127.0.0.1:49991/");
+  for (const prompt of ["Earlier answer", "Later answer"]) {
+    await page.locator("#prompt").fill(prompt);
+    await page.locator("#submit").click();
+    await expect(page.locator("#answer")).toContainText(prompt);
+    await expect(page.locator("#prompt")).toHaveValue("");
+  }
+  const first = [...chats.values()][0].tasks[0];
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  await context.route(`**/tasks/${first.id}/events?after=0`, async (route) => {
+    await gate;
+    await route.fallback();
+  });
+  await page
+    .locator("#conversation-history > section")
+    .first()
+    .getByRole("button", { name: "View run details · completed" })
+    .click();
+  await expect(page.locator("#answer")).toContainText("Earlier answer");
+  await expect(page.locator("#task-id")).toHaveText(first.id);
+  const prompts = await page
+    .locator("#conversation-history .user-message pre")
+    .allTextContents();
+  expect(prompts.map((text) => text.trim())).toEqual([
+    "Earlier answer",
+    "Later answer",
+  ]);
+  release();
+});
+
+test("streaming follows the chat viewport only when the reader is at its bottom", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context, false);
+  const task = state.tasks[0];
+  task.prompt = "Public prompt\n".repeat(35);
+  task.status = "running";
+  task.evidence.outputs = [];
+  task.progress = {
+    requests: [
+      { text: "First streamed line\n", state: "receiving", tools: [] },
+    ],
+  };
+  await page.setViewportSize({ width: 1440, height: 700 });
+  await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  await expect(page.locator("#answer")).toContainText("First streamed line");
+  await page.locator("#chat-scroll").evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  task.progress.requests[0].text += "Additional streamed line\n".repeat(6);
+  await expect(page.locator("#answer")).toContainText("Additional");
+  await expect
+    .poll(() =>
+      page
+        .locator("#chat-scroll")
+        .evaluate(
+          (node) => node.scrollHeight - node.scrollTop - node.clientHeight,
+        ),
+    )
+    .toBeLessThan(40);
+  await page.locator("#chat-scroll").evaluate((node) => {
+    node.scrollTop = 0;
+  });
+  task.progress.requests[0].text += "Newest line\n".repeat(4);
+  await expect(page.locator("#answer")).toContainText("Newest");
+  expect(
+    await page.locator("#chat-scroll").evaluate((node) => node.scrollTop),
+  ).toBe(0);
+});
+
 test("a queued local hash change does not lose a rapid new task acknowledgement", async ({
   page,
   context,
@@ -181,7 +665,7 @@ test("keyboard submit keeps multiline draft and a late acknowledgement cannot st
   });
   await page.goto("http://127.0.0.1:49991/");
   await page.locator("#prompt").fill("First line");
-  await page.locator("#prompt").press("Enter");
+  await page.locator("#prompt").press("Shift+Enter");
   await page.locator("#prompt").press("Control+Enter");
   await requested;
   await page.locator("#new-task").click();
@@ -311,7 +795,8 @@ test("a live tool card opens the trajectory published after completion", async (
   page,
   context,
 }) => {
-  const state = await fixture(context);
+  const state = await fixture(context, false);
+  await page.setViewportSize({ width: 1024, height: 760 });
   const task = state.tasks[0];
   task.status = "running";
   task.artifacts = [];
@@ -341,6 +826,8 @@ test("a live tool card opens the trajectory published after completion", async (
     route.fulfill({ status: 404 }),
   );
   await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  await page.locator("#activity-details > summary").click();
+  await expect(page.locator("#inspector")).toBeHidden();
   await page.locator(".tool-card summary").click();
   await expect(
     page.getByRole("button", { name: "View execution evidence" }),
@@ -351,9 +838,12 @@ test("a live tool card opens the trajectory published after completion", async (
   task.progress.requests[0].state = "completed";
   task.progress.requests[0].tools[0].status = "completed";
   await page.getByRole("button", { name: "View execution evidence" }).click();
+  await expect(page.locator("#inspector")).toBeVisible();
   await expect(page.locator("#artifact-content")).toHaveText(
     "Canonical late-evidence trajectory",
   );
+  await expect(page.locator("#close-artifact")).toBeFocused();
+  await expect(page.locator("#artifact-panel")).toBeInViewport();
 });
 
 test("recovery remains explicit, preserves input, and blocks unsupported resume", async ({
@@ -438,7 +928,7 @@ test("delayed resume acknowledgement does not steal selection or composer focus"
   });
   await page.goto("http://127.0.0.1:49991/#parent");
   await page.locator("#resume-task").click();
-  await page.getByRole("button", { name: "＋ New task", exact: true }).click();
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
   await page.getByLabel("Your input").fill("Keep typing");
   release();
   await page.waitForTimeout(300);
@@ -516,7 +1006,16 @@ const completed = {
   artifacts: ["answer", "trajectory", "configuration", "provenance"],
 };
 
-async function fixture(context) {
+async function fixture(context, advanced = true) {
+  // These existing contract tests exercise the evidence controls. Separate
+  // chat-first tests below cover the default, closed inspector.
+  if (advanced)
+    await context.addInitScript(() =>
+      document.addEventListener("DOMContentLoaded", () => {
+        document.getElementById("details-toggle").click();
+        document.getElementById("activity-details").open = true;
+      }),
+    );
   const tasks = [structuredClone(completed)];
   let submissions = 0,
     disconnected = false;
@@ -524,15 +1023,26 @@ async function fixture(context) {
     const url = new URL(route.request().url());
     if (!url.pathname.startsWith("/api/")) {
       const name = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
-      if (!["index.html", "app.js", "style.css"].includes(name))
+      if (
+        ![
+          "index.html",
+          "app.js",
+          "style.css",
+          "apollo.png",
+          "diana.png",
+          "hebe.png",
+        ].includes(name)
+      )
         return route.fulfill({ status: 404, body: "" });
       return route.fulfill({
         body: await readFile(new URL(name, root)),
-        contentType: name.endsWith(".js")
-          ? "text/javascript"
-          : name.endsWith(".css")
-            ? "text/css"
-            : "text/html",
+        contentType: name.endsWith(".png")
+          ? "image/png"
+          : name.endsWith(".js")
+            ? "text/javascript"
+            : name.endsWith(".css")
+              ? "text/css"
+              : "text/html",
       });
     }
     if (disconnected) return route.abort();
@@ -719,7 +1229,7 @@ test("conversation drafts, pending input and selection survive refresh and delay
   await page.waitForTimeout(650);
   await expect(remove).toBeFocused();
   await remove.press("Enter");
-  await expect(page.locator("#conversation-pending")).toContainText("removed");
+  await expect(page.locator("#conversation-pending")).toBeEmpty();
   expect(state.count()).toBe(0);
 });
 
@@ -834,7 +1344,7 @@ test("history, safe artifacts, missing usage, comparison and keyboard focus", as
   await page.getByRole("button", { name: "Compare", exact: true }).click();
   await expect(page.locator("#comparison")).toContainText("other");
   expect(state.count()).toBe(0);
-  await page.getByRole("button", { name: "＋ New task", exact: true }).click();
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
   await expect(page.getByLabel("Your input")).toBeFocused();
 });
 
@@ -858,7 +1368,7 @@ test("a delayed old task response cannot reopen a cleared selection", async ({
   await page.goto("http://127.0.0.1:49991/");
   await page.getByRole("button", { name: /Prior public fixture/ }).click();
   await requested;
-  await page.getByRole("button", { name: "＋ New task", exact: true }).click();
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
   release();
   await expect(page.locator("#task-view")).toBeHidden();
   await page.waitForTimeout(1300);
@@ -960,7 +1470,7 @@ test("slow fixture survives reload, close, disconnect and ordered snapshot recov
   const state = await fixture(context);
   await page.goto("http://127.0.0.1:49991/");
   await page.getByLabel("Your input").fill("Slow synthetic task");
-  await page.getByRole("button", { name: "Run task" }).click();
+  await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.locator("#task-status")).toHaveText("running");
   await page.reload();
   await expect(page.locator("#task-id")).toHaveText("fixture-running");
@@ -986,12 +1496,12 @@ test("submission failure keeps input; narrow layout has no horizontal overflow",
   page,
   context,
 }) => {
-  await fixture(context);
+  await fixture(context, false);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("http://127.0.0.1:49991/");
   await page.getByLabel("Your input").fill("reject");
-  await page.getByRole("button", { name: "Run task" }).click();
-  await expect(page.getByRole("alert")).toContainText(
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.locator("#submission-error")).toContainText(
     "Controlled busy failure",
   );
   await expect(page.getByLabel("Your input")).toHaveValue("reject");
@@ -1034,7 +1544,7 @@ test("provider snapshots preserve partial cards, reconnect and unavailable evide
   const state = await fixture(context);
   await page.goto("http://127.0.0.1:49991/");
   await page.getByLabel("Your input").fill("Controlled tool sequence");
-  await page.getByRole("button", { name: "Run task" }).click();
+  await page.getByRole("button", { name: "Send message" }).click();
   const task = state.tasks.at(-1);
   task.progress = {
     version: 1,

@@ -59,6 +59,9 @@ For current behavior, including Stop, recovery and conversations, use
 [the integration audit](mac-integration-audit.md). Historical measurements
 below are not claims about a later build.
 
+For the current chat-first interface, sidebar history, direct follow-ups and
+light/dark Apollo branding, see [the chat experience guide](mac-chat-experience.md).
+
 ## Setup and launch
 
 Reuse the existing development interpreter and model installation. A new
