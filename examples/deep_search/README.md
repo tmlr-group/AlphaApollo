@@ -88,6 +88,10 @@ untrusted input.
 - The 120-second MCP timeout accommodates three 30-second searches or a fetch
   plus a 60-second summary call. The outer tool budget does not count
   summary-model calls as main-model turns; usage is retained in tool results.
+- The runner removes duplicate MCP text/structured content before applying
+  `max_observation_bytes` (65,536 by default). An oversized observation becomes
+  a tool error the model can recover from, for example by requesting fewer
+  queries. It does not end the whole run.
 - This example has turn/tool
   limits and bounded tool observations, but no tokenizer-based context limit.
   Configure your model's context capacity accordingly; endpoint errors fail the run.
@@ -133,8 +137,16 @@ answer was produced, not that it is correct; no official GAIA grading is perform
 
 Rerun the same command to reuse completed attempts. Increase `--attempts` to retry
 unresolved tasks. Changing questions, model or configuration requires a new output
-directory. Use only one batch process per output directory. A per-task timeout
-(default 1200 seconds) terminates the runner and its MCP process group.
+directory. The batch identity includes a digest of the effective forwarded server
+environment, resolved command/interpreter and generation settings. Environment
+values and credentials are not written to the manifest. This conservative check
+also requires a new directory after credential rotation. Older manifests without
+this runtime identity cannot be resumed by the updated runner.
+
+Use only one batch process per output directory. A per-task timeout (default
+1200 seconds) terminates the runner. On POSIX, an owned MCP supervisor also stops
+its server process group when the runner exits, including during a synchronous
+tool call; the two entry points share this lifecycle.
 
 Install dependencies with `pip install -e '.[api,mcp]'` and
 `pip install -r examples/react_mcp/requirements-web.txt` for PDF questions. The default configuration
@@ -326,9 +338,18 @@ python -m examples.deep_search.run_search \
 ```
 
 That variant requires a successful search and fetch plus a nonempty final answer
-for exit zero, and has no batch or resume support. The adjacent `web.yaml` is a
-Workflow configuration sketch requiring tool registration; use the standalone
-commands above for the additive implementation in this checkout.
+for exit zero, and has no batch or resume support. The adjacent `web.yaml` uses
+the native Workflow runtime with the same `web_search` / `web_fetch` tool specs
+and deployment environment:
+
+```bash
+python -m alphaapollo.workflows.main --config examples/deep_search/web.yaml
+```
+
+Native and external Workflow composition validate the selected provider before
+model construction. Mixed web and sandbox grants share one tool-call budget;
+web-only grants do not create a sandbox. External bridges forward only the
+selected provider's credential.
 
 ## Verification
 

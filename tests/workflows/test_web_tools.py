@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -157,3 +158,172 @@ def test_mcp_discovery_and_direct_route(configured, monkeypatch):
         assert json.loads(result.observation_payload()["stdout"])["text"] == "page evidence"
     finally:
         bridge.close()
+
+
+@pytest.mark.parametrize(
+    "provider,key_name",
+    [("serper", "SERPER_API_KEY"), ("tavily", "TAVILY_API_KEY"), ("exa", "EXA_API_KEY")],
+)
+def test_external_bridge_only_receives_selected_provider_settings(
+    configured, monkeypatch, provider, key_name
+):
+    from alphaapollo.common.execution.tools.web.web_search import API_KEY_NAMES
+    from alphaapollo.workflows.config import ResourceConfig
+
+    monkeypatch.setenv("ALPHAAPOLLO_WEB_SEARCH_PROVIDER", provider)
+    for name in API_KEY_NAMES.values():
+        monkeypatch.setenv(name, "fixture-" + name)
+    resource = ResourceConfig(type="external", options={"agent": "codex", "model": "fixture"})
+
+    env = runtime_resources._external_session_options(
+        resource, ("web_search",), where="runtimes.fixture"
+    )["mcp_servers"]["alphaapollo"]["env"]
+
+    assert env["ALPHAAPOLLO_WEB_SEARCH_PROVIDER"] == provider
+    assert env[key_name] == "fixture-" + key_name
+    assert set(env).intersection(API_KEY_NAMES.values()) == {key_name}
+
+
+def test_fetch_only_needs_no_search_provider_and_starts_no_sandbox(configured, monkeypatch):
+    from alphaapollo.common import execution
+    from alphaapollo.common.execution.tools.web.web_search import API_KEY_NAMES
+    from alphaapollo.workflows._resources.environment import _default_tool_bridge
+    from alphaapollo.workflows.config import ResourceConfig
+
+    for name in API_KEY_NAMES.values():
+        monkeypatch.delenv(name, raising=False)
+    options = {**configured.runtimes["solver"].options, "tools": ["web_fetch"]}
+    runtime = replace(configured.runtimes["solver"], options=options)
+    resources.validate_composition_config(replace(configured, runtimes={"solver": runtime}))
+
+    def unavailable_sandbox(*args, **kwargs):
+        raise AssertionError("a web-only grant must not construct a sandbox")
+
+    monkeypatch.setattr(execution, "ExecutionRuntime", unavailable_sandbox)
+    bridge = _default_tool_bridge(("web_fetch",), max_tool_calls=1)
+    bridge.close()
+    external = ResourceConfig(type="external", options={"agent": "codex", "model": "fixture"})
+    env = runtime_resources._external_session_options(
+        external, ("web_fetch",), where="runtimes.fixture"
+    )["mcp_servers"]["alphaapollo"]["env"]
+    assert not set(env).intersection(API_KEY_NAMES.values())
+
+
+def test_mixed_web_and_sandbox_grants_share_a_budget_and_close_once(configured, monkeypatch):
+    from alphaapollo.common.environment.default import GatewayToolBridge
+    from alphaapollo.common.execution import ExecutionContext
+    from alphaapollo.workflows._resources.environment import _default_tool_bridge
+
+    closed = []
+    original_close = WebToolExecutor.close
+
+    def close(executor):
+        closed.append(executor)
+        original_close(executor)
+
+    def forbidden_dispatch(*args, **kwargs):
+        raise AssertionError("global budget must reject before sandbox dispatch")
+
+    monkeypatch.setattr(WebToolExecutor, "close", close)
+    monkeypatch.setattr(GatewayToolBridge, "dispatch", forbidden_dispatch)
+    monkeypatch.setattr(
+        WebToolExecutor,
+        "_request",
+        lambda *args: {
+            "url": "https://example.org/",
+            "content_type": "text/plain",
+            "body_base64": base64.b64encode(b"page evidence").decode(),
+        },
+    )
+    bridge = _default_tool_bridge(("web_fetch", "web_search", "bash"), max_tool_calls=1)
+    try:
+        context = ExecutionContext(session_id="mixed-web")
+        first = bridge.dispatch(
+            {
+                "id": "fetch",
+                "function": {"name": "web_fetch", "arguments": {"url": "https://example.org/"}},
+            },
+            context,
+        )
+        second = bridge.dispatch(
+            {"id": "bash", "function": {"name": "bash", "arguments": {"command": "true"}}},
+            context,
+        )
+        assert first.attempted
+        assert second.refusal_code == "tool_budget_exhausted"
+    finally:
+        bridge.close()
+        bridge.close()
+    assert len(closed) == 1
+
+
+def test_mixed_web_preserves_explicit_python_code_compatibility(configured, monkeypatch):
+    from alphaapollo.common.environment.default import (
+        GatewayToolBridge,
+        ToolBridgeResult,
+        normalize,
+    )
+    from alphaapollo.common.execution import ExecutionContext, ToolRequest, ToolResponse
+    from alphaapollo.common.execution.tools import ToolCallRecord
+    from alphaapollo.workflows._resources.environment import _default_tool_bridge
+
+    def dispatch(_bridge, action, context):
+        request = normalize(action)
+        assert isinstance(request, ToolRequest)
+        response = ToolResponse(request.call_id, request.tool_id, stdout="1")
+        return ToolBridgeResult(
+            request=request,
+            response=response,
+            record=ToolCallRecord(tool_id=request.tool_id, stdout=response.stdout),
+        )
+
+    monkeypatch.setattr(GatewayToolBridge, "dispatch", dispatch)
+    bridge = _default_tool_bridge(
+        ("web_fetch", "python"), max_tool_calls=2, allow_internal_tools=True
+    )
+    try:
+        result = bridge.dispatch(
+            "<python_code>print(1)</python_code>", ExecutionContext(session_id="mixed-python")
+        )
+        assert result.response.tool_id == "python"
+        assert not bridge._catalog.get("python").model_visible
+    finally:
+        bridge.close()
+
+
+@pytest.mark.parametrize("failure", ["web_environment", "router"])
+def test_external_bridge_construction_failure_closes_owned_children(
+    configured, monkeypatch, failure
+):
+    from alphaapollo.common.environment.default import GatewayToolBridge
+    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import (
+        _local_tool_bridge,
+        _tool_specs,
+    )
+
+    gateway_closed, web_closed = [], []
+    original_gateway_close = GatewayToolBridge.close
+    original_web_close = WebToolExecutor.close
+
+    def gateway_close(bridge):
+        gateway_closed.append(bridge)
+        original_gateway_close(bridge)
+
+    def web_close(executor):
+        web_closed.append(executor)
+        original_web_close(executor)
+
+    monkeypatch.setattr(GatewayToolBridge, "close", gateway_close)
+    monkeypatch.setattr(WebToolExecutor, "close", web_close)
+    if failure == "web_environment":
+        monkeypatch.delenv("ALPHAAPOLLO_WEB_ARTIFACT_DIR")
+    tool_ids = ("read", "web_fetch")
+    with pytest.raises(
+        ValueError, match="ARTIFACT_DIR" if failure == "web_environment" else "max_tool_calls"
+    ):
+        _local_tool_bridge(
+            tool_ids, specs=_tool_specs(tool_ids), max_tool_calls=0 if failure == "router" else 1
+        )
+
+    assert len(gateway_closed) == 1
+    assert len(web_closed) == (1 if failure == "router" else 0)

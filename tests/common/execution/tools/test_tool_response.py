@@ -11,6 +11,7 @@ from alphaapollo.common.environment.default.projection import (
     tool_response_payload,
 )
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
+from alphaapollo.common.execution.tools.base import MAX_STRUCTURED_STDOUT_BYTES
 
 
 def _decode_observation(observation: str) -> dict:
@@ -282,3 +283,43 @@ def test_a_refused_or_redacted_result_carries_no_stream_to_cap() -> None:
 
     assert "stdout" not in payload
     assert "stderr" not in payload
+
+
+@pytest.mark.parametrize("tool_id", ["document_lookup", "custom_database_query"])
+def test_declared_json_stdout_preserves_structure_for_any_tool(tool_id: str) -> None:
+    value = {"evidence": "界" * 2000, "source": "https://example.org"}
+    stdout = json.dumps(value, ensure_ascii=False)
+    response = ToolResponse("call", tool_id, stdout=stdout, stdout_format="json")
+
+    payload = _decode_observation(format_tool_response(response))
+
+    assert payload["stdout"] == stdout
+    assert json.loads(payload["stdout"]) == value
+
+
+def test_json_looking_text_keeps_the_default_stream_budget() -> None:
+    stdout = json.dumps({"output": "x" * (2 * MAX_OBSERVATION_STREAM_BYTES)})
+    payload = tool_response_payload(ToolResponse("call", "custom_tool", stdout=stdout))
+    assert "[stdout truncated:" in payload["stdout"]
+
+
+@pytest.mark.parametrize("stdout", ["{", '{"number": NaN}', '{"number": Infinity}'])
+def test_declared_json_stdout_rejects_invalid_or_non_finite_output(stdout: str) -> None:
+    with pytest.raises(ValueError):
+        ToolResponse("call", "custom_tool", stdout=stdout, stdout_format="json")
+
+
+def test_declared_json_stdout_enforces_its_utf8_budget_at_construction() -> None:
+    prefix = '{"value":"'
+    suffix = '"}'
+    value = prefix + "x" * (MAX_STRUCTURED_STDOUT_BYTES - len(prefix + suffix)) + suffix
+    assert len(value.encode()) == MAX_STRUCTURED_STDOUT_BYTES
+    response = ToolResponse("call", "custom_tool", stdout=value, stdout_format="json")
+    assert tool_response_payload(response)["stdout"] == value
+    with pytest.raises(ValueError, match="structured observation budget"):
+        ToolResponse("call", "custom_tool", stdout=value + " ", stdout_format="json")
+
+
+def test_unknown_stdout_format_is_refused() -> None:
+    with pytest.raises(ValueError, match="stdout_format"):
+        ToolResponse("call", "custom_tool", stdout_format="yaml")

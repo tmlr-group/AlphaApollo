@@ -44,6 +44,15 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/output.py` owns backend-neutral bounded output capture and rendering.
   Podman runners and shell tools depend on this lower-level primitive instead
   of sandbox backends importing tool builtins.
+- `execution/tools/base.py` owns the runtime `ToolResponse` contract. Producers
+  may explicitly declare `stdout_format="json"`; construction validates its JSON
+  and shared byte ceiling, and observation projection preserves it intact.
+  Ordinary text streams keep their existing tail-oriented limits. This opt-in
+  is independent of tool names and does not change persistent audit schemas.
+- `execution/tools/web/` owns search-provider adapters, public HTTP destination
+  validation, deadline-bounded page/PDF reading and evidence artifacts. Native
+  Workflow and external MCP composition reuse its canonical specs, executor
+  and selected-provider environment validation.
 - `execution/sandbox/local.py` bounds wall clock, CPU time and open files, and
   bounds address space where the platform enforces `RLIMIT_AS` (macOS does not,
   and says so). It does **not** bound process count at any setting: `RLIMIT_NPROC`

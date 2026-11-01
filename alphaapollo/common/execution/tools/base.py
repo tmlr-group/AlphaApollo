@@ -7,16 +7,20 @@
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
 
 _TOOL_ERROR_STAGES = frozenset({"parse", "catalog", "policy", "acquire"})
+# Structured results must fit one bounded observation without cutting their
+# syntax. Text streams retain the smaller, tail-oriented projection budget.
+MAX_STRUCTURED_STDOUT_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,18 +127,33 @@ class ToolError:
 
 @dataclass(frozen=True, slots=True)
 class ToolResponse:
+    """Atomic result with executor-declared, bounded JSON stdout support.
+
+    Text output keeps the bridge's usual truncation. A trusted executor can
+    declare JSON so the bridge preserves the validated document intact.
+    """
+
     call_id: str
     tool_id: str
     stdout: str = ""
     stderr: str = ""
     exit_code: int = 0
     artifacts: tuple[ArtifactRef, ...] = ()
+    stdout_format: Literal["text", "json"] = "text"
 
     def __post_init__(self) -> None:
         if not self.call_id.strip() or not self.tool_id.strip():
             raise ValueError("call_id and tool_id must be non-empty")
         if isinstance(self.exit_code, bool) or not isinstance(self.exit_code, int):
             raise TypeError("exit_code must be an int")
+        if self.stdout_format not in ("text", "json"):
+            raise ValueError("stdout_format must be text or json")
+        if self.stdout_format == "json":
+            if not isinstance(self.stdout, str):
+                raise TypeError("JSON stdout must be a string")
+            if len(self.stdout.encode("utf-8")) > MAX_STRUCTURED_STDOUT_BYTES:
+                raise ValueError("JSON stdout exceeds the structured observation budget")
+            require_json_value(json.loads(self.stdout), path="$.stdout")
 
 
 @runtime_checkable

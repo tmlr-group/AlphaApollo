@@ -45,6 +45,7 @@ import argparse
 import os
 import uuid
 from collections.abc import Sequence
+from contextlib import ExitStack
 from pathlib import Path
 
 import anyio
@@ -174,69 +175,89 @@ def _local_tool_bridge(
         MatlabExecuteTool,
     )
     from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_TOOL_ID, SageExecuteTool
+    from alphaapollo.common.execution.tools.web import WEB_TOOL_IDS, WebToolExecutor
 
-    routes: dict[str, ToolBridge] = {}
-    gateway_ids = tuple(
-        tool_id
-        for tool_id in tool_ids
-        if tool_id in PUBLIC_TOOL_IDS or tool_id == PYTHON_EXECUTE_TOOL_ID
-    )
-    if gateway_ids:
-        if PYTHON_EXECUTE_TOOL_ID in gateway_ids:
-            runtime = ExecutionRuntime(
-                catalog=ToolCatalog((*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC)),
-                additional_tools=(PythonExecuteTool(),),
+    with ExitStack() as cleanup:
+        routes: dict[str, ToolBridge] = {}
+        gateway_ids = tuple(
+            tool_id
+            for tool_id in tool_ids
+            if tool_id in PUBLIC_TOOL_IDS or tool_id == PYTHON_EXECUTE_TOOL_ID
+        )
+        if gateway_ids:
+            if PYTHON_EXECUTE_TOOL_ID in gateway_ids:
+                runtime = ExecutionRuntime(
+                    catalog=ToolCatalog(
+                        (*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC)
+                    ),
+                    additional_tools=(PythonExecuteTool(),),
+                )
+            else:
+                runtime = ExecutionRuntime()
+            gateway = GatewayToolBridge(
+                ToolGateway(runtime=runtime),
+                allowed_tool_ids=gateway_ids,
             )
-        else:
-            runtime = ExecutionRuntime()
-        gateway = GatewayToolBridge(
-            ToolGateway(runtime=runtime),
-            allowed_tool_ids=gateway_ids,
-        )
-        routes.update({tool_id: gateway for tool_id in gateway_ids})
+            cleanup.callback(gateway.close)
+            routes.update({tool_id: gateway for tool_id in gateway_ids})
 
-    if CGAL_SURFACE_REMESH_TOOL_ID in tool_ids:
-        bridge = ExecutorToolBridge(
-            CgalSurfaceRemeshTool(working_directory=Path.cwd()),
-            allowed_tool_ids=(CGAL_SURFACE_REMESH_TOOL_ID,),
-        )
-        routes[CGAL_SURFACE_REMESH_TOOL_ID] = bridge
+        if CGAL_SURFACE_REMESH_TOOL_ID in tool_ids:
+            bridge = ExecutorToolBridge(
+                CgalSurfaceRemeshTool(working_directory=Path.cwd()),
+                allowed_tool_ids=(CGAL_SURFACE_REMESH_TOOL_ID,),
+            )
+            cleanup.callback(bridge.close)
+            routes[CGAL_SURFACE_REMESH_TOOL_ID] = bridge
 
-    if MATLAB_EXECUTE_TOOL_ID in tool_ids:
-        _clear_proxy_environment()
-        bridge = ExecutorToolBridge(
-            MatlabExecuteTool(working_directory=Path.cwd()),
-            allowed_tool_ids=(MATLAB_EXECUTE_TOOL_ID,),
-        )
-        routes[MATLAB_EXECUTE_TOOL_ID] = bridge
+        if MATLAB_EXECUTE_TOOL_ID in tool_ids:
+            _clear_proxy_environment()
+            bridge = ExecutorToolBridge(
+                MatlabExecuteTool(working_directory=Path.cwd()),
+                allowed_tool_ids=(MATLAB_EXECUTE_TOOL_ID,),
+            )
+            cleanup.callback(bridge.close)
+            routes[MATLAB_EXECUTE_TOOL_ID] = bridge
 
-    if SAGE_EXECUTE_TOOL_ID in tool_ids:
-        bridge = ExecutorToolBridge(
-            SageExecuteTool(
-                sage_command=os.environ.get("ALPHAAPOLLO_SAGE_COMMAND", "sage"),
-                working_directory=Path.cwd(),
-            ),
-            allowed_tool_ids=(SAGE_EXECUTE_TOOL_ID,),
-        )
-        routes[SAGE_EXECUTE_TOOL_ID] = bridge
+        if SAGE_EXECUTE_TOOL_ID in tool_ids:
+            bridge = ExecutorToolBridge(
+                SageExecuteTool(
+                    sage_command=os.environ.get("ALPHAAPOLLO_SAGE_COMMAND", "sage"),
+                    working_directory=Path.cwd(),
+                ),
+                allowed_tool_ids=(SAGE_EXECUTE_TOOL_ID,),
+            )
+            cleanup.callback(bridge.close)
+            routes[SAGE_EXECUTE_TOOL_ID] = bridge
 
-    regina_ids = tuple(
-        tool_id
-        for tool_id in tool_ids
-        if tool_id in {REGINA_INSPECT_TOOL_ID, REGINA_PROPOSE_OR_APPLY_TOOL_ID}
-    )
-    if regina_ids:
-        bridge = ExecutorToolBridge(
-            ReginaToolExecutor(),
-            allowed_tool_ids=regina_ids,
+        regina_ids = tuple(
+            tool_id
+            for tool_id in tool_ids
+            if tool_id in {REGINA_INSPECT_TOOL_ID, REGINA_PROPOSE_OR_APPLY_TOOL_ID}
         )
-        routes.update({tool_id: bridge for tool_id in regina_ids})
+        if regina_ids:
+            bridge = ExecutorToolBridge(
+                ReginaToolExecutor(),
+                allowed_tool_ids=regina_ids,
+            )
+            cleanup.callback(bridge.close)
+            routes.update({tool_id: bridge for tool_id in regina_ids})
 
-    return RoutedToolBridge(
-        routes,
-        catalog=ToolCatalog(specs),
-        max_tool_calls=max_tool_calls,
-    )
+        web_ids = tuple(tool_id for tool_id in tool_ids if tool_id in WEB_TOOL_IDS)
+        if web_ids:
+            bridge = ExecutorToolBridge(
+                WebToolExecutor.from_environment(web_ids),
+                allowed_tool_ids=web_ids,
+            )
+            cleanup.callback(bridge.close)
+            routes.update({tool_id: bridge for tool_id in web_ids})
+
+        routed = RoutedToolBridge(
+            routes,
+            catalog=ToolCatalog(specs),
+            max_tool_calls=max_tool_calls,
+        )
+        cleanup.pop_all()
+        return routed
 
 
 def _clear_proxy_environment() -> None:
@@ -254,11 +275,14 @@ def _clear_proxy_environment() -> None:
 
 
 def _tool_specs(tool_ids: Sequence[str]) -> tuple[ToolSpec, ...]:
-    """Resolve built-ins and every public Math tool through one catalog."""
+    """Resolve built-in, Math, and Web grants through one catalog."""
 
     from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
+    from alphaapollo.common.execution.tools.web import WEB_TOOL_SPECS
 
-    catalog = ToolCatalog((*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS))
+    catalog = ToolCatalog(
+        (*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS, *WEB_TOOL_SPECS)
+    )
     return tuple(catalog.get(tool_id) for tool_id in tool_ids)
 
 

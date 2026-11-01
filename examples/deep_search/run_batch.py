@@ -15,7 +15,7 @@ from pathlib import Path
 import yaml
 from dotenv import load_dotenv
 
-from examples.react_mcp.run import Config
+from examples.react_mcp.run import Config, runtime_fingerprint
 
 BLOCKED_URL_PATTERNS = [
     "*huggingface.co/*gaia*",
@@ -135,9 +135,11 @@ def main():
     tasks = select_tasks(args.input_path, args.limit)
     config = Config.model_validate(yaml.safe_load(args.config.read_text()))
     manifest = {
+        "version": 2,
         "tasks": tasks,
         "config": config.model_dump(mode="json"),
         "model": os.environ.get("ALPHAAPOLLO_MODEL"),
+        "runtime_fingerprint": runtime_fingerprint(config),
         "blocked_url_patterns": BLOCKED_URL_PATTERNS,
         "source_sha256": hashlib.sha256(args.input_path.read_bytes()).hexdigest(),
     }

@@ -17,6 +17,7 @@ from typing import Any
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.tools.base import (
+    MAX_STRUCTURED_STDOUT_BYTES,
     ExecutionContext,
     ToolError,
     ToolRequest,
@@ -31,7 +32,7 @@ from .web_search import API_KEY_NAMES, WEB_SEARCH_SPEC, search_request, search_r
 
 WEB_TOOL_SPECS = (WEB_SEARCH_SPEC, WEB_FETCH_SPEC)
 WEB_TOOL_IDS = tuple(spec.tool_id for spec in WEB_TOOL_SPECS)
-WEB_OBSERVATION_STREAM_BYTES = 64 * 1024
+WEB_OBSERVATION_STREAM_BYTES = MAX_STRUCTURED_STDOUT_BYTES
 _CATALOG = ToolCatalog(WEB_TOOL_SPECS)
 PROVIDER_ENV = "ALPHAAPOLLO_WEB_SEARCH_PROVIDER"
 ARTIFACT_ENV = "ALPHAAPOLLO_WEB_ARTIFACT_DIR"
@@ -101,7 +102,7 @@ class WebToolExecutor:
         worker = Path(__file__).with_name("_http.py")
         result = subprocess.run(
             [sys.executable, "-I", str(worker)],
-            input=json.dumps({**wire, "proxy_url": self._proxy_url}),
+            input=json.dumps({**wire, "proxy_url": self._proxy_url, "timeout_s": timeout}),
             text=True,
             capture_output=True,
             timeout=timeout,
@@ -142,6 +143,8 @@ class WebToolExecutor:
                 wire = {"url": args["url"]}
             response = self._request(wire, timeout)
             if "error" in response:
+                if response["error"] == "timeout":
+                    return failed("timeout", exit_code=124)
                 status = response.get("http_status")
                 code = {
                     401: "authentication_failed",
@@ -236,6 +239,7 @@ class WebToolExecutor:
                 tool_id=request.tool_id,
                 stdout=stdout,
                 artifacts=(ref,),
+                stdout_format="json",
             )
         except subprocess.TimeoutExpired:
             return failed("timeout", exit_code=124)

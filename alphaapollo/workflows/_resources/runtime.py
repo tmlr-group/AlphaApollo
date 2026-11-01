@@ -490,6 +490,7 @@ def _external_session_options(
         )
     else:
         from alphaapollo.common.execution.tools.math import math_bridge_limits
+        from alphaapollo.common.execution.tools.web import web_environment
 
         timeout_s, max_tool_calls = math_bridge_limits(tool_ids)
         bridge = alphaapollo_bridge(
@@ -501,6 +502,10 @@ def _external_session_options(
             bridge["env"],
             _math_bridge_environment(tool_ids),
         )
+        try:
+            bridge["env"] = _merge_bridge_environment(bridge["env"], web_environment(tool_ids))
+        except ValueError as exc:
+            raise ConfigError(f"{where} web tools: {exc}") from exc
         declared[BRIDGE_SERVER_NAME] = bridge
     if options["agent"] == "codex":
         approvals = dict(session.get("mcp_auto_approve_tools") or {})

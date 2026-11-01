@@ -13,12 +13,15 @@ import base64
 import http.client
 import ipaddress
 import json
+import math
 import socket
 import ssl
 import sys
+import time
 from urllib.parse import quote, urljoin, urlsplit
 
 MAX_BYTES = 2_000_000
+DEFAULT_TIMEOUT_S = 30.0
 
 
 def checked_proxy(url: str):
@@ -78,7 +81,47 @@ def _public_addresses(host: str, port: int) -> list[tuple]:
     return addresses
 
 
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("request deadline exceeded")
+    return remaining
+
+
+def _connect_public(host: str, port: int, *, tls: bool, deadline: float):
+    addresses = _public_addresses(host, port)
+    last_error = None
+    for index, (family, kind, proto, _, address) in enumerate(addresses):
+        sock = None
+        # Reserve a share of the remaining deadline for every fallback address.
+        attempt_deadline = time.monotonic() + _remaining(deadline) / (len(addresses) - index)
+        try:
+            sock = socket.socket(family, kind, proto)
+            sock.settimeout(_remaining(attempt_deadline))
+            sock.connect(address)
+            if tls:
+                sock.settimeout(_remaining(attempt_deadline))
+                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+            sock.settimeout(_remaining(deadline))
+            return sock
+        except OSError as exc:
+            last_error = exc
+            if sock is not None:
+                sock.close()
+    assert last_error is not None
+    raise last_error
+
+
 def request_bytes(request: dict) -> dict:
+    timeout = request.get("timeout_s", DEFAULT_TIMEOUT_S)
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError("invalid_timeout")
+    deadline = time.monotonic() + timeout
     url = request["url"]
     proxy = checked_proxy(request["proxy_url"]) if request.get("proxy_url") else None
     body = json.dumps(request["body"]).encode() if "body" in request else None
@@ -94,21 +137,19 @@ def request_bytes(request: dict) -> dict:
         if proxy:
             check_proxy_target(host)
             if parts.scheme == "https":
-                connection = http.client.HTTPSConnection(proxy.hostname, proxy.port, timeout=30)
+                connection = http.client.HTTPSConnection(
+                    proxy.hostname, proxy.port, timeout=_remaining(deadline)
+                )
                 connection.set_tunnel(host, port)
             else:
-                connection = http.client.HTTPConnection(proxy.hostname, proxy.port, timeout=30)
+                connection = http.client.HTTPConnection(
+                    proxy.hostname, proxy.port, timeout=_remaining(deadline)
+                )
         else:
-            addresses = _public_addresses(host, port)
-            family, kind, proto, _, address = addresses[0]
-            sock = socket.socket(family, kind, proto)
-            connection = http.client.HTTPConnection(host, port, timeout=30)
+            connection = http.client.HTTPConnection(host, port, timeout=_remaining(deadline))
         try:
-            if sock is not None:
-                sock.settimeout(30)
-                sock.connect(address)
-                if parts.scheme == "https":
-                    sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+            if not proxy:
+                sock = _connect_public(host, port, tls=parts.scheme == "https", deadline=deadline)
                 connection.sock = sock
             target = parts.path or "/"
             if parts.query:
@@ -152,6 +193,7 @@ def main() -> None:
         safe = {
             "invalid_url",
             "invalid_proxy",
+            "invalid_timeout",
             "unsupported_port",
             "dns_failed",
             "non_public_address",
@@ -161,6 +203,8 @@ def main() -> None:
             "too_many_redirects",
         }
         result = {"error": code if code in safe else "invalid_response"}
+    except TimeoutError:
+        result = {"error": "timeout"}
     except (OSError, http.client.HTTPException):
         result = {"error": "network_error"}
     print(json.dumps(result))

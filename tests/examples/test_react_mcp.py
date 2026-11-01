@@ -5,9 +5,14 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
+import signal
+import subprocess
 import sys
+import time
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from mcp import ClientSession, StdioServerParameters, types
@@ -307,3 +312,173 @@ def test_duplicate_mcp_text_is_removed_only_from_model_context():
         if json.loads(line).get("event") == "observation"
     )
     assert recorded["content"]
+
+
+def test_large_duplicate_content_is_deduplicated_before_budget_check():
+    value = {"results": [{"snippet": "文" * 1000} for _ in range(15)]}
+
+    class LargeSession(Session):
+        async def call_tool(self, name, arguments, **kwargs):
+            return types.CallToolResult(
+                content=[
+                    types.TextContent(type="text", text=json.dumps(value, ensure_ascii=False))
+                ],
+                structuredContent=value,
+            )
+
+    backend = Backend(response(ToolCall("a", "add", "{}")), response(text="Done"))
+    journal = io.StringIO()
+    result = asyncio.run(
+        react(
+            "Read",
+            backend=backend,
+            session=LargeSession(),
+            model="fixture",
+            config=config(),
+            journal=journal,
+        )
+    )
+    assert result["status"] == "completed"
+    observation = json.loads(
+        next(
+            message["content"]
+            for message in backend.requests[-1].messages
+            if message["role"] == "tool"
+        )
+    )
+    assert observation["structuredContent"] == value
+    assert observation["content"] == []
+    retained = next(
+        json.loads(line)["result"]
+        for line in journal.getvalue().splitlines()
+        if json.loads(line).get("event") == "observation"
+    )
+    assert len(json.dumps(retained, ensure_ascii=False).encode()) <= 64 * 1024
+
+
+def test_oversized_observation_is_recoverable_and_journal_stays_bounded():
+    class LargeSession(Session):
+        async def call_tool(self, name, arguments, **kwargs):
+            self.calls.append((name, arguments))
+            text = "文" * 1000 if len(self.calls) == 1 else "4"
+            return types.CallToolResult(content=[types.TextContent(type="text", text=text)])
+
+    backend = Backend(
+        response(ToolCall("a", "add", "{}")),
+        response(ToolCall("b", "add", "{}")),
+        response(text="Done"),
+    )
+    journal = io.StringIO()
+    result = asyncio.run(
+        react(
+            "Read",
+            backend=backend,
+            session=LargeSession(),
+            model="fixture",
+            config=config(max_turns=3, max_observation_bytes=512),
+            journal=journal,
+        )
+    )
+    assert result["status"] == "completed"
+    assert result["tool_calls"] == 2
+    observations = [
+        json.loads(message["content"])
+        for message in backend.requests[-1].messages
+        if message["role"] == "tool"
+    ]
+    assert observations[0]["isError"] is True
+    assert "tool_observation_too_large" in observations[0]["content"][0]["text"]
+    assert observations[1]["content"][0]["text"] == "4"
+    retained = [
+        json.loads(line)["result"]
+        for line in journal.getvalue().splitlines()
+        if json.loads(line).get("event") == "observation"
+    ]
+    assert all(len(json.dumps(value, ensure_ascii=False).encode()) <= 512 for value in retained)
+
+
+@pytest.mark.parametrize("limit", [True, 0, 255, 1.5])
+def test_observation_budget_is_validated(limit):
+    with pytest.raises(ValueError):
+        config(max_observation_bytes=limit)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group ownership")
+def test_supervisor_refuses_a_lost_owner_before_starting_the_server(tmp_path):
+    from examples.react_mcp import run
+
+    marker = tmp_path / "should-not-start"
+    process = subprocess.run(
+        [
+            sys.executable,
+            str(Path(run.__file__).with_name("_server_process.py")),
+            "0",  # No userspace process can have PID 0 as its parent.
+            sys.executable,
+            "-c",
+            "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",
+            str(marker),
+        ],
+        start_new_session=True,
+        check=False,
+        timeout=5,
+    )
+    assert process.returncode == 0
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group ownership")
+def test_cli_cleanup_stops_workers_after_a_normal_final_answer(tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from examples.react_mcp import run
+
+    marker = tmp_path / "processes.json"
+    server_script = tmp_path / "server.py"
+    server_script.write_text(
+        "import json, os, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "from mcp.server.fastmcp import FastMCP\n"
+        "server = FastMCP('cleanup-fixture')\n"
+        "@server.tool()\n"
+        "def start() -> int:\n"
+        "    worker = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        "    Path(sys.argv[1]).write_text(json.dumps({'worker': worker.pid, "
+        "'group': os.getpgrp()}))\n"
+        "    return 4\n"
+        "server.run(transport='stdio')\n"
+    )
+    backend = Backend(response(ToolCall("a", "start", "{}")), response(text="4"))
+    monkeypatch.setattr(run, "OpenAICompatibleGenerationBackend", lambda **kwargs: backend)
+    monkeypatch.setenv("ALPHAAPOLLO_BASE_URL", "http://unused.example/v1")
+    monkeypatch.setenv("ALPHAAPOLLO_MODEL", "fixture")
+    cfg = Config(
+        server={"command": sys.executable, "args": [str(server_script), str(marker)]},
+        allowed_tools=["start"],
+        max_turns=2,
+    )
+    try:
+        assert (
+            asyncio.run(run.run_cli(Namespace(question="Start", output_dir=tmp_path / "run"), cfg))
+            == 0
+        )
+        process = json.loads(marker.read_text())
+        deadline = time.monotonic() + 5
+        while True:
+            state = subprocess.run(
+                ["ps", "-p", str(process["worker"]), "-o", "stat="],
+                check=False,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            if not state or state.startswith("Z"):
+                break
+            assert time.monotonic() < deadline, "MCP worker survived normal CLI cleanup"
+            time.sleep(0.05)
+    finally:
+        if marker.exists():
+            group = json.loads(marker.read_text())["group"]
+            assert group != os.getpgrp()
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except ProcessLookupError:
+                pass

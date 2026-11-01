@@ -340,10 +340,12 @@ def _runtime_tool_schemas(
 
     from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
     from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
+    from alphaapollo.common.execution.tools.web import WEB_TOOL_SPECS
 
     common_specs = (
         *list_tool_specs(include_internal=True),
         *MATH_TOOL_SPECS,
+        *WEB_TOOL_SPECS,
     )
     tool_executor = _thaw_json(config.environment.options).get("tool_executor")
     if tool_executor == "regina":
@@ -429,6 +431,13 @@ def _validate_tool_composition(
                     f"{unsupported}; use an external Agent MCP bridge or the explicit "
                     "legacy Regina Environment"
                 )
+    from alphaapollo.common.execution.tools.web import web_environment
+
+    for name in runtime_names:
+        try:
+            web_environment(runtime_resources._runtime_tool_ids(config, verifier_specs, name))
+        except ValueError as exc:
+            raise ConfigError(f"runtime {name!r} web tools: {exc}") from exc
     for name in native_names:
         sampling = dict(_thaw_json(config.runtimes[name].options).get("sampling", {}))
         if sampling.get("tool_choice") is not None and not schemas_by_runtime[name]:

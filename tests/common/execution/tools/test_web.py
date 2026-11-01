@@ -214,6 +214,7 @@ def test_timeout_is_reported_and_subprocess_has_no_secret_argv(tmp_path, monkeyp
         assert "secret" not in str(args)
         assert "secret" in kwargs["input"]
         assert kwargs["timeout"] == 2
+        assert json.loads(kwargs["input"])["timeout_s"] == 2
         raise subprocess.TimeoutExpired(args, 2)
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -389,3 +390,123 @@ def test_total_deadline_kills_and_reaps_worker(tmp_path, monkeypatch):
     pid = int(pid_file.read_text())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+@pytest.mark.parametrize("tls", [False, True])
+def test_connection_falls_back_across_validated_addresses_and_keeps_tls_host(monkeypatch, tls):
+    addresses = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:4700:4700::1111", 443, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 443)),
+    ]
+    sockets, attempted, tls_hosts = [], [], []
+
+    class Sock:
+        def __init__(self, family, *args):
+            self.family, self.closed, self.timeouts = family, False, []
+            sockets.append(self)
+
+        def settimeout(self, timeout):
+            self.timeouts.append(timeout)
+
+        def connect(self, address):
+            attempted.append(address)
+            if self.family == socket.AF_INET6:
+                raise OSError("Network unreachable")
+
+        def close(self):
+            self.closed = True
+
+    class TLSContext:
+        def wrap_socket(self, sock, *, server_hostname):
+            tls_hosts.append(server_hostname)
+            return sock
+
+    monkeypatch.setattr(_http, "_public_addresses", lambda host, port: addresses)
+    monkeypatch.setattr(_http.time, "monotonic", lambda: 0)
+    monkeypatch.setattr(socket, "socket", Sock)
+    monkeypatch.setattr(_http.ssl, "create_default_context", TLSContext)
+    result = _http._connect_public("source.example", 443, tls=tls, deadline=20)
+
+    assert attempted == [address[4] for address in addresses]
+    assert sockets[0].closed
+    assert not result.closed
+    assert result is sockets[1]
+    assert sockets[0].timeouts == [10]
+    assert tls_hosts == (["source.example"] if tls else [])
+    result.close()
+
+
+def test_connection_fallback_reserves_time_and_closes_every_failed_socket(monkeypatch):
+    now = [0.0]
+    attempts, closed = [], []
+    addresses = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 80))
+        for address in ("1.1.1.1", "8.8.8.8", "9.9.9.9")
+    ]
+
+    class Sock:
+        def __init__(self, *args):
+            self.timeout = None
+
+        def settimeout(self, timeout):
+            self.timeout = timeout
+
+        def connect(self, address):
+            attempts.append((address, self.timeout))
+            now[0] += self.timeout
+            raise TimeoutError("connection timed out")
+
+        def close(self):
+            closed.append(self)
+
+    monkeypatch.setattr(_http, "_public_addresses", lambda *args: addresses)
+    monkeypatch.setattr(_http.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(socket, "socket", Sock)
+    with pytest.raises(TimeoutError):
+        _http._connect_public("source.example", 80, tls=False, deadline=9)
+    assert [address for address, _ in attempts] == [address[4] for address in addresses]
+    assert [timeout for _, timeout in attempts] == [3, 3, 3]
+    assert now[0] == 9
+    assert len(closed) == 3
+
+
+def test_expired_connection_deadline_does_not_create_a_socket(monkeypatch):
+    monkeypatch.setattr(_http.time, "monotonic", lambda: 1)
+    monkeypatch.setattr(
+        _http,
+        "_public_addresses",
+        lambda *args: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 80))],
+    )
+    monkeypatch.setattr(socket, "socket", lambda *args: pytest.fail("deadline expired"))
+    with pytest.raises(TimeoutError):
+        _http._connect_public("source.example", 80, tls=False, deadline=1)
+
+
+def test_worker_timeout_is_reported_as_timeout(tmp_path, monkeypatch):
+    executor = WebToolExecutor(artifact_dir=tmp_path)
+    monkeypatch.setattr(executor, "_request", lambda *_: {"error": "timeout"})
+    response = executor.execute(
+        ToolRequest("call", "web_fetch", {"url": "https://example.org"}), CONTEXT
+    )
+    assert response.exit_code == 124
+    assert json.loads(response.stderr)["error"] == "timeout"
+
+
+@pytest.mark.parametrize("timeout", [True, 0, -1, float("nan"), float("inf"), "30"])
+def test_worker_rejects_invalid_system_timeouts_before_network(timeout):
+    with pytest.raises(ValueError, match="invalid_timeout"):
+        _http.request_bytes({"url": "https://example.org", "timeout_s": timeout})
+
+
+def test_dns_answers_are_all_validated_before_any_connection(monkeypatch):
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 80)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80)),
+        ],
+    )
+    monkeypatch.setattr(socket, "socket", lambda *args: pytest.fail("unsafe DNS answer"))
+    with pytest.raises(ValueError, match="non_public_address"):
+        _http._connect_public("source.example", 80, tls=False, deadline=10)

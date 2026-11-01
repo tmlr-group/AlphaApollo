@@ -397,7 +397,9 @@ def tool_response_payload(
         if failure is None or feedback_mode == "differentiated":
             payload.update(
                 {
-                    "stdout": bound_observation_stream("stdout", result.stdout),
+                    "stdout": result.stdout
+                    if result.stdout_format == "json"
+                    else bound_observation_stream("stdout", result.stdout),
                     "stderr": bound_observation_stream("stderr", result.stderr),
                     "exit_code": result.exit_code,
                 }

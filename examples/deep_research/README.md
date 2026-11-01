@@ -111,6 +111,9 @@ is accepted; malformed or truncated output receives one bounded retry with a
 larger output budget. Both attempts are saved. Persistent failure stops the run.
 
 This entry point is standalone, not `alphaapollo.workflows.main`.
+Both research entry points use the same owned MCP lifecycle. On POSIX, server
+processes and their synchronous tool workers are stopped when their runner
+exits, including when an enclosing batch terminates it at its deadline.
 
 ## Files and budgets
 
@@ -130,6 +133,11 @@ summary model once. Summary calls are separate from main-model turns. There are
 up to two SDK retries for transient main-model errors and one retry with a
 larger output budget for each truncated ReAct response. There is no automatic
 replanning or whole-run wall-clock deadline.
+
+The shared ReAct runner applies `max_observation_bytes` (65,536 by default) after
+removing duplicate MCP text/structured content. Oversized results become tool
+errors so the researcher can request a smaller result within its remaining
+budget.
 
 Report input is capped at 80,000 characters; exceeding it fails after preserving
 research artifacts. This is not a tokenizer-based context guarantee. The model

@@ -6,7 +6,6 @@ import argparse
 import asyncio
 import json
 import os
-import sys
 import uuid
 from contextlib import ExitStack
 from datetime import timedelta
@@ -14,7 +13,7 @@ from pathlib import Path
 from typing import Annotated
 
 import yaml
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -24,7 +23,7 @@ from alphaapollo.common.generation import (
     SamplingOptions,
 )
 from examples.react_mcp.run import Config as ReactConfig
-from examples.react_mcp.run import error_details, react
+from examples.react_mcp.run import error_details, react, server_parameters, supervised_server
 
 Text = Annotated[str, Field(min_length=1, max_length=5000, pattern=r"\S")]
 
@@ -298,15 +297,7 @@ async def run_cli(args, config, researcher):
                 max_retries=2,
                 client_factory=lambda **kwargs: stack.enter_context(OpenAI(**kwargs)),
             )
-            params = StdioServerParameters(
-                command=sys.executable
-                if researcher.server.command == "python"
-                else researcher.server.command,
-                args=researcher.server.args,
-                env={
-                    key: os.environ[key] for key in researcher.server.env_keys if key in os.environ
-                },
-            )
+            params = supervised_server(server_parameters(researcher))
             async with stdio_client(params) as (read, write):
                 async with ClientSession(
                     read,

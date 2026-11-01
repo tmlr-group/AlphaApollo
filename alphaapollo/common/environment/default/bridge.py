@@ -160,6 +160,8 @@ class RoutedToolBridge:
 
     The router owns only shared catalog validation, the global call budget, and
     child lifecycle. Each child retains its tool-specific execution semantics.
+    Internal routes require an explicit trusted compatibility ingress; this
+    opt-in does not change which catalog schemas are model-visible.
     """
 
     def __init__(
@@ -168,11 +170,14 @@ class RoutedToolBridge:
         *,
         catalog: ToolCatalog,
         max_tool_calls: int | None = None,
+        allow_internal_tools: bool = False,
     ) -> None:
         if not isinstance(bridges_by_tool_id, Mapping) or not bridges_by_tool_id:
             raise ValueError("RoutedToolBridge requires at least one tool route")
         if not isinstance(catalog, ToolCatalog):
             raise TypeError("RoutedToolBridge requires a ToolCatalog")
+        if not isinstance(allow_internal_tools, bool):
+            raise TypeError("allow_internal_tools must be a bool")
         if max_tool_calls is not None and (
             isinstance(max_tool_calls, bool)
             or not isinstance(max_tool_calls, int)
@@ -186,7 +191,7 @@ class RoutedToolBridge:
             if not isinstance(bridge, ToolBridge):
                 raise TypeError("tool routes must contain ToolBridge implementations")
             spec = catalog.get(tool_id)
-            if not spec.model_visible:
+            if not spec.model_visible and not allow_internal_tools:
                 raise ValueError(f"internal tool {tool_id!r} cannot be routed to a model")
             routes[tool_id] = bridge
         self._bridges_by_tool_id = routes

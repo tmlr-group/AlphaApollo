@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -150,3 +151,29 @@ def test_plain_model_output_bypasses_tool_routing() -> None:
 
     assert result.model_output == "final answer"
     assert child.requests == []
+
+
+def test_internal_route_requires_an_explicit_trusted_opt_in() -> None:
+    child = _RecordingBridge()
+    internal_spec = replace(_spec("internal-operation"), model_visible=False)
+    catalog = ToolCatalog((internal_spec,))
+    with pytest.raises(ValueError, match="internal tool"):
+        RoutedToolBridge({internal_spec.tool_id: child}, catalog=catalog)
+
+    bridge = RoutedToolBridge(
+        {internal_spec.tool_id: child}, catalog=catalog, allow_internal_tools=True
+    )
+    result = bridge.dispatch(_action(internal_spec.tool_id, "accepted"), CONTEXT)
+
+    assert result.response.stdout == "accepted"
+    assert catalog.get(internal_spec.tool_id).model_visible is False
+    bridge.close()
+
+
+@pytest.mark.parametrize("value", [None, 1, "yes"])
+def test_internal_route_opt_in_requires_a_boolean(value) -> None:
+    child = _RecordingBridge()
+    with pytest.raises(TypeError, match="allow_internal_tools"):
+        RoutedToolBridge(
+            {"first": child}, catalog=ToolCatalog((_spec("first"),)), allow_internal_tools=value
+        )
