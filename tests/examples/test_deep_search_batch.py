@@ -1,5 +1,6 @@
 """Batch input isolation and resume tests."""
 
+import concurrent.futures
 import json
 import os
 import signal
@@ -9,11 +10,281 @@ import threading
 import time
 from argparse import Namespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
 from examples.deep_search.run_batch import run_task, select_tasks
 from examples.react_mcp.run import Config, runtime_fingerprint
+
+
+def _batch_argv(tmp_path):
+    source = tmp_path / "input.jsonl"
+    source.write_text(
+        "\n".join(json.dumps({"task_id": str(i), "Question": "Offline fixture"}) for i in (1, 2))
+        + "\n"
+    )
+    configuration = tmp_path / "config.yaml"
+    configuration.write_text(
+        json.dumps({"server": {"command": "python"}, "allowed_tools": ["add"]})
+    )
+    return [
+        "run_batch",
+        "--input-path",
+        str(source),
+        "--output-dir",
+        str(tmp_path / "batch"),
+        "--config",
+        str(configuration),
+        "--env-file",
+        str(tmp_path / "absent.env"),
+        "--limit",
+        "2",
+        "--workers",
+        "1",
+        "--attempts",
+        "2",
+        "--timeout",
+        "30",
+    ]
+
+
+def _read_process_marker(path):
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            return json.loads(path.read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            assert time.monotonic() < deadline, "stub runner did not start"
+            time.sleep(0.01)
+
+
+def _kill_fixture_group(group):
+    assert group != os.getpgrp()
+    try:
+        os.killpg(group, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _assert_process_stopped(pid):
+    deadline = time.monotonic() + 5
+    while True:
+        state = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "stat="], check=False, capture_output=True, text=True
+        ).stdout.strip()
+        if not state or state.startswith("Z"):
+            return
+        assert time.monotonic() < deadline, "owned stub runner survived cancellation"
+        time.sleep(0.01)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group ownership")
+@pytest.mark.parametrize("termination", [signal.SIGINT, signal.SIGKILL])
+def test_batch_cancellation_or_parent_loss_stops_active_and_queued_attempts(tmp_path, termination):
+    stub = tmp_path / "stub.py"
+    stub.write_text(
+        "import json, os, sys, time\n"
+        "from pathlib import Path\n"
+        "out = Path(sys.argv[1]); out.mkdir(parents=True)\n"
+        "Path(sys.argv[2]).write_text(json.dumps({'runner': os.getpid(), 'group': os.getpgrp()}))\n"
+        "time.sleep(30)\n"
+    )
+    argv_path = tmp_path / "argv.json"
+    argv_path.write_text(json.dumps(_batch_argv(tmp_path)))
+    driver = """
+import json, sys
+from pathlib import Path
+from examples.deep_search import run_batch
+root = Path(sys.argv[1])
+actual_supervision = run_batch.supervised_command
+def stub_command(command):
+    out = Path(command[command.index("--output-dir") + 1])
+    marker = root / ("started-" + out.parent.name + "-" + out.name + ".json")
+    return actual_supervision([sys.executable, str(root / "stub.py"), str(out), str(marker)])
+run_batch.supervised_command = stub_command
+sys.argv = json.loads((root / "argv.json").read_text())
+raise SystemExit(run_batch.main())
+"""
+    with (tmp_path / "batch.log").open("w") as log:
+        process = subprocess.Popen(
+            [sys.executable, "-c", driver, str(tmp_path)],
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+        try:
+            marker = _read_process_marker(tmp_path / "started-task-001-attempt-1.json")
+            process.send_signal(termination)
+            assert process.wait(timeout=5) != 0
+            _assert_process_stopped(marker["runner"])
+            assert not (tmp_path / "started-task-002-attempt-1.json").exists()
+            assert not (tmp_path / "started-task-001-attempt-2.json").exists()
+            assert not (tmp_path / "batch/task-001/attempt-1/result.json").exists()
+            assert "cancellation" not in json.loads((tmp_path / "batch/batch.json").read_text())
+        finally:
+            if process.poll() is None:
+                _kill_fixture_group(process.pid)
+                process.wait(timeout=5)
+            for path in tmp_path.glob("started-*.json"):
+                _kill_fixture_group(json.loads(path.read_text())["group"])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group ownership")
+@pytest.mark.parametrize("answer", ["42", "UNKNOWN"])
+def test_between_attempt_cancellation_preserves_results_and_cannot_launch_retry(
+    tmp_path, monkeypatch, answer
+):
+    from examples.deep_search import run_batch
+
+    cancellation = threading.Event()
+    actual_supervision = run_batch.supervised_command
+    actual_wait = run_batch._wait_for_attempt
+    launched = []
+
+    def stub_command(command):
+        out = Path(command[command.index("--output-dir") + 1])
+        launched.append(out)
+        script = (
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "out = Path(sys.argv[1]); out.mkdir(parents=True)\n"
+            "(out / 'result.json').write_text(json.dumps({'status':'completed',"
+            "'answer':'FINAL ANSWER: ' + sys.argv[2]}))\n"
+        )
+        return actual_supervision([sys.executable, "-c", script, str(out), answer])
+
+    def cancel_after_exit(*args):
+        actual_wait(*args)
+        cancellation.set()
+
+    monkeypatch.setattr(run_batch, "supervised_command", stub_command)
+    monkeypatch.setattr(run_batch, "_wait_for_attempt", cancel_after_exit)
+    args = Namespace(output_dir=tmp_path, attempts=2, config=tmp_path / "unused", timeout=5)
+    task = {"task_id": "fixture", "question": "Offline fixture"}
+    if answer == "UNKNOWN":
+        with pytest.raises(concurrent.futures.CancelledError):
+            run_task(task, 1, args, cancellation=cancellation)
+    else:
+        assert run_task(task, 1, args, cancellation=cancellation)["answer"] == answer
+    assert len(launched) == 1
+    assert not (tmp_path / "task-001/attempt-2").exists()
+    assert json.loads((launched[0] / "result.json").read_text()) == {
+        "status": "completed",
+        "answer": "FINAL ANSWER: " + answer,
+    }
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group ownership")
+@pytest.mark.parametrize("completed", [False, True])
+def test_timeout_retries_partial_json_and_preserves_completed_results(
+    tmp_path, monkeypatch, completed
+):
+    from examples.deep_search import run_batch
+
+    actual_supervision = run_batch.supervised_command
+    result = {"status": "completed", "answer": "FINAL ANSWER: 42"}
+    launched = []
+
+    def stub_command(command):
+        out = Path(command[command.index("--output-dir") + 1])
+        launched.append(out)
+        content = json.dumps(result) if completed or out.name == "attempt-2" else "{"
+        script = (
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            "out = Path(sys.argv[1]); out.mkdir(parents=True)\n"
+            "(out / 'result.json').write_text(sys.argv[2])\n"
+            "if out.name == 'attempt-1': time.sleep(30)\n"
+        )
+        return actual_supervision([sys.executable, "-c", script, str(out), content])
+
+    monkeypatch.setattr(run_batch, "supervised_command", stub_command)
+    args = Namespace(output_dir=tmp_path, attempts=2, config=tmp_path / "unused", timeout=1)
+    assert (
+        run_task({"task_id": "fixture", "question": "Offline fixture"}, 1, args)["answer"] == "42"
+    )
+    assert len(launched) == (1 if completed else 2)
+    assert json.loads((tmp_path / "task-001/attempt-1/result.json").read_text()) == (
+        result if completed else {"status": "timeout"}
+    )
+    interrupted = tmp_path / "task-001/attempt-1/result.before-timeout.json"
+    if completed:
+        assert not interrupted.exists()
+    else:
+        assert interrupted.read_text() == "{"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group ownership")
+@pytest.mark.parametrize(
+    "content", ["{", "", "[]", '{"status":"completed","answer":42}', b"\xe7\x95"]
+)
+def test_resume_keeps_incomplete_attempt_files_and_runs_the_next_attempt(
+    tmp_path, monkeypatch, content
+):
+    from examples.deep_search import run_batch
+
+    first = tmp_path / "task-001/attempt-1"
+    first.mkdir(parents=True)
+    original = content if isinstance(content, bytes) else content.encode("utf-8")
+    (first / "result.json").write_bytes(original)
+    (first / "events.jsonl").write_text("interrupted journal")
+    actual_supervision = run_batch.supervised_command
+    launched = []
+
+    def stub_command(command):
+        out = Path(command[command.index("--output-dir") + 1])
+        launched.append(out)
+        script = (
+            "from pathlib import Path; import sys; out=Path(sys.argv[1]); out.mkdir(); "
+            "(out/'result.json').write_text(sys.argv[2])"
+        )
+        return actual_supervision(
+            [
+                sys.executable,
+                "-c",
+                script,
+                str(out),
+                json.dumps({"status": "completed", "answer": "FINAL ANSWER: 42"}),
+            ]
+        )
+
+    monkeypatch.setattr(run_batch, "supervised_command", stub_command)
+    args = Namespace(output_dir=tmp_path, attempts=2, config=tmp_path / "unused", timeout=5)
+    assert (
+        run_task({"task_id": "fixture", "question": "Offline fixture"}, 1, args)["answer"] == "42"
+    )
+    assert [path.name for path in launched] == ["attempt-2"]
+    assert (first / "result.json").read_bytes() == original
+    assert (first / "events.jsonl").read_text() == "interrupted journal"
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
+def test_interrupted_submission_cancels_even_an_unregistered_active_future(
+    tmp_path, monkeypatch, error
+):
+    from examples.deep_search import run_batch
+
+    started, finished, cancellation = threading.Event(), threading.Event(), threading.Event()
+
+    def task(*args, cancellation):
+        started.set()
+        assert cancellation.wait(timeout=2)
+        finished.set()
+
+    class InterruptedPool(concurrent.futures.ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            super().submit(*args, **kwargs)
+            assert started.wait(timeout=2)
+            raise error("interrupted after submit, before registration")
+
+    monkeypatch.setattr(run_batch, "run_task", task)
+    monkeypatch.setattr(run_batch.concurrent.futures, "ThreadPoolExecutor", InterruptedPool)
+    monkeypatch.setattr(sys, "argv", _batch_argv(tmp_path))
+    with pytest.raises(error, match="before registration"):
+        run_batch.main(cancellation=cancellation)
+    assert cancellation.is_set()
+    assert finished.is_set()
 
 
 def test_selection_excludes_attachments_and_private_fields(tmp_path):
@@ -36,21 +307,24 @@ def test_selection_excludes_attachments_and_private_fields(tmp_path):
     assert select_tasks(path, 1) == [{"task_id": "b", "question": "Question B"}]
 
 
-def test_completed_task_resumes_without_calling_model(tmp_path):
+@pytest.mark.parametrize("answer", ["42", "北京"])
+def test_completed_task_resumes_without_calling_model(tmp_path, answer):
     directory = tmp_path / "task-001" / "attempt-1"
     directory.mkdir(parents=True)
     (directory / "result.json").write_text(
         json.dumps(
             {
                 "status": "completed",
-                "answer": "Explanation\nFINAL ANSWER: 42",
-            }
-        )
+                "answer": "Explanation\nFINAL ANSWER: " + answer,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
     )
     args = Namespace(output_dir=tmp_path, attempts=1)
     row = run_task({"task_id": "a", "question": "Question"}, 1, args)
     assert row["status"] == "completed"
-    assert row["answer"] == "42"
+    assert row["answer"] == answer
 
 
 def test_unknown_is_not_a_completed_answer(tmp_path):

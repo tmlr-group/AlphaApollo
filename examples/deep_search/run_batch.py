@@ -10,11 +10,14 @@ import os
 import signal
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import yaml
 from dotenv import load_dotenv
 
+from examples.react_mcp._server_process import supervised_command
 from examples.react_mcp.run import Config, runtime_fingerprint
 
 BLOCKED_URL_PATTERNS = [
@@ -54,14 +57,64 @@ def select_tasks(path: Path, limit: int) -> list[dict]:
     return tasks[:limit]
 
 
-def run_task(task, index, args):
+def _check_cancellation(cancellation: threading.Event | None) -> None:
+    if cancellation is not None and cancellation.is_set():
+        raise concurrent.futures.CancelledError("batch cancelled")
+
+
+def _read_attempt_result(path: Path) -> dict | None:
+    """An interrupted attempt may leave an incomplete final result file."""
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+    if (
+        isinstance(result, dict)
+        and isinstance(result.get("status"), str)
+        and isinstance(result.get("answer", ""), str)
+    ):
+        return result
+    return None
+
+
+def _wait_for_attempt(process, timeout_s: float, cancellation: threading.Event | None) -> None:
+    """Keep the deadline and cancellation live while owning group cleanup."""
+    deadline = time.monotonic() + timeout_s
+    try:
+        while True:
+            _check_cancellation(cancellation)
+            remaining = max(0.0, deadline - time.monotonic())
+            try:
+                process.wait(timeout=min(0.1, remaining))
+                return
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(process.args, timeout_s) from None
+    finally:
+        if process.poll() is None:
+            try:
+                if os.name == "posix":
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
+            except ProcessLookupError:
+                pass
+            process.wait()
+
+
+def run_task(task, index, args, *, cancellation: threading.Event | None = None):
+    """Run bounded attempts; cancellation preserves files and raises CancelledError."""
+    _check_cancellation(cancellation)
     root = args.output_dir / f"task-{index:03d}"
     root.mkdir(exist_ok=True)
     for attempt in range(1, args.attempts + 1):
+        _check_cancellation(cancellation)
         directory = root / f"attempt-{attempt}"
         result_path = directory / "result.json"
         if result_path.exists():
-            result = json.loads(result_path.read_text())
+            result = _read_attempt_result(result_path)
+            if result is None:
+                continue
         elif directory.exists():
             continue
         else:
@@ -87,23 +140,22 @@ def run_task(task, index, args):
             ]
             with (root / f"attempt-{attempt}.log").open("w") as log:
                 try:
+                    _check_cancellation(cancellation)
                     with subprocess.Popen(
-                        command, stdout=log, stderr=log, start_new_session=True
+                        supervised_command(command),
+                        stdout=log,
+                        stderr=log,
+                        start_new_session=True,
                     ) as process:
-                        try:
-                            process.wait(timeout=args.timeout)
-                        except subprocess.TimeoutExpired:
-                            os.killpg(process.pid, signal.SIGKILL)
-                            process.wait()
-                            raise
+                        _wait_for_attempt(process, args.timeout, cancellation)
                 except subprocess.TimeoutExpired:
                     directory.mkdir(exist_ok=True)
-                    save(result_path, {"status": "timeout"})
-            result = (
-                json.loads(result_path.read_text())
-                if result_path.exists()
-                else {"status": "process_error"}
-            )
+                    completed = _read_attempt_result(result_path)
+                    if completed is None or completed.get("status") != "completed":
+                        if result_path.exists():
+                            result_path.replace(directory / "result.before-timeout.json")
+                        save(result_path, {"status": "timeout"})
+            result = _read_attempt_result(result_path) or {"status": "process_error"}
         text = result.get("answer", "")
         answer = text.rsplit("FINAL ANSWER:", 1)[-1].strip() if "FINAL ANSWER:" in text else ""
         if result.get("status") == "completed" and answer and answer.upper() != "UNKNOWN":
@@ -117,7 +169,9 @@ def run_task(task, index, args):
     return {**task, "status": "unresolved", "answer": "", "result_path": str(root)}
 
 
-def main():
+def main(*, cancellation: threading.Event | None = None):
+    cancellation = threading.Event() if cancellation is None else cancellation
+    _check_cancellation(cancellation)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-path", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -145,20 +199,29 @@ def main():
     }
     args.output_dir.mkdir(parents=True, exist_ok=True)
     path = args.output_dir / "batch.json"
-    if path.exists() and json.loads(path.read_text()) != manifest:
+    if path.exists() and json.loads(path.read_text(encoding="utf-8")) != manifest:
         raise ValueError("batch inputs changed; use a new output directory")
     save(path, manifest)
     results = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futures = {
-            pool.submit(run_task, task, index, args): index for index, task in enumerate(tasks, 1)
-        }
-        for future in concurrent.futures.as_completed(futures):
-            index = futures[future]
-            results[index] = future.result()
-            ordered = [results[i] for i in sorted(results)]
-            save(args.output_dir / "answers.json", ordered)
-            print(f"{index}: {results[index]['status']}", flush=True)
+        futures = {}
+        try:
+            for index, task in enumerate(tasks, 1):
+                _check_cancellation(cancellation)
+                future = pool.submit(run_task, task, index, args, cancellation=cancellation)
+                futures[future] = index
+            for future in concurrent.futures.as_completed(futures):
+                _check_cancellation(cancellation)
+                index = futures[future]
+                results[index] = future.result()
+                ordered = [results[i] for i in sorted(results)]
+                save(args.output_dir / "answers.json", ordered)
+                print(f"{index}: {results[index]['status']}", flush=True)
+        except BaseException:
+            cancellation.set()
+            # Also cancels submissions interrupted before registration above.
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
     completed = sum(row["status"] == "completed" for row in results.values())
     save(
         args.output_dir / "summary.json",

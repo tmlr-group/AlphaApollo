@@ -144,9 +144,13 @@ also requires a new directory after credential rotation. Older manifests without
 this runtime identity cannot be resumed by the updated runner.
 
 Use only one batch process per output directory. A per-task timeout (default
-1200 seconds) terminates the runner. On POSIX, an owned MCP supervisor also stops
-its server process group when the runner exits, including during a synchronous
-tool call; the two entry points share this lifecycle.
+1200 seconds) terminates the runner. Ctrl+C cancels queued tasks and retries,
+stops active attempts, and preserves completed attempt files for resumption.
+Incomplete attempt files remain available for diagnosis; resumption continues
+with the next permitted attempt.
+On POSIX, the shared process supervisor ties each runner to the batch and each
+MCP server to its runner. Losing either owner stops its process group, including
+during a synchronous tool call; both research entry points reuse this lifecycle.
 
 Install dependencies with `pip install -e '.[api,mcp]'` and
 `pip install -r examples/react_mcp/requirements-web.txt` for PDF questions. The default configuration

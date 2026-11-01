@@ -26,6 +26,7 @@ from alphaapollo.common.generation import (
     OpenAICompatibleGenerationBackend,
     SamplingOptions,
 )
+from examples.react_mcp._server_process import supervised_command
 
 
 class ServerConfig(BaseModel):
@@ -70,17 +71,8 @@ def supervised_server(parameters: StdioServerParameters) -> StdioServerParameter
     if os.name != "posix":
         # The SDK uses a Windows Job Object to own and terminate the child tree.
         return parameters
-    return parameters.model_copy(
-        update={
-            "command": sys.executable,
-            "args": [
-                str(Path(__file__).with_name("_server_process.py")),
-                str(os.getpid()),
-                parameters.command,
-                *parameters.args,
-            ],
-        }
-    )
+    command = supervised_command([parameters.command, *parameters.args])
+    return parameters.model_copy(update={"command": command[0], "args": command[1:]})
 
 
 def runtime_fingerprint(config: Config) -> str:
