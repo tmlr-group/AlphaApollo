@@ -51,7 +51,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from string import Formatter
 from types import MappingProxyType
-from typing import Any, cast
+from typing import Any
 
 from alphaapollo.common.grader.bio import BioGradingConfig
 from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
@@ -523,15 +523,21 @@ class OutputConfig:
 
 @dataclass(frozen=True, slots=True)
 class ExecutionConfig:
-    """Application policy for repeated, resumable Workflow execution."""
+    """Application policy for Workflow or robotics-evaluation execution."""
 
     samples: int = 1
     seed: int = 0
     limit: int | None = None
     concurrency: int = 1
     resume: bool = True
+    mode: str = "workflow"
 
     def __post_init__(self) -> None:
+        if self.mode != "workflow":
+            raise ConfigError(
+                "Robotics execution moved to alphaapollo.workflows.robotics; "
+                "ordinary execution.mode must be workflow"
+            )
         _require_positive_int(self.samples, "execution.samples")
         if isinstance(self.seed, bool) or not isinstance(self.seed, int):
             raise ConfigError("execution.seed must be an int")
@@ -616,14 +622,17 @@ class MemoryConfig:
 
 @dataclass(frozen=True, slots=True)
 class ScoringConfig:
-    """Optional out-of-loop scoring against a private prepared-data projection."""
+    """Optional scoring configuration for prepared answers or robot Episodes."""
 
-    dataset_root: Path
-    source_id: str
+    dataset_root: Path | None = None
+    source_id: str | None = None
     version: str = "v1"
     report_name: str = "report.json"
+    type: str = "prepared_answer"
 
     def __post_init__(self) -> None:
+        if self.type != "prepared_answer":
+            raise ConfigError("Robotics scoring moved to alphaapollo.workflows.robotics")
         if not isinstance(self.dataset_root, Path):
             raise ConfigError("scoring.dataset_root must resolve to a pathlib.Path")
         _require_identifier(self.source_id, "scoring.source_id")
@@ -638,7 +647,7 @@ class RunConfig:
     """A validated composition recipe for one prepared-dataset Workflow run."""
 
     version: int
-    workflow: WorkflowConfig
+    workflow: WorkflowConfig | None
     dataset: DatasetConfig
     runtimes: Mapping[str, ResourceConfig]
     verifiers: Mapping[str, ResourceConfig]
@@ -647,6 +656,7 @@ class RunConfig:
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
     scoring: ScoringConfig | None = None
     memory: MemoryConfig | None = None
+    # Parsed for Bio-specific tooling; generic execution rejects this unsupported option.
     grading: BioGradingConfig | None = None
 
     def __post_init__(self) -> None:
@@ -654,8 +664,8 @@ class RunConfig:
             raise ConfigError(
                 f"unsupported run config version {self.version!r}; expected {CONFIG_VERSION}"
             )
-        if not isinstance(self.workflow, WorkflowConfig):
-            raise ConfigError("run.workflow must resolve to a WorkflowConfig")
+        if self.workflow is not None and not isinstance(self.workflow, WorkflowConfig):
+            raise ConfigError("run.workflow must resolve to a WorkflowConfig or null")
         if not isinstance(self.dataset, DatasetConfig):
             raise ConfigError("run.dataset must be a DatasetConfig")
         if not isinstance(self.environment, ResourceConfig):
@@ -675,16 +685,23 @@ class RunConfig:
         object.__setattr__(self, "runtimes", runtimes)
         object.__setattr__(self, "verifiers", verifiers)
 
-        roles = {role.id: role for role in self.workflow.roles}
-        for step in self.workflow.steps:
-            role = roles[step.role]
-            available = runtimes if step.kind == "agent" else verifiers
-            resource_kind = "runtime" if step.kind == "agent" else "verifier"
-            if role.target not in available:
-                raise ConfigError(
-                    f"step {step.id!r} role {role.id!r} targets unknown {resource_kind} "
-                    f"{role.target!r}"
-                )
+        if self.workflow is None:
+            raise ConfigError("workflow execution requires run.workflow")
+        if self.environment.type == "robotics":
+            raise ConfigError(
+                "Robotics moved to alphaapollo.workflows.robotics and RoboticsRunConfig"
+            )
+        if self.workflow is not None:
+            roles = {role.id: role for role in self.workflow.roles}
+            for step in self.workflow.steps:
+                role = roles[step.role]
+                available = runtimes if step.kind == "agent" else verifiers
+                resource_kind = "runtime" if step.kind == "agent" else "verifier"
+                if role.target not in available:
+                    raise ConfigError(
+                        f"step {step.id!r} role {role.id!r} targets unknown {resource_kind} "
+                        f"{role.target!r}"
+                    )
 
 
 # ---- 2. Loading and Hydra composition -------------------------------------
@@ -848,13 +865,15 @@ def parse_run_config(
     root = root.resolve()
 
     workflow_raw = top["workflow"]
-    if isinstance(workflow_raw, (str, Path)):
+    if workflow_raw is None:
+        workflow = None
+    elif isinstance(workflow_raw, (str, Path)):
         workflow_path = _resolve_path(workflow_raw, root, "workflow")
         workflow = load_workflow_config(workflow_path)
     elif isinstance(workflow_raw, Mapping):
         workflow = parse_workflow_config(workflow_raw)
     else:
-        raise ConfigError("run.workflow must be a preset path or an inline mapping")
+        raise ConfigError("run.workflow must be null, a preset path, or an inline mapping")
 
     scoring_raw = top.get("scoring")
     if scoring_raw is not None:
@@ -1062,11 +1081,12 @@ def _parse_execution(value: Any) -> ExecutionConfig:
     if value is None:
         return ExecutionConfig()
     raw = _mapping(value, where)
-    _reject_unknown(raw, {"samples", "seed", "limit", "concurrency", "resume"}, where)
+    _reject_unknown(raw, {"mode", "samples", "seed", "limit", "concurrency", "resume"}, where)
     return ExecutionConfig(
+        mode=_raw_string(raw.get("mode", "workflow"), f"{where}.mode"),
         samples=_raw_int(raw.get("samples", 1), f"{where}.samples"),
         seed=_raw_int(raw.get("seed", 0), f"{where}.seed"),
-        limit=(_raw_int(raw["limit"], f"{where}.limit") if raw.get("limit") is not None else None),
+        limit=_raw_int(raw["limit"], f"{where}.limit") if raw.get("limit") is not None else None,
         concurrency=_raw_int(raw.get("concurrency", 1), f"{where}.concurrency"),
         resume=raw.get("resume", True),
     )
@@ -1124,11 +1144,18 @@ def _parse_memory(value: Any, base_dir: Path | None = None) -> MemoryConfig | No
 def _parse_scoring(value: Any, base_dir: Path) -> ScoringConfig:
     where = "run.scoring"
     raw = _mapping(value, where)
-    _reject_unknown(raw, {"dataset_root", "source_id", "version", "report_name"}, where)
-    _require_keys(raw, {"dataset_root", "source_id"}, where)
+    _reject_unknown(raw, {"type", "dataset_root", "source_id", "version", "report_name"}, where)
+    scoring_type = _raw_string(raw.get("type", "prepared_answer"), f"{where}.type")
+    if scoring_type == "prepared_answer":
+        _require_keys(raw, {"dataset_root", "source_id"}, where)
     return ScoringConfig(
-        dataset_root=_resolve_path(raw["dataset_root"], base_dir, f"{where}.dataset_root"),
-        source_id=_raw_string(raw["source_id"], f"{where}.source_id"),
+        type=scoring_type,
+        dataset_root=(
+            _resolve_path(raw["dataset_root"], base_dir, f"{where}.dataset_root")
+            if raw.get("dataset_root") is not None
+            else None
+        ),
+        source_id=_optional_string(raw.get("source_id"), f"{where}.source_id"),
         version=_raw_string(raw.get("version", "v1"), f"{where}.version"),
         report_name=_raw_string(raw.get("report_name", "report.json"), f"{where}.report_name"),
     )
@@ -1554,13 +1581,46 @@ def _closed_options(
 
 
 def _non_empty_string(value: object, where: str) -> str:
-    _require_non_empty_string(value, where)
-    return cast(str, value)
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{where} must be a non-empty string")
+    return value
 
 
 def _positive_int(value: object, where: str) -> int:
-    _require_positive_int(value, where)
-    return cast(int, value)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(f"{where} must be a positive int")
+    return value
+
+
+def _positive_finite_number(value: object, where: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ConfigError(f"{where} must be finite and positive")
+    return float(value)
+
+
+def _non_empty_string_value(value: object, where: str) -> str:
+    _non_empty_string(value, where)
+    assert isinstance(value, str)
+    return value
+
+
+def _nested_resource(value: object, *, where: str) -> ResourceConfig:
+    raw = _closed_options(
+        value,
+        allowed={"type", "options"},
+        required={"type"},
+        where=where,
+    )
+    resource_type = _non_empty_string(raw["type"], f"{where}.type")
+    options = raw.get("options", {})
+    if not isinstance(options, Mapping):
+        raise ConfigError(f"{where}.options must be a mapping")
+    return ResourceConfig(type=resource_type, options=options)
 
 
 def _reject_unknown(raw: Mapping[str, Any], allowed: set[str], where: str) -> None:
@@ -1684,6 +1744,9 @@ def config_digest(config: RunConfig | object) -> str:
 
     payload = _jsonable(coerce_config(config))
     payload.pop("output", None)
+    # Preserve ordinary v1 identities written while the shared execution record
+    # carried these unused optional scheduling fields.
+    payload["execution"].update(scope=None, run_id=None, coverage=None)
     # Adding an opt-in capability must not invalidate every existing memory-off
     # resume key. Before this field existed, its absent representation was no key.
     memory = payload.get("memory")
@@ -1720,10 +1783,15 @@ def config_digest(config: RunConfig | object) -> str:
     scoring = payload.get("scoring")
     if isinstance(scoring, dict):
         scoring.pop("dataset_root", None)
+        if scoring.get("type") == "prepared_answer":
+            scoring.pop("type", None)
     execution = payload.get("execution")
     if isinstance(execution, dict):
         for key in ("concurrency", "limit", "resume"):
             execution.pop(key, None)
+        if execution.get("mode") == "workflow":
+            for key in ("mode", "scope", "run_id", "coverage"):
+                execution.pop(key, None)
     for resource in payload.get("runtimes", {}).values():
         backend_options = resource.get("options", {}).get("backend", {}).get("options", {})
         backend_options.pop("api_key", None)
@@ -1754,6 +1822,8 @@ def run_config_for_cell(
             sampling = dict(options.get("sampling", {}))
             sampling["seed"] = seed
             options["sampling"] = sampling
+        if resource.type == "external":
+            options["workspace_root"] = str(run_dir / "workspaces" / name)
         runtimes[name] = ResourceConfig(type=resource.type, options=options)
     return replace(
         config,
@@ -1768,6 +1838,8 @@ def run_config_for_cell(
 def execution_label(run: RunConfig) -> str:
     """Return a report label derived from the actually configured tool surface."""
 
+    if run.workflow is None:
+        raise ConfigError("execution_label is defined only for Workflow runs")
     from alphaapollo.common.execution.tools.math import expand_math_tool_ids
 
     python_enabled = bool(run.environment.options.get("enable_python_code", False))
@@ -1803,3 +1875,34 @@ def _jsonable(value: object) -> Any:
     if isinstance(value, Path):
         return str(value)
     return value
+
+
+def _apply_override(raw: dict[str, Any], expression: str) -> None:
+    if "=" not in expression:
+        raise ConfigError(f"override {expression!r} must use a.b=value syntax")
+    dotted, encoded = expression.split("=", 1)
+    parts = dotted.split(".")
+    if any(not part or not part.isidentifier() for part in parts):
+        raise ConfigError(f"override path {dotted!r} must contain dotted identifiers")
+    value = _parse_override_value(encoded)
+    cursor: dict[str, Any] = raw
+    for part in parts[:-1]:
+        child = cursor.get(part)
+        if not isinstance(child, dict):
+            raise ConfigError(f"override path {dotted!r} crosses non-mapping key {part!r}")
+        cursor = child
+    cursor[parts[-1]] = value
+
+
+def _parse_override_value(encoded: str) -> Any:
+    try:
+        import yaml
+    except ImportError:
+        try:
+            return json.loads(encoded)
+        except json.JSONDecodeError:
+            return encoded
+    try:
+        return yaml.safe_load(encoded)
+    except Exception as exc:
+        raise ConfigError(f"could not parse override value {encoded!r}: {exc}") from exc

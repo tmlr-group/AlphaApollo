@@ -128,7 +128,10 @@ def test_partial_composition_releases_dependents_first_and_preserves_the_origina
             if self.name == "runtime-a":
                 raise OSError("cleanup also failed")
 
-    def build_runtime(name: str, *args: object, **kwargs: object) -> tuple[object, object]:
+    def build_runtime(resolved, **kwargs: object) -> tuple[object, object]:
+        name = next(
+            name for name, resource in config.runtimes.items() if resource is resolved.resource
+        )
         if name == "b" and failure_at == "second_runtime":
             raise construction_error
         return Resource(f"runtime-{name}"), Resource(f"backend-{name}")

@@ -55,6 +55,7 @@ def test_run_container_argv_detached_named_no_network_no_mount() -> None:
     argv = r.last
     assert argv[:2] == ["podman", "run"]
     assert "-d" in argv
+    assert "--rm" in argv
     assert argv[argv.index("--name") + 1] == "box1"
     # security: no network by default
     assert "--network" in argv and argv[argv.index("--network") + 1] == "none"
@@ -142,6 +143,51 @@ def test_exec_in_propagates_nonzero_exit() -> None:
     result = exec_in("box1", "false", runner=r)
     assert result.exit_code == 1
     assert result.stderr == "boom"
+
+
+@pytest.mark.parametrize("template_exit", [0, 1])
+def test_legacy_image_digest_resolves_the_running_image_id(template_exit):
+    calls = []
+    image_id = "sha256:" + "b" * 64
+    digest = "sha256:" + "a" * 64
+    responses = iter(
+        (
+            PodmanResult(
+                "", "can't evaluate field ImageDigest in type interface {}", template_exit
+            ),
+            PodmanResult(image_id + "\n", "", 0),
+            PodmanResult(digest + "\n", "", 0),
+        )
+    )
+
+    def runner(argv):
+        calls.append(list(argv))
+        return next(responses)
+
+    assert inspect_container_image_digest("box1", runner=runner).stdout.strip() == digest
+    assert calls[1] == ["podman", "container", "inspect", "box1", "--format", "{{.Image}}"]
+    assert calls[2] == ["podman", "image", "inspect", image_id, "--format", "{{.Digest}}"]
+
+
+@pytest.mark.parametrize("image_id", ["mutable:latest", "--all", "", "sha256:" + "g" * 64])
+def test_legacy_image_digest_refuses_nonimmutable_image_ids(image_id):
+    calls = []
+
+    def runner(argv):
+        calls.append(list(argv))
+        if len(calls) == 1:
+            return PodmanResult("", "can't evaluate field ImageDigest", 0)
+        return PodmanResult(image_id, "", 0)
+
+    result = inspect_container_image_digest("box1", runner=runner)
+    assert result.exit_code == 1
+    assert len(calls) == 2
+
+
+def test_image_digest_does_not_retry_unrelated_inspection_failure():
+    runner = _FakeRunner(PodmanResult("", "permission denied", 1))
+    assert inspect_container_image_digest("box1", runner=runner).exit_code == 1
+    assert len(runner.calls) == 1
 
 
 def test_exec_argv_passes_timeout_to_production_runner(monkeypatch) -> None:

@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
+import alphaapollo.workflows._resources.runtime as runtime_resources
 from alphaapollo.reasoning.runtime import AgentTask
 from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows import run as workflow_run
-from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows.config import (
     compose_config_mapping,
     load_run_config,

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import alphaapollo.workflows._resources.runtime as runtime_resources
 from alphaapollo.common.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -19,7 +20,6 @@ from alphaapollo.common.trajectory.metrics import (
 )
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.workflows import scoring as scoring_module
-from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.main import main as run_cli
 from alphaapollo.workflows.records import RunRecord, ScoredTask
@@ -638,3 +638,36 @@ def test_cache_over_reported_event_gap_is_rerun(
     result_path.write_text(json.dumps(result))
 
     assert run_batch(config, workdir=tmp_path, problems=_problems()[:1])[0].resumed is False
+
+
+def test_official_success_denominator_excludes_actual_algotune_inconclusive():
+    from tests.reasoning.verification.math.test_algotune import _FakeEvaluator, _request, _verifier
+
+    class BrokenEvaluator:
+        def evaluate(self, *args):
+            raise RuntimeError("dataset unavailable")
+
+    results = [
+        _verifier(_FakeEvaluator((True, 2.5, ""))).verify(_request()),
+        _verifier(BrokenEvaluator()).verify(_request()),
+        _verifier(_FakeEvaluator((False, None, "wrong output"))).verify(_request()),
+    ]
+    records = [
+        replace(
+            _rec("toy_speed", "no_tool", i, None),
+            verdict=result.verdict,
+            verification=dict(result.details),
+        )
+        for i, result in enumerate(results)
+    ]
+    report = build_report(records[:2], model="fake", config_digest="d", seed_base=0, k=2)
+    summary = report["official_summary"]["no_tool/algotune/toy_speed"]
+    assert summary["successes"] == summary["success_known"] == 1
+    assert summary["inconclusive"] == 1
+    records.append(replace(records[0], seed=3, termination_reason="error"))
+    report = build_report(records, model="fake", config_digest="d", seed_base=0, k=4)
+    summary = report["official_summary"]["no_tool/algotune/toy_speed"]
+    assert summary["successes"] == 1
+    assert summary["success_known"] == 2
+    assert summary["inconclusive"] == summary["errors"] == 1
+    assert summary["score_count"] == 1

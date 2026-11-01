@@ -1,11 +1,11 @@
+# Prepare this recipe with alphaapollo.workflows.prepare_math first.
 version: 1
 workflow: workflow.yaml
 dataset:
-  path: upstream/data/problems_full.json
-  format: json
-  input_key: prompt
+  path: prepared/tasks.jsonl
+  format: jsonl
+  input_key: problem
   id_key: id
-  metadata_keys: [domain, output_type, evaluation_mode, solvability]
 runtimes:
   solver:
     type: external
@@ -14,22 +14,25 @@ runtimes:
       model: Codex CLI default
       concurrency: 1
       session:
-        timeout_s: 900
+        timeout_s: 1800
         sandbox: workspace-write
 verifiers:
-  horizon_math_verifier:
+  benchmark:
     type: custom
     options:
       name: math.horizon_math
       config:
-        upstream_root: examples/math/horizon_math/upstream
+        upstream_root: upstream
         source_revision: a138d4fa960027203efd010824f8cbc53f2396d4
         required_digits: 20
         timeout_s: 900
-        # Candidate Python runs on the host. Enable only inside an external sandbox.
         allow_unsafe_host_execution: false
 environment:
   type: none
 output:
-  directory: ../../../runs/math/horizon_math/apollo
+  directory: ../../../runs/math/horizon_math
   format: jsonl
+execution:
+  samples: 1
+  concurrency: 1
+  resume: false

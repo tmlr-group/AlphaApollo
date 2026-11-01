@@ -351,6 +351,16 @@ model construction. Mixed web and sandbox grants share one tool-call budget;
 web-only grants do not create a sandbox. External bridges forward only the
 selected provider's credential.
 
+The native YAML explicitly sets `environment.options.max_observation_stream_bytes`
+to 65,536 for page evidence. Direct external runtimes can set
+`runtimes.<name>.options.max_observation_stream_bytes` for their local MCP bridge;
+the equivalent direct-server flag is `--max-observation-stream-bytes`. Without an
+explicit setting, the existing 1,024-byte projection default remains in force.
+An Environment or Runtime tool socket owns its own projection policy and rejects
+a competing direct-bridge limit. Structured JSON never bypasses the selected
+budget: an oversized response produces a recoverable projection error, preserving
+the complete execution audit and evidence artifact references.
+
 ## Verification
 
 ```bash

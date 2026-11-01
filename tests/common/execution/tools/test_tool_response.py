@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.environment.default.projection import (
     MAX_OBSERVATION_STREAM_BYTES,
     format_tool_response,
@@ -11,7 +12,6 @@ from alphaapollo.common.environment.default.projection import (
     tool_response_payload,
 )
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
-from alphaapollo.common.execution.tools.base import MAX_STRUCTURED_STDOUT_BYTES
 
 
 def _decode_observation(observation: str) -> dict:
@@ -291,7 +291,8 @@ def test_declared_json_stdout_preserves_structure_for_any_tool(tool_id: str) -> 
     stdout = json.dumps(value, ensure_ascii=False)
     response = ToolResponse("call", tool_id, stdout=stdout, stdout_format="json")
 
-    payload = _decode_observation(format_tool_response(response))
+    projected = tool_response_payload(response, max_stream_bytes=len(stdout.encode()))
+    payload = _decode_observation(format_tool_response_payload(projected))
 
     assert payload["stdout"] == stdout
     assert json.loads(payload["stdout"]) == value
@@ -309,17 +310,90 @@ def test_declared_json_stdout_rejects_invalid_or_non_finite_output(stdout: str) 
         ToolResponse("call", "custom_tool", stdout=stdout, stdout_format="json")
 
 
-def test_declared_json_stdout_enforces_its_utf8_budget_at_construction() -> None:
+def test_declared_json_stdout_enforces_the_callers_utf8_projection_budget() -> None:
+    budget = 2048
     prefix = '{"value":"'
     suffix = '"}'
-    value = prefix + "x" * (MAX_STRUCTURED_STDOUT_BYTES - len(prefix + suffix)) + suffix
-    assert len(value.encode()) == MAX_STRUCTURED_STDOUT_BYTES
+    value = prefix + "x" * (budget - len(prefix + suffix)) + suffix
+    assert len(value.encode()) == budget
     response = ToolResponse("call", "custom_tool", stdout=value, stdout_format="json")
-    assert tool_response_payload(response)["stdout"] == value
-    with pytest.raises(ValueError, match="structured observation budget"):
-        ToolResponse("call", "custom_tool", stdout=value + " ", stdout_format="json")
+    assert tool_response_payload(response, max_stream_bytes=budget)["stdout"] == value
+    oversized = ToolResponse("call", "custom_tool", stdout=value + " ", stdout_format="json")
+    payload = tool_response_payload(oversized, max_stream_bytes=budget)
+    assert payload["stdout"] == ""
+    assert payload["error"]["actual_bytes"] == budget + 1
+    assert payload["error"]["max_bytes"] == budget
 
 
 def test_unknown_stdout_format_is_refused() -> None:
     with pytest.raises(ValueError, match="stdout_format"):
         ToolResponse("call", "custom_tool", stdout_format="yaml")
+
+
+@pytest.mark.parametrize("budget", [128, None])
+def test_configured_text_stream_budgets_are_preserved(budget: int | None) -> None:
+    stdout, stderr = "out" * 1000, "err" * 1000
+    response = ToolResponse("call", "custom_tool", stdout=stdout, stderr=stderr)
+    payload = tool_response_payload(response, max_stream_bytes=budget)
+    for stream, original in (("stdout", stdout), ("stderr", stderr)):
+        if budget is None:
+            assert payload[stream] == original
+        else:
+            assert f"[{stream} truncated:" in payload[stream]
+            assert len(payload[stream].encode()) < budget + 200
+
+
+def test_declared_json_and_stderr_both_obey_the_configured_budget() -> None:
+    stdout = json.dumps({"value": "inside budget"})
+    response = ToolResponse(
+        "call", "custom_tool", stdout=stdout, stderr="warning" * 1000, stdout_format="json"
+    )
+    payload = tool_response_payload(response, max_stream_bytes=128)
+    assert payload["stdout"] == stdout
+    assert "[stderr truncated:" in payload["stderr"]
+
+
+@pytest.mark.parametrize("budget", [1, 128, MAX_OBSERVATION_STREAM_BYTES])
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_declared_json_projection_errors_preserve_the_execution_result(budget, exit_code) -> None:
+    stdout = json.dumps({"evidence": "界" * 2000}, ensure_ascii=False)
+    artifact = ArtifactRef(id="evidence", location="artifact://evidence")
+    response = ToolResponse(
+        "call",
+        "custom_tool",
+        stdout=stdout,
+        exit_code=exit_code,
+        artifacts=(artifact,),
+        stdout_format="json",
+    )
+    payload = tool_response_payload(response, max_stream_bytes=budget)
+    assert payload["ok"] is False
+    assert payload["stdout"] == ""
+    assert payload["exit_code"] == exit_code
+    assert payload["artifacts"] == [artifact.model_dump(mode="json")]
+    assert payload["error"] == {
+        "stage": "projection",
+        "code": "observation_too_large",
+        "attempted": True,
+        "actual_bytes": len(stdout.encode()),
+        "max_bytes": budget,
+    }
+    assert response.stdout == stdout
+    assert response.exit_code == exit_code
+
+
+@pytest.mark.parametrize("budget", [256 * 1024, None])
+def test_large_declared_json_is_allowed_when_the_operator_budget_permits_it(budget) -> None:
+    stdout = json.dumps({"evidence": "界" * 30000}, ensure_ascii=False)
+    assert len(stdout.encode()) > 64 * 1024
+    response = ToolResponse("call", "custom_tool", stdout=stdout, stdout_format="json")
+    payload = tool_response_payload(response, max_stream_bytes=budget)
+    assert payload["ok"] is True
+    assert payload["stdout"] == stdout
+
+
+@pytest.mark.parametrize("budget", [True, 0, -1, 1.5, "1024"])
+def test_json_output_does_not_bypass_budget_validation(budget) -> None:
+    response = ToolResponse("call", "custom_tool", stdout="{}", stdout_format="json")
+    with pytest.raises(ValueError, match="max_bytes"):
+        tool_response_payload(response, max_stream_bytes=budget)

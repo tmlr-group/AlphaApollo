@@ -21,9 +21,9 @@ prepared dataset survives all the way to the report.
 
 Completed ``WorkflowResult`` children are projected into the historical
 ``traj.jsonl`` envelope so the reducer stays the sole source of persisted
-token/tool metrics. Partial failure evidence is deliberately not claimed: a
-Workflow exception is marked ``unavailable`` and forced to rerun rather than
-recorded as a zero-cost ledger.
+token/tool metrics. A failed Workflow recovers completed-step checkpoints from
+its current attempt as partial accounting; in-flight work remains unknown.
+Failed cells are always rerun.
 
 ``final_answer`` records only what the dataset's grader could extract. A run
 that stated no answer records ``None`` and grades to ``None`` (unscoreable), not
@@ -56,10 +56,15 @@ from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
+    _jsonable,
     coerce_config,
     run_config_for_cell,
 )
-from alphaapollo.workflows.data import Cell, write_trajectory_projection
+from alphaapollo.workflows.data import (
+    Cell,
+    write_checkpoint_trajectory_projection,
+    write_trajectory_projection,
+)
 from alphaapollo.workflows.records import (
     RunRecord,
     StepResult,
@@ -169,12 +174,19 @@ def run_cell(
         write_trajectory_projection(outcome, traj_path, session_id=session_id)
     except Exception as exc:  # noqa: BLE001 - a live cell failure is durable and retryable
         wall = time.perf_counter() - start
-        # ``run_workflow`` currently returns only complete WorkflowResult objects;
-        # it has no injected recorder/on-step callback that could expose turns from
-        # a failed execution.  Do not fabricate a complete zero-cost ledger for a
-        # failure that may have happened after provider work.  The row is explicitly
-        # unavailable and is never resumable.  A true partial lower bound is held for
-        # #186's canonical recorder contract.
+        recovery_error = ""
+        # A completed projection may already exist when projection/persistence
+        # failed after execution. Replace it only with validated current evidence.
+        if not traj_path.exists() or not traj_path.stat().st_size:
+            try:
+                write_checkpoint_trajectory_projection(
+                    cell_config,
+                    traj_path,
+                    input_id=workflow_input.input_id,
+                    session_id=session_id,
+                )
+            except (OSError, UnicodeError, ValueError) as recovery_exc:
+                recovery_error = f"; checkpoint recovery: {recovery_exc}"
         record = _failure_record(
             cell,
             wall,
@@ -192,7 +204,7 @@ def run_cell(
             cell,
             expected_digest,
             fingerprint,
-            error=f"{type(exc).__name__}: {exc}",
+            error=f"{type(exc).__name__}: {exc}{recovery_error}",
         )
         return record
     wall = time.perf_counter() - start
@@ -251,6 +263,7 @@ def run_cell(
             )
             return record
 
+    final_verification = _final_output_verification(outcome)
     record = RunRecord(
         problem_id=cell.problem.id,
         problem_index=cell.problem_index,
@@ -260,6 +273,7 @@ def run_cell(
         correct=correct,
         verdict=metrics.verdict,
         certified=metrics.certified,
+        verification=_jsonable(final_verification.details) if final_verification else None,
         rounds=metrics.rounds,
         unreadable_verifier_outputs=metrics.unreadable_verifier_outputs,
         repeated_steps=metrics.repeated_steps,

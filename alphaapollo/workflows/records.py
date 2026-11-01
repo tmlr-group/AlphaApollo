@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Immutable Workflow plans plus execution, scoring, and resume records."""
+"""Workflow records and their persistence, verified loading, and Robotics plans.
+
+Resume and report adapters share file verification here. Episode semantics remain
+in Reasoning; the reader reuses its validated projection to check the stored score.
+"""
 
 from __future__ import annotations
 
@@ -53,6 +57,7 @@ __all__ = [
     "WorkflowResumeStep",
     "RESULT_SCHEMA_VERSION",
     "RunRecord",
+    "load_run_record",
     "ScoredTask",
     "Workflow",
     "WorkflowInput",
@@ -351,7 +356,24 @@ class ScoredTask:
 # that were previously the same ``correct: null`` row. The evidence is in the
 # cell's ``canonical/trajectories.jsonl``, but scoring reads the ledger, so the
 # bump makes those cells re-run rather than be read under the new rule.
-RESULT_SCHEMA_VERSION = 4
+#
+# v5: optional robotics evaluation evidence joins Workflow rows in the same
+# ledger. Ordinary Workflow rows retain their v4 measurements. Only robotics
+# rows need the subsequent versions' identity and evidence contracts.
+#
+# v6: a robotics row references a complete, digested Episode trace and records
+# the evaluator identity that produced it. Older rows cannot prove either, so
+# accepting them for resume would let a new evaluator publish stale evidence.
+#
+# v7 binds robotics rows to requested scope and a resolved RunManifest digest,
+# and retains complete JSON evidence for each Driver decision. Older rows cannot
+# prove those facts and must rerun rather than be reinterpreted.
+#
+# v8 preserves selected verification evidence in ordinary Workflow rows. Main
+# introduced the same field as v5 independently of the Robotics versions above.
+# Older ordinary measurements remain readable. Missing verification stays
+# unknown and cannot produce an official benchmark score.
+RESULT_SCHEMA_VERSION = 8
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 
 
@@ -394,6 +416,7 @@ class RunRecord:
     final_answer: str | None
     correct: bool | None
     verdict: str
+    verification: dict[str, Any] | None = field(default=None, kw_only=True)
     certified: bool = field(default=False, kw_only=True)
     # Verifier steps on the selected branch. The shipped solver presets end on a
     # terminal certification step, so a run that passed first try records 2.
@@ -470,6 +493,8 @@ class RunRecord:
 
     def to_json(self) -> dict[str, Any]:
         data = {key: getattr(self, key) for key in self.__slots__ if key != "resumed"}
+        if self.verification is None:
+            data.pop("verification", None)
         for key in _PLAN_MODE_FIELDS:
             if data.get(key) is None:
                 data.pop(key, None)
@@ -531,6 +556,20 @@ def _failure_record(
     )
 
 
+def _record_payload(
+    record: RunRecord,
+    *,
+    identity_digest: str,
+    fingerprint: str,
+) -> dict[str, Any]:
+    return {
+        **record.to_json(),
+        "result_schema_version": RESULT_SCHEMA_VERSION,
+        "config_digest": identity_digest,
+        "problem_fingerprint": fingerprint,
+    }
+
+
 def _write_result(
     path: Path,
     record: RunRecord,
@@ -540,13 +579,8 @@ def _write_result(
     *,
     error: str | None,
 ) -> None:
-    payload = {
-        **record.to_json(),
-        "result_schema_version": RESULT_SCHEMA_VERSION,
-        "gold_answer": cell.problem.gold_answer,
-        "config_digest": expected_digest,
-        "problem_fingerprint": fingerprint,
-    }
+    payload = _record_payload(record, identity_digest=expected_digest, fingerprint=fingerprint)
+    payload["gold_answer"] = cell.problem.gold_answer
     if error is not None:
         payload["error"] = error
     trajectory = Path(record.trajectory_location)
@@ -577,6 +611,22 @@ def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
     os.replace(temporary, path)
 
 
+def _record_schema_compatible(data: Mapping[str, Any]) -> bool:
+    version = data.get("result_schema_version")
+    if type(version) is not int:
+        return False
+    if version == RESULT_SCHEMA_VERSION:
+        return True
+    # Historical v4-v7 ordinary measurements remain readable. Main's v5 also
+    # carries verification evidence; the reader retains it when present.
+    return (
+        version in {4, 5, 6, 7}
+        and data.get("evaluation") is None
+        and data.get("condition") != "robotics_evaluation"
+        and data.get("evaluator_identity") is None
+    )
+
+
 def _load_record(
     path: Path,
     cell: Cell,
@@ -589,6 +639,10 @@ def _load_record(
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    if not isinstance(data, Mapping):
+        return None
+    if data.get("evaluation") is not None or data.get("condition") == "robotics_evaluation":
+        return None  # Robotics must go through the Episode evidence reader.
     if data.get("problem_id") != cell.problem.id:
         return None
     if data.get("problem_index") != cell.problem_index:
@@ -601,7 +655,7 @@ def _load_record(
         return None
     if data.get("termination_reason") == "error":
         return None
-    if data.get("result_schema_version") != RESULT_SCHEMA_VERSION:
+    if not _record_schema_compatible(data):
         return None
     evidence_status = data.get("metrics_evidence_status")
     if evidence_status not in {None, METRICS_EVIDENCE_COMPLETE}:
@@ -622,41 +676,71 @@ def _load_record(
     if refreshed:
         _write_json(path, data)
     try:
-        return RunRecord(
-            problem_id=data["problem_id"],
-            problem_index=data["problem_index"],
-            condition=data["condition"],
-            seed=data["seed"],
-            final_answer=data["final_answer"],
-            correct=data["correct"],
-            verdict=data["verdict"],
-            certified=data.get("certified", False),
-            rounds=data["rounds"],
-            unreadable_verifier_outputs=data["unreadable_verifier_outputs"],
-            repeated_steps=data["repeated_steps"],
-            termination_reason=data["termination_reason"],
-            output_truncated=data["output_truncated"],
-            solver_tool_calls=data["solver_tool_calls"],
-            verifier_tool_calls=data["verifier_tool_calls"],
-            solver_tool_failures=data["solver_tool_failures"],
-            verifier_tool_failures=data["verifier_tool_failures"],
-            solver_python_tool_failures=data["solver_python_tool_failures"],
-            verifier_python_tool_failures=data["verifier_python_tool_failures"],
-            solver_python_tool_repairs=data["solver_python_tool_repairs"],
-            verifier_python_tool_repairs=data["verifier_python_tool_repairs"],
-            prompt_tokens=data["prompt_tokens"],
-            completion_tokens=data["completion_tokens"],
-            wall_seconds=data["wall_seconds"],
-            trajectory_location=data["trajectory_location"],
-            resumed=True,
-            plan_mode=data.get("plan_mode"),
-            n_branches=data.get("n_branches"),
-            vote=data.get("vote"),
-            retries_exhausted=(
-                tuple(data["retries_exhausted"]) if data.get("retries_exhausted") else None
-            ),
-            metrics_evidence_status=data.get("metrics_evidence_status", METRICS_EVIDENCE_COMPLETE),
-            metrics_evidence_gaps=tuple(data.get("metrics_evidence_gaps", ())),
-        )
+        return _run_record_from_data(data, resumed=True)
     except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _run_record_from_data(data: Mapping[str, Any], *, resumed: bool) -> RunRecord:
+    return RunRecord(
+        problem_id=data["problem_id"],
+        problem_index=data["problem_index"],
+        condition=data["condition"],
+        seed=data["seed"],
+        final_answer=data["final_answer"],
+        correct=data["correct"],
+        verdict=data["verdict"],
+        certified=data.get("certified", False),
+        verification=data.get("verification"),
+        rounds=data["rounds"],
+        unreadable_verifier_outputs=data["unreadable_verifier_outputs"],
+        repeated_steps=data["repeated_steps"],
+        termination_reason=data["termination_reason"],
+        output_truncated=data["output_truncated"],
+        solver_tool_calls=data["solver_tool_calls"],
+        verifier_tool_calls=data["verifier_tool_calls"],
+        solver_tool_failures=data["solver_tool_failures"],
+        verifier_tool_failures=data["verifier_tool_failures"],
+        solver_python_tool_failures=data["solver_python_tool_failures"],
+        verifier_python_tool_failures=data["verifier_python_tool_failures"],
+        solver_python_tool_repairs=data["solver_python_tool_repairs"],
+        verifier_python_tool_repairs=data["verifier_python_tool_repairs"],
+        prompt_tokens=data["prompt_tokens"],
+        completion_tokens=data["completion_tokens"],
+        wall_seconds=data["wall_seconds"],
+        trajectory_location=data["trajectory_location"],
+        resumed=resumed,
+        plan_mode=data.get("plan_mode"),
+        n_branches=data.get("n_branches"),
+        vote=data.get("vote"),
+        retries_exhausted=(
+            tuple(data["retries_exhausted"]) if data.get("retries_exhausted") else None
+        ),
+        metrics_evidence_status=data.get("metrics_evidence_status", METRICS_EVIDENCE_COMPLETE),
+        metrics_evidence_gaps=tuple(data.get("metrics_evidence_gaps", ())),
+    )
+
+
+def load_run_record(
+    path: Path,
+    *,
+    problem_id: str,
+    identity_digest: str,
+    fingerprint: str,
+) -> RunRecord | None:
+    """Read an ordinary historical result without importing Robotics schemas."""
+    try:
+        data = json.loads(path.read_bytes())
+        if not isinstance(data, Mapping) or not _record_schema_compatible(data):
+            return None
+        if data.get("evaluation") is not None or data.get("condition") == "robotics_evaluation":
+            return None
+        if (
+            data.get("problem_id") != problem_id
+            or data.get("config_digest") != identity_digest
+            or data.get("problem_fingerprint") != fingerprint
+        ):
+            return None
+        return _run_record_from_data(data, resumed=True)
+    except (OSError, ValueError, TypeError, KeyError):
         return None

@@ -6,19 +6,32 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from alphaapollo.common.execution import ExecutionContext
+from alphaapollo.common.execution.sandbox.manager import SandboxManager
+from alphaapollo.common.execution.tools import ToolCallRecord
+from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+    EnvironmentSocketToolBridge,
+)
 from alphaapollo.workflows.config import ResourceConfig, load_run_config
 from alphaapollo.workflows.run import run_workflow
 
+_NATIVE_CASES = tuple(
+    (agent, "final_response") for agent in ("codex", "claude_code", "pi", "codex_via_pi")
+) + tuple((agent, "final_response_with_tools") for agent in ("claude_code", "pi"))
+
 
 @pytest.mark.parametrize("failure", [None, "malformed", "schema", "timeout", "launch_error"])
-@pytest.mark.parametrize("agent", ["codex", "claude_code", "pi", "codex_via_pi"])
+@pytest.mark.parametrize(("agent", "environment_mode"), _NATIVE_CASES)
 def test_pinned_ada_stagnation_uses_same_native_harness_and_journals_evidence(
     agent: str,
+    environment_mode: str,
     failure: str | None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -39,19 +52,43 @@ def test_pinned_ada_stagnation_uses_same_native_harness_and_journals_evidence(
         Path(__file__).parents[3] / "examples/circle_packing/configs/adaevolve.yaml"
     )
     assert config.memory is not None
+    literal_comment = "# Template literal: {self.eval_timeout}"
+    initial_program_path = tmp_path / "initial_program.py"
+    initial_program_path.write_text(
+        Path(config.memory.options["initial_program_path"]).read_text() + f"\n{literal_comment}\n"
+    )
     config = replace(
         config,
+        workflow=replace(
+            config.workflow,
+            roles=tuple(
+                replace(role, tools=("bash",))
+                if environment_mode == "final_response_with_tools"
+                else role
+                for role in config.workflow.roles
+            ),
+        ),
         runtimes={
             "solver": ResourceConfig(
                 type="external",
                 options={
                     "agent": agent,
                     "model": "planning-model",
-                    "environment_mode": "final_response",
+                    "environment_mode": environment_mode,
                 },
             )
         },
-        memory=replace(config.memory, options={**config.memory.options, "candidate_budget": 1}),
+        memory=replace(
+            config.memory,
+            options={
+                **config.memory.options,
+                "candidate_budget": 1,
+                "initial_program_path": str(initial_program_path),
+            },
+        ),
+        environment=replace(
+            config.environment, options={**config.environment.options, "timeout_s": 30}
+        ),
         output=replace(config.output, directory=tmp_path / "output"),
     )
     stagnation_checks = []
@@ -66,6 +103,7 @@ def test_pinned_ada_stagnation_uses_same_native_harness_and_journals_evidence(
 
     class Runner:
         def run(self, program: str, context: object) -> circle_packing.CandidateRun:
+            assert context.timeout_s == 30
             evaluated.append(program)
             return circle_packing.CandidateRun(
                 payload={
@@ -84,12 +122,54 @@ def test_pinned_ada_stagnation_uses_same_native_harness_and_journals_evidence(
     )
 
     invocations = []
+    backends = []
+
+    class Backend:
+        released = False
+
+        def exec(self, command: str) -> ToolCallRecord:
+            assert not self.released
+            assert command == "python -c 'print(0.095)'"
+            return ToolCallRecord(tool_id="bash", stdout="0.095", exit_code=0)
+
+        def release(self) -> None:
+            self.released = True
+
+        def copy_out(self, container_path: str, host_dest: str) -> None:
+            return None
+
+    def acquire(*args: Any, **kwargs: Any) -> Backend:
+        backend = Backend()
+        backends.append(backend)
+        return backend
+
+    monkeypatch.setattr(SandboxManager, "acquire", acquire)
 
     def spawn(argv: list[str], *, prompt: str, workspace: Path, **kwargs: object) -> CliRun:
         invocations.append((prompt, workspace))
         assert "planning-model" in argv
         assert "--system-prompt" not in argv
         assert not (workspace / ENVIRONMENT_SOCKET_NAME).exists()
+        tool_stdout = None
+        if environment_mode == "final_response_with_tools":
+            bridge = EnvironmentSocketToolBridge(workspace / ".alphaapollo-tools.json")
+            payload = bridge.dispatch(
+                {
+                    "id": f"tool-{len(invocations)}",
+                    "function": {
+                        "name": "bash",
+                        "arguments": {"command": "python -c 'print(0.095)'"},
+                    },
+                },
+                ExecutionContext(session_id=f"auxiliary-{len(invocations)}"),
+            ).observation_payload()
+            assert payload["ok"], payload
+            tool_stdout = payload["stdout"]
+            if agent == "claude_code":
+                assert argv[argv.index("--allowedTools") + 1] == "mcp__alphaapollo__bash"
+                assert argv[-2:] == ["--tools", ""]
+            else:
+                assert "--no-builtin-tools" in argv
         is_failed_attempt = failure is not None and len(invocations) == 1
         if is_failed_attempt and failure == "launch_error":
             raise OSError("native process unavailable")
@@ -100,7 +180,9 @@ def test_pinned_ada_stagnation_uses_same_native_harness_and_journals_evidence(
                 {
                     "ideas": [
                         {
-                            "idea": "new geometry",
+                            "idea": (
+                                f"new geometry {tool_stdout}" if tool_stdout else "new geometry"
+                            ),
                             "description": "rearrange the rows",
                             "what_to_optimize": "sum of radii",
                             "cautions": "avoid overlaps",
@@ -111,9 +193,12 @@ def test_pinned_ada_stagnation_uses_same_native_harness_and_journals_evidence(
             )
         else:
             assert "new geometry" in prompt
+            if tool_stdout:
+                assert "new geometry 0.095" in prompt
             response = (
                 "<<<<<<< SEARCH\n# EVOLVE-BLOCK-START\n=======\n"
-                "# EVOLVE-BLOCK-START\n# candidate\n>>>>>>> REPLACE"
+                "# EVOLVE-BLOCK-START\n"
+                f"# candidate{f' tool={tool_stdout}' if tool_stdout else ''}\n>>>>>>> REPLACE"
             )
         if is_failed_attempt and failure == "malformed":
             response = "malformed planning JSON"
@@ -155,14 +240,28 @@ def test_pinned_ada_stagnation_uses_same_native_harness_and_journals_evidence(
             timed_out=is_failed_attempt and failure == "timeout",
         )
 
-    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.cli._spawn", spawn)
+    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.cli.host_cli_runner", spawn)
     (result,) = run_workflow(config)
     assert result.status == "completed"
     assert stagnation_checks
     assert len(invocations) == (2 if failure is None else 3)
+    for prompt, _ in invocations:
+        assert literal_comment in prompt
+        if '"json_schema"' in prompt:
+            assert re.search(r"evaluation timeout: 30(?:\.0)?s", prompt)
+            assert "evaluation timeout: {self.eval_timeout}s" not in prompt
+        else:
+            assert "30-second timeout" in prompt
+            assert re.search(r"within 30(?:\.0)? seconds", prompt)
     # Auxiliary retries do not consume the candidate budget.
     assert len(evaluated) == 2  # initial program plus candidate; never planning JSON
-    assert invocations[0][1] != invocations[1][1]
+    if environment_mode == "final_response_with_tools":
+        assert len(backends) == len(invocations)
+        assert all(backend.released for backend in backends)
+        assert "# candidate tool=0.095" in evaluated[-1]
+    else:
+        assert not backends
+    assert len({workspace for _, workspace in invocations}) == len(invocations)
     assert all(not workspace.exists() for _, workspace in invocations)
     records = [
         json.loads(line)
@@ -205,5 +304,8 @@ def test_pinned_ada_stagnation_uses_same_native_harness_and_journals_evidence(
     assert metadata["external"]["response_format"]["enforcement"] == "local_json_schema"
     assert metadata["external"]["response_format"]["provider_native"] is False
     assert auxiliary["usage"]["input_tokens"] == 12
-    assert json.loads(auxiliary["response"])["ideas"][0]["idea"] == "new geometry"
+    expected_idea = (
+        "new geometry 0.095" if environment_mode == "final_response_with_tools" else "new geometry"
+    )
+    assert json.loads(auxiliary["response"])["ideas"][0]["idea"] == expected_idea
     assert len([row for row in records if row["kind"] == "math_candidate_observed"]) == 1

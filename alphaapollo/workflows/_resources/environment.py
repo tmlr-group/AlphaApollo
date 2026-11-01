@@ -12,12 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Validate and build generic Environments and adapt generation responses.
 
-The composition entry point supplies domain-specific task adaptation and tool
-catalogs. These builders do not import that entry point or construct robotics
-resources.
-"""
+"""Validate and build generic Environments and adapt their responses."""
 
 from __future__ import annotations
 
@@ -26,6 +22,16 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
+from alphaapollo.reasoning.runtime.evidence import (
+    generation_provenance_record as _generation_provenance_record,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    json_value as _json_value,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    wire_generation_tool_call as _wire_generation_tool_call,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
@@ -33,15 +39,9 @@ from alphaapollo.workflows.config import (
     _non_empty_string,
     _positive_int,
 )
-from alphaapollo.workflows.data import (
-    _generation_provenance_record,
-    _json_value,
-    _wire_generation_tool_call,
-)
 
 if TYPE_CHECKING:
     from alphaapollo.common.environment.default import ToolBridge
-    from alphaapollo.common.execution.tools import ToolCatalog
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +114,11 @@ class _OwnedEnvironment:
     def __init__(self, environment: object) -> None:
         self._environment = environment
         self._closed = False
+
+    def tool_specs(self) -> tuple[ToolSpec, ...] | None:
+        """Preserve the wrapped Environment's optional, possibly dynamic catalog."""
+        describe = getattr(self._environment, "tool_specs", None)
+        return describe() if callable(describe) else None
 
     def init(self, context: object) -> object:
         return self._environment.init(context)  # type: ignore[attr-defined, no-any-return]
@@ -240,28 +245,43 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         )
         return
     if resource.type == "circle_packing":
+        from alphaapollo.workflows._math.resources import validate_circle_packing
+
+        validate_circle_packing(resource)
+        return
+    if resource.type == "appworld":
         options = _closed_options(
             resource.options,
-            allowed={"sandbox_image", "timeout_s"},
-            required=set(),
+            allowed={
+                "root",
+                "python_executable",
+                "experiment_prefix",
+                "max_steps",
+                "execution_timeout_s",
+                "startup_timeout_s",
+                "safety_checks",
+            },
+            required={"root", "python_executable", "experiment_prefix"},
             where="environment.options",
         )
-        _non_empty_string(
-            options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
-            "environment.options.sandbox_image",
-        )
-        timeout = options.get("timeout_s", 600.0)
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout)
-            or timeout <= 0
-        ):
-            raise ConfigError("environment.options.timeout_s must be finite and positive")
+        for field in ("root", "python_executable", "experiment_prefix"):
+            _non_empty_string(options[field], f"environment.options.{field}")
+        _positive_int(options.get("max_steps", 40), "environment.options.max_steps")
+        for field, default in (("execution_timeout_s", 100.0), ("startup_timeout_s", 60.0)):
+            value = options.get(field, default)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ConfigError(f"environment.options.{field} must be finite and positive")
+        if options.get("safety_checks", True) is not True:
+            raise ConfigError("environment.options.safety_checks must be true")
         return
     if resource.type != "default":
         raise ConfigError(
-            "environment.type must be 'circle_packing', 'default', "
+            "environment.type must be 'appworld', 'circle_packing', 'default', "
             "'text_only', or 'none', "
             f"got {resource.type!r}"
         )
@@ -270,6 +290,7 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         allowed={
             "max_steps",
             "max_tool_calls",
+            "max_observation_stream_bytes",
             "tool_timeout_s",
             "execution_mode",
             "feedback_mode",
@@ -285,6 +306,11 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
     max_tool_calls = options.get("max_tool_calls")
     if max_tool_calls is not None:
         _positive_int(max_tool_calls, "environment.options.max_tool_calls")
+    if "max_observation_stream_bytes" in options:
+        stream_bytes = options["max_observation_stream_bytes"]
+        _positive_int(stream_bytes, "environment.options.max_observation_stream_bytes")
+        if stream_bytes > 2 * 1024 * 1024:
+            raise ConfigError("environment.options.max_observation_stream_bytes must be <= 2097152")
     timeout = options.get("tool_timeout_s")
     if timeout is not None and (
         isinstance(timeout, bool)
@@ -321,15 +347,25 @@ def _build_environment(environment_type: str, options: Mapping[str, Any], task: 
         )
     if environment_type == "text_only":
         environment: object = _TextOnlyEnvironment()
-    elif environment_type == "circle_packing":
-        from alphaapollo.common.environment.circle_packing import CirclePackingEnvironment
+    elif environment_type == "appworld":
+        from alphaapollo.common.environment.appworld import AppWorldEnvironment
 
-        environment = CirclePackingEnvironment(
-            sandbox_image=options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
-            timeout_s=options.get("timeout_s", 600.0),
+        environment = AppWorldEnvironment(
+            root=options["root"],
+            python_executable=options["python_executable"],
+            experiment_prefix=options["experiment_prefix"],
+            max_steps=options.get("max_steps", 40),
+            execution_timeout_s=options.get("execution_timeout_s", 100.0),
+            startup_timeout_s=options.get("startup_timeout_s", 60.0),
+            safety_checks=options.get("safety_checks", True),
         )
+    elif environment_type == "circle_packing":
+        from alphaapollo.workflows._math.resources import build_circle_packing
+
+        environment = build_circle_packing(options)
     else:
         from alphaapollo.common.environment.default import (
+            MAX_OBSERVATION_STREAM_BYTES,
             DefaultEnvironment,
             TextOnlyToolBridge,
         )
@@ -372,6 +408,9 @@ def _build_environment(environment_type: str, options: Mapping[str, Any], task: 
             tool_timeout_s=options.get("tool_timeout_s"),
             execution_mode=options.get("execution_mode", "default"),
             feedback_mode=options.get("feedback_mode", "differentiated"),
+            max_observation_stream_bytes=options.get(
+                "max_observation_stream_bytes", MAX_OBSERVATION_STREAM_BYTES
+            ),
         )
     return environment
 
@@ -445,7 +484,6 @@ def _default_tool_bridge(
 def _tool_schemas(
     catalog: ToolCatalog, tool_ids: Sequence[str], *, runtime_name: str
 ) -> tuple[Mapping[str, Any], ...]:
-    """Resolve ordered grants against the catalog selected by composition."""
     schemas: list[Mapping[str, Any]] = []
     for tool_id in tool_ids:
         try:

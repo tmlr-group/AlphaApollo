@@ -10,13 +10,14 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+import alphaapollo.workflows._resources.runtime as runtime_resources
 from alphaapollo.workflows import resources as workflow_resources
-from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
@@ -116,6 +117,33 @@ class TestRuntimeResourceValidation:
                 parse_run_config(mapping, base_dir=tmp_path)
             )
 
+    @pytest.mark.parametrize("launcher_type", ["host", "podman", "bubblewrap"])
+    def test_removed_launcher_option_is_rejected_before_session_creation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launcher_type: str
+    ) -> None:
+        from alphaapollo.reasoning.runtime import external
+
+        def unexpected_session(*args: Any, **kwargs: Any) -> None:
+            raise AssertionError("removed launcher options must fail before creating a session")
+
+        monkeypatch.setattr(external, "session_factory", unexpected_session)
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"]["launcher"] = {"type": launcher_type}
+        with pytest.raises(ConfigError, match="unknown keys.*launcher"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
+
+    def test_removed_codex_profile_does_not_fall_back_to_exec(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex", session={"profile": "mcp-only-app-server-v1"}
+        )
+        with pytest.raises(ConfigError, match="cannot configure the 'codex' session.*profile"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
+
     def test_missing_model_is_rejected(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         del mapping["runtimes"]["solver"]["options"]["model"]
@@ -150,6 +178,21 @@ class TestRuntimeResourceValidation:
                 parse_run_config(mapping, base_dir=tmp_path)
             )
 
+    def test_tool_result_feedback_is_closed_and_requires_a_tool(self, tmp_path: Path) -> None:
+        unknown = _run_mapping(tmp_path)
+        unknown["runtimes"]["solver"]["options"]["tool_result_feedback"] = "verbose"
+        with pytest.raises(ConfigError, match="tool_result_feedback must be one of"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(unknown, base_dir=tmp_path)
+            )
+
+        unused = _run_mapping(tmp_path)
+        unused["runtimes"]["solver"]["options"]["tool_result_feedback"] = "raw"
+        with pytest.raises(ConfigError, match="requires at least one AlphaApollo tool"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(unused, base_dir=tmp_path)
+            )
+
     def test_reuse_workspace_is_accepted_and_composed(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["solver"]["options"]["reuse_workspace"] = True
@@ -164,6 +207,30 @@ class TestRuntimeResourceValidation:
         mapping["runtimes"]["solver"]["options"]["reuse_workspace"] = "yes"
 
         with pytest.raises(ConfigError, match="reuse_workspace must be a bool"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
+
+    def test_post_termination_grace_is_composed_into_the_runtime(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"]["post_termination_grace_s"] = 2.5
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        with workflow_resources.compose_resources(config) as resources:
+            runtime = resources.runtimes["solver"]
+            assert runtime._post_termination_grace_s == 2.5  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize(
+        "grace",
+        [-1, True, float("nan"), float("inf"), threading.TIMEOUT_MAX + 1, 10**1000],
+    )
+    def test_unusable_post_termination_grace_is_rejected(
+        self, tmp_path: Path, grace: object
+    ) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"]["post_termination_grace_s"] = grace
+
+        with pytest.raises(ConfigError, match="post_termination_grace_s"):
             workflow_resources._validate_composition_config(
                 parse_run_config(mapping, base_dir=tmp_path)
             )
@@ -225,7 +292,7 @@ class TestEnvironmentRequirement:
             runtime = resources.runtimes["solver"]
             assert runtime._environment_factory is not None  # type: ignore[attr-defined]
 
-    def test_native_codex_refuses_an_environment_it_cannot_exclusively_own(
+    def test_native_codex_can_use_an_environment_with_its_native_tools(
         self, tmp_path: Path
     ) -> None:
         mapping = _run_mapping(tmp_path)
@@ -233,11 +300,10 @@ class TestEnvironmentRequirement:
         mapping["runtimes"]["solver"]["options"].update(
             agent="codex", session={"sandbox": "read-only"}
         )
-
-        with pytest.raises(ConfigError, match="Codex cannot disable all native execution tools"):
-            workflow_resources._validate_composition_config(
-                parse_run_config(mapping, base_dir=tmp_path)
-            )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+        workflow_resources._validate_composition_config(config)
+        with workflow_resources.compose_resources(config) as resources:
+            assert resources.runtimes["solver"]._environment_factory is not None
 
     def test_codex_via_pi_uses_the_runtime_model_and_exclusive_tool_mode(
         self, tmp_path: Path
@@ -330,7 +396,7 @@ class TestEnvironmentRequirement:
         mapping["environment"] = {"type": "sandboxed", "options": {}}
         with pytest.raises(
             ConfigError,
-            match="'circle_packing', 'default', 'robotics', 'text_only', or 'none'",
+            match="'circle_packing', 'default', 'text_only', or 'none'",
         ):
             workflow_resources._validate_composition_config(
                 parse_run_config(mapping, base_dir=tmp_path)
@@ -462,6 +528,21 @@ class TestBridgedToolGrants:
             "alphaapollo.reasoning.runtime.external.bridge.mcp_server",
         ]
         assert server["args"][server["args"].index("--tools") + 1] == "bash"
+        assert server["args"][server["args"].index("--tool-result-feedback") + 1] == "guided"
+
+    def test_raw_tool_result_feedback_reaches_the_mcp_bridge(self, tmp_path: Path) -> None:
+        config = parse_run_config(
+            self._bridged(tmp_path, tools=["bash"], tool_result_feedback="raw"),
+            base_dir=tmp_path,
+        )
+        workflow_resources._validate_composition_config(config)
+
+        session = runtime_resources._external_session_options(
+            config.runtimes["solver"], ("bash",), where="runtimes.solver"
+        )
+
+        args = session["mcp_servers"]["alphaapollo"]["args"]
+        assert args[args.index("--tool-result-feedback") + 1] == "raw"
 
     def test_cgal_grant_uses_the_bounded_direct_bridge(self, tmp_path: Path) -> None:
         config = parse_run_config(
@@ -810,3 +891,30 @@ class TestBridgedToolGrants:
             workflow_resources._validate_composition_config(
                 parse_run_config(mapping, base_dir=tmp_path)
             )
+
+
+def test_file_submission_option_is_composed(tmp_path: Path) -> None:
+    from alphaapollo.workflows.config import ResourceConfig
+    from alphaapollo.workflows.resources import compose_external_runtime
+
+    resource = ResourceConfig(
+        type="external",
+        options={
+            "agent": "fake",
+            "model": "test",
+            "candidate_file": "solution.cpp",
+        },
+    )
+    runtime = compose_external_runtime(resource)
+    try:
+        assert runtime._candidate_file == "solution.cpp"
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize("name", ["../solution.cpp", "/tmp/solution.cpp", "..", ""])
+def test_invalid_candidate_file_is_rejected_before_execution(tmp_path: Path, name: str) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["runtimes"]["solver"]["options"]["candidate_file"] = name
+    with pytest.raises(ConfigError, match="candidate_file"):
+        workflow_resources._validate_composition_config(parse_run_config(raw, base_dir=tmp_path))

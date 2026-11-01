@@ -375,6 +375,7 @@ def run(args: argparse.Namespace) -> Path:
         candidates=candidates,
         tool_ids=_DRUG_EXPERIMENT.tool_ids,
         task_prefix="tahoe-c32-drug-reliability",
+        prompts=_DRUG_EXPERIMENT.prompts,
         task_context={
             "dataset": "Tahoe-100M / ST-HVG-Tahoe",
             "objective": "rank compound-dose conditions most likely to be STATE model failures",

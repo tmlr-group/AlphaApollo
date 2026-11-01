@@ -22,14 +22,20 @@ dependencies = [
 # The Workflow YAML entry point is part of the base package; ``api`` only adds
 # the optional live OpenAI-compatible transport.
 api = ["openai>=1.0"]
+# Subscription-backed text generation uses the official Codex App Server SDK.
+# It stays separate from ``api`` because it reuses ChatGPT login and intentionally
+# does not expose OpenAI API sampling semantics.
+codex-subscription = ["openai-codex==0.147.0"]
 # Only the MCP tool bridge needs this: the server process that hands
 # AlphaApollo's own tools to an external coding agent, and any MCP client work
 # built on the same official SDK. Nothing on the native path imports it.
 # The upper bound is load-bearing: mcp 2.0 rewrote the low-level server and
 # dropped the decorator API and mcp.shared.memory that the bridge is built on.
-mcp = ["mcp>=1.27,<2"]
+# Cancellable stdio pipe reads use anyio.wait_readable (introduced in 4.7).
+mcp = ["mcp>=1.27,<2", "anyio>=4.7,<5"]
 test = [
     "pytest>=7.0",
+    "pillow>=10",
     "pyarrow>=15,<26",
     "scipy>=1.11,<2",
     "sympy>=1.12,<2",
@@ -38,10 +44,13 @@ test = [
     "omegaconf>=2.3",
     "requests>=2.31",
     "mcp>=1.27,<2",
+    "anyio>=4.7,<5",
 ]
 dev = [
+    "tomli>=2,<3; python_version < '3.11'",
     "openai>=1.0",
     "pytest>=7.0",
+    "pillow>=10",
     "pyarrow>=15,<26",
     "scipy>=1.11,<2",
     "sympy>=1.12,<2",
@@ -51,6 +60,7 @@ dev = [
     "omegaconf>=2.3",
     "requests>=2.31",
     "mcp>=1.27,<2",
+    "anyio>=4.7,<5",
 ]
 learning = [
     "torch>=2.1",
@@ -75,7 +85,12 @@ alphahebe-optimize-anything = [
 alphahebe-skillopt = [
     "skillopt @ git+https://github.com/microsoft/SkillOpt.git@e4ea6a6771e797ef820cdd8bfea64c57e0481065",
 ]
-environments = ["omegaconf>=2.3", "requests>=2.31"]
+# Pillow is load-bearing here, not incidental: the robotics projection decodes
+# every model-visible frame to put a raw render buffer the right way up. The
+# official LIBERO environment happens to pull it in transitively, but a Remote
+# or custom Backend that declares ``raw`` would otherwise fail on its first
+# frame with nothing installed to decode it.
+environments = ["omegaconf>=2.3", "requests>=2.31", "pillow>=10"]
 # Apollo-Bio preparation and runnable examples. anndata carries the .h5ad
 # expression matrices that preparation/calibration read and STATE writes;
 # scanpy joins at S2 for the mini-subset preparation scripts.
@@ -100,25 +115,9 @@ data = ["datasets>=2.16,<6", "pyarrow>=15,<26"]
 # Reproduces the environment recorded by the pinned PerturbHD Gate A report.
 # The CLI rejects every other version before reading the official archive.
 perturbhd-conformance = ["numpy==2.5.1", "pandas==3.0.5", "pyarrow==25.0.1"]
-# LIBERO is deliberately NOT an extra, and `prepare_libero` therefore never
-# requires one to be installed: it imports the benchmark API only when a row is
-# normalized, and accepts a `checkout_path` instead. Measured against upstream
-# rather than assumed:
-#   * https://github.com/Lifelong-Robot-Learning/LIBERO declares
-#     `install_requires=[]` while `libero/libero/benchmark/__init__.py` imports
-#     `torch`, so a pip install of it produces a package that cannot import.
-#   * That `setup.py` uses `find_packages()` with no `MANIFEST.in`, and
-#     `bddl_files/`, `init_files/`, and `assets/` hold no `__init__.py`, so the
-#     BDDL and initial-state files this preparer reads ship only in a checkout.
-#   * The `libero` project on PyPI (0.1.1) is a separate repackaging by
-#     huggingface/lerobot-libero, not the upstream `robotics/UPSTREAM.md`
-#     documents, and pins `robosuite==1.4.0` and `robomimic==0.2.0`.
-# Clone the official repository and pass `--checkout-path`; see
-# `alphaapollo/data_preprocess/robotics/UPSTREAM.md`.
-# LIBERO-Pro is also deliberately NOT an extra. `prepare_liberopro` imports
-# `rpent-liberopro==0.1.1` only while validating or generating rows; that
-# distribution declares the complete robosuite/MuJoCo environment stack, which
-# metadata-only and runtime-only AlphaApollo installations must not inherit.
+# LIBERO and LIBERO-Pro are deliberately not extras. Host-side preparation reads
+# packaged, digest-bound task catalogs; the pinned VLA harness images own the
+# simulator source, MuJoCo, Robosuite and Torch dependency stacks.
 # Symbolic answer grading; integer-answer benchmarks never need it.
 # Run against sympy 1.14.0; sympy 2 is unreleased and unmeasured.
 math = ["sympy>=1.12,<2"]
@@ -144,43 +143,49 @@ math-regina = ["regina>=7.4,<8"]
 # Backward-compatible narrow extra for callers that only need local Parquet I/O.
 # Bound must stay identical to the ``data`` extra: one version everywhere.
 data-parquet = ["pyarrow>=15,<26"]
-# No `robocasa` extra: the snapshot generator's one new third-party import
-# is `robocasa` itself, which is a source install (see
-# alphaapollo/data_preprocess/robotics/UPSTREAM.md) that brings its own
-# robosuite/mujoco/numpy pins. An extra naming those transitive packages
-# would read as "this installs the generator's runtime" while installing
-# something that still cannot run it. Preparation needs none of it.
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
-# The real-model robotics MCP services in examples/robotics/services/. Nothing
-# in the library imports them; the deterministic fixture services need only
-# the "mcp" extra. RLinf is not published on PyPI, so ``pi05_vla_server.py``
-# additionally needs a local ``rlinf`` checkout on PYTHONPATH, and
-# ``sam3_hf_server.py`` needs a transformers release that ships SAM3.
+# The packaged SAM3 perception server and Robotics MCP provider adapter.
+# Model and MCP dependencies load only when the service/provider is started.
+# SAM3 requires a transformers release that ships Sam3Model/Sam3Processor.
 robotics-services = [
     "mcp>=1.27,<2",
+    "anyio>=4.7,<5",
     "torch>=2.1",
     "transformers>=5.0,<6",
     "imageio>=2.31",
+    "pillow>=10",
     "omegaconf>=2.3",
     "numpy>=1.24",
 ]
+# Lightweight client only. Isaac Sim and the pinned native OpenPI client/server
+# remain in the externally provisioned GPT-as-Policy environments.
+robodojo-client = ["pillow>=10", "msgpack>=1,<2", "websockets>=15,<16"]
 sokoban = ["gym-sokoban==0.0.6", "matplotlib>=3.8", "setuptools<81"]
 
 [project.urls]
 Homepage = "https://github.com/tmlr-group/AlphaApollo"
 
+[project.scripts]
+alphaapollo-sam3 = "alphaapollo.common.execution.tools.robotics.serving.sam3:main"
+alphaapollo-openpi-libero = "alphaapollo.common.generation.vla.serving.openpi:main"
+
 [tool.setuptools]
 include-package-data = true
 
 [tool.setuptools.package-data]
-"alphaapollo.configs" = ["*.yaml", "*/*.yaml", "*/*/*.yaml"]
+"alphaapollo.common.execution.robotics" = ["versions.json"]
+"alphaapollo.common.execution.tools.robotics.serving" = ["README.md"]
+"alphaapollo.common.generation.vla.serving.openpi" = ["*.sh", "README.md"]
+"alphaapollo.data_preprocess.math.horizon_math" = ["qualification.json"]
+"alphaapollo.configs" = ["**/*.yaml", "robotics/README.md", "bio/state/public_mappings/*.json"]
 "alphaapollo.common.artifacts" = ["json/*.json"]
 "alphaapollo.common.execution.tools" = ["json/*.json"]
+"alphaapollo.common.execution.bio" = ["json/*.json"]
 "alphaapollo.common.trajectory" = ["json/*.json"]
 "alphaapollo.common.prompts" = ["README.md"]
 "alphaapollo.common.prompts.resources.roles" = ["*.yaml"]
 "alphaapollo.common.prompts.resources.environments" = ["*.yaml"]
-"alphaapollo.data_preprocess.robotics.snapshots" = ["*.jsonl", "*.json"]
+"alphaapollo.data_preprocess.robotics.snapshots" = ["*.jsonl", "*.json", "README.md"]
 "alphaapollo.data_preprocess.bio.perturbhd" = ["json/*.json", "*.json"]
 "alphaapollo.learning.adapters" = ["json/*.json"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.

@@ -16,7 +16,7 @@ roles:
       Correctness is mandatory. Correct submissions are ranked by measured
       speedup over the official reference implementation.
   - id: verifier
-    target: algotune_verifier
+    target: benchmark
 
 steps:
   - id: solve

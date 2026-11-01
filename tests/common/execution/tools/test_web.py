@@ -112,9 +112,15 @@ def test_fetch_html_evidence_and_projection_are_not_shell_truncated(tmp_path, mo
     bridge = ExecutorToolBridge(executor, allowed_tool_ids=["web_fetch"])
     result = bridge.dispatch(action("web_fetch", {"url": "https://example.org/"}), CONTEXT)
     assert result.record is not None
-    output = json.loads(result.observation_payload()["stdout"])
+    output = json.loads(result.observation_payload(max_stream_bytes=64 * 1024)["stdout"])
     assert output["text"] == text
     assert not output["truncated"]
+    bounded = result.observation_payload()
+    assert bounded["ok"] is False
+    assert bounded["stdout"] == ""
+    assert bounded["error"]["code"] == "observation_too_large"
+    assert result.record.stdout == result.response.stdout
+    assert json.loads(result.record.stdout)["text"] == text
     evidence = json.loads(Path(result.response.artifacts[0].location).read_text())
     assert "secret-script" in base64.b64decode(evidence["body_base64"]).decode()
     bridge.close()

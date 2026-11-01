@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "checkout": {
+      "title": "Checkout",
+      "type": "string"
+    },
+    "run_root": {
+      "title": "Run Root",
+      "type": "string"
+    },
+    "truth": {
+      "title": "Truth",
+      "type": "string"
+    },
+    "evaluator": {
+      "title": "Evaluator",
+      "type": "string"
+    },
+    "output_root": {
+      "title": "Output Root",
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "checkout",
+    "run_root",
+    "truth",
+    "evaluator",
+    "output_root"
+  ],
+  "title": "Grading",
+  "type": "object"
+}

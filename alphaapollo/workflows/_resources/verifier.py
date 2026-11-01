@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Validate Verifier declarations and bind them to already constructed Runtimes."""
+
+"""Validate Verifiers and bind them to supplied Runtimes."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from alphaapollo.reasoning.verification import (
     create_custom_verifier,
     get_custom_verifier_factory,
 )
+from alphaapollo.workflows._resources import lifecycle as lifecycle_resources
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
@@ -39,127 +41,12 @@ from alphaapollo.workflows.config import (
     _thaw_json,
 )
 
-from .lifecycle import _shutdown_resources
-
 
 @dataclass(frozen=True, slots=True)
 class _AgentVerifierSpec:
     role: RoleConfig
     runtime_key: str
     config: AgentVerifierConfig
-
-
-def _validate_verifier_resource(name: str, resource: ResourceConfig, config: RunConfig) -> None:
-    where = f"verifier {name!r}"
-    if resource.type == "agent":
-        options = _closed_options(
-            resource.options,
-            allowed={"runtime"},
-            required={"runtime"},
-            where=f"{where}.options",
-        )
-        runtime = options["runtime"]
-        _non_empty_string(runtime, f"{where}.options.runtime")
-        if runtime not in config.runtimes:
-            raise ConfigError(f"{where} references unknown runtime {runtime!r}")
-        return
-    if resource.type == "custom":
-        options = _closed_options(
-            resource.options,
-            allowed={"name", "config"},
-            required={"name"},
-            where=f"{where}.options",
-        )
-        registered_name = _non_empty_string(options["name"], f"{where}.options.name")
-        custom_config = options.get("config", {})
-        if not isinstance(custom_config, Mapping):
-            raise ConfigError(f"{where}.options.config must be a mapping")
-        try:
-            get_custom_verifier_factory(registered_name)
-        except ValueError as exc:
-            raise ConfigError(f"{where}.options.name is invalid: {exc}") from exc
-        return
-    if resource.type != "lean4":
-        raise ConfigError(
-            f"{where}.type must be 'agent', 'custom', or 'lean4', got {resource.type!r}"
-        )
-    options = _closed_options(
-        resource.options,
-        allowed={"image", "command", "workdir", "timeout_s", "checker_id", "placeholder"},
-        required=set(),
-        where=f"{where}.options",
-    )
-    for key, default in (
-        ("image", "alphaapollo-lean:v4.24.0"),
-        ("workdir", "/workspace"),
-        ("checker_id", "reasoning.lean4.kernel"),
-        ("placeholder", "{{proof}}"),
-    ):
-        _non_empty_string(options.get(key, default), f"{where}.options.{key}")
-    command = options.get("command", ("lake", "env", "lean"))
-    if isinstance(command, (str, bytes)) or not isinstance(command, Sequence) or not command:
-        raise ConfigError(f"{where}.options.command must be a non-empty string sequence")
-    for item in command:
-        _non_empty_string(item, f"{where}.options.command item")
-    timeout = options.get("timeout_s", 30.0)
-    if (
-        isinstance(timeout, bool)
-        or not isinstance(timeout, (int, float))
-        or not math.isfinite(timeout)
-        or timeout <= 0
-    ):
-        raise ConfigError(f"{where}.options.timeout_s must be finite and positive")
-
-
-def _resolve_verifier_specs(config: RunConfig) -> dict[str, _AgentVerifierSpec | None]:
-    """Resolve validated Verifier declarations and their compatible role bindings."""
-
-    roles = {role.id: role for role in config.workflow.roles}
-    by_target: dict[str, list[RoleConfig]] = {}
-    for step in config.workflow.steps:
-        if step.kind == "verifier":
-            role = roles[step.role]
-            by_target.setdefault(role.target, []).append(role)
-
-    resolved: dict[str, _AgentVerifierSpec | None] = {}
-    for target, target_roles in by_target.items():
-        resource = config.verifiers[target]
-        unique_roles = list(dict.fromkeys(target_roles))
-        first = unique_roles[0]
-        expected_signature = _verifier_role_signature(first)
-        for role in unique_roles[1:]:
-            if _verifier_role_signature(role) != expected_signature:
-                raise ConfigError(
-                    f"verifier target {target!r} is shared by conflicting role configurations"
-                )
-        if resource.type in {"custom", "lean4"}:
-            for role in unique_roles:
-                _validate_non_agent_verifier_role(role, verifier_type=resource.type)
-            resolved[target] = None
-            continue
-        system_prompt = _validate_agent_verifier_role(first)
-        options = _thaw_json(resource.options)
-        runtime_key = options["runtime"]
-        runtime_model = dict(config.runtimes[runtime_key].options)["model"]
-        try:
-            verifier_config = AgentVerifierConfig(
-                system_prompt=system_prompt,
-                input_template=first.input_template or "",
-                role=first.id,
-                model=first.model or runtime_model,
-                tools=first.tools,
-                output_format=first.output_format or "",
-            )
-        except (TypeError, ValueError) as exc:
-            raise ConfigError(
-                f"verifier role {first.id!r} cannot configure AgentVerifier: {exc}"
-            ) from exc
-        resolved[target] = _AgentVerifierSpec(
-            role=first,
-            runtime_key=runtime_key,
-            config=verifier_config,
-        )
-    return resolved
 
 
 def _validate_agent_verifier_role(role: RoleConfig) -> str:
@@ -194,6 +81,75 @@ def _validate_non_agent_verifier_role(role: RoleConfig, *, verifier_type: str) -
             "AgentVerifier-only fields: "
             f"{configured}"
         )
+
+
+def _validate_verifier_resource(name: str, resource: ResourceConfig, config: RunConfig) -> None:
+    where = f"verifier {name!r}"
+    if resource.type == "agent":
+        options = _closed_options(
+            resource.options,
+            allowed={"runtime"},
+            required={"runtime"},
+            where=f"{where}.options",
+        )
+        runtime = options["runtime"]
+        _non_empty_string(runtime, f"{where}.options.runtime")
+        if runtime not in config.runtimes:
+            raise ConfigError(f"{where} references unknown runtime {runtime!r}")
+        return
+    if resource.type == "custom":
+        options = _closed_options(
+            resource.options,
+            allowed={"name", "config"},
+            required={"name"},
+            where=f"{where}.options",
+        )
+        registered_name = _non_empty_string(options["name"], f"{where}.options.name")
+        custom_config = options.get("config", {})
+        if not isinstance(custom_config, Mapping):
+            raise ConfigError(f"{where}.options.config must be a mapping")
+        try:
+            get_custom_verifier_factory(registered_name)
+        except ValueError as exc:
+            raise ConfigError(f"{where}.options.name is invalid: {exc}") from exc
+        if registered_name == "math.ale_bench" and custom_config.get("private_final"):
+            from alphaapollo.workflows._math.resources import validate_private_final
+
+            try:
+                validate_private_final(config.workflow, name)
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from exc
+        return
+    if resource.type != "lean4":
+        raise ConfigError(
+            f"{where}.type must be 'agent', 'custom', or 'lean4', got {resource.type!r}"
+        )
+    options = _closed_options(
+        resource.options,
+        allowed={"image", "command", "workdir", "timeout_s", "checker_id", "placeholder"},
+        required=set(),
+        where=f"{where}.options",
+    )
+    for key, default in (
+        ("image", "alphaapollo-lean:v4.24.0"),
+        ("workdir", "/workspace"),
+        ("checker_id", "reasoning.lean4.kernel"),
+        ("placeholder", "{{proof}}"),
+    ):
+        _non_empty_string(options.get(key, default), f"{where}.options.{key}")
+    command = options.get("command", ("lake", "env", "lean"))
+    if isinstance(command, (str, bytes)) or not isinstance(command, Sequence) or not command:
+        raise ConfigError(f"{where}.options.command must be a non-empty string sequence")
+    for item in command:
+        _non_empty_string(item, f"{where}.options.command item")
+    timeout = options.get("timeout_s", 30.0)
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ConfigError(f"{where}.options.timeout_s must be finite and positive")
 
 
 def _verifier_role_signature(role: RoleConfig) -> tuple[object, ...]:
@@ -255,5 +211,54 @@ def _build_verifier(
         )
         return verifier, dependencies
     except BaseException:
-        _shutdown_resources(dependencies)
+        lifecycle_resources._shutdown_resources(dependencies)
         raise
+
+
+def _resolve_verifier_specs(config: RunConfig) -> dict[str, _AgentVerifierSpec | None]:
+    roles = {role.id: role for role in config.workflow.roles}
+    by_target: dict[str, list[RoleConfig]] = {}
+    for step in config.workflow.steps:
+        if step.kind == "verifier":
+            role = roles[step.role]
+            by_target.setdefault(role.target, []).append(role)
+
+    resolved: dict[str, _AgentVerifierSpec | None] = {}
+    for target, target_roles in by_target.items():
+        resource = config.verifiers[target]
+        unique_roles = list(dict.fromkeys(target_roles))
+        first = unique_roles[0]
+        expected_signature = _verifier_role_signature(first)
+        for role in unique_roles[1:]:
+            if _verifier_role_signature(role) != expected_signature:
+                raise ConfigError(
+                    f"verifier target {target!r} is shared by conflicting role configurations"
+                )
+        if resource.type in {"custom", "lean4"}:
+            for role in unique_roles:
+                _validate_non_agent_verifier_role(role, verifier_type=resource.type)
+            resolved[target] = None
+            continue
+        system_prompt = _validate_agent_verifier_role(first)
+        options = _thaw_json(resource.options)
+        runtime_key = options["runtime"]
+        runtime_model = dict(config.runtimes[runtime_key].options)["model"]
+        try:
+            verifier_config = AgentVerifierConfig(
+                system_prompt=system_prompt,
+                input_template=first.input_template or "",
+                role=first.id,
+                model=first.model or runtime_model,
+                tools=first.tools,
+                output_format=first.output_format or "",
+            )
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(
+                f"verifier role {first.id!r} cannot configure AgentVerifier: {exc}"
+            ) from exc
+        resolved[target] = _AgentVerifierSpec(
+            role=first,
+            runtime_key=runtime_key,
+            config=verifier_config,
+        )
+    return resolved

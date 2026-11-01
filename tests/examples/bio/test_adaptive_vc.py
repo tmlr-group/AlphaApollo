@@ -1,0 +1,389 @@
+"""Budget contracts for adaptive STATE evidence acquisition."""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+from contextlib import nullcontext
+from pathlib import Path
+
+import pytest
+
+from alphaapollo.common.execution import ExecutionContext, ToolRequest
+from alphaapollo.common.execution.bio.evolution import RankingStrategy, RevisionEvaluation
+from alphaapollo.common.execution.tools.bio import PREDICTED_CELLS_ARTIFACT_TYPE, StatePrediction
+from alphaapollo.common.grader.bio import load_packaged_bio_grading_config
+from alphaapollo.data_preprocess.bio import PreparedGeneDiscovery
+from examples.bio import adaptive_vc, gene_discovery
+from examples.bio.adaptive_vc import (
+    AdaptiveVCBudget,
+    AdaptiveVCBudgetLedger,
+    create_adaptive_state_executor,
+)
+from examples.bio.agent import AgentProposalTrace, AgentToolEvidence
+from examples.bio.gene_discovery import _adaptive_round_records
+
+
+def _ledger(tmp_path, *, total: int = 32, per_candidate: int = 16):
+    budget = AdaptiveVCBudget(
+        total_candidate_cells=total,
+        max_state_calls=3,
+        max_cells_per_candidate=per_candidate,
+        seed_schedule=(42, 43, 44),
+    )
+    ledger = AdaptiveVCBudgetLedger(
+        tmp_path / "budget.json",
+        budget=budget,
+        candidates=("G1", "G2"),
+        cells_per_candidate=8,
+    )
+    ledger.initialize()
+    return ledger
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_ledger_lock_is_exclusive_and_released_on_exit(tmp_path, fail) -> None:
+    ledger = _ledger(tmp_path)
+    with ledger._lock_path.open("a+") as probe:
+        with pytest.raises(ValueError, match="locked operation failed") if fail else nullcontext():
+            with ledger._locked():
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if fail:
+                    raise ValueError("locked operation failed")
+        fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(probe.fileno(), fcntl.LOCK_UN)
+
+
+def test_ledger_accumulates_seeded_effect_evidence_and_cells(tmp_path) -> None:
+    ledger = _ledger(tmp_path)
+    first = ledger.reserve("scout", ("G1", "G2"))
+    ledger.complete(
+        "scout",
+        effects={"G1": 1.0, "G2": 3.0},
+        predicted_cells_artifact_id="matrix-1",
+        evidence_artifact_id="evidence-1",
+        elapsed_ms=10,
+    )
+    second = ledger.reserve("focused", ("G1",))
+    snapshot = ledger.complete(
+        "focused",
+        effects={"G1": 3.0},
+        predicted_cells_artifact_id="matrix-2",
+        evidence_artifact_id="evidence-2",
+        elapsed_ms=20,
+    )
+
+    assert (first["seed"], second["seed"]) == (42, 43)
+    assert snapshot["evidence"]["G1"] == {
+        "effect_mean": 2.0,
+        "effect_std": 1.0,
+        "observations": 2,
+        "sampled_cells": 16,
+    }
+    assert snapshot["budget"]["used_candidate_cells"] == 24
+    assert snapshot["budget"]["remaining_candidate_cells"] == 8
+
+
+def test_ledger_charges_failed_calls_and_blocks_budget_overrun(tmp_path) -> None:
+    ledger = _ledger(tmp_path, total=24, per_candidate=8)
+    ledger.reserve("scout", ("G1", "G2"))
+    ledger.fail("scout")
+
+    with pytest.raises(RuntimeError, match="per-candidate"):
+        ledger.reserve("retry", ("G1",))
+    assert ledger.snapshot()["budget"]["used_candidate_cells"] == 16
+
+
+def test_budget_requires_one_unique_seed_per_call() -> None:
+    with pytest.raises(ValueError, match="unique"):
+        AdaptiveVCBudget(
+            total_candidate_cells=16,
+            max_state_calls=2,
+            max_cells_per_candidate=8,
+            seed_schedule=(42, 42),
+        )
+
+
+@pytest.mark.parametrize("target_scoring", [False, True])
+def test_adaptive_executor_charges_the_real_state_predictor_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_scoring: bool
+) -> None:
+    store_path = tmp_path / "artifacts"
+    basal = tmp_path / "basal.h5ad"
+    candidates = tmp_path / "candidates.tsv"
+    basal.write_bytes(b"basal")
+    candidates.write_text("perturbation\tnum_cells\nG1\t8\nG2\t8\n", encoding="utf-8")
+    budget = AdaptiveVCBudget(32, 2, 16, (42, 43))
+    ledger = AdaptiveVCBudgetLedger(
+        tmp_path / "budget.json",
+        budget=budget,
+        candidates=("G1", "G2"),
+        cells_per_candidate=8,
+    )
+    ledger.initialize()
+
+    class FakeSandboxedVCPredictor:
+        def __init__(self, *, artifact_store, basal_path, seed, **_):
+            self._store = artifact_store
+            self._seed = seed
+            self.basal_artifact = self._store.ref(
+                self._store.put_file(
+                    basal_path,
+                    type_="application/x-anndata+h5ad",
+                    created_by="test",
+                )
+            )
+
+        def __call__(self, *, candidate_ids, **_):
+            matrix = self._store.ref(
+                self._store.put(
+                    b"matrix",
+                    type_=PREDICTED_CELLS_ARTIFACT_TYPE,
+                    created_by="test",
+                )
+            )
+            evidence = self._store.ref(
+                self._store.put(b"{}", type_="application/json", created_by="test")
+            )
+            digest = f"sha256:{'a' * 64}"
+            return StatePrediction(
+                data={"effects": {gene: float(self._seed) for gene in candidate_ids}},
+                predicted_cells=matrix,
+                sandbox_receipt={
+                    "image_digest": digest,
+                    "policy_digest": digest,
+                    "request_digest": digest,
+                    "output_digest": digest,
+                    "exit_code": 0,
+                    "timed_out": False,
+                    "duration_ms": 7,
+                    "cost_usd": None,
+                    "cost_unavailable": True,
+                },
+                sandbox_evidence_artifact=evidence,
+            )
+
+    monkeypatch.setattr(adaptive_vc, "SandboxedVCPredictor", FakeSandboxedVCPredictor)
+    binding = (
+        Path(__file__).resolve().parents[3]
+        / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+    )
+    target_mapping = None
+    if target_scoring:
+        from alphaapollo.data_preprocess.bio import target_scoring as scoring
+
+        target_mapping = {
+            "phenotype": "target",
+            "checkpoint_sha256": adaptive_vc.load_state_model_binding(binding).checkpoint_sha256,
+        }
+        target_mapping["digest"] = hashlib.sha256(
+            json.dumps(
+                target_mapping, sort_keys=True, separators=(",", ":"), allow_nan=False
+            ).encode()
+        ).hexdigest()
+        monkeypatch.setattr(
+            scoring, "score_matrix", lambda *args, **kwargs: {"G1": -3.0, "G2": 1.0}
+        )
+    executor = create_adaptive_state_executor(
+        {
+            "target_mapping": target_mapping,
+            "candidates": ["G1", "G2"],
+            "basal_path": str(basal),
+            "candidate_tsv": str(candidates),
+            "binding_path": str(binding),
+            "gpu": "6",
+            "cells_per_candidate": 8,
+            "artifact_store": str(store_path),
+            "budget_ledger": str(ledger.path),
+            "budget": {
+                "total_candidate_cells": 32,
+                "max_state_calls": 2,
+                "max_cells_per_candidate": 16,
+                "seed_schedule": [42, 43],
+            },
+        }
+    )
+    response = executor.execute(
+        ToolRequest(
+            call_id="scout",
+            tool_id="state_predict",
+            arguments={"candidate_ids": ["G1", "G2"]},
+        ),
+        ExecutionContext(session_id="test"),
+    )
+
+    assert response.exit_code == 0, response.stderr
+    result = json.loads(response.stdout)["result"]
+    assert result["allocation"] == {
+        "call_index": 0,
+        "seed": 42,
+        "cells_per_candidate": 8,
+        "candidate_cells": 16,
+    }
+    assert ledger.snapshot()["calls"][0]["status"] == "completed"
+    expected_effects = {"G1": -3.0, "G2": 1.0} if target_scoring else {"G1": 42.0, "G2": 42.0}
+    assert ledger.snapshot()["calls"][0]["effects"] == expected_effects
+    assert result["cumulative_evidence"] == ledger.snapshot()["evidence"]
+    if target_scoring:
+        assert result["global_abs_effects"] == {"G1": 42.0, "G2": 42.0}
+        assert result["score_direction"] == "higher_is_better"
+
+
+def test_adaptive_rounds_withhold_metrics_until_the_final_ranking() -> None:
+    seed = RankingStrategy(strategy_id="seed", ranking=("G1", "G2"), revision=0)
+    final = RankingStrategy(
+        strategy_id="final",
+        ranking=("G2", "G1"),
+        parent_id="seed",
+        revision=1,
+        state_evidence_refs=("evidence",),
+    )
+    evaluation = RevisionEvaluation(
+        recall_at_budget=1.0,
+        recall_at_fdr=0.5,
+        cost=1.0,
+        ranking_ref="ranking",
+        state_evidence_refs=("evidence",),
+        sandboxed=True,
+    )
+
+    records = _adaptive_round_records((seed, final), (), evaluation)
+
+    assert records[0]["metrics"] == {}
+    assert records[0]["reason"] == "evaluation withheld"
+    assert records[1]["metrics"] == {
+        "recall_at_budget": 1.0,
+        "recall_at_fdr": 0.5,
+    }
+
+
+@pytest.mark.parametrize(
+    "state_rounds,completion", [(1, "complete"), (3, "complete"), (3, "early"), (3, "failed")]
+)
+def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state_rounds: int, completion: str
+) -> None:
+    state_output = tmp_path / "state.h5ad"
+    state_output.write_bytes(b"state")
+    prepared = PreparedGeneDiscovery(
+        candidates=("G1", "G2"),
+        effects={"G1": 0.1, "G2": 0.9},
+        labels={"G1": False, "G2": True},
+        checkpoint_sha256="a" * 64,
+        state_image_reference="localhost/state@sha256:" + "b" * 64,
+        state_image_digest="sha256:" + "b" * 64,
+        state_output_sha256=hashlib.sha256(b"state").hexdigest(),
+        train_count=0,
+        calibration_r2=0.0,
+        state_output=state_output,
+    )
+    budget = AdaptiveVCBudget(64, state_rounds, 32, tuple(range(42, 42 + state_rounds)))
+    ledger = AdaptiveVCBudgetLedger(
+        tmp_path / "budget.json",
+        budget=budget,
+        candidates=prepared.candidates,
+        cells_per_candidate=8,
+    )
+    ledger.initialize()
+    ledger.reserve("scout", prepared.candidates)
+    ledger.complete(
+        "scout",
+        effects=prepared.effects,
+        predicted_cells_artifact_id="matrix-scout",
+        evidence_artifact_id="evidence-scout",
+        elapsed_ms=1,
+    )
+
+    class FakeProposer:
+        def __init__(self, _runtime, *, trace_sink, proposal_top_k, **_):
+            assert proposal_top_k == 1  # ceil(2 * 0.05), not a hard-coded top ten.
+            self._trace_sink = trace_sink
+
+        def __call__(self, context):
+            for index in range(1, state_rounds if completion != "early" else 1):
+                ledger.reserve(f"agent:{index}", ("G2",))
+                if completion == "failed":
+                    ledger.fail(f"agent:{index}")
+                    continue
+                ledger.complete(
+                    f"agent:{index}",
+                    effects={"G2": 1.1},
+                    predicted_cells_artifact_id=f"matrix-{index}",
+                    evidence_artifact_id=f"evidence-{index}",
+                    elapsed_ms=2,
+                )
+            strategy = RankingStrategy(
+                strategy_id="adaptive-final",
+                ranking=("G2", "G1"),
+                parent_id=context.accepted_head.strategy_id,
+                revision=1,
+                state_evidence_refs=("evidence-scout", "evidence-agent"),
+            )
+            self._trace_sink(
+                AgentProposalTrace(
+                    task_id="agent-task",
+                    strategy_id=strategy.strategy_id,
+                    rationale="G2 retains the lead.",
+                    tool_evidence=tuple(
+                        AgentToolEvidence(str(i), "artifact_get", {}, "analysis") for i in range(20)
+                    )
+                    + tuple(
+                        AgentToolEvidence(
+                            str(i), "state_predict", {"candidate_ids": ["G2"]}, "result"
+                        )
+                        for i in range(1, state_rounds)
+                    ),
+                    termination_reason="final",
+                )
+            )
+            return strategy
+
+    calls = []
+
+    def evaluator(request):
+        calls.append(request)
+        assert set(request["submissions"]) == {
+            "vc_scout",
+            "agent_adaptive",
+            "state_accumulated_auto",
+        }
+        return {
+            "schema_version": 1,
+            "aggregates": {
+                "state_accumulated_auto": {"recall_at_budget": 0.0, "recall_at_fdr": 0.0},
+                "vc_scout": {"recall_at_budget": 0.0, "recall_at_fdr": 0.0},
+                "agent_adaptive": {"recall_at_budget": 1.0, "recall_at_fdr": 1.0},
+            },
+        }
+
+    monkeypatch.setattr(gene_discovery, "ExternalAgentRankingProposer", FakeProposer)
+
+    def execute():
+        return gene_discovery._run_adaptive_prepared_demo(
+            prepared,
+            run_dir=tmp_path / "run",
+            runtime=object(),
+            evaluator=evaluator,
+            ledger=ledger,
+            rounds=state_rounds,
+            model="test-model",
+            thinking="high",
+            grading=load_packaged_bio_grading_config(),
+            config_digest="config",
+        )
+
+    if completion != "complete":
+        with pytest.raises(RuntimeError, match="STATE forward rounds did not complete"):
+            execute()
+        assert calls == []
+        return
+    payload = execute()
+    assert len(calls) == 1
+    assert payload["comparison"]["delta"]["recall_at_budget"] == 1.0
+    assert payload["provenance"]["evaluation_calls_during_episode"] == 0
+    assert payload["provenance"]["final_evaluation_calls"] == 1
+
+    assert payload["runtime"]["state_rounds_completed"] == state_rounds
+    assert payload["runtime"]["agent_sessions"] == 1

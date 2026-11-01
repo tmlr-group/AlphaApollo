@@ -1,5 +1,11 @@
 """Public preparation contracts for Apollo-Bio benchmark tasks."""
 
+from .build_evidence_snapshot import (
+    SNAPSHOT_PROVIDER,
+    SNAPSHOT_REVISION,
+    SnapshotRequest,
+    build_snapshot,
+)
 from .perturbhd import (
     PerturbHDCandidateIndex,
     PerturbHDEvaluatorBinding,
@@ -20,6 +26,7 @@ from .prepare_drug_perturbation import (
 from .prepare_gene_discovery import (
     CONTROL,
     DATASET_ID,
+    DEFAULT_STATE_MODEL_BINDING,
     PERTURBHD_REVISION,
     PHENOTYPE,
     GeneDiscoveryInputs,
@@ -27,6 +34,8 @@ from .prepare_gene_discovery import (
     PreparedGeneDiscoveryInputs,
     load_gene_discovery_evidence,
     prepare_gene_discovery_inputs,
+    validate_gene_discovery_binding,
+    validate_gene_discovery_dataset,
 )
 from .task_package import (
     TASK_PACKAGE_SCHEMA_VERSION,
@@ -40,6 +49,7 @@ __all__ = [
     "CONTROL",
     "CandidateKey",
     "DATASET_ID",
+    "DEFAULT_STATE_MODEL_BINDING",
     "DrugCandidate",
     "DrugPerturbationLabels",
     "DrugPerturbationTask",
@@ -53,15 +63,21 @@ __all__ = [
     "PerturbHDTaskContract",
     "PreparedGeneDiscovery",
     "PreparedGeneDiscoveryInputs",
+    "SNAPSHOT_PROVIDER",
+    "SNAPSHOT_REVISION",
     "STATE_TAHOE_REVISION",
+    "SnapshotRequest",
     "StateDrugEvidence",
     "StateCompatibilityReport",
     "TASK_PACKAGE_SCHEMA_VERSION",
     "TAHOE_METADATA_SOURCE",
     "TaskPackage",
+    "build_snapshot",
     "check_state_compatibility",
     "load_gene_discovery_evidence",
     "prepare_gene_discovery_inputs",
+    "validate_gene_discovery_binding",
+    "validate_gene_discovery_dataset",
     "prepare_drug_perturbation_task",
     "resolve_task",
 ]

@@ -35,14 +35,21 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import inspect
+import itertools
 import json
+import logging
+import math
+import os
+import queue
 import shutil
+import stat
 import tempfile
 import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -60,6 +67,10 @@ from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentRuntime,
     AgentTask,
     AgentTurn,
+)
+from alphaapollo.reasoning.runtime.environment_episode import (
+    EnvironmentEpisode,
+    EnvironmentEpisodeOptions,
 )
 from alphaapollo.reasoning.runtime.environment_lifecycle import (
     EnvironmentInitialization,
@@ -90,7 +101,22 @@ EVENT_KINDS = frozenset({"message", "reasoning", "tool_call", "tool_result", "er
 
 TERMINATION_REASONS = frozenset({"final", "truncated", "external_error", "cancelled", "timeout"})
 
+FINAL_RESPONSE_MODES = ("final_response", "final_response_with_tools")
+ENVIRONMENT_MODES = ("tool_loop", *FINAL_RESPONSE_MODES)
+
 _GENERATION_KINDS = frozenset({"message", "reasoning", "tool_call"})
+logger = logging.getLogger(__name__)
+
+logger = logging.getLogger(__name__)
+
+
+def _report_deferred_environment_close(outcome: Future[Any]) -> None:
+    """Make a late cleanup failure visible after the caller has already left."""
+
+    try:
+        outcome.result()
+    except BaseException:  # noqa: BLE001 - report cleanup even after a primary failure
+        logger.exception("deferred Environment cleanup failed after bridge close timeout")
 
 
 def _plain_json_mapping(value: Any, *, name: str) -> dict[str, Any]:
@@ -178,11 +204,146 @@ class ExternalAuxiliaryError(RuntimeError):
 
 @runtime_checkable
 class ExternalAgentSession(Protocol):
-    """One external agent invocation channel, owned by :class:`ExternalAgentRuntime`."""
+    """One external agent invocation channel, owned by :class:`ExternalAgentRuntime`.
+
+    A session may declare ``episode_options: EnvironmentEpisodeOptions`` and
+    accept ``episode`` in run() to use Runtime-owned continuation and recall.
+    This opt-in leaves ordinary CLI invocation/resume semantics unchanged.
+    """
 
     def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome: ...
 
     def close(self) -> None: ...
+
+
+class _PostTerminationStop:
+    """Arm one per-run cancellation Event after a bounded grace period."""
+
+    def __init__(self, grace_s: float) -> None:
+        self.event = threading.Event()
+        self._grace_s = grace_s
+        self._lock = threading.Lock()
+        self._armed = False
+        self._closed = False
+        self._timer: threading.Timer | None = None
+
+    def arm(self, reason: str) -> None:
+        """Schedule cancellation once; the Environment reason stays elsewhere."""
+
+        del reason
+        with self._lock:
+            if self._armed or self._closed:
+                return
+            self._armed = True
+            if self._grace_s == 0:
+                self.event.set()
+                return
+            timer = threading.Timer(self._grace_s, self.event.set)
+            timer.daemon = True
+            self._timer = timer
+            try:
+                timer.start()
+            except BaseException:
+                # A failed Timer must not silently remove the only bound on a
+                # billable external process. Stop immediately and surface the
+                # callback failure through RuntimeEnvironmentSocket.errors.
+                self._timer = None
+                self.event.set()
+                raise
+
+    def close(self) -> None:
+        """Prevent a late socket callback or timer from outliving the run."""
+
+        with self._lock:
+            self._closed = True
+            timer = self._timer
+            self._timer = None
+        if timer is not None:
+            timer.cancel()
+            timer.join()
+
+
+def _run_external_session(
+    session: ExternalAgentSession,
+    task: AgentTask,
+    *,
+    workspace: Path,
+    cancel: threading.Event | None,
+) -> ExternalRunOutcome:
+    """Bind per-invocation episode state and supported cancellation to the session."""
+
+    run = session.run
+    kwargs: dict[str, Any] = {"workspace": workspace}
+    options = getattr(session, "episode_options", None)
+    if options is not None and _accepts_keyword(run, "episode"):
+        if not isinstance(options, EnvironmentEpisodeOptions):
+            raise TypeError("session.episode_options must be EnvironmentEpisodeOptions")
+        kwargs["episode"] = EnvironmentEpisode(workspace, task.tools, options)
+    if cancel is not None and _accepts_keyword(run, "cancel"):
+        kwargs["cancel"] = cancel
+    return run(task, **kwargs)
+
+
+def _accepts_keyword(run: Callable[..., ExternalRunOutcome], name: str) -> bool:
+    """Respect the actual override's signature before supplying optional state."""
+
+    try:
+        parameters = inspect.signature(run).parameters
+    except (TypeError, ValueError):
+        return False
+    if any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
+        return True
+    parameter = parameters.get(name)
+    return parameter is not None and parameter.kind in {
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    }
+
+
+def _external_initial_prompt(
+    session: ExternalAgentSession,
+    observation: Any,
+    *,
+    prompt: str,
+    workspace: Path,
+    memory_context: object = None,
+) -> str:
+    """Project one Environment-owned initial observation for an external CLI.
+
+    Text remains the universal session contract. A session that can carry richer
+    model content may expose ``prepare_initial_observation``; it owns the
+    transport-specific attachment mechanism and returns the text submitted to
+    its CLI. Unsupported rich content fails before the external process starts
+    instead of silently dropping images.
+    """
+
+    # Recall belongs to the agent, not the Environment that authored this observation.
+    if isinstance(memory_context, str) and memory_context.strip():
+        if isinstance(observation, str):
+            observation = f"{observation}\n\n{memory_context}"
+        elif isinstance(observation, Sequence) and not isinstance(observation, (str, bytes)):
+            observation = [*observation, {"type": "text", "text": memory_context}]
+        else:
+            raise TypeError(
+                "cannot attach agent memory context to an environment "
+                f"observation of type {type(observation).__name__}"
+            )
+    # Match the Environment contract: this value has already been selected as
+    # model input, so ordinary free-form phrases inside it are not structural
+    # evidence of evaluator-only data.  Wrapping it also keeps this second gate
+    # aligned with DefaultEnvironment and RobotEnvironment.
+    ensure_safe_environment_input({"model_input": {"role": "environment", "content": observation}})
+    if isinstance(observation, str):
+        return observation
+    prepare = getattr(session, "prepare_initial_observation", None)
+    if not callable(prepare):
+        raise TypeError(
+            f"{type(session).__name__} does not support a non-text Environment initial observation"
+        )
+    prepared = prepare(observation, prompt=prompt, workspace=workspace)
+    if not isinstance(prepared, str):
+        raise TypeError("prepare_initial_observation must return a string prompt")
+    return prepared
 
 
 @dataclass(slots=True)
@@ -231,6 +392,36 @@ def _split_turns(events: Sequence[ExternalEvent]) -> list[_TurnDraft]:
     return drafts
 
 
+def _is_submittable_eventless_generation(*, final_text: str, termination_reason: str) -> bool:
+    """Whether a text-only outcome is model output rather than process failure text."""
+
+    return bool(final_text) and termination_reason in {"final", "truncated"}
+
+
+def _has_unbound_generation(
+    events: Sequence[ExternalEvent],
+    *,
+    final_text: str,
+    termination_reason: str,
+) -> bool:
+    """Whether the stream ends with generation not closed by an observation."""
+
+    drafts = _split_turns(events)
+    if not drafts:
+        # No recognised event at all. That is still unclosed generation when the
+        # agent produced an answer in one breath, and the answer must be
+        # submitted: dropping it makes projection synthesize a turn with no
+        # transition to bind, which is then reported as unbridged tool activity
+        # that never happened. Process failures may retain diagnostic text in
+        # ``final_text``, but that text is not model output and must not step the
+        # Environment.
+        return _is_submittable_eventless_generation(
+            final_text=final_text,
+            termination_reason=termination_reason,
+        )
+    return not drafts[-1].observations
+
+
 def _observation(draft: _TurnDraft) -> EnvironmentObservation:
     """Project the results that closed one turn onto the canonical observation."""
 
@@ -267,6 +458,19 @@ def _transition(
             "tool_results": len(draft.observations),
         }
     }
+    tool_result_events = [
+        {
+            "kind": event.kind,
+            "content": event.content,
+            "call_id": event.call_id,
+            "tool_id": event.tool_id,
+            "failed": event.failed,
+        }
+        for event in draft.observations
+        if event.kind == "tool_result"
+    ]
+    if tool_result_events:
+        metadata["external"]["tool_result_events"] = tool_result_events
     if raw_events:
         metadata["external"]["raw"] = raw_events
     return EnvironmentTransition(
@@ -433,6 +637,30 @@ def _continuation_messages(draft: _TurnDraft) -> list[dict[str, Any]]:
     return messages
 
 
+def _environment_outcome(outcome: ExternalRunOutcome) -> ExternalRunOutcome:
+    """Keep Codex-owned tools in metadata, outside the Environment step sequence."""
+
+    native = tuple(
+        event
+        for event in outcome.events
+        if event.raw.get("type") in {"command_execution", "file_change", "web_search"}
+        or (event.raw.get("type") == "mcp_tool_call" and event.raw.get("server") != "alphaapollo")
+    )
+    if not native:
+        return outcome
+    native_ids = {id(event) for event in native}
+    return replace(
+        outcome,
+        events=tuple(event for event in outcome.events if id(event) not in native_ids),
+        provider_metadata={
+            **outcome.provider_metadata,
+            "external_tool_events": [
+                dict(event.raw) for event in native if event.kind == "tool_call"
+            ],
+        },
+    )
+
+
 def project_outcome(
     task: AgentTask,
     outcome: ExternalRunOutcome,
@@ -463,13 +691,22 @@ def project_outcome(
     ):
         raise ValueError("rejected_post_termination_calls must be a non-negative integer")
 
+    if environment_transitions is not None and environment_mode == "tool_loop":
+        outcome = _environment_outcome(outcome)
     _validate_environment_mode(environment_mode)
     drafts = _split_turns(outcome.events)
-    if environment_transitions is not None and not drafts:
+    if (
+        environment_transitions is not None
+        and not drafts
+        and _is_submittable_eventless_generation(
+            final_text=outcome.final_text,
+            termination_reason=outcome.termination_reason,
+        )
+    ):
         drafts = [_TurnDraft(text_parts=[outcome.final_text])]
     bound_transitions: list[EnvironmentTransition] | None = None
     discarded_turns = 0
-    if environment_mode == "final_response":
+    if environment_mode in FINAL_RESPONSE_MODES:
         if environment_transitions is None or len(environment_transitions) != 1:
             raise ValueError("final_response requires exactly one Environment transition")
         final_transition = environment_transitions[0]
@@ -500,7 +737,11 @@ def project_outcome(
     termination_reason = outcome.termination_reason
     final_text = outcome.final_text
     if bound_transitions and bound_transitions[-1].done:
-        if outcome.termination_reason == "final" or discarded_turns:
+        if (
+            outcome.termination_reason == "final"
+            or (environment_mode == "tool_loop" and outcome.termination_reason == "cancelled")
+            or discarded_turns
+        ):
             termination_reason = bound_transitions[-1].termination_reason or termination_reason
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": task.system},
@@ -570,7 +811,7 @@ def project_outcome(
         trainable=False,
         external={"agent": agent, "model": model, **copy.deepcopy(dict(outcome.provider_metadata))},
     )
-    if environment_mode == "final_response":
+    if environment_mode in FINAL_RESPONSE_MODES:
         metadata["external"].update(
             instruction_delivery="user_context",
             events=[asdict(event) for event in outcome.events],
@@ -585,7 +826,7 @@ def project_outcome(
             "rejected_post_termination_tool_calls": rejected_post_termination_calls,
             "bounded_after_termination": bool(discarded_turns or rejected_post_termination_calls),
         }
-    if environment_mode == "final_response":
+    if environment_mode in FINAL_RESPONSE_MODES:
         metadata["environment"]["mode"] = environment_mode
     return AgentResult(
         task_id=task.task_id,
@@ -597,13 +838,193 @@ def project_outcome(
 
 
 def _validate_environment_mode(mode: str) -> None:
-    if mode not in ("tool_loop", "final_response"):
-        raise ValueError("environment_mode must be 'tool_loop' or 'final_response'")
+    if mode not in ENVIRONMENT_MODES:
+        raise ValueError(f"environment_mode must be one of {ENVIRONMENT_MODES}")
 
 
 def _safe_directory_name(task_id: str, index: int) -> str:
     cleaned = "".join(char if char.isalnum() or char in "-_" else "-" for char in task_id)
     return f"{index:04d}-{cleaned[:80] or 'task'}"
+
+
+#: How long to wait for the Environment thread to retire after close.
+_ENVIRONMENT_THREAD_JOIN_S = 30.0
+#: Numbers the Environment threads so a stack dump can tell them apart. The
+#: fault this confinement fixes was invisible for as long as it was because
+#: nothing in the record named which thread had touched which Environment; a
+#: batch of shared names would leave the next one just as hard to read.
+_ENVIRONMENT_THREAD_SEQUENCE = itertools.count()
+
+#: How often a caller waiting on the Environment thread re-checks that it is
+#: still there. A caller must never outlive the thread it is waiting on.
+_ENVIRONMENT_LIVENESS_POLL_S = 0.05
+
+
+class _ConfinedEnvironment:
+    """Run every Environment call on the one thread that created it.
+
+    A simulator Environment is not thread-safe. MuJoCo binds its OpenGL context
+    to the thread that created it, and stepping the same model from two threads
+    is undefined. The external-agent path has two threads by construction: the
+    Runtime creates and finally closes the Environment on the executing thread,
+    while every bridged tool call is served on the socket's own thread.
+
+    Left alone, that combination does not raise. It renders. The frames it
+    returns are garbage -- in a measured LIBERO run, 97% of stored camera
+    frames were noise, and only the reset frames, taken before the socket
+    thread existed, were correct. Nothing in the run record showed it, so the
+    planner and the policy were scored on images they could not have used.
+
+    This proxy removes the second thread rather than trying to make the
+    Environment tolerate it: the factory runs here, so the context is created
+    on the owning thread, and every later call is handed back to that same
+    thread. Callers keep using the Environment exactly as before.
+    """
+
+    def __init__(self, factory: Callable[[], Any]) -> None:
+        self._requests: queue.Queue[Any] = queue.Queue()
+        self._started = threading.Event()
+        self._start_error: BaseException | None = None
+        self._environment: Any = None
+        self._factory = factory
+        self._retiring = threading.Event()
+        self._lifecycle_lock = threading.Lock()
+        self._close_lock = threading.Lock()
+        self._close_started = False
+        self._close_done = threading.Event()
+        self._thread = threading.Thread(
+            target=self._own,
+            name=f"alphaapollo-environment-{next(_ENVIRONMENT_THREAD_SEQUENCE)}",
+            daemon=True,
+        )
+        self._thread.start()
+        self._started.wait()
+        if self._start_error is not None:
+            raise self._start_error
+
+    def _own(self) -> None:
+        try:
+            self._environment = self._factory()
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the calling thread
+            self._start_error = exc
+            return
+        finally:
+            self._started.set()
+        while True:
+            request = self._requests.get()
+            if request is None:
+                self._retiring.set()
+                return
+            call, box, done = request
+            try:
+                box["result"] = call(self._environment)
+            except BaseException as exc:  # noqa: BLE001 - re-raised on the calling thread
+                box["error"] = exc
+            finally:
+                done.set()
+
+    @property
+    def raw(self) -> Any:
+        """The owned Environment, for identity checks only -- never to call."""
+
+        return self._environment
+
+    def initialize(
+        self,
+        task: AgentTask,
+        *,
+        seed: int | None,
+    ) -> EnvironmentInitialization:
+        """Initialize the raw Environment on the thread that owns it.
+
+        The shared initializer inspects ``Environment.init`` to preserve the
+        legacy ``init(system, prompt)`` contract. It must therefore inspect the
+        raw bound method, not this proxy's generic forwarding callable.
+        """
+
+        return self.submit(lambda environment: initialize_environment(environment, task, seed=seed))
+
+    def submit(self, call: Callable[[Any], Any]) -> Any:
+        """Run ``call`` against the Environment on its owning thread."""
+
+        # A call already running on the owning thread holds it. Queueing from
+        # there would wait for a worker that cannot come back round to serve
+        # the request, so re-entrant calls run inline -- they are already
+        # confined, which is the only property this proxy has to preserve.
+        if threading.current_thread() is self._thread:
+            return call(self._environment)
+        box: dict[str, Any] = {}
+        done = threading.Event()
+        # Admission and retirement share one lock. A request is therefore
+        # either queued before the sentinel or refused; it cannot slip behind
+        # the sentinel after a separate liveness check.
+        with self._lifecycle_lock:
+            if self._retiring.is_set() or not self._thread.is_alive():
+                raise RuntimeError("the Environment thread is no longer running")
+            self._requests.put((call, box, done))
+        # Waiting without a liveness check is waiting forever: a request queued
+        # behind the retirement sentinel is never served, and the caller has no
+        # other signal that its result is not coming.
+        while not done.wait(_ENVIRONMENT_LIVENESS_POLL_S):
+            if not self._thread.is_alive() and not done.is_set():
+                raise RuntimeError("the Environment thread retired before serving the call")
+        if "error" in box:
+            raise box["error"]
+        return box["result"]
+
+    def shutdown(self) -> None:
+        """Stop the owning thread once the Environment itself is closed."""
+
+        with self._lifecycle_lock:
+            if not self._retiring.is_set():
+                self._retiring.set()
+                if self._thread.is_alive():
+                    self._requests.put(None)
+        # A thread cannot join itself; shutdown() reached from a call running on
+        # the owning thread only has to post the sentinel.
+        if threading.current_thread() is not self._thread:
+            self._thread.join(timeout=_ENVIRONMENT_THREAD_JOIN_S)
+
+    def close(self) -> None:
+        """Close the raw Environment and retire its owning thread."""
+
+        def close_owned(environment: Any) -> None:
+            close = getattr(environment, "close", None)
+            if callable(close):
+                close()
+
+        with self._close_lock:
+            owns_close = not self._close_started
+            self._close_started = True
+        if not owns_close:
+            # A raw close may itself reach back through the proxy. It is already
+            # on the owner thread and must not wait for the outer close that it
+            # is currently serving. Other callers wait for cleanup to finish.
+            if threading.current_thread() is not self._thread:
+                self._close_done.wait()
+            return
+        try:
+            self.submit(close_owned)
+        finally:
+            try:
+                self.shutdown()
+            finally:
+                self._close_done.set()
+
+    def __getattr__(self, name: str) -> Any:
+        # Only reached for names this proxy does not define itself. Private
+        # names are refused so a lookup during __init__, before the queue and
+        # thread exist, raises AttributeError instead of recursing forever.
+        if name.startswith("_"):
+            raise AttributeError(name)
+        attribute = self.submit(lambda environment: getattr(environment, name))
+        if not callable(attribute):
+            return attribute
+
+        def _call(*args: Any, **kwargs: Any) -> Any:
+            return self.submit(lambda environment: getattr(environment, name)(*args, **kwargs))
+
+        return _call
 
 
 def workflow_workspace_path(
@@ -677,14 +1098,17 @@ class ExternalAgentRuntime(AgentRuntime):
         model: str,
         workspace_root: Path | str | None = None,
         keep_workspaces: bool = False,
+        candidate_file: str | None = None,
         reuse_workspace: bool = False,
         reuse_session: bool = False,
         concurrency: int = 1,
         environment_factory: Callable[[AgentTask], Any] | None = None,
+        tool_bridge_factory: Callable[[Path], Any] | None = None,
         environment_mode: str = "tool_loop",
         temperature: float = 1.0,
         max_tokens: int = 4096,
         top_p: float = 1.0,
+        post_termination_grace_s: float = 30.0,
         workspace_prepare: Callable[[AgentTask, Path], None] | None = None,
         workspace_observe: Callable[[AgentTask, Path], None] | None = None,
     ) -> None:
@@ -692,9 +1116,25 @@ class ExternalAgentRuntime(AgentRuntime):
             raise TypeError("session_factory must be callable")
         if environment_factory is not None and not callable(environment_factory):
             raise TypeError("environment_factory must be callable when provided")
+        if tool_bridge_factory is not None:
+            if not callable(tool_bridge_factory):
+                raise TypeError("tool_bridge_factory must be callable when provided")
+            if not (
+                (environment_factory is None and environment_mode == "tool_loop")
+                or (
+                    environment_factory is not None
+                    and environment_mode == "final_response_with_tools"
+                )
+            ):
+                raise ValueError(
+                    "workspace tools require tool_loop without Environment "
+                    "or final_response_with_tools"
+                )
         _validate_environment_mode(environment_mode)
-        if environment_mode == "final_response" and environment_factory is None:
-            raise ValueError("final_response requires environment_factory")
+        if environment_mode in FINAL_RESPONSE_MODES and environment_factory is None:
+            raise ValueError(f"{environment_mode} requires environment_factory")
+        if environment_mode == "final_response_with_tools" and tool_bridge_factory is None:
+            raise ValueError("final_response_with_tools requires tool_bridge_factory")
         for name, value in (("agent", agent), ("model", model)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string")
@@ -704,6 +1144,16 @@ class ExternalAgentRuntime(AgentRuntime):
             raise TypeError("keep_workspaces must be a bool")
         if not isinstance(reuse_workspace, bool):
             raise TypeError("reuse_workspace must be a bool")
+        if (
+            isinstance(post_termination_grace_s, bool)
+            or not isinstance(post_termination_grace_s, (int, float))
+            or not 0 <= post_termination_grace_s <= threading.TIMEOUT_MAX
+            or not math.isfinite(post_termination_grace_s)
+        ):
+            raise ValueError(
+                "post_termination_grace_s must be a finite number between 0 and "
+                f"{threading.TIMEOUT_MAX}"
+            )
         if not isinstance(reuse_session, bool):
             raise TypeError("reuse_session must be a bool")
         if reuse_session and not reuse_workspace:
@@ -714,6 +1164,19 @@ class ExternalAgentRuntime(AgentRuntime):
         ):
             if hook is not None and not callable(hook):
                 raise TypeError(f"{name} must be callable when provided")
+        if candidate_file is not None:
+            if (
+                not isinstance(candidate_file, str)
+                or not candidate_file.strip()
+                or candidate_file in {".", ".."}
+                or Path(candidate_file).name != candidate_file
+            ):
+                raise ValueError("candidate_file must be a filename inside the agent workspace")
+            if environment_factory is not None:
+                raise ValueError(
+                    "candidate_file requires an external runtime without an Environment"
+                )
+        self._candidate_file = candidate_file
         self._session_factory = session_factory
         self._agent = agent
         self._model = model
@@ -723,9 +1186,11 @@ class ExternalAgentRuntime(AgentRuntime):
         self._reuse_session = reuse_session
         self._concurrency = concurrency
         self._environment_factory = environment_factory
+        self._tool_bridge_factory = tool_bridge_factory
         self._environment_mode = environment_mode
         self._workspace_prepare = workspace_prepare
         self._workspace_observe = workspace_observe
+        self._post_termination_grace_s = float(post_termination_grace_s)
         # Declared, not enforced: an external agent decides its own decoding, so
         # this records what AlphaApollo asked for, never what it guarantees.
         self._sampling = SamplingOptions(
@@ -739,6 +1204,9 @@ class ExternalAgentRuntime(AgentRuntime):
         self._reused_workspaces: set[Path] = set()
         self._active_reused_workspaces: set[Path] = set()
         self._reused_sessions: dict[tuple[str, str, int], ExternalAgentSession] = {}
+        self._tool_cleanup_lock = threading.Lock()
+        self._pending_tool_sockets: set[Any] = set()
+        self._pending_workspace_cleanups: list[tuple[set[Any], Callable[[], None]]] = []
 
     def configure_workspace_hooks(
         self,
@@ -762,6 +1230,9 @@ class ExternalAgentRuntime(AgentRuntime):
     def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
         if self._closed:
             raise RuntimeError("ExternalAgentRuntime is closed")
+        pending_errors = self._retry_tool_cleanup()
+        if pending_errors:
+            raise pending_errors[0]
         if isinstance(tasks, (str, bytes)) or not isinstance(tasks, Sequence):
             raise TypeError("tasks must be a sequence of AgentTask")
         materialized = tuple(tasks)
@@ -778,9 +1249,11 @@ class ExternalAgentRuntime(AgentRuntime):
                 "must not receive Environment-only input"
             )
         for task in materialized:
-            if self._environment_mode == "final_response":
-                if task.tools:
+            if self._environment_mode in FINAL_RESPONSE_MODES:
+                if self._environment_mode == "final_response" and task.tools:
                     raise ValueError("final_response does not accept AlphaApollo task tools")
+                if self._environment_mode == "final_response_with_tools" and not task.tools:
+                    raise ValueError("final_response_with_tools requires AlphaApollo task tools")
                 if task.model is not None and task.model != self._model:
                     raise ValueError(
                         "task.model conflicts with the configured external runtime model"
@@ -795,6 +1268,7 @@ class ExternalAgentRuntime(AgentRuntime):
         workspaces, cleanup_workspaces = self._prepare_workspaces(materialized)
         sessions: list[ExternalAgentSession] = []
         environments: list[Any] = []
+        tool_sockets: list[Any] = []
         environments_lock = threading.Lock()
         primary_error: BaseException | None = None
         try:
@@ -812,51 +1286,76 @@ class ExternalAgentRuntime(AgentRuntime):
                 session_task = replace(task, task_payload={})
                 environment = None
                 environment_socket = None
+                tool_socket = None
                 environment_init = None
                 rejected_post_termination_calls = 0
                 execution_error: BaseException | None = None
+                post_termination_stop: _PostTerminationStop | None = None
                 try:
                     if self._workspace_prepare is not None:
                         self._workspace_prepare(task, workspaces[index])
                     if self._environment_factory is not None:
-                        environment = self._environment_factory(task)
-                        if environment is None:
+                        # Built on its own thread: a simulator Environment binds
+                        # its render context to the thread that creates it, and
+                        # the socket serves tool calls from a different one.
+                        factory = self._environment_factory
+                        environment = _ConfinedEnvironment(lambda: factory(task))
+                        if environment.raw is None:
+                            environment.shutdown()
+                            environment = None
                             raise TypeError("environment_factory must return an Environment")
                         with environments_lock:
-                            if any(environment is existing for existing in environments):
+                            if any(environment.raw is existing for existing in environments):
+                                environment.shutdown()
                                 environment = None
                                 raise TypeError(
                                     "environment_factory must return a distinct Environment "
                                     "for each task"
                                 )
-                            environments.append(environment)
-                        environment_init = initialize_environment(environment, task, seed=None)
+                            environments.append(environment.raw)
+                        environment_init = environment.initialize(task, seed=None)
                         initial_observation = environment_init.observation
-                        if initial_observation not in (None, ""):
+                        if (
+                            self._environment_mode in FINAL_RESPONSE_MODES
+                            and initial_observation not in (None, "")
+                        ):
                             if not isinstance(initial_observation, str):
                                 raise TypeError(
                                     "External Environment init observation must be a string"
                                 )
                             ensure_safe_environment_input(initial_observation)
-                            memory_context = (
-                                task.metadata.get("agent_memory_context")
-                                if isinstance(task.metadata, Mapping)
-                                else None
-                            )
-                            if isinstance(memory_context, str) and memory_context.strip():
-                                initial_observation = f"{initial_observation}\n\n{memory_context}"
+                        if initial_observation not in (None, ""):
                             session_task = replace(
                                 session_task,
-                                prompt=initial_observation,
+                                prompt=_external_initial_prompt(
+                                    session,
+                                    initial_observation,
+                                    prompt=session_task.prompt,
+                                    workspace=workspaces[index],
+                                    memory_context=task.metadata.get("agent_memory_context"),
+                                ),
                             )
+                        else:
+                            memory_context = task.metadata.get("agent_memory_context")
+                            if isinstance(memory_context, str) and memory_context.strip():
+                                memory_suffix = f"\n\n{memory_context}"
+                                if not session_task.prompt.endswith(memory_suffix):
+                                    session_task = replace(
+                                        session_task,
+                                        prompt=f"{session_task.prompt}{memory_suffix}",
+                                    )
                         from alphaapollo.reasoning.runtime.external.bridge import (
                             environment_socket as socket_bridge,
                         )
 
                         if self._environment_mode == "tool_loop":
+                            post_termination_stop = _PostTerminationStop(
+                                self._post_termination_grace_s
+                            )
                             environment_socket = socket_bridge.RuntimeEnvironmentSocket(
                                 environment,
                                 workspaces[index] / socket_bridge.ENVIRONMENT_SOCKET_NAME,
+                                on_terminal=post_termination_stop.arm,
                             )
                         else:
                             prompt = session_task.prompt
@@ -874,16 +1373,40 @@ class ExternalAgentRuntime(AgentRuntime):
                                 system="",
                                 prompt="\n\n".join(part for part in (task.system, prompt) if part),
                             )
+                    if self._tool_bridge_factory is not None:
+                        tool_socket = self._tool_bridge_factory(workspaces[index])
+                        with environments_lock:
+                            tool_sockets.append(tool_socket)
                     started = time.perf_counter()
-                    outcome = session.run(session_task, workspace=workspaces[index])
+                    outcome = _run_external_session(
+                        session,
+                        session_task,
+                        workspace=workspaces[index],
+                        cancel=(
+                            post_termination_stop.event
+                            if post_termination_stop is not None
+                            else None
+                        ),
+                    )
                     runtime_seconds = time.perf_counter() - started
+                    # The process has returned; a grace timer is no longer
+                    # useful and must not fire while the bridge is closing or
+                    # the outcome is being projected.
+                    if post_termination_stop is not None:
+                        post_termination_stop.close()
                     if not isinstance(outcome, ExternalRunOutcome):
                         raise TypeError(
                             f"session for task {task.task_id!r} returned "
                             f"{type(outcome).__name__}; expected ExternalRunOutcome"
                         )
                     transitions: list[EnvironmentTransition] | None = None
+                    if tool_socket is not None:
+                        self._close_tool_socket(tool_socket)
+                        if tool_socket.errors:
+                            raise tool_socket.errors[0]
                     if environment is not None:
+                        if self._environment_mode == "tool_loop":
+                            outcome = _environment_outcome(outcome)
                         transitions = []
                         if environment_socket is not None:
                             environment_socket.close()
@@ -893,7 +1416,14 @@ class ExternalAgentRuntime(AgentRuntime):
                                 environment_socket.rejected_post_termination_calls
                             )
                             transitions = list(environment_socket.transitions)
-                        if not transitions or not transitions[-1].done:
+                        if (not transitions or not transitions[-1].done) and (
+                            self._environment_mode in FINAL_RESPONSE_MODES
+                            or _has_unbound_generation(
+                                outcome.events,
+                                final_text=outcome.final_text,
+                                termination_reason=outcome.termination_reason,
+                            )
+                        ):
                             response = GenerationResponse(
                                 request_id=f"{session_task.task_id}:final",
                                 content=outcome.final_text,
@@ -924,6 +1454,8 @@ class ExternalAgentRuntime(AgentRuntime):
                         result,
                         metadata={**dict(result.metadata), "runtime_seconds": runtime_seconds},
                     )
+                    if self._candidate_file is not None:
+                        result = self._snapshot_candidate(result, workspaces[index])
                     if self._workspace_observe is not None:
                         self._workspace_observe(task, workspaces[index])
                     return result
@@ -932,19 +1464,37 @@ class ExternalAgentRuntime(AgentRuntime):
                     raise
                 finally:
                     cleanup_errors: list[BaseException] = []
+                    if post_termination_stop is not None:
+                        post_termination_stop.close()
+                    if tool_socket is not None:
+                        try:
+                            self._close_tool_socket(tool_socket)
+                        except BaseException as exc:  # noqa: BLE001 - preserve primary error
+                            cleanup_errors.append(exc)
                     if environment_socket is not None:
                         try:
                             environment_socket.close()
                         except BaseException as exc:  # noqa: BLE001 - preserve primary error
                             cleanup_errors.append(exc)
-                    bridge_stopped = environment_socket is None or not environment_socket.is_alive
-                    if environment is not None and bridge_stopped:
-                        close = getattr(environment, "close", None)
-                        if callable(close):
-                            try:
-                                close()
-                            except BaseException as exc:  # noqa: BLE001 - preserve primary error
-                                cleanup_errors.append(exc)
+                    if environment is not None:
+                        try:
+                            if environment_socket is None:
+                                environment.close()
+                            else:
+                                environment_close = environment_socket.run_after_stopped(
+                                    environment.close
+                                )
+                                # A stopped bridge runs the callback synchronously. An
+                                # in-flight bridge owns the callback from here and will
+                                # close the Environment after its last call returns.
+                                if not environment_socket.is_alive:
+                                    environment_close.result()
+                                else:
+                                    environment_close.add_done_callback(
+                                        _report_deferred_environment_close
+                                    )
+                        except BaseException as exc:  # noqa: BLE001 - preserve primary error
+                            cleanup_errors.append(exc)
                     if cleanup_errors and execution_error is None:
                         raise cleanup_errors[0]
 
@@ -957,10 +1507,45 @@ class ExternalAgentRuntime(AgentRuntime):
             raise
         finally:
             errors = _close_all(sessions)
-            cleanup_workspaces()
+            self._cleanup_workspace_after_tools(tool_sockets, cleanup_workspaces)
             # A cleanup failure must never mask the failure that caused it.
             if errors and primary_error is None:
                 raise errors[0]
+
+    def _snapshot_candidate(self, result: AgentResult, workspace: Path) -> AgentResult:
+        """Freeze the submitted file before workspace cleanup or the next revision.
+
+        Agent turns retain the actual reply. Only the candidate consumed by the
+        workflow becomes file contents; no reply/file agreement is required.
+        """
+        path = workspace / self._candidate_file
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError as exc:
+            raise ValueError(
+                f"candidate file {self._candidate_file!r} could not be opened as a regular file"
+            ) from exc
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError(f"candidate file {self._candidate_file!r} must be a regular file")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                content = stream.read()
+        finally:
+            os.close(fd)
+        source = content.decode("utf-8")
+        if not source.strip():
+            raise ValueError(f"candidate file {self._candidate_file!r} is empty")
+        return replace(
+            result,
+            final_text=source,
+            metadata={
+                **dict(result.metadata),
+                "candidate_artifact": {
+                    "path": self._candidate_file,
+                    "sha256": hashlib.sha256(content).hexdigest(),
+                },
+            },
+        )
 
     def generate_auxiliary(
         self,
@@ -979,6 +1564,9 @@ class ExternalAgentRuntime(AgentRuntime):
 
         if self._closed:
             raise RuntimeError("ExternalAgentRuntime is closed")
+        pending_errors = self._retry_tool_cleanup()
+        if pending_errors:
+            raise pending_errors[0]
         for name, value in (("request_id", request_id), ("system", system), ("prompt", prompt)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string")
@@ -1023,6 +1611,7 @@ class ExternalAgentRuntime(AgentRuntime):
         }
         root, cleanup_root = self._workspace_base()
         workspace: Path | None = None
+        tool_socket = None
         sessions: list[ExternalAgentSession] = []
         primary_error: BaseException | None = None
         started = time.perf_counter()
@@ -1032,8 +1621,10 @@ class ExternalAgentRuntime(AgentRuntime):
             if not isinstance(session, ExternalAgentSession):
                 raise TypeError("session_factory must return an ExternalAgentSession")
             sessions.append(session)
+            if self._tool_bridge_factory is not None:
+                tool_socket = self._tool_bridge_factory(workspace)
             started = time.perf_counter()
-            outcome = session.run(task, workspace=workspace)
+            outcome = _run_external_session(session, task, workspace=workspace, cancel=None)
             evidence["backend_metadata"]["runtime_seconds"] = time.perf_counter() - started
             if not isinstance(outcome, ExternalRunOutcome):
                 raise TypeError("auxiliary session must return ExternalRunOutcome")
@@ -1048,6 +1639,10 @@ class ExternalAgentRuntime(AgentRuntime):
                 "events": [asdict(event) for event in outcome.events],
                 "termination_reason": outcome.termination_reason,
             }
+            if tool_socket is not None:
+                self._close_tool_socket(tool_socket)
+                if tool_socket.errors:
+                    raise tool_socket.errors[0]
             if outcome.termination_reason != "final":
                 raise RuntimeError(
                     f"auxiliary session did not finish: {outcome.termination_reason}"
@@ -1082,16 +1677,32 @@ class ExternalAgentRuntime(AgentRuntime):
             raise
         finally:
             errors = _close_all(sessions)
-            if not self._keep_workspaces:
-                if workspace is not None:
-                    shutil.rmtree(workspace, ignore_errors=True)
-                cleanup_root()
+            if tool_socket is not None:
+                try:
+                    self._close_tool_socket(tool_socket)
+                except BaseException as exc:  # noqa: BLE001 - retain primary failure
+                    errors.append(exc)
+
+            def cleanup_workspace() -> None:
+                if not self._keep_workspaces:
+                    if workspace is not None:
+                        shutil.rmtree(workspace, ignore_errors=True)
+                    cleanup_root()
+
+            self._cleanup_workspace_after_tools(
+                [] if tool_socket is None else [tool_socket], cleanup_workspace
+            )
             if errors and primary_error is None:
                 if not isinstance(errors[0], Exception):
                     raise errors[0]
                 raise ExternalAuxiliaryError(str(errors[0]), evidence=evidence) from errors[0]
 
     def close(self) -> None:
+        errors = self._retry_tool_cleanup()
+        if errors:
+            # A live tool may still read its workspace. Keep reusable paths and
+            # their root callback owned until a later close can release them.
+            raise errors[0]
         with self._workspace_lock:
             if self._closed:
                 return
@@ -1110,9 +1721,64 @@ class ExternalAgentRuntime(AgentRuntime):
         with self._session_lock:
             sessions = tuple(self._reused_sessions.values())
             self._reused_sessions.clear()
-        errors = _close_all(sessions)
+        errors.extend(_close_all(sessions))
         if errors:
             raise errors[0]
+
+    def _close_tool_socket(self, owner: Any) -> None:
+        try:
+            owner.close()
+        except BaseException:
+            with self._tool_cleanup_lock:
+                self._pending_tool_sockets.add(owner)
+            logger.warning(
+                "tool bridge cleanup failed; Runtime retains it for retry", exc_info=True
+            )
+            raise
+        else:
+            with self._tool_cleanup_lock:
+                self._pending_tool_sockets.discard(owner)
+
+    def _cleanup_workspace_after_tools(
+        self, owners: Sequence[Any], cleanup: Callable[[], None]
+    ) -> None:
+        with self._tool_cleanup_lock:
+            pending = set(owners) & self._pending_tool_sockets
+            if pending:
+                self._pending_workspace_cleanups.append((pending, cleanup))
+                return
+        cleanup()
+
+    def _retry_tool_cleanup(self) -> list[BaseException]:
+        # A failed close must retain its owner even when another exception is
+        # primary. Retry before endpoint reuse, and on every Runtime.close().
+        with self._tool_cleanup_lock:
+            pending = tuple(self._pending_tool_sockets)
+        errors: list[BaseException] = []
+        for owner in pending:
+            try:
+                self._close_tool_socket(owner)
+            except BaseException as exc:  # noqa: BLE001 - collect remaining cleanup failures
+                errors.append(exc)
+        with self._tool_cleanup_lock:
+            ready = []
+            waiting = []
+            for owners, cleanup in self._pending_workspace_cleanups:
+                if owners & self._pending_tool_sockets:
+                    waiting.append((owners, cleanup))
+                else:
+                    ready.append(cleanup)
+            self._pending_workspace_cleanups = waiting
+        # A reusable-workspace callback takes _workspace_lock; run it outside
+        # _tool_cleanup_lock to avoid reversing ownership lock order.
+        for cleanup in ready:
+            try:
+                cleanup()
+            except BaseException as exc:  # noqa: BLE001 - retain failed cleanup callbacks
+                errors.append(exc)
+                with self._tool_cleanup_lock:
+                    self._pending_workspace_cleanups.append((set(), cleanup))
+        return errors
 
     def terminate(self, reason: str = "workflow_shutdown") -> None:
         del reason

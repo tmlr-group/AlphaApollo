@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
+    _apply_override,
     coerce_config,
     compose_config_mapping,
     config_digest,
@@ -66,7 +67,10 @@ from alphaapollo.workflows.report import (
     model_label,
     resource_summary,
 )
-from alphaapollo.workflows.resources import compose_resources, validate_composition_config
+from alphaapollo.workflows.resources import (
+    compose_resources,
+    validate_composition_config,
+)
 
 if TYPE_CHECKING:
     from alphaapollo.workflows.memory.adapter import WorkflowMemoryAdapter
@@ -115,6 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
+        validate_composition_config(config)
         if _needs_repeated_run(config):
             shard = _parse_shard(namespace.shard)
             total_inputs = len(load_prepared_inputs(config))
@@ -164,12 +169,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     # arrives here, and exiting 0 beside a report of 0.000 hands that back as a
     # measurement. The report is still written: it holds the evidence.
     if report is not None and every_run_failed(report):
-        print(
+        message = (
             "workflow failed: all runs ended in a typed error and none produced an "
             "answer, so the report's rates measure nothing; see the per-cell "
-            "result.json error field",
-            file=sys.stderr,
+            "result.json error field"
         )
+        print(message, file=sys.stderr)
         return 1
     return 0
 
@@ -200,11 +205,12 @@ def run(
     resume, optional post-execution scoring, and reporting.
     """
 
-    if not _needs_repeated_run(config):
-        return run_workflow(config, inputs=inputs)
+    normalized = coerce_config(config)
+    if not _needs_repeated_run(normalized):
+        return run_workflow(normalized, inputs=inputs)
     if inputs is not None:
         raise ConfigError("injected inputs are unsupported for repeated or scored runs")
-    return _run_repeated(config)
+    return _run_repeated(normalized)
 
 
 def _run_repeated(
@@ -255,12 +261,17 @@ def run_workflow(
 
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
+    validate_composition_config(config)
     if memory_adapter is not None and config.memory is None:
         raise ValueError("memory_adapter requires config.memory to be enabled")
     materialized_inputs = (
         load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
     )
     with compose_resources(config) as resources:
+        for verifier in resources.verifiers.values():
+            prepare_inputs = getattr(verifier, "prepare_inputs", None)
+            if callable(prepare_inputs):
+                prepare_inputs(materialized_inputs)
         incremental = IncrementalWorkflowRecorder(
             config.output.directory,
             resume=config.memory is not None and config.execution.resume,
@@ -274,6 +285,7 @@ def run_workflow(
                         "memory_adapter injection cannot replace the configured MathMemory "
                         "search policy"
                     )
+                from alphaapollo.common.environment.circle_packing import DEFAULT_TIMEOUT_SECONDS
                 from alphaapollo.workflows.memory.math import MathMemorySession
 
                 entry_step = resources.workflow.get_step(resources.workflow.entry_step)
@@ -286,6 +298,9 @@ def run_workflow(
                     journal_path=config.output.directory / "workflow-memory.jsonl",
                     environment_factory=resources.environment_factory,
                     runtime=resources.runtimes[entry_role.target],
+                    evaluator_timeout_s=config.environment.options.get(
+                        "timeout_s", DEFAULT_TIMEOUT_SECONDS
+                    ),
                 )
             else:
                 memory = WorkflowMemorySession(
@@ -391,37 +406,6 @@ def _parse_shard(value: str | None) -> tuple[int, int] | None:
     if count < 1 or not 0 <= index < count:
         raise ConfigError(f"invalid shard {value!r}: need 0 <= I < N")
     return shard
-
-
-def _apply_override(raw: dict[str, Any], expression: str) -> None:
-    if "=" not in expression:
-        raise ConfigError(f"override {expression!r} must use a.b=value syntax")
-    dotted, encoded = expression.split("=", 1)
-    parts = dotted.split(".")
-    if any(not part or not part.isidentifier() for part in parts):
-        raise ConfigError(f"override path {dotted!r} must contain dotted identifiers")
-    value = _parse_override_value(encoded)
-    cursor: dict[str, Any] = raw
-    for part in parts[:-1]:
-        child = cursor.get(part)
-        if not isinstance(child, dict):
-            raise ConfigError(f"override path {dotted!r} crosses non-mapping key {part!r}")
-        cursor = child
-    cursor[parts[-1]] = value
-
-
-def _parse_override_value(encoded: str) -> Any:
-    try:
-        import yaml
-    except ImportError:
-        try:
-            return json.loads(encoded)
-        except json.JSONDecodeError:
-            return encoded
-    try:
-        return yaml.safe_load(encoded)
-    except Exception as exc:
-        raise ConfigError(f"could not parse override value {encoded!r}: {exc}") from exc
 
 
 ProgressFn = Callable[["RunRecord"], None]

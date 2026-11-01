@@ -18,9 +18,6 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
 
 _TOOL_ERROR_STAGES = frozenset({"parse", "catalog", "policy", "acquire"})
-# Structured results must fit one bounded observation without cutting their
-# syntax. Text streams retain the smaller, tail-oriented projection budget.
-MAX_STRUCTURED_STDOUT_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,8 +27,10 @@ class ExecutionContext:
     The upper layer supplies these values. They must never be accepted from the
     model-controlled tool arguments. ``timeout_s`` is the system/policy hard
     upper bound. A tool may request a shorter timeout, but never a longer one.
-    Policy must fail closed when an execution profile requires a timeout and
-    the selected backend cannot enforce it.
+    ``max_steps`` is the corresponding system-owned bound for tools that repeat
+    atomic domain operations inside one invocation. Policy must fail closed
+    when an execution profile requires either bound and the selected backend
+    cannot enforce it.
     """
 
     session_id: str
@@ -40,6 +39,7 @@ class ExecutionContext:
     actor: str = "solver"
     mode: str = "default"
     timeout_s: float | None = None
+    max_steps: int | None = None
 
     def __post_init__(self) -> None:
         for field_name in ("session_id", "branch_id", "actor", "mode"):
@@ -59,6 +59,12 @@ class ExecutionContext:
                 or self.timeout_s <= 0
             ):
                 raise ValueError("timeout_s must be a finite positive number when provided")
+        if self.max_steps is not None and (
+            isinstance(self.max_steps, bool)
+            or not isinstance(self.max_steps, int)
+            or self.max_steps < 1
+        ):
+            raise ValueError("max_steps must be a positive integer when provided")
 
     def effective_timeout_s(self, requested_s: float | None = None) -> float | None:
         """Return the smaller applicable system and tool-requested timeout."""
@@ -74,6 +80,19 @@ class ExecutionContext:
         if requested_s is None:
             return self.timeout_s
         return min(self.timeout_s, requested_s)
+
+    def effective_max_steps(self, requested: int | None = None) -> int | None:
+        """Return the smaller applicable system and tool-requested step bound."""
+
+        if requested is not None and (
+            isinstance(requested, bool) or not isinstance(requested, int) or requested < 1
+        ):
+            raise ValueError("requested max_steps must be a positive integer when provided")
+        if self.max_steps is None:
+            return requested
+        if requested is None:
+            return self.max_steps
+        return min(self.max_steps, requested)
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,10 +146,11 @@ class ToolError:
 
 @dataclass(frozen=True, slots=True)
 class ToolResponse:
-    """Atomic result with executor-declared, bounded JSON stdout support.
+    """Atomic result with executor-declared JSON stdout support.
 
     Text output keeps the bridge's usual truncation. A trusted executor can
-    declare JSON so the bridge preserves the validated document intact.
+    declare JSON so the bridge preserves the validated document intact or
+    reports a projection error when it exceeds the caller's observation budget.
     """
 
     call_id: str
@@ -151,8 +171,6 @@ class ToolResponse:
         if self.stdout_format == "json":
             if not isinstance(self.stdout, str):
                 raise TypeError("JSON stdout must be a string")
-            if len(self.stdout.encode("utf-8")) > MAX_STRUCTURED_STDOUT_BYTES:
-                raise ValueError("JSON stdout exceeds the structured observation budget")
             require_json_value(json.loads(self.stdout), path="$.stdout")
 
 
@@ -165,6 +183,7 @@ PI_SOURCE_COMMIT = "edbf941dad7f94edcf028f254db311b0efe44b6f"
 PI_SOURCE = f"earendil-works/pi@{PI_SOURCE_COMMIT}"
 PUBLIC_TOOL_IDS = ("read", "bash", "edit", "write", "grep", "find", "ls")
 INTERNAL_PYTHON_TOOL_ID = "python"
+TOOL_RESULT_FEEDBACK_MODES = ("raw", "guided")
 
 
 def _freeze_json(value: Any) -> Any:

@@ -17,7 +17,6 @@ from typing import Any
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.tools.base import (
-    MAX_STRUCTURED_STDOUT_BYTES,
     ExecutionContext,
     ToolError,
     ToolRequest,
@@ -32,7 +31,7 @@ from .web_search import API_KEY_NAMES, WEB_SEARCH_SPEC, search_request, search_r
 
 WEB_TOOL_SPECS = (WEB_SEARCH_SPEC, WEB_FETCH_SPEC)
 WEB_TOOL_IDS = tuple(spec.tool_id for spec in WEB_TOOL_SPECS)
-WEB_OBSERVATION_STREAM_BYTES = MAX_STRUCTURED_STDOUT_BYTES
+WEB_OBSERVATION_STREAM_BYTES = 64 * 1024
 _CATALOG = ToolCatalog(WEB_TOOL_SPECS)
 PROVIDER_ENV = "ALPHAAPOLLO_WEB_SEARCH_PROVIDER"
 ARTIFACT_ENV = "ALPHAAPOLLO_WEB_ARTIFACT_DIR"

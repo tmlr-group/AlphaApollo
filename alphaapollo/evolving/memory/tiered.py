@@ -58,7 +58,7 @@ class TieredMemory:
         default_tiers: Sequence[Tier | str] = (Tier.SEMANTIC,),
         entry_gate: Callable[[MemoryEntry], bool] | None = None,
     ) -> None:
-        self._working = working or WorkingMemory()
+        self._working = working if working is not None else WorkingMemory()
         self._persistent = persistent
         self._procedural = procedural or NullProceduralMemory()
         self._default_tiers = _coerce_tiers(default_tiers)
@@ -156,23 +156,28 @@ class TieredMemory:
         top_k: int,
         persistent_candidates: Sequence[MemoryEntry],
     ) -> tuple[MemoryEntry, ...]:
-        # Fusion needs each local ranking beyond the final cutoff; otherwise a
-        # semantic top-1 receives two-channel credit while the lexical top-1 is
-        # absent from the semantic ranking entirely.
-        visible_count = len(self._working.snapshot(reader=reader))
-        candidates = list(
-            self._working.query(
-                query,
-                reader=reader,
-                top_k=max(top_k, visible_count),
-            )
+        # Backend scores may use a different embedding model. Rank both sources
+        # with the working embedder, without caching backend candidates. Keep
+        # the full ranking so semantic/lexical fusion sees candidates past top_k.
+        candidates = tuple(
+            entry
+            for entry in persistent_candidates
+            if entry.visible_to(reader) and self._entry_gate(entry)
         )
-        candidates.extend(persistent_candidates)
-        unique: dict[str, MemoryEntry] = {}
-        for entry in candidates:
-            if entry.visible_to(reader):
-                unique.setdefault(canonical_entry_id(entry), entry)
-        return tuple(unique.values())
+        visible_count = len(self._working.snapshot(reader=reader))
+        working_candidates = self._working.query(
+            query,
+            reader=reader,
+            top_k=max(top_k, visible_count),
+        )
+        if not candidates:
+            return working_candidates
+        return self._working.rank_candidates(
+            query,
+            (*working_candidates, *candidates),
+            reader=reader,
+            top_k=max(top_k, len(working_candidates) + len(candidates)),
+        )
 
     def _lexical(
         self,

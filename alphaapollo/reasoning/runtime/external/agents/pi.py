@@ -39,11 +39,18 @@ rather than an empty successful answer.
 from __future__ import annotations
 
 import json
+import math
 import os
-from collections.abc import Callable, Mapping, Sequence
+import secrets
+import subprocess
+import tempfile
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.execution.tools.mcp_content import mcp_content_blocks
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import normalize_mcp_servers
@@ -57,10 +64,15 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import (
 
 __all__ = [
     "EXTENSION_PATH",
+    "IMAGE_HISTORY_ENV",
+    "INITIAL_CONTENT_ENV",
     "SERVERS_ENV",
     "CodexViaPiSession",
+    "PiConfiguredDefaultIdentity",
     "PiSession",
     "parse_mode_json",
+    "probe_pi_cli_version",
+    "probe_pi_configured_default",
 ]
 
 _TOOL_MODES = ("default", "none", "no_builtin", "allowlist")
@@ -75,9 +87,141 @@ EXTENSION_PATH = Path(__file__).parent.parent / "bridge" / "pi_extension.ts"
 #: arguments to an extension, so the declaration travels in the environment.
 SERVERS_ENV = "ALPHAAPOLLO_MCP_SERVERS"
 
+#: Per-task sidecar consumed by the bundled extension before Pi's first model call.
+INITIAL_CONTENT_ENV = "ALPHAAPOLLO_INITIAL_CONTENT_PATH"
+
+#: Model-request image window enforced by the bundled extension.
+IMAGE_HISTORY_ENV = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES"
+
+_INITIAL_CONTENT_VERSION = 1
+_MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024
+_PREFLIGHT_TIMEOUT_S = 10.0
+_STARTUP_STDERR_LIMIT = 2_000
+_PROVIDER_ERROR_LIMIT = 2_000
+_IMAGE_ISOLATION_ERROR_DETAILS_KEY = "alphaapolloImageIsolationError"
+_IMAGE_ISOLATION_STDERR_PREFIX = "ALPHAAPOLLO_PI_IMAGE_ISOLATION_FAILURE:"
+_SESSION_ENV_KEYS = (SERVERS_ENV, INITIAL_CONTENT_ENV, IMAGE_HISTORY_ENV)
+
+
+def _clean_session_environment(source: Mapping[str, str]) -> dict[str, str]:
+    cleaned = dict(source)
+    for name in _SESSION_ENV_KEYS:
+        cleaned.pop(name, None)
+    return cleaned
+
+
+@dataclass(frozen=True, slots=True)
+class PiConfiguredDefaultIdentity:
+    """Provider/model selected by Pi without a CLI identity override."""
+
+    provider: str
+    model: str
+    thinking: str
+
+
+def probe_pi_cli_version(cli: str = "pi") -> str:
+    """Return the exact version reported by the Pi executable used for a run."""
+
+    try:
+        completed = subprocess.run(
+            [cli, "--version"],
+            capture_output=True,
+            check=False,
+            encoding="utf-8",
+            text=True,
+            timeout=_PREFLIGHT_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
+        raise RuntimeError("could not query the Pi CLI version") from exc
+    if completed.returncode != 0:
+        raise RuntimeError(f"Pi CLI version probe exited with code {completed.returncode}")
+    version = completed.stdout.strip()
+    if not version:
+        raise RuntimeError("Pi CLI version probe returned empty output")
+    return version
+
+
+def probe_pi_configured_default(cli: str = "pi") -> PiConfiguredDefaultIdentity:
+    """Resolve Pi's configured default with an RPC state query and no model request."""
+
+    request_id = "alphaapollo-configured-default"
+    request = json.dumps({"id": request_id, "type": "get_state"}) + "\n"
+    argv = [
+        cli,
+        "--mode",
+        "rpc",
+        "--no-session",
+        "--no-approve",
+        "--no-builtin-tools",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-context-files",
+    ]
+    try:
+        # Pi merges project settings with its global settings. Runtime tasks use
+        # fresh workspaces, so probe in one too instead of letting this checkout
+        # contribute a project-local default that the real Episode will not see.
+        with tempfile.TemporaryDirectory(prefix="alphaapollo-pi-default-") as workspace:
+            completed = subprocess.run(
+                argv,
+                input=request,
+                capture_output=True,
+                check=False,
+                cwd=workspace,
+                encoding="utf-8",
+                text=True,
+                timeout=_PREFLIGHT_TIMEOUT_S,
+            )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
+        raise RuntimeError("could not query Pi's configured default") from exc
+    if completed.returncode != 0:
+        raise RuntimeError(f"Pi configured-default probe exited with code {completed.returncode}")
+
+    response: Mapping[str, Any] | None = None
+    for _, line in _numbered_json_lines(completed.stdout):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("Pi configured-default probe returned invalid JSON") from exc
+        if not isinstance(record, Mapping):
+            raise RuntimeError("Pi configured-default probe returned a non-object record")
+        if record.get("id") == request_id and record.get("command") == "get_state":
+            response = record
+    if response is None or response.get("success") is not True:
+        raise RuntimeError("Pi configured-default probe returned no successful state response")
+    data = response.get("data")
+    if not isinstance(data, Mapping):
+        raise RuntimeError("Pi configured-default probe omitted session state")
+    if data.get("messageCount") != 0 or data.get("pendingMessageCount") != 0:
+        raise RuntimeError("Pi configured-default probe unexpectedly created model messages")
+    model = data.get("model")
+    if not isinstance(model, Mapping):
+        raise RuntimeError("Pi configured-default probe resolved no model")
+    provider = model.get("provider")
+    model_id = model.get("id")
+    thinking = data.get("thinkingLevel")
+    for name, value in (
+        ("provider", provider),
+        ("model", model_id),
+        ("thinking", thinking),
+    ):
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeError(f"Pi configured-default probe omitted {name}")
+    return PiConfiguredDefaultIdentity(
+        provider=provider.strip(),
+        model=model_id.strip(),
+        thinking=thinking.strip(),
+    )
+
 
 class PiSession:
     """One headless ``pi -p --mode json`` invocation per task."""
+
+    # Constructor and composition share the defaults recorded in run identity.
+    CONFIG_DEFAULTS = {"timeout_s": 600}
 
     def __init__(
         self,
@@ -86,10 +230,13 @@ class PiSession:
         model: str | None = None,
         provider: str | None = None,
         thinking: str | None = None,
-        timeout_s: float = 600.0,
+        timeout_s: float = CONFIG_DEFAULTS["timeout_s"],
         tool_mode: str = "default",
         tools: Sequence[str] = (),
         mcp_servers: Mapping[str, Any] | None = None,
+        isolate_discovery: bool = False,
+        configured_default: bool = False,
+        image_history_messages: int | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
@@ -97,6 +244,20 @@ class PiSession:
         for name, value in (("model", model), ("provider", provider), ("thinking", thinking)):
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ValueError(f"{name} must be a non-empty string when provided")
+        if not isinstance(isolate_discovery, bool):
+            raise TypeError("isolate_discovery must be a bool")
+        if not isinstance(configured_default, bool):
+            raise TypeError("configured_default must be a bool")
+        if configured_default and any(value is not None for value in (model, provider, thinking)):
+            raise ValueError(
+                "configured_default cannot be combined with model, provider, or thinking"
+            )
+        if image_history_messages is not None and (
+            isinstance(image_history_messages, bool)
+            or not isinstance(image_history_messages, int)
+            or image_history_messages < 1
+        ):
+            raise ValueError("image_history_messages must be a positive integer when provided")
         if tool_mode not in _TOOL_MODES:
             raise ValueError(f"tool_mode must be one of {list(_TOOL_MODES)}, got {tool_mode!r}")
         if isinstance(tools, (str, bytes)) or not isinstance(tools, Sequence):
@@ -105,6 +266,8 @@ class PiSession:
         if tool_mode == "allowlist" and not tool_names:
             raise ValueError("tool_mode 'allowlist' requires at least one tool name")
         servers = normalize_mcp_servers(mcp_servers)
+        scoped_env = _clean_session_environment(env) if env is not None else None
+        server_declaration: str | None = None
         if servers:
             remote = sorted(name for name, spec in servers.items() if "url" in spec)
             if remote:
@@ -114,27 +277,40 @@ class PiSession:
                     f"tool_mode {tool_mode!r} would disable or shadow the bridged tools; "
                     f"a bridged run must use one of {list(_BRIDGED_TOOL_MODES)}"
                 )
-            # A partial environment would strip pi's own credentials, so the
-            # declaration is added to one rather than replacing it.
-            env = {
-                **(dict(env) if env is not None else dict(os.environ)),
-                SERVERS_ENV: json.dumps(servers, sort_keys=True),
-            }
+            if scoped_env is None:
+                scoped_env = _clean_session_environment(os.environ)
+            server_declaration = json.dumps(servers, sort_keys=True)
+            scoped_env[SERVERS_ENV] = server_declaration
+        if image_history_messages is not None:
+            if scoped_env is None:
+                scoped_env = _clean_session_environment(os.environ)
+            scoped_env[IMAGE_HISTORY_ENV] = str(image_history_messages)
         self._settings = CliSettings(
-            cli=cli, timeout_s=timeout_s, env=env, extra_args=extra_args, runner=runner
+            cli=cli,
+            timeout_s=timeout_s,
+            env=scoped_env,
+            extra_args=extra_args,
+            runner=runner,
         )
         self._bridged = bool(servers)
+        self._server_declaration = server_declaration
         self._model = model
         self._provider = provider
         self._thinking = thinking
+        self._isolate_discovery = isolate_discovery
+        self._configured_default = configured_default
+        self._image_history_messages = image_history_messages
         self._tool_mode = tool_mode
         self._tools = tool_names
         self._closed = False
+        self._initial_content_path: Path | None = None
 
     def argv(self, task: AgentTask) -> list[str]:
         """Build the exact command line, exposed so tests can assert isolation."""
 
         argv = [self._settings.cli, "-p", "--mode", "json", "--no-session", "--no-approve"]
+        if self._isolate_discovery:
+            argv.extend(("--no-skills", "--no-prompt-templates", "--no-context-files"))
         if task.system:
             argv.extend(("--system-prompt", task.system))
         if self._provider is not None:
@@ -149,24 +325,166 @@ class PiSession:
             argv.append("--no-builtin-tools")
         elif self._tool_mode == "allowlist":
             argv.extend(("--tools", ",".join(self._tools)))
-        if self._bridged:
-            argv.extend(("-e", str(EXTENSION_PATH)))
+        if (
+            self._bridged
+            or self._initial_content_path is not None
+            or self._image_history_messages is not None
+        ):
+            # Keep robot runs deterministic: explicit extensions still load
+            # with this flag, while user/project auto-discovery is disabled.
+            argv.extend(("--no-extensions", "-e", str(EXTENSION_PATH)))
+        elif self._isolate_discovery:
+            argv.append("--no-extensions")
         argv.extend(self._settings.extra_args)
         return argv
 
-    def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+    def run(
+        self,
+        task: AgentTask,
+        *,
+        workspace: Path,
+        cancel: threading.Event | None = None,
+    ) -> ExternalRunOutcome:
         if self._closed:
             raise RuntimeError("PiSession is closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
-        run = run_cli(
-            self.argv(task), prompt=task.prompt, workspace=workspace, settings=self._settings
-        )
-        return finalize_outcome(
-            parse_mode_json(run.stdout), run, timeout_s=self._settings.timeout_s
-        )
+        settings = self._settings
+        initial_content_path = self._initial_content_path
+        if initial_content_path is not None:
+            if initial_content_path.parent.resolve() != workspace.resolve():
+                raise RuntimeError("initial observation sidecar does not belong to this workspace")
+            run_env = (
+                dict(settings.env)
+                if settings.env is not None
+                else _clean_session_environment(os.environ)
+            )
+            run_env.pop(SERVERS_ENV, None)
+            run_env.pop(INITIAL_CONTENT_ENV, None)
+            if self._server_declaration is not None:
+                run_env[SERVERS_ENV] = self._server_declaration
+            run_env[INITIAL_CONTENT_ENV] = str(initial_content_path)
+            settings = replace(settings, env=run_env)
+        try:
+            run = run_cli(
+                self.argv(task),
+                prompt=task.prompt,
+                workspace=workspace,
+                settings=settings,
+                cancel=cancel,
+            )
+        except BaseException:
+            if initial_content_path is not None:
+                initial_content_path.unlink(missing_ok=True)
+                self._initial_content_path = None
+            raise
+        consumed_initial_content: bool | None = None
+        if initial_content_path is not None:
+            consumed_initial_content = not os.path.lexists(initial_content_path)
+            initial_content_path.unlink(missing_ok=True)
+            self._initial_content_path = None
+        if consumed_initial_content is False and (
+            run.cancelled or run.timed_out or run.returncode != 0
+        ):
+            if run.cancelled:
+                process_failure = "pi process was cancelled"
+            elif run.timed_out:
+                process_failure = "pi process timed out"
+            else:
+                process_failure = f"pi process exited with code {run.returncode}"
+            stderr = run.stderr[-_STARTUP_STDERR_LIMIT:].strip()
+            detail = f": {stderr}" if stderr else ""
+            raise RuntimeError(
+                f"{process_failure} before the extension consumed the initial "
+                f"multimodal observation{detail}"
+            )
+        outcome = parse_mode_json(run.stdout)
+        if self._configured_default:
+            outcome = _verify_configured_default_identity(outcome)
+        image_isolation_failure = _image_isolation_failure_reason(
+            outcome.provider_metadata
+        ) or _image_isolation_stderr_reason(run.stderr)
+        if image_isolation_failure is not None:
+            raise RuntimeError("pi extension image isolation failed: " + image_isolation_failure)
+        if initial_content_path is not None and _initial_observation_extension_failed(
+            outcome.provider_metadata
+        ):
+            extension_error = outcome.provider_metadata.get("extension_error")
+            detail = (
+                f": {extension_error.strip()}"
+                if isinstance(extension_error, str) and extension_error.strip()
+                else ""
+            )
+            raise RuntimeError(
+                f"pi extension failed while attaching the initial multimodal observation{detail}"
+            )
+        if consumed_initial_content is False:
+            raise RuntimeError("pi extension did not consume the initial multimodal observation")
+        # Parsed tool events have already replaced inline pixels with bounded
+        # placeholders. Do not retain the original JSONL-sized image copies
+        # through outcome finalization.
+        run = replace(run, stdout="")
+        return finalize_outcome(outcome, run, timeout_s=self._settings.timeout_s)
+
+    def prepare_initial_observation(
+        self,
+        observation: Any,
+        *,
+        prompt: str,
+        workspace: Path,
+    ) -> str:
+        """Stage rich Environment input for the extension's first-turn hook."""
+
+        if self._closed:
+            raise RuntimeError("PiSession is closed")
+        if self._initial_content_path is not None:
+            raise RuntimeError("PiSession already has a pending initial observation")
+        if not isinstance(prompt, str):
+            raise TypeError("prompt must be a string")
+        if not isinstance(workspace, Path):
+            raise TypeError("workspace must be a Path")
+
+        blocks = list(mcp_content_blocks(observation))
+        initial_prompt = prompt
+        if blocks[0]["type"] == "text" and blocks[0]["text"].strip():
+            initial_prompt = blocks.pop(0)["text"]
+        if not blocks:
+            return initial_prompt
+
+        if (
+            self._bridged
+            and self._tool_mode == "no_builtin"
+            and any(block["type"] == "image" for block in blocks)
+        ):
+            initial_prompt += (
+                "\n\nObservation images are attached directly to the model input. "
+                "Subsequent observation images arrive in tool results. "
+                "Artifact references are identifiers, not local image filenames. "
+                "Use the supplied image content; do not search the host filesystem "
+                "for these observation images or run recursive searches from / "
+                "or shared mount roots. "
+                "If an image is unavailable, report the missing observation instead "
+                "of searching for a replacement or inventing visual evidence."
+            )
+
+        document = _initial_content_document(blocks)
+        resolved_workspace = workspace.resolve()
+        resolved_workspace.mkdir(parents=True, exist_ok=True)
+        path = resolved_workspace / f".alphaapollo-initial-content-{secrets.token_hex(12)}.json"
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(descriptor, "wb") as sidecar:
+                sidecar.write(document)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        self._initial_content_path = path
+        return initial_prompt
 
     def close(self) -> None:
+        if self._initial_content_path is not None:
+            self._initial_content_path.unlink(missing_ok=True)
+            self._initial_content_path = None
         self._closed = True
 
 
@@ -184,8 +502,14 @@ class CodexViaPiSession(PiSession):
             raise ValueError("CodexViaPiSession provider is fixed to 'openai-codex'")
         super().__init__(provider=provider, **options)
 
-    def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
-        outcome = super().run(task, workspace=workspace)
+    def run(
+        self,
+        task: AgentTask,
+        *,
+        workspace: Path,
+        cancel: threading.Event | None = None,
+    ) -> ExternalRunOutcome:
+        outcome = super().run(task, workspace=workspace, cancel=cancel)
         return ExternalRunOutcome(
             final_text=outcome.final_text,
             events=outcome.events,
@@ -217,13 +541,19 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
 
     events: list[ExternalEvent] = []
     metadata: dict[str, Any] = {"agent": "pi"}
+    extension_errors: list[dict[str, Any]] = []
     unhandled: list[str] = []
-    usage: dict[str, Any] = {}
+    usage_by_message: list[Any] = []
     seen_call_ids: set[str] = set()
     final_text = ""
     settled = False
+    assistant_identities: list[tuple[str, str]] = []
+    identity_errors: list[str] = []
+    last_assistant_stop_reason: str | None = None
+    last_provider_error: str | None = None
+    image_isolation_errors: list[dict[str, Any]] = []
 
-    for number, line in enumerate(stdout.splitlines(), start=1):
+    for number, line in _numbered_json_lines(stdout):
         stripped = line.strip()
         if not stripped:
             continue
@@ -242,12 +572,50 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
             # `user` and `toolResult` roles repeat input we already have; only the
             # assistant record describes what the agent produced.
             if isinstance(message, Mapping) and message.get("role") == "assistant":
-                text = _project_assistant(message, events, seen_call_ids)
-                if text:
-                    final_text = text
-                usage = _usage(message) or usage
-                metadata.setdefault("model", message.get("model"))
-                metadata.setdefault("provider", message.get("provider"))
+                stop_reason = message.get("stopReason")
+                last_assistant_stop_reason = (
+                    stop_reason.strip()
+                    if isinstance(stop_reason, str) and stop_reason.strip()
+                    else None
+                )
+                if last_assistant_stop_reason == "error":
+                    # Pi can exit zero after a provider rejection. Do not retain
+                    # text from the preceding tool-using turn as a final answer.
+                    final_text = ""
+                    error_message = message.get("errorMessage")
+                    last_provider_error = (
+                        error_message.strip()[:_PROVIDER_ERROR_LIMIT]
+                        if isinstance(error_message, str) and error_message.strip()
+                        else "Pi assistant stopped with an unspecified provider error"
+                    )
+                else:
+                    # Every assistant turn is projected, but only a turn that
+                    # actually produced text replaces the answer. A closing turn
+                    # that holds nothing but a `finish` call must not erase the
+                    # rationale the agent gave in an earlier turn.
+                    text = _project_assistant(message, events, seen_call_ids)
+                    if text:
+                        final_text = text
+                    last_provider_error = None
+                usage_by_message.append(message.get("usage"))
+                provider = message.get("provider")
+                model = message.get("model")
+                if (
+                    not isinstance(provider, str)
+                    or not provider.strip()
+                    or not isinstance(model, str)
+                    or not model.strip()
+                ):
+                    identity_errors.append(
+                        f"assistant message_end at JSONL line {number} omitted provider/model"
+                    )
+                else:
+                    identity = (provider.strip(), model.strip())
+                    assistant_identities.append(identity)
+                    if assistant_identities[0] != identity:
+                        identity_errors.append(
+                            "assistant message_end provider/model changed within the session"
+                        )
         elif record_type == "tool_execution_start":
             event = _tool_call_event(record)
             assert event.tool_call is not None  # guaranteed by ExternalEvent
@@ -256,6 +624,9 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
                 events.append(event)
         elif record_type == "tool_execution_end":
             events.append(_tool_result_event(record))
+            image_isolation_error = _image_isolation_error(record, jsonl_line=number)
+            if image_isolation_error is not None:
+                image_isolation_errors.append(image_isolation_error)
         elif record_type in {
             "agent_start",
             "turn_start",
@@ -275,14 +646,36 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
             settled = True
         elif record_type == "extension_error":
             metadata["extension_error"] = str(record.get("message") or record.get("error") or "")
+            extension_errors.append(dict(record))
         else:
             unhandled.append(str(record_type))
 
+    usage = _aggregate_usage(usage_by_message)
+    if usage_by_message:
+        # Keep the original counts so journals and reducers can audit every paid
+        # message, including missing fields that an aggregate cannot explain.
+        metadata["usage_by_message"] = usage_by_message
     has_content = any(event.kind in {"message", "tool_call"} for event in events)
     if not settled:
         metadata["missing_agent_settled"] = True
     if unhandled:
         metadata["unhandled_event_types"] = sorted(set(unhandled))
+    if extension_errors:
+        metadata["extension_errors"] = extension_errors
+    if image_isolation_errors:
+        metadata["image_isolation_errors"] = image_isolation_errors
+    if assistant_identities:
+        metadata["provider"], metadata["model"] = assistant_identities[0]
+        metadata["assistant_message_end_count"] = len(assistant_identities)
+    if identity_errors:
+        metadata["identity_error"] = "; ".join(dict.fromkeys(identity_errors))
+        metadata["identity_consistent"] = False
+    elif assistant_identities:
+        metadata["identity_consistent"] = True
+    if last_assistant_stop_reason is not None:
+        metadata["assistant_stop_reason"] = last_assistant_stop_reason
+    if last_provider_error is not None:
+        metadata["provider_error"] = last_provider_error
     if not has_content:
         # pi exits zero on provider rejection with an empty assistant message;
         # reporting that as a successful empty answer would hide the failure.
@@ -297,15 +690,160 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     return ExternalRunOutcome(
         final_text=final_text,
         events=tuple(events),
-        termination_reason="final" if settled else "external_error",
+        termination_reason=(
+            "final"
+            if settled and last_assistant_stop_reason != "error" and not image_isolation_errors
+            else "external_error"
+        ),
         usage=usage,
         provider_metadata=metadata,
     )
 
 
-def _usage(message: Mapping[str, Any]) -> dict[str, Any]:
-    raw = message.get("usage")
-    return dict(raw) if isinstance(raw, Mapping) else {}
+def _verify_configured_default_identity(outcome: ExternalRunOutcome) -> ExternalRunOutcome:
+    """Reject a configured-default stream that does not prove one non-Codex identity."""
+
+    metadata = dict(outcome.provider_metadata)
+    errors: list[str] = []
+    parser_error = metadata.get("identity_error")
+    if isinstance(parser_error, str) and parser_error:
+        errors.append(parser_error)
+    provider = metadata.get("provider")
+    model = metadata.get("model")
+    if not (isinstance(provider, str) and provider and isinstance(model, str) and model):
+        errors.append("Pi reported no provider/model identity")
+    if provider == "openai-codex":
+        errors.append("Pi reported forbidden provider 'openai-codex'")
+
+    # The JSONL proves what actually ran, not that Pi's mutable host default is
+    # cryptographically tied to a requested model. Keep that distinction visible.
+    metadata["identity_verified"] = False
+    if errors:
+        metadata["identity_error"] = "; ".join(dict.fromkeys(errors))
+    return ExternalRunOutcome(
+        final_text=outcome.final_text,
+        events=outcome.events,
+        termination_reason="external_error" if errors else outcome.termination_reason,
+        usage=outcome.usage,
+        provider_metadata=metadata,
+    )
+
+
+def _numbered_json_lines(value: str) -> Iterator[tuple[int, str]]:
+    """Yield one line at a time without materializing a second full-size list."""
+
+    start = 0
+    number = 1
+    while start < len(value):
+        end = value.find("\n", start)
+        if end < 0:
+            line = value[start:]
+            start = len(value)
+        else:
+            line = value[start:end]
+            start = end + 1
+        yield number, line.removesuffix("\r")
+        number += 1
+
+
+def _initial_observation_extension_failed(metadata: Mapping[str, Any]) -> bool:
+    records = metadata.get("extension_errors")
+    if not isinstance(records, Sequence) or isinstance(records, (str, bytes, bytearray)):
+        return False
+
+    expected_path = os.path.normcase(str(EXTENSION_PATH.resolve()))
+    for record in records:
+        if not isinstance(record, Mapping) or record.get("event") != "before_agent_start":
+            continue
+        extension_path = record.get("extensionPath")
+        if not isinstance(extension_path, str) or not extension_path:
+            continue
+        try:
+            actual_path = os.path.normcase(str(Path(extension_path).resolve()))
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if actual_path == expected_path:
+            return True
+    return False
+
+
+def _image_isolation_error(record: Mapping[str, Any], *, jsonl_line: int) -> dict[str, Any] | None:
+    """Extract the bundled extension's fail-closed marker from its canonical event."""
+
+    result = record.get("result")
+    if not isinstance(result, Mapping):
+        return None
+    details = result.get("details")
+    if not isinstance(details, Mapping) or _IMAGE_ISOLATION_ERROR_DETAILS_KEY not in details:
+        return None
+    raw_reason = details[_IMAGE_ISOLATION_ERROR_DETAILS_KEY]
+    reason = raw_reason.strip() if isinstance(raw_reason, str) else ""
+    if not reason:
+        reason = "invalid_image_isolation_error_marker"
+    return {
+        "jsonl_line": jsonl_line,
+        "tool_call_id": str(record.get("toolCallId") or ""),
+        "tool_name": str(record.get("toolName") or ""),
+        "reason": reason,
+    }
+
+
+def _image_isolation_failure_reason(metadata: Mapping[str, Any]) -> str | None:
+    records = metadata.get("image_isolation_errors")
+    if not isinstance(records, Sequence) or isinstance(records, (str, bytes, bytearray)):
+        return None
+    for record in records:
+        if not isinstance(record, Mapping):
+            return "invalid_image_isolation_error_marker"
+        reason = record.get("reason")
+        if isinstance(reason, str) and reason:
+            return reason
+        return "invalid_image_isolation_error_marker"
+    return None
+
+
+def _image_isolation_stderr_reason(stderr: str) -> str | None:
+    for line in stderr.splitlines():
+        if not line.startswith(_IMAGE_ISOLATION_STDERR_PREFIX):
+            continue
+        reason = line.removeprefix(_IMAGE_ISOLATION_STDERR_PREFIX).strip()
+        return reason or "invalid_image_isolation_error_marker"
+    return None
+
+
+def _initial_content_document(blocks: Sequence[Mapping[str, Any]]) -> bytes:
+    """Encode one bounded sidecar without first duplicating the whole JSON string."""
+
+    document = bytearray()
+    encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"))
+    envelope = {"version": _INITIAL_CONTENT_VERSION, "content": blocks}
+    for chunk in encoder.iterencode(envelope):
+        encoded = chunk.encode("utf-8")
+        if len(document) + len(encoded) > _MAX_INITIAL_CONTENT_BYTES:
+            raise ValueError("initial multimodal observation exceeds the size limit")
+        document.extend(encoded)
+    return bytes(document)
+
+
+def _aggregate_usage(usages: Sequence[Any], *, costs: bool = False) -> dict[str, Any]:
+    """Sum Pi's per-message counts; unavailable contributors remain explicit."""
+
+    records = [usage if isinstance(usage, Mapping) else {} for usage in usages]
+    totals: dict[str, Any] = {}
+    for key in sorted({key for record in records for key in record}):
+        values = [record.get(key) for record in records]
+        if key == "cost" and not costs:
+            totals[key] = _aggregate_usage(values, costs=True)
+            continue
+        valid = all(
+            isinstance(value, (int, float) if costs else int)
+            and not isinstance(value, bool)
+            and value >= 0
+            and (not isinstance(value, float) or math.isfinite(value))
+            for value in values
+        )
+        totals[key] = sum(values) if valid else None
+    return totals
 
 
 def _project_assistant(
@@ -366,13 +904,47 @@ def _tool_call_event(record: Mapping[str, Any]) -> ExternalEvent:
 def _tool_result_event(record: Mapping[str, Any]) -> ExternalEvent:
     result = record.get("result")
     content = result.get("content") if isinstance(result, Mapping) else result
+    recorded_content = _without_inline_image_data(content)
+    recorded_raw = dict(record)
+    if isinstance(result, Mapping) and "content" in result:
+        recorded_raw["result"] = {**dict(result), "content": recorded_content}
+    elif not isinstance(result, Mapping) and "result" in record:
+        recorded_raw["result"] = recorded_content
     call_id = record.get("toolCallId")
     tool_id = record.get("toolName")
     return ExternalEvent(
         kind="tool_result",
-        content=flatten_content_blocks(content),
+        content=flatten_content_blocks(recorded_content),
         call_id=str(call_id) if call_id else None,
         tool_id=str(tool_id) if tool_id else None,
         failed=bool(record.get("isError")),
-        raw=record,
+        raw=recorded_raw,
     )
+
+
+def _without_inline_image_data(content: Any) -> Any:
+    """Keep Pi event diagnostics without copying base64 pixels into trajectories."""
+
+    if isinstance(content, Mapping) and content.get("type") == "image":
+        return _image_event_placeholder(content)
+    if isinstance(content, Sequence) and not isinstance(content, (str, bytes, bytearray)):
+        return [
+            (
+                _image_event_placeholder(block)
+                if isinstance(block, Mapping) and block.get("type") == "image"
+                else block
+            )
+            for block in content
+        ]
+    return content
+
+
+def _image_event_placeholder(block: Mapping[str, Any]) -> dict[str, Any]:
+    summary: dict[str, Any] = {"type": "image", "dataOmitted": True}
+    mime_type = block.get("mimeType")
+    if isinstance(mime_type, str):
+        summary["mimeType"] = mime_type
+    data = block.get("data")
+    if isinstance(data, str):
+        summary["base64Chars"] = len(data)
+    return summary

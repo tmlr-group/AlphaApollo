@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 from alphaapollo.common.environment.bio import build_bio_tool_bridge
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.common.execution.tools.bio import (
@@ -100,6 +102,54 @@ def test_specs_are_strict_apollo_bio_catalog_without_test_evaluator() -> None:
     assert all(
         f'"{keyword}"' not in serialized_schemas for keyword in ("default", "minLength", "title")
     )
+
+
+def test_ranking_scope_excludes_shared_train_evidence(tmp_path) -> None:
+    store, basal, state, validator, _, context = _setup(tmp_path)
+    executor = BioScientificToolExecutor(
+        artifact_store=store,
+        state_predictor=state,
+        benchmark_validator=validator,
+        state_revision="constructed",
+        benchmark_revision="constructed",
+        frozen_candidate_ids=("G1", "G2", "TRAIN_GENE"),
+        ranking_candidate_ids=("G1", "G2"),
+        state_basal_artifact=basal,
+    )
+    predicted = _stdout(
+        executor.execute(_request("state_predict", {"candidate_ids": ["G1", "G2"]}), context)
+    )
+    analyzed = _stdout(
+        executor.execute(
+            _request("response_analyze", {"response_artifact_id": predicted["artifact"]["id"]}),
+            context,
+        )
+    )
+    ranked = _stdout(
+        executor.execute(
+            _request("effect_to_hit_rank", {"analysis_artifact_id": analyzed["artifact"]["id"]}),
+            context,
+        )
+    )
+    assert set(ranked["result"]["ranking"]) == {"G1", "G2"}
+    assert "TRAIN_GENE" not in ranked["result"]["scores"]
+    assert not validator.rankings
+
+
+@pytest.mark.parametrize("ranking", [(), ("G1", "G1"), ("UNKNOWN",)])
+def test_invalid_ranking_scope_fails_at_construction(tmp_path, ranking) -> None:
+    store, basal, state, validator, _, _ = _setup(tmp_path)
+    with pytest.raises(ValueError, match="ranking_candidate_ids"):
+        BioScientificToolExecutor(
+            artifact_store=store,
+            state_predictor=state,
+            benchmark_validator=validator,
+            state_revision="constructed",
+            benchmark_revision="constructed",
+            frozen_candidate_ids=("G1", "G2"),
+            ranking_candidate_ids=ranking,
+            state_basal_artifact=basal,
+        )
 
 
 def test_state_analysis_ranking_and_validation_are_artifact_backed(tmp_path) -> None:
@@ -255,3 +305,93 @@ def test_artifact_get_has_no_host_path_and_bridge_enforces_budget(tmp_path) -> N
     action["id"] = "second"
     refused = bridge.dispatch(action, context)
     assert refused.refusal_code == "budget_exhausted"
+
+
+@pytest.mark.parametrize("signed, expected", [(False, ["G1", "G2"]), (True, ["G2", "G1"])])
+def test_effect_ranking_retains_declared_target_direction(tmp_path, signed, expected):
+    store, _, _, _, executor, context = _setup(tmp_path)
+    data = {"effects": {"G1": -10.0, "G2": 1.0}}
+    if signed:
+        data.update(score_direction="higher_is_better", target_mapping_digest="frozen-mapping")
+    ref = store.ref(
+        store.put(
+            json.dumps({"kind": "state_response", "data": data}).encode(),
+            type_=STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE,
+            created_by="fixture",
+        )
+    )
+    executor.grant_artifact(ref)
+    analysis = _stdout(
+        executor.execute(_request("response_analyze", {"response_artifact_id": ref.id}), context)
+    )
+    if signed:
+        assert analysis["result"]["target_mapping_digest"] == "frozen-mapping"
+    ranking = _stdout(
+        executor.execute(
+            _request("effect_to_hit_rank", {"analysis_artifact_id": analysis["artifact"]["id"]}, 2),
+            context,
+        )
+    )
+    assert ranking["result"]["ranking"] == expected
+
+
+@pytest.mark.parametrize(
+    "scope, expected",
+    [("auto", ["G1", "G2"]), ("cumulative", ["G1", "G2"]), ("latest", ["G2", "G1"])],
+)
+def test_ranking_does_not_mistake_latest_call_for_cumulative_evidence(tmp_path, scope, expected):
+    store, _, _, _, executor, context = _setup(tmp_path)
+    data = {
+        "effects": {"G1": -1.0, "G2": 2.0},
+        "score_direction": "higher_is_better",
+        "cumulative_evidence": {"G1": {"effect_mean": 3.0}, "G2": {"effect_mean": 0.0}},
+    }
+    ref = store.ref(
+        store.put(
+            json.dumps({"kind": "response_analysis", "data": data}).encode(),
+            type_="application/vnd.alphaapollo.bio+json",
+            created_by="fixture",
+        )
+    )
+    executor.grant_artifact(ref)
+    response = _stdout(
+        executor.execute(
+            _request("effect_to_hit_rank", {"analysis_artifact_id": ref.id, "score_scope": scope}),
+            context,
+        )
+    )
+    assert response["result"]["ranking"] == expected
+    assert response["result"]["score_scope"] == ("latest" if scope == "latest" else "cumulative")
+    assert response["result"]["scores"]["G1"] == (-1.0 if scope == "latest" else 3.0)
+
+
+@pytest.mark.parametrize(
+    "tool, field, code",
+    [
+        ("response_analyze", "response_artifact_id", "expected_state_response_manifest"),
+        ("effect_to_hit_rank", "analysis_artifact_id", "expected_response_analysis_artifact"),
+    ],
+)
+def test_scoring_rejects_raw_sandbox_evidence_even_when_it_contains_effects(
+    tmp_path, tool, field, code
+):
+    store, _, _, _, executor, context = _setup(tmp_path)
+    payload = {
+        "kind": "state_predict_evidence",
+        "data": {
+            "effects": {"G1": 10.0, "G2": 1.0},
+            "effect_semantics": "mean absolute predicted change from control",
+        },
+    }
+    ref = store.ref(
+        store.put(
+            json.dumps(payload).encode(),
+            type_="application/vnd.alphaapollo.bio+json",
+            created_by="fixture",
+        )
+    )
+    executor.grant_artifact(ref)
+    response = executor.execute(_request(tool, {field: ref.id}), context)
+    assert response.exit_code == 2
+    assert json.loads(response.stderr) == {"error": {"code": code}}
+    assert response.artifacts == ()

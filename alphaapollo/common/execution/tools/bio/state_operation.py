@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-_MODEL_DIR = "/models/fewshot/k562"
+try:
+    from .state_image_identity import verify_state_image_identity
+except ImportError:  # pragma: no cover - standalone in-container import
+    from state_image_identity import verify_state_image_identity
+
+_MODEL_DIR = "/models/state-model"
 _CHECKPOINT = f"{_MODEL_DIR}/checkpoints/best.ckpt"
+_IDENTITY = "/opt/alphaapollo-bio/state-model-identity.json"
+_PUBLIC_MAPPING = "/opt/alphaapollo-bio/state-public-mapping.json"
 _OUTPUT = Path("/workspace/outputs/state-predicted.h5ad")
 _OUTPUT_RELATIVE = "outputs/state-predicted.h5ad"
 _OUTPUT_MEDIA_TYPE = "application/x-anndata+h5ad"
@@ -21,7 +29,19 @@ def _input_path(request: Mapping[str, Any], logical_name: str) -> str:
     raise ValueError(f"request has no {logical_name!r} input")
 
 
-def _arguments(request: Mapping[str, Any]) -> tuple[str, str, str, str, tuple[str, ...]]:
+def _require_sha256_hex(value: object, *, field_name: str) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(ch not in "0123456789abcdef" for ch in value)
+    ):
+        raise ValueError(f"{field_name} must be 64 lowercase hexadecimal characters")
+    return value
+
+
+def _arguments(
+    request: Mapping[str, Any],
+) -> tuple[str, str, str, str, tuple[str, ...], int, str, str, str]:
     arguments = request["arguments"]
     expected = {
         "pert_col",
@@ -29,12 +49,31 @@ def _arguments(request: Mapping[str, Any]) -> tuple[str, str, str, str, tuple[st
         "celltype_col",
         "batch_col",
         "candidate_ids",
+        "seed",
+        "expected_checkpoint_sha256",
+        "expected_model_spec_digest",
+        "tool_contract_version",
     }
     if set(arguments) != expected:
         raise ValueError("state_predict arguments do not match the fixed contract")
-    strings = tuple(arguments[name] for name in tuple(expected - {"candidate_ids"}))
+    strings = tuple(
+        arguments[name]
+        for name in ("pert_col", "control_perturbation", "celltype_col", "batch_col")
+    )
     if any(not isinstance(value, str) or not value.strip() for value in strings):
         raise ValueError("STATE column and control bindings must be non-empty strings")
+    seed = arguments["seed"]
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError("STATE inference seed must be a non-negative integer")
+    expected_checkpoint_sha256 = _require_sha256_hex(
+        arguments["expected_checkpoint_sha256"], field_name="expected_checkpoint_sha256"
+    )
+    expected_model_spec_digest = _require_sha256_hex(
+        arguments["expected_model_spec_digest"], field_name="expected_model_spec_digest"
+    )
+    tool_contract_version = arguments["tool_contract_version"]
+    if tool_contract_version != "1":
+        raise ValueError("unsupported STATE tool contract version")
     candidate_ids = arguments["candidate_ids"]
     if (
         not isinstance(candidate_ids, Sequence)
@@ -50,6 +89,10 @@ def _arguments(request: Mapping[str, Any]) -> tuple[str, str, str, str, tuple[st
         arguments["celltype_col"],
         arguments["batch_col"],
         tuple(candidate_ids),
+        seed,
+        expected_checkpoint_sha256,
+        expected_model_spec_digest,
+        tool_contract_version,
     )
 
 
@@ -80,10 +123,62 @@ def _mean_effects(
         adata.file.close()
 
 
+def _restore_gene_axis(output: Path, gene_axis: Sequence[str]) -> None:
+    """Restore the verified checkpoint axis when native STATE drops column names."""
+    import anndata as ad
+
+    expected = list(gene_axis)
+    if not expected or len(set(expected)) != len(expected):
+        raise ValueError("STATE public gene axis must be non-empty and unique")
+    matrix = ad.read_h5ad(output)
+    actual = matrix.var_names.tolist()
+    if actual == expected:
+        return
+    if len(actual) != len(expected) or actual != [str(i) for i in range(len(expected))]:
+        raise ValueError("STATE output gene axis does not match the verified checkpoint")
+    matrix.var_names = expected
+    matrix.write_h5ad(output)
+
+
+def _verify_baked_checkpoint(expected_checkpoint_sha256: str) -> None:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with open(_CHECKPOINT, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    if actual != expected_checkpoint_sha256:
+        raise RuntimeError(
+            "STATE baked checkpoint digest mismatch: "
+            f"expected {expected_checkpoint_sha256}, got {actual}"
+        )
+
+
 def run_state(request: Mapping[str, Any]) -> Mapping[str, Any]:
     """Run the one frozen STATE command and summarize effects inside the container."""
 
-    pert_col, control, celltype_col, batch_col, candidate_ids = _arguments(request)
+    (
+        pert_col,
+        control,
+        celltype_col,
+        batch_col,
+        candidate_ids,
+        seed,
+        expected_checkpoint_sha256,
+        expected_model_spec_digest,
+        tool_contract_version,
+    ) = _arguments(request)
+    _verify_baked_checkpoint(expected_checkpoint_sha256)
+    identity = verify_state_image_identity(
+        identity_path=_IDENTITY,
+        mapping_path=_PUBLIC_MAPPING,
+        model_dir=_MODEL_DIR,
+    )
+    if identity["model_spec_digest"] != expected_model_spec_digest:
+        raise RuntimeError("STATE request model spec does not match the baked image")
+    if identity["tool_contract_version"] != tool_contract_version:
+        raise RuntimeError("STATE request tool contract does not match the baked image")
     basal = _input_path(request, "basal")
     candidates = _input_path(request, "candidates")
     _OUTPUT.parent.mkdir(parents=True, exist_ok=True)
@@ -110,12 +205,20 @@ def run_state(request: Mapping[str, Any]) -> Mapping[str, Any]:
         "--output",
         str(_OUTPUT),
         "--seed",
-        "42",
+        str(seed),
         "--quiet",
     ]
     completed = subprocess.run(command, check=False, capture_output=True, text=False)
     if completed.returncode != 0:
         raise RuntimeError("STATE backend failed")
+    return _summarize_output(
+        pert_col, control, candidate_ids, expected_model_spec_digest, tool_contract_version
+    )
+
+
+def _summarize_output(pert_col, control, candidate_ids, model_spec_digest, contract):
+    mapping = json.loads(Path(_PUBLIC_MAPPING).read_text())
+    _restore_gene_axis(_OUTPUT, mapping["gene_axis"])
     effects = _mean_effects(
         output=_OUTPUT,
         pert_col=pert_col,
@@ -127,6 +230,8 @@ def run_state(request: Mapping[str, Any]) -> Mapping[str, Any]:
             "effects": effects,
             "effect_semantics": "mean absolute predicted change from control",
             "calibration": "uncalibrated",
+            "model_spec_digest": model_spec_digest,
+            "tool_contract_version": contract,
         },
         "outputs": [
             {

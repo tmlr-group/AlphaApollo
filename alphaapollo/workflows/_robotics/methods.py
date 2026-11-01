@@ -1,0 +1,986 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Validate and bind Robotics evaluation methods to shared execution resources."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from alphaapollo.common.execution.tools.robotics.perception import PerceptionCapabilities
+from alphaapollo.common.execution.tools.robotics.vla import MAX_ACTIONS_LIMIT
+from alphaapollo.reasoning.robotics.controller import (
+    InteractiveRoboticsEvaluationMethod,
+    RoboticsEvaluationMethod,
+)
+from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
+from alphaapollo.reasoning.robotics.methods.agentic import (
+    PERCEPTION_TOOL_IDS,
+    validate_evaluation_tool_ids,
+)
+from alphaapollo.workflows._resources import runtime as runtime_resources
+from alphaapollo.workflows._resources import verifier as verifier_resources
+from alphaapollo.workflows._robotics import providers
+from alphaapollo.workflows._robotics import verification as robotics_verification
+from alphaapollo.workflows._robotics.config import RoboticsRunConfig
+from alphaapollo.workflows._robotics.memory import build_robotics_episode_memory
+from alphaapollo.workflows.config import (
+    ConfigError,
+    MemoryConfig,
+    ResourceConfig,
+    RoleConfig,
+    StepConfig,
+    WorkflowConfig,
+    _closed_options,
+    _jsonable,
+    _non_empty_string,
+    _non_empty_string_value,
+    _positive_finite_number,
+    _positive_int,
+    _thaw_json,
+)
+from alphaapollo.workflows.records import Workflow
+
+_PI_CONFIGURED_DEFAULT_LABEL = "pi-configured-default"
+_PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
+
+
+@dataclass(frozen=True, slots=True)
+class _AgentCapabilities:
+    """Robot tool bindings shared by single-Agent and Workflow execution."""
+
+    tool_ids: tuple[str, ...]
+    perception: providers._PerceptionSpec | None
+    arm_names: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _AgentMethodSpec:
+    runtime_spec: runtime_resources._ResolvedRuntime
+    system_prompt: str
+    max_vla_actions: int
+    tool_timeout_s: int | float | None
+    capabilities: _AgentCapabilities
+    pi_configured_default: bool
+    vla_review: bool
+    # None preserves the omitted identity field; the runner uses upright.
+    image_frame: str | None
+
+    @property
+    def runtime(self) -> ResourceConfig:
+        return self.runtime_spec.resource
+
+    @property
+    def runtime_max_turns(self) -> int | None:
+        return None if self.runtime.type == "external" else self.runtime_spec.options["max_turns"]
+
+
+@dataclass(frozen=True, slots=True)
+class _WorkflowMethodSpec:
+    workflow: Workflow
+    runtimes: Mapping[str, runtime_resources._ResolvedRuntime]
+    runtime_tools: Mapping[str, tuple[str, ...]]
+    max_turns: int | None
+    max_vla_actions: int
+    tool_timeout_s: int | float | None
+    capabilities: _AgentCapabilities
+    single_agent: _AgentMethodSpec | None = None
+
+
+def _single_agent_workflow(
+    config: RoboticsRunConfig, spec: _AgentMethodSpec
+) -> _WorkflowMethodSpec:
+    """Normalize the supported Agent recipe into the shared one-node graph."""
+
+    assert config.driver is not None
+    runtime_name = config.driver.options["runtime"]
+    workflow = Workflow.from_config(
+        WorkflowConfig(
+            version=1,
+            name="robotics_agent",
+            roles=(
+                RoleConfig(
+                    id="agent",
+                    target=runtime_name,
+                    system_prompt=spec.system_prompt.strip(),
+                    tools=spec.capabilities.tool_ids,
+                    input_template="{problem}",
+                ),
+            ),
+            steps=(StepConfig(id="agent", kind="agent", role="agent", output=True),),
+            entry_step="agent",
+        )
+    )
+    return _WorkflowMethodSpec(
+        workflow=workflow,
+        runtimes={runtime_name: spec.runtime_spec},
+        runtime_tools={runtime_name: spec.capabilities.tool_ids},
+        max_turns=spec.runtime_max_turns,
+        max_vla_actions=spec.max_vla_actions,
+        tool_timeout_s=spec.tool_timeout_s,
+        capabilities=spec.capabilities,
+        single_agent=spec,
+    )
+
+
+def _resolve_agent_capabilities(
+    config: RoboticsRunConfig, tools: Sequence[str], *, where: str
+) -> _AgentCapabilities:
+    """Resolve robot capabilities after grants are known and before acquiring resources."""
+
+    assert config.driver is not None and config.evaluation_profile is not None
+    try:
+        granted = validate_evaluation_tool_ids(tools)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{where} is invalid: {exc}") from exc
+    benchmark = config.evaluation_profile.benchmark
+    if "control_body" in granted and benchmark != "robocasa":
+        raise ConfigError("control_body currently requires the RoboCasa mobile-body backend")
+    if config.deployment is None and config.policy is None:
+        if "vla_act" in granted:
+            raise ConfigError("granting vla_act requires deployment or policy")
+        if "max_vla_actions" in config.driver.options:
+            raise ConfigError("driver.options.max_vla_actions requires deployment or policy")
+    perception = config.driver.options.get("perception")
+    granted_perception = sorted(set(granted).intersection(PERCEPTION_TOOL_IDS))
+    if granted_perception and perception is None:
+        raise ConfigError(
+            f"{where} grants {granted_perception}, which requires driver.options.perception"
+        )
+    if perception is not None and not granted_perception:
+        raise ConfigError(
+            "driver.options.perception is configured but no perception tool is granted; "
+            f"add one of {sorted(PERCEPTION_TOOL_IDS)} to {where} or remove the provider"
+        )
+    perception_spec = (
+        providers._perception_spec(
+            perception,
+            where="driver.options.perception",
+            require_model=True,
+            default_capabilities=PerceptionCapabilities(point_prompts=False),
+        )
+        if perception is not None
+        else None
+    )
+    return _AgentCapabilities(
+        tool_ids=granted,
+        perception=perception_spec,
+        arm_names=("left", "right") if benchmark == "robodojo" else (),
+    )
+
+
+def _agent_limits(options: Mapping[str, Any]) -> tuple[int, int | float | None]:
+    maximum = _positive_int(options.get("max_vla_actions", 25), "driver.options.max_vla_actions")
+    if maximum > MAX_ACTIONS_LIMIT:
+        raise ConfigError(f"driver.options.max_vla_actions must be <= {MAX_ACTIONS_LIMIT}")
+    timeout = options.get("tool_timeout_s")
+    if timeout is not None:
+        _positive_finite_number(timeout, "driver.options.tool_timeout_s")
+    return maximum, timeout
+
+
+def _resolve_review_policy(
+    options: Mapping[str, Any], runtime: ResourceConfig, tools: Sequence[str]
+) -> tuple[dict[str, Any], ResourceConfig, bool]:
+    """Select the same explicit review contract for every planner model."""
+    resolved = _thaw_json(options)
+    if "gpt6_review" in resolved:
+        raise ConfigError(
+            "driver.options.gpt6_review was removed; use vla_review: true, "
+            "system_prompt and max_vla_actions=15; set reasoning effort on the runtime session"
+        )
+    enabled = resolved.pop("vla_review", False)
+    if type(enabled) is not bool:
+        raise ConfigError("driver.options.vla_review must be a boolean")
+    if not enabled:
+        return resolved, runtime, False
+    if set(tools) not in ({"control_arm", "vla_act"}, {"control_arm", "control_body", "vla_act"}):
+        raise ConfigError("VLA review grants control_arm and vla_act, optionally control_body")
+    if runtime.type == "external" and runtime.options.get("agent") not in {
+        "pi",
+        "codex_app_server",
+    }:
+        raise ConfigError("VLA review requires external pi or codex_app_server, or alphaapollo")
+    if resolved.get("max_vla_actions") != 15:
+        raise ConfigError("driver.options.vla_review requires max_vla_actions=15")
+    return resolved, runtime, True
+
+
+def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpec:
+    """Validate a single-Agent method before any evaluation resource is acquired."""
+
+    assert config.driver is not None
+    driver_options = _closed_options(
+        config.driver.options,
+        allowed={
+            "runtime",
+            "system_prompt",
+            "max_vla_actions",
+            "tool_timeout_s",
+            "perception",
+            "image_frame",
+            "gpt6_review",
+            "vla_review",
+        },
+        required={"runtime", "system_prompt"},
+        where="driver.options",
+    )
+    runtime_name = _non_empty_string_value(driver_options["runtime"], "driver.options.runtime")
+    _non_empty_string(driver_options["system_prompt"], "driver.options.system_prompt")
+    max_vla_actions, tool_timeout = _agent_limits(driver_options)
+
+    runtime = config.runtimes[runtime_name]
+    if runtime.type not in {"alphaapollo", "external"}:
+        raise ConfigError("robotics Agent runtime.type must be 'alphaapollo' or 'external'")
+    runtime_spec = runtime_resources._validate_runtime_resource(runtime_name, runtime)
+    tools = runtime_resources._configured_runtime_tools(runtime, where=f"runtime {runtime_name!r}")
+    capabilities = _resolve_agent_capabilities(
+        config, tools, where=f"runtime {runtime_name!r}.options.tools"
+    )
+    granted = capabilities.tool_ids
+    driver_options, runtime, vla_review = _resolve_review_policy(driver_options, runtime, granted)
+    if vla_review:
+        max_vla_actions = driver_options["max_vla_actions"]
+    if vla_review and not 1 <= config.evaluation_profile.prediction_horizon <= 50:
+        raise ConfigError("VLA review requires evaluation_profile.prediction_horizon in 1..50")
+    runtime_options = _thaw_json(runtime.options)
+    if vla_review and config.memory is not None:
+        raise ConfigError(
+            "VLA review uses only current-episode history; remove cross-episode memory"
+        )
+    image_frame = driver_options.get("image_frame", "upright")
+    if image_frame not in {"upright", "libero_policy"}:
+        raise ConfigError("driver.options.image_frame must be 'upright' or 'libero_policy'")
+    if image_frame == "libero_policy" and config.evaluation_profile.benchmark not in {
+        "libero",
+        "liberopro",
+    }:
+        raise ConfigError("libero_policy feedback requires LIBERO or LIBERO-Pro")
+    if image_frame == "libero_policy" and set(granted) - {
+        "control_arm",
+        "vla_act",
+        "view_env_state",
+        "finish",
+    }:
+        raise ConfigError("pixel-based tools require image_frame='upright'")
+    configured_default = (
+        runtime.type == "external"
+        and runtime_resources._uses_pi_configured_default(runtime_options)
+    )
+    runtime_spec = runtime_resources._bind_runtime_tools(
+        runtime_name, runtime_spec, granted, environment_backed=True
+    )
+    spec = _AgentMethodSpec(
+        runtime_spec=runtime_spec,
+        system_prompt=driver_options["system_prompt"],
+        max_vla_actions=max_vla_actions,
+        tool_timeout_s=tool_timeout,
+        capabilities=capabilities,
+        pi_configured_default=configured_default,
+        vla_review=vla_review,
+        image_frame=driver_options.get("image_frame"),
+    )
+    if runtime.type == "external":
+        if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
+            raise ConfigError(
+                "configured-default Pi robotics requires session.configured_default=true"
+            )
+        if not configured_default:
+            if runtime_options["agent"] not in {"codex", "codex_app_server", "pi"}:
+                raise ConfigError(
+                    "external robotics requires agent 'codex', 'codex_app_server' or 'pi'"
+                )
+            if config.execution.scope != "diagnostic":
+                raise ConfigError("external robotics runs are diagnostic-only")
+            assert runtime_spec.session_options is not None
+            if runtime_spec.session_options.get("model") is None:
+                raise ConfigError(
+                    "external robotics requires an explicit model; "
+                    "configured-default selection is supported only for Pi"
+                )
+            session = runtime_options.get("session", {})
+            if runtime_options["agent"] == "pi" and not session.get("provider"):
+                raise ConfigError("external Pi robotics requires session.provider")
+            return spec
+        if config.execution.scope != "diagnostic":
+            raise ConfigError("configured-default Pi robotics runs are diagnostic-only")
+        if runtime_options["agent"] != "pi":
+            raise ConfigError("external robotics evaluation currently requires agent 'pi'")
+        if not runtime_resources._uses_pi_configured_default(runtime_options):
+            raise ConfigError(
+                "external Pi robotics currently requires session.configured_default=true"
+            )
+        if runtime_options["model"] != _PI_CONFIGURED_DEFAULT_LABEL:
+            raise ConfigError(
+                "configured-default Pi robotics requires model 'pi-configured-default'"
+            )
+        if runtime_options.get("concurrency", 1) != 1:
+            raise ConfigError("configured-default Pi robotics runtime concurrency must be 1")
+        if runtime_options.get("workspace_root") is not None:
+            raise ConfigError("configured-default Pi robotics cannot set a custom workspace_root")
+        if runtime_options.get("keep_workspaces", False):
+            raise ConfigError("configured-default Pi robotics cannot keep task workspaces")
+        if runtime_options.get("reuse_workspace", False):
+            raise ConfigError("configured-default Pi robotics cannot reuse task workspaces")
+        if granted != _PI_CONFIGURED_DEFAULT_TOOLS:
+            raise ConfigError(
+                "configured-default Pi robotics requires exactly the tools ['vla_act', 'finish']"
+            )
+        if config.memory is not None:
+            raise ConfigError("configured-default Pi robotics cannot configure Agent memory")
+        coverage = config.execution.coverage
+        assert coverage is not None
+        if (
+            not isinstance(coverage.tasks, tuple)
+            or len(coverage.tasks) != 1
+            or not isinstance(coverage.rollouts, tuple)
+            or len(coverage.rollouts) != 1
+        ):
+            raise ConfigError(
+                "configured-default Pi robotics requires exactly one task and one rollout"
+            )
+        session = _closed_options(
+            runtime_options.get("session", {}),
+            allowed={"configured_default", "image_history_messages", "timeout_s"},
+            required={"configured_default", "image_history_messages", "timeout_s"},
+            where=f"runtime {runtime_name!r}.options.session",
+        )
+        if session["configured_default"] is not True:
+            raise ConfigError(
+                "configured-default Pi robotics requires session.configured_default=true"
+            )
+        _positive_finite_number(
+            session["timeout_s"],
+            f"runtime {runtime_name!r}.options.session.timeout_s",
+        )
+        _positive_int(
+            session["image_history_messages"],
+            f"runtime {runtime_name!r}.options.session.image_history_messages",
+        )
+        if session["image_history_messages"] != 2:
+            raise ConfigError(
+                "configured-default Pi robotics requires session.image_history_messages=2"
+            )
+        return spec
+    sampling = runtime_options.get("sampling", {})
+    if isinstance(sampling, Mapping) and sampling.get("provider_options"):
+        raise ConfigError(
+            "robotics Agent runtime sampling.provider_options must be empty so the resolved "
+            "method identity cannot omit provider-specific result-affecting fields"
+        )
+
+    return spec
+
+
+def _validate_robotics_workflow_options(
+    config: RoboticsRunConfig,
+    verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
+    *,
+    runtime_specs: Mapping[str, runtime_resources._ResolvedRuntime] | None = None,
+) -> _WorkflowMethodSpec:
+    """Validate the capabilities the shared graph can use in one live episode."""
+
+    assert config.workflow is not None and config.driver is not None
+    options = _closed_options(
+        config.driver.options,
+        allowed={"max_turns", "max_vla_actions", "tool_timeout_s", "perception"},
+        required={"max_turns"},
+        where="driver.options",
+    )
+    _positive_int(options["max_turns"], "driver.options.max_turns")
+    maximum, tool_timeout = _agent_limits(options)
+    if runtime_specs is None:
+        runtime_specs = {
+            name: runtime_resources._bind_runtime_tools(
+                name,
+                runtime_resources._validate_runtime_resource(name, runtime),
+                runtime_resources._runtime_tool_ids(config, verifier_specs, name),
+                environment_backed=True,
+            )
+            for name, runtime in config.runtimes.items()
+        }
+    for runtime in config.runtimes.values():
+        if runtime.type == "external" and config.execution.scope != "diagnostic":
+            raise ConfigError(
+                "external robotics runs are diagnostic-only: the external agent owns "
+                "model selection and sampling"
+            )
+    effective = Workflow.from_config(
+        runtime_resources._effective_workflow_config(config, verifier_specs)
+    )
+    tools = {
+        tool for step in effective.config.steps for tool in effective.get_role(step.role).tools
+    }
+    capabilities = _resolve_agent_capabilities(
+        config, sorted(tools), where="Robotics Workflow tool grants"
+    )
+    return _WorkflowMethodSpec(
+        workflow=effective,
+        runtimes=runtime_specs,
+        runtime_tools={
+            name: runtime_resources._runtime_tool_ids(config, verifier_specs, name)
+            for name in runtime_resources._needed_runtime_keys(config, verifier_specs)
+        },
+        max_turns=options["max_turns"],
+        max_vla_actions=maximum,
+        tool_timeout_s=tool_timeout,
+        capabilities=capabilities,
+    )
+
+
+def _fake_evaluation_method_spec(resource: ResourceConfig) -> tuple[str, object]:
+    """Parse and validate the fake method once at the composition boundary."""
+
+    from alphaapollo.common.execution.robotics import RobotAction
+    from alphaapollo.reasoning.robotics import DriverDecision
+
+    options = _closed_options(
+        _thaw_json(resource.options),
+        allowed={"actions", "stop_reason", "usage", "identity"},
+        required={"identity"},
+        where="driver.options",
+    )
+    identity = _non_empty_string_value(options["identity"], "driver.options.identity")
+    raw_actions = options.get("actions", ())
+    if isinstance(raw_actions, (str, bytes)) or not isinstance(raw_actions, Sequence):
+        raise ConfigError("driver.options.actions must be a sequence")
+    try:
+        actions = tuple(
+            RobotAction(
+                kind=_non_empty_string_value(
+                    item.get("kind"), f"driver.options.actions[{index}].kind"
+                ),
+                arguments=item.get("arguments", {}),
+                provenance=item.get("provenance", {"provider": "fake-driver"}),
+            )
+            for index, item in enumerate(raw_actions)
+            if isinstance(item, Mapping)
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"invalid driver.options.actions: {exc}") from exc
+    if len(actions) != len(raw_actions):
+        raise ConfigError("driver.options.actions entries must be mappings")
+    try:
+        decision = DriverDecision(
+            actions=actions,
+            stop_reason=options.get("stop_reason"),
+            usage=options.get("usage", {}),
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"invalid driver.options: {exc}") from exc
+    return identity, decision
+
+
+class _FakeEvaluationMethod:
+    def __init__(self, decision: object) -> None:
+        self._decision = decision
+
+    def decide(self, _request: object) -> object:
+        return self._decision
+
+    def close(self) -> None:
+        return None
+
+
+def _build_fake_evaluation_method(
+    resource: ResourceConfig,
+) -> tuple[RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod, Mapping[str, Any]]:
+    fixture_identity, decision = _fake_evaluation_method_spec(resource)
+    evaluation_method = _FakeEvaluationMethod(decision)
+    decision_identity = {
+        "actions": [action.to_dict() for action in decision.actions],
+        "stop_reason": (None if decision.stop_reason is None else decision.stop_reason.value),
+        "usage": dict(decision.usage),
+    }
+    return evaluation_method, {
+        "driver": "fake",
+        "fixture": fixture_identity,
+        "decision_sha256": hashlib.sha256(
+            json.dumps(
+                decision_identity,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest(),
+    }
+
+
+def _probe_agent_runtime(spec: _AgentMethodSpec | None) -> tuple[bool, str | None]:
+    """Resolve configured Pi identity before policy or simulator acquisition."""
+
+    pi_configured_default = False
+    pi_runner_version: str | None = None
+    if spec is not None and spec.pi_configured_default:
+        from alphaapollo.reasoning.runtime.external.agents.pi import (
+            probe_pi_cli_version,
+            probe_pi_configured_default,
+        )
+
+        pi_configured_default = True
+        try:
+            pi_runner_version = probe_pi_cli_version()
+            validate_location_free_identity(
+                pi_runner_version,
+                path="$.method.generation_backend.runner_version",
+            )
+            default_identity = probe_pi_configured_default()
+            if default_identity.provider == "openai-codex":
+                raise ValueError("Pi's configured default provider cannot be openai-codex")
+        except (RuntimeError, ValueError) as exc:
+            raise ConfigError(
+                "external Pi robotics could not validate Pi's configured default"
+            ) from exc
+    return pi_configured_default, pi_runner_version
+
+
+def _build_evaluation_method(
+    config: RoboticsRunConfig,
+    *,
+    method_spec: _WorkflowMethodSpec | None,
+    root: Path | None,
+    workflow_replica_index: int | None,
+    verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
+    adapter: Any,
+    load_artifact: Callable[..., bytes],
+    owned: list[object],
+    pi_configured_default: bool,
+    pi_runner_version: str | None,
+) -> tuple[RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod, Mapping[str, Any]]:
+    """Assemble a method using already validated configuration and live policy."""
+
+    assert config.driver is not None
+    if config.driver.type == "direct":
+        from alphaapollo.reasoning.robotics import DirectEvaluationMethod
+
+        return DirectEvaluationMethod(adapter), {"driver": "direct"}
+    assert isinstance(method_spec, _WorkflowMethodSpec)
+    return _build_robotics_workflow_method(
+        config,
+        spec=method_spec,
+        root=root,
+        workflow_replica_index=workflow_replica_index,
+        verifier_specs=verifier_specs,
+        adapter=adapter,
+        load_artifact=load_artifact,
+        owned=owned,
+        pi_configured_default=pi_configured_default,
+        pi_runner_version=pi_runner_version,
+    )
+
+
+def _agent_method_identity(
+    config: RoboticsRunConfig,
+    *,
+    spec: _AgentMethodSpec,
+    pi_configured_default: bool,
+    pi_runner_version: str | None,
+) -> Mapping[str, Any]:
+    """Record method-affecting options without deployment locations or credentials."""
+
+    runtime_resource = spec.runtime
+    runtime_options = _thaw_json(spec.runtime_spec.options)
+    raw_runtime_options = _thaw_json(runtime_resource.options)
+    raw_session = raw_runtime_options.get("session", {})
+    sampling = runtime_options.get("sampling", {})
+    if pi_configured_default:
+        if pi_runner_version is None:
+            raise RuntimeError("external Pi runner version was not resolved")
+        session = _thaw_json(spec.runtime_spec.session_options)
+        generation_identity: dict[str, Any] = {
+            "type": "external",
+            "agent": "pi",
+            "runner": "pi",
+            "runner_version": pi_runner_version,
+            "identity_verified": False,
+            "model_selection": "pi_configured_default",
+            "requested_model_label": runtime_options["model"],
+            "config": {
+                "session_timeout_s": session["timeout_s"],
+                "post_termination_grace_s": runtime_options["post_termination_grace_s"],
+                "reasoning": "provider_default",
+            },
+        }
+        image_history_messages = session["image_history_messages"]
+        sampling_identity = {
+            "temperature": None,
+            "max_tokens": None,
+            "top_p": None,
+            "seed": None,
+            "tool_choice": None,
+            "reasoning": "provider_default",
+        }
+    elif runtime_resource.type == "external":
+        session = _thaw_json(spec.runtime_spec.session_options)
+        generation_identity = {
+            "type": "external",
+            "agent": runtime_options["agent"],
+            "model": session["model"],
+            "provider": session.get("provider"),
+            "identity_verified": False,
+            "model_selection": "explicit",
+            "config": {
+                "session_timeout_s": session["timeout_s"],
+                "post_termination_grace_s": runtime_options["post_termination_grace_s"],
+                "thinking": session.get("thinking"),
+                "sandbox": session["sandbox"] if runtime_options["agent"] == "codex" else None,
+                "session_config_sha256": hashlib.sha256(
+                    json.dumps(raw_session, sort_keys=True, separators=(",", ":")).encode()
+                ).hexdigest(),
+            },
+        }
+        image_history_messages = session.get("image_history_messages")
+        sampling_identity = {
+            "temperature": None,
+            "max_tokens": None,
+            "top_p": None,
+            "seed": None,
+            "tool_choice": None,
+            "reasoning": raw_session.get("thinking", "provider_default"),
+        }
+        if runtime_options["agent"] == "codex_app_server":
+            generation_identity["config"].update(
+                sandbox=session["sandbox"],
+                reasoning_effort=session["reasoning_effort"],
+                max_continuations=session["max_continuations"],
+                network_retries=session["network_retries"],
+                prompt_role="developer",
+                observation_history="episode_files_v1",
+            )
+            sampling_identity["reasoning"] = session["reasoning_effort"]
+    else:
+        generation_backend = spec.runtime_spec.backend
+        assert generation_backend is not None
+        generation_options = generation_backend.options
+        if generation_backend.type == "openai_compatible":
+            generation_identity = {
+                "type": "openai_compatible",
+                "model": runtime_options["model"],
+                "identity_verified": False,
+                "config": {
+                    "max_retries": generation_options["max_retries"],
+                    "timeout": generation_options["timeout"],
+                    "return_token_ids": generation_options["return_token_ids"],
+                },
+            }
+        elif generation_backend.type == "codex_subscription":
+            generation_identity = {
+                "type": "codex_subscription",
+                "model": runtime_options["model"],
+                "identity_verified": False,
+                "config": {
+                    "timeout_s": generation_options["timeout_s"],
+                    "max_retries": generation_options["max_retries"],
+                    "max_concurrency": generation_options["max_concurrency"],
+                    "reasoning_effort": generation_options["reasoning_effort"],
+                },
+            }
+        elif generation_backend.type == "fake":
+            generation_identity = {
+                "type": "fake",
+                "model": runtime_options["model"],
+                "identity_verified": True,
+                "config": {
+                    "fixture_sha256": hashlib.sha256(
+                        json.dumps(
+                            raw_runtime_options["backend"].get("options", {}),
+                            sort_keys=True,
+                            separators=(",", ":"),
+                        ).encode("utf-8")
+                    ).hexdigest(),
+                },
+            }
+        else:
+            raise ConfigError(
+                "robotics method identity does not support generation backend "
+                f"{generation_backend.type!r}"
+            )
+        image_history_messages = runtime_options.get("image_history_messages")
+        sampling_identity = {
+            "temperature": sampling["temperature"],
+            "max_tokens": sampling["max_tokens"],
+            "top_p": sampling["top_p"],
+            "seed": sampling["seed"],
+            "tool_choice": sampling["tool_choice"],
+        }
+    if runtime_resource.type == "external":
+        # Top-level Runtime behavior is not covered by the raw session digest.
+        # Keep workspace locations and retention policy out of method identity.
+        generation_identity["config"].update(
+            concurrency=runtime_options["concurrency"],
+            reuse_workspace=runtime_options["reuse_workspace"],
+            reuse_session=runtime_options["reuse_session"],
+            environment_mode=runtime_options["environment_mode"],
+            tool_result_feedback=runtime_options["tool_result_feedback"],
+        )
+    method_identity = {
+        "driver": "agent",
+        "runtime_type": runtime_resource.type,
+        "model": runtime_options["model"],
+        "system_prompt_digest": hashlib.sha256(spec.system_prompt.encode("utf-8")).hexdigest(),
+        "tools": list(spec.capabilities.tool_ids),
+        "max_turns": spec.runtime_max_turns,
+        "max_vla_actions": spec.max_vla_actions,
+        "tool_timeout_s": spec.tool_timeout_s,
+        "image_history_messages": image_history_messages,
+        "sampling": sampling_identity,
+        "generation_backend": generation_identity,
+    }
+    if spec.vla_review:
+        method_identity["control_protocol"] = {
+            "name": "gpt6_vla_review_v1",
+            "candidate_horizon": config.evaluation_profile.prediction_horizon,
+            "max_vla_steps": 15,
+            "max_correction_steps": 5,
+            "candidate_reuse": False,
+            "preview": (
+                "controller_targets_or_mobile_commands"
+                if config.evaluation_profile.benchmark == "robocasa"
+                else "controller_targets"
+            ),
+        }
+    if config.deployment is None and config.policy is None:
+        method_identity["max_vla_actions"] = None
+        if "control_arm" in spec.capabilities.tool_ids:
+            method_identity["policy_mode"] = "gpt_direct"
+    if spec.image_frame is not None:
+        method_identity["image_frame"] = spec.image_frame
+    if pi_configured_default:
+        method_identity.update(
+            agent="pi",
+            runner="pi",
+            model_selection="pi_configured_default",
+            requested_model_label=runtime_options["model"],
+            identity_verified=False,
+            session_timeout_s=session["timeout_s"],
+        )
+    # Memory changes what the model is shown, so two runs differing only
+    # in it are not the same method. The key is added only when memory
+    # is configured: before this route could reach memory at all, the
+    # absent representation was no key, and every memory-off identity
+    # has to keep it.
+    # Perception changes what the model can see, so two runs differing
+    # only in which service answered are not the same method. Recorded
+    # location- and credential-free: the endpoint says where the run
+    # happened, not what it was.
+    perception = spec.capabilities.perception
+    perception_identity = perception.identity() if perception is not None else None
+    if perception_identity is not None:
+        method_identity["perception"] = perception_identity
+    memory_identity = _robotics_memory_identity(config.memory)
+    if memory_identity is not None:
+        method_identity["memory"] = memory_identity
+    return method_identity
+
+
+def _build_robotics_workflow_method(
+    config: RoboticsRunConfig,
+    *,
+    spec: _WorkflowMethodSpec,
+    root: Path | None = None,
+    workflow_replica_index: int | None = None,
+    verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
+    adapter: Any,
+    load_artifact: Callable[..., bytes],
+    owned: list[object],
+    pi_configured_default: bool = False,
+    pi_runner_version: str | None = None,
+) -> tuple[RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod, Mapping[str, Any]]:
+    """Compose configured roles around one shared, controller-owned episode."""
+
+    from alphaapollo.reasoning.robotics.methods.agentic import (
+        AgentEpisodeSession,
+        WorkflowEpisodeSession,
+    )
+    from alphaapollo.workflows._robotics.workflow import RoboticsWorkflowMethod
+
+    assert config.driver is not None
+    profile = config.evaluation_profile
+    assert profile is not None
+    workflow = spec.workflow
+    capabilities = spec.capabilities
+    tool_ids = capabilities.tool_ids
+    perception = capabilities.perception
+    perception_provider = perception.build() if perception is not None else None
+    if perception_provider is not None:
+        owned.append(perception_provider)
+    single_agent = spec.single_agent
+    session_type = AgentEpisodeSession if single_agent is not None else WorkflowEpisodeSession
+    session = session_type(
+        adapter=adapter,
+        load_artifact=load_artifact,
+        # Stage prompts are authored only by Workflow roles. This root prompt
+        # is retained only in the aggregate task/evidence projection.
+        system_prompt=(
+            single_agent.system_prompt if single_agent is not None else "Robotics Workflow episode"
+        ),
+        image_frame=(single_agent.image_frame or "upright") if single_agent else "upright",
+        vla_review=single_agent.vla_review if single_agent else False,
+        prediction_horizon=profile.prediction_horizon,
+        replan_steps=profile.replan_steps,
+        max_vla_actions=spec.max_vla_actions,
+        tool_timeout_s=spec.tool_timeout_s,
+        runtime_max_turns=spec.max_turns,
+        quarantine=None if adapter is None else adapter.quarantine,
+        memory=build_robotics_episode_memory(config, root=root),
+        tool_ids=tool_ids,
+        perception_provider=perception_provider,
+        perception_capabilities=(None if perception is None else perception.capabilities),
+        perception_provider_identity=(None if perception is None else perception.identity()),
+        arm_names=capabilities.arm_names,
+    )
+    specs = {spec.tool_id: spec for spec in session.tool_specs()}
+    runtimes: dict[str, Any] = {}
+    formats = verifier_resources._fake_verifier_formats(verifier_specs)
+    runtime_identities: dict[str, Any] = {}
+    for name, selected in sorted(spec.runtime_tools.items()):
+        runtime, backend = runtime_resources._build_runtime(
+            spec.runtimes[name],
+            environment_factory=session.environment_factory,
+            verifier_formats=formats.get(name, {}),
+            tools=tuple(specs[tool].to_openai_tool() for tool in selected),
+        )
+        owned.extend((backend, runtime))
+        runtimes[name] = runtime
+        runtime_config = _thaw_json(config.runtimes[name].options)
+        external = config.runtimes[name].type == "external"
+        if not external:
+            generation = runtime_config["backend"]
+            public_options = dict(generation.get("options", {}))
+            for location in ("api_key", "base_url"):
+                public_options.pop(location, None)
+            runtime_config["backend"]["options"] = public_options
+        runtime_identities[name] = {
+            "type": config.runtimes[name].type,
+            "model": runtime_config["model"],
+            "identity_verified": not external and generation["type"] == "fake",
+            "config_sha256": _robotics_workflow_digest(runtime_config),
+            "tools": list(selected),
+            "max_turns": None if external else spec.runtimes[name].options["max_turns"],
+        }
+        if external:
+            session_options = spec.runtimes[name].session_options
+            assert session_options is not None
+            runtime_identities[name].update(
+                agent=runtime_config["agent"],
+                sampling_controlled_by="external_agent",
+                session_timeout_s=session_options.get("timeout_s"),
+                post_termination_grace_s=spec.runtimes[name].options["post_termination_grace_s"],
+            )
+    workflow_method = RoboticsWorkflowMethod(
+        workflow,
+        session,
+        runtimes,
+        branch_index=workflow_replica_index,
+        single_agent=single_agent is not None,
+    )
+    verifiers: dict[str, object] = {}
+    for name, verifier_spec in verifier_specs.items():
+        if verifier_spec is not None:
+            effective_role = workflow.get_role(verifier_spec.role.id)
+            verifier_spec = replace(
+                verifier_spec, config=replace(verifier_spec.config, tools=effective_role.tools)
+            )
+        resource = config.verifiers[name]
+        verifier, dependencies = verifier_resources._build_verifier(
+            robotics_verification.agent_resource(resource), verifier_spec, workflow_method.runtimes
+        )
+        owned.extend((*dependencies, verifier))
+        if resource.options.get("stop_review", False):
+            from alphaapollo.reasoning.robotics.verification import RoboticsStopVerifier
+
+            verifier = RoboticsStopVerifier(verifier, read_state=session.stop_review_state)
+        verifiers[name] = verifier
+    workflow_method.bind_verifiers(verifiers)
+    if single_agent is not None:
+        method_identity = dict(
+            _agent_method_identity(
+                config,
+                spec=single_agent,
+                pi_configured_default=pi_configured_default,
+                pi_runner_version=pi_runner_version,
+            )
+        )
+        method_identity.update(
+            orchestration="workflow",
+            workflow={
+                "name": workflow.name,
+                "config_sha256": _robotics_workflow_digest(_jsonable(workflow.config)),
+            },
+            turn_budget_unit="agent_turns",
+        )
+        return workflow_method, method_identity
+    method_identity: dict[str, Any] = {
+        "driver": "agent",
+        "orchestration": "workflow",
+        "workflow": {
+            "name": workflow.name,
+            "config_sha256": _robotics_workflow_digest(_jsonable(workflow.config)),
+        },
+        "runtimes": runtime_identities,
+        "verifiers_sha256": _robotics_workflow_digest(_jsonable(config.verifiers)),
+        "max_turns": spec.max_turns,
+        "turn_budget_unit": "environment_turns",
+        "max_vla_actions": spec.max_vla_actions,
+        "tool_timeout_s": spec.tool_timeout_s,
+        "tools": list(tool_ids),
+    }
+    perception_identity = perception.identity() if perception is not None else None
+    if perception_identity is not None:
+        method_identity["perception"] = perception_identity
+    memory_identity = _robotics_memory_identity(config.memory)
+    if memory_identity is not None:
+        method_identity["memory"] = memory_identity
+    if workflow_replica_index is not None:
+        method_identity["ensemble_replica_index"] = workflow_replica_index
+    return workflow_method, method_identity
+
+
+def _robotics_workflow_digest(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _robotics_memory_identity(memory: object) -> dict[str, Any] | None:
+    """Return the behavior-relevant memory identity for the run manifest.
+
+    ``None`` when memory is absent, so a memory-off method identity carries no
+    memory key at all. Persistent backend configuration is reduced to a digest:
+    it holds credentials and machine-local paths, and the manifest is published
+    evidence, but two different stores are still two different identities.
+    """
+
+    if memory is None:
+        return None
+    if not isinstance(memory, MemoryConfig):
+        raise ConfigError("run.memory must be a MemoryConfig")
+    identity: dict[str, Any] = {
+        "outcome_projection": "controller_v1",
+        "adapter": memory.adapter,
+        "mode": memory.mode,
+        "profile": memory.profile,
+        "top_k": memory.top_k,
+        "cross_run": memory.cross_run,
+        "persistent_backend": memory.persistent_backend,
+    }
+    if memory.persistent_config is not None:
+        identity["persistent_config_digest"] = hashlib.sha256(
+            json.dumps(_jsonable(memory.persistent_config), sort_keys=True).encode("utf-8")
+        ).hexdigest()
+    return identity

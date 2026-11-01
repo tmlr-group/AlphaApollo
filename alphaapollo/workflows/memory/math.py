@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.environment.base import EnvironmentTransition
+from alphaapollo.common.environment.circle_packing import DEFAULT_TIMEOUT_SECONDS
 from alphaapollo.common.generation import (
     GenerationRequest,
     GenerationResponse,
@@ -285,6 +286,7 @@ class MathMemorySession(WorkflowMemorySession):
         journal_path: Path,
         environment_factory: Callable[[AgentTask], object],
         runtime: object,
+        evaluator_timeout_s: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
         settings = _validated_math_memory_settings(config, workflow_name=workflow_name)
         self.search_name = settings.search_name
@@ -321,10 +323,12 @@ class MathMemorySession(WorkflowMemorySession):
         ).hexdigest()
         self._environment_factory = environment_factory
         self._runtime = runtime
+        self._evaluator_timeout_s = evaluator_timeout_s
         self._prompt_builder = _load_skydiscover_prompt_builder(
             self.search_name,
             self.database_options,
             num_context_programs=self.num_context_programs,
+            evaluator_timeout_s=self._evaluator_timeout_s,
         )
         self._states: dict[tuple[str, int], _SearchState] = {}
         self._search_lock = threading.RLock()
@@ -1546,7 +1550,7 @@ class MathMemorySession(WorkflowMemorySession):
             system_message=_CIRCLE_PACKING_SYSTEM_PROMPT,
             evaluator_code=_circle_packing_evaluator_code(),
             num_paradigms=num_paradigms(),
-            eval_timeout=600,
+            eval_timeout=self._evaluator_timeout_s,
             language="python",
             objective_names=list(self.database_options.get("pareto_objectives", [])),
             higher_is_better=dict(self.database_options.get("higher_is_better", {})),
@@ -1675,6 +1679,12 @@ def _validated_math_memory_settings(
 ) -> _MathMemorySettings:
     if config.adapter != "math":
         raise ValueError("MathMemory requires memory.adapter='math'")
+    if config.cross_run:
+        raise ValueError(
+            "MathMemory does not support memory.cross_run=true; set memory.cross_run=false. "
+            "Same-run checkpoints, resume, persistent evidence writes, and scratchpads "
+            "remain supported."
+        )
     search_name = math_search_name(workflow_name)
     options = _validated_options(config.options)
     database_options = options["database"]
@@ -1806,6 +1816,7 @@ def _load_skydiscover_prompt_builder(
     options: Mapping[str, object],
     *,
     num_context_programs: int,
+    evaluator_timeout_s: float,
 ) -> object:
     try:
         from skydiscover.config import Config
@@ -1826,7 +1837,7 @@ def _load_skydiscover_prompt_builder(
                 "num_context_programs": num_context_programs,
                 "database": dict(options),
             },
-            "evaluator": {"timeout": 600},
+            "evaluator": {"timeout": evaluator_timeout_s},
         }
     )
     builder_type = AdaEvolveContextBuilder if search_name == "adaevolve" else DefaultContextBuilder
@@ -1840,7 +1851,18 @@ def _load_ada_paradigm_generator() -> type:
         raise RuntimeError(
             "AdaEvolve paradigm generation requires the pinned SkyDiscover extra"
         ) from exc
-    return ParadigmGenerator
+
+    class EvaluatorTimeoutParadigmGenerator(ParadigmGenerator):
+        def _build_techniques_section(self) -> str:
+            # SkyDiscover dc10ece emits this token from a non-f-string. Repair
+            # only its owned guidance, preserving tokens in candidate code/history.
+            return (
+                super()
+                ._build_techniques_section()
+                .replace("{self.eval_timeout}", f"{self.eval_timeout:g}")
+            )
+
+    return EvaluatorTimeoutParadigmGenerator
 
 
 def _circle_packing_evaluator_code() -> str:

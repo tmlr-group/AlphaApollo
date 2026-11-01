@@ -1,0 +1,432 @@
+{
+  "$defs": {
+    "AnalysisToolConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "pattern": "^.+@sha256:[a-f0-9]{64}$",
+          "title": "Image",
+          "type": "string"
+        },
+        "candidate_column": {
+          "minLength": 1,
+          "title": "Candidate Column",
+          "type": "string"
+        },
+        "cell_context_column": {
+          "minLength": 1,
+          "title": "Cell Context Column",
+          "type": "string"
+        },
+        "control_label": {
+          "minLength": 1,
+          "title": "Control Label",
+          "type": "string"
+        },
+        "pathway_profile": {
+          "additionalProperties": true,
+          "title": "Pathway Profile",
+          "type": "object"
+        },
+        "max_result_bytes": {
+          "default": 1048576,
+          "exclusiveMinimum": 0,
+          "title": "Max Result Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "image",
+        "candidate_column",
+        "cell_context_column",
+        "control_label",
+        "pathway_profile"
+      ],
+      "title": "AnalysisToolConfig",
+      "type": "object"
+    },
+    "DatabaseRetrievalConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "cache_dir": {
+          "minLength": 1,
+          "title": "Cache Dir",
+          "type": "string"
+        },
+        "mode": {
+          "default": "live",
+          "enum": [
+            "live",
+            "replay"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "species": {
+          "default": 9606,
+          "exclusiveMinimum": 0,
+          "title": "Species",
+          "type": "integer"
+        },
+        "probe_candidate": {
+          "default": "TP53",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+          "title": "Probe Candidate",
+          "type": "string"
+        },
+        "timeout_s": {
+          "default": 10.0,
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "title": "Timeout S",
+          "type": "number"
+        },
+        "max_attempts": {
+          "default": 3,
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Max Attempts",
+          "type": "integer"
+        },
+        "cache_ttl_s": {
+          "default": 86400.0,
+          "exclusiveMinimum": 0,
+          "title": "Cache Ttl S",
+          "type": "number"
+        },
+        "max_retry_delay_s": {
+          "default": 30.0,
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "title": "Max Retry Delay S",
+          "type": "number"
+        },
+        "sources": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DatabaseSourceConfig"
+          },
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": [
+              "pubmed",
+              "opentargets",
+              "string",
+              "uniprot",
+              "reactome",
+              "go",
+              "hpa",
+              "kegg"
+            ]
+          },
+          "title": "Sources",
+          "type": "object"
+        }
+      },
+      "required": [
+        "cache_dir",
+        "sources"
+      ],
+      "title": "DatabaseRetrievalConfig",
+      "type": "object"
+    },
+    "DatabaseSourceConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "requests_per_second": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "title": "Requests Per Second",
+          "type": "number"
+        },
+        "api_key_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Api Key Env"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "enum": [
+                "academic",
+                "licensed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Usage"
+        },
+        "license_accepted": {
+          "default": false,
+          "title": "License Accepted",
+          "type": "boolean"
+        },
+        "license_reference": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "License Reference"
+        }
+      },
+      "title": "DatabaseSourceConfig",
+      "type": "object"
+    },
+    "Planner": {
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "reasoning_effort": {
+          "default": "medium",
+          "enum": [
+            "medium",
+            "high"
+          ],
+          "title": "Reasoning Effort",
+          "type": "string"
+        },
+        "provider_identity": {
+          "minLength": 1,
+          "title": "Provider Identity",
+          "type": "string"
+        },
+        "max_total_tokens": {
+          "exclusiveMinimum": 0,
+          "title": "Max Total Tokens",
+          "type": "integer"
+        },
+        "max_request_tokens": {
+          "exclusiveMinimum": 0,
+          "title": "Max Request Tokens",
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 600,
+          "maximum": 1800,
+          "minimum": 1,
+          "title": "Timeout S",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model",
+        "provider_identity",
+        "max_total_tokens",
+        "max_request_tokens"
+      ],
+      "title": "Planner",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "repeat_to_rng_group": {
+      "items": {
+        "type": "integer"
+      },
+      "title": "Repeat To Rng Group",
+      "type": "array"
+    },
+    "max_tool_attempts": {
+      "default": 20,
+      "maximum": 20,
+      "minimum": 3,
+      "title": "Max Tool Attempts",
+      "type": "integer"
+    },
+    "mapper_atol": {
+      "default": 1e-12,
+      "exclusiveMinimum": 0,
+      "maximum": 1e-10,
+      "title": "Mapper Atol",
+      "type": "number"
+    },
+    "bootstrap_seed": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Bootstrap Seed",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "protocol": {
+      "const": "minicell_allocation_v1",
+      "default": "minicell_allocation_v1",
+      "title": "Protocol",
+      "type": "string"
+    },
+    "mode": {
+      "const": "purchased_block_replay",
+      "default": "purchased_block_replay",
+      "title": "Mode",
+      "type": "string"
+    },
+    "bank_manifest_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Bank Manifest Sha256",
+      "type": "string"
+    },
+    "prompt_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Prompt Sha256",
+      "type": "string"
+    },
+    "pilot_phenotypes": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 5,
+      "minItems": 5,
+      "title": "Pilot Phenotypes",
+      "type": "array"
+    },
+    "pilot_selection_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Pilot Selection Sha256",
+      "type": "string"
+    },
+    "allocation_rounds": {
+      "const": 10,
+      "default": 10,
+      "title": "Allocation Rounds",
+      "type": "integer"
+    },
+    "candidates_per_allocation": {
+      "const": 5,
+      "default": 5,
+      "title": "Candidates Per Allocation",
+      "type": "integer"
+    },
+    "cells_per_candidate": {
+      "const": 8,
+      "default": 8,
+      "title": "Cells Per Candidate",
+      "type": "integer"
+    },
+    "planner": {
+      "$ref": "#/$defs/Planner"
+    },
+    "analysis": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AnalysisToolConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "retrieval": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DatabaseRetrievalConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "active_database_sources": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Active Database Sources",
+      "type": "array"
+    },
+    "retrieval_snapshot_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Retrieval Snapshot Sha256"
+    },
+    "final_ranking_owner": {
+      "const": "coordinator_frozen_mapper",
+      "default": "coordinator_frozen_mapper",
+      "title": "Final Ranking Owner",
+      "type": "string"
+    },
+    "train_context": {
+      "const": "all_1353_train_examples",
+      "default": "all_1353_train_examples",
+      "title": "Train Context",
+      "type": "string"
+    },
+    "initial_llm_prior": {
+      "const": "none",
+      "default": "none",
+      "title": "Initial Llm Prior",
+      "type": "string"
+    },
+    "engineering_acceptance": {
+      "anyOf": [
+        {
+          "const": "tool_integration_v1",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Engineering Acceptance"
+    },
+    "acceptance_prompt_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Acceptance Prompt Sha256"
+    }
+  },
+  "required": [
+    "bank_manifest_sha256",
+    "prompt_sha256",
+    "pilot_phenotypes",
+    "pilot_selection_sha256",
+    "planner"
+  ],
+  "title": "Config",
+  "type": "object"
+}

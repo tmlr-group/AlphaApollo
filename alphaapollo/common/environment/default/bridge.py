@@ -13,6 +13,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.environment.default.projection import (
     FEEDBACK_MODES,
+    MAX_OBSERVATION_STREAM_BYTES,
     FeedbackMode,
     format_tool_response_payload,
     normalize,
@@ -28,6 +29,8 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
+from alphaapollo.common.execution.sandbox.base import CancellationToken
+from alphaapollo.common.execution.tools.base import ToolSpec
 from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
@@ -114,7 +117,10 @@ class ToolBridgeResult:
         return self.refusal_code is not None
 
     def observation_payload(
-        self, *, feedback_mode: FeedbackMode = "differentiated"
+        self,
+        *,
+        feedback_mode: FeedbackMode = "differentiated",
+        max_stream_bytes: int | None = MAX_OBSERVATION_STREAM_BYTES,
     ) -> dict[str, Any]:
         """Return the canonical Tool-owned model observation payload."""
         if feedback_mode not in FEEDBACK_MODES:
@@ -137,7 +143,12 @@ class ToolBridgeResult:
             }
         outcome = self.response if self.response is not None else self.error
         assert outcome is not None
-        return tool_response_payload(outcome, request=self.request, feedback_mode=feedback_mode)
+        return tool_response_payload(
+            outcome,
+            request=self.request,
+            feedback_mode=feedback_mode,
+            max_stream_bytes=max_stream_bytes,
+        )
 
     @staticmethod
     def format_observation(payload: dict[str, Any]) -> str:
@@ -274,6 +285,7 @@ class GatewayToolBridge:
         *,
         max_tool_calls: int | None = None,
         allowed_tool_ids: Iterable[str] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> None:
         if not isinstance(gateway, ToolGateway):
             raise TypeError("GatewayToolBridge requires a resolved ToolGateway")
@@ -284,6 +296,7 @@ class GatewayToolBridge:
         ):
             raise ValueError("max_tool_calls must be a positive integer when provided")
         self._gateway = gateway
+        self._cancellation = cancellation
         self._max_tool_calls = max_tool_calls
         if isinstance(allowed_tool_ids, (str, bytes)):
             raise TypeError("allowed_tool_ids must be an iterable of tool ids")
@@ -297,6 +310,13 @@ class GatewayToolBridge:
         self._tool_calls = 0
         self._session: ToolGatewaySession | None = None
         self._closed = False
+
+    def tool_specs(self) -> tuple[ToolSpec, ...]:
+        return tuple(
+            spec
+            for spec in self._gateway.runtime.catalog.list_specs()
+            if self._allowed_tool_ids is None or spec.tool_id in self._allowed_tool_ids
+        )
 
     @property
     def closed(self) -> bool:
@@ -330,7 +350,11 @@ class GatewayToolBridge:
 
         if self._session is None:
             self._session = self._gateway.open_session(context)
-        gateway_result = self._session.invoke(normalized, context)
+        gateway_result = (
+            self._session.invoke(normalized, context)
+            if self._cancellation is None
+            else self._session.invoke(normalized, context, cancellation=self._cancellation)
+        )
         if not isinstance(gateway_result, ToolGatewayResult):
             raise TypeError("ToolGateway.invoke must return ToolGatewayResult")
         outcome = gateway_result.outcome
@@ -386,6 +410,9 @@ class FakeToolBridge:
 class TextOnlyToolBridge:
     """Treat every model action as final output without exposing any tools."""
 
+    def tool_specs(self) -> tuple[ToolSpec, ...]:
+        return ()
+
     def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
         del context
         return ToolBridgeResult(model_output=_extract_text_output(action))
@@ -425,6 +452,16 @@ class ExecutorToolBridge:
             raise ValueError("allowed_tool_ids must contain only non-empty strings")
         self._tool_calls = 0
         self._closed = False
+
+    def tool_specs(self) -> tuple[ToolSpec, ...] | None:
+        catalog = getattr(self._executor, "catalog", None)
+        if catalog is None:
+            return None
+        return tuple(
+            spec
+            for spec in catalog.list_specs()
+            if self._allowed_tool_ids is None or spec.tool_id in self._allowed_tool_ids
+        )
 
     def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
         if self._closed:

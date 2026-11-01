@@ -9,17 +9,35 @@ preset to prepared data, runtimes, verifiers, an Environment, and persistence.
 ```text
 alphaapollo/workflows/
 ├── __init__.py       # Small public API: config, records, executor, and run_workflow.
-├── main.py           # Canonical CLI shim; delegates parsing and execution to run.py.
+├── main.py           # General Workflow CLI shim; delegates parsing and execution to run.py.
+├── prepare_math.py   # Math recipe preparation: config, graph and prepared-data binding.
 ├── run.py            # Application runner: one run or repeated/resumable scored cells.
+├── robotics.py       # Independent Robotics CLI/API, planning and execution.
 ├── config.py         # Immutable config models, Hydra composition, and static graph checks.
-├── resources.py      # Public resource API, cross-resource checks, and composition.
-├── _resources/       # Shared implementation; each family validates what it constructs.
-│   ├── runtime.py    # Runtime options, external sessions, tool grants, and model backends.
-│   ├── verifier.py   # Verifier options, role binding, and construction.
-│   ├── environment.py # Generic Environment validation, construction, and response adaptation.
-│   └── lifecycle.py  # ExecutionResources, ownership, and ordered shutdown/rollback.
+├── resources.py      # General Workflow validation and resource composition.
+├── _math/
+│   └── resources.py  # Math memory validation, Circle Packing construction, mutation adaptation.
+├── _resources/       # Shared resource mechanisms consumed by both execution routes.
+│   ├── runtime.py    # Runtime validation, construction, tool grants, model backends.
+│   ├── verifier.py   # Verifier validation, role bindings, construction.
+│   ├── environment.py # Generic Environment factories and response adaptation.
+│   └── lifecycle.py  # ExecutionResources and ordered, idempotent cleanup.
+├── _robotics/        # Robotics resource wiring; implementations remain in Common/Reasoning.
+│   ├── resources.py  # Evaluation validation, resource ownership, delayed Backend activation.
+│   ├── methods.py    # Resolved evaluation method options, binding, and method identity.
+│   ├── config.py     # RoboticsRunConfig and profile/coverage validation.
+│   ├── records.py    # RoboticsRecord, manifests, plans and verified readback.
+│   ├── report.py     # Robotics aggregation and offline report command.
+│   ├── memory.py     # Episode memory handoff and read-only diagnostics.
+│   ├── backends.py   # Simulator backend validation and construction.
+│   ├── providers.py  # VLA construction; resolved perception options, construction, identity.
+│   ├── deployment.py # OpenPI declarations, identity, service startup and shutdown.
+│   ├── run.py        # Single-run planning adaptation, manifests, persistence, and reports.
+│   ├── workflow.py   # All Robotics Agent execution via shared WorkflowExecutor and stage evidence.
+│   ├── verification.py # Validate opt-in Robotics stop reviews before shared verifier composition.
+│   └── ensemble.py   # Independent replicas, output selection, and aggregation.
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
-├── records.py        # Workflow input/result records and repeated-run scoring records.
+├── records.py        # Ordinary Workflow records and historical compatibility.
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
 ├── memory/           # The memory subsystem behind one package boundary.
 │   ├── __init__.py   # Core working/persistent memory; the public entry point (#311).
@@ -32,70 +50,70 @@ alphaapollo/workflows/
 │   └── _journal.py   # Crash-tolerant JSONL parsing shared by Workflow and Bio memory.
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
 ├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
-├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
+├── report.py         # Ordinary Workflow report aggregation and rendering.
 ├── visualize.py      # Renders run directories as a self-contained HTML trajectory viewer.
 ```
 
 Reusable topology presets live in `alphaapollo/configs/preset/` beside the
 other Hydra config groups, rather than inside the execution package.
 
-`config.py` owns the recipe schemas and primitive configuration guards.
-`data.py` holds both ends of the public/private boundary: the metadata allowlist
-stays beside the loader that produces the row it narrows. Their module docstrings
-and numbered section markers provide a navigation map.
+`config.py` owns configuration models and pure option guards. `data.py` keeps the
+public/private projection beside its input loader. Each resource family keeps
+its validation beside construction, so an accepted option has one owner.
 
-### Resource composition and downstream synchronization
+### Resource ownership
 
-Import `ExecutionResources`, `validate_composition_config`, and
-`compose_resources` from `alphaapollo.workflows.resources`. The public entry
-point validates the complete configuration before acquiring resources, resolves
-Verifier roles and Runtime tool grants, then constructs the Workflow, Runtimes,
-and Verifiers. An Environment factory creates an owned Environment per task;
-`ExecutionResources.environment_factory` also remains available to MathMemory.
-Partial construction rolls back owned resources in reverse order. Closing the
-returned context is idempotent and preserves the original exception on failure.
+Import general `ExecutionResources` and `compose_resources` from `resources.py`.
+Robotics owns `compose_robotics_evaluation_resources` in `_robotics/resources.py`,
+exposed by the public `robotics` API. It validates and resolves runtime/verifier
+bindings before acquiring policy, method and backend resources. Shared builders
+in `_resources` have no Robotics dependency.
 
-The four internal modules depend on configuration, records, and lower-level
-implementations, never on the public resource entry point. Runtime and Verifier
-builders use the shared lifecycle helpers. Composition passes existing configs,
-resolved role specifications, and tool catalogs across these boundaries.
+Math owns memory-composition validation, Circle Packing option validation and
+construction, and SEARCH/REPLACE adaptation under `_math/resources.py`.
+The general composer explicitly dispatches to these domain entry points and
+retains runtime/verifier binding and lifecycle ownership. Its owned-Environment
+wrapper closes the Math adapter, which delegates to the underlying evaluator.
+The existing `resources.py` name and public imports remain unchanged: renaming
+the entry point adds no ownership benefit and would overlap the General workstream.
 
-For Math, Bio, and Robotics branch synchronization, port changes to the owner
-shown below and patch that module directly in tests:
+The Robotics controller owns each physical episode. Direct VLA keeps its
+existing policy method. All Agent methods use the shared Workflow executor and
+runtimes, with one Agent node by default or an explicitly configured graph.
+`workflow: null` plus the driver's runtime/prompt options is normalized to that
+single-node graph before resources are built; it is not a Runtime-only bypass.
+Stage transitions do not reset or close shared resources. MCP
+policy/perception, provider-free Workflow and remote diagnostic backends are
+composed through the independent application. Partial construction unwinds
+resources in reverse order; ensemble replicas own separate resources.
+The resource owner names its executable `evaluation_method` and its manifest
+description `method_identity`; `driver` and `method` remain read aliases for
+existing consumers. Operator-owned and deployed policies converge on one method
+construction and cleanup path, while fake resources keep their separate fixture
+lifecycle. A RoboDojo connection exposes native `infer` directly to the run's
+quarantine adapter; only the episode provider applies replanning and records
+action exposure. Its `AgentEpisodeSession` is referenced as `_session`, distinct
+from the run-scoped resource owner.
+See [the application and migration contract](../../docs/design/robotics-application.md).
 
-| Previous implementation in `resources.py` | Owner |
-| --- | --- |
-| Runtime validation/builders, external session options, fake/OpenAI backends, tool grants | `_resources/runtime.py` |
-| Verifier validation/builders and role resolution | `_resources/verifier.py` |
-| Generic Environment validation/builders, response adaptation, tool schema projection | `_resources/environment.py` |
-| `ExecutionResources`, shutdown, termination, ownership cleanup | `_resources/lifecycle.py` |
-| Cross-resource checks, domain dispatch, tool catalog selection, MathDiff and Robotics adapters | `resources.py` |
+This adapts the shared interfaces from #523/#532 while preserving Robotics's
+external Runtime and Pi configured-default behavior. The optional
+`ExecutionResources.environment_factory` field follows the main interface after
+the original positional fields. MathMemory and Robotics memory retain their domain-specific adapters and
+share the same Runtime and resource interfaces. General Workflow defaults stay unchanged. `memory/robotics.py` and `_robotics/memory.py`
+retain memory ownership. Source identity continues to cover the entire installed
+package. The standalone LIBERO OpenPI service ships in
+`alphaapollo.common.generation.vla.serving.openpi`; `_robotics/deployment.py` consumes its
+resources and owns the process lifecycle for managed evaluation. The operator's
+separate model checkout is selected by `deployment.options.source_checkout`.
+See the [service deployment/support matrix](../common/generation/vla/serving/openpi/README.md)
+for wheel and source-checkout entry points and the scope of the LIBERO dependency
+pins.
 
-This split preserves main's external Agent and MathMemory integration from
-#495, including `final_response`. The unified Math tools merged in #499
-(`5525fb69`) keep one catalog in `common/execution/tools/math/catalog.py`.
-Catalog selection and host-versus-sandbox checks stay in `resources.py`;
-preset expansion, mixed-tool bridge limits, and deployment-environment merging
-live in `_resources/runtime.py`; native `python_execute` construction lives in
-`_resources/environment.py`. Common tools and MCP behavior retain their owners.
-
-The ALE-Bench and shared execution changes from #479 / #478 merged into main
-at `738a66e6`. Their external-runtime validation, provider model propagation,
-`reuse_session`, and Codex continuation setup now live in `_resources/runtime.py`,
-with `final_response` and the unified Math bridge behavior preserved. The
-branch-scoped session and provider adapters retain their Reasoning owners;
-Workflow checkpoints, output-directory protection, and archived retry evidence
-remain in `executor.py`, `data.py`, `run.py`, and `scoring.py`. ALE-Bench feedback
-and final evaluation retain their benchmark owners. Downstream branches should
-adopt these merged implementations and patch the extracted Runtime owner in tests.
-
-#536 harness/evolving acceptance should record the synchronized implementation
-revision, including merged #479, then verify tool discovery and invocation,
-feedback reuse, independent evaluation, and cleanup. Earlier acceptance results
-do not validate a later combination of those changes.
-
-Robotics package consolidation is tracked separately in #521. Branches can adopt
-the shared split without replacing their own domain extensions.
+Tests that patch implementation details must target their owning `_resources`
+or `_robotics` module. Shared resource interface changes should be coordinated
+with #532; Robotics-specific changes belong in this package. Public Robotics
+entry points delegate run, Workflow, and ensemble implementation to this package.
 
 ### Reserved fields
 
@@ -115,6 +133,53 @@ The main dependency paths are:
   → `persist_results()`.
 - Repeated or scored execution: `run()` → `run_batch()` → `scoring.run_cell()`
   → `run_workflow()` → post-execution grading → `report.build_report()`.
+- Generic execution rejects the Bio-specific `grading` field before loading inputs
+  or constructing resources. Its parser and digest remain compatible. Use
+  `python -m examples.bio.run_gene_discovery` for the supported Bio grading path;
+  generic prepared-answer scoring continues to use `scoring`.
+- Robotics evaluation: `robotics.run_robotics_evaluation()` validates and routes
+  to `_robotics.run` for a single run or `_robotics.ensemble` for independent
+  replicas. Each replica calls the same package-internal single-run implementation.
+  `_robotics.run` adapts the Profile and prepared rows, composes the run-scoped
+  Backend/policy/runtime, and owns manifest/cache/report I/O. It calls
+  `reasoning.robotics.RoboticsEvaluator`, which owns ordered Episode execution,
+  retries, fatal quarantine, evidence semantics, and metric aggregation.
+
+Every Robotics Agent Workflow uses `_robotics.workflow` to borrow the
+Controller-owned Episode. The default single node preserves episode-ending
+`finish` and the existing Agent budget; explicit graphs retain stage-ending
+`finish` and the shared Environment-interaction budget. A stage does not reset the simulator
+or close the Episode or policy. An ensemble acquires and releases resources for
+each replica separately; selection refers to one actual Episode's output and
+does not alter its oracle verdict. Reporting imports the ensemble formatter only
+when rendering an ensemble report, so the run/report/ensemble path has no import
+cycle.
+
+The public `resources.py` and `robotics.py` APIs remain supported. This refactor
+removes `robotics_workflow.py` and `robotics_ensemble.py` without compatibility
+re-exports or a deprecation window. Callers using those module paths must migrate:
+
+| Removed module | Implementation owner |
+| --- | --- |
+| `alphaapollo.workflows.robotics_workflow` | `alphaapollo.workflows._robotics.workflow` |
+| `alphaapollo.workflows.robotics_ensemble` | `alphaapollo.workflows._robotics.ensemble` |
+
+Use `robotics.run_robotics_evaluation()` for public single-run and ensemble
+execution. Repository consumers and test patches target the implementation
+owners; run orchestration lives in `_robotics.run`.
+
+Evaluator identity still hashes the entire installed `alphaapollo` package,
+including shared resources, Robotics implementations, and non-Python assets;
+moving a module changes the digest without narrowing its source coverage.
+
+Robotics uses the independent `python -m alphaapollo.workflows.robotics --config ...`
+entry point. Its configuration is intentionally split across the packaged
+evaluation Profile, a run leaf, and an OpenPI deployment resource. The resolved
+manifest derives method identity from the Profile, prepared dataset, adapter,
+deployment handshake, Backend, and method/runtime settings; user labels,
+credentials, endpoints, and local paths are not treated as evidence. The
+current OpenPI handshake cannot content-attest a checkpoint, so real example
+runs are diagnostic and a formal request fails before reset.
 
 Render one or more completed or in-flight run directories as a self-contained
 HTML trajectory viewer with the workflow-owned module entry point:
@@ -185,6 +250,11 @@ enables `<python_code>` in the Environment and selects
 `preset/python_code_reasoning.yaml`. Both retain tool exchanges in the Workflow
 trajectory.
 
+Robotics-specific resources live together under
+[`alphaapollo/configs/robotics/`](../configs/robotics/README.md). That guide maps
+the evaluation root, profiles, deployments, environments, and Workflow presets,
+and documents migration of older Hydra defaults lists.
+
 The packaged Hydra root `alphaapollo/configs/workflow.yaml` composes the generic
 dataset, runtime, verifier, Environment, and Workflow preset groups. Each runnable
 config under `examples/aime/configs/` inherits that root and directly overrides
@@ -198,6 +268,13 @@ unified runner executes a Workflow once by default; `execution` adds repeated
 samples, concurrency, limits, and resume policy, while optional `scoring` joins
 private gold only after execution. Repeated runs write isolated per-cell
 trajectories/results plus aggregate JSON and Markdown reports.
+
+If a later Workflow step fails, the cell recovers token and tool counts from
+validated completed-step checkpoints in its current `canonical/` directory.
+The failed result reports `metrics_evidence_status: partial` and identifies
+in-flight activity as unknown. A retry archives the previous attempt before
+execution; recovery reads only the new attempt. A failure with no usable model
+turns reports accounting as `unavailable`. Failed cells always rerun on resume.
 
 Optional `memory: {adapter: verification, mode: working, profile: full,
 top_k: 3}` stores entries projected by a Workflow memory adapter and injects
@@ -226,6 +303,26 @@ grep recall, and the per-branch scratchpad; `semantic` preserves the original
 thin-memory path. Omitting the block preserves the existing execution and
 config digest. The contract, journal, Bio modes, and live AIME recipe are
 documented in `docs/design/reasoning-memory.md`.
+
+MathMemory (`adapter: math`) uses SkyDiscover's per-run search population for
+context selection and does not recall earlier runs. It rejects `cross_run: true`
+before constructing resources. Keep `cross_run: false` to use same-run
+checkpoints and resume, persistent evidence writes, and scratchpad hooks.
+
+The dedicated Robotics application runs an episode loop and reaches memory through `_robotics/memory.py` instead of the
+Workflow executor: one session per run, scoped to the benchmark task
+(`suite:task_index:task_name`) under an `evaluation:<profile_id>` namespace, so
+a new benchmark authority retires outcomes that described a different task. The
+agent driver's runner recalls before each episode and offers the finished
+trajectory after it; recall travels in `agent_memory_context` metadata so the
+Environment still authors and validates the first model message from the public
+instruction. A declared block is honored or refused, never ignored: `memory`
+under a non-agent driver and under `execution.scope: formal` are both rejected
+at configuration time. Without `cross_run` the evidence carried is between the
+rollouts of one invocation; with it, between invocations — this route cannot
+use journal recovery for that, because a real evaluation refuses to resume and
+refuses a non-empty output directory, so every invocation starts from a fresh
+journal and only the persistent channel crosses.
 
 Role prompts are referenced by stable IDs such as `roles.proposer` and resolved
 from `alphaapollo.common.prompts`. Inline `system_prompt` and `input_template`
@@ -285,3 +382,17 @@ The `config` mapping is passed to the factory, which must return a fresh
 execute a Python path. This keeps executable-code selection at the application
 boundary while allowing a complete `RunConfig` to configure the registered
 implementation.
+
+Robotics evaluation memory configuration and existing diagnostic evidence are
+described in [the Episode memory handoff](../../docs/design/robotics-episode-memory-handoff.md).
+
+Robotics offline reporting is available through
+`python -m alphaapollo.workflows.robotics report RUN_DIRECTORY --output REPORT_DIRECTORY`.
+`_robotics/report.py` owns online/offline Robotics report assembly and rendering.
+`_robotics/records.py` owns saved-plan I/O and the single verified reader used by both
+cache loading and Episode readback. It reads each file once and hashes the same
+evidence bytes it validates. Cache loading retains strict path checks and returns
+`None` for rejected records; report/exporter readback explicitly permits relocation
+and retains structured rejection details. `_robotics/memory.py` interprets journal
+diagnostics without constructing a session or recovering writes. See the
+[execution readback contract](../../docs/design/robotics-execution-readback.md).

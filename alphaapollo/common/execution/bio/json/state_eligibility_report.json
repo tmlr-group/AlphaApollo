@@ -1,0 +1,561 @@
+{
+  "$defs": {
+    "StateAxisAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "items": {
+            "pattern": "^\\S(?:.*\\S)?$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "gene_axis_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Gene Axis Digest",
+          "type": "string"
+        },
+        "phenotype_axis_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Phenotype Axis Digest",
+          "type": "string"
+        },
+        "phenotype_ids": {
+          "items": {
+            "pattern": "^\\S(?:.*\\S)?$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Phenotype Ids",
+          "type": "array"
+        },
+        "reason": {
+          "pattern": "^\\S(?:.*\\S)?$",
+          "title": "Reason",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "unresolved"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "gene_axis_digest",
+        "phenotype_axis_digest",
+        "phenotype_ids",
+        "evidence",
+        "reason"
+      ],
+      "title": "StateAxisAssessment",
+      "type": "object"
+    },
+    "StateCoverageAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "items": {
+            "pattern": "^\\S(?:.*\\S)?$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "missing_perturbations": {
+          "default": [],
+          "items": {
+            "pattern": "^\\S(?:.*\\S)?$",
+            "type": "string"
+          },
+          "title": "Missing Perturbations",
+          "type": "array"
+        },
+        "model_perturbation_axis_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Model Perturbation Axis Digest",
+          "type": "string"
+        },
+        "reason": {
+          "pattern": "^\\S(?:.*\\S)?$",
+          "title": "Reason",
+          "type": "string"
+        },
+        "required_perturbations": {
+          "items": {
+            "pattern": "^\\S(?:.*\\S)?$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Required Perturbations",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "unresolved"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "required_perturbations",
+        "model_perturbation_axis_digest",
+        "evidence",
+        "reason"
+      ],
+      "title": "StateCoverageAssessment",
+      "type": "object"
+    },
+    "StateEligibilityEvidence": {
+      "additionalProperties": false,
+      "description": "One fail-closed eligibility check and its immutable evidence.",
+      "properties": {
+        "evidence": {
+          "items": {
+            "pattern": "^\\S(?:.*\\S)?$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "reason": {
+          "pattern": "^\\S(?:.*\\S)?$",
+          "title": "Reason",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "unresolved"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "reason",
+        "evidence"
+      ],
+      "title": "StateEligibilityEvidence",
+      "type": "object"
+    },
+    "StateEligibilityModelReference": {
+      "additionalProperties": false,
+      "properties": {
+        "model_id": {
+          "pattern": "^\\S(?:.*\\S)?$",
+          "title": "Model Id",
+          "type": "string"
+        },
+        "model_spec_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Model Spec Digest",
+          "type": "string"
+        },
+        "phenotype_projection_digest": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Phenotype Projection Digest"
+        },
+        "public_mapping_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Public Mapping Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model_id",
+        "model_spec_digest",
+        "public_mapping_digest"
+      ],
+      "title": "StateEligibilityModelReference",
+      "type": "object"
+    },
+    "StateEligibilityRow": {
+      "additionalProperties": false,
+      "description": "One reviewed model x one frozen PerturbHD unit decision.",
+      "properties": {
+        "axes": {
+          "$ref": "#/$defs/StateAxisAssessment"
+        },
+        "candidate_index_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Candidate Index Digest",
+          "type": "string"
+        },
+        "context": {
+          "$ref": "#/$defs/StateEligibilityEvidence"
+        },
+        "coverage": {
+          "$ref": "#/$defs/StateCoverageAssessment"
+        },
+        "input_contract": {
+          "$ref": "#/$defs/StateEligibilityEvidence"
+        },
+        "licenses": {
+          "$ref": "#/$defs/StateLicenseAssessment"
+        },
+        "model_id": {
+          "pattern": "^\\S(?:.*\\S)?$",
+          "title": "Model Id",
+          "type": "string"
+        },
+        "model_spec_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Model Spec Digest",
+          "type": "string"
+        },
+        "public_mapping_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Public Mapping Digest",
+          "type": "string"
+        },
+        "reason": {
+          "pattern": "^\\S(?:.*\\S)?$",
+          "title": "Reason",
+          "type": "string"
+        },
+        "split_overlap": {
+          "$ref": "#/$defs/StateSplitAssessment"
+        },
+        "status": {
+          "enum": [
+            "eligible",
+            "ineligible",
+            "unresolved"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "task_package_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Task Package Digest",
+          "type": "string"
+        },
+        "unit_id": {
+          "pattern": "^\\S(?:.*\\S)?$",
+          "title": "Unit Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model_id",
+        "model_spec_digest",
+        "public_mapping_digest",
+        "unit_id",
+        "task_package_digest",
+        "candidate_index_digest",
+        "status",
+        "coverage",
+        "split_overlap",
+        "context",
+        "input_contract",
+        "axes",
+        "licenses",
+        "reason"
+      ],
+      "title": "StateEligibilityRow",
+      "type": "object"
+    },
+    "StateEligibilitySummary": {
+      "additionalProperties": false,
+      "properties": {
+        "eligible": {
+          "minimum": 0,
+          "title": "Eligible",
+          "type": "integer"
+        },
+        "ineligible": {
+          "minimum": 0,
+          "title": "Ineligible",
+          "type": "integer"
+        },
+        "unresolved": {
+          "minimum": 0,
+          "title": "Unresolved",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "eligible",
+        "ineligible",
+        "unresolved"
+      ],
+      "title": "StateEligibilitySummary",
+      "type": "object"
+    },
+    "StateEligibilityUnitReference": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate_index_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Candidate Index Digest",
+          "type": "string"
+        },
+        "task_package_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Task Package Digest",
+          "type": "string"
+        },
+        "unit_id": {
+          "pattern": "^\\S(?:.*\\S)?$",
+          "title": "Unit Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "unit_id",
+        "task_package_digest",
+        "candidate_index_digest"
+      ],
+      "title": "StateEligibilityUnitReference",
+      "type": "object"
+    },
+    "StateLicenseAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "passed",
+            "failed",
+            "unresolved"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^\\S(?:.*\\S)?$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "input_data": {
+          "enum": [
+            "passed",
+            "failed",
+            "unresolved"
+          ],
+          "title": "Input Data",
+          "type": "string"
+        },
+        "model_weights": {
+          "enum": [
+            "passed",
+            "failed",
+            "unresolved"
+          ],
+          "title": "Model Weights",
+          "type": "string"
+        },
+        "output": {
+          "enum": [
+            "passed",
+            "failed",
+            "unresolved"
+          ],
+          "title": "Output",
+          "type": "string"
+        },
+        "reason": {
+          "pattern": "^\\S(?:.*\\S)?$",
+          "title": "Reason",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "unresolved"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "use_case": {
+          "const": "non-commercial-research-evaluation",
+          "default": "non-commercial-research-evaluation",
+          "title": "Use Case",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "code",
+        "model_weights",
+        "input_data",
+        "output",
+        "evidence",
+        "reason"
+      ],
+      "title": "StateLicenseAssessment",
+      "type": "object"
+    },
+    "StateSplitAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "items": {
+            "pattern": "^\\S(?:.*\\S)?$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "reason": {
+          "pattern": "^\\S(?:.*\\S)?$",
+          "title": "Reason",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "unresolved"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "test_members": {
+          "default": [],
+          "items": {
+            "pattern": "^\\S(?:.*\\S)?$",
+            "type": "string"
+          },
+          "title": "Test Members",
+          "type": "array"
+        },
+        "train_overlap": {
+          "default": [],
+          "items": {
+            "pattern": "^\\S(?:.*\\S)?$",
+            "type": "string"
+          },
+          "title": "Train Overlap",
+          "type": "array"
+        },
+        "unclassified": {
+          "default": [],
+          "items": {
+            "pattern": "^\\S(?:.*\\S)?$",
+            "type": "string"
+          },
+          "title": "Unclassified",
+          "type": "array"
+        },
+        "validation_overlap": {
+          "default": [],
+          "items": {
+            "pattern": "^\\S(?:.*\\S)?$",
+            "type": "string"
+          },
+          "title": "Validation Overlap",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "evidence",
+        "reason"
+      ],
+      "title": "StateSplitAssessment",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Complete formal eligibility matrix for one reviewed inventory/freeze.",
+  "properties": {
+    "freeze_manifest_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Freeze Manifest Digest",
+      "type": "string"
+    },
+    "model_inventory_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Model Inventory Digest",
+      "type": "string"
+    },
+    "models": {
+      "items": {
+        "$ref": "#/$defs/StateEligibilityModelReference"
+      },
+      "maxItems": 8,
+      "minItems": 8,
+      "title": "Models",
+      "type": "array"
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/$defs/StateEligibilityRow"
+      },
+      "maxItems": 96,
+      "minItems": 96,
+      "title": "Rows",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "source_registry_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Source Registry Digest",
+      "type": "string"
+    },
+    "summary": {
+      "$ref": "#/$defs/StateEligibilitySummary"
+    },
+    "units": {
+      "items": {
+        "$ref": "#/$defs/StateEligibilityUnitReference"
+      },
+      "maxItems": 12,
+      "minItems": 12,
+      "title": "Units",
+      "type": "array"
+    },
+    "use_case": {
+      "const": "non-commercial-research-evaluation",
+      "default": "non-commercial-research-evaluation",
+      "title": "Use Case",
+      "type": "string"
+    }
+  },
+  "required": [
+    "freeze_manifest_digest",
+    "source_registry_digest",
+    "model_inventory_digest",
+    "models",
+    "units",
+    "rows",
+    "summary"
+  ],
+  "title": "StateEligibilityReport",
+  "type": "object"
+}

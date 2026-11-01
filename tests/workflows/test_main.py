@@ -12,20 +12,28 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.common.environment.base import EnvironmentContext, EnvironmentTransition
+import alphaapollo.workflows._resources.environment as environment_resources
+import alphaapollo.workflows._resources.lifecycle as lifecycle_resources
+import alphaapollo.workflows._resources.runtime as runtime_resources
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows import data as workflow_data
 from alphaapollo.workflows import executor as workflow_executor
 from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows import run as workflow_run
-from alphaapollo.workflows._resources import environment as environment_resources
-from alphaapollo.workflows._resources import lifecycle as lifecycle_resources
-from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows.config import ConfigError, ResourceConfig, RunConfig, parse_run_config
 from alphaapollo.workflows.records import WorkflowInput
 
 workflow_main = importlib.import_module("alphaapollo.workflows.main")
+
+
+@pytest.fixture
+def forbid_resource_creation(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid configuration acquired runtime resources")
+
+    monkeypatch.setattr(workflow_resources, "_environment_factory", forbidden)
+    monkeypatch.setattr(runtime_resources, "_build_backend", forbidden)
 
 
 def test_default_environment_uses_stable_common_package_export(
@@ -74,189 +82,138 @@ def test_circle_packing_environment_is_validated_and_composed() -> None:
     owned.close()
 
 
-def test_math_diff_environment_scopes_program_format_to_the_evaluator() -> None:
-    from alphaapollo.common.environment.circle_packing import CirclePackingEnvironment
-
-    context = EnvironmentContext(
-        session_id="math-format",
-        actor="solver",
-        user_prompt="Improve the selected parent using SEARCH/REPLACE blocks.",
-    )
-    standalone = CirclePackingEnvironment()
-    wrapped = workflow_resources._MathDiffEnvironment(
-        CirclePackingEnvironment(),
-        {
-            "parent_solution": "def run_packing(): return [], [], 0",
-            "parent_program_id": "parent-1",
-            "max_solution_length": 60_000,
+def test_appworld_environment_is_validated_and_composed(tmp_path: Path) -> None:
+    resource = ResourceConfig(
+        type="appworld",
+        options={
+            "root": str(tmp_path),
+            "python_executable": sys.executable,
+            "experiment_prefix": "test",
+            "max_steps": 40,
+            "execution_timeout_s": 10,
+            "startup_timeout_s": 5,
+            "safety_checks": True,
         },
     )
-    try:
-        original = standalone.init(context)
-        mutation = wrapped.init(context)
-        # Preserve the benchmark requirements while making the agent/evaluator
-        # output boundary explicit. A full program is not a valid Math response.
-        assert original.observation in mutation.observation
-        assert mutation.metadata == original.metadata
-        assert mutation.raw_observation == original.raw_observation
-        assert "<canonical_evaluator_contract>" in mutation.observation
-        response_rule = mutation.observation.split("</canonical_evaluator_contract>", 1)[1]
-        assert "Return only SEARCH/REPLACE blocks" in response_rule
-        assert "AlphaApollo applies your blocks" in response_rule
-        assert "Do not return a complete program" in response_rule
-        assert "Return exactly one non-empty Python program" in original.observation
-    finally:
-        standalone.close()
-        wrapped.close()
+
+    workflow_resources._validate_environment_resource(resource)
+    owned = workflow_resources._environment_factory(resource)(object())
+
+    assert type(owned._environment).__name__ == "AppWorldEnvironment"
+    assert owned._environment.max_steps == 40
+    owned.close()
 
 
-def test_math_diff_environment_rejects_a_partially_matching_response(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    actions: list[object] = []
-
-    class Environment:
-        def step(self, action: object) -> EnvironmentTransition:
-            actions.append(action)
-            return EnvironmentTransition(
-                observation="evaluated",
-                reward=1.0,
-                done=True,
-                success=True,
-                response_format_valid=True,
-                env_action_valid=True,
-                termination_reason="success",
-                metadata={},
-                executed_action=action,
-            )
-
-    diffs = [("b", "B"), ("missing", "X")]
-
-    def apply_diff(parent: str, _response: str) -> str:
-        return parent.replace("b", "B")
-
-    monkeypatch.setattr(
-        workflow_resources,
-        "_load_math_diff_tools",
-        lambda: (apply_diff, lambda _response: diffs, lambda _diffs: "two changes"),
-    )
-    environment = workflow_resources._MathDiffEnvironment(
-        Environment(),
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"root": "/tmp", "python_executable": sys.executable, "experiment_prefix": ""},
         {
-            "parent_solution": "a\nb\nc\n",
-            "parent_program_id": "parent-1",
-            "max_solution_length": 60_000,
+            "root": "/tmp",
+            "python_executable": sys.executable,
+            "experiment_prefix": "test",
+            "max_steps": 0,
         },
-    )
-    response = SimpleNamespace(
-        content=(
-            "<<<<<<< SEARCH\nb\n=======\nB\n>>>>>>> REPLACE\n"
-            "<<<<<<< SEARCH\nmissing\n=======\nX\n>>>>>>> REPLACE"
+        {
+            "root": "/tmp",
+            "python_executable": sys.executable,
+            "experiment_prefix": "test",
+            "safety_checks": False,
+        },
+    ],
+)
+def test_appworld_environment_refuses_invalid_configuration(options: dict[str, object]) -> None:
+    with pytest.raises(ConfigError):
+        workflow_resources._validate_environment_resource(
+            ResourceConfig(type="appworld", options=options)
         )
-    )
-
-    assert environment.project_response(response) == ""
-    transition = environment.step("")
-
-    assert actions == []
-    assert transition.success is False
-    assert transition.termination_reason == "invalid_diff"
-    assert transition.metadata["math_diff_block_count"] == 2
-    assert transition.metadata["math_matched_diff_block_count"] == 1
-    assert "block 2 of 2" in transition.metadata["math_mutation_error"]
 
 
-def test_math_diff_environment_accepts_sequentially_matching_blocks(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    applied: list[tuple[str, str]] = []
-
-    class Environment:
-        def step(self, action: object) -> EnvironmentTransition:
-            return EnvironmentTransition(
-                observation="evaluated",
-                reward=1.0,
-                done=True,
-                success=True,
-                response_format_valid=True,
-                env_action_valid=True,
-                termination_reason="success",
-                metadata={},
-                executed_action=action,
-            )
-
-    diffs = [("a", "b"), ("b", "c")]
-
-    def apply_diff(parent: str, response: str) -> str:
-        applied.append((parent, response))
-        return "c\n"
-
-    monkeypatch.setattr(
-        workflow_resources,
-        "_load_math_diff_tools",
-        lambda: (apply_diff, lambda _response: diffs, lambda _diffs: "two changes"),
-    )
-    environment = workflow_resources._MathDiffEnvironment(
-        Environment(),
-        {
-            "parent_solution": "a\n",
-            "parent_program_id": "parent-1",
-            "max_solution_length": 60_000,
+def _appworld_run_mapping(tmp_path: Path) -> dict[str, Any]:
+    raw = _run_mapping(tmp_path)
+    raw["environment"] = {
+        "type": "appworld",
+        "options": {
+            "root": str(tmp_path),
+            "python_executable": sys.executable,
+            "experiment_prefix": "test",
         },
-    )
-
-    action = environment.project_response(SimpleNamespace(content="two valid blocks"))
-    transition = environment.step(action)
-
-    assert applied == [("a\n", "two valid blocks")]
-    assert action == "<program>\nc\n\n</program>"
-    assert transition.success is True
-    assert transition.metadata["math_diff_block_count"] == 2
-    assert transition.metadata["math_matched_diff_block_count"] == 2
-    assert transition.metadata["math_mutation_error"] is None
+    }
+    return raw
 
 
-def test_math_diff_environment_rejects_an_oversized_materialized_solution(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("max_turns", [None, 6])
+def test_appworld_short_runtime_budget_fails_before_resource_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_turns: int | None
 ) -> None:
-    actions: list[object] = []
+    raw = _appworld_run_mapping(tmp_path)
+    options = raw["runtimes"]["solver"]["options"]
+    if max_turns is None:
+        options.pop("max_turns")
+    else:
+        options["max_turns"] = max_turns
+    config = parse_run_config(raw, base_dir=tmp_path)
 
-    class Environment:
-        def step(self, action: object) -> EnvironmentTransition:
-            actions.append(action)
-            return EnvironmentTransition(
-                observation="evaluated",
-                reward=1.0,
-                done=True,
-                success=True,
-                response_format_valid=True,
-                env_action_valid=True,
-                termination_reason="success",
-                metadata={},
-                executed_action=action,
-            )
+    def must_not_create(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("budget conflicts must fail before acquiring resources")
 
-    monkeypatch.setattr(
-        workflow_resources,
-        "_load_math_diff_tools",
-        lambda: (lambda _parent, _response: "abcdef", lambda _response: [("a", "abcdef")], str),
+    monkeypatch.setattr(workflow_resources, "_environment_factory", must_not_create)
+    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_create)
+    with pytest.raises(
+        ConfigError,
+        match=r"runtimes\.solver\.options\.max_turns \(6\).*environment\.options\.max_steps \(40\)",
+    ):
+        workflow_resources.compose_resources(config)
+
+
+@pytest.mark.parametrize(("max_turns", "max_steps"), [(40, 40), (50, 40), (6, 6)])
+def test_appworld_budget_validation_preserves_valid_explicit_limits(
+    tmp_path: Path, max_turns: int, max_steps: int
+) -> None:
+    raw = _appworld_run_mapping(tmp_path)
+    raw["runtimes"]["solver"]["options"]["max_turns"] = max_turns
+    raw["environment"]["options"]["max_steps"] = max_steps
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    workflow_resources.validate_composition_config(config)
+
+    assert config.runtimes["solver"].options["max_turns"] == max_turns
+    assert config.environment.options["max_steps"] == max_steps
+
+
+def test_appworld_budget_validation_ignores_unused_runtimes(tmp_path: Path) -> None:
+    raw = _appworld_run_mapping(tmp_path)
+    raw["runtimes"]["unused"] = {
+        "type": "alphaapollo",
+        "options": {**raw["runtimes"]["solver"]["options"], "max_turns": 1},
+    }
+    raw["runtimes"]["solver"]["options"]["max_turns"] = 40
+
+    workflow_resources.validate_composition_config(parse_run_config(raw, base_dir=tmp_path))
+
+
+def test_appworld_budget_validation_includes_agent_verifier_runtime(tmp_path: Path) -> None:
+    raw = _appworld_run_mapping(tmp_path)
+    role = _solver_then_verifier(raw)
+    role.update(
+        {"target": "judge", "input_template": "{problem}\n{candidate}", "output_format": "json"}
     )
-    environment = workflow_resources._MathDiffEnvironment(
-        Environment(),
-        {
-            "parent_solution": "a",
-            "parent_program_id": "parent-1",
-            "max_solution_length": 5,
-        },
-    )
+    raw["runtimes"]["solver"]["options"]["max_turns"] = 40
+    raw["runtimes"]["judge_runtime"] = {
+        "type": "alphaapollo",
+        "options": {**raw["runtimes"]["solver"]["options"], "max_turns": 6},
+    }
+    raw["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "judge_runtime"}}}
 
-    assert environment.project_response(SimpleNamespace(content="diff")) == ""
-    transition = environment.step("")
+    with pytest.raises(ConfigError, match=r"runtimes\.judge_runtime\.options\.max_turns \(6\)"):
+        workflow_resources.validate_composition_config(parse_run_config(raw, base_dir=tmp_path))
 
-    assert actions == []
-    assert transition.success is False
-    assert transition.termination_reason == "invalid_diff"
-    assert "length 6 exceeds" in transition.metadata["math_mutation_error"]
+
+def test_other_environments_keep_the_runtime_default_budget(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["runtimes"]["solver"]["options"].pop("max_turns")
+    workflow_resources.validate_composition_config(parse_run_config(raw, base_dir=tmp_path))
 
 
 def test_execution_resources_preserves_the_pre_environment_factory_positional_api() -> None:
@@ -342,6 +299,51 @@ def _run_mapping(tmp_path: Path) -> dict[str, Any]:
 
 def _config(tmp_path: Path) -> RunConfig:
     return parse_run_config(_run_mapping(tmp_path), base_dir=tmp_path)
+
+
+@pytest.mark.parametrize("samples", [1, 2])
+@pytest.mark.parametrize("entry", ["run", "run_workflow", "run_batch", "main", "compose"])
+def test_generic_execution_rejects_bio_grading_before_inputs_or_resources(
+    tmp_path, monkeypatch, capsys, samples, entry
+):
+    import importlib.resources
+
+    import yaml
+
+    raw = _run_mapping(tmp_path)
+    raw["execution"] = {"samples": samples}
+    raw["grading"] = yaml.safe_load(
+        importlib.resources.files("alphaapollo.configs")
+        .joinpath("grader/bio_perturb_hd.yaml")
+        .read_text()
+    )
+    config = parse_run_config(raw, base_dir=tmp_path)
+    assert config.grading is not None
+    digest = workflow_run.config_digest(config)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("unsupported Bio grading reached input loading or resource construction")
+
+    monkeypatch.setattr(workflow_run, "load_prepared_inputs", forbidden)
+    monkeypatch.setattr(workflow_resources, "_environment_factory", forbidden)
+    if entry == "main":
+        source = tmp_path / "config.json"
+        source.write_text(json.dumps(raw))
+        assert workflow_main.main(["--config", str(source)]) == 2
+        error = capsys.readouterr().err
+        assert "Bio grading" in error and "examples.bio.run_gene_discovery" in error
+    else:
+        with pytest.raises(ConfigError, match="Bio grading"):
+            if entry == "compose":
+                with workflow_resources.compose_resources(config):
+                    forbidden()
+            elif entry == "run_batch":
+                workflow_run.run_batch(config, workdir=tmp_path / "batch")
+            else:
+                getattr(workflow_run, entry)(config)
+    assert workflow_run.config_digest(config) == digest
+    assert not config.output.directory.exists()
+    assert not (tmp_path / "batch").exists()
 
 
 def test_run_workflow_reuses_memory_run_id_when_resuming(
@@ -468,7 +470,7 @@ def test_main_returns_two_for_prepared_dataset_errors_before_resource_creation(
 )
 def test_sampling_config_errors_before_backend_creation(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    forbid_resource_creation,
     sampling_change: dict[str, object],
     message: str,
 ) -> None:
@@ -476,14 +478,6 @@ def test_sampling_config_errors_before_backend_creation(
     sampling = raw["runtimes"]["solver"]["options"]["sampling"]  # type: ignore[index]
     sampling.update(sampling_change)
     config = parse_run_config(raw, base_dir=tmp_path)
-    created = False
-
-    def must_not_build(*_args: object, **_kwargs: object) -> object:
-        nonlocal created
-        created = True
-        raise AssertionError("backend must not be created for invalid sampling config")
-
-    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_build)
 
     with pytest.raises(ConfigError, match=message):
         workflow_main.run_workflow(
@@ -491,13 +485,11 @@ def test_sampling_config_errors_before_backend_creation(
             inputs=(WorkflowInput("one", "public problem", {"source": "safe"}),),
         )
 
-    assert created is False
-
 
 @pytest.mark.parametrize("step_kind", ["agent", "verifier"])
 def test_internal_python_cannot_be_declared_as_a_native_role_tool(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    forbid_resource_creation,
     step_kind: str,
 ) -> None:
     raw = _run_mapping(tmp_path)
@@ -514,23 +506,12 @@ def test_internal_python_cannot_be_declared_as_a_native_role_tool(
         raw["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "solver"}}}
     role["tools"] = ["python"]
     config = parse_run_config(raw, base_dir=tmp_path)
-    created = False
-
-    def must_not_create(*_args: object, **_kwargs: object) -> object:
-        nonlocal created
-        created = True
-        raise AssertionError("resources must not be created for unresolved role tools")
-
-    monkeypatch.setattr(workflow_resources, "_environment_factory", must_not_create)
-    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_create)
 
     with pytest.raises(ConfigError, match="tool 'python' is not a native model tool"):
         workflow_main.run_workflow(
             config,
             inputs=(WorkflowInput("one", "public problem", {"source": "safe"}),),
         )
-
-    assert created is False
 
 
 def test_native_role_tool_resolves_to_runtime_schema(tmp_path: Path) -> None:
@@ -731,7 +712,7 @@ def test_regina_executor_rejects_internal_python_compatibility() -> None:
 )
 def test_lean4_rejects_agent_verifier_role_fields_before_resource_creation(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    forbid_resource_creation,
     field: str,
     value: str,
 ) -> None:
@@ -741,20 +722,9 @@ def test_lean4_rejects_agent_verifier_role_fields_before_resource_creation(
     role.update({"target": "judge", field: value})
     raw["verifiers"] = {"judge": {"type": "lean4", "options": {}}}
     config = parse_run_config(raw, base_dir=tmp_path)
-    created = False
-
-    def must_not_create(*_args: object, **_kwargs: object) -> object:
-        nonlocal created
-        created = True
-        raise AssertionError("resources must not be created for an invalid verifier role")
-
-    monkeypatch.setattr(workflow_resources, "_environment_factory", must_not_create)
-    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_create)
 
     with pytest.raises(ConfigError, match=rf"AgentVerifier-only fields.*{field}"):
         workflow_main.run_workflow(config, inputs=())
-
-    assert created is False
 
 
 def test_lean4_accepts_role_without_agent_verifier_fields(tmp_path: Path) -> None:
@@ -778,7 +748,7 @@ def test_lean4_accepts_role_without_agent_verifier_fields(tmp_path: Path) -> Non
 )
 def test_agent_verifier_requires_consumable_role_fields_before_resource_creation(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    forbid_resource_creation,
     field: str,
     value: object,
     message: str,
@@ -796,81 +766,31 @@ def test_agent_verifier_requires_consumable_role_fields_before_resource_creation
     )
     raw["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "solver"}}}
     config = parse_run_config(raw, base_dir=tmp_path)
-    created = False
-
-    def must_not_create(*_args: object, **_kwargs: object) -> object:
-        nonlocal created
-        created = True
-        raise AssertionError("resources must not be created for an invalid verifier role")
-
-    monkeypatch.setattr(workflow_resources, "_environment_factory", must_not_create)
-    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_create)
 
     with pytest.raises(ConfigError, match=message):
         workflow_main.run_workflow(config, inputs=())
 
-    assert created is False
 
-
-def test_return_token_ids_must_be_bool_before_resource_creation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.parametrize(
+    "option,value,message",
+    [
+        ("return_token_ids", "true", "return_token_ids must be a bool"),
+        ("max_concurrency", True, "max_concurrency must be a positive int"),
+    ],
+)
+def test_invalid_backend_options_fail_before_resource_creation(
+    tmp_path, forbid_resource_creation, option, value, message
+):
     raw = _run_mapping(tmp_path)
-    raw["runtimes"]["solver"]["options"]["backend"] = {  # type: ignore[index]
+    raw["runtimes"]["solver"]["options"]["backend"] = {
         "type": "openai_compatible",
-        "options": {
-            "base_url": "http://localhost:8000/v1",
-            "return_token_ids": "true",
-        },
+        "options": {"base_url": "http://localhost:8000/v1", option: value},
     }
     config = parse_run_config(raw, base_dir=tmp_path)
-    created = False
-
-    def must_not_create(*_args: object, **_kwargs: object) -> object:
-        nonlocal created
-        created = True
-        raise AssertionError("resources must not be created for invalid backend options")
-
-    monkeypatch.setattr(workflow_resources, "_environment_factory", must_not_create)
-    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_create)
-
-    with pytest.raises(ConfigError, match="return_token_ids must be a bool"):
+    with pytest.raises(ConfigError, match=message):
         workflow_main.run_workflow(
-            config,
-            inputs=(WorkflowInput("one", "public problem", {"source": "safe"}),),
+            config, inputs=(WorkflowInput("one", "public problem", {"source": "safe"}),)
         )
-
-    assert created is False
-
-
-def test_backend_max_concurrency_must_be_positive_int_before_creation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    raw = _run_mapping(tmp_path)
-    raw["runtimes"]["solver"]["options"]["backend"] = {  # type: ignore[index]
-        "type": "openai_compatible",
-        "options": {
-            "base_url": "http://localhost:8000/v1",
-            "max_concurrency": True,
-        },
-    }
-    config = parse_run_config(raw, base_dir=tmp_path)
-    created = False
-
-    def must_not_create(*_args: object, **_kwargs: object) -> object:
-        nonlocal created
-        created = True
-        raise AssertionError("resources must not be created for invalid backend options")
-
-    monkeypatch.setattr(workflow_resources, "_environment_factory", must_not_create)
-    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_create)
-
-    with pytest.raises(ConfigError, match="max_concurrency must be a positive int"):
-        workflow_main.run_workflow(
-            config,
-            inputs=(WorkflowInput("one", "public problem", {"source": "safe"}),),
-        )
-    assert created is False
 
 
 def test_main_applies_repeated_safe_overrides(tmp_path: Path) -> None:
@@ -1554,6 +1474,52 @@ def test_build_backend_prefers_canonical_common_backend_and_closes_client(
     assert constructed[0]._client.close_calls == 1  # type: ignore[attr-defined]
     assert lifecycle_resources._shutdown_resources((backend,)) is None
     assert constructed[0]._client.close_calls == 1  # type: ignore[attr-defined]
+
+
+def test_codex_subscription_backend_builds_without_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: dict[str, object] = {}
+
+    class FakeCodexBackend:
+        capabilities = SimpleNamespace(token_native=False)
+
+        def __init__(self, **kwargs: object) -> None:
+            calls.update(kwargs)
+
+        def generate_batch(self, requests: object) -> object:
+            return requests
+
+    monkeypatch.setattr(
+        "alphaapollo.common.generation.CodexSubscriptionGenerationBackend",
+        FakeCodexBackend,
+    )
+
+    from alphaapollo.workflows._resources.runtime import _build_backend
+
+    backend = _build_backend(
+        {
+            "type": "codex_subscription",
+            "options": {
+                "timeout_s": 1200,
+                "max_retries": 0,
+                "max_concurrency": 1,
+                "reasoning_effort": "medium",
+            },
+        },
+        verifier_formats={},
+    )
+
+    assert calls == {
+        "timeout_s": 1200.0,
+        "max_retries": 0,
+        "max_concurrency": 1,
+        "reasoning_effort": "medium",
+    }
+    assert backend.generate_batch(("request",)) == ("request",)
+    from alphaapollo.workflows._resources.lifecycle import _shutdown_resources
+
+    assert _shutdown_resources((backend,)) is None
 
 
 def test_default_environment_projection_preserves_structured_tool_call_identity() -> None:

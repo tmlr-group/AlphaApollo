@@ -1,0 +1,44 @@
+# Reviewed 60-task pilot recipe. Use --stage pilot; main/ablation need separate approval.
+# Bind a NEW run root and verified inputs; this recipe has not been executed.
+version: 1
+# This file is consumed by pipeline.py. Bind BIO_* to local files before prepare.
+checkout: ${BIO_CHECKOUT}
+run_root: ${BIO_RUN_ROOT}
+inputs:
+  state_source: ${BIO_BANK_SOURCE}
+  historical_assets: ${BIO_BANK_ASSETS}
+  train_parquet: ${BIO_TRAIN_PARQUET}
+  hallmark_gmt: ${BIO_HALLMARK_GMT}
+  analysis_image: ${BIO_ANALYSIS_IMAGE}
+planner:
+  model: gpt-6.1-sol
+  reasoning_effort: high
+  provider_identity: ${BIO_PROVIDER_IDENTITY}
+  max_total_tokens: 40000000  # Reviewed pilot admission ceiling; not a hard provider billing cap.
+  max_request_tokens: 60000
+  timeout_s: 600
+allocation:
+  max_tool_attempts: 20
+  repeat_to_rng_group: [0, 1, 2]
+  mapper_atol: 1.0e-12
+  bootstrap_seed: 0
+retrieval:
+  mode: live  # Acquisition only; prepare freezes a replay binding for every task.
+  species: 9606
+  timeout_s: 10.0
+  max_attempts: 3
+  cache_ttl_s: 86400.0
+  max_retry_delay_s: 30.0
+  sources:
+    reactome: {enabled: true, requests_per_second: 1.0}
+    go: {enabled: true, requests_per_second: 1.0}
+    hpa: {enabled: true, requests_per_second: 1.0}
+    kegg:
+      enabled: true
+      requests_per_second: 1.0
+      usage: academic
+      license_accepted: false
+      license_reference: null
+execution:
+  task_limit: 1
+  provider_endpoint: ${BIO_RESPONSES_ENDPOINT}

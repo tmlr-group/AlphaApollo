@@ -219,6 +219,12 @@ class PodmanBackend:
         contract as ``exec``, so a fixed-entrypoint tool gets the same bounded
         stdout/stderr + timeout handling, but never builds a shell command.
         """
+        return self.exec_argv_with_timeout(argv, timeout_seconds=self._profile.timeout_seconds)
+
+    def exec_argv_with_timeout(
+        self, argv: Sequence[str], *, timeout_seconds: float | None
+    ) -> ToolCallRecord:
+        """Run fixed argv with a call deadline without changing the container profile."""
         if self._released:
             raise PodmanBackendError("backend has been released")
         if self._poisoned:
@@ -230,7 +236,7 @@ class PodmanBackend:
         result = exec_argv(
             self._name,
             argv,
-            timeout_seconds=self._profile.timeout_seconds,
+            timeout_seconds=timeout_seconds,
             runner=self._runner,
         )
         stdout, stderr, artifacts, truncation, produced = _materialize_streams(
@@ -409,6 +415,32 @@ class PodmanBackend:
             cost=CostProgressRecord(artifacts_produced=produced),
         )
 
+    def exec_file_argv(
+        self,
+        argv: Sequence[str],
+        *,
+        stdin_path: str | None = None,
+        stdout_path: str | None = None,
+        timeout_seconds: float | None,
+    ) -> None:
+        """Transfer binary bytes through fixed argv; timeout kills the container."""
+        from alphaapollo.common.execution.sandbox._podman.transfer import exec_file_argv
+
+        if self._released or self._poisoned:
+            raise PodmanBackendError("sandbox is unavailable for file transfer")
+        result = exec_file_argv(
+            self._name,
+            argv,
+            stdin_path=stdin_path,
+            stdout_path=stdout_path,
+            timeout_seconds=timeout_seconds,
+        )
+        if result.timed_out:
+            self._poisoned = True
+            kill_container(self._name, runner=self._runner)
+        if result.exit_code != 0:
+            raise PodmanBackendError("sandbox file transfer failed")
+
     def copy_out(self, container_path: str, host_dest: str) -> None:
         """Copy ``container_path`` from this backend's container to ``host_dest``.
 
@@ -465,7 +497,7 @@ class PodmanBackend:
                     type(exc).__name__,
                 )
             result = remove_container(self._name, runner=self._runner)
-            if result.exit_code != 0:
+            if result.exit_code != 0 and not _container_was_auto_removed(result):
                 raise PodmanBackendError(
                     f"failed to remove Podman container {self._name!r}: "
                     f"exit={result.exit_code} stderr={result.stderr!r}"
@@ -478,3 +510,10 @@ class PodmanBackend:
             )
             raise
         self._released = True
+
+
+def _container_was_auto_removed(result: PodmanResult) -> bool:
+    """Recognize only Podman's explicit missing-container result after --rm."""
+
+    message = f"{result.stdout}\n{result.stderr}".lower()
+    return "no such container" in message or "no container with name or id" in message

@@ -128,14 +128,35 @@ def test_external_bridge_forwards_only_selected_provider(configured, monkeypatch
     assert options["mcp_auto_approve_tools"]["alphaapollo"] == ["web_search", "web_fetch"]
 
 
+def test_public_web_tools_bind_to_runtime_owned_tool_mode(configured):
+    from alphaapollo.workflows.config import ResourceConfig
+
+    resource = ResourceConfig(
+        type="external",
+        options={
+            "agent": "pi",
+            "model": "fixture",
+            "environment_mode": "final_response_with_tools",
+            "tools": ["web_search", "web_fetch"],
+        },
+    )
+    runtime_resources._validate_external_runtime_resource(resource, where="runtimes.fixture")
+    options = runtime_resources._external_session_options(
+        resource, ("web_search", "web_fetch"), where="runtimes.fixture", environment_backed=True
+    )
+    arguments = options["mcp_servers"]["alphaapollo"]["args"]
+    assert "--tool-socket" in arguments
+    assert arguments[arguments.index("--tools") + 1] == "web_search,web_fetch"
+
+
 def test_mcp_discovery_and_direct_route(configured, monkeypatch):
     from alphaapollo.common.execution import ExecutionContext
-    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import (
-        _local_tool_bridge,
-        _tool_specs,
+    from alphaapollo.reasoning.runtime.external.bridge.local_tools import (
+        build_tool_bridge as _local_tool_bridge,
     )
+    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import _resolve_tools
 
-    specs = _tool_specs(["web_fetch"])
+    specs = _resolve_tools(["web_fetch"]).specs
     monkeypatch.setattr(
         WebToolExecutor,
         "_request",
@@ -296,10 +317,10 @@ def test_external_bridge_construction_failure_closes_owned_children(
     configured, monkeypatch, failure
 ):
     from alphaapollo.common.environment.default import GatewayToolBridge
-    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import (
-        _local_tool_bridge,
-        _tool_specs,
+    from alphaapollo.reasoning.runtime.external.bridge.local_tools import (
+        build_tool_bridge as _local_tool_bridge,
     )
+    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import _resolve_tools
 
     gateway_closed, web_closed = [], []
     original_gateway_close = GatewayToolBridge.close
@@ -322,7 +343,9 @@ def test_external_bridge_construction_failure_closes_owned_children(
         ValueError, match="ARTIFACT_DIR" if failure == "web_environment" else "max_tool_calls"
     ):
         _local_tool_bridge(
-            tool_ids, specs=_tool_specs(tool_ids), max_tool_calls=0 if failure == "router" else 1
+            tool_ids,
+            specs=_resolve_tools(tool_ids).specs,
+            max_tool_calls=0 if failure == "router" else 1,
         )
 
     assert len(gateway_closed) == 1

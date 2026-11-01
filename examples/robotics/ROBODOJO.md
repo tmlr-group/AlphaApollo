@@ -1,0 +1,183 @@
+# RoboDojo in Apollo
+
+Apollo uses the pinned `vla-evaluation-harness` RoboDojo benchmark directly.
+GPT-as-Policy is not a runtime dependency. LIBERO and RoboCasa adapters are
+unchanged. Evaluation remains diagnostic; passing integration tests is not a
+claim of reproducing published success rates.
+
+## Ownership
+
+```mermaid
+flowchart TD
+  Dataset[Prepared tasks and frozen asset manifest] --> Evaluator[Apollo evaluator]
+  Evaluator --> Method[Direct VLA or Agent]
+  Method --> Tools[vla_act / control_arm]
+  Tools --> Backend[Apollo RobotBackend]
+  Backend --> RPC[Serial loopback RPC]
+  RPC --> Worker[Isolated task worker]
+  Worker --> Benchmark[Native RoboDojoBenchmark]
+  Benchmark --> Isaac[RoboDojo / Isaac Sim]
+  Tools --> Policy[Native RoboDojoPi05ModelServer]
+  Policy --> OpenPI[OpenPI checkpoint and normalization]
+  Worker --> Evidence[Actual layout / success / partial score / actions]
+  Evidence --> Report[Apollo episode and aggregate report]
+```
+
+The native benchmark owns environment construction, `reset`, `make_obs`, `step`,
+reward registration, termination and partial scoring. Apollo does not subclass
+or replace those operations. Unlike the MuJoCo backends' owner thread, Isaac
+runs in an isolated process, one per native task. Consecutive episodes retain
+the same benchmark, environment and layout cursor; changing tasks starts a new
+process. There is no GPT-as-Policy launcher, session, codec or model server.
+
+The worker invokes the native benchmark synchronously on its process's main
+thread. It adds serial transport, per-episode evidence and robot-only IK for
+`control_arm`. It enables Isaac's conveyor extension for conveyor tasks before
+environment construction. The isolated worker fixes the upstream capture soft
+reset: unchanged camera topology reuses its first three CameraViews and buffers.
+Upstream appends unused views on every reset but always reads the first set;
+this exhausts Vulkan descriptors/VRAM. Camera pose reset still runs normally.
+Changed camera topology fails explicitly and requires a new worker.
+
+Policy inference delegates to `RoboDojoPi05ModelServer.predict`; the harness
+owns config selection, normalization, image conversion and its one dummy
+warmup inference. Apollo's server wrapper adds content hashes and inference
+sequence IDs over the existing OpenPI websocket transport. This is not the
+full harness CLI/orchestrator.
+
+## Layouts, actions and scores
+
+The frozen manifest hashes the source directories used by RoboDojo, the
+complete ordered layout reserve and scripted support trajectories. It does
+not deserialize trajectory pickles or expose layouts to the agent.
+`simulator_seed` names published layout group 0–2, while native physics startup
+uses seed 0. A rollout index names a slot in the task stream, not a guarantee
+that the same numeric layout will be used: the pinned harness skips exceptions
+during reset and advances to the next layout. Every completed reset records
+the actual layout ID, its hash and skipped IDs. Exhaustion is an error.
+
+Coverage must start at layout slot zero and remain consecutive within each
+native task. Worker errors poison the stream; actions are never retried after
+an uncertain acknowledgment. A stopped/failed task must not silently restart
+midstream with different simulator or policy history.
+
+The benchmark supplies success and partial `score`. Completed failures count
+as failures, including the harness's handling of unstable support arms.
+Apollo does not apply GPT-as-Policy's separate support-arm exclusion rule.
+Missing evidence, infrastructure errors and early decision-budget stops are
+invalid, not measured zeroes. Partial scores are retained in native evidence
+and transition metadata; the Apollo aggregate still reports binary success.
+
+`vla_act` uses 50×14 proposals: left six joint targets, left opening, right six
+joint targets, right opening. The existing Apollo action contract clips policy
+openings to [0,1] before execution; 0 is closed. `control_arm` requires explicit
+`targets.left` and `targets.right`, each with absolute `position`,
+`quaternion_xyzw` and boolean `gripper_closed`. Its bounded robot-only DLS IK
+does not advance simulation; resulting joint commands use the same benchmark
+step path as VLA. Existing 1–10-step tool bounds and pose limits remain.
+
+Three upright RGB views and measured dual-arm state form public observations.
+`cam_head`/`cam_high`, `cam_left_wrist`, `cam_right_wrist` become `fixed_camera`,
+`left_wrist_camera`, `right_wrist_camera`. The native instruction is read from
+the reset observation. No object coordinates, reward internals or layouts are
+model inputs.
+
+## Sources and recipes
+
+Pins are centralized in `alphaapollo/common/execution/robotics/versions.json`:
+
+- Harness: `5cf77e86884d3efa2a398c55343338dd6701c748`.
+- RoboDojo: `ee67a1468510da7624a089164402359f2afc72c8`.
+- RoboDojo OpenPI: `432f82b1758c5b1202e42a3dfe014546dbc50871`.
+- Policy config: `pi05_base_aloha_full_sim_arx-x5_seed_0`.
+- Checkpoint: `RoboDojo-sim-arx_x5-joint-0/59999`, with
+  `assets/arx_x5_sim/norm_stats.json`. LIBERO/RoboCasa weights are incompatible.
+
+The `robodojo/panel60_v1` config path now resolves profile identity
+`robodojo_panel60_v2`: ten task families, six rollout slots each, replanning
+every ten steps, a fresh policy per episode. Its generalization tasks use three
+standard and three random-variant slots. The separate `robodojo/memory60_v1`
+recipe selects cover_blocks (800-step horizon), match_and_pick_from_conveyor
+(700), swap_T (400) and imitate_sorting_sequence (1600), 15 slots each,
+replanning every 50 steps, with one policy RNG stream and one warmup per task.
+Both recipes use native environment termination.
+
+## Preparation and launch
+
+Keep Apollo, Isaac and policy environments separate. The client needs Apollo's
+`robodojo-client` extra and pinned `openpi_client`; Parquet preparation also
+needs `pyarrow`. The worker needs Apollo, SciPy, RoboDojo/Isaac and the clean
+pinned harness. The policy environment needs Apollo, the same harness and the
+pinned RoboDojo OpenPI dependencies. No GPT-as-Policy checkout is needed.
+
+```bash
+export APOLLO_ROBODOJO_CHECKOUT=/path/to/pinned/RoboDojo
+python -m alphaapollo.data_preprocess.robotics.prepare_robodojo \
+  --native-checkout "$APOLLO_ROBODOJO_CHECKOUT" \
+  --eval-seed 0 --output-root /path/to/prepared
+# Add --memory for the four-task comparison.
+export ALPHAAPOLLO_ROBODOJO_DATASET=/path/to/prepared/robodojo_panel60/v1
+```
+
+This writes public/private dataset splits and `private/robodojo_panel.json`.
+Old prepared manifests are rejected: regenerate into a new dataset version or
+directory. Remove `source_checkout` and `APOLLO_GPT_AS_POLICY_CHECKOUT` from
+old environment configurations. Do not reuse old policy launchers: the client
+requires the native-harness identity and warmup metadata.
+
+Two trusted launchers select environments, allocated GPUs and container mounts,
+then forward `"$@"` to these modules:
+
+| Launcher | Module | Arguments supplied by Apollo |
+|---|---|---|
+| Worker | `alphaapollo.common.execution.robotics.backends.robodojo.worker` | task, native-checkout, eval-seed, output, port, eval-manifest, case-file |
+| Policy | `alphaapollo.common.generation.vla.serving.robodojo_server` | checkpoint, host, port, identity-output |
+
+Use `ALPHAAPOLLO_ROBOTICS_SOURCES` for an external source root containing a
+`vla-evaluation-harness` entry. The loader checks its origin, revision and
+cleanliness. Both services bind loopback; Apollo owns startup deadlines,
+inference deadlines and subprocess cleanup. Allocate model and simulator to
+separate GPUs when comparing continuous task streams.
+
+Each episode's native directory contains reset identity, layout selection,
+observation fingerprints, acknowledged actions and `evaluation_outcome.json`.
+Apollo retains public images in its artifact store and records native evidence
+paths/hashes in the shared episode result. Video is not generated by this worker.
+Checkpoint hashes and server identity are diagnostic provenance, not Apollo's
+certified OpenPI handshake. Fixed seeds do not guarantee bit-identical physics
+across hardware.
+
+## Validation boundary
+
+The native-harness migration has a two-reset GPU integration smoke covering
+three VLA actions and one dual-arm pose action per episode, continuous policy
+inference IDs, task-worker reuse, incomplete-episode handling and cleanup.
+These deliberately short episodes do not measure task success rates.
+
+A complete `cover_blocks` layout-0 episode also ran through the public Apollo
+workflow API: 800 native steps, completed failure, partial score 0.05, one valid
+failure in Apollo's report, zero invalid/missing/rejected records, exit code 0.
+Both GPUs were released. This validates the complete termination/report path,
+not statistical agreement with the published success rate.
+
+A separate unmodified-harness `cover_blocks` comparison on split GPUs completed
+seven episodes before the next reset stalled with Vulkan descriptor/resource
+allocation errors. Model/simulator GPU separation alone did not prevent this.
+The worker now installs the bounded capture reset above. This runtime patch is
+recorded as `capture_lifecycle=soft_reset_reuse_v1`; it is not an unmodified
+harness runtime and does not certify a match to the published success rate.
+
+The capture fix was exercised on RTX 3090 with 15 consecutive native
+`cover_blocks` resets. All 45 RGB observations were nonblank; CameraView,
+render-product and annotator-list counts stayed at three throughout. This is a
+resource-lifecycle test, not 15 completed policy rollouts.
+
+For interrupted diagnostic evaluations only, `--resume-layout-cursor N` on the
+worker command allows the first selected rollout to be nonzero. Obtain N from
+the last completed episode's actual layout ID plus one, not just its rollout
+number (native reset can skip failed layouts). Select only the remaining
+rollouts in workflow coverage and retain previous results separately. The
+worker records this cursor and `policy_stream_restarted=true`. A resumed run
+restarts simulator/model RNG state; combined results must not be described as
+an uninterrupted reproduction. Without this explicit flag, nonzero starts
+remain rejected. No completed episode is replayed to advance the cursor.

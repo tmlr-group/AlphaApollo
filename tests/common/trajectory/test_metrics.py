@@ -45,6 +45,7 @@ def test_reducer_reads_the_same_python_tool_id_the_catalog_writes() -> None:
     """
 
     assert metrics_module.INTERNAL_PYTHON_TOOL_ID == INTERNAL_PYTHON_TOOL_ID
+    assert metrics_module.PUBLIC_PYTHON_TOOL_ID == "python_execute"
 
 
 def build_store(jsonl_path: Path, artifact_root: Path) -> TrajectoryStore:
@@ -94,7 +95,14 @@ def _model_turn(store, branch_id: str, prompt: int, completion: int) -> None:
     )
 
 
-def _python_call(store, branch_id: str, *, ok: bool, round_index: int = 0) -> None:
+def _python_call(
+    store,
+    branch_id: str,
+    *,
+    ok: bool,
+    round_index: int = 0,
+    tool_id: str = INTERNAL_PYTHON_TOOL_ID,
+) -> None:
     _append(
         store,
         TrajectoryEventType.TOOL_CALLED if ok else TrajectoryEventType.TOOL_FAILED,
@@ -102,7 +110,7 @@ def _python_call(store, branch_id: str, *, ok: bool, round_index: int = 0) -> No
         {
             "role": "solver",
             "round": round_index,
-            "request": {"tool_id": "python", "call_id": uuid.uuid4().hex},
+            "request": {"tool_id": tool_id, "call_id": uuid.uuid4().hex},
         },
     )
 
@@ -134,6 +142,21 @@ def test_reducer_counts_next_same_branch_python_success_as_repair(tmp_path: Path
     store.close()
 
     assert reduce_trajectory(path).solver_python_tool_repairs == 1
+
+
+def test_reducer_counts_public_python_failure_and_repair(tmp_path: Path) -> None:
+    path = tmp_path / "traj.jsonl"
+    store = build_store(path, tmp_path / "artifacts")
+    _python_call(store, "solver", ok=False, tool_id="python_execute")
+    _python_call(store, "solver", ok=True, tool_id="python_execute")
+    store.close()
+
+    metrics = reduce_trajectory(path)
+
+    assert metrics.solver_tool_calls == 2
+    assert metrics.solver_tool_failures == 1
+    assert metrics.solver_python_tool_failures == 1
+    assert metrics.solver_python_tool_repairs == 1
 
 
 def test_reducer_does_not_join_reused_branch_across_graph_invocations(tmp_path: Path) -> None:

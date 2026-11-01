@@ -30,7 +30,6 @@ row they narrow.  Read it by section:
 from __future__ import annotations
 
 import json
-import math
 import os
 import uuid
 from collections.abc import Mapping, Sequence
@@ -46,7 +45,23 @@ from alphaapollo.common.trajectory.schemas import (
     TrajectoryEventType,
 )
 from alphaapollo.data_preprocess import read_prepared
-from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
+from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.reasoning.runtime.evidence import (
+    agent_trajectory_record as _runtime_agent_trajectory_record,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    environment_transition_record as _runtime_environment_transition_record,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    generation_response_record as _runtime_generation_response_record,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    json_mapping as _json_mapping,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    json_value as _json_value,
+)
+from alphaapollo.reasoning.runtime.evidence import wire_generation_tool_call
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import ConfigError, RunConfig
 from alphaapollo.workflows.records import (
@@ -59,6 +74,7 @@ from alphaapollo.workflows.records import (
 __all__ = [
     "Cell",
     "InputDataError",
+    "agent_trajectory_record",
     "IncrementalWorkflowRecorder",
     "align_public_inputs_with_private_gold",
     "expand_cells",
@@ -66,11 +82,15 @@ __all__ = [
     "persist_results",
     "validate_inputs",
     "write_trajectory_projection",
+    "write_checkpoint_trajectory_projection",
 ]
 
 _WORKFLOW_RESULT_SCHEMA_VERSION = 1
-_AGENT_TRAJECTORY_SCHEMA_VERSION = 1
 _INCREMENTAL_STEP_SCHEMA_VERSION = 1
+_TOKEN_COUNT_KEYS = {
+    "prompt_tokens": ("prompt_tokens", "input_tokens", "input"),
+    "completion_tokens": ("completion_tokens", "output_tokens", "output"),
+}
 
 
 class InputDataError(ValueError):
@@ -560,159 +580,28 @@ def _trajectory_results(results: Sequence[WorkflowResult]) -> list[AgentResult]:
     return ordered
 
 
+def agent_trajectory_record(result: AgentResult) -> dict[str, Any]:
+    """Return the canonical durable projection for one Agent trajectory."""
+
+    return _agent_trajectory_record(result)
+
+
 def _agent_trajectory_record(result: AgentResult) -> dict[str, Any]:
-    """Project the complete Agent trajectory without reflecting runtime objects.
+    """Compatibility hook delegating to the Reasoning-owned projection."""
 
-    ``output_truncated`` is projected beside ``termination_reason`` for the same
-    reason that one is: this record is the complete mirror of one
-    ``AgentResult``, and the two are its two independent answers to "why did this
-    stop". The per-turn ``finish_reason`` it derives from is written verbatim by
-    ``_generation_response_record`` below, so a reader can always check the
-    derived value against its source in the same row.
-
-    Additive, so ``_AGENT_TRAJECTORY_SCHEMA_VERSION`` does not move: this file is
-    written and never read back by this repository, and nothing resumes a run
-    from it. ``RESULT_SCHEMA_VERSION`` is the constant that had to move, because
-    ``result.json`` *is* resumed.
-    """
-
-    return {
-        "agent_trajectory_schema_version": _AGENT_TRAJECTORY_SCHEMA_VERSION,
-        "task_id": result.task_id,
-        "final_text": result.final_text,
-        "termination_reason": result.termination_reason,
-        "output_truncated": result.output_truncated,
-        "metadata": _json_mapping(result.metadata, where="AgentResult.metadata"),
-        "turns": [_agent_turn_record(turn) for turn in result.turns],
-    }
-
-
-def _agent_turn_record(turn: AgentTurn) -> dict[str, Any]:
-    return {
-        "index": turn.index,
-        "generation_request": _generation_request_record(turn.generation_request),
-        "generation_response": _generation_response_record(turn.generation_response),
-        "environment_transition": _environment_transition_record(turn.environment_transition),
-    }
-
-
-def _generation_request_record(request: object) -> dict[str, Any]:
-    sampling = getattr(request, "sampling", None)
-    if sampling is None:
-        raise TypeError("generation request has no sampling record")
-    return {
-        "request_id": _required_string_attribute(request, "request_id"),
-        "model": _required_string_attribute(request, "model"),
-        "messages": _json_value(getattr(request, "messages", ())),
-        "sampling": {
-            "temperature": _json_value(sampling.temperature),
-            "max_tokens": _json_value(sampling.max_tokens),
-            "top_p": _json_value(getattr(sampling, "top_p", 1.0)),
-        },
-        "group_id": _json_value(getattr(request, "group_id", "")),
-        "sample_id": _json_value(getattr(request, "sample_id", 0)),
-        "tools": _json_value(getattr(request, "tools", ())),
-        "tool_choice": _json_value(getattr(request, "tool_choice", None)),
-        "provider_options": _json_mapping(
-            getattr(request, "provider_options", {}),
-            where="GenerationRequest.provider_options",
-        ),
-        "routing_key": _json_value(getattr(request, "routing_key", "")),
-    }
+    return _runtime_agent_trajectory_record(result)
 
 
 def _generation_response_record(response: object) -> dict[str, Any]:
-    return {
-        "request_id": _required_string_attribute(response, "request_id"),
-        "group_id": _json_value(getattr(response, "group_id", "")),
-        "sample_id": _json_value(getattr(response, "sample_id", 0)),
-        "content": _json_value(response.content),
-        "reasoning_content": _json_value(getattr(response, "reasoning_content", None)),
-        "finish_reason": _json_value(getattr(response, "finish_reason", None)),
-        "tool_calls": [
-            _wire_generation_tool_call(call) for call in (getattr(response, "tool_calls", ()) or ())
-        ],
-        "usage": _json_mapping(getattr(response, "usage", {}), where="GenerationResponse.usage"),
-        "backend_metadata": _json_mapping(
-            getattr(response, "backend_metadata", {}),
-            where="GenerationResponse.backend_metadata",
-        ),
-        "prompt_token_ids": _json_value(getattr(response, "prompt_token_ids", None)),
-        "response_token_ids": _json_value(getattr(response, "response_token_ids", None)),
-        "response_logprobs": _json_value(getattr(response, "response_logprobs", None)),
-        "provenance": _generation_provenance_record(getattr(response, "provenance", None)),
-    }
+    """Compatibility hook for the Reasoning-owned response projection."""
 
-
-def _wire_generation_tool_call(call: object) -> dict[str, Any]:
-    """Render one Generation tool call in its OpenAI wire shape.
-
-    Two consumers need the same rendering and must not drift: this module writes
-    it into the durable ``trajectories.jsonl`` turn, and ``resources`` puts it in
-    the assistant message replayed back to the provider. A trajectory that
-    disagrees with what was actually sent is worse than either alone, so this is
-    the one owner and ``resources`` imports it.
-    """
-
-    renderer = getattr(call, "to_openai_tool_call", None)
-    if callable(renderer):
-        rendered = renderer()
-        if not isinstance(rendered, Mapping):
-            raise TypeError("tool call renderer must return a mapping")
-        return dict(rendered)
-    if isinstance(call, Mapping):
-        return dict(call)
-    call_id = getattr(call, "id", None)
-    name = getattr(call, "name", None)
-    arguments = getattr(call, "arguments", None)
-    call_type = getattr(call, "type", "function")
-    if not all(isinstance(value, str) for value in (call_id, name, arguments, call_type)):
-        raise TypeError("Generation response tool call is malformed")
-    return {
-        "id": call_id,
-        "type": call_type,
-        "function": {"name": name, "arguments": arguments},
-    }
-
-
-def _generation_provenance_record(provenance: object | None) -> dict[str, Any] | None:
-    if provenance is None:
-        return None
-    return {
-        "policy_model": _required_string_attribute(provenance, "policy_model"),
-        "tokenizer_id": _required_string_attribute(provenance, "tokenizer_id"),
-        "weights_version": _json_value(getattr(provenance, "weights_version", "")),
-        "tokenizer_fingerprint": _json_value(getattr(provenance, "tokenizer_fingerprint", "")),
-        "chat_template_fingerprint": _json_value(
-            getattr(provenance, "chat_template_fingerprint", "")
-        ),
-        "actor": _json_value(getattr(provenance, "actor", "")),
-    }
+    return _runtime_generation_response_record(response)
 
 
 def _environment_transition_record(transition: object) -> dict[str, Any]:
-    return {
-        "observation": _environment_observation_record(transition.observation),
-        "reward": _json_value(transition.reward),
-        "done": _json_value(transition.done),
-        "success": _json_value(getattr(transition, "success", None)),
-        "response_format_valid": _json_value(getattr(transition, "response_format_valid", True)),
-        "env_action_valid": _json_value(getattr(transition, "env_action_valid", True)),
-        "termination_reason": _json_value(transition.termination_reason),
-        "metadata": _json_mapping(transition.metadata, where="EnvironmentTransition.metadata"),
-    }
+    """Compatibility hook for the Reasoning-owned transition projection."""
 
-
-def _environment_observation_record(observation: object) -> Any:
-    """Project #195's explicit observation record without reflecting objects."""
-
-    to_dict = getattr(observation, "to_dict", None)
-    if callable(to_dict):
-        projected = to_dict()
-        if not isinstance(projected, Mapping):
-            raise TypeError("Environment observation to_dict() must return a mapping")
-        return _json_mapping(projected, where="EnvironmentObservation.to_dict()")
-    return _json_value(observation)
+    return _runtime_environment_transition_record(transition)
 
 
 def _witness_record(witness: object | None) -> Any:
@@ -741,19 +630,6 @@ def _witness_record(witness: object | None) -> Any:
     }
 
 
-def _required_string_attribute(value: object, name: str) -> str:
-    result = getattr(value, name, None)
-    if not isinstance(result, str):
-        raise TypeError(f"{type(value).__name__}.{name} must be a string")
-    return result
-
-
-def _json_mapping(value: object, *, where: str) -> dict[str, Any]:
-    if not isinstance(value, Mapping):
-        raise TypeError(f"{where} must be a mapping")
-    return {str(key): _json_value(item) for key, item in value.items()}
-
-
 def _encode_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
 
@@ -763,27 +639,6 @@ def _encode_jsonl(values: Sequence[object]) -> str:
         json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False) for value in values
     ]
     return "\n".join(lines) + ("\n" if lines else "")
-
-
-def _json_value(value: object) -> Any:
-    """Normalize already-structured JSON values without object reflection."""
-
-    if value is None or isinstance(value, (str, int, bool)):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError("cannot persist non-finite float")
-        return value
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, Mapping):
-        return {str(key): _json_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_value(item) for item in value]
-    if isinstance(value, (set, frozenset)):
-        converted = [_json_value(item) for item in value]
-        return sorted(converted, key=lambda item: json.dumps(item, sort_keys=True))
-    raise TypeError(f"cannot encode non-JSON value of type {type(value).__name__}")
 
 
 # ---- 3. Cells and private-gold binding ------------------------------------
@@ -993,63 +848,259 @@ def write_trajectory_projection(
 
     events: list[dict[str, Any]] = []
     for step in outcome.steps:
-        role = "verifier" if isinstance(step.output, VerificationResult) else "solver"
         agent = step.output if isinstance(step.output, AgentResult) else step.output.agent_result
         if agent is None:
             continue
-        branch_id = f"branch-{step.branch_index}"
-        round_index = step.iteration - 1
-        for turn in agent.turns:
-            raw_usage = getattr(turn.generation_response, "usage", None)
-            usage = raw_usage if isinstance(raw_usage, Mapping) else {}
-            prompt_tokens, prompt_error = _token_count(usage, "prompt_tokens")
-            completion_tokens, completion_error = _token_count(usage, "completion_tokens")
-            usage_errors = [
-                error for error in (prompt_error, completion_error) if error is not None
-            ]
-            if raw_usage is not None and not isinstance(raw_usage, Mapping):
-                usage_errors.insert(0, "model_usage: provider usage is not a mapping")
-            payload: dict[str, Any] = {
-                "role": role,
-                "round": round_index,
-                "turn": turn.index,
-                "capture_kind": "model_interaction",
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "workflow_step_id": step.step_id,
-                "task_id": agent.task_id,
+        # Read only the fields consumed by metrics. Complete durable trajectories
+        # include prompts and observations, which are outside this projection.
+        turns = [
+            {
+                "index": turn.index,
+                "generation_response": {
+                    "usage": getattr(turn.generation_response, "usage", None),
+                    "backend_metadata": getattr(turn.generation_response, "backend_metadata", {}),
+                    "tool_calls": [
+                        wire_generation_tool_call(call)
+                        for call in (getattr(turn.generation_response, "tool_calls", ()) or ())
+                    ],
+                },
+                "environment_transition": {
+                    "metadata": getattr(turn.environment_transition, "metadata", {})
+                },
             }
-            if usage_errors:
-                # Counts remain conservative integer lower bounds for the current
-                # report schema, while the durable gap prevents them from being
-                # mistaken for provider-reported zero usage.
-                payload["event_errors"] = usage_errors
+            for turn in agent.turns
+        ]
+        events.extend(
+            _step_trajectory_events(
+                task_id=agent.task_id,
+                metadata=agent.metadata,
+                turns=turns,
+                step_id=step.step_id,
+                branch_index=step.branch_index,
+                iteration=step.iteration,
+                role="verifier" if isinstance(step.output, VerificationResult) else "solver",
+                session_id=session_id,
+            )
+        )
+    if not events:
+        raise TrajectoryEvidenceError("canonical WorkflowResult contains no model turns")
+    _write_trajectory_events(events, path)
+
+
+def write_checkpoint_trajectory_projection(
+    config: RunConfig,
+    path: Path,
+    *,
+    input_id: str,
+    session_id: str,
+) -> bool:
+    """Recover completed-step evidence from this cell's active attempt only.
+
+    The scoring boundary archives the previous canonical directory before each
+    attempt. Never search its siblings or ``attempts/``: invocation IDs repeat
+    across retries and cannot establish attempt ownership by themselves.
+    """
+
+    directory = config.output.directory
+    if not directory.is_dir():
+        return False
+    checkpoints = sorted(directory.glob(f"{IncrementalWorkflowRecorder._PREFIX}*.json"))
+    if not checkpoints:
+        return False
+    marker = directory / IncrementalWorkflowRecorder._MARKER
+    try:
+        if marker.read_text(encoding="utf-8") != "1\n":
+            raise TrajectoryEvidenceError("unrecognized workflow attempt marker")
+    except OSError as exc:
+        raise TrajectoryEvidenceError("completed checkpoints lack their attempt marker") from exc
+
+    events: list[dict[str, Any]] = []
+    gaps = ["workflow failed: in-flight model usage and tool activity are unknown"]
+    seen: set[str] = set()
+    for checkpoint in checkpoints:
+        try:
+            payload = json.loads(checkpoint.read_text(encoding="utf-8"))
+            step, agent = _validated_checkpoint(payload, checkpoint.name, config, input_id)
+            if agent is None:
+                continue
+            task_id = agent["task_id"]
+            if task_id in seen:
+                raise TrajectoryEvidenceError(f"duplicate completed invocation {task_id!r}")
+            projected = _step_trajectory_events(
+                task_id=task_id,
+                metadata=agent["metadata"],
+                turns=agent["turns"],
+                step_id=step["step_id"],
+                branch_index=step["branch_index"],
+                iteration=step["iteration"],
+                role="solver" if step["output"]["kind"] == "agent" else "verifier",
+                session_id=session_id,
+            )
+            seen.add(task_id)
+            events.extend(projected)
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
+            gaps.append(f"checkpoint {checkpoint.name}: {exc}")
+    if not events:
+        if len(gaps) > 1:
+            raise TrajectoryEvidenceError("; ".join(gaps[1:]))
+        return False
+    events.append(
+        _trajectory_event(
+            session_id=session_id,
+            branch_id="workflow",
+            event_type=TrajectoryEventType.EVIDENCE_ADDED,
+            payload={"capture_kind": "workflow_failure", "event_errors": gaps},
+        )
+    )
+    _write_trajectory_events(events, path)
+    return True
+
+
+def _validated_checkpoint(
+    payload: Any, name: str, config: RunConfig, input_id: str
+) -> tuple[Mapping[str, Any], Mapping[str, Any] | None]:
+    """Validate the checkpoint envelope and the evidence fields we consume."""
+
+    if not isinstance(payload, Mapping):
+        raise TrajectoryEvidenceError("checkpoint must be an object")
+    version = payload.get("incremental_step_schema_version")
+    number = IncrementalWorkflowRecorder._checkpoint_number(name)
+    if type(version) is not int or version != _INCREMENTAL_STEP_SCHEMA_VERSION:
+        raise TrajectoryEvidenceError("unsupported incremental checkpoint schema")
+    if type(payload.get("sequence")) is not int or payload["sequence"] != number:
+        raise TrajectoryEvidenceError("checkpoint sequence does not match its filename")
+    step = payload["step"]
+    configured = next((item for item in config.workflow.steps if item.id == step["step_id"]), None)
+    if configured is None:
+        raise TrajectoryEvidenceError("checkpoint refers to an unknown workflow step")
+    branch, iteration = step["branch_index"], step["iteration"]
+    replicas = config.workflow.ensemble.replicas if config.workflow.ensemble is not None else 1
+    if (
+        step["input_id"] != input_id
+        or step["role"] != configured.role
+        or type(branch) is not int
+        or not 0 <= branch < replicas
+        or type(iteration) is not int
+        or iteration < 1
+    ):
+        raise TrajectoryEvidenceError("checkpoint coordinates do not match this workflow input")
+    expected_id = f"{input_id}:branch-{branch}:{configured.id}:iteration-{iteration}"
+    output = step["output"]
+    identity_key = "task_id" if configured.kind == "agent" else "request_id"
+    expected_kind = "agent" if configured.kind == "agent" else "verification"
+    if output["kind"] != expected_kind or output[identity_key] != expected_id:
+        raise TrajectoryEvidenceError("checkpoint output does not match its configured invocation")
+    agent = payload["agent_trajectory"]
+    if agent is None and configured.kind == "verifier":
+        return step, None
+    if (
+        not isinstance(agent, Mapping)
+        or type(agent.get("agent_trajectory_schema_version")) is not int
+        or agent["agent_trajectory_schema_version"] != 1
+        or agent["task_id"] != expected_id
+        or not isinstance(agent["metadata"], Mapping)
+        or not isinstance(agent["turns"], list)
+    ):
+        raise TrajectoryEvidenceError("checkpoint agent trajectory is malformed or mismatched")
+    for index, turn in enumerate(agent["turns"]):
+        if type(turn["index"]) is not int or turn["index"] != index:
+            raise TrajectoryEvidenceError("checkpoint turns must have contiguous indices")
+        response = turn["generation_response"]
+        transition = turn["environment_transition"]
+        if not isinstance(response, Mapping) or not isinstance(transition, Mapping):
+            raise TrajectoryEvidenceError("checkpoint turn records must be objects")
+        if not isinstance(transition["metadata"], Mapping):
+            raise TrajectoryEvidenceError("checkpoint transition metadata must be an object")
+        calls = response.get("tool_calls", [])
+        if not isinstance(calls, list) or any(
+            not isinstance(call, Mapping)
+            or not isinstance(call.get("id"), str)
+            or not call["id"]
+            or not isinstance(call.get("function"), Mapping)
+            or not isinstance(call["function"].get("name"), str)
+            or not isinstance(call["function"].get("arguments"), str)
+            for call in calls
+        ):
+            raise TrajectoryEvidenceError("checkpoint tool calls are malformed")
+    return step, agent
+
+
+def _step_trajectory_events(
+    *,
+    task_id: str,
+    metadata: Mapping[str, Any],
+    turns: Sequence[Mapping[str, Any]],
+    step_id: str,
+    branch_index: int,
+    iteration: int,
+    role: str,
+    session_id: str,
+) -> list[dict[str, Any]]:
+    """Project the metrics fields shared by live results and durable checkpoints."""
+
+    events: list[dict[str, Any]] = []
+    branch_id = f"branch-{branch_index}"
+    round_index = iteration - 1
+    external_usage_once = metadata.get("policy_source") == "external_agent"
+    for turn_position, turn in enumerate(turns):
+        response = turn["generation_response"]
+        raw_usage = response.get("usage")
+        usage = raw_usage if isinstance(raw_usage, Mapping) else {}
+        usage_expected = not (external_usage_once and turn_position < len(turns) - 1 and not usage)
+        if usage_expected:
+            prompt_tokens, prompt_error = _response_token_count(response, usage, "prompt_tokens")
+            completion_tokens, completion_error = _response_token_count(
+                response, usage, "completion_tokens"
+            )
+        else:
+            prompt_tokens = completion_tokens = 0
+            prompt_error = completion_error = None
+        usage_errors = [error for error in (prompt_error, completion_error) if error is not None]
+        if raw_usage is not None and not isinstance(raw_usage, Mapping):
+            usage_errors.insert(0, "model_usage: provider usage is not a mapping")
+        payload: dict[str, Any] = {
+            "role": role,
+            "round": round_index,
+            "turn": turn["index"],
+            "capture_kind": "model_interaction",
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "workflow_step_id": step_id,
+            "task_id": task_id,
+        }
+        if usage_errors:
+            # Counts remain conservative integer lower bounds for the current
+            # report schema, while the durable gap prevents them from being
+            # mistaken for provider-reported zero usage.
+            payload["event_errors"] = usage_errors
+        events.append(
+            _trajectory_event(
+                session_id=session_id,
+                branch_id=branch_id,
+                event_type=TrajectoryEventType.EVIDENCE_ADDED,
+                payload=payload,
+            )
+        )
+        tool_events = _tool_event_payloads(
+            response,
+            turn["environment_transition"],
+            role=role,
+            round_index=round_index,
+            turn_index=turn["index"],
+        )
+        for event_type, payload in tool_events:
             events.append(
                 _trajectory_event(
                     session_id=session_id,
                     branch_id=branch_id,
-                    event_type=TrajectoryEventType.EVIDENCE_ADDED,
+                    event_type=event_type,
                     payload=payload,
                 )
             )
-            tool_event = _tool_event_payload(
-                turn.environment_transition,
-                role=role,
-                round_index=round_index,
-                turn_index=turn.index,
-            )
-            if tool_event is not None:
-                event_type, payload = tool_event
-                events.append(
-                    _trajectory_event(
-                        session_id=session_id,
-                        branch_id=branch_id,
-                        event_type=event_type,
-                        payload=payload,
-                    )
-                )
-    if not events:
-        raise TrajectoryEvidenceError("canonical WorkflowResult contains no model turns")
+    return events
+
+
+def _write_trajectory_events(events: Sequence[Mapping[str, Any]], path: Path) -> None:
     encoded = (
         "\n".join(
             json.dumps(event, ensure_ascii=False, sort_keys=True, allow_nan=False)
@@ -1080,23 +1131,101 @@ def _trajectory_event(
     }
 
 
-def _token_count(usage: Mapping[str, Any], key: str) -> tuple[int, str | None]:
-    if key not in usage:
+def _response_token_count(
+    response: Mapping[str, Any], usage: Mapping[str, Any], key: str
+) -> tuple[int, str | None]:
+    metadata = response.get("backend_metadata")
+    if not isinstance(metadata, Mapping) or "usage_by_message" not in metadata:
+        return _token_count(usage, key)
+    messages = metadata["usage_by_message"]
+    if isinstance(messages, (str, bytes)) or not isinstance(messages, Sequence) or not messages:
+        return 0, f"model_usage.{key}: provider message usage is not a non-empty sequence"
+    total = 0
+    errors = []
+    for index, message_usage in enumerate(messages):
+        count, error = _token_count(message_usage, key)
+        total += count
+        if error is not None:
+            errors.append(f"message[{index}]: {error}")
+    return total, "; ".join(errors) or None
+
+
+def _token_count(usage: object, key: str) -> tuple[int, str | None]:
+    if not isinstance(usage, Mapping):
+        return 0, f"model_usage.{key}: provider usage is not a mapping"
+    candidates = _TOKEN_COUNT_KEYS.get(key, (key,))
+    present = [(name, usage[name]) for name in candidates if name in usage]
+    if not present:
         return 0, f"model_usage.{key}: provider did not report this count"
-    value = usage[key]
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return value, None
-    return 0, f"model_usage.{key}: provider returned an invalid count"
+    invalid = [name for name, value in present if not _is_token_count(value)]
+    if invalid:
+        return 0, f"model_usage.{key}: provider returned invalid fields {invalid}"
+    totals = []
+    for name, value in present:
+        # Anthropic and Pi report cache reads/writes separately from uncached
+        # input; canonical prompt_tokens (and Codex input_tokens) already total
+        # their input. Normalize each alias before checking they agree.
+        cache_keys = ()
+        if key == "prompt_tokens":
+            if name == "input_tokens":
+                cache_keys = ("cache_creation_input_tokens", "cache_read_input_tokens")
+            elif name == "input":
+                cache_keys = ("cacheWrite", "cacheRead")
+        if any(field in usage for field in cache_keys):
+            invalid_cache = [field for field in cache_keys if not _is_token_count(usage.get(field))]
+            if invalid_cache:
+                return (
+                    0,
+                    f"model_usage.{key}: provider returned missing or invalid "
+                    f"fields {invalid_cache}",
+                )
+            value += sum(usage[field] for field in cache_keys)
+        totals.append(value)
+    values = set(totals)
+    if len(values) != 1:
+        names = [name for name, _ in present]
+        return 0, f"model_usage.{key}: provider returned conflicting fields {names}"
+    return values.pop(), None
 
 
-def _tool_event_payload(
-    transition: object,
+def _is_token_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _tool_event_payloads(
+    response: Mapping[str, Any],
+    transition: Mapping[str, Any],
+    *,
+    role: str,
+    round_index: int,
+    turn_index: int,
+) -> tuple[tuple[TrajectoryEventType, dict[str, Any]], ...]:
+    """Project Environment-owned or external-Agent tool evidence without mixing them."""
+
+    environment_event = _environment_tool_event_payload(
+        transition.get("metadata", {}),
+        role=role,
+        round_index=round_index,
+        turn_index=turn_index,
+    )
+    if environment_event is not None:
+        return (environment_event,)
+    return _external_tool_event_payloads(
+        response.get("tool_calls", ()),
+        transition.get("metadata", {}),
+        role=role,
+        round_index=round_index,
+        turn_index=turn_index,
+    )
+
+
+def _environment_tool_event_payload(
+    metadata: object,
     *,
     role: str,
     round_index: int,
     turn_index: int,
 ) -> tuple[TrajectoryEventType, dict[str, Any]] | None:
-    metadata = getattr(transition, "metadata", {})
     if not isinstance(metadata, Mapping):
         return None
     request = metadata.get("tool_request")
@@ -1132,3 +1261,131 @@ def _tool_event_payload(
         TrajectoryEventType.TOOL_FAILED if failed else TrajectoryEventType.TOOL_CALLED,
         payload,
     )
+
+
+def _external_tool_event_payloads(
+    calls: Sequence[Mapping[str, Any]],
+    metadata: object,
+    *,
+    role: str,
+    round_index: int,
+    turn_index: int,
+) -> tuple[tuple[TrajectoryEventType, dict[str, Any]], ...]:
+    """Bind normalized direct external-Agent results to their emitted calls."""
+
+    external = metadata.get("external") if isinstance(metadata, Mapping) else None
+    raw_results = external.get("tool_result_events", ()) if isinstance(external, Mapping) else ()
+    if not calls and not raw_results:
+        return ()
+    if isinstance(raw_results, (str, bytes)) or not isinstance(raw_results, Sequence):
+        raise TrajectoryEvidenceError("external tool_result_events must be a sequence")
+
+    results_by_call: dict[str, Mapping[str, Any]] = {}
+    for result in raw_results:
+        if not isinstance(result, Mapping):
+            raise TrajectoryEvidenceError("external tool_result_events must contain objects")
+        call_id = result.get("call_id")
+        if not isinstance(call_id, str) or not call_id:
+            raise TrajectoryEvidenceError("external tool result has no call_id")
+        if call_id in results_by_call:
+            raise TrajectoryEvidenceError(f"duplicate external tool result for {call_id!r}")
+        results_by_call[call_id] = result
+
+    call_ids = {call["id"] for call in calls}
+    if len(call_ids) != len(calls):
+        raise TrajectoryEvidenceError("external generation contains duplicate tool call ids")
+    orphaned = sorted(set(results_by_call) - call_ids)
+    if orphaned:
+        raise TrajectoryEvidenceError(
+            f"external tool results have no matching generation call: {orphaned}"
+        )
+
+    projected: list[tuple[TrajectoryEventType, dict[str, Any]]] = []
+    for call in calls:
+        call_id = call["id"]
+        function = call["function"]
+        name = function["name"]
+        result = results_by_call.get(call_id)
+        tool_id = _external_tool_id(name)
+        response: dict[str, Any] | None = None
+        failed = result is None
+        stage = code = None
+        attempted: bool | None = None
+        if result is None:
+            stage = "external_tool"
+            code = "missing_tool_result"
+            attempted = True
+        else:
+            failed_value = result.get("failed")
+            if not isinstance(failed_value, bool):
+                raise TrajectoryEvidenceError(
+                    f"external tool result {call_id!r} failed must be a bool"
+                )
+            failed = failed_value
+            content = result.get("content")
+            if not isinstance(content, str):
+                raise TrajectoryEvidenceError(
+                    f"external tool result {call_id!r} content must be a string"
+                )
+            # Only the known AlphaApollo MCP namespace establishes this protocol.
+            # Native/third-party JSON is application data, including unqualified
+            # names that might also exist in our catalog (for example Pi bash).
+            if not name.startswith(("alphaapollo.", "mcp__alphaapollo__")):
+                response = {"content": content}
+            else:
+                try:
+                    decoded = json.loads(content)
+                except json.JSONDecodeError:
+                    response = {"content": content}
+                else:
+                    response = decoded if isinstance(decoded, dict) else {"content": decoded}
+                response_tool_id = response.get("tool_id") if response is not None else None
+                if (
+                    isinstance(response_tool_id, str)
+                    and _external_tool_id(response_tool_id) != tool_id
+                ):
+                    raise TrajectoryEvidenceError(
+                        f"external tool result {call_id!r} names {response_tool_id!r}, "
+                        f"expected {tool_id!r}"
+                    )
+                if response is not None and response.get("ok") is False:
+                    failed = True
+                error = response.get("error") if response is not None else None
+                if isinstance(error, Mapping):
+                    stage = error.get("stage")
+                    code = error.get("code")
+                    attempted_value = error.get("attempted")
+                    attempted = attempted_value if isinstance(attempted_value, bool) else None
+
+        payload: dict[str, Any] = {
+            "role": role,
+            "round": round_index,
+            "turn": turn_index,
+            "request": {
+                "call_id": call_id,
+                "tool_id": tool_id,
+                "arguments": function["arguments"],
+                "source": "external_agent",
+            },
+            "tool_id": tool_id,
+            "response": response,
+        }
+        if failed:
+            payload.update(stage=stage, code=code, attempted=attempted)
+        projected.append(
+            (
+                TrajectoryEventType.TOOL_FAILED if failed else TrajectoryEventType.TOOL_CALLED,
+                payload,
+            )
+        )
+    return tuple(projected)
+
+
+def _external_tool_id(name: str) -> str:
+    """Remove Codex/Claude MCP server prefixes while retaining the canonical id."""
+
+    if name.startswith("mcp__alphaapollo__"):
+        return name.removeprefix("mcp__alphaapollo__")
+    if name.startswith("alphaapollo."):
+        return name.removeprefix("alphaapollo.")
+    return name

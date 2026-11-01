@@ -41,11 +41,16 @@ and the CLI's all-or-nothing no-sandbox escape hatch.
 
 from __future__ import annotations
 
+import base64
 import json
+import tempfile
+import threading
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.execution.tools.mcp_content import mcp_content_blocks
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
@@ -72,13 +77,16 @@ _ACTION_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "web_searc
 class CodexSession:
     """A headless Codex channel, optionally continued across tasks."""
 
+    # Constructor and composition share the defaults recorded in run identity.
+    CONFIG_DEFAULTS = {"timeout_s": 600, "sandbox": "read-only"}
+
     def __init__(
         self,
         *,
         cli: str = "codex",
         model: str | None = None,
-        timeout_s: float = 600.0,
-        sandbox: str = "read-only",
+        timeout_s: float = CONFIG_DEFAULTS["timeout_s"],
+        sandbox: str = CONFIG_DEFAULTS["sandbox"],
         config_overrides: Sequence[str] = (),
         mcp_servers: Mapping[str, Any] | None = None,
         mcp_auto_approve_tools: Mapping[str, Sequence[str]] | None = None,
@@ -137,8 +145,10 @@ class CodexSession:
         self._continuation = continuation
         self._eventless_error_retries = eventless_error_retries
         self._closed = False
+        self._initial_images: list[Path] = []
         self._thread_id: str | None = None
         self._system_prompt: str | None = None
+        self._usage_baseline: dict[str, Any] | None = None
 
     @property
     def supports_continuation(self) -> bool:
@@ -175,64 +185,198 @@ class CodexSession:
             argv.extend(("-m", self._model))
         for override in self._config_overrides:
             argv.extend(("-c", override))
+        for image in self._initial_images:
+            argv.extend(("--image", str(image)))
         argv.extend(self._settings.extra_args)
         return argv
 
-    def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+    def run(
+        self, task: AgentTask, *, workspace: Path, cancel: threading.Event | None = None
+    ) -> ExternalRunOutcome:
         if self._closed:
             raise RuntimeError("CodexSession is closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
         if self._thread_id is not None and task.system != self._system_prompt:
             raise ValueError("a continued Codex conversation cannot change its system prompt")
-        outcome: ExternalRunOutcome | None = None
-        retries = 0
-        for attempt in range(self._eventless_error_retries + 1):
-            resuming = self._thread_id is not None
-            # Codex has no --system-prompt, so the role's system text is prepended
-            # to the first turn. A resumed conversation already contains it.
-            inline_system = not resuming and bool(task.system)
-            prompt = f"{task.system}\n\n{task.prompt}" if inline_system else task.prompt
-            run = run_cli(self.argv(), prompt=prompt, workspace=workspace, settings=self._settings)
-            outcome = finalize_outcome(
-                parse_exec_json(run.stdout),
-                run,
-                timeout_s=self._settings.timeout_s,
-                extra={
-                    "system_prompt_inlined": inline_system,
-                    "conversation_continued": resuming,
-                },
-            )
-            reported_thread = outcome.provider_metadata.get("thread_id")
+        try:
+            outcome: ExternalRunOutcome | None = None
+            retries = 0
+            retried_outcomes: list[ExternalRunOutcome] = []
+            for attempt in range(self._eventless_error_retries + 1):
+                resuming = self._thread_id is not None
+                # Codex has no --system-prompt, so the role's system text is prepended
+                # to the first turn. A resumed conversation already contains it.
+                inline_system = not resuming and bool(task.system)
+                prompt = f"{task.system}\n\n{task.prompt}" if inline_system else task.prompt
+                run = run_cli(
+                    self.argv(),
+                    prompt=prompt,
+                    workspace=workspace,
+                    settings=self._settings,
+                    cancel=cancel,
+                )
+                outcome = finalize_outcome(
+                    parse_exec_json(run.stdout),
+                    run,
+                    timeout_s=self._settings.timeout_s,
+                    extra={
+                        "system_prompt_inlined": inline_system,
+                        "conversation_continued": resuming,
+                    },
+                )
+                reported_thread = outcome.provider_metadata.get("thread_id")
+                if self._continuation:
+                    if not isinstance(reported_thread, str) or not reported_thread.strip():
+                        raise RuntimeError(
+                            "Codex continuation requires a non-empty thread_id in the JSON stream"
+                        )
+                    if self._thread_id is not None and reported_thread != self._thread_id:
+                        raise RuntimeError(
+                            "resumed Codex conversation reported a different thread_id"
+                        )
+                    self._thread_id = reported_thread
+                    if self._system_prompt is None:
+                        self._system_prompt = task.system
+                if outcome.termination_reason != "external_error" or outcome.events:
+                    break
+                if attempt < self._eventless_error_retries:
+                    retries += 1
+                    if self._continuation:
+                        retried_outcomes.append(outcome)
+            assert outcome is not None
+            if retries:
+                outcome = ExternalRunOutcome(
+                    final_text=outcome.final_text,
+                    events=outcome.events,
+                    termination_reason=outcome.termination_reason,
+                    usage=outcome.usage,
+                    provider_metadata={
+                        **dict(outcome.provider_metadata),
+                        "eventless_error_retries": retries,
+                    },
+                )
             if self._continuation:
-                if not isinstance(reported_thread, str) or not reported_thread.strip():
-                    raise RuntimeError(
-                        "Codex continuation requires a non-empty thread_id in the JSON stream"
-                    )
-                if self._thread_id is not None and reported_thread != self._thread_id:
-                    raise RuntimeError("resumed Codex conversation reported a different thread_id")
-                self._thread_id = reported_thread
-                if self._system_prompt is None:
-                    self._system_prompt = task.system
-            if outcome.termination_reason != "external_error" or outcome.events:
-                break
-            if attempt < self._eventless_error_retries:
-                retries += 1
-        assert outcome is not None
-        if retries:
-            outcome = ExternalRunOutcome(
-                final_text=outcome.final_text,
-                events=outcome.events,
-                termination_reason=outcome.termination_reason,
-                usage=outcome.usage,
-                provider_metadata={
-                    **dict(outcome.provider_metadata),
-                    "eventless_error_retries": retries,
-                },
-            )
-        return outcome
+                outcome = self._incremental_usage(outcome, retried_outcomes)
+            return outcome
+        finally:
+            # Retries share the same input; the next run must get its own images.
+            self._clear_initial_images()
+
+    def prepare_initial_observation(self, observation: Any, *, prompt: str, workspace: Path) -> str:
+        """Attach Environment images using the standard Codex CLI image input."""
+
+        if self._closed:
+            raise RuntimeError("CodexSession is closed")
+        if self._initial_images:
+            raise RuntimeError("CodexSession already has a pending initial observation")
+        blocks = mcp_content_blocks(observation)
+        text = []
+        for block in blocks:
+            if block["type"] == "text":
+                text.append(block["text"])
+            else:
+                with tempfile.NamedTemporaryFile(
+                    prefix=".alphaapollo-observation-",
+                    suffix="." + block["mimeType"].split("/", 1)[1],
+                    dir=workspace,
+                    delete=False,
+                ) as image:
+                    self._initial_images.append(Path(image.name))
+                    image.write(base64.b64decode(block["data"], validate=True))
+        return "\n".join(text) or prompt
+
+    def _clear_initial_images(self) -> None:
+        for image in self._initial_images:
+            image.unlink(missing_ok=True)
+        self._initial_images.clear()
+
+    def _incremental_usage(
+        self, outcome: ExternalRunOutcome, retried_outcomes: Sequence[ExternalRunOutcome]
+    ) -> ExternalRunOutcome:
+        """Codex emits thread totals, including usage restored on resume."""
+
+        cumulative = dict(outcome.usage)
+        subsets = {
+            "cached_input_tokens": "input_tokens",
+            "cache_write_input_tokens": "input_tokens",
+            "reasoning_output_tokens": "output_tokens",
+        }
+        keys = {"input_tokens", "output_tokens"} | (
+            (cumulative.keys() | (self._usage_baseline or {}).keys()) & subsets.keys()
+        )
+        baseline = (
+            {key: 0 for key in keys} if self._usage_baseline is None else dict(self._usage_baseline)
+        )
+        usage: dict[str, Any] = {}
+        errors: dict[str, str] = {}
+        for key in sorted(keys):
+            current, previous = cumulative.get(key), baseline.get(key)
+            if not all(
+                isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                for value in (current, previous)
+            ):
+                usage[key] = None
+                errors[key] = "missing or invalid cumulative count or baseline"
+            elif current < previous:
+                usage[key] = None
+                errors[key] = "cumulative count decreased"
+            else:
+                usage[key] = current - previous
+        for subset, total in subsets.items():
+            if subset not in usage:
+                continue
+            if usage[subset] is None:
+                usage[total] = None
+            elif usage[total] is not None and usage[subset] > usage[total]:
+                usage[subset] = usage[total] = None
+                errors[subset] = f"increment exceeds {total}"
+        if retried_outcomes:
+            # A context-limit failure can reset Codex's thread counters. Do not
+            # subtract the old baseline after an unobserved or decreasing retry.
+            previous_usage = baseline
+            retry_errors = {}
+            for index, attempt in enumerate((*retried_outcomes, outcome)):
+                for key in ("input_tokens", "output_tokens"):
+                    current, previous = attempt.usage.get(key), previous_usage.get(key)
+                    if (
+                        not all(
+                            isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                            for value in (current, previous)
+                        )
+                        or current < previous
+                    ):
+                        retry_errors[f"attempt[{index}].{key}"] = (
+                            "retry cumulative count is unavailable or decreased"
+                        )
+                previous_usage = attempt.usage
+            if retry_errors:
+                usage = dict.fromkeys(keys)
+                errors.update(retry_errors)
+        # Even an incomplete snapshot becomes the next baseline: retaining an
+        # older total would silently charge an unobserved turn to a later one.
+        self._usage_baseline = cumulative
+        metadata = {
+            **outcome.provider_metadata,
+            "usage_semantics": "incremental",
+            "usage_cumulative": cumulative,
+            "usage_baseline": baseline,
+        }
+        if retried_outcomes:
+            metadata["usage_retry_attempts"] = [
+                {
+                    "usage": dict(attempt.usage),
+                    "termination_reason": attempt.termination_reason,
+                    "provider_metadata": dict(attempt.provider_metadata),
+                }
+                for attempt in retried_outcomes
+            ]
+        if errors:
+            metadata["usage_errors"] = errors
+        return replace(outcome, usage=usage, provider_metadata=metadata)
 
     def close(self) -> None:
+        self._clear_initial_images()
         self._closed = True
 
 

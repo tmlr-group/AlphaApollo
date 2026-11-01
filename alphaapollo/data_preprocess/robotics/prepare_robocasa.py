@@ -1,48 +1,37 @@
-"""Prepare the vendored RoboCasa365 task-suite snapshot.
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
-RoboCasa tasks are not Q&A records: correctness is decided by the
-simulator's success predicate, not by comparing an answer string. The row
-records the contract's environment-grading shape — ``answer="environment"``
-with ``answer_type="none"`` — while the real payload, the
-``(task_name, layout_id, style_id, scene_seed)`` scene triplet, travels in
-``env_payload``, the reserved private channel for in-loop environment
-reward. ``grader_id`` is ``environment_success``: the environment, not a
-text scorer, decides the outcome.
+"""Prepare official RoboCasa target50 tasks without constructing simulator scenes.
 
-The private payload follows the shared robotics envelope contract:
-``benchmark`` and ``environment_version`` are explicit named fields (they
-feed ``RobotTask.benchmark`` / ``RobotTask.environment_version`` in the
-integration layer), and everything else in the payload is backend task
-metadata. The row's official per-task horizon — the upstream
-``dataset_registry`` value the snapshot carries — rides as
-``max_episode_steps`` so episodes terminate on the task's own budget
-instead of the env-wide constructor default. The
-environment version is a REQUIRED build-time input, not provenance: it
-names the robocasa/robosuite checkout that sampled the scenes, which is
-exactly what decides the instructions' wording — a dataset prepared
-against one checkout will not validate on another (#256 review).
-
-The snapshot is regenerated deterministically from the installed
-RoboCasa365 runtime (``generate_robocasa_snapshot``), following the ENPIRE
-(arXiv 2606.19980) matched-evaluation protocol of task-stable seeds
-derived from generator seed 42; instructions are recorded from each built
-scene's ``ep_meta`` lang, so they embed the sampled object name.
-
-The snapshot is an AlphaApollo-derived task-suite manifest, not the
-official RoboCasa demonstration datasets (LeRobot trajectory data for VLA
-training, out of scope for this slice); its provenance — protocol, seed,
-upstream pins, horizon sourcing — is recorded beside it in
-``snapshots/robocasa365_tasks.meta.json``.
+Each row identifies one task. The evaluator owns the fifty reset ordinals;
+the official Gym reset supplies each episode's sampled instruction.
+Legacy fixed-scene snapshots must be regenerated, never relabeled.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.execution.robotics.backends.robocasa.runtime import (
+    ROBOCASA_REVISION,
+    ROBOSUITE_REVISION,
+)
 from alphaapollo.data_preprocess.core import (
     BuildRequest,
     ExistingPolicy,
@@ -56,54 +45,82 @@ from alphaapollo.data_preprocess.core import (
 )
 from alphaapollo.data_preprocess.io import default_root
 
-__all__ = ["SNAPSHOT_PATH", "prepare"]
-
 BUILDER_NAME = "robocasa"
-BUILDER_VERSION = "1"
-# The vendored snapshot ships as package data beside this module; io.py
-# fingerprints a local path by content, which is exactly the provenance a
-# machine-generated snapshot has (no Hub commit to name).
-SNAPSHOT_PATH = Path(__file__).resolve().parent / "snapshots" / "robocasa365_tasks.jsonl"
-_TRIPLET_FIELDS = ("task_name", "layout_id", "style_id", "scene_seed")
-_MAPPED_FIELDS = frozenset({"id", "instruction", "horizon", *_TRIPLET_FIELDS})
+BUILDER_VERSION = "5"
+SNAPSHOT_PROTOCOL_VERSION = 3
+SNAPSHOT_PATH = Path(__file__).resolve().parent / "snapshots" / "robocasa365_target50.jsonl"
+SUITES = frozenset({"atomic_seen", "composite_seen", "composite_unseen"})
+ENVIRONMENT_VERSION = f"robocasa-{ROBOCASA_REVISION}+robosuite-{ROBOSUITE_REVISION}"
+_ROW_FIELDS = {"id", "suite", "task_name", "horizon"}
 
 
-def _integer_field(raw: Mapping[str, Any], field: str, record_id: str, *, minimum: int) -> int:
-    """Validate one integer row field, refusing silent truncation."""
-
-    if field not in raw:
-        raise ValueError(f"robocasa row {record_id!r} is missing {field}")
-    value = raw[field]
-    if isinstance(value, bool):
-        # int(True) == 1 would silently pass validation (same stance
-        # prepare_aime takes on boolean answers).
-        raise ValueError(f"robocasa row {record_id!r} has a boolean {field}")
-    if isinstance(value, float) and not value.is_integer():
-        raise ValueError(f"robocasa row {record_id!r} has a non-integer {field}: {value!r}")
-    number = int(value)
-    if number < minimum:
-        raise ValueError(
-            f"robocasa row {record_id!r} has {field}={number}; robocasa expects >= {minimum}"
-        )
-    return number
-
-
-def _snapshot_path(data_source: str | None) -> Path:
-    return Path(data_source).expanduser().resolve() if data_source is not None else SNAPSHOT_PATH
-
-
-def _snapshot_rows(path: Path) -> list[dict[str, Any]]:
-    text = path.read_text(encoding="utf-8")
-    rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+def _validate_rows(rows: list[dict[str, Any]]) -> None:
     if not rows:
-        raise ValueError(f"robocasa snapshot is empty: {path}")
-    return rows
+        raise ValueError("RoboCasa task catalog is empty")
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != _ROW_FIELDS:
+            raise ValueError(
+                "RoboCasa requires task-level catalog rows; regenerate legacy scene "
+                "snapshots with generate_robocasa_snapshot"
+            )
+        name = row["task_name"]
+        if not isinstance(name, str) or not name or name.strip() != name or row["id"] != name:
+            raise ValueError("RoboCasa catalog id must equal its non-empty task_name")
+        if name in seen:
+            raise ValueError(f"RoboCasa catalog has duplicate task {name!r}")
+        seen.add(name)
+        if row["suite"] not in SUITES:
+            raise ValueError(f"RoboCasa catalog has unknown suite {row['suite']!r}")
+        if type(row["horizon"]) is not int or row["horizon"] <= 0:
+            raise ValueError(f"RoboCasa task {name!r} requires a positive integer horizon")
+
+
+def _snapshot_rows(path: Path, suite: str) -> list[dict[str, Any]]:
+    if not path.exists():
+        raise FileNotFoundError(
+            f"RoboCasa catalog missing: {path}; export it with "
+            "generate_robocasa_snapshot --source-root <official robocasa checkout>"
+        )
+    content = path.read_bytes()
+    meta_path = path.with_suffix(".meta.json")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict) or meta.get("protocol") != {
+        "version": SNAPSHOT_PROTOCOL_VERSION,
+        "name": "openpi_task_catalog",
+    }:
+        raise ValueError(
+            "Unsupported RoboCasa snapshot protocol; regenerate legacy scene snapshots "
+            "with generate_robocasa_snapshot, then rebuild prepared datasets"
+        )
+    if meta.get("upstream_pins") != {
+        "robocasa": ROBOCASA_REVISION,
+        "robosuite": ROBOSUITE_REVISION,
+    }:
+        raise ValueError("RoboCasa catalog upstream pins disagree with the official protocol")
+    if meta.get("sha256") != hashlib.sha256(content).hexdigest():
+        raise ValueError("RoboCasa catalog content digest disagrees with its sidecar")
+    rows = [json.loads(line) for line in content.splitlines() if line.strip()]
+    _validate_rows(rows)
+    if meta.get("row_count") != len(rows):
+        raise ValueError("RoboCasa catalog row_count disagrees with its sidecar")
+    selected = rows if suite == "all" else [row for row in rows if row["suite"] == suite]
+    if not selected:
+        raise ValueError(f"RoboCasa catalog carries no rows for suite {suite!r}")
+    return selected
 
 
 def prepare(
     *,
     environment_version: str,
-    dataset_name: str = "robocasa365_tasks",
+    suite: str,
+    source_revision: str,
+    scene_split: str = "pretrain",
+    extra_episode_steps: int = 0,
+    dataset_license: str = "unverified",
+    original_content_owner: str = "unverified",
+    original_content_license: str = "unverified",
+    dataset_name: str | None = None,
     data_source: str | None = None,
     output_root: Path | None = None,
     dataset_version: str = "v1",
@@ -111,34 +128,30 @@ def prepare(
     output_format: OutputFormat | str = OutputFormat.PARQUET,
     if_exists: ExistingPolicy | str = ExistingPolicy.REUSE,
 ) -> PreparedDataset:
-    """Prepare RoboCasa task-suite rows with the scene triplet in ``env_payload``.
-
-    ``environment_version`` is required and names the robocasa+robosuite
-    checkout that generated the rows (e.g.
-    ``robocasa-921c9a5+robosuite-5ce6643``); the backend refuses a scene
-    whose sampled instruction differs from the prepared one, so a wrong
-    version here fails closed at integration time.
-
-    ``data_source`` overrides the vendored snapshot with a local jsonl path
-    (regenerated via ``generate_robocasa_snapshot``); a local file has no Hub
-    commit, so its content fingerprint is the provenance.
-
-    ``environment_version`` participates in the ``build_id`` via
-    ``build_options``, so reuse under a different version is refused by the
-    shared pipeline's own spec check, and a ``refresh`` rebuild gets its own
-    id instead of overwriting the first dataset's identity.
-    """
-    environment_version = environment_version.strip()
-    if not environment_version:
-        raise ValueError("environment_version must be a non-empty string")
-
-    source_path = _snapshot_path(data_source)
-    # Fail fast on a missing/empty snapshot before the build machinery runs.
-    _snapshot_rows(source_path)
+    """Build one private metadata row per official task, with no sampled scene."""
+    if environment_version != ENVIRONMENT_VERSION or source_revision != ROBOCASA_REVISION:
+        raise ValueError("RoboCasa preparation requires the official OpenPI source revisions")
+    if suite not in SUITES | {"all"}:
+        raise ValueError(f"RoboCasa suite must be one of {sorted(SUITES | {'all'})}")
+    if scene_split not in {"pretrain", "target"}:
+        raise ValueError("RoboCasa scene_split must be pretrain or target")
+    if type(extra_episode_steps) is not int or extra_episode_steps < 0:
+        raise ValueError("RoboCasa extra_episode_steps must be a nonnegative integer")
+    if len(splits) != 1:
+        raise ValueError("RoboCasa prepares exactly one dataset split per build")
+    source_path = Path(data_source).expanduser().resolve() if data_source else SNAPSHOT_PATH
+    suite_rows = _snapshot_rows(source_path, suite)
+    task_indexes = {
+        (suite_name, name): index
+        for suite_name in SUITES
+        for index, name in enumerate(
+            row["task_name"] for row in suite_rows if row["suite"] == suite_name
+        )
+    }
     request = BuildRequest(
-        dataset_name=dataset_name,
+        dataset_name=dataset_name or f"robocasa365_{suite}",
         dataset_version=dataset_version,
-        data_source=str(source_path),
+        data_source=f"robocasa://catalog/{source_path.name}/{suite}",
         revision=None,
         splits=tuple(splits),
         output_root=output_root or default_root(),
@@ -147,54 +160,40 @@ def prepare(
     )
 
     def normalize(raw: Mapping[str, Any], context: NormalizeContext) -> PreparedExample:
-        for field in ("id", "instruction", "task_name"):
-            if field not in raw:
-                raise ValueError(f"robocasa row is missing {field}")
-        record_id = str(raw["id"]).strip()
-        statement = str(raw["instruction"]).strip()
-        if not record_id or not statement:
-            raise ValueError("robocasa row needs a non-empty id and instruction")
-        task_name = str(raw["task_name"]).strip()
-        if not task_name:
-            raise ValueError(f"robocasa row {record_id!r} has an empty task_name")
-        env_payload: dict[str, Any] = {
-            "benchmark": "robocasa",
-            "environment_version": environment_version,
-            "task_name": task_name,
-        }
-        for field in ("layout_id", "style_id", "scene_seed"):
-            # RoboCasa resolves layout/style ids through its registry; id 0
-            # fails there with a cryptic KeyError, so refuse it here.
-            minimum = 0 if field == "scene_seed" else 1
-            env_payload[field] = _integer_field(raw, field, record_id, minimum=minimum)
-        # The row's official step budget must reach the execution side; left
-        # in extra it would be ignored for the env-wide constructor default.
-        env_payload["max_episode_steps"] = _integer_field(raw, "horizon", record_id, minimum=1)
-        # The envelope mirror goes last: a stray raw column of the same name
-        # must not override the task identity the payload carries.
-        extra = {
-            **{key: value for key, value in raw.items() if key not in _MAPPED_FIELDS},
-            "benchmark": "robocasa",
-            "environment_version": environment_version,
-        }
+        name, row_suite = raw["task_name"], raw["suite"]
         return PreparedExample(
-            task_uid=task_uid(context.source_id, record_id),
+            task_uid=task_uid(context.source_id, name),
             source_id=context.source_id,
-            source_record_id=record_id,
+            source_record_id=name,
             source_order=context.source_order,
             split=context.split,
-            statement=statement,
+            group_id=row_suite,
+            statement=name,
             domain="robotics",
             answer="environment",
             answer_type="none",
-            env_payload=env_payload,
-            extra=extra,
+            env_payload={
+                "benchmark": "robocasa",
+                "environment_version": environment_version,
+                "protocol": "openpi",
+                "action_format": "robocasa365_12d",
+                "source_revision": source_revision,
+                "robosuite_revision": ROBOSUITE_REVISION,
+                "suite": row_suite,
+                "task_name": name,
+                "task_order_index": 0,
+                "task_index": task_indexes[row_suite, name],
+                "split": scene_split,
+                "max_episode_steps": raw["horizon"] + extra_episode_steps,
+                **({"extra_episode_steps": extra_episode_steps} if extra_episode_steps else {}),
+            },
+            extra={"source_suite_key": "suite", "source_fields": sorted(raw)},
             grader_id="environment_success",
             source_uri=source_path.as_uri(),
             source_revision="local",
-            dataset_license="MIT",
-            original_content_owner="RoboCasa contributors",
-            original_content_license="MIT",
+            dataset_license=dataset_license,
+            original_content_owner=original_content_owner,
+            original_content_license=original_content_license,
             raw_digest=raw_digest(raw),
             builder_version=context.builder_version,
         )
@@ -204,11 +203,15 @@ def prepare(
         normalize,
         builder_name=BUILDER_NAME,
         builder_version=BUILDER_VERSION,
-        # The version is normalizer input, so it rides in build_options: the
-        # build id separates two checkouts and core's own reuse check refuses
-        # a mismatch (the #256 follow-up; the interim row-reading guard this
-        # replaces covered only the reuse path).
-        build_options={"environment_version": environment_version},
+        source_rows={splits[0]: suite_rows},
+        build_options={
+            "environment_version": environment_version,
+            "suite": suite,
+            "source_revision": source_revision,
+            "scene_split": scene_split,
+            **({"extra_episode_steps": extra_episode_steps} if extra_episode_steps else {}),
+            "snapshot_protocol_version": SNAPSHOT_PROTOCOL_VERSION,
+        },
     )
 
 
@@ -216,16 +219,52 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--data-source",
-        help=f"Local jsonl snapshot path. Omitted, the vendored {SNAPSHOT_PATH.name} is used.",
+        help=f"Local task catalog path. Omitted, the vendored {SNAPSHOT_PATH.name} is used.",
     )
     parser.add_argument(
         "--environment-version",
         required=True,
-        help="The robocasa+robosuite checkout that generated the rows, e.g. "
-        "robocasa-921c9a5+robosuite-5ce6643; recorded in every private row.",
+        help="The robocasa+robosuite checkout that generated the rows, as "
+        "robocasa-<40-character sha>+robosuite-<40-character sha>; recorded in every "
+        "private row and cross-checked against the catalog sidecar's source pins.",
+    )
+    parser.add_argument(
+        "--suite",
+        required=True,
+        choices=sorted(SUITES | {"all"}),
+        help="One suite, or all suites for the canonical target50 evaluation.",
+    )
+    parser.add_argument(
+        "--source-revision",
+        required=True,
+        help="Full 40-character commit SHA of the pinned robocasa checkout; must "
+        "match the Profile's benchmark_revision and the catalog sidecar's "
+        "source pin.",
+    )
+    parser.add_argument(
+        "--dataset-license",
+        default="unverified",
+        help="License of the generated manifest; unverified unless evidence is recorded.",
+    )
+    parser.add_argument(
+        "--original-content-owner",
+        default="unverified",
+        help="Owner of the upstream content the manifest derives from.",
+    )
+    parser.add_argument(
+        "--original-content-license",
+        default="unverified",
+        help="License of the upstream content the manifest derives from.",
+    )
+    parser.add_argument("--scene-split", choices=("pretrain", "target"), default="pretrain")
+    parser.add_argument(
+        "--extra-episode-steps",
+        type=int,
+        default=0,
+        help="Diagnostic extension of each official task horizon.",
     )
     parser.add_argument("--output-root", type=Path, default=default_root())
-    parser.add_argument("--dataset-name", default="robocasa365_tasks")
+    parser.add_argument("--dataset-name", default=None)
     parser.add_argument("--dataset-version", default="v1")
     parser.add_argument("--splits", default="train")
     parser.add_argument(
@@ -241,6 +280,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     prepared = prepare(
         environment_version=args.environment_version,
+        suite=args.suite,
+        scene_split=args.scene_split,
+        extra_episode_steps=args.extra_episode_steps,
+        source_revision=args.source_revision,
+        dataset_license=args.dataset_license,
+        original_content_owner=args.original_content_owner,
+        original_content_license=args.original_content_license,
         dataset_name=args.dataset_name,
         data_source=args.data_source,
         output_root=args.output_root,
@@ -249,9 +295,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_format=args.format,
         if_exists=args.if_exists,
     )
-    print(f"wrote {prepared.manifest_path}")
+    print(prepared.root)
     return 0
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover - exercised through the module CLI
     raise SystemExit(main())

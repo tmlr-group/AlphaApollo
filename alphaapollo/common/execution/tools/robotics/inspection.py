@@ -14,11 +14,15 @@ backends publish best-effort intrinsics/extrinsics per camera role.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from alphaapollo.common.execution.robotics import RobotBackend, RobotGeometryBackend
+from alphaapollo.common.execution.robotics import (
+    RobotEpisode,
+    is_robot_episode,
+    is_robot_inspection_episode,
+)
+from alphaapollo.common.execution.robotics.evidence import record_handler
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolRequest,
@@ -26,8 +30,9 @@ from alphaapollo.common.execution.tools.base import (
     ToolSpec,
 )
 from alphaapollo.common.execution.tools.robotics._shared import (
+    ToolArgumentError,
     object_schema,
-    proprio_view,
+    public_proprioception_payload,
     runtime_failure,
     thaw_json,
 )
@@ -38,10 +43,12 @@ INSPECTION_TOOL_SOURCE = "AlphaApollo robotics inspection tools"
 VIEW_ENV_STATE_SPEC = ToolSpec(
     tool_id="view_env_state",
     description=(
-        "Read the robot's current proprioceptive state (end-effector pose, "
-        "gripper opening, joints) plus the episode's step accounting and "
-        "termination flags. Read-only. Primitives already return the updated "
-        "observation — use this only when re-checking state without acting."
+        "Read the robot's own state without acting: end-effector position and orientation, gripper "
+        "opening, joint angles, and episode_steps_used. Read-only, costs a turn and no simulator "
+        "steps, and does not change what the policy does. It returns no images and no object "
+        "positions, and every tool result is already followed by fresh camera images, so use it "
+        "only for what the images cannot settle, such as whether the gripper is open or closed or "
+        "exactly where the hand is; it says nothing about task completion."
     ),
     parameters=object_schema({}),
     source=INSPECTION_TOOL_SOURCE,
@@ -93,26 +100,15 @@ BACK_PROJECT_SPEC = ToolSpec(
 )
 
 
-def _camera_view(metadata: Mapping[str, Any]) -> Mapping[str, Any]:
-    environment = metadata.get("environment")
-    if isinstance(environment, Mapping):
-        cameras = environment.get("cameras")
-        if isinstance(cameras, Mapping) and cameras:
-            return cameras
-    cameras = metadata.get("cameras")
-    if isinstance(cameras, Mapping) and cameras:
-        return cameras
-    return {}
-
-
 @dataclass
 class InspectionTools:
-    backend: RobotBackend
+    episode: RobotEpisode
 
     def __post_init__(self) -> None:
-        if not isinstance(self.backend, RobotBackend):
-            raise TypeError("backend must implement RobotBackend")
+        if not is_robot_episode(self.episode):
+            raise TypeError("episode must implement RobotEpisode")
 
+    @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         del context
         if request.tool_id not in (
@@ -122,43 +118,57 @@ class InspectionTools:
         ):
             raise ValueError(f"InspectionTools cannot execute {request.tool_id!r}")
         try:
-            observation = self.backend.observe()
             if request.tool_id == VIEW_ENV_STATE_SPEC.tool_id:
+                public_observation = self.episode.observe()
+                status = self.episode.status()
                 payload: dict[str, Any] = {
-                    # Observation state is recursively frozen; thaw nested
-                    # mappings before json.dumps.
-                    "proprio": thaw_json(proprio_view(observation)),
-                    "steps_used": self.backend.steps_used,
-                    "terminated": self.backend.terminated,
-                    "truncated": self.backend.truncated,
-                    "success": self.backend.success,
-                    "termination_reason": self.backend.termination_reason,
+                    "proprio": public_proprioception_payload(public_observation.proprioception)
+                    or {},
+                    "episode_steps_used": status.episode_steps_used,
+                    "terminated": status.terminated,
+                    "truncated": status.truncated,
+                    "success": status.success,
+                    "termination_reason": status.termination_reason,
                 }
             elif request.tool_id == VIEW_CAMERA_META_SPEC.tool_id:
-                cameras = _camera_view(observation.to_dict()["backend_metadata"])
+                if not is_robot_inspection_episode(self.episode):
+                    raise RuntimeError("this episode does not publish camera metadata")
+                cameras = thaw_json(self.episode.camera_metadata())
                 if not cameras:
                     raise RuntimeError(
                         "this backend does not publish camera metadata for the current scene"
                     )
+                # The episode adapter already keys calibration by public
+                # camera names; Backend-owned keys never reach this layer.
                 selected = request.arguments.get("camera")
                 if selected is not None:
                     if selected not in cameras:
-                        raise ValueError(
+                        raise ToolArgumentError(
                             f"unknown camera {selected!r}; available: {sorted(cameras)}"
                         )
                     cameras = {selected: cameras[selected]}
-                payload = {"cameras": dict(cameras)}
+                payload = {"cameras": cameras}
             else:
-                if not isinstance(self.backend, RobotGeometryBackend):
+                if not is_robot_inspection_episode(self.episode):
                     raise RuntimeError(
-                        "this backend does not expose live metric depth for back_project"
+                        "this episode does not expose live metric depth for back_project"
+                    )
+                selected = request.arguments.get("camera", "fixed_camera")
+                names = self.episode.camera_names()
+                # An empty name set means the episode publishes no cameras at
+                # all; let back_project surface the capability error instead
+                # of blaming the camera argument.
+                if names and selected not in names:
+                    raise ToolArgumentError(
+                        f"unknown camera {selected!r}; available: {sorted(names)}"
                     )
                 pixel = request.arguments["pixel"]
-                payload = self.backend.back_project(
-                    camera=request.arguments.get("camera", "fixed_camera"),
+                payload = self.episode.back_project(
+                    camera=selected,
                     pixel_x=int(pixel["x"]),
                     pixel_y=int(pixel["y"]),
                 ).to_dict()
+                payload["camera"] = selected
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - inspection faults are episode data
             return runtime_failure(request, exc)

@@ -1,0 +1,15 @@
+# Commands are local launch prefixes (e.g. an Apptainer wrapper ending in "$@").
+# Apollo appends task, group, output, port, panel and case arguments per episode.
+type: robotics
+options:
+  artifact_root: ???
+  backend:
+    type: robodojo
+    options:
+      native_checkout: ${oc.env:APOLLO_ROBODOJO_CHECKOUT}
+      evaluation_panel: ${oc.env:ALPHAAPOLLO_ROBODOJO_DATASET}/private/robodojo_panel.json
+      host: 127.0.0.1
+      port: 19113
+      timeout_s: 300
+      startup_timeout_s: 300
+      worker_command: ["${oc.env:APOLLO_ROBODOJO_WORKER_LAUNCHER}"]

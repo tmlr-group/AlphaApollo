@@ -14,7 +14,12 @@ from alphaapollo.reasoning.verification import (
     available_custom_verifiers,
     create_custom_verifier,
 )
+from alphaapollo.reasoning.verification.math.support import (
+    FeedbackVerifierConfig,
+    candidate_process_environment,
+)
 from alphaapollo.workflows.resources import validate_composition_config
+from examples.math import MATH_VERIFIERS, register_math_verifiers
 from examples.math.knot_simplification.problem import load_task
 from examples.math.main import (
     TASKS,
@@ -25,12 +30,7 @@ from examples.math.main import (
     _validate_knot_result,
     configured_run,
 )
-from examples.math.registry import MATH_VERIFIERS, register_math_verifiers
 from examples.math.run_metrics import agent_seconds, tool_call_activity, usage
-from examples.math.verifier_support import (
-    FeedbackVerifierConfig,
-    candidate_process_environment,
-)
 
 
 def test_every_math_verifier_is_explicitly_registered() -> None:
@@ -196,6 +196,26 @@ def test_every_math_factory_initializes_its_isolated_workspace(
             knot_verifier,
             "ReginaProcessClient",
             lambda: FakeReplayClient({}),
+        )
+
+    if task_name == "cgal-remeshing":
+        from examples.math.cgal_remeshing import verifier as cgal_verifier
+        from examples.math.cgal_remeshing.smoke import write_small_fixture
+
+        # This checks factory/workspace composition. Native CGAL baseline acquisition
+        # belongs to the opt-in smoke, just as MATLAB/Regina execution does below.
+        mesh = tmp_path / "constructed-reference.ply"
+        write_small_fixture(mesh)
+
+        def prepare_fixture_workspace(self) -> None:
+            cgal_verifier.initialize_agent_workspace(
+                self._suite, self._workspace, incumbent_mesh=mesh
+            )
+
+        monkeypatch.setattr(
+            cgal_verifier.CgalFeedbackVerifier,
+            "prepare_agent_workspace",
+            prepare_fixture_workspace,
         )
 
     if task_name == "matlab-topology":

@@ -29,7 +29,7 @@ from examples.math.robot_routing.problem import (
     load_suite,
     parse_and_score_candidate,
 )
-from examples.math.verifier_support import (
+from alphaapollo.reasoning.verification.math.support import (
     FeedbackVerifierConfig,
     candidate_process_environment,
     candidate_runtime_seconds,

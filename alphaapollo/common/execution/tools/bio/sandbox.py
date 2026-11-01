@@ -98,8 +98,15 @@ class BioSandboxToolBinding:
     result_model: type[BaseModel]
     gpus: tuple[str, ...] = ()
     captured: bool = False
+    max_result_bytes: int = _MAX_RESULT_BYTES
 
     def __post_init__(self) -> None:
+        if (
+            isinstance(self.max_result_bytes, bool)
+            or not isinstance(self.max_result_bytes, int)
+            or self.max_result_bytes < 1
+        ):
+            raise ValueError("max_result_bytes must be a positive integer")
         if not isinstance(self.tool_id, str) or not self.tool_id.strip():
             raise ValueError("BioSandboxToolBinding.tool_id must be non-empty")
         if not isinstance(self.image, str) or _DIGEST_PIN.fullmatch(self.image) is None:
@@ -218,7 +225,7 @@ def _canonical_json(value: Any) -> bytes:
 
 
 class BioToolSandbox:
-    """Run one binding-fixed operation in an isolated per-call Podman container."""
+    """Verify one binding-fixed Podman operation; STATE may lease a run-owned worker."""
 
     def __init__(
         self,
@@ -226,10 +233,14 @@ class BioToolSandbox:
         *,
         artifact_store: ArtifactStore,
         manager: SandboxManager | None = None,
+        state_runtime=None,
     ) -> None:
         self._binding = binding
         self._store = artifact_store
         self._manager = manager or SandboxManager()
+        self._state_runtime = state_runtime
+        if state_runtime is not None:
+            state_runtime.validate_binding(binding)
 
     @property
     def tool_id(self) -> str:
@@ -256,6 +267,20 @@ class BioToolSandbox:
             "result_schema": binding.result_model.model_json_schema(),
             "captured": binding.captured,
         }
+        if binding.max_result_bytes != _MAX_RESULT_BYTES:
+            payload["max_result_bytes"] = binding.max_result_bytes
+        if self._state_runtime is not None:
+            payload["state_runtime"] = {
+                "manifest": self._state_runtime.manifest,
+                "entrypoint": [
+                    "/opt/arc-state/bin/python",
+                    "/opt/alphaapollo-bio/state_worker.py",
+                    "run",
+                ],
+                "lifecycle": "run-owned-container",
+                "artifact_transfer": "fixed-worker-argv-stdio",
+                "workspace": "cleared-before-and-after-request",
+            }
         return _sha256_bytes(_canonical_json(payload))
 
     def _container_sha256(self, backend: PodmanBackend, path: str) -> str:
@@ -300,6 +325,31 @@ class BioToolSandbox:
         input_artifacts: Mapping[str, ArtifactRef],
     ) -> ToolResponse:
         """Run one operation and return verified artifacts plus a typed receipt."""
+        if self._state_runtime is None:
+            return self._execute(request=request, context=context, input_artifacts=input_artifacts)
+        timeout = context.effective_timeout_s(self._binding.profile.timeout_seconds)
+        try:
+            with self._state_runtime.lease(timeout) as backend:
+                response = self._execute(
+                    request=request,
+                    context=context,
+                    input_artifacts=input_artifacts,
+                    leased_backend=backend,
+                )
+                if response.exit_code != 0:
+                    backend.failed = True
+                return response
+        except Exception:
+            return self._error(request, "backend_failure")
+
+    def _execute(
+        self,
+        *,
+        request: ToolRequest,
+        context: ExecutionContext,
+        input_artifacts: Mapping[str, ArtifactRef],
+        leased_backend=None,
+    ) -> ToolResponse:
 
         if request.tool_id != self._binding.tool_id:
             return self._error(request, "tool_not_allowed", exit_code=2)
@@ -329,7 +379,7 @@ class BioToolSandbox:
         response: ToolResponse
         cleanup_failed = False
         try:
-            backend = self._manager.acquire(kind="podman", profile=profile)
+            backend = leased_backend or self._manager.acquire(kind="podman", profile=profile)
             image_digest = backend.image_digest
             expected_digest = _DIGEST_PIN.fullmatch(self._binding.image).group(1)  # type: ignore[union-attr]
             if image_digest != f"sha256:{expected_digest}":
@@ -363,7 +413,12 @@ class BioToolSandbox:
                 if self._container_sha256(backend, destination) != ref.hash:
                     raise ValueError("input artifact changed while staging")
 
-            record = backend.exec_argv(self._entrypoint())
+            command = (
+                self._entrypoint()
+                if self._state_runtime is None
+                else ["/opt/arc-state/bin/python", "/opt/alphaapollo-bio/state_worker.py", "run"]
+            )
+            record = backend.exec_argv(command)
             if record.exit_code != 0:
                 code = "backend_timeout" if record.exit_code == 124 else "backend_failure"
                 response = self._error(request, code, exit_code=record.exit_code or 1)
@@ -410,7 +465,7 @@ class BioToolSandbox:
             if (
                 not result_path.is_file()
                 or result_path.is_symlink()
-                or result_path.stat().st_size > _MAX_RESULT_BYTES
+                or result_path.stat().st_size > self._binding.max_result_bytes
             ):
                 raise ValueError("sandbox result is missing or oversized")
             result = BioSandboxResult.model_validate_json(result_path.read_bytes())
@@ -490,6 +545,9 @@ class BioToolSandbox:
                 branch_id=context.branch_id,
                 input_artifact_ids=tuple(input_artifacts[name].id for name in self._binding.inputs),
                 backend_digest=image_digest,
+                backend_revision=(
+                    self._state_runtime.manifest_digest if self._state_runtime is not None else None
+                ),
                 captured=self._binding.captured,
             ),
             sandbox_receipt=receipt,

@@ -4,7 +4,113 @@ This directory is reserved for local inputs and outputs used by the current
 STATE-backed gene-discovery demo. Generated data and model artifacts must stay
 out of Git.
 
+For API-backed Agent versus Agent+STATE experiments on complete official tasks,
+use the [comparison operator guide](agent_state_comparison/README.md). Its YAML
+defines 100 K562 episodes or 400 four-cell episodes and retains per-episode
+requests, responses, tool observations, budgets and final predictions.
+
+For a quick Agent-only / Agent+STATE comparison, prepare the
+[small test subset](subsets/README.md): K562 has ten planned tasks, and all four
+STATE contexts have forty. The entry point exports public TRAIN evidence and
+separate private DEV/TEST tables without making model calls.
+
 ## Run the current demo
+
+### Public database retrieval
+
+The Gene Discovery YAML grants `bio_database_retrieve` and configures its sources under
+`retrieval`. Before preparing STATE inputs or starting the Agent, the coordinator
+executes a real TP53 query against each enabled source and writes
+`database-preflight.json`. The Agent receives only the activated sources. If all
+sources are unavailable, the coordinator removes the retrieval grant and records
+the source-specific reasons in the preflight report.
+
+```yaml
+experiment:
+  tools: [state_predict, artifact_get, response_analyze, effect_to_hit_rank, bio_database_retrieve]
+retrieval:
+  cache_dir: ../../../runs/bio/database-cache
+  mode: live
+  species: 9606
+  timeout_s: 10.0
+  max_attempts: 3
+  cache_ttl_s: 86400.0
+  max_retry_delay_s: 30.0
+  sources:
+    pubmed: {requests_per_second: 2.0, api_key_env: null}
+    opentargets: {requests_per_second: 1.0}
+    string: {requests_per_second: 1.0}
+    uniprot: {requests_per_second: 1.0}
+    reactome: {requests_per_second: 1.0}
+    go: {requests_per_second: 1.0}
+    hpa: {requests_per_second: 1.0}
+    kegg: {requests_per_second: 1.0, usage: academic, license_accepted: true}
+```
+
+`cache_dir` resolves relative to the YAML file. Use one persistent cache directory
+across runs and MCP workers to share responses, rate limits, and server cooldowns.
+Each source supports `enabled: false`. Only frozen task gene identifiers may be
+queried; the Agent can select active `sources` and `max_records_per_candidate`
+(1–20), with at most 20 candidates per tool call. Omit `sources` to query all active
+databases. Results carry citations, retrieval time, response digest, cache-hit
+status, attempts, and UniProt release headers when provided. They are retained as
+ordinary scientific tool artifacts and Agent tool observations.
+The cache retains complete decoded payloads and raw UTF-8 responses; tool artifacts
+retain normalized evidence and request/response digests. `mode: replay` uses saved
+responses even after their TTL, verifies raw-response digests when available, and
+never accesses the network. A missing replay entry reports `replay_cache_miss`.
+Archive the cache directory with the run before live refreshes overwrite entries;
+replay uses the contents of that archived cache. Preflight also runs from cache in
+replay mode. KEGG license checks apply in both modes.
+Set `retrieval.probe_candidate` to a known gene for the configured organism when
+using a species other than human; the default is `TP53`.
+
+| Source | Access and configuration | Returned evidence |
+| --- | --- | --- |
+| [PubMed E-utilities](https://www.ncbi.nlm.nih.gov/books/NBK25501/) | Public access; optional `api_key_env: NCBI_API_KEY` reads a key from the environment. Maximum configured rate is 3/s without a key or 10/s with a key. A missing declared key disables this source. | Article metadata and EFetch abstracts, including section labels and explicit abstract availability. |
+| [Open Targets](https://platform-docs.opentargets.org/data-access/graphql-api) | Public GraphQL endpoint; human species 9606. Exact target resolution precedes target/disease queries. | Target identity and disease associations. |
+| [STRING](https://string-db.org/help/api/) | Public version-12-5 API; species is explicit. The implementation enforces at most 1 request/s and resolves STRING identifiers before querying partners. | Association scores plus automatically resolved UniProt names, functions and locations for both proteins. |
+| [UniProt](https://www.uniprot.org/help/api_queries) | Public UniProtKB REST API; exact gene and organism filters. | Protein annotation, cited function descriptions, subcellular locations, gene identity, organism, cross-references and accession links. |
+| [Reactome](https://reactome.org/dev/content-service) | UniProt accession mapping to pathways; conservative local ceiling 2/s. | Pathway identity, curated mechanism summaries, reaction steps, participants and literature references. |
+| [GO / QuickGO](https://www.ebi.ac.uk/QuickGO/api/index.html) | UniProt accession and explicit taxon filters; local ceiling 2/s. | Annotation-level GO terms, qualifiers (including NOT), evidence codes, references, and annotation dates. |
+| [Human Protein Atlas](https://www.proteinatlas.org/about/help/dataaccess) | Human-only; exact Ensembl gene filtering; local ceiling 1/s. | Expression specificity and locations with definitions, measurement notes and source links. Missing values remain null; unknown labels retain their original spelling. |
+| [KEGG](https://www.genome.jp/kegg/rest/) | Human-only gene/pathway adapter; published ceiling 3/s. Requires explicit usage and license acceptance before any query. | GeneID mapping and pathway IDs; names come from the shared cached human pathway list. |
+
+Functional sources share cached UniProt identity resolution, including Ensembl
+GeneId properties and NCBI GeneID cross-references. Mapping first queries reviewed
+proteins and falls back to unreviewed records only when no reviewed entry matches.
+`go` is the YAML source name;
+it retrieves annotations, while enrichment is owned by the separate analysis tools.
+The Gene Discovery example enables KEGG for academic research with
+`usage: academic` and `license_accepted: true`. Use this preset for eligible
+academic use. The configuration model still defaults license acceptance to false
+for new source bindings. For an approved license, declare `usage: licensed`,
+`license_accepted: true`, and a non-empty `license_reference` identifying approval
+(not a credential). A retriever cannot activate KEGG without this gate.
+
+The retrieval tool composes these evidence queries automatically. Original
+record fields remain available. Abstract retrieval failures and protein/pathway
+context failures are recorded beside the metadata or association that succeeded;
+missing abstracts have `abstract_status: not_provided`. Reactome returns at most
+20 events and 20 participants per pathway, with counts for the complete lists.
+STRING context resolves provider-returned gene symbols in the requested species,
+prefers reviewed UniProt records, and falls back when no reviewed record matches.
+These dependent queries use the same rate limits, response cache and offline replay.
+
+Open Targets and UniProt use conservative local rate ceilings of 2 requests/s.
+HTTP clients request gzip and enforce the response-size limit after decompression.
+UniProt exports wrapped in HTTP gzip are decoded with at most two gzip layers.
+Transport failures retain `network_error` and include a sanitized kind, request
+stage and attempt count in `error_details`; exception text and credentials are
+excluded. The wire digest and decoded UTF-8 response digest are retained separately.
+HTTP 429, 5xx, and connection failures receive bounded exponential retries with
+jitter. Both numeric and HTTP-date `Retry-After` values are honored. A server delay
+longer than `max_retry_delay_s` is persisted as a cooldown and returned as a
+failure, so the tool does not sleep past that budget. Permanent HTTP errors and
+invalid provider responses fail immediately. Only successful validated responses
+are cached; partial source failures remain visible alongside successful records,
+and a repeated tool request reuses successful cached queries while retrying failed
+ones. If every queried source fails, the tool returns a failure.
 
 The demo requires a real Replogle STATE checkpoint, compatible basal-control
 cells, and the prepared PerturbHD-derived task inputs described by the CLI:
@@ -15,28 +121,39 @@ python examples/bio/run_gene_discovery.py --help
 
 ### Build the Bio VC runtime image
 
-One runtime image packages the existing `arc-state` environment, frozen Replogle
-K562 model, fixed Bio entrypoint, STATE operation, response-matrix inspection,
-and analysis operations. It does not copy the model's evaluation outputs. Use
-Podman 5.8 or newer and keep the build temporary directory on a volume with at
-least 10 GiB free:
+One runtime image packages the existing `arc-state` environment, one frozen
+Replogle checkpoint, fixed Bio entrypoint, STATE operation, response-matrix
+inspection, and analysis operations. It does not copy the model's evaluation
+outputs. Use Podman 5.8 or newer and keep the build temporary directory on a
+volume with at least 10 GiB free:
 
 ```bash
 STATE_RUNTIME_DIR=/path/to/arc-state \
 STATE_MODEL_DIR=/path/to/ST-HVG-Replogle/fewshot/k562 \
+STATE_BINDING=alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml \
+STATE_PYTHON=/path/to/alphaapollo-python \
 BUILD_TMP_ROOT=/path/to/large-temporary-volume \
 PODMAN_BIN=/path/to/podman \
 bash examples/bio/build_vc_image.sh
 ```
 
+On the canonical A100-2 server, `examples/bio/build_vc_image_a100.sh` is the
+reviewed path: it starts from `localhost/alphaapollo-state-apollo:v3`, which
+already contains the pinned runtime and all eight Replogle checkpoints, and
+keeps exactly the model selected by `STATE_BINDING` at `/models/state-model`.
+`STATE_MODEL_DIR` supplies only the asset location; every model identity is
+derived from and checked against that binding.
+
 Set `PODMAN_ROOT`, `PODMAN_RUNROOT`, and `PODMAN_RUNTIME` when the upgraded
 rootless Podman uses dedicated storage or an explicit OCI runtime.
 
-The build fails if the checkpoint does not match the frozen Apollo-Bio digest or
-the staged Python distribution is not `arc-state==0.11.1`. It prints the sole
-runtime reference, `localhost/alphaapollo-bio-vc@sha256:<digest>`. Composition
-passes that immutable reference to every `BioToolSandbox` binding; mutable tags
-are rejected before Podman starts. Containers run with a read-only root, network
+The build fails if the checkpoint, config, public mapping, ordered perturbation
+or gene axis, model-spec digest, tool contract, model ID/mode/context, or
+`arc-state` version differs from the reviewed binding. It prints the sole
+runtime reference, `localhost/alphaapollo-bio-vc-<release>@sha256:<digest>`.
+Composition passes that immutable reference to every `BioToolSandbox` binding;
+mutable tags are rejected before Podman starts. Containers run with a read-only
+root, network
 disabled, UID/GID `65532`, all capabilities dropped, `no-new-privileges`, and
 size-bounded writable tmpfs paths.
 
@@ -60,23 +177,192 @@ python -m examples.bio.state_sandbox_smoke \
   --basal /path/to/basal.h5ad \
   --candidates /path/to/candidates.tsv \
   --out /path/to/large-volume/runs/bio/state-smoke \
-  --image localhost/alphaapollo-bio-vc@sha256:<digest> \
+  --binding alphaapollo/configs/bio/state/models/<model-id>.yaml \
   --gpu 0
 ```
 
+The binding shape is shown in `state-fewshot-k562.example.yaml`; a real binding
+must use the immutable digest printed by the build script. On A100-2, the
+reviewed K562 runtime is rebuilt with `build_vc_image_a100.sh` and
+`PODMAN5_BIN` set to the installed Podman 5 binary.
+
 Both the Apollo loop and VC-only baseline run STATE through the Bio VC runtime. Inputs
 are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
-and the baked checkpoint is rehashed inside the container before every inference.
+and the complete baked model identity is reverified inside the container before
+every inference.
 The predicted h5ad is copied out only after all checks and inference succeed. An
 adjacent receipt records the immutable image digest plus checkpoint, input, and
 output hashes. Existing output is reused only when that complete receipt still
 matches. The host `state` executable is retained as a CLI compatibility identity;
 it is not run.
 
-The Gene and Drug defaults live in `alphaapollo/configs/bio/`; both reference
-the protected grading recipe in `alphaapollo/configs/grader/`. The current Gene
-default uses `gpt-5.6-sol`, high reasoning, and 15 evolution rounds. It writes a
-`demo_run.json` manifest:
+The Gene and Drug experiment profiles live in `alphaapollo/configs/bio/`; both
+reference the protected grading recipe in `alphaapollo/configs/grader/`. The
+Gene launcher composes its complete run config from
+`examples/bio/configs/gene_discovery.yaml`:
+
+```bash
+BIO_STATE_MODEL_DIR=/path/to/state-checkpoint \
+BIO_STATE_MODEL_BINDING=alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml \
+BIO_PERTURBHD_DATASET_ID=replogle_k562_essential_full \
+BIO_PERTURBHD_PARQUET=/path/to/perturbhd.parquet \
+BIO_GPU=6 \
+python examples/bio/run_gene_discovery.py \
+  --config examples/bio/configs/gene_discovery.yaml \
+  --validate-config
+```
+
+Remove `--validate-config` to run. Config mode writes `resolved-config.yaml`
+and `config-digest.txt`; `demo_run.json` retains the same digest. Its
+`inference_budget` block fixes candidate-cells, STATE calls, per-candidate cells,
+and one seed per call. Config version 3 defines `experiment.task.rounds` as the
+**total STATE forward calls, including the initial all-candidate scout**. It must
+equal `inference_budget.max_state_calls`. One continuous Agent session uses the
+remaining calls; other granted tools have no call-count limit and consume no
+STATE rounds. The call ledger, rather than the number of model messages, verifies
+completion. `inference-budget.json` records every
+reservation, result, and failure. The evaluator receives the scout ranking and
+final Agent ranking in one invocation after the last round. The legacy
+arguments remain available, but cannot mix with `--config`.
+
+Target scoring and the submitted prefix are independently configurable:
+
+```yaml
+target_scoring:
+  method: train_ridge
+  # Optional positive RidgeCV alpha candidates. Omit for the existing 16-value grid.
+  alphas: [0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0]
+experiment:
+  task:
+    proposal_top_k: null  # Derive from grading budget; 125 candidates -> 7.
+```
+
+The packaged Gene Discovery run enables TRAIN-only calibration. Set
+`target_scoring: null` to reproduce raw global response magnitude. The calibrated
+mode fits the existing StandardScaler/RidgeCV recipe on released TRAIN predictions
+and TRAIN phenotype values, freezes numeric coefficients before the scout, and
+applies them to each live STATE matrix with a verified feature axis. No validation
+or test targets enter fitting or Agent input. `effects` then means signed target
+prediction (higher is better); `global_abs_effects` retains the original magnitude.
+The run saves `frozen-target-mapping.json` with its digest, feature axis, TRAIN IDs,
+alpha and training-fit R²; that R² is not held-out performance.
+
+Each STATE manifest includes cumulative means, variation and observation counts.
+`effect_to_hit_rank.score_scope` accepts `auto` (default), `cumulative`, or `latest`.
+`auto` selects accumulated `effect_mean` when present and otherwise uses the single
+response's effects. The returned `score_scope` states which evidence was ranked;
+explicit `cumulative` fails if accumulated evidence is missing.
+`response_analyze` accepts only a STATE response manifest. `effect_to_hit_rank`
+accepts only the analysis artifact returned by `response_analyze`; sandbox evidence
+receipts are rejected even if their JSON happens to contain an `effects` mapping.
+Wrong-kind inputs return `expected_state_response_manifest` or
+`expected_response_analysis_artifact`, rather than silently using another score.
+Signed scoring and
+the frozen mapping digest survive both analysis and ranking. This prevents a last-call
+ranking from being presented alongside four-call statistics as if they were identical.
+Final evaluation compares Agent output with an automatic descending cumulative-score
+ranking on the identical acquired evidence. A higher result than the old magnitude
+baseline alone does not establish an Agent benefit over calibrated STATE. If Agent
+allocations differ among candidates, the automatic comparison is conditional on
+those allocations, rather than an independently scheduled STATE baseline.
+
+Final `rationale` accepts text or a nonempty JSON object; structured objects are
+serialized losslessly into the coordinator's canonical text field. Ranking length,
+uniqueness, candidate membership and the final `solution` envelope remain validated.
+Original model output is retained in the audit even if postprocessing rejects it.
+
+Agent instructions are owned by `alphaapollo/configs/bio/prompts.yaml` and can be
+overridden under `experiment.prompts` in the run YAML. For example:
+
+```yaml
+experiment:
+  prompts:
+    system: >-
+      You are an Apollo-Bio discovery agent. Use only the supplied scientific
+      evidence and granted tools. Respect the frozen candidates and evaluation boundary.
+    evidence_only_instruction: >-
+      Compare the selection boundary and sampling stability before allocating.
+      Explain the selected-versus-alternative tradeoff before calling STATE.
+      No evaluation feedback is available during this episode.
+    adaptive_tool_instruction: >-
+      Complete the remaining STATE calls in this session under the frozen budget.
+      Analysis tools may be called as often as needed between STATE calls.
+```
+
+The same prompt resolver supplies the adaptive and legacy Gene entry points and
+the shared Drug proposer. `user_template`, `aggregate_feedback_instruction`, and
+`fixed_tool_instruction` are also configurable. `user_template` must retain the
+five named placeholders in the packaged template; invalid templates or unknown
+keys fail during config loading. Resolved prompt text is included in the Gene
+run's configuration digest, so editing instructions changes the run identity.
+Tool descriptions and argument schemas currently remain in
+`alphaapollo/common/execution/tools/bio/scientific.py`: `_TOOL_DEFINITIONS` owns
+descriptions and the Pydantic input models generate `BIO_TOOL_SPECS`. YAML selects
+registered tools and their bindings; it cannot redefine executable argument types.
+Tool argument validation, candidate coverage, output parsing, and protected
+evaluation boundaries remain enforced by code even when prompt text changes.
+
+The adaptive Gene launcher accepts `state_predict`, `artifact_get`, `response_analyze`,
+`effect_to_hit_rank`, and the five matrix/biological analysis tools. Select them in
+`experiment.tools`; selecting matrix inspection, feature lookup, QC, DE, or pathway
+enrichment also requires `analysis` bindings (see below). Missing bindings fail
+before STATE runs. Biological results are returned in full over Bio MCP, without
+the shared 1 KB text projection or a per-candidate top-three projection. The archived
+#508 runner remains separate; its own projection is not modified by this checkout.
+Version-2 run YAMLs are rejected with migration guidance; preserve the intended total
+STATE budget when updating `version` and `task.rounds`.
+
+For example, enable DE and access to its full saved artifact by selecting
+`[state_predict, differential_expression, artifact_get]` and setting:
+
+```yaml
+analysis:
+  image: registry.example/bio-analysis@sha256:<actual-64-character-digest>
+  max_result_bytes: 16777216  # 16 MiB; default is 1 MiB, oversized results fail.
+  candidate_column: gene
+  cell_context_column: cell_line
+  control_label: non-targeting
+  pathway_profile:
+    revision: registered-profile-v1
+    gene_sets: {example_pathway: [GENE_A, GENE_B]}
+    universe_gene_ids: [GENE_A, GENE_B, GENE_C]
+    genes_per_direction: 50
+    min_overlap: 1
+```
+
+The profile above is illustrative: use the registered gene sets and matrix axes.
+Bio pi sessions disable discovered extensions, skills, prompt templates, and context
+files; the explicitly loaded Bio MCP bridge is retained. Adaptive runs save the
+model input and complete returned trajectory under `agent-audit/`.
+
+The executor receives both the scout manifest and matrix grants, allowing analysis
+before the first Agent-selected STATE call. All inference failures remain charged;
+an incomplete/failed STATE episode is not sent to the evaluator.
+
+### Agent-only solution completion
+
+`examples/bio/configs/agent_only.yaml` is the separate public-task entry point:
+
+```bash
+python -m examples.bio.run_agent_only --config examples/bio/configs/agent_only.yaml --validate-config
+```
+
+Replace the constructed candidates/evidence before running, then omit
+`--validate-config`. There is no `rounds` field. One continuous external-agent
+session may use granted tools as often as needed and finishes successfully only
+with `{"solution":{"ranking":[...],"rationale":"..."}}` covering the frozen
+candidates. Timeouts, provider failures, and malformed final answers fail rather
+than producing a solution. `model`, `reasoning_effort`, `timeout_s`, `prompts`, and
+`tools` are YAML-controlled. A nonempty tool list requires a trusted `tool_factory`
+and its `tool_config`; STATE and benchmark evaluation cannot be granted. Tool-free
+solutions are allowed. The entry point saves the resolved configuration and final
+solution; it does not run the protected benchmark evaluator.
+
+`BIO_PERTURBHD_DATASET_ID` must name the dataset for the binding's cell context:
+`replogle_k562_essential_full`, `replogle_rpe1_essential_full`,
+`nadig_hepg2_essential_full`, or `nadig_jurkat_essential_full`. Both fewshot and
+zero-shot bindings are accepted. A context mismatch fails during config
+validation, before STATE inference starts.
 
 ```bash
 python examples/bio/run_gene_discovery.py \
@@ -125,7 +411,8 @@ best-so-far statistics without copying its large geometry payload. Only the
 selected domain page is rendered at a time. Without ``--vla-bundle`` the VLA
 page remains in an explicit data-pending state.
 
-The Agent is granted only `state_predict`. Apollo starts from the exact VC-only
+The default Agent grant is `state_predict`; configured analysis tools may also be granted.
+Apollo starts from the exact VC-only
 ranking so measured lift is attributable to evolution. Each next round receives
 the tested rankings paired with aggregate validation feedback, enabling controlled
 batch exploration without exposing candidate labels. Hidden measured responses
@@ -197,13 +484,13 @@ inside the protected evaluator; rejected proposals roll back.
 
 ```text
 run_gene_discovery.py
-→ prepare_gene_discovery_inputs
-→ run_state_inference through the rootless-Podman compatibility adapter, once
-→ load and cache gene-discovery evidence
-→ WorkflowExecutor / ExternalAgentRuntime / Bio MCP state_predict
-→ return cached effects to each ranking-proposal round
-→ protected validation / evolution
-→ demo_run.json
+→prepare_gene_discovery_inputs
+→run_state_inference through the rootless-Podman compatibility adapter, once
+→load and cache gene-discovery evidence
+→WorkflowExecutor / ExternalAgentRuntime / Bio MCP state_predict
+→return cached effects to each ranking-proposal round
+→protected validation / evolution
+→demo_run.json
 ```
 
 ## Interpretation
@@ -215,3 +502,150 @@ new perturbation and reruns VC each round, and it is not a PerturbHD leaderboard
 claims require the frozen official task units, checkpoint-leakage audit, pinned
 evaluator reproduction, and registered baselines documented in
 `docs/apollo-bio/plan.md`.
+
+`bio_retrieve` reads a staged JSONL snapshot rather than a predicted matrix, so it
+ships in its own slim image instead of the STATE-derived one. That image needs no
+STATE base and is built independently:
+
+```bash
+bash examples/bio/build_retrieval_image.sh
+```
+
+The result is `localhost/alphaapollo-bio-retrieval:v1`; set `BIO_RETRIEVAL_IMAGE_TAG`
+to change it. Pass the printed `name@sha256:<digest>` reference to
+`create_retrieval_sandbox`, which rejects mutable tags. Prepare the snapshot it reads
+with `python -m alphaapollo.data_preprocess.bio.build_evidence_snapshot`; that step
+reaches the network once during preparation and never at Agent time.
+
+The snapshot format requires at least one record. If acquisition returns zero records,
+the preparation CLI exits 2 with `empty_capture_unsupported` on stderr and leaves the
+output files unchanged. An absent candidate/kind in a nonempty snapshot remains
+`no_match`; provider failures do not use either outcome.
+The builder returns PubMed bibliographic metadata, not abstracts or full text.
+Malformed identifiers, failed summaries, and invalid snapshot field types are errors,
+not evidence. The broader six-tool integration is tracked separately in #507.
+
+For real-image acceptance, set `BIO_RETRIEVAL_IMAGE` to the built digest reference
+and run `python -m pytest -q tests/common/execution/tools/bio/test_retrieval.py`.
+This includes two native-content comparisons and three corrupt-capture cases.
+
+On the tested Ubuntu 22.04 rootless deployment, system Podman 3.4.4 lacks the
+container `ImageDigest` inspection field used by the shared backend. An isolated
+Podman 5.8.0 installation supplies that interface. Its shared-memory locking path
+stalled during exec cleanup on that host; a fresh isolated store using
+`[engine] lock_type = "file"` in a scoped `CONTAINERS_CONF` resolved the stall.
+The tested configuration uses `cgroup_manager = "cgroupfs"`, `events_logger = "file"`,
+and the matching distribution's crun/conmon binaries. It retains the canonical
+no-network, capability, memory, and process limits; no timeout increase is needed.
+Use separate storage/runroot/tmp directories for such a deployment test. Do not
+switch an existing store's lock type without following the
+[Podman configuration instructions](https://github.com/containers/common/blob/main/docs/containers.conf.5.md)
+or change the shared system installation for this test.
+
+
+## Scientific tool bundle (#507, in development)
+
+`python -m examples.bio.tool_bundle_smoke --check-config bundle.yaml` validates
+the separate engineering composition's grants and captured artifact digests.
+It reports `configuration_validated` with `runtime_acceptance: not_run`; this
+does not launch an Agent or certify the six tools. Configuration lives in
+`tool_bundle_config.py`; existing experiment defaults and scored grants are unchanged.
+`tool_bundle_runtime.run_tool_bundle_episode` composes the selected phase-A tools
+through `ExternalAgentRuntime` and a task-local canonical Bio Environment. The
+runtime owns the socket; the child does not construct another Bio executor. It
+returns the canonical `AgentResult` and retains artifact bytes under the run root.
+The function requires a new run directory and a registered external session.
+`run_retrieval_episode` remains an alias for callers of the earlier draft.
+Foundation bindings supply both a captured `response_manifest` and a
+`response_matrix` (each with `path` and `digest`). The manifest must name the
+matrix's content ID and preserve the configured candidate order/count. The
+existing analysis suite also requires a captured `pathway_profile`, even for
+a subset of its operations. Matrix decoding remains inside the sandbox.
+The initial AgentTask receives the validated manifest ID and candidate IDs;
+enrichment receives the DE artifact ID returned by the preceding tool call.
+
+The bundle declares a bounded observation-stream budget (default 2 MiB) so typed
+scientific JSON can reach the model intact. Other Environments retain their 1 KiB
+default. Socket/Environment tests use a backend double and a test session; they
+are not real-model acceptance evidence. Six-tool socket tests cover the chained
+DE-to-enrichment call, foreign DE refusal, forged endpoint credentials, and
+post-termination refusal before another backend call. Constructed-input native,
+actual-image, replay and registered DeepSeek/Pi checks are recorded in
+[the review validation record](../../docs/apollo-bio/tool-bundle-review-validation.md).
+Captured-task admission remains pending.
+Retrieval reuses the source commits from #320; neither PR is merged by this integration.
+
+### Build and verify without a model
+
+The optional analysis image packages the existing five fixed foundation operations
+without a STATE checkpoint. It uses the same operation bindings and interpreter
+path; it does not grant inference or change the VC image. Both builders accept
+`PODMAN_BIN` for an isolated rootless deployment.
+
+```bash
+bash examples/bio/build_analysis_image.sh
+bash examples/bio/build_retrieval_image.sh
+```
+
+Copy `configs/tool_bundle_smoke.yaml` to an operator-owned location and replace
+every placeholder using approved input identities and the printed image digests.
+Paths resolve from that YAML's directory. The manifest must already reference
+the matrix's bare SHA-256 content ID; the importer does not rewrite it. The pathway
+JSON follows `PathwayEnrichmentProfile.to_payload()`. Use `input_origin: constructed`
+for manufactured test inputs; a successful run does not promote them to captures.
+
+```bash
+python -m examples.bio.tool_bundle_smoke --check-config /path/to/bundle.yaml
+python -m examples.bio.tool_bundle_smoke \
+  --check-tools /path/to/bundle.yaml --run-dir /path/to/new-check-directory
+```
+
+`--check-tools` requires all six tools. It runs the fixed chain twice through
+runtime-owned sockets, with new transport IDs and separate artifact stores.
+It retains original observations and artifacts in `replay-0` and `replay-1` and
+writes `checks.json` only after exact scientific replay passes. The comparison
+retains domain data, image/policy/output digests, envelope kind/revision/source,
+coverage and input lineage. Generated DE wrapper IDs are replaced in the comparison
+by the verified parent's scientific digest, never in the original evidence.
+Malformed input, backend failure or changed science exits 2; an existing output
+directory is not reused. This mode reports `model_acceptance: not_run`.
+
+The opt-in `tests/examples/bio/test_tool_bundle_real.py` also compares results with
+direct NumPy/Scanpy/SciPy calculations, using `rtol=1e-6` and `atol=1e-8` for numeric
+values. Set `BIO_BUNDLE_ANALYSIS_IMAGE` and `BIO_BUNDLE_RETRIEVAL_IMAGE` to digest
+references. It uses constructed inputs by default. Set `BIO_TOOL_BUNDLE_CONFIG`
+to validate approved captured inputs instead; never substitute protected outcomes.
+
+### Model execution is a separate gate
+
+Only the following explicit mode launches a model. Obtain permission to use the
+configured model account and captured inputs before running it:
+
+```bash
+python -m examples.bio.tool_bundle_smoke \
+  --run-model /path/to/bundle.yaml --run-dir /path/to/new-model-directory \
+  --agent claude_code --model <model-id> --prompt-file /path/to/task-prompt.txt
+```
+
+Supported sessions use the canonical exclusive Environment mode: `claude_code`,
+`pi`, or `codex_via_pi`. Native Codex execution is not accepted because that adapter
+cannot disable every native tool. The composition resolves MCP discovery and native
+tool isolation through the existing Workflow resource owner. It retains the full
+Agent trajectory with `IncrementalWorkflowRecorder` under `trajectory/`. A final
+answer without successful calls to every selected tool returns an incomplete status,
+not a model-execution pass. No command here claims scientific understanding or
+automatically changes the capability-readiness table. When one model reply contains
+several calls, acceptance checks each retained Environment step, including its
+model-visible JSON; the last call does not stand in for the earlier calls.
+
+For DeepSeek through Pi, register the provider using Pi's supported model configuration
+and select it with `--agent pi --model <provider>/<model>`. Keep authentication in
+the process environment. Pi model files use an environment reference such as
+`"apiKey": "$OPENAI_API_KEY"`, never the literal key or a bare variable name.
+The tool-bundle CLI does not implicitly load `.env`.
+
+## Mini_Cell historical experiment
+
+See [Mini_Cell frozen replay](minicell/README.md) for the TRAIN prompt builder,
+R/S/T saved-response replay, pinned STATE bank and independent PerturbHD scoring.
+This offline entry point preserves the historical protocol and makes no model calls.

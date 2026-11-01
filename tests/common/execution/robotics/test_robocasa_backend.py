@@ -1,188 +1,209 @@
-"""RoboCasa backend contract tests without importing MuJoCo or RoboCasa."""
+"""Official Gym observation geometry and source verification (constructed fixtures)."""
 
-from __future__ import annotations
-
-import sys
-from dataclasses import replace
+import json
 from pathlib import Path
-from types import ModuleType
-from typing import Any
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
-from alphaapollo.common.execution.robotics import (
-    RobotAction,
-    RobotBackend,
-    RobotGeometryBackend,
-    RobotTask,
+from alphaapollo.common.execution.robotics.backends.robocasa import observation as observations
+from alphaapollo.common.execution.robotics.backends.robocasa import runtime
+from alphaapollo.common.execution.robotics.protocol import RobotProtocolError
+from tests.common.execution.robotics import test_robocasa_harness as harness_tests
+from tests.common.execution.robotics.test_robocasa_harness import (
+    Wrapper,
+    action,
+    context,
+    task,
 )
-from alphaapollo.common.execution.robotics.backends import (
-    RoboCasaBackend,
-    create_robocasa_environment,
-)
-from alphaapollo.common.execution.workspace import ArtifactStore
+
+backend = harness_tests.backend
 
 
-def _task(**metadata: Any) -> RobotTask:
-    scene = {
-        "task_name": "CoffeeSetup",
-        "layout_id": 2,
-        "style_id": 5,
-        "scene_seed": 42,
-        "max_episode_steps": 4,
-    }
-    scene.update(metadata)
-    return RobotTask(
-        task_id="coffee-setup-000",
-        benchmark="robocasa",
-        instruction="set up the coffee machine on the counter",
-        environment_version="robocasa365-1.0.1",
-        backend_metadata=scene,
-    )
-
-
-def _observation(step: int) -> dict[str, Any]:
-    return {
-        "robot0_proprio-state": [float(step), 0.0],
-        "robot0_agentview_left_image": [[[step, 0, 0]]],
-        "robot0_agentview_left_depth": [[[0.75]]],
-    }
-
-
-class _Environment:
-    layout_id = 2
-    style_id = 5
-    horizon = 10
-    action_dim = 2
-
-    def __init__(self, *, succeeds_after: int | None = 2) -> None:
-        self.succeeds_after = succeeds_after
-        self.steps = 0
-        self.closed = False
-
-    def reset(self) -> dict[str, Any]:
-        self.steps = 0
-        return _observation(0)
-
-    def step(self, action: Any) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
-        assert tuple(action) == (0.1, -0.2)
-        self.steps += 1
-        return _observation(self.steps), 0.25, False, {"step": self.steps}
-
-    def get_ep_meta(self) -> dict[str, Any]:
-        return {"lang": "set up the coffee machine on the counter"}
-
-    def _check_success(self) -> bool:
-        return self.succeeds_after is not None and self.steps >= self.succeeds_after
-
-    def close(self) -> None:
-        self.closed = True
-
-
-def _action(values: list[float] | None = None) -> RobotAction:
-    return RobotAction(
-        kind="continuous",
-        arguments={"values": values if values is not None else [0.1, -0.2]},
-        provenance={"provider": "fake-vla"},
-    )
-
-
-def test_robocasa_backend_rebuilds_exact_scene_and_uses_native_success(
+def _stub_official_robocasa_runtime(
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    *,
+    robocasa_revision: str | None = None,
+    dirty: str = "",
+    uninitialized: str | None = None,
+    foreign_module: str | None = None,
+    broken_git: bool = False,
 ) -> None:
-    environment = _Environment()
-    tasks: list[RobotTask] = []
+    """Fake the official submodule pair the way ``_stub_official_runtime``
+    fakes LIBERO: pinned checkouts with stub git evidence and in-tree modules."""
 
-    def factory(task: RobotTask) -> _Environment:
-        tasks.append(task)
-        return environment
+    modules = {}
+    for name in ("robocasa", "robosuite"):
+        checkout = tmp_path / name
+        checkout.mkdir(parents=True, exist_ok=True)
+        if uninitialized != name:
+            (checkout / ".git").mkdir()
+        source = (
+            tmp_path / "foreign-runtime" / f"{name}.py"
+            if foreign_module == name
+            else checkout / name / "__init__.py"
+        )
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("# stub package source\n")
+        modules[name] = SimpleNamespace(__file__=str(source))
 
-    backend = RoboCasaBackend(
-        environment_factory=factory,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: f"png:{image}".encode(),
-        clock=lambda: "2026-08-16T00:00:00Z",
-    )
+    def git_output(checkout: Path, *args: str) -> str:
+        if args == ("rev-parse", "HEAD"):
+            return robocasa_revision or (
+                runtime.ROBOCASA_REVISION
+                if checkout.name == "robocasa"
+                else runtime.ROBOSUITE_REVISION
+            )
+        if args == ("status", "--porcelain", "--untracked-files=no"):
+            # The tolerant half of the contract: only tracked modifications
+            # are dirt; untracked downloaded assets never reach this call.
+            return dirty
+        raise AssertionError(args)
 
-    reset = backend.reset(_task())
-    first = backend.execute(_action())
-    second = backend.execute(_action())
-
-    assert isinstance(backend, RobotBackend)
-    assert tasks[0].backend_metadata["scene_seed"] == 42
-    assert reset.info["scene"] == {
-        "task_name": "CoffeeSetup",
-        "layout_id": 2,
-        "style_id": 5,
-        "scene_seed": 42,
-    }
-    # Robot state nests under state.proprio, matching the LIBERO backend.
-    assert reset.observation.state["proprio"]["robot0_proprio-state"] == (0.0, 0.0)
-    assert "robot0_agentview_left_depth" not in reset.observation.state["proprio"]
-    assert reset.observation.artifact_refs[0].type == "image/png"
-    assert first.done is False
-    assert first.success is None
-    assert second.terminated is True
-    assert second.success is True
-    assert second.termination_reason == "task_success"
-    assert backend.steps_used == 2
-    assert backend.success is True
+    monkeypatch.setenv("ALPHAAPOLLO_ROBOTICS_SOURCES", str(tmp_path))
+    if not broken_git:
+        # With broken_git the real _git_output runs against the fake .git
+        # directory and its conversion to RuntimeError is under test.
+        monkeypatch.setattr(runtime, "_git_output", git_output)
+    monkeypatch.setattr(runtime.importlib, "import_module", modules.__getitem__)
 
 
-def test_robocasa_back_project_uses_current_metric_depth_and_calibration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    environment = _Environment(succeeds_after=None)
+@pytest.mark.parametrize("enable_depth", [True, False])
+@pytest.mark.parametrize("controller_attachment", [False, True], ids=["public", "evaluation"])
+def test_segment_routes_visible_pixels_through_robocasa_depth(
+    backend, monkeypatch, enable_depth, controller_attachment
+):
+    from alphaapollo.common.execution.robotics import BackendRobotEpisode
+    from alphaapollo.common.execution.tools import ExecutionContext, ToolRequest
+    from alphaapollo.common.execution.tools.robotics import PerceptionResult, PerceptionTools
+    from alphaapollo.reasoning.robotics import EpisodeInteraction
+
+    value, wrappers, _ = backend
+    value._enable_depth = enable_depth
+    value._depth_converter = lambda env, depth: depth
+    original = Wrapper.observation
+
+    def observation(wrapper):
+        raw = original(wrapper)
+        raw["video.robot0_agentview_left_depth"] = np.array([[0.5], [1.5]])
+        return raw
+
+    monkeypatch.setattr(Wrapper, "observation", observation)
     monkeypatch.setattr(
-        "alphaapollo.common.execution.robotics.backends.robocasa._camera_metadata",
-        lambda *args, **kwargs: {
+        observations,
+        "_camera_metadata",
+        lambda env, raw: {
             "robot0_agentview_left_image": {
                 "name": "robot0_agentview_left",
-                "height": 1,
+                "height": 2,
                 "width": 1,
-                "intrinsics": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                "intrinsics": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
                 "extrinsics": [
-                    [1.0, 0.0, 0.0, -0.1],
-                    [0.0, 1.0, 0.0, 0.2],
-                    [0.0, 0.0, 1.0, 0.3],
-                    [0.0, 0.0, 0.0, 1.0],
+                    [1, 0, 0, -0.1 + wrappers[0].steps],
+                    [0, 1, 0, 0.2],
+                    [0, 0, 1, 0.3],
+                    [0, 0, 0, 1],
                 ],
             }
         },
     )
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        enable_depth=True,
-        image_encoder=lambda image: b"png",
-        depth_converter=lambda env, depth: depth,
-        clock=lambda: "2026-08-18T00:00:00Z",
+    interaction = None
+    settling_steps = 2 if controller_attachment else 0
+    if controller_attachment:
+        reset = value.reset(task(), context())
+        wrappers[0].successes = set()
+        for _ in range(settling_steps):
+            value.execute(action())
+        interaction = EpisodeInteraction(
+            backend=value,
+            task=task(),
+            reset_context=context(),
+            reset=reset,
+            observation=value.observe(),
+            policy_horizon=2,
+        )
+    episode = BackendRobotEpisode(
+        backend=interaction.attach_backend() if interaction else value,
+        task=task(),
+        reset_context=context(),
     )
-
-    backend.reset(_task())
-    point = backend.back_project(
-        camera="robot0_agentview_left_image",
-        pixel_x=0,
-        pixel_y=0,
+    episode.reset()
+    wrappers[0].successes = set()
+    provider = SimpleNamespace(
+        inspect=lambda request: PerceptionResult(
+            items=({"label": "cup", "centroid": [0, 0], "score": 0.9},),
+            provider="constructed-segment",
+        )
     )
+    try:
+        for policy_steps in (0, 1):
+            response = PerceptionTools(provider=provider, episode=episode).execute(
+                ToolRequest(call_id="segment", tool_id="segment", arguments={"query": "cup"}),
+                ExecutionContext(session_id="robocasa-segment"),
+            )
+            item = json.loads(response.stdout)["items"][0]
+            assert item["camera"] == "fixed_camera"
+            assert item["grounding_valid"] is enable_depth
+            if enable_depth:
+                # Official Gym observations and metric depth are already upright.
+                assert item["depth_m"] == 0.5
+                assert item["world_xyz"] == pytest.approx(
+                    [-0.1 + settling_steps + policy_steps, 0.2, 0.8]
+                )
+                assert item["grounding_episode_steps_used"] == policy_steps
+                assert item["grounding_observation_timestamp"] == value.observe().timestamp
+            else:
+                assert item["world_xyz"] is None and item["depth_m"] is None
+                assert item["grounding_error"]
+            assert episode.status().episode_steps_used == policy_steps
+            assert value.steps_used == settling_steps + policy_steps
+            if interaction:
+                assert len(interaction.actions) == policy_steps
+            if policy_steps == 0:
+                episode.execute(action())
+    finally:
+        episode.close()
 
-    assert isinstance(backend, RobotGeometryBackend)
-    assert point.depth_m == 0.75
-    assert point.world_xyz == pytest.approx((-0.1, 0.2, 1.05))
+
+@pytest.mark.parametrize(
+    "kwargs,match",
+    [
+        ({"dirty": " M source.py"}, "tracked modifications"),
+        ({"robocasa_revision": "a" * 40}, "revision mismatch"),
+        ({"foreign_module": "robocasa"}, "outside"),
+        ({"uninitialized": "robocasa"}, "source is missing"),
+    ],
+)
+def test_source_verification_rejects_foreign_or_modified_runtime(
+    tmp_path, monkeypatch, kwargs, match
+):
+    _stub_official_robocasa_runtime(monkeypatch, tmp_path, **kwargs)
+    with pytest.raises((RobotProtocolError, RuntimeError), match=match):
+        runtime.verify(task())
 
 
-def test_robocasa_depth_failure_keeps_images_and_the_transition(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Depth is opt-in grounding, so its faults must not cost the observation."""
+def test_official_upright_depth_uses_same_image_row(backend, monkeypatch):
+    value, wrappers, _ = backend
+    value._enable_depth = True
+    value._depth_converter = lambda env, depth: depth
+    original = Wrapper.observation
 
+    def observation(wrapper):
+        raw = original(wrapper)
+        raw["video.robot0_agentview_left_depth"] = np.array([[1.5], [0.5]])
+        return raw
+
+    monkeypatch.setattr(Wrapper, "observation", observation)
     monkeypatch.setattr(
-        "alphaapollo.common.execution.robotics.backends.robocasa._camera_metadata",
-        lambda *args, **kwargs: {
+        observations,
+        "_camera_metadata",
+        lambda env, raw: {
             "robot0_agentview_left_image": {
                 "name": "robot0_agentview_left",
-                "height": 1,
                 "width": 1,
+                "height": 2,
                 "intrinsics": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
                 "extrinsics": [
                     [1.0, 0.0, 0.0, 0.0],
@@ -193,465 +214,80 @@ def test_robocasa_depth_failure_keeps_images_and_the_transition(
             }
         },
     )
-    converted = 0
-
-    def failing_converter(environment: Any, depth: Any) -> Any:
-        nonlocal converted
-        converted += 1
-        if converted > 1:
-            raise RuntimeError("depth conversion failed")
-        return depth
-
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: _Environment(succeeds_after=None),
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        enable_depth=True,
-        image_encoder=lambda image: b"png",
-        depth_converter=failing_converter,
-        clock=lambda: "2026-08-18T00:00:00Z",
-    )
-    backend.reset(_task())
-
-    transition = backend.execute(_action())
-
-    # The camera frames and the proprio state survive a depth-only fault.
-    assert len(transition.observation.artifact_refs) == 1
-    assert "observation_warning" not in transition.observation.backend_metadata
-    assert transition.observation.backend_metadata["depth_warnings"] == (
-        "robot0_agentview_left_image: RuntimeError: depth conversion failed",
-    )
-    assert transition.observation.state["proprio"]["robot0_proprio-state"] == (1.0, 0.0)
-    # Grounding is reported as unavailable rather than answered from stale depth.
-    with pytest.raises(RuntimeError, match="no depth for camera"):
-        backend.back_project(
-            camera="robot0_agentview_left_image",
-            pixel_x=0,
-            pixel_y=0,
-        )
+    reset = value.reset(task(), context())
+    point = value.back_project(camera="robot0_agentview_left_image", pixel_x=0, pixel_y=0)
+    assert point.depth_m == 1.5
+    assert point.world_xyz == (0.0, 0.0, 1.5)
+    assert reset.info["environment"]["image_orientation"] == "upright"
+    assert reset.info["environment"]["geometry"] is True
+    value.execute(action())
+    point = value.back_project(camera="robot0_agentview_left_image", pixel_x=0, pixel_y=1)
+    assert point.depth_m == 0.5
+    assert point.world_xyz == (0.0, 0.5, 0.5)
 
 
-def test_robocasa_backend_truncates_at_prepared_episode_limit(tmp_path: Path) -> None:
-    environment = _Environment(succeeds_after=None)
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
-    )
-    backend.reset(_task(max_episode_steps=1))
+def test_depth_conversion_failure_preserves_successful_transition(backend, monkeypatch):
+    value, wrappers, _ = backend
+    value._enable_depth = True
+    original = Wrapper.observation
 
-    transition = backend.execute(_action())
+    def observation(wrapper):
+        raw = original(wrapper)
+        raw["video.robot0_agentview_left_depth"] = np.ones((2, 1))
+        return raw
 
-    assert transition.terminated is False
-    assert transition.truncated is True
-    assert transition.success is False
-    assert transition.termination_reason == "time_limit"
-    assert backend.success is False
-
-
-def test_robocasa_distinguishes_environment_done_from_time_limit(tmp_path: Path) -> None:
-    class _DoneEnvironment(_Environment):
-        def step(self, action: Any) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
-            observation, reward, _done, info = super().step(action)
-            return observation, reward, True, info
-
-    environment = _DoneEnvironment(succeeds_after=None)
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
-    )
-    backend.reset(_task(max_episode_steps=10))
-
-    transition = backend.execute(_action())
-
-    assert transition.truncated is True
-    assert transition.termination_reason == "environment_done"
-
-
-def test_robocasa_failed_limit_validation_closes_the_new_environment(tmp_path: Path) -> None:
-    environment = _Environment()
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
-    )
-
-    with pytest.raises(ValueError, match="positive integer"):
-        backend.reset(_task(max_episode_steps=0))
-
-    assert environment.closed is True
-    with pytest.raises(RuntimeError, match="reset must be called"):
-        backend.observe()
-
-
-@pytest.mark.parametrize("horizon", (500.0,))
-def test_robocasa_coerces_non_native_horizon_types(horizon: float, tmp_path: Path) -> None:
-    class _FloatHorizon(_Environment):
-        pass
-
-    environment = _FloatHorizon()
-    environment.horizon = horizon  # type: ignore[assignment]
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
-    )
-
-    backend.reset(_task(max_episode_steps=None))
-
-    assert backend._max_episode_steps == 500
-
-
-def test_robocasa_image_failure_still_publishes_post_step_state(tmp_path: Path) -> None:
-    environment = _Environment(succeeds_after=1)
-    calls = 0
-
-    def encoder(image: Any) -> bytes:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise OSError("artifact disk full")
-        return b"png"
-
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=encoder,
-    )
-    backend.reset(_task())
-
-    transition = backend.execute(_action())
-
-    assert transition.terminated is True
-    assert transition.success is True
-    assert backend.observe().state["proprio"]["robot0_proprio-state"] == (1.0, 0.0)
-    assert transition.observation.backend_metadata["observation_warning"]
-
-
-def test_robocasa_noncanonical_step_data_is_degraded_without_losing_success(
-    tmp_path: Path,
-) -> None:
-    class _DivergedEnvironment(_Environment):
-        def step(self, action: Any) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
-            observation, _reward, done, _info = super().step(action)
-            observation["robot0_proprio-state"] = [float("nan"), 0.0]
-            return observation, float("nan"), done, {"bad": object()}
-
-    environment = _DivergedEnvironment(succeeds_after=1)
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
-    )
-    backend.reset(_task())
-
-    transition = backend.execute(_action())
-
-    assert transition.terminated is True and transition.success is True
-    assert transition.observation is backend.observe()
-    assert "robot0_proprio-state" not in transition.observation.state["proprio"]
-    assert transition.observation.backend_metadata["dropped_state_fields"] == (
-        "robot0_proprio-state",
-    )
-    assert "reward" not in transition.info
-    assert "bad" not in transition.info
-    assert len(transition.info["transition_warnings"]) == 2
-
-
-def test_robocasa_post_step_contract_failure_invalidates_the_episode(tmp_path: Path) -> None:
-    class _BrokenOracleEnvironment(_Environment):
-        def _check_success(self) -> bool:
-            # Answers at reset (where the backend refuses an already-solved
-            # scene) and only breaks once the simulator has stepped.
-            if self.steps == 0:
-                return False
-            raise RuntimeError("success oracle disconnected")
-
-    environment = _BrokenOracleEnvironment()
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
-    )
-    backend.reset(_task())
-
-    with pytest.raises(RuntimeError, match="oracle disconnected"):
-        backend.execute(_action())
-
-    assert environment.closed is True
-    with pytest.raises(RuntimeError, match="reset must be called"):
-        backend.observe()
-
-
-def test_robocasa_reset_observation_includes_resolved_camera_metadata(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cameras = {
-        "robot0_agentview_left_image": {
-            "name": "robot0_agentview_left",
-            "height": 1,
-            "width": 1,
-            "intrinsics": [[1.0]],
-            "extrinsics": [[1.0]],
-        }
-    }
+    monkeypatch.setattr(Wrapper, "observation", observation)
     monkeypatch.setattr(
-        "alphaapollo.common.execution.robotics.backends.robocasa._camera_metadata",
-        lambda environment, raw: cameras,
-    )
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: _Environment(),
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
+        observations,
+        "_camera_metadata",
+        lambda env, raw: {
+            "robot0_agentview_left_image": {"width": 1, "height": 2},
+        },
     )
 
-    reset = backend.reset(_task())
+    def fail(env, depth):
+        raise RuntimeError("constructed depth failure")
 
-    published = reset.observation.backend_metadata["cameras"]
-    assert published["robot0_agentview_left_image"]["name"] == "robot0_agentview_left"
-    assert published["robot0_agentview_left_image"]["intrinsics"] == ((1.0,),)
+    value._depth_converter = fail
+    value.reset(task(), context())
+    wrappers[0].successes = {1}
+    transition = value.execute(action())
+    assert transition.success and transition.observation.artifact_refs
+    assert "depth failure" in transition.observation.backend_metadata["depth_warnings"][0]
+    with pytest.raises(RuntimeError, match="no depth"):
+        value.back_project(camera="robot0_agentview_left_image", pixel_x=0, pixel_y=0)
 
 
-def test_robocasa_close_preserves_the_episode_outcome(tmp_path: Path) -> None:
-    environment = _Environment(succeeds_after=1)
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
+def test_runtime_resolves_sources_again_for_each_verification(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    _stub_official_robocasa_runtime(monkeypatch, first)
+    assert runtime.verify(task())["revision"] == runtime.ROBOCASA_REVISION
+    _stub_official_robocasa_runtime(monkeypatch, second)
+    assert runtime.verify(task())["revision"] == runtime.ROBOCASA_REVISION
+    # An old successful root must not hide a missing source in the new root.
+    (second / "robocasa/.git").rmdir()
+    with pytest.raises(RuntimeError, match="official robocasa source is missing"):
+        runtime.verify(task())
+
+
+@pytest.mark.parametrize("base_angles", [[0, 0, 0], [0.2, -0.4, 1.2]])
+def test_gym_float32_relative_pose_restores_measured_world_pose(base_angles):
+    from scipy.spatial.transform import Rotation
+
+    base = Rotation.from_euler("xyz", base_angles)
+    relative = Rotation.from_euler("xyz", [-0.3, 0.1, 0.8])
+    fields = {
+        "robot0_base_pos": np.array([1, 2, 3], dtype=np.float32),
+        "robot0_base_quat": base.as_quat().astype(np.float32),
+        "robot0_base_to_eef_pos": np.array([0.2, -0.1, 0.4], dtype=np.float32),
+        "robot0_base_to_eef_quat": relative.as_quat().astype(np.float32),
+    }
+    original = {key: value.copy() for key, value in fields.items()}
+    observations.add_world_eef_pose(fields)
+    np.testing.assert_allclose(
+        fields["robot0_eef_pos"], base.apply([0.2, -0.1, 0.4]) + [1, 2, 3], atol=1e-7
     )
-    backend.reset(_task())
-    backend.execute(_action())
-
-    backend.close()
-
-    assert environment.closed is True
-    assert backend.terminated is True
-    assert backend.success is True
-    assert backend.termination_reason == "task_success"
-    assert backend.steps_used == 1
-
-
-@pytest.mark.parametrize("values", ([0.1], [0.1, -0.2, 0.3]))
-def test_robocasa_backend_rejects_wrong_action_dimensions(
-    tmp_path: Path, values: list[float]
-) -> None:
-    environment = _Environment()
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
-    )
-    backend.reset(_task())
-
-    with pytest.raises(ValueError, match="wrong dimension: expected 2"):
-        backend.execute(_action(values))
-    assert environment.steps == 0
-
-
-def test_robocasa_backend_requires_a_native_action_dimension(tmp_path: Path) -> None:
-    class _NoActionDim(_Environment):
-        action_dim = None
-
-    environment = _NoActionDim()
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
-    )
-
-    with pytest.raises(RuntimeError, match="no usable action_dim"):
-        backend.reset(_task())
-    assert environment.closed is True
-
-
-def test_robocasa_backend_rejects_wrong_or_incomplete_prepared_scene() -> None:
-    calls = 0
-
-    def factory(task: RobotTask) -> _Environment:
-        nonlocal calls
-        calls += 1
-        return _Environment()
-
-    backend = RoboCasaBackend(environment_factory=factory)
-    with pytest.raises(ValueError, match="missing"):
-        backend.reset(
-            RobotTask(
-                task_id="bad",
-                benchmark="robocasa",
-                instruction="do it",
-                environment_version="robocasa-921c9a5",
-                backend_metadata={"task_name": "CoffeeSetup"},
-            )
-        )
-    with pytest.raises(ValueError, match="benchmark"):
-        backend.reset(
-            RobotTask(
-                task_id="bad",
-                benchmark="libero",
-                instruction="do it",
-                environment_version="robocasa-921c9a5",
-                backend_metadata={
-                    "task_name": "CoffeeSetup",
-                    "layout_id": 2,
-                    "style_id": 5,
-                    "scene_seed": 42,
-                },
-            )
-        )
-    assert calls == 0
-
-
-def test_robocasa_failed_rereset_invalidates_the_previous_episode(tmp_path: Path) -> None:
-    environment = _Environment()
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        environment_version="robocasa365-1.0.1",
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
-    )
-    backend.reset(_task())
-
-    with pytest.raises(ValueError, match="environment_version mismatch"):
-        backend.reset(replace(_task(), environment_version="different-version"))
-
-    assert environment.closed is True
-    assert backend.success is None
-    assert backend.steps_used == 0
-    with pytest.raises(RuntimeError, match="reset must be called"):
-        backend.observe()
-    with pytest.raises(RuntimeError, match="reset must be called"):
-        backend.execute(_action())
-
-
-def test_robocasa_backend_rejects_reset_scene_mismatch_and_closes_it() -> None:
-    environment = _Environment()
-    environment.layout_id = 3
-    backend = RoboCasaBackend(environment_factory=lambda task: environment)
-
-    with pytest.raises(ValueError, match="layout_id"):
-        backend.reset(_task())
-
-    assert environment.closed is True
-
-
-def test_robocasa_backend_requires_artifact_store_for_camera_observations() -> None:
-    environment = _Environment()
-    backend = RoboCasaBackend(environment_factory=lambda task: environment)
-
-    with pytest.raises(RuntimeError, match="artifact_store"):
-        backend.reset(_task())
-
-    assert environment.closed is True
-
-
-def test_official_factory_receives_pr256_scene_triplet(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[dict[str, Any]] = []
-    environment = _Environment()
-    robocasa = ModuleType("robocasa")
-    utils = ModuleType("robocasa.utils")
-    env_utils = ModuleType("robocasa.utils.env_utils")
-
-    def create_env(**kwargs: Any) -> _Environment:
-        calls.append(kwargs)
-        return environment
-
-    env_utils.create_env = create_env  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "robocasa", robocasa)
-    monkeypatch.setitem(sys.modules, "robocasa.utils", utils)
-    monkeypatch.setitem(sys.modules, "robocasa.utils.env_utils", env_utils)
-
-    actual = create_robocasa_environment(_task())
-
-    assert actual is environment
-    assert calls == [
-        {
-            "env_name": "CoffeeSetup",
-            "layout_and_style_ids": [(2, 5)],
-            "seed": 42,
-            "render_onscreen": False,
-        }
-    ]
-
-
-def test_robocasa_backend_rejects_an_environment_version_mismatch() -> None:
-    calls = 0
-
-    def factory(task: RobotTask) -> Any:
-        nonlocal calls
-        calls += 1
-        return _Environment()
-
-    backend = RoboCasaBackend(
-        environment_factory=factory,
-        environment_version="robocasa-921c9a5",
-    )
-    with pytest.raises(ValueError, match="environment_version mismatch"):
-        backend.reset(
-            RobotTask(
-                task_id="t",
-                benchmark="robocasa",
-                instruction="set up the coffee machine on the counter",
-                environment_version="robocasa-deadbeef",
-                backend_metadata={
-                    "task_name": "CoffeeSetup",
-                    "layout_id": 2,
-                    "style_id": 5,
-                    "scene_seed": 42,
-                },
-            )
-        )
-    assert calls == 0
-
-
-def test_robocasa_rejects_a_scene_already_successful_at_reset(tmp_path: Path) -> None:
-    # The native oracle decides the episode, so a scene that already satisfies
-    # it would score a success no policy earned. LIBERO refuses the same state.
-    environment = _Environment(succeeds_after=0)
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
-    )
-
-    with pytest.raises(RuntimeError, match="already successful at reset"):
-        backend.reset(_task())
-
-    assert environment.closed is True
-    with pytest.raises(RuntimeError, match="reset must be called"):
-        backend.observe()
-
-
-def test_robocasa_failure_paths_report_the_cause_not_the_close_error(
-    tmp_path: Path,
-) -> None:
-    class _UncloseableEnvironment(_Environment):
-        def close(self) -> None:
-            super().close()
-            raise RuntimeError("mujoco context teardown failed")
-
-    mismatched = _UncloseableEnvironment()
-    mismatched.layout_id = 3
-    backend = RoboCasaBackend(environment_factory=lambda task: mismatched)
-
-    with pytest.raises(ValueError, match="layout_id"):
-        backend.reset(_task())
-    assert mismatched.closed is True
-
-    class _ExplodingStep(_UncloseableEnvironment):
-        def step(self, action: Any) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
-            raise RuntimeError("mujoco step exploded")
-
-    stepping = _ExplodingStep()
-    stepping_backend = RoboCasaBackend(
-        environment_factory=lambda task: stepping,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
-    )
-    stepping_backend.reset(_task())
-
-    with pytest.raises(RuntimeError, match="mujoco step exploded"):
-        stepping_backend.execute(_action())
-    assert stepping.closed is True
+    actual = Rotation.from_quat(fields["robot0_eef_quat"])
+    assert (actual * (base * relative).inv()).magnitude() < 1e-7
+    for key, value in original.items():
+        np.testing.assert_array_equal(fields[key], value)

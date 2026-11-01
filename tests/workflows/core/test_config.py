@@ -426,12 +426,18 @@ def test_packaged_hydra_groups_are_installed_as_resources() -> None:
     assert root.joinpath("preset", "bash_reasoning.yaml").is_file()
     assert root.joinpath("preset", "python_code_reasoning.yaml").is_file()
     assert root.joinpath("environment", "none.yaml").is_file()
+    assert root.joinpath("robotics", "evaluation.yaml").is_file()
+    assert root.joinpath("robotics", "environment", "libero.yaml").is_file()
+    assert root.joinpath("robotics", "environment", "robocasa.yaml").is_file()
+    assert root.joinpath("robotics", "preset", "plan_execute_review.yaml").is_file()
+    assert root.joinpath("robotics", "deployment", "openpi", "local.yaml").is_file()
+    assert root.joinpath("robotics", "deployment", "openpi", "remote.yaml").is_file()
     assert root.joinpath("grader", "bio_perturb_hd.yaml").is_file()
     assert root.joinpath("bio", "gene_discovery.yaml").is_file()
     assert root.joinpath("bio", "drug_discovery.yaml").is_file()
 
 
-def test_bio_grading_group_composes_into_the_run_config(tmp_path: Path) -> None:
+def test_bio_grading_group_parses_without_enabling_generic_execution(tmp_path: Path) -> None:
     primary = tmp_path / "bio.yaml"
     primary.write_text(
         """\
@@ -1169,10 +1175,17 @@ def test_memory_off_keeps_the_pre_memory_config_digest_shape(tmp_path: Path) -> 
     payload = workflow_config._jsonable(config)
     payload.pop("memory")
     payload.pop("output")
+    # Absent optional sections this branch added for robotics evaluation drop
+    # out of the digest for the same reason memory does: an unused capability
+    # must not re-key a recipe that predates it.
+    for optional in ("evaluation_profile", "deployment", "driver"):
+        payload.pop(optional, None)
     payload["dataset"].pop("path")
     payload["dataset"].pop("task_payload_path")
-    for key in ("concurrency", "limit", "resume"):
-        payload["execution"].pop(key)
+    if isinstance(payload.get("scoring"), dict):
+        payload["scoring"].pop("type")
+    for key in ("concurrency", "limit", "resume", "mode", "scope", "run_id", "coverage"):
+        payload["execution"].pop(key, None)
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
     assert (
