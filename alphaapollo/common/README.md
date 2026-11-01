@@ -94,6 +94,8 @@ primitive. Their filenames are kept stable for import compatibility:
   validation, deadline-bounded page/PDF reading and evidence artifacts. Native
   Workflow and external MCP composition reuse its canonical specs, executor
   and selected-provider environment validation.
+  Source artifact flags also follow direct tool-response and observation
+  captures, so clean trajectory export and replay exclude both copies.
 - `execution/robotics/` owns only policy-free robot contracts and Backend
   capabilities. `schemas.py` owns action layouts, capabilities, requirements,
   and match results; `protocol.py` owns the optional capability interface,

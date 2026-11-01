@@ -28,10 +28,15 @@ from alphaapollo.common.execution.tools.web import (
 from alphaapollo.common.execution.tools.web.web_search import search_results
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.common.trajectory import TrajectoryQuery, TrajectoryStore
-from alphaapollo.common.trajectory.recorder import TrajectoryEnvironmentEventSink
+from alphaapollo.common.trajectory.recorder import (
+    EnvironmentCaptureKind,
+    EnvironmentTrajectoryReader,
+    TrajectoryEnvironmentEventSink,
+)
 from alphaapollo.common.trajectory.schemas import TrajectoryEventType
 
 CONTEXT = ExecutionContext(session_id="web-test", timeout_s=2)
+SOURCE_MARKER = "UNTRUSTED_WEB_FIXTURE_CONTENT"
 
 
 def action(tool, arguments):
@@ -115,11 +120,25 @@ def test_provider_request_and_durable_response(
 @pytest.mark.parametrize(
     "tool_id,arguments,reply",
     [
-        ("web_search", {"query": "question"}, wire_reply({"results": []})),
+        (
+            "web_search",
+            {"query": "question"},
+            wire_reply(
+                {
+                    "results": [
+                        {
+                            "url": "https://example.org/",
+                            "title": "Fixture",
+                            "content": SOURCE_MARKER,
+                        }
+                    ]
+                }
+            ),
+        ),
         (
             "web_fetch",
             {"url": "https://example.org/"},
-            wire_reply(b"Untrusted public webpage.", mime="text/plain"),
+            wire_reply(SOURCE_MARKER.encode(), mime="text/plain"),
         ),
     ],
 )
@@ -138,7 +157,11 @@ def test_web_evidence_is_excluded_from_clean_trajectory_exports(
     )
     try:
         environment.init(session_id="web-trajectory", actor="researcher")
-        environment.step(action(tool_id, arguments))
+        transition = environment.step(action(tool_id, arguments))
+        assert SOURCE_MARKER in transition["observations"]
+        assert transition["metadata"]["observation"]["contamination_flags"] == [
+            "untrusted_web_content"
+        ]
         query = TrajectoryQuery(event_types=(TrajectoryEventType.TOOL_CALLED,))
         events = store.export(query)
         assert len(events) == 1
@@ -151,6 +174,26 @@ def test_web_evidence_is_excluded_from_clean_trajectory_exports(
             store.export(TrajectoryQuery(event_types=query.event_types, exclude_contaminated=True))
             == []
         )
+        reader = EnvironmentTrajectoryReader(store)
+        view = reader.read_session("web-trajectory")
+        source_kinds = {
+            EnvironmentCaptureKind.TOOL_RESPONSE,
+            EnvironmentCaptureKind.ENVIRONMENT_OBSERVATION,
+        }
+        source_records = [record for record in view.records if record.kind in source_kinds]
+        assert len(source_records) == 2
+        assert all(SOURCE_MARKER in json.dumps(record.content) for record in source_records)
+        assert all(
+            record.contamination_flags == ("untrusted_web_content",) for record in source_records
+        )
+        clean_events = store.export(TrajectoryQuery(exclude_contaminated=True))
+        assert not any(
+            event.payload.get("capture_kind") in {kind.value for kind in source_kinds}
+            for event in clean_events
+        )
+        clean_view = reader.read_session("web-trajectory", exclude_contaminated=True)
+        assert all(record.kind not in source_kinds for record in clean_view.records)
+        assert all(SOURCE_MARKER not in json.dumps(record.content) for record in clean_view.records)
     finally:
         environment.close()
         store.close()
