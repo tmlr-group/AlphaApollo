@@ -82,6 +82,10 @@ class WebToolExecutor:
         self._proxy_url = proxy_url
         self._closed = False
 
+    @property
+    def catalog(self) -> ToolCatalog:
+        return _CATALOG
+
     @classmethod
     def from_environment(cls, tool_ids: Sequence[str]) -> WebToolExecutor:
         config = web_environment(tool_ids)
@@ -123,7 +127,7 @@ class WebToolExecutor:
 
         if self._closed:
             return failed("executor_closed")
-        if isinstance(_CATALOG.resolve(request), ToolError):
+        if isinstance(self.catalog.resolve(request), ToolError):
             return failed("invalid_arguments")
         args = request.arguments
         timeout = min(context.effective_timeout_s() or 30.0, 30.0)

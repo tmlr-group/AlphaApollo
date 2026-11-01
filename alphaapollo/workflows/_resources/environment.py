@@ -365,10 +365,10 @@ def _build_environment(environment_type: str, options: Mapping[str, Any], task: 
         environment = build_circle_packing(options)
     else:
         from alphaapollo.common.environment.default import (
-            MAX_OBSERVATION_STREAM_BYTES,
             DefaultEnvironment,
             TextOnlyToolBridge,
         )
+        from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
         from alphaapollo.common.execution.tools import INTERNAL_PYTHON_TOOL_ID
 
         allowed_tools = list(getattr(task, "tools", ()) or ())

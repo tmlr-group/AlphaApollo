@@ -212,6 +212,12 @@ class RoutedToolBridge:
         self._closed_child_ids: set[int] = set()
         self._closed = False
 
+    def tool_specs(self) -> tuple[ToolSpec, ...]:
+        """Advertise routed public tools in the authoritative catalog's order."""
+        return tuple(
+            spec for spec in self._catalog.list_specs() if spec.tool_id in self._bridges_by_tool_id
+        )
+
     @property
     def closed(self) -> bool:
         return self._closed

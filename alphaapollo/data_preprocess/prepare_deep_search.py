@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import csv
 import hashlib
 from collections.abc import Mapping
 from datetime import date, datetime
@@ -22,7 +21,7 @@ from alphaapollo.data_preprocess.core import (
     raw_digest,
     task_uid,
 )
-from alphaapollo.data_preprocess.io import read_records
+from alphaapollo.data_preprocess.io import parse_csv_records, read_records
 
 # Foreign field names belong here; persistence and public/private separation
 # remain owned by core. These grader identities are reserved, not registered.
@@ -49,8 +48,7 @@ def _decrypt(value: str, password: str, *, hashed_key: bool) -> str:
 
 def _read_source(path: Path) -> list[dict[str, Any]]:
     if path.suffix.lower() == ".csv":
-        with path.open(encoding="utf-8-sig", newline="") as stream:
-            return list(csv.DictReader(stream))
+        return parse_csv_records(path.read_bytes().decode("utf-8-sig"))
     if path.suffix.lower() == ".xlsx":
         try:
             from openpyxl import load_workbook

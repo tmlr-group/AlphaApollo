@@ -19,6 +19,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import get_default_environment, stdio_client
 from pydantic import BaseModel, ConfigDict, Field
 
+from alphaapollo.common.artifacts.schemas import require_json_value
 from alphaapollo.common.generation import (
     GenerationBackend,
     GenerationRequest,
@@ -281,6 +282,8 @@ async def react(
                     arguments = json.loads(call.arguments)
                     if not isinstance(arguments, dict):
                         error = "arguments_must_be_object"
+                    else:
+                        require_json_value(arguments, path="$.arguments")
                 except ValueError:
                     error = "invalid_arguments_json"
             if error:

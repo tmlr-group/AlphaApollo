@@ -112,6 +112,21 @@ def test_ungranted_catalogued_tool_is_a_policy_error() -> None:
     assert result.error.code == "tool_not_granted"
 
 
+def test_catalog_lists_only_routed_public_tools_in_catalog_order() -> None:
+    child = _RecordingBridge()
+    first, second, ungranted = _spec("first"), _spec("second"), _spec("ungranted")
+    internal = replace(_spec("internal"), model_visible=False)
+    bridge = RoutedToolBridge(
+        {"second": child, "internal": child, "first": child},
+        catalog=ToolCatalog((first, ungranted, internal, second)),
+        allow_internal_tools=True,
+    )
+
+    assert bridge.tool_specs() == (first, second)
+    assert child.requests == []
+    bridge.close()
+
+
 def test_shared_child_is_closed_once_and_close_is_idempotent() -> None:
     shared = _RecordingBridge()
     catalog = ToolCatalog((_spec("first"), _spec("second")))
@@ -167,6 +182,7 @@ def test_internal_route_requires_an_explicit_trusted_opt_in() -> None:
 
     assert result.response.stdout == "accepted"
     assert catalog.get(internal_spec.tool_id).model_visible is False
+    assert bridge.tool_specs() == ()
     bridge.close()
 
 

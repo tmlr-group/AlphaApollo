@@ -39,6 +39,19 @@ def wire_reply(payload, *, mime="application/json"):
     }
 
 
+@pytest.mark.parametrize("allowed", [None, ("web_fetch",)])
+def test_direct_executor_bridge_publishes_its_granted_web_catalog(tmp_path, allowed):
+    executor = WebToolExecutor(artifact_dir=tmp_path)
+    bridge = ExecutorToolBridge(executor, allowed_tool_ids=allowed)
+    try:
+        assert executor.catalog.list_specs() == WEB_TOOL_SPECS
+        assert [spec.tool_id for spec in bridge.tool_specs()] == (
+            ["web_search", "web_fetch"] if allowed is None else ["web_fetch"]
+        )
+    finally:
+        bridge.close()
+
+
 @pytest.mark.parametrize(
     "provider,reply,host,body_key,header",
     [

@@ -141,3 +141,27 @@ def test_failed_decryption_does_not_publish(tmp_path: Path) -> None:
             output_format="jsonl",
         )
     assert not list((tmp_path / "prepared").rglob("manifest.json"))
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "task_id,Question,Final answer,file_name,file_name\na,Q?,gold,attachment.pdf,\n",
+        "task_id,Question,Final answer,file_name\na,Q?,gold\n",
+        "task_id,Question,Final answer,file_name\na,Q?,gold,,extra\n",
+    ],
+)
+def test_malformed_gaia_csv_cannot_publish_a_text_only_subset(tmp_path: Path, source: str):
+    path = tmp_path / "validation.csv"
+    path.write_text(source, encoding="utf-8")
+    with pytest.raises(ValueError, match="CSV"):
+        prepare(
+            benchmark="gaia",
+            input_path=path,
+            dataset_version="fixture",
+            output_root=tmp_path / "prepared",
+            encoding="plaintext",
+            gaia_subset="text-only",
+            output_format="jsonl",
+        )
+    assert not list((tmp_path / "prepared").rglob("manifest.json"))

@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
-import io
 import json
 from collections.abc import Mapping
 from pathlib import Path
@@ -23,7 +22,7 @@ from alphaapollo.data_preprocess.core import (
     raw_digest,
     task_uid,
 )
-from alphaapollo.data_preprocess.io import read_records
+from alphaapollo.data_preprocess.io import parse_csv_records, read_records
 from alphaapollo.data_preprocess.prepare_deep_research import prepare as prepare_bench
 
 BENCHMARKS = ("deepresearch-bench", "deepresearchgym", "deepconsult")
@@ -49,13 +48,7 @@ def _read(path: Path, sources: dict[str, dict[str, str]], label: str) -> list[di
         raise ValueError(f"Git LFS pointer is not dataset content; fetch the LFS file: {path}")
     if path.suffix.lower() != ".csv":
         return read_records(path)
-    reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")), strict=True)
-    if not reader.fieldnames or len(set(reader.fieldnames)) != len(reader.fieldnames):
-        raise ValueError(f"missing or duplicate CSV headers: {path}")
-    rows = list(reader)
-    if any(None in row or any(value is None for value in row.values()) for row in rows):
-        raise ValueError(f"CSV row does not match headers: {path}")
-    return rows
+    return parse_csv_records(data.decode("utf-8-sig"))
 
 
 def _gym_rows(input_path: Path, reference_path: Path, sources: dict) -> list[dict]:

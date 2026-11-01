@@ -156,7 +156,10 @@ def request_bytes(request: dict) -> dict:
                 target += "?" + parts.query
             target = quote(target, safe="/%?:=&+;,@!$'()*-._~")
             if proxy and parts.scheme == "http":
-                target = f"http://{parts.netloc}{target}"
+                authority = f"[{host}]" if ":" in host else host
+                if parts.port is not None:
+                    authority += f":{parts.port}"
+                target = f"http://{authority}{target}"
             connection.request("POST" if body is not None else "GET", target, body, headers)
             response = connection.getresponse()
             if response.status in {301, 302, 303, 307, 308}:

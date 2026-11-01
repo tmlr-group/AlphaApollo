@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -29,6 +31,7 @@ __all__ = [
     "file_sha256",
     "load_source",
     "open_dataset",
+    "parse_csv_records",
     "read_manifest",
     "read_prepared",
     "read_records",
@@ -109,6 +112,28 @@ def read_records(path: Path | str) -> list[dict[str, Any]]:
     if not isinstance(rows, list) or any(not isinstance(row, Mapping) for row in rows):
         raise ValueError(f"dataset file must contain a list of objects: {path}")
     return [dict(row) for row in rows]
+
+
+def parse_csv_records(text: str) -> list[dict[str, str]]:
+    """Decode CSV without silently overwriting columns or dropping cells.
+
+    Source adapters own decoding and provenance. This parser preserves column
+    names and values, including quoted newlines and intentionally empty cells.
+    """
+    reader = csv.reader(io.StringIO(text.removeprefix("\ufeff"), newline=""), strict=True)
+    headers = next(reader, None)
+    if not headers or any(not name.strip() for name in headers):
+        raise ValueError("CSV headers must be nonempty")
+    if len(set(headers)) != len(headers):
+        raise ValueError("CSV headers must be unique")
+    rows = []
+    for values in reader:
+        if not values:
+            continue
+        if len(values) != len(headers):
+            raise ValueError(f"CSV row {reader.line_num} does not match headers")
+        rows.append(dict(zip(headers, values, strict=True)))
+    return rows
 
 
 def _canonical_dumps(value: Any) -> str:

@@ -128,6 +128,101 @@ def test_invalid_call_is_mcp_error_observation(call):
     assert json.loads(tool_message["content"])["isError"] is True
 
 
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1e999", "-1e999"])
+@pytest.mark.parametrize("shape", ['{"value":%s}', '{"nested":[{"value":%s}]}'])
+def test_nonfinite_arguments_are_rejected_before_mcp_dispatch(number, shape):
+    backend = Backend(
+        response(
+            ToolCall("bad", "add", shape % number),
+            ToolCall("after-budget", "add", '{"a":2,"b":3}'),
+        ),
+        response(text="Cannot complete."),
+    )
+    session = Session()
+    journal = io.StringIO()
+    result = asyncio.run(
+        react(
+            "question",
+            backend=backend,
+            session=session,
+            model="fake",
+            config=config(max_turns=2, max_tool_calls=1),
+            journal=journal,
+        )
+    )
+    assert not session.calls
+    assert result["tool_calls"] == 1
+    observations = [
+        json.loads(message["content"])
+        for message in backend.requests[-1].messages
+        if message["role"] == "tool"
+    ]
+    assert all(observation["isError"] for observation in observations)
+    assert observations[0]["content"][0]["text"] == "invalid_arguments_json"
+    assert observations[1]["content"][0]["text"] == "tool_budget_exhausted"
+    assert not any(
+        json.loads(line).get("method") == "tools/call" for line in journal.getvalue().splitlines()
+    )
+
+
+def test_real_stdio_preserves_finite_and_null_arguments_without_coercing_nonfinite(tmp_path):
+    calls = tmp_path / "calls.jsonl"
+    script = """
+import json, sys
+from pathlib import Path
+from mcp.server.fastmcp import FastMCP
+server = FastMCP("argument-fixture")
+@server.tool()
+def echo(value: float | None) -> str:
+    with Path(sys.argv[1]).open("a") as stream:
+        stream.write(json.dumps(value) + "\\n")
+    return repr(value)
+server.run(transport="stdio")
+"""
+
+    async def scenario():
+        backend = Backend(
+            response(ToolCall("bad", "echo", '{"value":NaN}')),
+            response(
+                ToolCall("finite", "echo", '{"value":1.25}'),
+                ToolCall("null", "echo", '{"value":null}'),
+            ),
+            response(text="Done."),
+        )
+        parameters = StdioServerParameters(command=sys.executable, args=["-c", script, str(calls)])
+        async with stdio_client(parameters) as (read, write):
+            async with ClientSession(
+                read, write, read_timeout_seconds=timedelta(seconds=10)
+            ) as session:
+                await session.initialize()
+                result = await react(
+                    "Echo the values",
+                    backend=backend,
+                    session=session,
+                    model="fake",
+                    config=Config(
+                        server={"command": "python"},
+                        allowed_tools=["echo"],
+                        max_turns=3,
+                        max_tool_calls=3,
+                    ),
+                    journal=io.StringIO(),
+                )
+        assert result["status"] == "completed"
+        assert result["tool_calls"] == 3
+        assert [json.loads(line) for line in calls.read_text().splitlines()] == [1.25, None]
+        observations = [
+            json.loads(message["content"])
+            for message in backend.requests[-1].messages
+            if message["role"] == "tool"
+        ]
+        assert [observation["isError"] for observation in observations] == [True, False, False]
+        assert observations[1]["structuredContent"]["result"] == "1.25"
+        assert observations[2]["structuredContent"]["result"] == "None"
+
+    asyncio.run(scenario())
+
+
 def test_batch_budget_never_executes_extra_calls():
     backend = Backend(
         response(ToolCall("a", "add", "{}"), ToolCall("b", "add", "{}")), response(text="Done")
