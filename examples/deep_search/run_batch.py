@@ -7,6 +7,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -77,13 +78,27 @@ def _read_attempt_result(path: Path) -> dict | None:
     return None
 
 
-def _wait_for_attempt(process, timeout_s: float, cancellation: threading.Event | None) -> None:
+def _wait_for_attempt(
+    process,
+    timeout_s: float,
+    cancellation: threading.Event | None,
+    *,
+    lifetime_fd: int | None = None,
+) -> None:
     """Keep the deadline and cancellation live while owning group cleanup."""
     deadline = time.monotonic() + timeout_s
     try:
         while True:
             _check_cancellation(cancellation)
             remaining = max(0.0, deadline - time.monotonic())
+            if lifetime_fd is not None:
+                readable, _, _ = select.select([lifetime_fd], [], [], min(0.1, remaining))
+                if readable and os.read(lifetime_fd, 1) == b"":
+                    _check_cancellation(cancellation)
+                    return
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(process.args, timeout_s)
+                continue
             try:
                 process.wait(timeout=min(0.1, remaining))
                 return
@@ -91,7 +106,23 @@ def _wait_for_attempt(process, timeout_s: float, cancellation: threading.Event |
                 if time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(process.args, timeout_s) from None
     finally:
-        if process.poll() is None:
+        if lifetime_fd is not None:
+            # No wait/poll has reaped the supervisor: its PID still reserves the
+            # known group even when only the supervisor was killed externally.
+            try:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    # A zombie-only group can report EPERM. Confirm completion
+                    # without reaping, including a cancellation/deadline race.
+                    readable, _, _ = select.select([lifetime_fd], [], [], 0)
+                    if not readable or os.read(lifetime_fd, 1) != b"":
+                        raise
+            finally:
+                process.wait()
+        elif process.poll() is None:
             try:
                 if os.name == "posix":
                     os.killpg(process.pid, signal.SIGKILL)
@@ -141,13 +172,28 @@ def run_task(task, index, args, *, cancellation: threading.Event | None = None):
             with (root / f"attempt-{attempt}.log").open("w") as log:
                 try:
                     _check_cancellation(cancellation)
-                    with subprocess.Popen(
-                        supervised_command(command),
-                        stdout=log,
-                        stderr=log,
-                        start_new_session=True,
-                    ) as process:
-                        _wait_for_attempt(process, args.timeout, cancellation)
+                    read_fd = write_fd = None
+                    try:
+                        if os.name == "posix":
+                            read_fd, write_fd = os.pipe()
+                        inherited = {} if write_fd is None else {"pass_fds": (write_fd,)}
+                        with subprocess.Popen(
+                            supervised_command(command, lifetime_fd=write_fd),
+                            stdout=log,
+                            stderr=log,
+                            start_new_session=True,
+                            **inherited,
+                        ) as process:
+                            if write_fd is not None:
+                                os.close(write_fd)
+                                write_fd = None
+                            _wait_for_attempt(
+                                process, args.timeout, cancellation, lifetime_fd=read_fd
+                            )
+                    finally:
+                        for descriptor in (read_fd, write_fd):
+                            if descriptor is not None:
+                                os.close(descriptor)
                 except subprocess.TimeoutExpired:
                     directory.mkdir(exist_ok=True)
                     completed = _read_attempt_result(result_path)

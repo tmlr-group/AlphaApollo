@@ -16,16 +16,22 @@ from collections.abc import Sequence
 from pathlib import Path
 
 
-def supervised_command(command: Sequence[str]) -> list[str]:
+def supervised_command(command: Sequence[str], *, lifetime_fd: int | None = None) -> list[str]:
     """Wrap a command whose caller will launch it in a new POSIX session."""
     if os.name != "posix":
         return list(command)
-    return [sys.executable, str(Path(__file__)), str(os.getpid()), *command]
+    lifetime = [] if lifetime_fd is None else ["--lifetime-fd", str(lifetime_fd)]
+    return [sys.executable, str(Path(__file__)), str(os.getpid()), *lifetime, *command]
 
 
 def main() -> None:
     parent_pid = int(sys.argv[1])
     command = sys.argv[2:]
+    if command[:1] == ["--lifetime-fd"]:
+        # Only the supervisor retains this writer. EOF lets the owner clean its
+        # group before wait()/poll() releases the group leader's PID.
+        os.set_inheritable(int(command[1]), False)
+        command = command[2:]
     group = os.getpgrp()
     if group != os.getpid():
         raise RuntimeError("process supervisor must own its process group")
@@ -41,7 +47,7 @@ def main() -> None:
 
     threading.Thread(target=watch_parent, daemon=True).start()
     try:
-        subprocess.Popen(command).wait()
+        subprocess.Popen(command, close_fds=True).wait()
     finally:
         # The supervisor is part of the owned group. Killing the whole group on
         # command exit also stops workers that outlive their direct parent.

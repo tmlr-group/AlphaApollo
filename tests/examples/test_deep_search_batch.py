@@ -98,10 +98,12 @@ from pathlib import Path
 from examples.deep_search import run_batch
 root = Path(sys.argv[1])
 actual_supervision = run_batch.supervised_command
-def stub_command(command):
+def stub_command(command, **options):
     out = Path(command[command.index("--output-dir") + 1])
     marker = root / ("started-" + out.parent.name + "-" + out.name + ".json")
-    return actual_supervision([sys.executable, str(root / "stub.py"), str(out), str(marker)])
+    return actual_supervision(
+        [sys.executable, str(root / "stub.py"), str(out), str(marker)], **options
+    )
 run_batch.supervised_command = stub_command
 sys.argv = json.loads((root / "argv.json").read_text())
 raise SystemExit(run_batch.main())
@@ -131,6 +133,137 @@ raise SystemExit(run_batch.main())
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process-group ownership")
+@pytest.mark.parametrize("termination", [signal.SIGTERM, signal.SIGKILL])
+def test_unexpected_supervisor_exit_stops_each_runner_before_retry(
+    tmp_path, monkeypatch, termination
+):
+    from examples.deep_search import run_batch
+
+    actual_supervision = run_batch.supervised_command
+
+    def stub_command(command, **options):
+        out = Path(command[command.index("--output-dir") + 1])
+        script = (
+            "import json, os, signal, sys, time\n"
+            "from pathlib import Path\n"
+            "out=Path(sys.argv[1]); out.mkdir(parents=True)\n"
+            "(out/'processes.json').write_text(json.dumps({'runner':os.getpid(),"
+            "'group':os.getpgrp()}))\n"
+            "os.kill(os.getppid(), int(sys.argv[2]))\n"
+            "time.sleep(30)\n"
+        )
+        return actual_supervision(
+            [sys.executable, "-c", script, str(out), str(int(termination))], **options
+        )
+
+    monkeypatch.setattr(run_batch, "supervised_command", stub_command)
+    args = Namespace(output_dir=tmp_path, attempts=2, config=tmp_path / "unused", timeout=2)
+    started = time.monotonic()
+    try:
+        result = run_task({"task_id": "fixture", "question": "Offline fixture"}, 1, args)
+        assert result["status"] == "unresolved"
+        assert time.monotonic() - started < args.timeout, "runner inherited supervisor lifetime FD"
+        markers = list((tmp_path / "task-001").glob("attempt-*/processes.json"))
+        assert len(markers) == 2
+        for marker in markers:
+            _assert_process_stopped(json.loads(marker.read_text())["runner"])
+    finally:
+        for marker in (tmp_path / "task-001").glob("attempt-*/processes.json"):
+            _kill_fixture_group(json.loads(marker.read_text())["group"])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group ownership")
+@pytest.mark.parametrize("completion", ["exit", "cancel", "timeout"])
+def test_owned_group_cleanup_precedes_reaping_the_supervisor(monkeypatch, completion):
+    from examples.deep_search import run_batch
+
+    calls = []
+    cancellation = threading.Event()
+    read_fd, write_fd = os.pipe()
+
+    class Process:
+        pid = 12345
+        args = ["fixture"]
+
+        def poll(self):
+            raise AssertionError("poll would release the group leader PID before cleanup")
+
+        def wait(self):
+            assert calls == ["kill"]
+            calls.append("wait")
+
+    def kill(group, sig):
+        assert group == Process.pid and sig == signal.SIGKILL
+        calls.append("kill")
+
+    monkeypatch.setattr(os, "killpg", kill)
+    try:
+        if completion == "exit":
+            os.close(write_fd)
+            write_fd = None
+            run_batch._wait_for_attempt(Process(), 1, cancellation, lifetime_fd=read_fd)
+        else:
+            if completion == "cancel":
+                cancellation.set()
+            error = (
+                concurrent.futures.CancelledError
+                if completion == "cancel"
+                else subprocess.TimeoutExpired
+            )
+            with pytest.raises(error):
+                run_batch._wait_for_attempt(Process(), 0, cancellation, lifetime_fd=read_fd)
+        assert calls == ["kill", "wait"]
+    finally:
+        os.close(read_fd)
+        if write_fd is not None:
+            os.close(write_fd)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group ownership")
+@pytest.mark.parametrize("completed,cancelled", [(True, False), (True, True), (False, True)])
+def test_group_permission_error_requires_completion_and_preserves_cancellation(
+    monkeypatch, completed, cancelled
+):
+    from examples.deep_search import run_batch
+
+    read_fd, write_fd = os.pipe()
+    calls = []
+    cancellation = threading.Event()
+
+    class Process:
+        pid = 12345
+        args = ["fixture"]
+
+        def poll(self):
+            raise AssertionError("group leader must remain unreaped")
+
+        def wait(self):
+            calls.append("wait")
+
+    def denied(*args):
+        calls.append("kill")
+        raise PermissionError("fixture group has no signalable members")
+
+    monkeypatch.setattr(os, "killpg", denied)
+    try:
+        if completed:
+            os.close(write_fd)
+            write_fd = None
+        if cancelled:
+            cancellation.set()
+            error = concurrent.futures.CancelledError if completed else PermissionError
+            with pytest.raises(error):
+                run_batch._wait_for_attempt(Process(), 1, cancellation, lifetime_fd=read_fd)
+        else:
+            run_batch._wait_for_attempt(Process(), 1, cancellation, lifetime_fd=read_fd)
+        assert calls == ["kill", "wait"]
+    finally:
+        os.close(read_fd)
+        if write_fd is not None:
+            os.close(write_fd)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group ownership")
 @pytest.mark.parametrize("answer", ["42", "UNKNOWN"])
 def test_between_attempt_cancellation_preserves_results_and_cannot_launch_retry(
     tmp_path, monkeypatch, answer
@@ -142,7 +275,7 @@ def test_between_attempt_cancellation_preserves_results_and_cannot_launch_retry(
     actual_wait = run_batch._wait_for_attempt
     launched = []
 
-    def stub_command(command):
+    def stub_command(command, **options):
         out = Path(command[command.index("--output-dir") + 1])
         launched.append(out)
         script = (
@@ -152,10 +285,10 @@ def test_between_attempt_cancellation_preserves_results_and_cannot_launch_retry(
             "(out / 'result.json').write_text(json.dumps({'status':'completed',"
             "'answer':'FINAL ANSWER: ' + sys.argv[2]}))\n"
         )
-        return actual_supervision([sys.executable, "-c", script, str(out), answer])
+        return actual_supervision([sys.executable, "-c", script, str(out), answer], **options)
 
-    def cancel_after_exit(*args):
-        actual_wait(*args)
+    def cancel_after_exit(*args, **kwargs):
+        actual_wait(*args, **kwargs)
         cancellation.set()
 
     monkeypatch.setattr(run_batch, "supervised_command", stub_command)
@@ -186,7 +319,7 @@ def test_timeout_retries_partial_json_and_preserves_completed_results(
     result = {"status": "completed", "answer": "FINAL ANSWER: 42"}
     launched = []
 
-    def stub_command(command):
+    def stub_command(command, **options):
         out = Path(command[command.index("--output-dir") + 1])
         launched.append(out)
         content = json.dumps(result) if completed or out.name == "attempt-2" else "{"
@@ -197,7 +330,7 @@ def test_timeout_retries_partial_json_and_preserves_completed_results(
             "(out / 'result.json').write_text(sys.argv[2])\n"
             "if out.name == 'attempt-1': time.sleep(30)\n"
         )
-        return actual_supervision([sys.executable, "-c", script, str(out), content])
+        return actual_supervision([sys.executable, "-c", script, str(out), content], **options)
 
     monkeypatch.setattr(run_batch, "supervised_command", stub_command)
     args = Namespace(output_dir=tmp_path, attempts=2, config=tmp_path / "unused", timeout=1)
@@ -232,7 +365,7 @@ def test_resume_keeps_incomplete_attempt_files_and_runs_the_next_attempt(
     actual_supervision = run_batch.supervised_command
     launched = []
 
-    def stub_command(command):
+    def stub_command(command, **options):
         out = Path(command[command.index("--output-dir") + 1])
         launched.append(out)
         script = (
@@ -246,7 +379,8 @@ def test_resume_keeps_incomplete_attempt_files_and_runs_the_next_attempt(
                 script,
                 str(out),
                 json.dumps({"status": "completed", "answer": "FINAL ANSWER: 42"}),
-            ]
+            ],
+            **options,
         )
 
     monkeypatch.setattr(run_batch, "supervised_command", stub_command)
