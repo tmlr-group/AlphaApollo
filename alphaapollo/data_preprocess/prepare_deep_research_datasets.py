@@ -22,7 +22,8 @@ from alphaapollo.data_preprocess.core import (
     raw_digest,
     task_uid,
 )
-from alphaapollo.data_preprocess.io import parse_csv_records, read_records
+from alphaapollo.data_preprocess.csv_records import parse_csv_records
+from alphaapollo.data_preprocess.io import read_records
 from alphaapollo.data_preprocess.prepare_deep_research import prepare as prepare_bench
 
 BENCHMARKS = ("deepresearch-bench", "deepresearchgym", "deepconsult")

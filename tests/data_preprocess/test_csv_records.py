@@ -4,7 +4,7 @@ import csv
 
 import pytest
 
-from alphaapollo.data_preprocess.io import parse_csv_records
+from alphaapollo.data_preprocess.csv_records import parse_csv_records
 
 
 def test_csv_preserves_bom_quotes_multiline_values_and_empty_cells():

@@ -21,7 +21,8 @@ from alphaapollo.data_preprocess.core import (
     raw_digest,
     task_uid,
 )
-from alphaapollo.data_preprocess.io import parse_csv_records, read_records
+from alphaapollo.data_preprocess.csv_records import parse_csv_records
+from alphaapollo.data_preprocess.io import read_records
 
 # Foreign field names belong here; persistence and public/private separation
 # remain owned by core. These grader identities are reserved, not registered.

@@ -12,7 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.common.environment.default import ExecutorToolBridge, RoutedToolBridge
+from alphaapollo.common.environment.default import (
+    DefaultEnvironment,
+    ExecutorToolBridge,
+    RoutedToolBridge,
+)
 from alphaapollo.common.execution.tools.base import ExecutionContext, ToolError, ToolRequest
 from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.common.execution.tools.web import (
@@ -22,6 +26,10 @@ from alphaapollo.common.execution.tools.web import (
     web_environment,
 )
 from alphaapollo.common.execution.tools.web.web_search import search_results
+from alphaapollo.common.execution.workspace import ArtifactStore
+from alphaapollo.common.trajectory import TrajectoryQuery, TrajectoryStore
+from alphaapollo.common.trajectory.recorder import TrajectoryEnvironmentEventSink
+from alphaapollo.common.trajectory.schemas import TrajectoryEventType
 
 CONTEXT = ExecutionContext(session_id="web-test", timeout_s=2)
 
@@ -98,9 +106,54 @@ def test_provider_request_and_durable_response(
     assert host in observed[0]["url"]
     assert observed[0]["body"][body_key] == "question"
     assert "test-secret" in observed[0]["headers"][header]
+    assert response.artifacts[0].contamination_flags == ["untrusted_web_content"]
     evidence = Path(response.artifacts[0].location).read_text()
     assert json.loads(evidence)["response"] == reply
     assert "test-secret" not in evidence + response.stdout + response.stderr
+
+
+@pytest.mark.parametrize(
+    "tool_id,arguments,reply",
+    [
+        ("web_search", {"query": "question"}, wire_reply({"results": []})),
+        (
+            "web_fetch",
+            {"url": "https://example.org/"},
+            wire_reply(b"Untrusted public webpage.", mime="text/plain"),
+        ),
+    ],
+)
+def test_web_evidence_is_excluded_from_clean_trajectory_exports(
+    tmp_path, monkeypatch, tool_id, arguments, reply
+):
+    executor = WebToolExecutor(artifact_dir=tmp_path / "web", api_key="fixture-key")
+    monkeypatch.setattr(executor, "_request", lambda *_: reply)
+    store = TrajectoryStore(
+        jsonl_path=tmp_path / "events.jsonl", artifacts=ArtifactStore(tmp_path / "captures")
+    )
+    environment = DefaultEnvironment(
+        tool_bridge=ExecutorToolBridge(executor, allowed_tool_ids=[tool_id]),
+        event_sink=TrajectoryEnvironmentEventSink(store),
+        max_observation_stream_bytes=64 * 1024,
+    )
+    try:
+        environment.init(session_id="web-trajectory", actor="researcher")
+        environment.step(action(tool_id, arguments))
+        query = TrajectoryQuery(event_types=(TrajectoryEventType.TOOL_CALLED,))
+        events = store.export(query)
+        assert len(events) == 1
+        evidence = [ref for ref in events[0].artifact_refs if ref.created_by == tool_id]
+        assert len(evidence) == 1
+        assert evidence[0].contamination_flags == ["untrusted_web_content"]
+        assert Path(evidence[0].location).is_absolute()
+        assert Path(evidence[0].location).is_file()
+        assert (
+            store.export(TrajectoryQuery(event_types=query.event_types, exclude_contaminated=True))
+            == []
+        )
+    finally:
+        environment.close()
+        store.close()
 
 
 @pytest.mark.parametrize(

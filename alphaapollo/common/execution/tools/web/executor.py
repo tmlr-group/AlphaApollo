@@ -15,7 +15,6 @@ from email.message import Message
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolError,
@@ -226,13 +225,8 @@ class WebToolExecutor:
                 created_by=request.tool_id,
                 contamination_flags=["untrusted_web_content"],
             )
-            ref = ArtifactRef(
-                id=artifact.id,
-                hash=artifact.hash,
-                type=artifact.type,
-                location=str(store.root / artifact.content_ref),
-                created_by=request.tool_id,
-            )
+            ref = store.ref(artifact)
+            ref.location = str(store.root / artifact.content_ref)
             output.update(evidence_artifact_id=ref.id, retrieved_at=retrieved_at)
             stdout = json.dumps(output, ensure_ascii=False)
             if len(stdout.encode("utf-8")) > WEB_OBSERVATION_STREAM_BYTES:
