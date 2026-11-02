@@ -1,142 +1,132 @@
-# 开发 Skills 使用指南
+# Development Skills Guide
 
-本仓库提供七个开发流程入口，供 AlphaApollo、AlphaDiana、AlphaHebe 共用。当前先在 Apollo 落地，其他仓库需分别采用；重构时整体迁入 AlphaCore，保持名称和使用方式稳定。[DEVELOPMENT.md](DEVELOPMENT.md) 是风险、审查与交付规则的唯一来源，[验证矩阵](docs/development/validation.md) 给出本仓实际命令。
+This repository provides seven development workflows for AlphaApollo, AlphaDiana, and AlphaHebe. Adoption starts in Apollo; each other repository must adopt the bundle separately. During the refactor, the shared bundle will move to AlphaCore with stable skill names and usage. [DEVELOPMENT.md](DEVELOPMENT.md) is the authority for risk classification, review, and delivery rules. The [validation matrix](docs/development/validation.md) provides this repository's actual commands.
 
-**每项任务选一个主入口，从已有状态继续。编号是导航，不是必须执行的 0→6 流水线。** 普通小修直接用 2；不必先建 Issue、提 PR 或额外安排人工审查，仍须遵守本仓已生效规则和服务器要求。
+**Choose one primary skill for the task and continue from the existing state. The numbers are navigation, not a required 0-to-6 sequence.** A small, well-defined fix can start with skill 2 without first creating an issue, opening a PR, or arranging an extra human review. The repository's adopted policy and current server requirements still apply.
 
-## 先按问题选入口
+## Choose a skill
 
-| 你现在要做什么 | Skill | 本次主要成果 |
+| What you want to do | Skill | Main outcome |
 | --- | --- | --- |
-| 想贡献，但还没确定做什么 | [0-propose-action](.agents/skills/0-propose-action/SKILL.md) | 有依据的候选提案，等待开发者选择 |
-| 方向已定，需要明确需求或创建 Issue | [1-raise-issue](.agents/skills/1-raise-issue/SKILL.md) | 目标、范围、负责人、验收与依赖明确的任务 |
-| 实现、修复、重构或完成已有 PR | [2-implement-and-deliver](.agents/skills/2-implement-and-deliver/SKILL.md) | 实现、验证及任务要求的交付 |
-| 检查某个 PR、分支或本地 diff | [3-review-pr](.agents/skills/3-review-pr/SKILL.md) | 有证据的审查结论，及获授权的合入 |
-| 检查源码质量、模块结构与测试缺口 | [4-check-code-quality](.agents/skills/4-check-code-quality/SKILL.md) | 有证据、优先级、建议负责人和验收的整改项 |
-| 推进积压的 PR、Issue 和分支 | [5-clean-up-backlog](.agents/skills/5-clean-up-backlog/SKILL.md) | 等待原因、实际负责人、下一动作及获授权的收尾 |
-| 系统测试、完整 benchmark、复现或对比实验 | [6-run-evaluation](.agents/skills/6-run-evaluation/SKILL.md) | 可复现的运行证据与边界清楚的结论 |
+| Contribute, but have not chosen a task | [0-propose-action](.agents/skills/0-propose-action/SKILL.md) | Evidence-backed proposals for the developer to choose from |
+| Clarify a chosen direction or create an issue | [1-raise-issue](.agents/skills/1-raise-issue/SKILL.md) | A task with a clear goal, scope, owner, acceptance criteria, and dependencies |
+| Implement, fix, refactor, or finish an existing PR | [2-implement-and-deliver](.agents/skills/2-implement-and-deliver/SKILL.md) | Implementation, verification, and the requested delivery |
+| Review a specific PR, branch, or local diff | [3-review-pr](.agents/skills/3-review-pr/SKILL.md) | Evidence-backed findings and, when authorized, integration |
+| Inspect source quality, module structure, or test gaps | [4-check-code-quality](.agents/skills/4-check-code-quality/SKILL.md) | Prioritized findings with evidence, proposed owners, and acceptance criteria |
+| Move existing PRs, issues, and branches toward completion | [5-clean-up-backlog](.agents/skills/5-clean-up-backlog/SKILL.md) | Confirmed blockers, owners, next actions, and authorized completion |
+| Run system tests, full benchmarks, replications, or comparisons | [6-run-evaluation](.agents/skills/6-run-evaluation/SKILL.md) | Reproducible execution evidence and conclusions with clear limits |
 
-## 0、4、5 的区别
+## Use the seven workflows
 
-| 入口 | 核心问题 | 主要输入 | 停止点 |
-| --- | --- | --- | --- |
-| 0：推荐贡献 | 接下来做什么有价值？ | roadmap、现有任务、实验结果、个人兴趣与资源 | 开发者选择前只给提案 |
-| 4：检查代码质量 | 代码哪里存在真实问题？ | 源码、近期改动、测试、架构边界、故障历史 | 给出整改项；修复按任务授权推进 |
-| 5：整理开发积压 | 已有工作为什么还没结束？ | Issue/PR/分支、讨论、review、CI、依赖关系 | 给出下一动作或完成获授权的收尾 |
+### 0-propose-action: propose options and wait for a choice
 
-例如同一个 Robotics PR：想评估是否值得接手用 0；审查其 diff 用 3；检查 Robotics 整体模块边界用 4；查为什么迟迟未合入用 5。4 不顺带清理所有旧分支，5 不重新审计整个代码库。
+Use this when a developer wants to contribute but has no specific task, has finished their current work, or needs a suitable task for their available time, experience, and equipment.
 
-## 七个入口的用法
+Inspect the current roadmap, relevant issues, PRs, branches, and experiment results. Avoid duplicate implementations and do not present someone else's active work as unclaimed. Usually offer three to five proposals; offer fewer when evidence is limited. Options can include small fixes, unblocking work, replications, ablations, new capabilities, or new modules. Leave room for creative contributions rather than offering only mechanical cleanup, and do not invent work to fill a category.
 
-### 0-propose-action：先提案，再由开发者选择
+Each proposal states its value and evidence, existing ownership and overlap, estimated effort and resources, deliverable and acceptance criteria, and first step. Label estimates and assumptions. A negative research result can be a useful outcome when it answers a clear question.
 
-适用于愿意贡献但尚无明确想法、完成当前任务后寻找下一步，或需要按时间、能力和设备选择切入点。
+**Let the developer choose, combine, or revise the proposals before turning a selected proposal into a concrete action, issue, or evaluation plan.** Do not proceed without an explicit choice; silence and elapsed time do not count. Do not automatically claim work, publish an artifact, or launch an experiment. Reuse an existing explicit choice. Choosing a direction alone does not authorize remote writes or additional paid resources. Once the choice and execution authority are clear, continue without requiring another skill invocation or repeated confirmation at every stage.
 
-检查当前 roadmap、相关 Issue/PR/分支和已有实验结果；避免重复实现或把有人负责的工作当作无人认领。通常给出 3–5 个候选，证据不足时可以更少：既可以是小修和解阻，也可以是复现、消融、新能力或新模块。不要只给开发者机械清理工作，也不要为了凑类别编造需求。
+Example: `$0-propose-action I have two hours today, know Python, and have no GPU. Suggest worthwhile contributions and wait for me to choose.`
 
-每个提案包含：价值与依据、已有负责人及重叠工作、大致投入与资源、可交付成果和验收、第一步。估算和假设必须标明；研究探索允许负结果，只要能回答明确问题。
+### 1-raise-issue: turn a direction into an actionable task
 
-**先把候选交给开发者选择、组合或修改，再将选定提案转成具体 action、Issue 或 evaluation 计划。** 未选择、沉默或超时都不是选择，不能自动认领、发布或启动实验。先前已明确的选择可以沿用；选择方向本身不等于授权远端写入或额外付费资源。选择和所需执行授权已明确时，直接继续，不要求逐阶段重新调用 skill 或重复确认。
+Include the goal, current facts, scope, owner or unassigned status, acceptance criteria, and dependencies. Research tasks also need a hypothesis, comparator, metrics, and result location. Public-contract or cross-repository work needs explicit boundaries and a migration plan. Search related work first and reuse established requirements and existing issues.
 
-示例：`$0-propose-action 我今天有两个小时，熟悉 Python，没有 GPU。推荐几个值得做的提案，等我选择。`
+Small fixes do not require an issue. Implementation and its necessary verification can stay in one task when they deliver one outcome. Drafting and publishing follow the task's authorization; a request for a draft does not authorize publication.
 
-### 1-raise-issue：把方向变成可实施任务
+Example: `$1-raise-issue Draft an issue for the selected experiment. Specify the comparator, budget, and evidence that would answer the question. Do not publish it yet.`
 
-最小内容是目标、当前事实、范围、负责人或待认领状态、验收和依赖。研究任务补充假设、对照、指标与结果位置；公共协议或跨仓变更明确契约与迁移。先检查相关工作，复用已明确的需求和已有 Issue。
+### 2-implement-and-deliver: continue through the requested delivery
 
-小修不强制建 Issue；同一交付的实现和必要验证可以放在一起。草拟与发布遵守本次任务授权，不能把草稿请求当成发布请求。
+Use this for implementation, bug fixes, refactoring, CI repairs, review feedback, cross-repository adaptations, and main recovery. Continue from existing code, issues, or PRs instead of creating duplicates. The requested endpoint may be local changes, a PR, or main.
 
-示例：`$1-raise-issue 把选中的实验提案写成任务，明确对照、预算和什么结果能回答问题，先给草稿。`
+The author owns verification and integration. Ordinary changes do not default to waiting for human review; high-risk changes require independent human approval. Classify the actual contracts and the complete pending diff: even a one-line scorer or shared-default change can be high risk. AI review does not replace required human approval.
 
-### 2-implement-and-deliver：从当前状态推进到交付
+After publishing to main, complete the quick checks below before reporting delivery as complete. A PR-only request stops at the PR. If implementation is delivered but a research experiment remains unfinished, mark only the completed subtask rather than closing the entire research issue.
 
-适用于实现、修 bug、重构、修 CI、处理 review 反馈、跨仓适配和主线恢复。从已有代码、Issue 或 PR 继续，不重复创建同类任务。交付终点按用户要求为本地修改、PR 或 main。
+Example: `$2-implement-and-deliver Fix #123, run the applicable checks, and update the existing PR without merging it.`
 
-作者负责验证和合入；普通改动不默认等待人工 review，高风险改动必须有独立人工批准。风险按实际契约和完整待合入差异判断，一行 scorer 或默认配置修改也可能是高风险。AI 审查不能替代人工批准。
+### 3-review-pr: review a specific change
 
-进入 main 后完成下文的快速验证，再报告交付完成。仅授权提 PR 时停止在 PR。实现已交付但研究实验未结束，只完成相应子项，不关闭整个研究任务。
+Verify the actual base and head, diff, call paths, and validation evidence. Separate blocking defects and missing required evidence from non-blocking suggestions. After a fix, recheck the affected portions; three full review rounds are not the default.
 
-示例：`$2-implement-and-deliver 修复 #123，完成适用验证后更新现有 PR，不合并。`
+A review-only request ends with findings: do not edit code, publish comments, approve, or merge. When review and integration are both explicitly authorized, satisfy required human approval, final-candidate checks, and server rules, then integrate and verify the actual integrated SHA. Complete already authorized actions without repeated permission requests.
 
-### 3-review-pr：检查具体改动
+Example: `$3-review-pr Review #456 for recovery and resource-cleanup defects. Report only evidence-backed findings.`
 
-核对真实 base/head、实际 diff、调用路径和验证证据。区分真实阻塞缺陷、必要证据缺口与非阻塞建议；修复后复查受影响部分，不默认要求三轮完整审查。
+### 4-check-code-quality: inspect source and structure
 
-只要求 review 时，结束于审查结果，不修改代码、不发布评论、不批准或合并。明确授权“审查并合入”时，在必要人工批准、最终候选检查和服务器要求满足后完成合入，并验证实际合入 SHA。获授权的动作连续完成。
+Use this for weekly quality checks, difficult-to-maintain modules, duplicated logic, overlapping responsibilities, or recurring failures. Focus on recent changes, known hotspots, and selected modules; a weekly check does not require a fresh audit of the entire repository. Each actionable finding needs code evidence, concrete impact, priority, a proposed owner, and acceptance criteria. Label unconfirmed ownership as proposed or unassigned.
 
-示例：`$3-review-pr 审查 #456 的恢复和资源清理，只报告有证据的问题。`
+When publication is authorized, maintain one weekly quality issue in the designated coordination repository, updating an existing issue for that week when available. Keep small items in a checklist and create child issues for larger independent work. Deliver fixes in focused changes rather than one large cleanup PR. Verify last week's outcomes before choosing this week's priorities; address severe active failures immediately.
 
-### 4-check-code-quality：检查源码和结构
+Example: `$4-check-code-quality Inspect this week's changes across the three repositories, focusing on cross-repository dependencies and duplicated logic. Update this week's quality issue.`
 
-适用于每周质量检查、模块难维护、重复实现、职责交叉或反复故障。默认检查近期变更、已知热点和选定模块，不要求每周全仓重审。整改项应包含代码证据、实际影响、优先级、建议负责人和验收条件；未经确认的负责人标为建议或待分配。
+### 5-clean-up-backlog: move existing work toward completion
 
-获得发布授权时，维护指定协调仓库的“一周一个质量总 Issue”，优先更新已有总 Issue。小问题用清单，大而独立的问题另建子 Issue；修复分批交付，不拼成巨大 PR。会议先验收上周整改，再选择本周重点；严重故障即时处理。
+Distinguish work in progress, waiting for the author, review, validation environment, or dependencies, approved work awaiting integration, delivered work awaiting closure, and paused or superseded work. Record the actual owner or unassigned status, blocker evidence, next action, and agreed timing. Measure waiting from actual state transitions; `updated_at` and bot comments do not establish when a human accepted review responsibility.
 
-示例：`$4-check-code-quality 检查本周三仓改动，重点看跨仓依赖和重复实现，更新本周质量总 Issue。`
+Branch age and the absence of an open PR are not reasons to delete a branch. Before closure or archival, check acceptance criteria, unique patches, actual coverage after squash merges, and active dependencies. Establish and verify a recoverable reference for unmerged content that must be retained. Bulk closure, deletion, reassignment, and messaging must be within the task's authorization. Authorized integration still requires applicable review, validation, and post-merge checks.
 
-### 5-clean-up-backlog：推进已有工作并收尾
+Example: `$5-clean-up-backlog Inventory issues, PRs, and branches across the three repositories. Explain who each item is waiting for, what is missing, and how it can be completed. Do not change remote state yet.`
 
-区分实现中、等作者、等审查、等测试环境、等依赖、已批准待落地、已交付待收尾、暂停或被替代。每项记录实际负责人或待认领状态、阻塞证据、下一动作和约定时间。等待时间按真实状态转移判断，不能把 updated_at 或机器人评论当作人工接手时间。
+### 6-run-evaluation: verify systems and run research experiments
 
-分支年龄和没有开放 PR 都不是删除依据。关闭或归档前核对验收、独有补丁、squash 后实际覆盖及活跃依赖；需保留的未合内容先建立并核验可恢复引用。批量关闭、删除、改派或发消息须在任务授权内。获授权合入时仍满足审查、验证及合入后快速检查。
+Ordinary affected unit tests remain part of skill 2. Use skill 6 for full benchmarks, end-to-end checks, cross-repository integration, replications, baseline comparisons, and ablations.
 
-示例：`$5-clean-up-backlog 清点三仓 PR、Issue 和分支，列出每项在等谁、缺什么、如何结束，先不修改远端。`
-
-### 6-run-evaluation：系统验证与研究实验
-
-普通局部单元测试留在 2；完整 benchmark、端到端、跨仓集成、复现、baseline 对照和消融用 6。
-
-| 模式 | 要回答的问题 | 结论边界 |
+| Mode | Question | What the conclusion must establish |
 | --- | --- | --- |
-| 系统验证 | 系统是否满足契约、能否正确完整运行？ | 完成范围、通过/失败/invalid/missing、环境及契约结果 |
-| 研究实验 | 方法是否有效，哪些因素影响结果？ | 控制变量、可比性、重复性、效果与不确定性；允许负结果 |
+| System verification | Does the system meet its contracts and complete the intended workload correctly? | Coverage, pass/fail/invalid/missing results, environment, and contract outcomes |
+| Research experiment | Does the method help, and which factors affect the result? | Controlled variables, comparability, repeatability, measured effects, and uncertainty; negative results are valid |
 
-完整 benchmark 可以属于任一模式。用户只要求正式完整评测时，按指定协议运行并报告指标，不擅自增加昂贵对照；同时回答两类问题时分别验收，不能用“跑完”证明“有效”。
+A full benchmark can serve either mode. If the user requests only a full evaluation under an established protocol, run that protocol and report its metrics without adding an expensive unrequested comparison. If both questions are in scope, assess them separately; completing a run does not establish that a method is effective.
 
-固定实际代码 SHA、跨仓 pin、环境、模型/服务身份、数据与 split、配置、seed、预算和协议。先做必要 preflight，再执行约定完整范围，不能用 smoke 代替 full evaluation。沿用已批准资源预算；缺少必要预算或资源时明确报告阻塞，不静默扩大成本。
+Freeze the actual code SHAs, cross-repository pins, environment, model or service identities, data and split, configuration, seeds, budget, and protocol. Perform the necessary preflight, then execute the agreed full scope. A smoke run cannot substitute for a full evaluation. Reuse the approved resource budget; if required resources or budget are missing, report the blocker rather than silently increasing cost.
 
-保存运行标识、可复现命令、原始证据、失败、invalid、missing、成本和耗时。遵守系统已有恢复语义，不在运行 checkout 追随 main，不覆盖旧版本结果，不通过修改评分或阈值制造提升。仓库保留 manifest、摘要和产物链接，大产物进入约定实验存储。
+Preserve run identities, reproducible commands, raw evidence, failures, invalid and missing results, cost, and elapsed time. Follow existing recovery semantics, keep a running checkout fixed instead of following main, and retain earlier versions' results. Do not change scoring or thresholds to manufacture an improvement. Keep manifests, summaries, and artifact links in the repository; store large artifacts in the agreed experiment storage.
 
-示例：`$6-run-evaluation 在指定版本运行完整 benchmark，采用系统验证模式，使用已批准预算并记录覆盖、结果和成本。`
+Example: `$6-run-evaluation Run the full benchmark at the specified revision in system-verification mode. Use the approved budget and record coverage, results, and cost.`
 
-## 所有 main 交付都要做合入后快速验证
+## Verify every integration into main
 
-共同执行说明见 [_shared/post-merge-checks.md](.agents/skills/_shared/post-merge-checks.md)。由实际合入的流程负责，包括 2、获授权合入的 3 和 5，不需要额外选择一个 skill。
+The shared procedure is [_shared/post-merge-checks.md](.agents/skills/_shared/post-merge-checks.md). The workflow performing integration owns these checks: skill 2, or skill 3 or 5 when integration is authorized. No additional skill selection is needed.
 
-- 核对实际进入远端 main 的集成 SHA；squash 后不能拿 PR head 冒充 main。用隔离 checkout 或 CI 验证，保护现有工作和实验。
-- 按影响选择本仓已存在的 import/CLI/配置、最小执行路径和受影响回归；协议或 pin 改动加消费者最小集成；打包改动加相应安装检查。文档/规范改动检查格式、链接和适用场景，不启动科研套件。
-- 同一集成 SHA、适当环境的有效 CI 证据可以复用。main 后续前进时说清实际覆盖版本；确认最新 main 须补查新增影响。没有通用 smoke 命令时不得臆造一个。
-- 记录 SHA、环境、命令、结果、耗时和限制。smoke 只证明最小可运行路径，不证明全部功能或研究效果。
-- 失败或必要检查缺失时报告“已合入，验证失败/未完成”，明确接手人并优先恢复。按已有授权和规则精确回退或修复，再验证；不 force-push、不跳过检查。相关 Issue 不可宣称验收完成，误自动关闭时按授权重开或建立关联回归记录。
+- Verify the actual SHA integrated into remote main; a PR head is not a substitute for a squash commit. Use an isolated checkout or CI to protect existing work and experiments.
+- Select existing import, CLI, configuration, minimal execution-path, and regression checks according to impact. Contract or pin changes need the affected consumer's minimal integration check; packaging changes need applicable installation checks. Documentation and policy changes need formatting, links, and relevant workflow checks rather than scientific suites.
+- Reuse valid evidence from the same integrated SHA and an appropriate environment. If main advances, state the revision actually covered; a claim about the latest main requires checking the intervening changes. Do not invent a universal smoke command.
+- Record SHA, environment, commands, results, duration, and limits. Smoke checks establish only the tested minimum path, not all functionality or research effectiveness.
+- On failure or missing required evidence, report **merged, validation failed/pending**, identify an owner, and prioritize recovery. Within existing authorization and policy, apply a precise revert or fix and verify again; do not force-push or skip checks. Do not claim the related issue's acceptance is complete. If it was auto-closed prematurely, reopen it or create a linked regression record when authorized.
 
-## 其他场景如何复用入口
+## Other common scenarios
 
-| 场景 | 入口及交接 |
+| Scenario | Primary workflow and handoff |
 | --- | --- |
-| 新成员入门 | 没有具体任务用 0；已有任务直接 2 |
-| bug、CI 或环境故障 | 2 定位并按授权修复；完整评测异常需要固定环境时用 6 |
-| main 回归 | 2 优先恢复，不等周会 |
-| benchmark 指标下降 | 6 核对版本、协议、覆盖并复现；确认代码问题后交付明确修复任务 |
-| 跨仓 API/schema/pin 迁移 | 2 协调提供方先行、固定消费者 pin；3 辅助独立人工审查；6 承担需要的整体验收 |
-| 长期 Draft 或堆叠 PR | 5 查依赖和可独立交付部分；明确实现任务再由 2 推进 |
-| 发版或部署 | 2 仅在明确授权和本仓既有流程内执行；merge 不代表授权部署 |
+| New contributor onboarding | Use 0 when no task is chosen; start with 2 when a task is already clear |
+| Bug, CI, or environment failure | Use 2 to diagnose and fix within scope; use 6 when reproducing a full-evaluation anomaly requires a fixed run environment |
+| Main regression | Use 2 to prioritize recovery rather than waiting for the weekly meeting |
+| Benchmark score regression | Use 6 to verify versions, protocol, coverage, and reproduction; hand off a concrete repair task when a code defect is confirmed |
+| Cross-repository API, schema, or pin migration | Use 2 for provider-first coordination and pinned consumers; 3 assists independent human review; 6 handles necessary system-level verification |
+| Long-running drafts or stacked PRs | Use 5 to inspect dependencies and independently deliverable portions; continue implementation with 2 once the task is clear |
+| Release or deployment | Use 2 only within explicit authorization and the repository's existing process; merging does not authorize deployment |
 
-交接靠需求、Issue、代码 SHA、PR、审查结论和实验记录，不靠技能互相强制调用。一个自然语言任务可以覆盖多个阶段，按任务范围继续即可。
+Handoffs carry requirements, issues, code SHAs, PRs, review findings, and experiment records. Skills do not have to invoke one another. A natural-language request can cover multiple stages; continue within its scope.
 
-## 共享资料与旧内容迁移
+## Shared references and migration of existing content
 
-`AGENTS.md` 保留必要规则和短路由；本文件负责使用场景；`DEVELOPMENT.md` 负责政策；本仓验证矩阵负责实际命令。`.agents/skills/_shared/` 是按需读取的资料层，不放 `SKILL.md`，不新增触发入口。
+`AGENTS.md` keeps essential rules and brief routing; this guide explains usage; `DEVELOPMENT.md` defines policy; the local validation matrix supplies commands. `.agents/skills/_shared/` holds references loaded as needed. It has no `SKILL.md` and adds no discoverable workflow.
 
-| 原内容 | 现在的位置与用途 |
+| Previous content | Current location and purpose |
 | --- | --- |
-| proposal-issue | 1 + [issue-writing.md](.agents/skills/_shared/issue-writing.md)，保留需求、契约、验收和重写经验 |
-| prepare-contribution | 1/2 + [issue-writing.md](.agents/skills/_shared/issue-writing.md)、[pr-writing.md](.agents/skills/_shared/pr-writing.md)，保留模板、相关工作与证据要求 |
-| land-change | 2，保留分类、验证、授权和落地规则 |
-| review-pr | 3 + [review-checklist.md](.agents/skills/_shared/review-checklist.md)，保留具体缺陷与证据要求 |
-| write-clear-code | [write-clear-code.md](.agents/skills/_shared/write-clear-code.md) 及其模式参考，供实施和质量检查按需读取 |
-| review-fix-loop | [advanced-review.md](.agents/skills/_shared/advanced-review.md)，只用于明确要求的多轮强化，不成为默认合入门槛 |
-| 新增共同约定 | [post-merge-checks.md](.agents/skills/_shared/post-merge-checks.md)、[evaluation-protocol.md](.agents/skills/_shared/evaluation-protocol.md) |
+| proposal-issue | 1 and [issue-writing.md](.agents/skills/_shared/issue-writing.md): requirements, contracts, acceptance criteria, and rewriting lessons |
+| prepare-contribution | 1/2 and [issue-writing.md](.agents/skills/_shared/issue-writing.md), [pr-writing.md](.agents/skills/_shared/pr-writing.md): templates, related-work searches, and evidence |
+| land-change | 2: classification, validation, authorization, and integration |
+| review-pr | 3 and [review-checklist.md](.agents/skills/_shared/review-checklist.md): concrete defects and supporting evidence |
+| write-clear-code | [write-clear-code.md](.agents/skills/_shared/write-clear-code.md) and its pattern reference: implementation and quality guidance read as needed |
+| review-fix-loop | [advanced-review.md](.agents/skills/_shared/advanced-review.md): explicitly requested multi-round hardening, not a default integration gate |
+| New shared procedures | [post-merge-checks.md](.agents/skills/_shared/post-merge-checks.md), [evaluation-protocol.md](.agents/skills/_shared/evaluation-protocol.md) |
 
-七个入口连同共享资料和本指南作为一个版本一起维护，避免只复制单个 `SKILL.md` 导致引用丢失。现阶段 Apollo 是维护源；Diana/Hebe 采用固定版本副本并记录来源，各自保留本地命令。以后将同一套资料迁到 AlphaCore，不另建工具仓库，也不为安装开发 skills 初始化科研子模块或升级运行依赖 pin。
+Version the seven workflows, shared references, and this guide together so that copying one `SKILL.md` does not leave broken references. Apollo is the current maintenance source. Diana and Hebe adopt pinned copies, record the source revision, and retain their own validation commands. Later, move the same bundle into AlphaCore without creating a separate tooling repository. Installing development skills must not require initializing scientific submodules or upgrading runtime dependency pins.
 
-本次落地不改变服务器保护、CI、reviewer 排班，不自动清理远端积压。采用与后续运行安排见 [rollout.md](docs/development/rollout.md)。
+This adoption does not change server protection, CI, or reviewer schedules, and it does not automatically clean up the remote backlog. See [rollout.md](docs/development/rollout.md) for adoption and operational follow-up.
