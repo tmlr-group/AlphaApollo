@@ -480,7 +480,8 @@ class PiSession:
                             "pi sampling acknowledgement does not match configuration"
                         )
                     applied += 1
-            if not applied:
+            # Interruption can stop Pi before its first request reaches the extension.
+            if not applied and not (run.timed_out or run.cancelled):
                 raise RuntimeError("pi extension did not acknowledge explicit sampling")
             if any(
                 error.get("event") == "before_provider_request"

@@ -1039,6 +1039,48 @@ def test_pi_sampling_requires_extension_acknowledgement(tmp_path: Path) -> None:
         PiSession(configured_default=True, sampling=sampling)
 
 
+@pytest.mark.parametrize("termination_reason", ["timeout", "cancelled"])
+@pytest.mark.parametrize("acknowledged", [False, True], ids=["before-request", "after-request"])
+def test_pi_sampling_preserves_process_interruption(
+    tmp_path: Path, termination_reason: str, acknowledged: bool
+) -> None:
+    sampling = {"temperature": 0}
+    usage = {"input": 10, "output": 2} if acknowledged else {}
+    stdout = (
+        _stream(_assistant_message([{"type": "text", "text": "partial answer"}], usage=usage))
+        if acknowledged
+        else ""
+    )
+    stderr = "pi process interrupted"
+    if acknowledged:
+        stderr += "\nALPHAAPOLLO_PI_SAMPLING_APPLIED:" + json.dumps(sampling)
+
+    def interrupted(argv: list[str], **kwargs: Any) -> CliRun:
+        del argv, kwargs
+        return CliRun(
+            stdout,
+            stderr,
+            -9,
+            timed_out=termination_reason == "timeout",
+            cancelled=termination_reason == "cancelled",
+        )
+
+    outcome = PiSession(timeout_s=1.0, sampling=sampling, runner=interrupted).run(
+        _task(), workspace=tmp_path
+    )
+
+    assert outcome.termination_reason == termination_reason
+    assert outcome.usage == usage
+    assert outcome.provider_metadata["partial_stream"] is True
+    assert "pi process interrupted" in outcome.provider_metadata["stderr"]
+    assert outcome.provider_metadata["sampling"] == sampling
+    assert outcome.provider_metadata["sampling_applied_requests"] == int(acknowledged)
+    if termination_reason == "timeout":
+        assert outcome.provider_metadata["timeout_s"] == 1.0
+    else:
+        assert outcome.provider_metadata["cancelled_by_runtime"] is True
+
+
 @pytest.mark.parametrize("missing_usage", [None, {}, {"input": True, "output": -1}])
 def test_incomplete_message_usage_does_not_become_a_complete_invocation(
     missing_usage: object,

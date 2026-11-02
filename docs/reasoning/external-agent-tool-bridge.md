@@ -303,6 +303,8 @@ Omitted fields retain Pi's provider defaults. Supported fields are `temperature`
 `max_completion_tokens` spelling. `configured_default: true` cannot be combined
 with explicit sampling. Unsupported provider APIs stop before the first model
 request; missing extension acknowledgement or request-hook errors fail the run.
+A timeout or cancellation before the first acknowledgement retains its process
+termination reason.
 The outcome records the requested sampling and the number of acknowledged
 requests. This acknowledgement confirms extension application; capture the HTTP
 request separately when auditing a benchmark's wire settings.
