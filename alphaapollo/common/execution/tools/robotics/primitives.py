@@ -275,14 +275,17 @@ class PrimitiveTools:
             return CONTROL_ARM_ACTION_REQUIREMENTS
         return PRIMITIVE_ACTION_REQUIREMENTS
 
+    def _last_gripper_command(self) -> bool | None:
+        read = getattr(self.episode, "gripper_command", None)
+        return read() if callable(read) else None
+
     def _grip(self, request: ToolRequest) -> float:
         if "hold_gripper_closed" in request.arguments:
             closed = request.arguments["hold_gripper_closed"]
             if type(closed) is not bool:
                 raise PrimitiveFault("hold_gripper_closed must be a boolean")
         else:
-            read = getattr(self.episode, "gripper_command", None)
-            closed = read() if callable(read) else None
+            closed = self._last_gripper_command()
             if type(closed) is not bool:
                 raise PrimitiveFault(
                     "gripper command is unknown; specify hold_gripper_closed or call set_gripper"
@@ -494,8 +497,11 @@ class PrimitiveTools:
             position_error = math.dist(target, current)
             orientation_error = float(np.linalg.norm(rotation))
             if position_error <= tolerance_m and orientation_error <= tolerance_rad:
-                stop_reason = "target_reached"
-                break
+                # A pose-only no-op must still send a new explicit gripper command.
+                explicit_grip = request.arguments.get("hold_gripper_closed")
+                if used or explicit_grip is None or self._last_gripper_command() is explicit_grip:
+                    stop_reason = "target_reached"
+                    break
             if _expired(deadline):
                 self._raise_if_no_progress(request.tool_id, used)
                 stop_reason = "timeout"

@@ -161,6 +161,27 @@ class SemanticServo(NativeServo):
         )
 
 
+@pytest.mark.parametrize("backend_cls", [NativeServo, SemanticServo])
+@pytest.mark.parametrize("prior_closed", [True, False, None])
+def test_at_target_move_confirms_explicit_grip_before_reporting_it(backend_cls, prior_closed):
+    backend = backend_cls()
+    episode = _episode(backend)
+    tool = PrimitiveTools(episode)
+    if prior_closed is not None:
+        invoke(tool, "set_gripper", open=not prior_closed, steps=1)
+    before = len(backend.calls)
+    x, y, z = backend.pos
+    response, result = invoke(tool, "move_to", x=x, y=y, z=z, hold_gripper_closed=False)
+    assert response.exit_code == 0 and result["reached"]
+    assert result["gripper"] == "open"
+    expected_steps = 0 if prior_closed is False else 1
+    assert result["simulator_steps_executed"] == len(backend.calls) - before == expected_steps
+    assert episode.gripper_command() is False
+    response, result = invoke(tool, "retreat", distance_m=0.06)
+    assert response.exit_code == 0 and result["reached"]
+    assert backend.calls[-1][-1] == -1
+
+
 def test_semantic_backend_uses_bounded_targets_and_passes_capability_gate():
     backend = SemanticServo()
     episode = _episode(backend)
