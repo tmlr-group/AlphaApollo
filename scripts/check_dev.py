@@ -33,6 +33,7 @@ LINT_PATHS = [
     "scripts/check_package.py",
     "scripts/check_wheel.py",
     "scripts/check_workbench.py",
+    "scripts/check_model_lifecycle.py",
     "examples/local_inference",
     "tests/installation/test_development.py",
     "alphaapollo/common/generation",

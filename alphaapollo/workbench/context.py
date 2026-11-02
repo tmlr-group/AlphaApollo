@@ -58,12 +58,16 @@ def snapshot(state, task_ids, config, notes, *, pins=()):
         for task_id in task_ids
     ]
     expected = {}
+    request_pins = {}
     references = list(pins)
     for _, _, stored in records:
         ancestry = stored.get("conversation") or {}
         if ancestry.get("source"):
             references.append(ancestry["source"])
         references.extend((ancestry.get("context") or {}).get("sources", []))
+        setup = ancestry.get("setup_transition")
+        if setup:
+            references.append({**setup["source"], "request_sha256": setup["source_request_sha256"]})
     for reference in references:
         if (
             not isinstance(reference, dict)
@@ -75,9 +79,16 @@ def snapshot(state, task_ids, config, notes, *, pins=()):
         if identity in expected and expected[identity] != checksum:
             raise ValueError("Saved history contains conflicting source pins.")
         expected[identity] = checksum
+        if "request_sha256" in reference:
+            pinned = reference["request_sha256"]
+            if not isinstance(pinned, str) or request_pins.get(identity, pinned) != pinned:
+                raise ValueError("Saved history contains conflicting request pins.")
+            request_pins[identity] = pinned
     sources, omitted, messages, extracts = [], [], [], []
     for task_id, task, stored in records:
         folder = state / task_id
+        if request_pins.get(task_id, digest(stored)) != digest(stored):
+            raise ValueError("Previously pinned request changed; reuse refused.")
         if task["status"] != "completed":
             if task_id in expected:
                 raise ValueError("Previously pinned conversation history is no longer completed.")
@@ -89,7 +100,9 @@ def snapshot(state, task_ids, config, notes, *, pins=()):
         history = completed_history(folder)
         if expected.get(task_id, history["sha256"]) != history["sha256"]:
             raise ValueError("Previously pinned conversation history changed; reuse refused.")
-        sources.append({"task_id": task_id, "sha256": history["sha256"]})
+        sources.append(
+            {"task_id": task_id, "sha256": history["sha256"], "request_sha256": digest(stored)}
+        )
         result = read_records(folder / "run", "trajectories.jsonl")[0]
         original = result["turns"][0]["generation_request"]["messages"][-1]
         if original != {"role": "user", "content": stored["prompt"]}:
@@ -155,6 +168,12 @@ def validate_snapshot(state, plan):
     for source in plan["sources"]:
         if completed_history(state / source["task_id"])["sha256"] != source["sha256"]:
             raise ValueError("Context source changed; canonical evidence preserved.")
+        if (
+            "request_sha256" in source
+            and digest(read_json(state / source["task_id"], "request.json"))
+            != source["request_sha256"]
+        ):
+            raise ValueError("Context source request changed; canonical evidence preserved.")
 
 
 class TokenMeter:
@@ -163,6 +182,9 @@ class TokenMeter:
     def __init__(self, options):
         validate_transport(options["local_profile"], options)
         self.base = options["base_url"].rstrip("/").removesuffix("/v1")
+        # Tokenization can wake a sleeping local model. Keep the request bounded
+        # by the same admitted timeout as generation, rather than a 3-second load.
+        self.timeout = min(60, float(options.get("timeout", 3)))
 
     def post(self, endpoint, body):
         class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -178,7 +200,7 @@ class TokenMeter:
         )
         if len(request.data) > 256 * 1024:
             raise ValueError("Context counter request exceeds 256 KiB")
-        with opener.open(request, timeout=3) as response:
+        with opener.open(request, timeout=self.timeout) as response:
             raw = response.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
             raise ValueError("Context counter response exceeds its bound")

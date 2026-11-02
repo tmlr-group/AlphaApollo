@@ -18,6 +18,15 @@ let contextRevision = 0;
 let navigationRevision = 0;
 let draftRevision = 0;
 let conversationList = [];
+let modelInventory = null;
+let modelPolling = false;
+let modelFresh = false;
+let modelRevision = 0;
+let modelPollError = "";
+let modelOpener = null;
+const modelErrors = new Map();
+const modelDrafts = new Map();
+const modelPending = new Set();
 const taskView = $("task-view");
 let transcriptSignature = "";
 const draftKey = (id) => `alpha-draft:${id || "independent"}`;
@@ -39,6 +48,12 @@ function inputMode() {
           : "Independent execution · this profile does not carry chat history.",
   );
   $("profile").disabled = Boolean(conversationId);
+  $("use-current-setup").disabled =
+    submitting ||
+    capabilityChanging ||
+    !conversation?.tasks.length ||
+    conversation.tasks.some((task) => active.has(task.status)) ||
+    conversation.inputs.some((item) => item.state === "queued");
   const profile = bootstrap?.profiles.find(
     (p) => p.id === $("profile").value && p.project_id === $("project").value,
   );
@@ -70,6 +85,7 @@ function inputMode() {
   $("prompt").placeholder = conversationId
     ? "Ask a follow-up…"
     : "Message Apollo…";
+  renderModelCaption();
 }
 function supportsChat() {
   return Boolean(
@@ -235,6 +251,226 @@ function selectProfiles() {
   $("submit").disabled = submitting || capabilityChanging || !profile;
   inputMode();
 }
+
+const modelStates = {
+  loaded: "Loaded",
+  sleeping: "Sleeping",
+  loading: "Loading…",
+  unloading: "Unloading…",
+  unloaded: "Unloaded",
+  external: "Externally managed",
+  unavailable: "Status unavailable",
+};
+function renderModelCaption() {
+  const profile = bootstrap?.profiles.find(
+    (p) => p.id === $("profile").value && p.project_id === $("project").value,
+  );
+  const model = modelInventory?.models.find((m) => m.id === profile?.model_id);
+  show("composer-model-status", Boolean(model));
+  if (model)
+    set(
+      "composer-model-status",
+      `${model.name} · ${modelFresh ? modelStates[model.state] || "Unknown" : "Status unavailable"}${modelFresh && model.state === "sleeping" ? " · wakes on next message" : ""}`,
+    );
+}
+function renderModels() {
+  if (!modelInventory) {
+    set("model-status", modelPollError ? "Status unavailable" : "Checking…");
+    set("model-error", modelPollError);
+    for (const id of [
+      "model-load",
+      "model-unload",
+      "model-apply",
+      "model-cache-mib",
+      "model-idle-seconds",
+    ])
+      $(id).disabled = true;
+    return;
+  }
+  options(
+    $("managed-model"),
+    modelInventory.models,
+    (m) => m.name,
+    $("managed-model").value,
+  );
+  const model = modelInventory.models.find(
+    (m) => m.id === $("managed-model").value,
+  );
+  const busy =
+    !modelFresh ||
+    modelInventory.busy ||
+    modelPending.has(model?.id) ||
+    ["loading", "unloading"].includes(model?.state);
+  const external = model?.state === "external";
+  set(
+    "model-status",
+    model && !modelFresh
+      ? "Status unavailable"
+      : model
+        ? modelStates[model.state] || "Unknown"
+        : "No managed models registered",
+  );
+  set(
+    "model-identity",
+    model
+      ? `${model.model} · ${model.quantization} · ${model.context_tokens} context tokens · 1 backend slot`
+      : "",
+  );
+  set(
+    "model-state-note",
+    modelInventory.busy
+      ? "A task is active or still cleaning up. Model changes are held until it settles."
+      : external
+        ? "This service was started outside Apollo. Its process and configuration are left untouched."
+        : model?.state === "sleeping"
+          ? "Weights and context are unloaded. Status checks do not wake the model."
+          : model?.state === "unloaded"
+            ? "Load this model before sending a message with its profile."
+            : "Unload stops this owned model server. Loading may take a few seconds.",
+  );
+  $("model-load").disabled =
+    !model || busy || external || model.state === "loaded";
+  $("model-unload").disabled = !model || busy || external || !model.owned;
+  $("model-apply").disabled = !model || busy || external;
+  $("model-cache-mib").disabled = !model || busy || external;
+  $("model-idle-seconds").disabled = !model || busy || external;
+  if (model) {
+    const draft = modelDrafts.get(model.id) || {
+      cache_mib: String(model.settings.cache_mib),
+      idle_seconds: String(model.settings.idle_seconds),
+    };
+    for (const [id, key] of [
+      ["model-cache-mib", "cache_mib"],
+      ["model-idle-seconds", "idle_seconds"],
+    ])
+      if ($(id).value !== draft[key]) $(id).value = draft[key];
+    set(
+      "model-apply",
+      model.owned ? "Apply and restart model" : "Apply settings",
+    );
+    set(
+      "model-effective",
+      `Configured: ${model.settings.cache_mib} MiB cache, ${model.settings.idle_seconds || "disabled"} idle seconds. ${model.confirmed ? `Backend confirms ${model.confirmed.context_tokens} context tokens and ${model.confirmed.parallel} slot. Cache and idle settings are recorded launch arguments.` : "No current backend confirmation."} Changes require an explicit setup update for existing chats.`,
+    );
+  }
+  set(
+    "model-error",
+    modelPollError || modelErrors.get(model?.id) || model?.error || "",
+  );
+  const storage = modelInventory.storage;
+  set(
+    "storage-location",
+    storage
+      ? `${storage.persistence === "persistent" ? "Persistent local directory" : "Temporary directory — migrate before relying on long-term history"}: ${storage.path}`
+      : "Storage location unavailable",
+  );
+  set("storage-scope", storage?.scope || "");
+  renderModelCaption();
+}
+async function pollModels() {
+  if (
+    modelPolling ||
+    modelPending.size ||
+    !bootstrap ||
+    (!bootstrap.capabilities?.model_management && !$("model-manager").open)
+  )
+    return;
+  modelPolling = true;
+  const revision = modelRevision;
+  try {
+    const result = await api("models");
+    if (revision !== modelRevision) return;
+    modelInventory = result;
+    modelFresh = true;
+    modelPollError = "";
+    renderModels();
+  } catch (error) {
+    if (revision !== modelRevision) return;
+    modelFresh = false;
+    modelPollError = `Model status unavailable: ${error.message}`;
+    renderModels();
+  } finally {
+    modelPolling = false;
+  }
+}
+function openModels() {
+  modelOpener = document.activeElement;
+  closeDetails();
+  set("model-error", "");
+  $("model-manager").showModal();
+  renderModels();
+  pollModels();
+}
+async function modelAction(action, body) {
+  const id = $("managed-model").value;
+  if (!id || modelPending.has(id)) return;
+  modelPending.add(id);
+  modelRevision++;
+  modelErrors.delete(id);
+  set("model-error", "");
+  renderModels();
+  try {
+    const result = await api(
+      `models/${encodeURIComponent(id)}/${action}`,
+      body,
+    );
+    if (action === "settings") modelDrafts.delete(id);
+    const index = modelInventory.models.findIndex((m) => m.id === id);
+    if (index >= 0) modelInventory.models[index] = result.model;
+  } catch (error) {
+    modelErrors.set(id, error.message);
+  } finally {
+    modelRevision++;
+    modelPending.delete(id);
+    renderModels();
+  }
+}
+$("models-toggle").addEventListener("click", openModels);
+$("composer-model-status").addEventListener("click", openModels);
+$("models-close").addEventListener("click", () => $("model-manager").close());
+$("model-manager").addEventListener("close", () => {
+  const target =
+    modelOpener?.isConnected && modelOpener.getClientRects().length
+      ? modelOpener
+      : $("prompt");
+  target.focus();
+});
+$("managed-model").addEventListener("change", () => {
+  set("model-error", "");
+  renderModels();
+});
+for (const id of ["model-cache-mib", "model-idle-seconds"])
+  $(id).addEventListener("input", () =>
+    modelDrafts.set($("managed-model").value, {
+      cache_mib: $("model-cache-mib").value,
+      idle_seconds: $("model-idle-seconds").value,
+    }),
+  );
+$("model-load").addEventListener("click", () => modelAction("load", {}));
+$("model-unload").addEventListener("click", () => modelAction("unload", {}));
+$("model-settings").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const cache = Number($("model-cache-mib").value),
+    idle = Number($("model-idle-seconds").value);
+  if (
+    !Number.isInteger(cache) ||
+    cache < 0 ||
+    cache > 2048 ||
+    !Number.isInteger(idle) ||
+    idle < 0 ||
+    idle > 3600 ||
+    (idle > 0 && idle < 5)
+  ) {
+    modelErrors.set(
+      $("managed-model").value,
+      "Use cache 0–2,048 MiB and idle 0 (disabled) or 5–3,600 seconds.",
+    );
+    renderModels();
+    return;
+  }
+  modelAction("settings", { cache_mib: cache, idle_seconds: idle });
+});
+setInterval(pollModels, 2000);
 
 function activityTime(item) {
   return Math.max(
@@ -1058,6 +1294,30 @@ $("enable-python").addEventListener("click", async () => {
     inputMode();
   }
 });
+$("use-current-setup").addEventListener("click", async () => {
+  if (capabilityChanging || !conversationId) return;
+  const origin = conversationId,
+    revision = navigationRevision;
+  capabilityChanging = true;
+  inputMode();
+  set("setup-result", "Verifying unchanged model, tools and workspace files…");
+  try {
+    await api(`conversations/${origin}/use-current-setup`, {
+      head: conversation?.tasks.at(-1)?.id || null,
+    });
+    if (conversationId === origin && navigationRevision === revision)
+      set(
+        "setup-result",
+        "Current setup accepted. Your history is unchanged; you can send a follow-up.",
+      );
+  } catch (error) {
+    if (conversationId === origin && navigationRevision === revision)
+      set("setup-result", error.message);
+  } finally {
+    capabilityChanging = false;
+    inputMode();
+  }
+});
 $("reconnect").addEventListener("click", () => {
   failures = 0;
   refresh();
@@ -1699,6 +1959,7 @@ $("sidebar-toggle").addEventListener("click", () => {
   $("sidebar-toggle").setAttribute("aria-expanded", String(open));
 });
 document.addEventListener("keydown", (event) => {
+  if ($("model-manager").open) return;
   if (event.key === "Tab" && !$("inspector").hidden && overlayDetails.matches) {
     const controls = [
       ...$("inspector").querySelectorAll(

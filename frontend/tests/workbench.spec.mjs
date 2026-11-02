@@ -126,6 +126,213 @@ test("stop hides pending decisions and rejects delayed pre-stop snapshots", asyn
 
 const root = new URL("../../alphaapollo/workbench/web/", import.meta.url);
 
+async function modelFixture(context) {
+  const state = await fixture(context, false);
+  const controls = {
+    fail: false,
+    reject: false,
+    getWait: null,
+    getStarted: false,
+    actionWait: null,
+    posts: [],
+  };
+  const models = [
+    {
+      id: "large",
+      name: "Qwen3 4B",
+      model: "qwen3-4b",
+      quantization: "Q4_K_M",
+      context_tokens: 4096,
+      state: "loaded",
+      owned: true,
+      settings: { cache_mib: 512, idle_seconds: 300 },
+      confirmed: { context_tokens: 4096, parallel: 1 },
+    },
+    {
+      id: "small",
+      name: "Qwen2.5 0.5B",
+      model: "qwen2.5-0.5b",
+      quantization: "Q4_K_M",
+      context_tokens: 2048,
+      state: "unloaded",
+      owned: false,
+      settings: { cache_mib: 128, idle_seconds: 60 },
+      confirmed: null,
+    },
+  ];
+  await context.route("**/bootstrap", (route) =>
+    route.fulfill({
+      json: {
+        api_version: 1,
+        capabilities: { model_management: true },
+        projects: [{ id: "local", name: "Public fixtures" }],
+        profiles: [
+          {
+            id: "tiny",
+            project_id: "local",
+            name: "Public local profile",
+            model_id: "large",
+            settings,
+          },
+        ],
+      },
+    }),
+  );
+  await context.route("**/api/v1/models**", async (route) => {
+    const path = new URL(route.request().url()).pathname.split("/");
+    if (route.request().method() === "POST") {
+      const id = path[4],
+        action = path[5],
+        body = route.request().postDataJSON();
+      controls.posts.push({ id, action, body });
+      if (controls.actionWait) await controls.actionWait;
+      if (controls.reject)
+        return route.fulfill({
+          status: 409,
+          json: { error: { message: "Wait for owned task cleanup." } },
+        });
+      const model = models.find((m) => m.id === id);
+      if (action === "settings") model.settings = body;
+      else {
+        model.state = action === "load" ? "loaded" : "unloaded";
+        model.owned = action === "load";
+      }
+      return route.fulfill({ json: { api_version: 1, model } });
+    }
+    if (controls.fail)
+      return route.fulfill({
+        status: 503,
+        json: { error: { message: "Controlled status failure" } },
+      });
+    const result = {
+      api_version: 1,
+      models: structuredClone(models),
+      busy: false,
+      storage: {
+        path: "~/Library/Application Support/AlphaApollo/tasks",
+        persistence: "persistent",
+        scope:
+          "Local files only; no automatic Git publication or cloud upload.",
+      },
+    };
+    if (controls.getWait) {
+      controls.getStarted = true;
+      await controls.getWait;
+    }
+    return route.fulfill({ json: result });
+  });
+  return { state, models, controls };
+}
+
+test("model controls preserve drafts and target only the selected registered model", async ({
+  page,
+  context,
+}) => {
+  const { models, controls } = await modelFixture(context);
+  await page.goto("http://127.0.0.1:49991/");
+  await page.getByLabel("Your input").fill("Keep this message");
+  await page.locator("#models-toggle").click();
+  await expect(page.locator("#model-status")).toHaveText("Loaded");
+  await expect(page.locator("#storage-location")).toContainText(
+    "Persistent local directory",
+  );
+  await page.getByLabel("Prompt cache limit (MiB)").fill("256");
+  models[0].state = "sleeping";
+  await expect(page.locator("#model-status")).toHaveText("Sleeping");
+  await expect(page.getByLabel("Prompt cache limit (MiB)")).toHaveValue("256");
+  await expect(page.getByLabel("Prompt cache limit (MiB)")).toBeFocused();
+  await page.locator("#managed-model").selectOption("small");
+  await expect(page.getByLabel("Prompt cache limit (MiB)")).toHaveValue("128");
+  await page.locator("#model-load").click();
+  await expect(page.locator("#model-status")).toHaveText("Loaded");
+  expect(controls.posts).toEqual([{ id: "small", action: "load", body: {} }]);
+  await page.locator("#managed-model").selectOption("large");
+  await expect(page.getByLabel("Prompt cache limit (MiB)")).toHaveValue("256");
+  await page.getByLabel("Sleep after idle (seconds)").fill("1");
+  await page.locator("#model-apply").click();
+  await expect(page.locator("#model-error")).toContainText("5–3,600");
+  expect(controls.posts).toHaveLength(1);
+  await page.getByLabel("Sleep after idle (seconds)").fill("120");
+  controls.reject = true;
+  await page.locator("#model-apply").click();
+  await expect(page.locator("#model-error")).toHaveText(
+    "Wait for owned task cleanup.",
+  );
+  await expect(page.getByLabel("Prompt cache limit (MiB)")).toHaveValue("256");
+  controls.reject = false;
+  await page.locator("#model-apply").click();
+  await expect(page.locator("#model-effective")).toContainText(
+    "256 MiB cache, 120 idle seconds",
+  );
+  await page.locator("#models-close").click();
+  await expect(page.getByLabel("Your input")).toHaveValue("Keep this message");
+  await expect(page.locator("#profile")).toHaveValue("tiny");
+});
+
+test("old status responses cannot overwrite a completed model action", async ({
+  page,
+  context,
+}) => {
+  const { controls } = await modelFixture(context);
+  await page.goto("http://127.0.0.1:49991/");
+  await page.locator("#models-toggle").click();
+  await expect(page.locator("#model-status")).toHaveText("Loaded");
+  let release;
+  controls.getWait = new Promise((resolve) => {
+    release = resolve;
+  });
+  await expect.poll(() => controls.getStarted).toBe(true);
+  await page.locator("#model-unload").click();
+  await expect(page.locator("#model-status")).toHaveText("Unloaded");
+  controls.getWait = null;
+  release();
+  await page.waitForTimeout(300);
+  await expect(page.locator("#model-status")).toHaveText("Unloaded");
+  await expect(page.locator("#model-unload")).toBeDisabled();
+});
+
+test("unavailable model status is visible without breaking chat and recovers", async ({
+  page,
+  context,
+}) => {
+  const { controls, models } = await modelFixture(context);
+  await page.goto("http://127.0.0.1:49991/");
+  await page.locator("#models-toggle").click();
+  await expect(page.locator("#model-status")).toHaveText("Loaded");
+  controls.fail = true;
+  await expect(page.locator("#model-status")).toHaveText("Status unavailable");
+  await expect(page.locator("#model-load")).toBeDisabled();
+  await expect(page.locator("#composer-model-status")).toContainText(
+    "Status unavailable",
+  );
+  await expect(page.locator("#connection")).toContainText("Connected");
+  controls.fail = false;
+  models[0].state = "sleeping";
+  await expect(page.locator("#model-status")).toHaveText("Sleeping");
+  await expect(page.locator("#model-error")).toBeEmpty();
+});
+
+test("model dialog returns focus to its mobile composer opener", async ({
+  page,
+  context,
+}) => {
+  await modelFixture(context);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("http://127.0.0.1:49991/");
+  await expect(page.locator("#composer-model-status")).toBeVisible();
+  await page.locator("#composer-model-status").click();
+  await expect(
+    page.getByRole("dialog", { name: "Local models" }),
+  ).toBeVisible();
+  expect(
+    await page
+      .locator("#model-manager")
+      .evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#composer-model-status")).toBeFocused();
+});
+
 async function chatFixture(
   context,
   { lose = "", supported = true, busy = false, python = false } = {},

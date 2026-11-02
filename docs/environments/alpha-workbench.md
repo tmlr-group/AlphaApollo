@@ -1,5 +1,8 @@
 # Alpha local workbench
 
+For current model load/unload controls, automatic sleep and durable chat storage,
+see [Local model management](mac-model-management.md).
+
 The browser workbench starts and inspects independent Apollo tasks. Run is
 operational; Evaluate and Improve are explicitly unavailable. It reuses the
 small local model and YAML recipe from [the profile phase](mac-local-profiles.md).

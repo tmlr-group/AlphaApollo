@@ -6,14 +6,22 @@ import signal
 import threading
 from pathlib import Path
 
+from .migrate import application_directory
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--registry", type=Path, required=True, help="operator-owned project/profile/history JSON"
+        "--registry",
+        type=Path,
+        default=application_directory() / "registry.json",
+        help="operator-owned registry (default: private application directory)",
     )
     parser.add_argument(
-        "--state", type=Path, required=True, help="private durable task directory, outside Git"
+        "--state",
+        type=Path,
+        default=application_directory() / "tasks",
+        help="private durable task directory (default: private application directory/tasks)",
     )
     parser.add_argument(
         "--port", type=int, default=0, help="loopback port; default selects a free port"

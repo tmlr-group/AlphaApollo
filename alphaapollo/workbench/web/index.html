@@ -58,6 +58,9 @@
               ></span
             >
           </nav>
+          <button id="models-toggle" class="quiet">
+            Local models &amp; storage
+          </button>
           <button id="theme-toggle" class="quiet">Switch to dark mode</button>
           <small class="local-label"
             ><span class="status-dot"></span> On this Mac · one active
@@ -200,6 +203,11 @@
             </div>
           </form>
           <p id="input-mode-note" class="composer-note"></p>
+          <button
+            id="composer-model-status"
+            class="quiet model-caption"
+            hidden
+          ></button>
           <div class="python-capability">
             <button id="enable-python" type="button" class="quiet" hidden>
               Enable Python · ask before each run
@@ -264,6 +272,16 @@
           <h2 id="conversation-title"></h2>
           <p id="conversation-ancestry" class="fine"></p>
           <p id="conversation-workspace" class="fine"></p>
+          <details>
+            <summary>After an app upgrade or storage move</summary>
+            <p class="fine">
+              Use the current setup with this chat's completed history. This
+              verifies the same model, workspace files and tool policy. It
+              grants no new tools and runs nothing.
+            </p>
+            <button id="use-current-setup">Use current setup</button>
+            <p id="setup-result" class="fine" role="status"></p>
+          </details>
           <button id="rename-conversation">
             Rename using conversation name</button
           ><label for="branch-boundary">Branch from completed answer</label
@@ -373,5 +391,68 @@
         </section>
       </aside>
     </div>
+    <dialog id="model-manager" aria-labelledby="models-title">
+      <div class="card-title">
+        <div>
+          <span class="eyebrow">ON THIS MAC</span>
+          <h2 id="models-title">Local models</h2>
+        </div>
+        <button id="models-close" aria-label="Close local models">×</button>
+      </div>
+      <p class="fine">
+        Choose which registered models stay in memory. Model controls do not
+        change the model selected for an existing chat.
+      </p>
+      <label for="managed-model">Model</label
+      ><select id="managed-model"></select>
+      <div class="model-summary">
+        <strong id="model-status" role="status">Checking…</strong
+        ><span id="model-identity" class="fine"></span>
+      </div>
+      <p id="model-state-note" class="fine"></p>
+      <div class="model-actions">
+        <button id="model-load" class="primary">Load model</button
+        ><button id="model-unload">Unload model</button>
+      </div>
+      <form id="model-settings">
+        <div class="model-fields">
+          <label for="model-cache-mib"
+            >Prompt cache limit (MiB)<input
+              id="model-cache-mib"
+              type="number"
+              min="0"
+              max="2048"
+              step="1"
+              required
+          /></label>
+          <label for="model-idle-seconds"
+            >Sleep after idle (seconds)<input
+              id="model-idle-seconds"
+              type="number"
+              min="0"
+              max="3600"
+              step="1"
+              required
+          /></label>
+        </div>
+        <p class="fine">
+          Cache: 0 disables it. Idle: 0 disables sleep; otherwise 5–3,600
+          seconds. Sleep unloads weights and context while the server waits. A
+          new message wakes it.
+        </p>
+        <p class="fine">
+          The cache limit is not a total RAM or GPU memory limit. macOS may
+          retain reclaimable file cache after unloading.
+        </p>
+        <button id="model-apply" type="submit">Apply settings</button>
+        <p id="model-effective" class="fine"></p>
+      </form>
+      <p id="model-error" class="error" role="alert"></p>
+      <section class="storage-summary">
+        <h3>Chat storage</h3>
+        <p id="storage-location"></p>
+        <p id="storage-scope" class="fine"></p>
+      </section>
+    </dialog>
   </body>
 </html>

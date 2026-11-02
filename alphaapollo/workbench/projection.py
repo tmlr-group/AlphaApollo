@@ -143,7 +143,16 @@ def identity(local, response):
             **pick(manifest, ("sha256", "backend_version")),
             "serving": pick(
                 manifest.get("serving", {}),
-                ("ctx_size", "parallel", "n_gpu_layers_requested", "threads", "predict", "seed"),
+                (
+                    "ctx_size",
+                    "parallel",
+                    "n_gpu_layers_requested",
+                    "threads",
+                    "predict",
+                    "seed",
+                    "cache_ram_mib",
+                    "sleep_idle_seconds",
+                ),
             ),
         },
         "tokenizer_identity": text(model.get("tokenizer_identity")),

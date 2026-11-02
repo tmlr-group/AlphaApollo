@@ -43,6 +43,64 @@
 * {
   box-sizing: border-box;
 }
+/* One modal owns model controls; conversation selection and drafts stay put. */
+#model-manager {
+  width: min(600px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  color: var(--text);
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+#model-manager::backdrop {
+  background: #0007;
+}
+#model-manager h2 {
+  margin: 0;
+}
+#model-manager select,
+#model-manager input {
+  width: 100%;
+}
+.model-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 18px;
+}
+.model-actions {
+  display: flex;
+  gap: 10px;
+  margin: 16px 0 22px;
+}
+.model-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.model-caption {
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.storage-summary {
+  border-top: 1px solid var(--line);
+  margin-top: 24px;
+}
+#storage-location {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+@media (max-width: 480px) {
+  #model-manager {
+    padding: 20px;
+  }
+  .model-fields {
+    grid-template-columns: 1fr;
+  }
+}
 body {
   margin: 0;
 }
