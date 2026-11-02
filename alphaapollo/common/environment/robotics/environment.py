@@ -237,7 +237,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             tuple(
                 spec
                 for spec in ROBOTICS_EXECUTABLE_SPECS
-                if spec.tool_id not in {"control_arm", "control_body"}
+                if spec.tool_id not in {"control_arm", "control_body", "navigate_to"}
             )
         )
         supplied_specs = supplied.list_specs(include_internal=True)
@@ -256,8 +256,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         supplied_ids = {spec.tool_id for spec in supplied_specs}
         # Absolute targets must use a fresh measured pose after *any* tool,
         # especially when the planner switches from a VLA chunk to direct control.
-        self._direct_pose_feedback = bool({"control_arm", "control_body"} & supplied_ids)
-        self._body_control = "control_body" in supplied_ids
+        self._direct_pose_feedback = bool(
+            {"control_arm", "control_body", "navigate_to"} & supplied_ids
+        )
+        self._body_control = bool({"control_body", "navigate_to"} & supplied_ids)
         shadowed = next(
             (spec for spec in supplied_specs if spec.tool_id == finish_tool_id),
             None,

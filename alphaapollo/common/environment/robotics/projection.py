@@ -476,7 +476,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
             )
         return _copy_fields(
             output,
-            {"actions_executed", "simulator_steps_executed", "episode_steps_used"},
+            {"actions_executed", "simulator_steps_executed", "episode_steps_used", "stop_reason"},
         )
     if tool_id in {"inspect_image", "review_history"}:
         return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
@@ -501,6 +501,18 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
             result["overlay"] = _copy_fields(output["overlay"], {"camera"})
             result["instances_omitted"] = output.get("instances_omitted", 0)
         return _bound_perception_items(result)
+    if tool_id == "navigate_to":
+        return _copy_fields(
+            output,
+            {
+                "reached",
+                "stop_reason",
+                "position_error_m",
+                "final_base_xy_m",
+                "simulator_steps_executed",
+                "episode_steps_used",
+            },
+        )
     if tool_id in _PRIMITIVE_TOOL_IDS:
         return _copy_fields(output, _PRIMITIVE_RESULT_FIELDS)
     if tool_id == "view_env_state":

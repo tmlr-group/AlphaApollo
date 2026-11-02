@@ -51,6 +51,7 @@ from alphaapollo.common.execution.tools.base import (
 from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.common.execution.tools.robotics._shared import (
     ToolArgumentError,
+    last_gripper_command,
     object_schema,
     runtime_failure,
 )
@@ -275,17 +276,13 @@ class PrimitiveTools:
             return CONTROL_ARM_ACTION_REQUIREMENTS
         return PRIMITIVE_ACTION_REQUIREMENTS
 
-    def _last_gripper_command(self) -> bool | None:
-        read = getattr(self.episode, "gripper_command", None)
-        return read() if callable(read) else None
-
     def _grip(self, request: ToolRequest) -> float:
         if "hold_gripper_closed" in request.arguments:
             closed = request.arguments["hold_gripper_closed"]
             if type(closed) is not bool:
                 raise PrimitiveFault("hold_gripper_closed must be a boolean")
         else:
-            closed = self._last_gripper_command()
+            closed = last_gripper_command(self.episode)
             if type(closed) is not bool:
                 raise PrimitiveFault(
                     "gripper command is unknown; specify hold_gripper_closed or call set_gripper"
@@ -499,7 +496,11 @@ class PrimitiveTools:
             if position_error <= tolerance_m and orientation_error <= tolerance_rad:
                 # A pose-only no-op must still send a new explicit gripper command.
                 explicit_grip = request.arguments.get("hold_gripper_closed")
-                if used or explicit_grip is None or self._last_gripper_command() is explicit_grip:
+                if (
+                    used
+                    or explicit_grip is None
+                    or last_gripper_command(self.episode) is explicit_grip
+                ):
                     stop_reason = "target_reached"
                     break
             if _expired(deadline):

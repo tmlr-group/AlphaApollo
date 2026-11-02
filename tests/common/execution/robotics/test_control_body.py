@@ -194,3 +194,30 @@ def test_torso_limit_is_rechecked_after_each_native_step(mobile, monkeypatch):
     assert "torso joint limits" in result.stdout
     assert len(native.actions) == 1
     assert episode.status().episode_steps_used == 1
+
+
+def test_navigation_dispatches_real_mobile_mapping_and_preserves_grip(mobile):
+    from alphaapollo.common.execution.tools.robotics import (
+        RoboticsToolExecutor,
+        build_robotics_tool_executors,
+    )
+
+    native, _, episode = mobile
+    executor = RoboticsToolExecutor(
+        build_robotics_tool_executors(episode=episode, tool_ids=["control_body", "navigate_to"]),
+        enforce_action_capabilities=True,
+    )
+    context = ExecutionContext(session_id="navigation", max_steps=1)
+    assert executor.execute(request(steps=1), context).exit_code == 0
+    response = executor.execute(
+        ToolRequest(
+            call_id="waypoint",
+            tool_id="navigate_to",
+            arguments={"x": 0.1, "y": 0.0, "episode_steps_used": 1},
+        ),
+        context,
+    )
+    result = json.loads(response.stdout)
+    assert response.exit_code == 0 and result["stop_reason"] == "episode_terminal"
+    assert result["simulator_steps_executed"] == 1 and result["episode_steps_used"] == 2
+    assert native.actions[-1] == pytest.approx([0.5, 0, 0, 0, *([0.0] * 6), 1, 1])

@@ -150,8 +150,8 @@ def _resolve_agent_capabilities(
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"{where} is invalid: {exc}") from exc
     benchmark = config.evaluation_profile.benchmark
-    if "control_body" in granted and benchmark != "robocasa":
-        raise ConfigError("control_body currently requires the RoboCasa mobile-body backend")
+    if {"control_body", "navigate_to"}.intersection(granted) and benchmark != "robocasa":
+        raise ConfigError("control_body and navigate_to require the RoboCasa mobile-body backend")
     if config.deployment is None and config.policy is None:
         if "vla_act" in granted:
             raise ConfigError("granting vla_act requires deployment or policy")

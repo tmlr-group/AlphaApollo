@@ -350,19 +350,16 @@ class BackendRobotEpisode:
         values = action.arguments.get("values")
         if not isinstance(values, Sequence) or len(values) != layout.dimensions:
             return None
-        offset = 0
-        for component in layout.components:
-            if component.name == "gripper" and component.width == 1:
-                value = values[offset]
-                if type(value) not in (int, float) or not math.isfinite(value):
-                    return None
-                if component.representation == "binary_close_positive":
-                    return value > 0 if value != 0 else None
-                if component.representation == "binary_close_01":
-                    return value >= 0.5
-                return None
-            offset += component.width
-        return None
+        channel = layout.binary_gripper_channel
+        if channel is None:
+            return None
+        offset, representation = channel
+        value = values[offset]
+        if type(value) not in (int, float) or not math.isfinite(value):
+            return None
+        if representation == "binary_close_01":
+            return value >= 0.5
+        return value > 0 if value != 0 else None
 
     def _validated_transition(
         self,

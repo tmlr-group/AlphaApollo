@@ -55,6 +55,7 @@ world-frame requirement; it must use a supported semantic pose path instead.
 | `set_gripper`, `retreat`, `move_to`, `rotate_wrist` | Legacy fallback: single-arm, continuous 7-D OSC delta; world-frame normalized XYZ/axis-angle and close-positive gripper | Preferred: world-meter absolute pose, XYZW quaternion, boolean closed gripper | Reject before handler if neither path matches |
 | `vla_act` | The layout semantics declared by its provider/adapter | None | Reject when the adapter or robot declaration is absent |
 | Reviewed `vla_act` | The VLA adapter layout | None | Same as `vla_act` |
+| `navigate_to` | None | Mobile body command, with measured world-frame base XY and quaternion at execution | Reject unsupported body control or missing pose |
 | Ordinary `control_arm` | None | World-meter absolute pose, XYZW quaternion, boolean closed gripper | Reject before handler |
 | Reviewed `control_arm` | The VLA adapter layout, because the handler previews the proposal | The same semantic pose action used for corrections | Reject if either part is unsupported |
 | Direct | The concrete adapter layout | None | Reject in Direct preflight before inference/action |
@@ -126,8 +127,13 @@ physical simulator success rates or obstacle safety.
 not that a pose was reached or navigation succeeded. Step-budget truncation and
 partial timeout remain successful tool responses containing actual counters;
 failure before any action and uncertain dispatch retain the existing failure
-envelope. These fields survive the model-visible projection; VLA feedback is
-unchanged.
+envelope. These fields survive the model-visible projection.
+
+An ordinary `vla_act` caller can request `stop_on_gripper_change` on a
+supported binary gripper layout. The tool executes through the first matching
+edge, discards the unused chunk suffix, and reports the reason for returning.
+The transition describes commanded direction. Verify the object and grasp in
+the resulting observation before selecting the next skill.
 
 For real-simulator validation, run `python -m
 examples.robotics.diagnostics.primitive_smoke --dataset <prepared-dataset>

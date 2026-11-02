@@ -1747,7 +1747,7 @@ def test_environment_step_allowance_clamps_vla_end_to_end() -> None:
             tuple(
                 spec
                 for spec in ROBOTICS_TOOL_SPECS
-                if spec.tool_id not in {"control_arm", "control_body"}
+                if spec.tool_id not in {"control_arm", "control_body", "navigate_to"}
             )
         ),
         max_episode_steps=1,
@@ -1928,3 +1928,17 @@ def test_mcp_perception_never_demands_the_stamp_for_identity_frames() -> None:
     )
 
     assert result.items[0]["label"] == "cup"
+
+
+def test_vla_grip_handoff_rejects_unknown_layout_before_inference():
+    handlers, provider, _, backend = _handlers()
+    response = _invoke(
+        handlers,
+        "vla_act",
+        {"instruction": "lift the cup", "stop_on_gripper_change": "open_to_closed"},
+        call_id="unsupported-grip",
+    )
+    assert response.exit_code != 0
+    assert "declared single gripper" in json.loads(response.stdout)["error"]
+    assert json.loads(response.stdout)["simulator_steps_executed"] == 0
+    assert not provider.requests and not backend.calls

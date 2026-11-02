@@ -291,3 +291,54 @@ def test_mobile_policy_gripper_threshold_is_not_the_libero_threshold(value, expe
     episode = _episode(MobileGrip())
     episode.execute(RobotAction(kind="continuous", arguments={"values": [0] * 6 + [value]}))
     assert episode.gripper_command() is expected
+
+
+@pytest.mark.parametrize(
+    "name,commands,expected",
+    [
+        ("open_to_closed", [-1, 1, -1], 2),
+        ("closed_to_open", [1, -1, 1], 2),
+        ("open_to_closed", [1, 1, 1], 3),
+        ("open_to_closed", [-1, 0, 1], 3),
+    ],
+)
+def test_vla_handoff_uses_confirmed_command_edges(name, commands, expected):
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+    from alphaapollo.common.execution.tools.robotics import VLAResult
+
+    class Policy:
+        action_layout = PRIMITIVE_ACTION_LAYOUT
+
+        def predict(self, request):
+            assert request.instruction == "lift the bowl"
+            return VLAResult(
+                actions=tuple(
+                    RobotAction(kind="continuous", arguments={"values": [0] * 6 + [g]})
+                    for g in commands
+                ),
+                provider="fixture",
+                model="fixture",
+            )
+
+        def close(self):
+            pass
+
+    backend = NativeServo()
+    tool = RoboticsToolExecutor(
+        build_robotics_tool_executors(
+            episode=_episode(backend), tool_ids=["vla_act"], vla_provider=Policy()
+        ),
+        enforce_action_capabilities=True,
+    )
+    response, result = invoke(
+        tool, "vla_act", instruction="lift the bowl", max_actions=3, stop_on_gripper_change=name
+    )
+    assert response.exit_code == 0
+    assert [a[-1] for a in backend.calls] == commands[:expected]
+    assert result["actions_executed"] == result["simulator_steps_executed"] == expected
+    reason = name if expected < 3 else "action_limit"
+    assert (
+        result["stop_reason"]
+        == agent_tool_response_payload(response)["result"]["stop_reason"]
+        == reason
+    )
