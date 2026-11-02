@@ -180,3 +180,60 @@ Summaries, trajectories, identities, backend logs and migration receipts remain
 outside Git. The real checker uses the production adapter and TaskService
 worker. Empty tokenization only wakes the model. Controlled backend/browser
 fixtures are reported separately from live evidence.
+
+## Validated Mac mini deployment (2026-11-02)
+
+Manual acceptance used application commit `4a79d859` on an Apple M4 Mac mini
+with 16 GiB memory, native arm64 Python 3.14.6 and macOS 26.5.2 (25F84).
+The existing llama.cpp `b11960-8642541b2` binary and official Qwen artifacts
+were reused. Startup logs confirmed Metal on the Apple M4; no model was
+downloaded for this change. This is a functional lifecycle check, not a general
+performance benchmark.
+
+| Check | Observed result |
+| --- | --- |
+| `python scripts/check_dev.py` | 531 passed; 56.57 seconds overall. Includes focused lifecycle, migration and setup-transition tests. |
+| `cd frontend && pnpm check && pnpm test` | Static checks passed; 43 browser tests passed in 58.3 seconds. |
+| `python scripts/check_wheel.py --web --constraints "$CONSTRAINTS"` | Clean wheel imports, CLI, resources, fake workflow, GUI assets, base-only isolation and dependency consistency passed outside the checkout. |
+| Standalone lifecycle checker with installed wheel | Six real Apollo tasks completed in 55.78 seconds across both models; no transport/runner errors or output truncation. All test-owned model processes stopped. |
+| Real in-app browser against a disposable wheel GUI | Load, sleep, explicit wake, cache/idle restart, unload and two real chat turns passed. Explicit setup acceptance preserved the first turn while continuing with changed cache settings. |
+| Durable deployment | 189 files / 1,209,707 bytes verified; all seven conversations and 15 completed tasks retained. Original state remains a backup. |
+
+The tested wheel was `alphaapollo-3.1.0.dev0-py3-none-any.whl`, SHA256
+`c0cb933b9fb10a4bb2648193f51d86c63dc63a8c05f84dcdedbf2eba95e91b5d`.
+Its build manifest records a clean `4a79d859` source tree. The subsequent
+documentation-only commit does not change that application code. The wheel
+checker and recipes were copied outside all checkouts; the real worker imported
+Apollo from that wheel environment's `site-packages`. Daily operation uses the
+same wheel in a persistent user-level environment with `pip check` passing.
+
+Both models used Q4_K_M quantization, one backend slot, sequential Apollo
+requests and a 256-token output budget. The lifecycle test started with a
+128 MiB prompt cache and five-second idle interval, then restarted with
+256 MiB and sleep disabled. It verified stable identity on identical reload,
+changed identity after settings changes, busy refusal, non-waking status
+polling and inference waking a sleeping backend.
+
+| Model | Artifact revision / SHA256 | Real answers to `2 + 3`, `READY`, `LOCAL` |
+| --- | --- | --- |
+| Qwen2.5 0.5B Instruct | `9217f5db79a29953eb74d5343926648285ec7e67` / `74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db` | `4` (incorrect), `READY`, `LOCAL` |
+| Qwen3 4B | `bc640142c66e1fdd12af0bd68f40445458f3869b` / `7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5` | `The result of 2 + 3 is 5.` (correct value, violates number-only format), `READY`, `LOCAL` |
+
+These answer/format failures are model-quality failures; successful execution
+does not imply a correct answer. Real GUI turns returned `GUI READY` and
+`CONTINUED`. Warm-filesystem startup to readiness took 0.82 seconds for 0.5B
+and 1.94 seconds for 4B. Sampled process RSS fell from 643,104 to 147,744 KiB
+and from 3,130,976 to 120,496 KiB respectively after sleep. These observations
+are neither a cold-start benchmark nor exact physical-memory savings.
+
+The live installation keeps 4B available with 512 MiB cache and a five-minute
+idle interval; 0.5B is separately selectable and initially unloaded. Those
+conservative defaults balance repeat use and idle release; this change does not
+claim they maximize throughput. Test services were stopped; the requested
+daily-use GUI remains on its original loopback origin.
+
+Full CPU, learning, robotics and paid-provider suites were not run because this
+change concerns the optional local workbench. Browser failure cases use
+controlled fixtures, not disruption of user services. Raw trajectories, logs,
+hash inventories and machine paths stay outside Git; only this sanitized
+summary is published.
