@@ -12,19 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Prepared inputs, scoring-data alignment, trajectory projection, and persistence.
+"""Prepared inputs, scoring-data alignment, and compatibility projections.
 
-This is both ends of the pipeline with execution in between, and they stay
-together because they are the two halves of one boundary: what the public
-projection is allowed to contain on the way in, and what a durable artifact is
-allowed to claim on the way out.  ``_PUBLIC_TASK_METADATA_KEYS`` and
-``ScoredTask.public_view`` are only legible next to the loader that produced the
-row they narrow.  Read it by section:
+The public input boundary stays next to the private-gold alignment rules, while
+durable writes are owned by :mod:`alphaapollo.workflows.persistence`. The old
+persistence names remain here as facades so existing callers keep their import
+paths. ``_PUBLIC_TASK_METADATA_KEYS`` and ``ScoredTask.public_view`` are only
+legible next to the loader that produced the row they narrow. Read it by
+section:
 
 1. public input loading   -- prepared dataset -> ``WorkflowInput``, field allowlist
-2. durable persistence    -- ``WorkflowResult`` -> ``workflow_results``/``trajectories``
-3. cells and private gold -- binding gold after execution is planned, cell expansion
-4. trajectory evidence    -- ``WorkflowResult`` -> the ``traj.jsonl`` metrics envelope
+2. cells and private gold -- binding gold after execution is planned, cell expansion
+3. trajectory evidence    -- ``WorkflowResult`` -> the ``traj.jsonl`` metrics envelope
 """
 
 from __future__ import annotations
@@ -47,26 +46,33 @@ from alphaapollo.common.trajectory.schemas import (
 from alphaapollo.data_preprocess import read_prepared
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.runtime.evidence import (
-    agent_trajectory_record as _runtime_agent_trajectory_record,
-)
-from alphaapollo.reasoning.runtime.evidence import (
     environment_transition_record as _runtime_environment_transition_record,
 )
 from alphaapollo.reasoning.runtime.evidence import (
     generation_response_record as _runtime_generation_response_record,
 )
-from alphaapollo.reasoning.runtime.evidence import (
-    json_mapping as _json_mapping,
-)
-from alphaapollo.reasoning.runtime.evidence import (
-    json_value as _json_value,
-)
 from alphaapollo.reasoning.runtime.evidence import wire_generation_tool_call
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import ConfigError, RunConfig
+from alphaapollo.workflows.persistence import (
+    INCREMENTAL_STEP_SCHEMA_VERSION as _INCREMENTAL_STEP_SCHEMA_VERSION,
+)
+from alphaapollo.workflows.persistence import (
+    IncrementalWorkflowRecorder,
+    agent_trajectory_record,
+)
+from alphaapollo.workflows.persistence import (
+    _agent_trajectory_record as _persistence_agent_trajectory_record,
+)
+from alphaapollo.workflows.persistence import (
+    _step_result_record as _persistence_step_result_record,
+)
+from alphaapollo.workflows.persistence import (
+    _workflow_output_record as _persistence_workflow_output_record,
+)
+from alphaapollo.workflows.persistence import persist_results as _persist_results
 from alphaapollo.workflows.records import (
     ScoredTask,
-    StepResult,
     WorkflowInput,
     WorkflowResult,
 )
@@ -85,8 +91,9 @@ __all__ = [
     "write_checkpoint_trajectory_projection",
 ]
 
-_WORKFLOW_RESULT_SCHEMA_VERSION = 1
-_INCREMENTAL_STEP_SCHEMA_VERSION = 1
+_agent_trajectory_record = _persistence_agent_trajectory_record
+_step_result_record = _persistence_step_result_record
+_workflow_output_record = _persistence_workflow_output_record
 _TOKEN_COUNT_KEYS = {
     "prompt_tokens": ("prompt_tokens", "input_tokens", "input"),
     "completion_tokens": ("completion_tokens", "output_tokens", "output"),
@@ -95,101 +102,6 @@ _TOKEN_COUNT_KEYS = {
 
 class InputDataError(ValueError):
     """A prepared dataset does not satisfy its explicit public-field mapping."""
-
-
-class IncrementalWorkflowRecorder:
-    """Atomically retain every completed step before a later step can fail.
-
-    Each checkpoint is self-contained: it carries the full candidate/result and
-    the producing Agent trajectory when one exists. The canonical aggregate
-    files are still written by :func:`persist_results` after successful
-    completion; these checkpoints are the failure-recovery evidence path.
-    """
-
-    _PREFIX = "workflow-step-"
-    _MARKER = ".alphaapollo-workflow-run"
-
-    def __init__(self, directory: Path, *, resume: bool = False) -> None:
-        if not isinstance(directory, Path):
-            raise TypeError("directory must be a Path")
-        if not isinstance(resume, bool):
-            raise TypeError("resume must be a bool")
-        if directory.exists():
-            if not directory.is_dir():
-                raise ConfigError(f"workflow output path is not a directory: {directory}")
-            entries = tuple(directory.iterdir())
-            if entries and not resume:
-                raise ConfigError(
-                    "workflow output directory already contains evidence; choose a new "
-                    f"directory instead of overwriting {directory}"
-                )
-        else:
-            directory.mkdir(parents=True)
-            entries = ()
-        marker = directory / self._MARKER
-        if not resume:
-            try:
-                with marker.open("x", encoding="utf-8") as handle:
-                    handle.write("1\n")
-                    handle.flush()
-                    os.fsync(handle.fileno())
-            except FileExistsError as exc:
-                raise ConfigError(
-                    f"workflow output directory was claimed concurrently: {directory}"
-                ) from exc
-        elif not marker.exists():
-            with marker.open("x", encoding="utf-8") as handle:
-                handle.write("1\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-        self.directory = directory
-        self._sequence = max(
-            (
-                number
-                for path in entries
-                if (number := self._checkpoint_number(path.name)) is not None
-            ),
-            default=0,
-        )
-
-    def record(self, step: StepResult) -> None:
-        if not isinstance(step, StepResult):
-            raise TypeError("step must be a StepResult")
-        agent = step.output if isinstance(step.output, AgentResult) else step.output.agent_result
-        payload = {
-            "incremental_step_schema_version": _INCREMENTAL_STEP_SCHEMA_VERSION,
-            "sequence": self._sequence + 1,
-            "step": {
-                "input_id": step.input_id,
-                "step_id": step.step_id,
-                "role": step.role,
-                "iteration": step.iteration,
-                "branch_index": step.branch_index,
-                "output": _workflow_output_record(step.output, include_payload=True),
-            },
-            "agent_trajectory": None if agent is None else _agent_trajectory_record(agent),
-        }
-        encoded = _encode_json(payload)
-        sequence = self._sequence + 1
-        path = self.directory / f"{self._PREFIX}{sequence:06d}.json"
-        temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-        try:
-            with temporary.open("x", encoding="utf-8") as handle:
-                handle.write(encoded)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, path)
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
-        self._sequence = sequence
-
-    @classmethod
-    def _checkpoint_number(cls, name: str) -> int | None:
-        if not name.startswith(cls._PREFIX) or not name.endswith(".json"):
-            return None
-        raw = name[len(cls._PREFIX) : -len(".json")]
-        return int(raw) if raw.isdigit() else None
 
 
 # ---- 1. Public input loading ----------------------------------------------
@@ -460,136 +372,20 @@ def validate_inputs(inputs: Sequence[WorkflowInput]) -> tuple[WorkflowInput, ...
 
 
 def persist_results(config: RunConfig, results: Sequence[WorkflowResult]) -> None:
-    # ``workflow_results`` is the versioned orchestration index.  It deliberately
-    # contains only output summaries and stable task-id references; complete model
-    # turns have exactly one owner in ``trajectories.jsonl`` below.
-    result_records = [_workflow_result_record(result) for result in results]
-    trajectories = [_agent_trajectory_record(result) for result in _trajectory_results(results)]
-    if config.output.format == "jsonl":
-        result_name = "workflow_results.jsonl"
-        result_payload = _encode_jsonl(result_records)
-    else:
-        result_name = "workflow_results.json"
-        result_payload = _encode_json(result_records)
-    trajectory_payload = _encode_jsonl(trajectories)
+    """Compatibility facade for the Workflow-owned persistence boundary."""
 
-    # Complete both projections and JSON encodings before the first filesystem
-    # write.  A malformed provider/Environment record therefore cannot leave a
-    # Workflow index that points at a missing trajectory file.
-    directory = config.output.directory
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / result_name).write_text(result_payload, encoding="utf-8")
-    (directory / "trajectories.jsonl").write_text(trajectory_payload, encoding="utf-8")
+    _persist_results(
+        config,
+        results,
+        result_encoder=_workflow_result_record,
+        trajectory_encoder=_agent_trajectory_record,
+    )
 
 
 def _workflow_result_record(result: WorkflowResult) -> dict[str, Any]:
-    """Project one in-process result onto the stable orchestration file shape."""
+    from alphaapollo.workflows.persistence import workflow_result_record
 
-    return {
-        "workflow_result_schema_version": _WORKFLOW_RESULT_SCHEMA_VERSION,
-        "input_id": result.input_id,
-        "workflow_name": result.workflow_name,
-        "status": result.status,
-        "selected_step_id": result.selected_step_id,
-        "selected_branch_index": result.selected_branch_index,
-        "trajectory_refs": list(result.trajectory_refs),
-        "output": (
-            None
-            if result.output is None
-            else _workflow_output_record(result.output, include_payload=True)
-        ),
-        "steps": [_step_result_record(step) for step in result.steps],
-    }
-
-
-def _step_result_record(step: StepResult) -> dict[str, Any]:
-    # StepResult is intentionally not reflected: adding an in-process field must
-    # not silently mutate the durable file format.
-    return {
-        "input_id": step.input_id,
-        "step_id": step.step_id,
-        "role": step.role,
-        "iteration": step.iteration,
-        "branch_index": step.branch_index,
-        "output": _workflow_output_record(step.output, include_payload=False),
-    }
-
-
-def _workflow_output_record(
-    output: AgentResult | VerificationResult,
-    *,
-    include_payload: bool,
-) -> dict[str, Any]:
-    if isinstance(output, AgentResult):
-        record: dict[str, Any] = {
-            "kind": "agent",
-            "task_id": output.task_id,
-            "trajectory_ref": output.task_id,
-            "termination_reason": output.termination_reason,
-        }
-        if include_payload:
-            record.update(
-                {
-                    "final_text": output.final_text,
-                    "metadata": _json_mapping(output.metadata, where="AgentResult.metadata"),
-                }
-            )
-        return record
-    agent_ref = output.agent_result.task_id if output.agent_result is not None else None
-    record = {
-        "kind": "verification",
-        "request_id": output.request_id,
-        "verdict": output.verdict,
-        "candidate_ref": output.candidate_ref,
-        "candidate_sha256": output.candidate_sha256,
-        "agent_trajectory_ref": agent_ref,
-        "trust_level": output.trust_level,
-        "false_positive_risk": output.false_positive_risk,
-        "witness": _witness_record(output.witness),
-        "certified": output.certified,
-    }
-    if include_payload:
-        record.update(
-            {
-                "candidate": output.candidate,
-                "feedback": output.feedback,
-                "details": _json_mapping(
-                    output.details,
-                    where="VerificationResult.details",
-                ),
-            }
-        )
-    return record
-
-
-def _trajectory_results(results: Sequence[WorkflowResult]) -> list[AgentResult]:
-    ordered: list[AgentResult] = []
-    seen: set[str] = set()
-    for workflow_result in results:
-        for step in workflow_result.steps:
-            agent_result: AgentResult | None
-            if isinstance(step.output, AgentResult):
-                agent_result = step.output
-            elif isinstance(step.output, VerificationResult):
-                agent_result = step.output.agent_result
-            else:  # pragma: no cover - protected by StepResult validation
-                agent_result = None
-            if agent_result is not None and agent_result.task_id not in seen:
-                seen.add(agent_result.task_id)
-                ordered.append(agent_result)
-    return ordered
-
-
-def agent_trajectory_record(result: AgentResult) -> dict[str, Any]:
-    """Return the canonical durable projection for one Agent trajectory."""
-
-    return _agent_trajectory_record(result)
-
-
-def _agent_trajectory_record(result: AgentResult) -> dict[str, Any]:
-    """Compatibility hook delegating to the Reasoning-owned projection."""
-
-    return _runtime_agent_trajectory_record(result)
+    return workflow_result_record(result)
 
 
 def _generation_response_record(response: object) -> dict[str, Any]:
@@ -602,43 +398,6 @@ def _environment_transition_record(transition: object) -> dict[str, Any]:
     """Compatibility hook for the Reasoning-owned transition projection."""
 
     return _runtime_environment_transition_record(transition)
-
-
-def _witness_record(witness: object | None) -> Any:
-    if witness is None or isinstance(witness, (str, int, float, bool, Mapping, list, tuple)):
-        return _json_value(witness)
-    reference = getattr(witness, "reference", witness)
-    reference_fields = {
-        name: _json_value(getattr(reference, name, None))
-        for name in (
-            "id",
-            "location",
-            "version",
-            "hash",
-            "type",
-            "created_by",
-            "contamination_flags",
-        )
-    }
-    if reference_fields["id"] is None:
-        raise TypeError(f"cannot persist witness of type {type(witness).__name__}")
-    return {
-        "request_sha256": _json_value(getattr(witness, "request_sha256", None)),
-        "checker_id": _json_value(getattr(witness, "checker_id", None)),
-        "checker_version": _json_value(getattr(witness, "checker_version", None)),
-        "reference": reference_fields,
-    }
-
-
-def _encode_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-
-
-def _encode_jsonl(values: Sequence[object]) -> str:
-    lines = [
-        json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False) for value in values
-    ]
-    return "\n".join(lines) + ("\n" if lines else "")
 
 
 # ---- 3. Cells and private-gold binding ------------------------------------
