@@ -155,9 +155,7 @@ def _trajectory_results(results: Sequence[WorkflowResult]) -> list[AgentResult]:
     for workflow_result in results:
         for step in workflow_result.steps:
             agent_result = (
-                step.output
-                if isinstance(step.output, AgentResult)
-                else step.output.agent_result
+                step.output if isinstance(step.output, AgentResult) else step.output.agent_result
             )
             if agent_result is not None and agent_result.task_id not in seen:
                 seen.add(agent_result.task_id)

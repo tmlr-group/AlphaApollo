@@ -27,9 +27,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, TypeAlias
 
-TRANSITION_CONDITIONS = frozenset(
-    {"always", "passed", "failed", "inconclusive", "not_passed"}
-)
+TRANSITION_CONDITIONS = frozenset({"always", "passed", "failed", "inconclusive", "not_passed"})
 MAX_SEMANTIC_ROUTE_STATES = 100_000
 
 ErrorType: TypeAlias = type[Exception]
@@ -97,13 +95,9 @@ def validate_workflow_graph(
     outgoing: dict[str, list[tuple[int, Any]]] = {step_id: [] for step_id in steps}
     for index, transition in enumerate(transitions):
         if transition.source not in steps:
-            raise error_type(
-                f"transition {index} references unknown source {transition.source!r}"
-            )
+            raise error_type(f"transition {index} references unknown source {transition.source!r}")
         if transition.target is not None and transition.target not in steps:
-            raise error_type(
-                f"transition {index} references unknown target {transition.target!r}"
-            )
+            raise error_type(f"transition {index} references unknown target {transition.target!r}")
         source_step = steps[transition.source]
         if transition.condition != "always" and source_step.kind != "verifier":
             raise error_type(
@@ -144,9 +138,7 @@ def _validate_ordered_routes(
     permanently_covered: set[str] = set()
     for index, transition in indexed:
         matched = {
-            outcome
-            for outcome in outcomes
-            if condition_matches(transition.condition, outcome)
+            outcome for outcome in outcomes if condition_matches(transition.condition, outcome)
         }
         if matched <= permanently_covered:
             raise error_type(
@@ -221,8 +213,7 @@ def _validate_total_routing(
     outcomes = ("pass", "fail", "inconclusive") if step.kind == "verifier" else ("agent",)
     for outcome in outcomes:
         covered = any(
-            transition.max_iterations is None
-            and condition_matches(transition.condition, outcome)
+            transition.max_iterations is None and condition_matches(transition.condition, outcome)
             for _, transition in indexed
         )
         if not covered:

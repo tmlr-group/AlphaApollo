@@ -185,10 +185,9 @@ python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,code
 
 ## Workflow metadata and resource ownership
 
-Workflow metadata has two owners. The caller owns descriptive input metadata;
-the Workflow executor and verifier own execution identity fields. System-owned
-fields are written after caller metadata and therefore win on conflicts rather
-than being silently accepted from the input:
+The executor and agent-backed verifier write execution identity fields after
+copying the caller's metadata, so their identity values take precedence.
+Runtime controls have field-specific rules.
 
 | Key | Owner | Values and consumer |
 | --- | --- | --- |
@@ -196,7 +195,9 @@ than being silently accepted from the input:
 | `role` | Workflow executor or `AgentVerifier` | The configured role ID for the current step. It is configurable and may be renamed; it is not the resource name. |
 | `workflow_input_id`, `workflow_name`, `workflow_step_id`, `branch_index`, `iteration` | Workflow executor | Stable invocation coordinates used by trajectory, memory, and persistence consumers. |
 | `verification_request_id` | `AgentVerifier` | The verification request identity used to correlate the verifier task and result. |
-| `environment_config`, `environment_user_prompt`, `agent_memory_context` | Workflow/runtime boundary | Runtime and Environment lifecycle controls. `environment_user_prompt` and `agent_memory_context` are consumed before the Environment receives its public metadata. |
+| `environment_config` | Environment lifecycle | Reads the supplied mapping (default `{}`) when building the environment context. |
+| `environment_user_prompt` | Workflow executor | Supplies the rendered prompt before memory context is appended. The lifecycle uses it as the environment prompt. |
+| `agent_memory_context` | Workflow memory and runtime | When workflow memory renders nonempty context, the executor replaces any caller value. Otherwise the caller value survives. When the environment supplies an initial observation, the runtime appends nonblank context to the first model message. The lifecycle removes this key from the environment's public metadata. |
 
 Caller and memory metadata may add descriptive keys, but they cannot replace
 executor-owned coordinates. Memory metadata that collides with executor fields
