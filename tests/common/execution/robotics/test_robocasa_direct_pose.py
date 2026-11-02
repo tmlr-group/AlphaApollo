@@ -248,6 +248,42 @@ def test_native_capabilities_match_robocasa_adapter_but_refuse_libero_primitives
         backend.action_capabilities()
 
 
+def test_closed_loop_move_uses_mobile_semantic_mapping_without_moving_base(mobile_episode):
+    from alphaapollo.common.execution.tools.robotics import (
+        RoboticsToolExecutor,
+        build_robotics_tool_executors,
+    )
+
+    env, _, episode = mobile_episode
+    executor = RoboticsToolExecutor(
+        build_robotics_tool_executors(episode=episode, tool_ids=("move_to",)),
+        enforce_action_capabilities=True,
+    )
+    response = executor.execute(
+        ToolRequest(
+            call_id="servo",
+            tool_id="move_to",
+            arguments={
+                "x": 0.03,
+                "y": 0.1,
+                "z": 0.2,
+                "max_steps": 3,
+                "hold_gripper_closed": True,
+            },
+        ),
+        ExecutionContext(session_id="servo"),
+    )
+    payload = json.loads(response.stdout)
+    assert response.exit_code == 0, payload
+    assert env.actions
+    assert payload["simulator_steps_executed"] == len(env.actions)
+    for action in env.actions:
+        np.testing.assert_array_equal(action[:4], np.zeros(4))
+        assert action[10] == 1  # gripper remains closed
+        assert action[-1] == -1  # arm-only controller mode
+    assert episode.gripper_command() is True
+
+
 def test_mobile_composite_maps_named_arm_and_holds_base_on_simulator_thread(mobile_episode):
     env, _, episode = mobile_episode
     result = DirectPoseTool(episode).execute(

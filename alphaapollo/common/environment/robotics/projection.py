@@ -425,6 +425,13 @@ _PERCEPTION_ITEM_FIELDS = frozenset(
 _CAMERA_FIELDS = frozenset({"width", "height", "intrinsics", "extrinsics"})
 _PRIMITIVE_RESULT_FIELDS = frozenset(
     {
+        "stop_reason",
+        "episode_steps_used",
+        "error_unit",
+        "position_error_m",
+        "orientation_error_rad",
+        "position_hold_satisfied",
+        "max_position_drift_m",
         "primitive",
         "reached",
         "error",

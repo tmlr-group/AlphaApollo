@@ -45,14 +45,14 @@ Semantic actions use versioned tokens. `control_arm` currently requires
 meaning of the `eef_pose` arguments without assuming a native action width.
 
 The matcher compares every declared field. A seven-channel vector in a robot
-base frame therefore cannot satisfy the primitive tools' seven-channel
-world-frame requirement.
+base frame therefore cannot satisfy the primitive tools' legacy seven-channel
+world-frame requirement; it must use a supported semantic pose path instead.
 
 ## Current requirement matrix
 
 | Consumer | Native layout requirement | Semantic requirement | Result when unknown |
 | --- | --- | --- | --- |
-| `set_gripper`, `retreat`, `move_to`, `rotate_wrist` | One primary robot and EEF; continuous 7-D OSC pose delta; world-frame normalized XYZ and axis-angle delta; close-positive normalized gripper | None | Reject before handler |
+| `set_gripper`, `retreat`, `move_to`, `rotate_wrist` | Legacy fallback: single-arm, continuous 7-D OSC delta; world-frame normalized XYZ/axis-angle and close-positive gripper | Preferred: world-meter absolute pose, XYZW quaternion, boolean closed gripper | Reject before handler if neither path matches |
 | `vla_act` | The layout semantics declared by its provider/adapter | None | Reject when the adapter or robot declaration is absent |
 | Reviewed `vla_act` | The VLA adapter layout | None | Same as `vla_act` |
 | Ordinary `control_arm` | None | World-meter absolute pose, XYZW quaternion, boolean closed gripper | Reject before handler |
@@ -69,6 +69,57 @@ These declarations describe adapter output requirements. A combination becomes
 executable only after A publishes matching reset-scoped robot facts and C runs
 the preflight. This document does not claim that a declaration alone verifies a
 live controller.
+
+## Bounded manipulation tools
+
+`PrimitiveTools` selects the semantic pose path from the reset-scoped capabilities
+at execution time. Construction remains valid before reset. The capability gate
+uses the same resolver as execution; the legacy `PRIMITIVE_ACTION_REQUIREMENTS`
+constant continues to describe only the seven-channel fallback. This lets
+RoboCasa use the existing mobile-controller pose mapping, which keeps base and
+torso commands zero and selects arm mode, instead of reinterpreting LIBERO vectors.
+
+`move_to` and `retreat` close on position while correcting full orientation drift.
+`rotate_wrist` composes the relative world-z rotation with the starting quaternion
+and corrects XYZ drift. Semantic steps target at most 0.03 m and 0.125 rad from the
+latest pose. These are local feedback controllers, **not collision avoidance**.
+Named-arm robots must use explicit `control_arm` targets instead.
+
+Movement now preserves the last validated single-arm gripper command by default.
+`BackendRobotEpisode` retains the last successful action across all producers,
+including VLA, `control_arm`, `control_body`, and primitives. It decodes only
+declared gripper representations. Unknown actions, neutral commands, and a fresh
+episode provide no known grip intent: the model must supply
+`hold_gripper_closed: true/false` or run `set_gripper` first. Measured finger width
+is never treated as evidence of an intended open/close command or a successful
+grasp. Custom episode implementations without this optional accessor must also
+receive explicit grip arguments. Existing explicit booleans keep their meaning;
+omission intentionally no longer means open.
+
+All actions retain native-step accounting and the caller's deadline. A dispatched
+action is allowed to return before checking the deadline; loss of its response
+still reports uncertain progress. `retreat` now exposes `max_steps` (default 60,
+maximum 200), rather than silently selecting a short distance-derived budget.
+Movement stops after 20 native steps without at least 0.05 improvement in the
+maximum tolerance-normalized position/orientation error. This conservative stall
+heuristic may stop slow contact motion; the caller can inspect and select another
+target instead of silently spending its entire budget.
+
+The model-visible result includes `stop_reason` (`target_reached`, `stalled`,
+`step_limit`, `timeout`, `episode_terminal`, or `command_completed` for gripper
+duration), `simulator_steps_executed`, and cumulative `episode_steps_used`.
+`reached` for movement requires both final position and orientation tolerances.
+`error` retains its scalar role with an explicit `error_unit`; separate
+`position_error_m` and `orientation_error_rad` expose both constraints.
+For rotation, `max_position_drift_m` measures the whole call and
+`position_hold_satisfied` checks that maximum, so recovery does not conceal a
+transient hold violation. Gripper `reached` means its requested duration ran,
+not verified grasp success. No internal task-progress oracle is exposed.
+
+Regression coverage uses deterministic disturbed/blocked controllers, episode
+handoffs, capability enforcement, model-result projection, and the pinned
+RoboCasa adapter with a constructed native controller. It does not establish
+physical simulator success rates or obstacle safety.
 
 ## Stable refusal codes
 

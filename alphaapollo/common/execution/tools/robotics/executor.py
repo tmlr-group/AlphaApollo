@@ -175,6 +175,8 @@ class RoboticsToolExecutor:
             ) as check:
                 try:
                     capabilities = read_robot_action_capabilities(self._episode)
+                    if isinstance(executor, PrimitiveTools):
+                        requirements = executor.action_requirements(capabilities)
                     require_action_capabilities(requirements, capabilities)
                 except Exception as exc:  # noqa: BLE001 - refusal must not enter a handler
                     error = (
