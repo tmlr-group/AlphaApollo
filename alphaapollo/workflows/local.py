@@ -29,8 +29,10 @@ def validate_local_workflow(config, input_count=None):
         return
     runtime, backend = selected
     profile = backend["local_profile"]
-    tool_mode = profile.get("mode") in {"read_only_tools", "scoped_tools"}
-    environment = "local_scoped" if profile.get("mode") == "scoped_tools" else "local_readonly"
+    tool_mode = profile.get("mode") in {"read_only_tools", "scoped_tools", "approved_python"}
+    environment = {"scoped_tools": "local_scoped", "approved_python": "local_python"}.get(
+        profile.get("mode"), "local_readonly"
+    )
     workflow = config.workflow
     if (
         len(config.runtimes) != 1
@@ -63,6 +65,10 @@ def validate_local_workflow(config, input_count=None):
 
         grants = set(role.tools) | set(runtime.get("tools", ()))
         allowed = SCOPED_TOOL_IDS if environment == "local_scoped" else READ_ONLY_TOOL_IDS
+        if environment == "local_python":
+            from alphaapollo.common.execution.tools.approved_python import PYTHON_TOOL_IDS
+
+            allowed = PYTHON_TOOL_IDS
         if not grants or grants - set(allowed):
             raise ConfigError("local read-only profile requires registered read-only tools")
         if backend.get("max_concurrency", 1) != 1 or not 2 <= runtime.get("max_turns", 1) <= 4:
@@ -87,7 +93,7 @@ def local_run_record(config):
     # Configuration identity covers the full recipe; inspectable settings do
     # not reproduce user prompts, dataset contents or arbitrary metadata.
     raw = {key: raw[key] for key in ("runtimes", "execution")}
-    if config.environment.type in {"local_readonly", "local_scoped"}:
+    if config.environment.type in {"local_readonly", "local_scoped", "local_python"}:
         raw["workspace"] = {
             "files": dict(config.environment.options["files"]),
             "mode": "approved_numeric_config"
@@ -95,6 +101,11 @@ def local_run_record(config):
             else "verified_read_only_snapshot",
             "max_tool_calls": config.environment.options.get("max_tool_calls", 3),
         }
+        if config.environment.type == "local_python":
+            raw["workspace"].update(
+                mode="approved_python_container",
+                python_image=config.environment.options["python_image"],
+            )
     for runtime in raw["runtimes"].values():
         backend = runtime["options"]["backend"]["options"]
         backend.pop("api_key", None)

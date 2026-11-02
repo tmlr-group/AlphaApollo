@@ -342,6 +342,7 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> _Resolved
             if options.get("tools") and profile.get("mode") not in {
                 "read_only_tools",
                 "scoped_tools",
+                "approved_python",
             }:
                 raise ValueError("local profile does not support tools")
         except ValueError as exc:

@@ -274,7 +274,8 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             from alphaapollo.common.generation.local import LocalModelMismatch, LocalModelUnknown
 
             if not response.content.strip() and not (
-                self._local_profile.get("mode") in {"read_only_tools", "scoped_tools"}
+                self._local_profile.get("mode")
+                in {"read_only_tools", "scoped_tools", "approved_python"}
                 and response.tool_calls
             ):
                 raise GenerationError("local model returned no usable text")
@@ -325,7 +326,7 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         kwargs.update(request.provider_options)
         if (
             self._local_profile
-            and self._local_profile.get("mode") == "scoped_tools"
+            and self._local_profile.get("mode") in {"scoped_tools", "approved_python"}
             and request.tools
         ):
             # The selected runtime admits one tool per turn. llama.cpp supports

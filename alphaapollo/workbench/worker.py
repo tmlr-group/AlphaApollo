@@ -61,6 +61,15 @@ def main():
 
             if conversation["binding"] != binding(request["recipe"], ""):
                 raise ValueError("Conversation identity changed after admission")
+            if conversation.get("python_transition"):
+                from .capabilities import validate_transition
+
+                validate_transition(
+                    folder.parent,
+                    conversation["python_transition"],
+                    conversation["source"],
+                    request["recipe"],
+                )
             if conversation.get("context"):
                 from .context import ContextGuard, validate_snapshot
 
@@ -68,7 +77,10 @@ def main():
                 control.context = ContextGuard(folder, conversation["context"], backend)
             elif conversation["source"]:
                 control.history = validate_history(
-                    folder.parent, conversation["source"], request["recipe"]
+                    folder.parent,
+                    conversation["source"],
+                    request["recipe"],
+                    conversation.get("python_transition"),
                 )
             control.answer_from_history = conversation["mode"] == "answer"
             if not control.context:

@@ -297,6 +297,10 @@ explicit, rejects drift and tools, and never claims recovery of arbitrary
 uncertain effects. Confirmed writes are retained without replay and uncertain
 writes remain blocked in deterministic restart tests.
 
+For explicitly approved Python programs in disposable containers, see
+[Python execution in chat](approved-python-chat.md). This is a separate opt-in
+capability and does not broaden the scoped-edit profile's filesystem access.
+
 Memory entries are opt-in user-approved claims, not tool authority. Exclusion
 prevents fresh retrieval but cannot erase facts already quoted in historical
 messages. Missing usage remains unknown; preflight counts remain separate from

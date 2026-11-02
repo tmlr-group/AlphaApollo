@@ -38,6 +38,8 @@ LINT_PATHS = [
     "alphaapollo/common/generation",
     "alphaapollo/common/execution/tools/readonly.py",
     "alphaapollo/common/execution/tools/scoped.py",
+    "alphaapollo/common/execution/tools/approved_python.py",
+    "alphaapollo/common/execution/sandbox/approved_python.py",
     "alphaapollo/common/execution/control.py",
     "alphaapollo/common/execution/process_group.py",
     "alphaapollo/common/execution/sandbox/_podman/runner.py",

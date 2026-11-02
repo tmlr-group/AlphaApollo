@@ -47,7 +47,7 @@ def validate_profile(profile: Mapping) -> None:
         )
     if profile.keys() - required - _EPHEMERAL - {"mode"}:
         raise ValueError("unsupported local_profile options")
-    if profile.get("mode") not in {None, "read_only_tools", "scoped_tools"}:
+    if profile.get("mode") not in {None, "read_only_tools", "scoped_tools", "approved_python"}:
         raise ValueError("unsupported local profile mode")
     if profile["backend"] != "llama.cpp":
         raise ValueError("local_profile currently supports llama.cpp only")
@@ -70,7 +70,11 @@ def validate_profile(profile: Mapping) -> None:
     if not isinstance(limits, Mapping) or set(limits) != set(LIMIT_CEILINGS):
         raise ValueError(f"local_profile.limits must contain {sorted(LIMIT_CEILINGS)}")
     for name, maximum in LIMIT_CEILINGS.items():
-        if name == "turns" and profile.get("mode") in {"read_only_tools", "scoped_tools"}:
+        if name == "turns" and profile.get("mode") in {
+            "read_only_tools",
+            "scoped_tools",
+            "approved_python",
+        }:
             maximum = 4
         bounded(limits[name], maximum, f"limits.{name}")
     if limits["output_tokens"] >= profile["context_tokens"]:
@@ -129,13 +133,21 @@ def validate_batch(profile: Mapping, requests: Sequence) -> None:
     bounded(len(requests), profile["limits"]["inputs"], "batch inputs")
     for request in requests:
         validate_request(profile, request.model, request.sampling, request.provider_options)
-        if request.tools and profile.get("mode") not in {"read_only_tools", "scoped_tools"}:
+        if request.tools and profile.get("mode") not in {
+            "read_only_tools",
+            "scoped_tools",
+            "approved_python",
+        }:
             raise ValueError("local development profile does not support tools")
-        if profile.get("mode") in {"read_only_tools", "scoped_tools"}:
+        if profile.get("mode") in {"read_only_tools", "scoped_tools", "approved_python"}:
             from alphaapollo.common.execution.tools.readonly import READ_ONLY_TOOL_IDS
             from alphaapollo.common.execution.tools.scoped import SCOPED_TOOL_IDS
 
             allowed = SCOPED_TOOL_IDS if profile["mode"] == "scoped_tools" else READ_ONLY_TOOL_IDS
+            if profile["mode"] == "approved_python":
+                from alphaapollo.common.execution.tools.approved_python import PYTHON_TOOL_IDS
+
+                allowed = PYTHON_TOOL_IDS
 
             if any(t.get("function", {}).get("name") not in allowed for t in request.tools):
                 raise ValueError("local read-only profile received an unauthorized tool schema")

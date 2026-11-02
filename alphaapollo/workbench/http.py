@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .projection import artifact_projection, context_projection
+from .recovery import supports_conversation
 from .service import RequestError, elapsed
 from .storage import read_bytes, read_json
 
@@ -19,6 +20,9 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
+    "/apollo.png": ("apollo.png", "image/png"),
+    "/diana.png": ("diana.png", "image/png"),
+    "/hebe.png": ("hebe.png", "image/png"),
 }
 
 
@@ -223,8 +227,19 @@ class Handler(BaseHTTPRequestHandler):
                     "projects": list(service.projects.values()),
                     "profiles": [
                         {
-                            k: p[k]
-                            for k in ("id", "project_id", "name", "settings", "device_observation")
+                            **{
+                                k: p[k]
+                                for k in (
+                                    "id",
+                                    "project_id",
+                                    "name",
+                                    "settings",
+                                    "device_observation",
+                                )
+                            },
+                            "conversation_supported": supports_conversation(p["recipe"]),
+                            "python_profile_id": p.get("python_profile_id"),
+                            "python_enabled": p["recipe"]["environment"]["type"] == "local_python",
                         }
                         for p in service.profiles.values()
                     ],

@@ -1,7 +1,7 @@
 """Conversation indexes over canonical runs; pending input never dispatches on read.
 
-The only supported branch boundary is a completed read-only answer. Branches
-share the registered filesystem and revalidate its manifest before every run.
+Branches reuse completed answers with settled read-only or approved Python
+evidence. They share the registered filesystem and revalidate its manifest.
 """
 
 import copy
@@ -14,7 +14,7 @@ from alphaapollo.workflows.config import config_digest, parse_run_config
 from .context import DEFAULTS, settings, snapshot
 from .notes import ProjectNotes
 from .projection import context_projection
-from .recovery import binding, digest, supports_boundary
+from .recovery import binding, digest, supports_conversation
 from .service import ACTIVE, ID, RequestError, now
 from .storage import atomic_json, read_json, read_records
 
@@ -51,9 +51,11 @@ def completed_history(folder):
             or transition["response_format_valid"] is not True
             or transition["env_action_valid"] is not True
             or result["termination_reason"] != "final"
-            or any((folder / "operations").glob("*.json"))
         ):
             raise ValueError("Boundary is incomplete or requires operation reconciliation.")
+        from .python_evidence import validate_operations
+
+        validate_operations(folder, result, stored["recipe"])
         messages = request["messages"] + [_generation_response_message(SimpleNamespace(**response))]
         if not messages or any(
             not isinstance(m, dict) or m.get("role") not in {"system", "user", "assistant", "tool"}
@@ -67,11 +69,27 @@ def completed_history(folder):
         ) from exc
 
 
-def validate_history(state, source, recipe):
+def validate_history(state, source, recipe, transition=None):
     record = completed_history(state / source["task_id"])
     old = read_json(state / source["task_id"], "request.json")
     if record["sha256"] != source["sha256"]:
         raise ValueError("Committed history changed; follow-up refused.")
+    if transition is not None:
+        from .capabilities import validate_transition
+
+        validate_transition(state, transition, source, recipe)
+        # This explicit permission transition replaces only the system policy.
+        # Prior user/tool/assistant evidence is copied, never executed again.
+        messages = record["messages"]
+        if not messages or messages[0] != {
+            "role": "system",
+            "content": old["recipe"]["workflow"]["roles"][0]["system_prompt"],
+        }:
+            raise ValueError("Historical system policy does not match its recorded recipe.")
+        return [
+            {"role": "system", "content": recipe["workflow"]["roles"][0]["system_prompt"]},
+            *messages[1:],
+        ]
     if old.get("conversation", {}).get("binding") != binding(recipe, ""):
         raise ValueError(
             "Application, profile, model or workspace changed; start a new conversation."
@@ -141,10 +159,10 @@ class Conversations:
 
     def profile(self, record):
         profile = self.service.profiles.get((record["project_id"], record["profile_id"]))
-        if not profile or not supports_boundary(profile["recipe"]):
+        if not profile or not supports_conversation(profile["recipe"]):
             raise RequestError(
                 "conversation_profile",
-                "Conversations require the registered single-solver read-only profile.",
+                "Conversations require a registered single-solver read or approved Python profile.",
             )
         return profile["recipe"]
 
@@ -215,8 +233,11 @@ class Conversations:
                     record = self.read(path.stem)
                     values.append(
                         {
-                            k: record[k]
-                            for k in ("id", "title", "project_id", "profile_id", "parent")
+                            **{
+                                k: record[k]
+                                for k in ("id", "title", "project_id", "profile_id", "parent")
+                            },
+                            "created_at": record.get("created_at"),
                         }
                     )
                 except RequestError as exc:
@@ -310,6 +331,8 @@ class Conversations:
                     raise RequestError("context_invalid", str(exc), 409) from exc
             elif action == "branch" and set(body) == {"id", "task_id", "title"}:
                 return self.branch(record, body)
+            elif action == "enable-python" and set(body) == {"profile_id", "head"}:
+                return self.enable_python(record, body)
             elif action == "input" and set(body) == {"id", "prompt", "mode", "head"}:
                 self.queue(record, body)
             elif action in {"remove", "apply"} and set(body) == {"id"}:
@@ -487,6 +510,25 @@ class Conversations:
             inputs=[],
             context=copy.deepcopy(self.context_settings(record)),
         )
+        if self.profile(record)["environment"]["type"] == "local_python":
+            source = {k: boundary[k] for k in ("task_id", "sha256")}
+            stored = read_json(self.service.state / source["task_id"], "request.json")
+            if stored["recipe"]["environment"]["type"] == "local_readonly":
+                from .capabilities import make_transition
+
+                try:
+                    if record.get("python_transition", {}).get("to_binding") != binding(
+                        self.profile(record), ""
+                    ):
+                        raise ValueError(
+                            "Python capability identity changed; "
+                            "branching cannot authorize migration."
+                        )
+                    child["python_transition"] = make_transition(
+                        self.service.state, source, self.profile(record)
+                    )
+                except (ValueError, OSError) as exc:
+                    raise RequestError("branch_boundary", str(exc), 409) from exc
         self.save(child)
         return self.view(child)
 
@@ -514,7 +556,9 @@ class Conversations:
                 + prompt
             )
         if head:
-            if any((self.service.state / head / "operations").glob("*.json")):
+            if self.service.jobs[head]["status"] != "completed" and any(
+                (self.service.state / head / "operations").glob("*.json")
+            ):
                 raise RequestError(
                     "reconciliation_required",
                     "Operation receipts forbid reusing this attempt.",
@@ -543,9 +587,14 @@ class Conversations:
                     source = {k: history[k] for k in ("task_id", "sha256")}
                     if item.get("source") is not None and item["source"] != source:
                         raise ValueError("Applied history boundary changed; reuse refused.")
-                    validate_history(self.service.state, source, self.profile(record))
+                    transition = record.get("python_transition")
+                    if transition and transition["source"] != source:
+                        transition = None
+                    validated = validate_history(
+                        self.service.state, source, self.profile(record), transition
+                    )
                     if not self.context_settings(record)["enabled"]:
-                        bound_history(history["messages"], prompt)
+                        bound_history(validated, prompt)
                 except (ValueError, OSError) as exc:
                     raise RequestError("history_refused", str(exc), 409) from exc
         try:
@@ -565,6 +614,8 @@ class Conversations:
             if item["mode"] == "answer"
             else None,
         }
+        if source and record.get("python_transition", {}).get("source") == source:
+            ancestry["python_transition"] = record["python_transition"]
         configured = self.context_settings(record)
         if configured["enabled"]:
             try:
@@ -591,4 +642,48 @@ class Conversations:
             },
             ancestry=ancestry,
         )
+        return self.view(record)
+
+    def enable_python(self, record, body):
+        """Enabling exposes a tool; it never authorizes or dispatches a program."""
+        from .capabilities import make_transition, normalized, python_recipe
+
+        ids = self.tasks(record)
+        head = ids[-1] if ids else None
+        if body["head"] != head or any(self.service.jobs[t]["status"] in ACTIVE for t in ids):
+            raise RequestError(
+                "capability_boundary",
+                "Wait for completion and review the latest chat before enabling Python.",
+                409,
+            )
+        if any(i["state"] == "queued" for i in self.view(record)["inputs"]):
+            raise RequestError(
+                "capability_pending",
+                "Remove or send the pending message before changing capabilities.",
+                409,
+            )
+        if record["profile_id"] == body["profile_id"] and record.get("python_enabled_at"):
+            return self.view(record)
+        original = self.service.profiles[(record["project_id"], record["profile_id"])]
+        if original.get("python_profile_id") != body["profile_id"]:
+            raise RequestError(
+                "capability_profile", "Choose this chat's registered Python capability."
+            )
+        target = self.service.profiles[(record["project_id"], body["profile_id"])]["recipe"]
+        try:
+            if normalized(
+                python_recipe(original["recipe"], target["environment"]["options"]["python_image"])
+            ) != normalized(target):
+                raise ValueError(
+                    "Registered Python capability differs from this chat configuration."
+                )
+            if head:
+                boundary = completed_history(self.service.state / head)
+                source = {k: boundary[k] for k in ("task_id", "sha256")}
+                record["python_transition"] = make_transition(self.service.state, source, target)
+            record["profile_id"] = body["profile_id"]
+            record["python_enabled_at"] = now()
+        except (ValueError, OSError, KeyError) as exc:
+            raise RequestError("capability_refused", str(exc), 409) from exc
+        self.save(record)
         return self.view(record)

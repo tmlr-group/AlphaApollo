@@ -122,6 +122,38 @@ class TaskService:
                             ("device", "offloaded_layers", "source"),
                         ),
                     }
+                    if profile.get("python") is not None:
+                        from .capabilities import python_recipe
+
+                        capability = profile["python"]
+                        if not isinstance(capability, dict) or set(capability) != {
+                            "profile_id",
+                            "image",
+                        }:
+                            raise ValueError(
+                                "python capability requires profile_id and immutable image"
+                            )
+                        code_id = capability["profile_id"]
+                        code_key = (pid, code_id)
+                        if (
+                            not isinstance(code_id, str)
+                            or not ID.fullmatch(code_id)
+                            or code_key in self.profiles
+                        ):
+                            raise ValueError("Python profile identifier must be unique and safe")
+                        code_recipe = python_recipe(recipe, capability["image"])
+                        code_config = parse_run_config(code_recipe)
+                        validate_composition_config(code_config)
+                        validate_local_workflow(code_config, 1)
+                        self.profiles[key]["python_profile_id"] = code_id
+                        self.profiles[code_key] = {
+                            **self.profiles[key],
+                            "id": code_id,
+                            "name": "Python · approval for each program",
+                            "recipe": code_recipe,
+                            "settings": settings(code_recipe),
+                            "python_profile_id": None,
+                        }
                 for history in project.get("runs", []):
                     hid = "history-" + pid + "-" + history["id"]
                     if not ID.fullmatch(hid) or hid in self.histories:

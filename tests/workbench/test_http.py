@@ -1,3 +1,4 @@
+import copy
 import json
 from http.client import HTTPConnection
 from http.cookiejar import CookieJar
@@ -9,6 +10,9 @@ import pytest
 
 from alphaapollo.workbench.http import WorkbenchServer
 from alphaapollo.workbench.service import TaskService
+from alphaapollo.workflows.config import compose_config_mapping
+
+from .conftest import ROOT
 
 
 def request(server, path, *, method="GET", body=None, headers=None):
@@ -32,6 +36,65 @@ def test_session_assets_inventory_and_projection(server):
     status, _, body = request(server, "/api/v1/tasks/history-local-prior")
     assert status == 200 and b"CANARY" not in body
     assert json.loads(body)["task"]["status"] == "completed"
+    for name in ("apollo", "diana", "hebe"):
+        status, headers, content = request(server, f"/{name}.png")
+        assert status == 200 and headers["Content-Type"] == "image/png"
+        assert content.startswith(b"\x89PNG\r\n\x1a\n")
+        assert content == (ROOT / f"alphaapollo/workbench/web/{name}.png").read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("readonly", True),
+        ("scoped", False),
+        ("one_turn", False),
+        ("template", False),
+        ("multiple_steps", False),
+    ],
+)
+def test_chat_capability_matches_actual_creation_boundary(server, case, expected):
+    raw = compose_config_mapping(ROOT / "examples/local_inference/readonly_stream.yaml")
+    if case == "scoped":
+        raw["environment"]["type"] = "local_scoped"
+    elif case == "one_turn":
+        raw["runtimes"]["solver"]["options"]["max_turns"] = 1
+    elif case == "template":
+        raw["workflow"]["steps"][0]["input_template"] = "{input}"
+    elif case == "multiple_steps":
+        step = copy.deepcopy(raw["workflow"]["steps"][0])
+        step["id"] = "second"
+        raw["workflow"]["steps"].append(step)
+    server.service.profiles[("local", "read")] = {
+        "id": "read",
+        "project_id": "local",
+        "name": "Boundary fixture",
+        "recipe": raw,
+        "settings": {"client": {}},
+        "device_observation": None,
+        "conversation_supported": not expected,
+    }
+    status, _, body = request(server, "/api/v1/bootstrap")
+    profile = json.loads(body)["profiles"][0]
+    assert status == 200 and profile["conversation_supported"] is expected
+    assert "recipe" not in profile
+    status, _, body = request(
+        server,
+        "/api/v1/conversations",
+        method="POST",
+        body=json.dumps(
+            {"id": "boundary", "title": "Boundary", "project_id": "local", "profile_id": "read"}
+        ),
+        headers={
+            "Origin": server.origin,
+            "X-Alpha-Request": "1",
+            "Content-Type": "application/json",
+        },
+    )
+    assert status == (200 if expected else 400)
+    if not expected:
+        assert json.loads(body)["error"]["code"] == "conversation_profile"
+    assert not server.service.jobs and server.service.worker is None
 
 
 def test_shared_cookie_jar_keeps_two_workbench_sessions_authenticated(server, registry, tmp_path):

@@ -19,8 +19,25 @@ const check = spawnSync(
 );
 if (check.status) process.exit(check.status);
 const hash = createHash("sha256");
-for (const file of ["index.html", "app.js", "style.css"])
-  hash.update(readFileSync(new URL(file, root)));
+for (const file of [
+  "index.html",
+  "app.js",
+  "style.css",
+  "apollo.png",
+  "diana.png",
+  "hebe.png",
+]) {
+  const content = readFileSync(new URL(file, root));
+  if (
+    file.endsWith(".png") &&
+    (!content
+      .subarray(0, 8)
+      .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ||
+      !html.includes(`src="/${file}"`))
+  )
+    throw new Error(`Missing or invalid branded asset: ${file}`);
+  hash.update(content);
+}
 console.log(
   `Browser-native assets validated; no transpiler required. SHA256 ${hash.digest("hex")}`,
 );

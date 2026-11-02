@@ -69,7 +69,7 @@ def test_native_deltas_are_observed_before_generator_finishes():
     assert stream.closed
 
 
-@pytest.mark.parametrize("mode", [None, "read_only_tools", "scoped_tools"])
+@pytest.mark.parametrize("mode", [None, "read_only_tools", "scoped_tools", "approved_python"])
 def test_scoped_profile_requests_single_tool_without_changing_other_profiles(mode):
     from dataclasses import replace
 
@@ -84,10 +84,40 @@ def test_scoped_profile_requests_single_tool_without_changing_other_profiles(mod
     backend._client.chat.completions.create = create
     request = replace(request, tools=({"type": "function", "function": {"name": "read"}},))
     response = backend._one(request)
-    assert ("parallel_tool_calls" in captured) == (mode == "scoped_tools")
-    if mode == "scoped_tools":
+    assert ("parallel_tool_calls" in captured) == (mode in {"scoped_tools", "approved_python"})
+    if mode in {"scoped_tools", "approved_python"}:
         assert captured["parallel_tool_calls"] is False
         assert response.backend_metadata["parallel_tool_calls_requested"] is False
+
+
+@pytest.mark.parametrize("mode", [None, "read_only_tools", "scoped_tools", "approved_python"])
+def test_local_tool_only_response_is_usable_only_in_an_opted_in_tool_mode(mode):
+    import time
+
+    backend, request, stream = run(
+        [
+            chunk(
+                calls=[
+                    NS(
+                        index=0,
+                        id="call-1",
+                        function=NS(name="run_python", arguments='{"code":"print(1)"}'),
+                    )
+                ],
+                finish="tool_calls",
+            )
+        ],
+        [],
+    )
+    backend._local_profile = {"mode": mode, "served_model": "test"}
+    if mode is None:
+        with pytest.raises(GenerationError, match="no usable text"):
+            backend._timed_one(request, time.monotonic())
+    else:
+        response = backend._timed_one(request, time.monotonic())
+        assert response.content == "" and response.tool_calls[0].name == "run_python"
+        assert response.usage == {}
+    assert stream.closed
 
 
 def test_stop_closes_partial_stream_and_preserves_unknown_usage():

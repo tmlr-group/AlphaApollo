@@ -30,7 +30,7 @@ def main():
     )
     if direct.get("dir_info", {}).get("editable"):
         raise RuntimeError("workbench smoke refuses editable installations")
-    for name in ("index.html", "app.js", "style.css"):
+    for name, _ in http.ASSETS.values():
         if not files("alphaapollo.workbench").joinpath("web", name).read_bytes():
             raise RuntimeError("missing packaged frontend assets")
     args.output.mkdir(parents=True, exist_ok=False)
@@ -57,6 +57,14 @@ def main():
         response = client.getresponse()
         data = json.loads(response.read())
         assert response.status == 200 and data["api_version"] == 1
+        for path, (name, mime) in http.ASSETS.items():
+            client.request("GET", path)
+            response = client.getresponse()
+            assert response.status == 200
+            assert response.getheader("Content-Type").split(";")[0] == mime
+            assert (
+                response.read() == files("alphaapollo.workbench").joinpath("web", name).read_bytes()
+            )
         client.close()
         report = {
             "passed": True,

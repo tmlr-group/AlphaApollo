@@ -82,6 +82,15 @@ const context = await browser.newContext({
   ...(plan?.storage_state ? { storageState: plan.storage_state } : {}),
 });
 context.setDefaultTimeout(15000);
+// This legacy acceptance harness inspects advanced run evidence and deliberately
+// starts independent runs for recovery/permission scenarios.
+await context.addInitScript(() =>
+  document.addEventListener("DOMContentLoaded", () => {
+    document.getElementById("details-toggle").click();
+    document.getElementById("activity-details").open = true;
+    document.getElementById("chat-enabled").checked = false;
+  }),
+);
 const watchdog = setTimeout(
   () => browser.close(),
   mode === "daily" ? ((plan.duration_s || 0) + 180) * 1000 : 180000,
@@ -322,7 +331,9 @@ async function dailyJourney() {
       else await expect(page.locator("#artifact-content")).toHaveText("[]");
       await page.locator("#close-artifact").press("Enter");
     }
-    await page.locator(".task-heading").evaluate((e) => e.scrollIntoView());
+    await page
+      .locator("#task-view .assistant-label")
+      .evaluate((e) => e.scrollIntoView());
     await page.screenshot({
       path: join(destination, `${index}-desktop.png`),
       fullPage: false,
@@ -405,9 +416,7 @@ async function ordinaryJourney() {
           ];
   for (let index = 0; index < prompts.length; index++) {
     const fixtureBefore = controlMode ? await fixtureSnapshot() : null;
-    await page
-      .getByRole("button", { name: "＋ New task", exact: true })
-      .click();
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
     if (controlMode && plan.stop_profile && scenarios[index] === "stop")
       await page
         .getByLabel("Model profile", { exact: true })
@@ -422,7 +431,7 @@ async function ordinaryJourney() {
         response.request().method() === "POST" &&
         response.url().endsWith("/api/v1/tasks"),
     );
-    await page.getByRole("button", { name: "Run task" }).click();
+    await page.getByRole("button", { name: "Send message" }).click();
     const acknowledgement = await (await acknowledged).json();
     if (!acknowledgement.task) throw new Error(JSON.stringify(acknowledgement));
     const id = acknowledgement.task.id;
@@ -713,7 +722,7 @@ async function ordinaryJourney() {
     fullPage: false,
   });
   await page
-    .locator(".task-heading")
+    .locator("#task-view .assistant-label")
     .evaluate((element) => element.scrollIntoView({ block: "start" }));
   await page.screenshot({
     path: join(destination, `${mode}-narrow-task.png`),
@@ -788,13 +797,6 @@ async function conversationJourney() {
     await page.locator("#prompt").fill(prompt);
     await page.locator("#input-mode").selectOption(inputMode);
     await page.locator("#submit").click();
-    const apply = page.getByRole("button", {
-      name: "Apply pending input",
-      exact: true,
-    });
-    await expect(apply).toBeEnabled();
-    await apply.focus();
-    await apply.press("Enter");
     await expect
       .poll(async () => (await getConversation()).tasks.length)
       .toBe(before + 1);
@@ -871,12 +873,13 @@ async function conversationJourney() {
     await create("Separate fixture", plan.second_profile_id);
     const separate = await send(plan.prompt, plan.second_expected);
     expect(separate.evidence.outputs[0].text).not.toContain(plan.expected);
+    await page.locator("#queue-only").check();
     await page
       .locator("#prompt")
       .fill("Repeat only the release token from this conversation.");
     await page.locator("#submit").click();
     await expect(
-      page.getByRole("button", { name: "Apply pending input", exact: true }),
+      page.getByRole("button", { name: "Send pending message", exact: true }),
     ).toBeEnabled();
     await page.locator("#prompt").fill("Unsent draft retained across restart");
     await page.reload();
@@ -946,13 +949,6 @@ async function contextJourney() {
     await page.locator("#prompt").fill(prompt);
     await page.locator("#input-mode").selectOption(inputMode);
     await page.locator("#submit").click();
-    const apply = page.getByRole("button", {
-      name: "Apply pending input",
-      exact: true,
-    });
-    await expect(apply).toBeEnabled();
-    await apply.focus();
-    await apply.press("Enter");
     await expect.poll(async () => (await get()).tasks.length).toBe(before + 1);
     const accepted = (await get()).tasks.at(-1).id;
     await expect(page.locator("#task-id")).toHaveText(accepted);
@@ -1027,7 +1023,9 @@ async function contextJourney() {
         .evidence.outputs.map((o) => o.text)
         .join("\n"),
     ).toContain(plan.search.path);
-    await page.locator(".task-heading").evaluate((e) => e.scrollIntoView());
+    await page
+      .locator("#task-view .assistant-label")
+      .evaluate((e) => e.scrollIntoView());
     await page.screenshot({ path: join(destination, "search-desktop.png") });
     report.passed = errors.length === 0;
     return;
@@ -1253,7 +1251,9 @@ try {
       fullPage: true,
     });
     await page.setViewportSize({ width: 1024, height: 768 });
-    await page.locator(".task-heading").evaluate((e) => e.scrollIntoView());
+    await page
+      .locator("#task-view .assistant-label")
+      .evaluate((e) => e.scrollIntoView());
     await page.screenshot({
       path: join(destination, "recovery-laptop.png"),
       fullPage: true,

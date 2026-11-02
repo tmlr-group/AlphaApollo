@@ -16,6 +16,10 @@ let contextDirty = false;
 let contextSignature = "";
 let contextRevision = 0;
 let navigationRevision = 0;
+let draftRevision = 0;
+let conversationList = [];
+const taskView = $("task-view");
+let transcriptSignature = "";
 const draftKey = (id) => `alpha-draft:${id || "independent"}`;
 function saveDraft() {
   localStorage.setItem(draftKey(conversationId), $("prompt").value);
@@ -23,15 +27,58 @@ function saveDraft() {
 function inputMode() {
   if (!conversationId) $("input-mode").value = "new";
   else if ($("input-mode").value === "new") $("input-mode").value = "followup";
-  set("composer-title", conversationId ? "Conversation input" : "Start a task");
+  set("composer-title", "Message Apollo");
   set(
     "input-mode-note",
     conversationId
-      ? "Input belongs to the selected conversation. Queue it, then explicitly Apply after the worker settles. Drafts are saved in this browser."
-      : "A new task is independent. Closing this page leaves accepted work running.",
+      ? "Continue this chat. History is included within the profile’s context limits."
+      : selected
+        ? "This is an independent run. Choose New chat to start a conversation; this run is not included."
+        : supportsChat()
+          ? ""
+          : "Independent execution · this profile does not carry chat history.",
   );
-  $("submit").textContent = conversationId ? "Queue input" : "Run task ↗";
   $("profile").disabled = Boolean(conversationId);
+  const profile = bootstrap?.profiles.find(
+    (p) => p.id === $("profile").value && p.project_id === $("project").value,
+  );
+  $("submit").disabled = submitting || capabilityChanging || !profile;
+  show("enable-python", Boolean(profile?.python_profile_id));
+  $("enable-python").disabled =
+    submitting ||
+    capabilityChanging ||
+    Boolean(conversation?.tasks.some((t) => active.has(t.status))) ||
+    Boolean(conversation?.inputs.some((i) => i.state === "queued"));
+  set(
+    "python-scope",
+    profile?.python_enabled
+      ? "Python enabled · every program needs approval · no network or host files"
+      : profile?.python_profile_id
+        ? "Enable Python keeps your messages and adopts this app's current execution profile. Each program still needs approval."
+        : "",
+  );
+  const hold = Boolean(conversationId && $("queue-only").checked);
+  $("submit").setAttribute(
+    "aria-label",
+    hold ? "Save pending message" : "Send message",
+  );
+  if (hold)
+    set(
+      "input-mode-note",
+      "Hold mode: this input will be saved, not sent. Use Send pending message when ready.",
+    );
+  $("prompt").placeholder = conversationId
+    ? "Ask a follow-up…"
+    : "Message Apollo…";
+}
+function supportsChat() {
+  return Boolean(
+    $("chat-enabled").checked &&
+    bootstrap?.capabilities?.conversations &&
+    bootstrap.profiles.find(
+      (p) => p.project_id === $("project").value && p.id === $("profile").value,
+    )?.conversation_supported,
+  );
 }
 function selectConversation(id) {
   navigationRevision++;
@@ -42,6 +89,7 @@ function selectConversation(id) {
     $("memory-content").value,
   );
   conversationId = id;
+  $("queue-only").checked = false;
   $("memory-content").value =
     localStorage.getItem(`alpha-note-draft:${id}`) || "";
   localStorage.setItem("alpha-conversation", id);
@@ -56,9 +104,16 @@ function selectConversation(id) {
   current = null;
   location.hash = "";
   show("task-view", false);
+  show("run-details", false);
+  show("submission-error", false);
+  set("conversation-error", "");
+  set("python-error", "");
   show("artifact-panel", false);
   show("conversation-panel", Boolean(id));
   inputMode();
+  set("page-title", id ? "Loading chat…" : "New chat");
+  renderTranscript();
+  closeSidebar();
 }
 const json = (value) => JSON.stringify(value, null, 2);
 const show = (id, visible) => {
@@ -71,8 +126,7 @@ const set = (id, value) => {
 
 // A deliberately small Markdown subset. All source text stays inert, including
 // HTML, image syntax and URLs; no model-supplied markup becomes executable DOM.
-function renderAnswer(text, completed) {
-  const target = $("answer");
+function renderAnswer(text, completed, target = $("answer")) {
   const key = json([text, completed]);
   if (target.dataset.content === key) return;
   target.dataset.content = key;
@@ -121,6 +175,7 @@ function renderAnswer(text, completed) {
 }
 
 let historySignature = "";
+let capabilityChanging = false;
 
 async function api(path, body) {
   const response = await fetch(`/api/v1/${path}`, {
@@ -136,9 +191,12 @@ async function api(path, body) {
   if (!response.ok) {
     if (data.error?.code === "session_required")
       await fetch("/", { credentials: "same-origin" });
-    throw new Error(
+    const error = new Error(
       data.error?.message ?? `Request failed (${response.status}).`,
     );
+    error.code = data.error?.code;
+    error.status = response.status;
+    throw error;
   }
   if (data.api_version !== 1)
     throw new Error("Unsupported API version. Reload the workbench.");
@@ -174,43 +232,97 @@ function selectProfiles() {
       ? `${profile.settings.sampling.max_tokens} output tokens · ${profile.settings.max_turns} turn · concurrency ${profile.settings.client.max_concurrency} · ${profile.device_observation?.device ? `${profile.device_observation.device} (startup-log observation)` : "device unavailable"}`
       : "No runnable profile is configured for this project.",
   );
-  $("submit").disabled = submitting || !profile;
+  $("submit").disabled = submitting || capabilityChanging || !profile;
+  inputMode();
+}
+
+function activityTime(item) {
+  return Math.max(
+    0,
+    ...[
+      item.created_at,
+      item.started_at,
+      item.ended_at,
+      ...(item.events || []).map((event) => event.at),
+    ].map((value) => {
+      const time = typeof value === "string" ? Date.parse(value) : NaN;
+      return Number.isFinite(time) ? time : 0;
+    }),
+  );
 }
 
 function renderHistory() {
-  const tasks = inventory.filter((t) => t.project_id === $("project").value);
-  set("history-count", tasks.length);
-  show("history-empty", !tasks.length);
-  const next = json(
-    tasks.map((task) => [
-      task.id,
-      task.title,
-      task.status,
-      task.id === selected,
-    ]),
+  const tasks = inventory
+    .filter((t) => t.project_id === $("project").value)
+    .sort(
+      (a, b) => activityTime(b) - activityTime(a) || a.id.localeCompare(b.id),
+    );
+  const chats = conversationList.filter(
+    (c) => c.project_id === $("project").value,
   );
+  const rows = [
+    ...chats.map((chat) => {
+      const runs = tasks.filter((t) => t.ancestry?.conversation_id === chat.id);
+      const latest = runs[0];
+      return {
+        id: chat.id,
+        title: chat.title,
+        status: latest?.status || "Chat",
+        active: chat.id === conversationId,
+        conversation: true,
+        activityAt: Math.max(
+          activityTime(chat),
+          latest ? activityTime(latest) : 0,
+        ),
+      };
+    }),
+    ...tasks
+      .filter((t) => !t.ancestry?.conversation_id)
+      .map((task) => ({
+        ...task,
+        active: !conversationId && task.id === selected,
+        activityAt: activityTime(task),
+        status: `Independent · ${task.status}`,
+      })),
+  ].sort((a, b) => b.activityAt - a.activityAt || a.id.localeCompare(b.id));
+  const query = $("history-search").value.trim().toLocaleLowerCase();
+  const visible = rows.filter((r) =>
+    String(r.title || r.id)
+      .toLocaleLowerCase()
+      .includes(query),
+  );
+  set("history-count", rows.length);
+  show("history-empty", !visible.length);
+  set(
+    "history-empty",
+    query
+      ? "No matching chats."
+      : "Start a conversation. Find it here anytime.",
+  );
+  const next = json(visible);
   if (next !== historySignature) {
     historySignature = next;
     const focusedId = document.activeElement?.dataset.historyId;
     $("history").replaceChildren(
-      ...tasks.map((task) => {
+      ...visible.map((task) => {
         const button = document.createElement("button");
-        button.className = `history-item${task.id === selected ? " selected" : ""}`;
+        button.className = `history-item${task.active ? " selected" : ""}`;
         button.dataset.historyId = task.id;
-        button.setAttribute(
-          "aria-current",
-          task.id === selected ? "true" : "false",
-        );
-        button.textContent = task.title || task.id;
+        button.setAttribute("aria-current", task.active ? "true" : "false");
+        const title = document.createElement("span");
+        title.textContent = task.title || task.id;
+        button.title = task.title || task.id;
+        button.append(title);
         const status = document.createElement("small");
         status.textContent = task.status;
         button.append(status);
         button.addEventListener("click", () => {
-          if (!conversation?.tasks.some((t) => t.id === task.id)) {
-            const owner = task.ancestry?.conversation_id || "";
-            if (owner !== conversationId) selectConversation(owner);
+          if (task.conversation) selectConversation(task.id);
+          else {
+            selectConversation("");
+            choose(task.id);
           }
-          choose(task.id);
+          closeSidebar();
         });
         return button;
       }),
@@ -228,6 +340,83 @@ function renderHistory() {
   );
   $("compare-button").disabled =
     !$("compare-select").value || current?.status !== "completed";
+}
+
+// Only the selected chat is projected here. The live task DOM is reused so
+// polling never discards expanded tool cards, selection or keyboard focus.
+function renderTranscript() {
+  const tasks = conversation?.id === conversationId ? conversation.tasks : [];
+  const key = json([
+    conversationId,
+    selected,
+    tasks.map((t) => [t.id, t.status, t.prompt, t.evidence.outputs]),
+  ]);
+  if (key === transcriptSignature) return;
+  transcriptSignature = key;
+  const container = $("conversation-history");
+  const wanted = [];
+  for (const task of tasks) {
+    if (task.id === selected) {
+      wanted.push(taskView);
+      continue;
+    }
+    let row = [...container.children].find(
+      (node) => node.dataset.taskId === task.id,
+    );
+    const rowKey = json([task.status, task.prompt, task.evidence.outputs]);
+    if (!row || row.dataset.content !== rowKey) {
+      row = document.createElement("section");
+      row.dataset.taskId = task.id;
+      row.dataset.content = rowKey;
+      const user = document.createElement("article");
+      user.className = "message user-message";
+      const prompt = document.createElement("pre");
+      prompt.textContent =
+        task.prompt || task.evidence.outputs[0]?.input || task.title;
+      user.append(prompt);
+      const assistant = document.createElement("article");
+      assistant.className = "message assistant-message";
+      const label = document.createElement("div");
+      label.className = "assistant-label";
+      const logo = document.createElement("img");
+      logo.src = "/apollo.png";
+      logo.alt = "";
+      const name = document.createElement("strong");
+      name.textContent = "Apollo";
+      label.append(logo, name);
+      const answer = document.createElement("div");
+      answer.className = "historical-answer";
+      renderAnswer(
+        task.evidence.outputs
+          .map((o) => o.text)
+          .filter(Boolean)
+          .join("\n\n") ||
+          (active.has(task.status)
+            ? "Response in progress…"
+            : "No usable answer recorded."),
+        !active.has(task.status),
+        answer,
+      );
+      const inspect = document.createElement("button");
+      inspect.className = "quiet";
+      inspect.textContent = `View run details · ${task.status}`;
+      inspect.addEventListener("click", () => {
+        choose(task.id);
+        openDetails();
+      });
+      assistant.append(label, answer, inspect);
+      row.append(user, assistant);
+    }
+    wanted.push(row);
+  }
+  if (!wanted.includes(taskView)) wanted.push(taskView);
+  for (const child of [...container.children])
+    if (!wanted.includes(child)) child.remove();
+  wanted.forEach((node, index) => {
+    if (container.children[index] !== node)
+      container.insertBefore(node, container.children[index] || null);
+  });
+  show("empty-workspace", !selected && !tasks.length);
 }
 
 function readingAnchor() {
@@ -260,8 +449,12 @@ function renderTask(task) {
       : `${task.elapsed_s.toFixed(1)}s task wall time`,
   );
   show("task-view", true);
+  show("run-details", true);
   show("empty-workspace", false);
   set("task-title", task.title);
+  set("page-title", conversation?.title || task.title);
+  inputMode();
+  renderTranscript();
   set("task-id", task.id);
   set("task-status", task.status);
   $("task-status").dataset.state = task.status;
@@ -374,6 +567,14 @@ function renderTask(task) {
 }
 
 function renderRecovery(task) {
+  show(
+    "recovery-panel",
+    Boolean(
+      task.recovery?.available ||
+      task.recovery?.new_attempt ||
+      (task.status === "running" && !task.ancestry),
+    ),
+  );
   set(
     "recovery-note",
     task.recovery?.reason || "Historical evidence; continuation unavailable.",
@@ -447,6 +648,7 @@ function freshTask(task) {
 }
 let operationSignature = "";
 const decisionsInFlight = new Set();
+const revealedPythonActivity = new Set();
 function renderOperations(task) {
   const next =
     task.id +
@@ -464,8 +666,17 @@ function renderOperations(task) {
       const heading = document.createElement("h3");
       heading.textContent = `${operation.proposal.tool} · ${operation.state}`;
       const details = document.createElement("pre");
-      details.textContent = `Operation: ${operation.id}\nProposed action:\n${json(operation.proposal.arguments)}\n${operation.proposal.diff || json(operation.proposal.command)}\nRevision binding:\n${json(operation.proposal.revisions)}`;
+      const python = operation.proposal.tool === "run_python";
+      details.textContent = python
+        ? operation.proposal.arguments.code
+        : `Operation: ${operation.id}\nProposed action:\n${json(operation.proposal.arguments)}\n${operation.proposal.diff || json(operation.proposal.command)}\nRevision binding:\n${json(operation.proposal.revisions)}`;
       card.append(heading, details);
+      if (python) {
+        const scope = document.createElement("p");
+        scope.className = "fine";
+        scope.textContent = `This program only · disposable Docker container · no network or host files · ${operation.proposal.timeout_s}s maximum · 256 MiB memory · 1 CPU · 32 processes. Standard library only; files are discarded afterwards.`;
+        card.append(scope);
+      }
       if (operation.result || operation.notice) {
         const result = document.createElement("pre");
         result.textContent =
@@ -551,14 +762,26 @@ function renderProgress(task) {
   const follow =
     viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 40;
   const pageBottom =
-    window.scrollY + window.innerHeight >=
-    document.documentElement.scrollHeight - 40;
+    $("chat-scroll").scrollHeight -
+      $("chat-scroll").scrollTop -
+      $("chat-scroll").clientHeight <
+    40;
   const before = area.textContent;
   if (area.dataset.task !== task.id) {
     area.replaceChildren();
     area.dataset.task = task.id;
   }
   const requests = task.progress?.requests || [];
+  for (const [index, request] of requests.entries()) {
+    const identity = `${task.id}:${request.request_id || index}`;
+    if (
+      request.tools.some((call) => call.name === "run_python") &&
+      !revealedPythonActivity.has(identity)
+    ) {
+      revealedPythonActivity.add(identity);
+      $("activity-details").open = true;
+    }
+  }
   while (area.children.length > requests.length) area.lastElementChild.remove();
   if (task.progress?.notice) set("generation-note", task.progress.notice);
   for (const [index, request] of requests.entries()) {
@@ -627,7 +850,7 @@ function renderProgress(task) {
     if (follow) viewport.scrollTop = viewport.scrollHeight;
     else restoreAnchor(anchor);
     show("jump-latest", !follow);
-    if (pageBottom) window.scrollTo(0, document.documentElement.scrollHeight);
+    if (pageBottom) $("chat-scroll").scrollTop = $("chat-scroll").scrollHeight;
   }
 }
 
@@ -650,6 +873,8 @@ async function openArtifact(taskId, id) {
   const request = ++artifactRequest;
   artifactFocus = document.activeElement;
   const originFocus = artifactFocus;
+  openDetails();
+  const drawerFocus = document.activeElement;
   show("artifact-panel", true);
   show("artifact-image", false);
   set("artifact-title", id);
@@ -679,6 +904,7 @@ async function openArtifact(taskId, id) {
   }
   if (
     document.activeElement === originFocus ||
+    document.activeElement === drawerFocus ||
     document.activeElement === document.body
   ) {
     $("artifact-panel").scrollIntoView({
@@ -770,13 +996,23 @@ async function refresh() {
     );
 }
 
-function choose(id) {
-  navigationRevision++;
+function choose(id, automatic = false) {
+  if (!automatic) navigationRevision++;
   artifactRequest++;
   selected = id;
   location.hash = id;
   signature = "";
   show("artifact-panel", false);
+  if (current?.id !== id) {
+    const known = conversation?.tasks.find((task) => task.id === id);
+    if (known) renderTask(known);
+    else {
+      current = null;
+      show("task-view", false);
+      show("run-details", false);
+    }
+  }
+  renderTranscript();
   // One polling loop owns refresh; selection only changes its next snapshot.
 }
 
@@ -791,6 +1027,37 @@ $("project").addEventListener("change", () => {
   show("empty-workspace", true);
 });
 $("profile").addEventListener("change", selectProfiles);
+$("enable-python").addEventListener("click", async () => {
+  if (capabilityChanging) return;
+  const profile = bootstrap.profiles.find(
+    (p) => p.id === $("profile").value && p.project_id === $("project").value,
+  );
+  if (!profile?.python_profile_id) return;
+  const origin = conversationId;
+  const revision = navigationRevision;
+  capabilityChanging = true;
+  inputMode();
+  set("python-error", "");
+  try {
+    if (origin) {
+      await api(`conversations/${origin}/enable-python`, {
+        profile_id: profile.python_profile_id,
+        head: conversation?.tasks.at(-1)?.id || null,
+      });
+      if (conversationId === origin && navigationRevision === revision)
+        await refreshConversations();
+    } else {
+      $("profile").value = profile.python_profile_id;
+      selectProfiles();
+    }
+  } catch (error) {
+    if (conversationId === origin && navigationRevision === revision)
+      set("python-error", error.message);
+  } finally {
+    capabilityChanging = false;
+    inputMode();
+  }
+});
 $("reconnect").addEventListener("click", () => {
   failures = 0;
   refresh();
@@ -809,14 +1076,15 @@ $("new-task").addEventListener("click", () => {
   show("task-view", false);
   show("empty-workspace", true);
   $("prompt").value = "";
+  saveDraft();
   $("prompt").focus();
   renderHistory();
 });
 $("task-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (submitting) return;
-  if (conversationId) {
-    await queueConversationInput();
+  if (submitting || capabilityChanging) return;
+  if (conversationId || (!selected && supportsChat())) {
+    await sendChatMessage();
     return;
   }
   if ($("input-mode").value !== "new") {
@@ -859,6 +1127,11 @@ $("task-form").addEventListener("submit", async (event) => {
     if (navigation === navigationRevision) {
       choose(data.task.id);
       renderTask(data.task);
+      // Independent execution is deliberately not presented as chat history.
+      if ($("prompt").value === content.prompt) {
+        $("prompt").value = "";
+        saveDraft();
+      }
     }
   } catch (error) {
     set("submission-error", error.message);
@@ -947,11 +1220,12 @@ window.addEventListener("hashchange", () => {
 });
 async function refreshConversations() {
   const list = await api("conversations");
+  conversationList = list.conversations;
   set("conversation-notice", (list.notices || []).join(" "));
   options(
     $("conversation-select"),
     [
-      { id: "", title: "Independent task" },
+      { id: "", title: "New chat" },
       ...list.conversations.filter((c) => c.project_id === $("project").value),
     ],
     (c) => c.title,
@@ -962,11 +1236,23 @@ async function refreshConversations() {
   const data = (await api(`conversations/${requested}`)).conversation;
   if (requested !== conversationId) return;
   conversation = data;
+  const savedSend = JSON.parse(
+    localStorage.getItem(`alpha-send:${data.id}`) || "null",
+  );
+  if (
+    savedSend &&
+    data.inputs.some(
+      (input) => input.id === savedSend.message.id && input.state === "removed",
+    )
+  ) {
+    clearSend(savedSend);
+  }
   $("project").value = data.project_id;
   selectProfiles();
   $("profile").value = data.profile_id;
   inputMode();
-  if (!selected && data.tasks.length) choose(data.tasks.at(-1).id);
+  if (!selected && data.tasks.length) choose(data.tasks.at(-1).id, true);
+  renderTranscript();
   const next =
     json(data) +
     json(inventory.filter((t) => active.has(t.status)).map((t) => t.id));
@@ -974,6 +1260,7 @@ async function refreshConversations() {
   conversationSignature = next;
   show("conversation-panel", true);
   set("conversation-title", data.title);
+  set("page-title", data.title);
   set("conversation-workspace", data.workspace_notice);
   renderContext(data);
   set(
@@ -990,31 +1277,6 @@ async function refreshConversations() {
   );
   $("branch-conversation").disabled =
     !$("branch-boundary").value || data.tasks.some((t) => active.has(t.status));
-  const historyKey = json(
-    data.tasks.map((task) => [
-      task.id,
-      task.status,
-      task.title,
-      task.evidence.outputs,
-    ]),
-  );
-  if ($("conversation-history").dataset.content !== historyKey) {
-    $("conversation-history").dataset.content = historyKey;
-    $("conversation-history").replaceChildren(
-      ...data.tasks.map((task) => {
-        const section = document.createElement("section");
-        const button = document.createElement("button");
-        button.textContent = `${task.status} · ${task.title} · execution evidence`;
-        button.addEventListener("click", () => choose(task.id));
-        const text = document.createElement("pre");
-        text.textContent =
-          task.evidence.outputs.map((o) => o.text).join("\n") ||
-          "No completed answer.";
-        section.append(button, text);
-        return section;
-      }),
-    );
-  }
   const pendingKey = json([
     data.inputs,
     inventory.some((t) => active.has(t.status)),
@@ -1022,37 +1284,50 @@ async function refreshConversations() {
   if ($("conversation-pending").dataset.content !== pendingKey) {
     $("conversation-pending").dataset.content = pendingKey;
     $("conversation-pending").replaceChildren(
-      ...data.inputs.map((item) => {
-        const section = document.createElement("section");
-        section.dataset.inputId = item.id;
-        const text = document.createElement("p");
-        text.textContent = `${item.state} · ${item.mode === "steer" ? "Stop / new attempt" : item.mode === "answer" ? "Answer from history / no tools" : "Follow-up"} · ${item.prompt}`;
-        section.append(text);
-        if (item.state === "queued") {
-          for (const action of ["apply", "remove"]) {
-            const button = document.createElement("button");
-            button.textContent =
-              action === "apply"
-                ? "Apply pending input"
-                : "Remove pending input";
-            button.disabled =
-              action === "apply" && inventory.some((t) => active.has(t.status));
-            button.addEventListener("click", () =>
-              conversationAction(action, { id: item.id }, requested),
-            );
-            section.append(button);
+      ...data.inputs
+        .filter((item) => item.state === "queued")
+        .map((item) => {
+          const section = document.createElement("section");
+          section.dataset.inputId = item.id;
+          const text = document.createElement("p");
+          text.textContent = `${item.state} · ${item.mode === "steer" ? "Stop / new attempt" : item.mode === "answer" ? "Answer from history / no tools" : "Follow-up"} · ${item.prompt}`;
+          section.append(text);
+          if (item.state === "queued") {
+            for (const action of ["apply", "remove"]) {
+              const button = document.createElement("button");
+              button.textContent =
+                action === "apply"
+                  ? "Send pending message"
+                  : "Remove pending input";
+              button.disabled =
+                action === "apply" &&
+                inventory.some((t) => active.has(t.status));
+              button.addEventListener("click", () =>
+                conversationAction(action, { id: item.id }, requested),
+              );
+              section.append(button);
+            }
           }
-        }
-        return section;
-      }),
+          return section;
+        }),
     );
   }
 }
 
 async function conversationAction(action, body, id = conversationId) {
   const submittedRevision = contextRevision;
+  const submittedNavigation = navigationRevision;
+  const submittedDraft = draftRevision;
   try {
     const data = await api(`conversations/${id}/${action}`, body);
+    let saved;
+    if (action === "apply" || action === "remove") {
+      const key = `alpha-send:${id}`;
+      saved = JSON.parse(localStorage.getItem(key) || "null");
+      if (saved?.message.id === body.id) {
+        clearSend(saved);
+      }
+    }
     if (id !== conversationId) return;
     set("conversation-error", "");
     if (action === "context" && submittedRevision === contextRevision) {
@@ -1061,8 +1336,22 @@ async function conversationAction(action, body, id = conversationId) {
       localStorage.removeItem(`alpha-context-draft:${id}`);
     }
     if (action === "branch") selectConversation(data.conversation.id);
-    if (action === "apply" && data.conversation.tasks.length)
+    if (
+      action === "apply" &&
+      submittedNavigation === navigationRevision &&
+      data.conversation.tasks.length
+    )
       choose(data.conversation.tasks.at(-1).id);
+    if (action === "apply" || action === "remove") {
+      if (
+        action === "apply" &&
+        submittedDraft === draftRevision &&
+        $("prompt").value === saved?.message.prompt
+      ) {
+        $("prompt").value = "";
+        saveDraft();
+      }
+    }
     conversationSignature = "";
   } catch (error) {
     if (id === conversationId) set("conversation-error", error.message);
@@ -1168,52 +1457,153 @@ $("save-memory").addEventListener("click", () =>
   conversationAction("save-memory", { content: $("memory-content").value }),
 );
 
-async function queueConversationInput() {
-  const id = conversationId;
-  const prompt = $("prompt").value;
-  if (
-    !conversation ||
-    conversation.id !== id ||
-    $("input-mode").value === "new"
-  ) {
-    set(
-      "submission-error",
-      "Wait for the selected conversation, or choose New task for independent input.",
-    );
-    show("submission-error", true);
-    return;
+function clearSend(saved) {
+  for (const key of [`alpha-send:${saved.conversation.id}`, saved.origin_key]) {
+    if (
+      key &&
+      JSON.parse(localStorage.getItem(key) || "null")?.message.id ===
+        saved.message.id
+    )
+      localStorage.removeItem(key);
   }
-  const body = {
-    prompt,
-    mode: $("input-mode").value,
-    head: conversation.tasks.at(-1)?.id || null,
-  };
-  const key = `alpha-input:${id}`;
-  let saved = JSON.parse(localStorage.getItem(key) || "null");
-  if (!saved || saved.fingerprint !== json(body))
-    saved = { id: crypto.randomUUID(), fingerprint: json(body) };
-  localStorage.setItem(key, json(saved));
+}
+
+async function sendChatMessage() {
+  let id = conversationId;
+  const prompt = $("prompt").value;
+  const hold = $("queue-only").checked;
+  const revision = draftRevision;
+  let navigation = navigationRevision;
+  const initialKey = `alpha-send:${id || `new:${$("project").value}:${$("profile").value}`}`;
+  let saved,
+    stage = "prepare";
   submitting = true;
+  $("submit").disabled = true;
+  show("submission-error", false);
   try {
-    await api(`conversations/${id}/input`, { ...body, id: saved.id });
-    localStorage.removeItem(key);
-    if (id === conversationId && $("prompt").value === prompt) {
-      $("prompt").value = "";
+    if (!prompt.trim()) throw new Error("Enter a message before sending.");
+    if (id && conversation?.id !== id)
+      throw new Error(
+        "This chat is still loading. Try Send again when it is ready.",
+      );
+    const mode = id ? $("input-mode").value : "followup";
+    saved = JSON.parse(localStorage.getItem(initialKey) || "null");
+    // Freeze the original head and IDs until Apply is acknowledged. In
+    // particular, a lost Apply ACK must not turn a retry into a second run.
+    if (
+      saved &&
+      (saved.message.prompt !== prompt || saved.message.mode !== mode)
+    ) {
+      throw new Error(
+        "An earlier send is unconfirmed. Retry its original message or use Send / Remove pending message before sending a different one.",
+      );
+    }
+    if (!saved) {
+      saved = {
+        conversation: {
+          id: id || crypto.randomUUID(),
+          title: prompt.trim().slice(0, 80) || "New chat",
+          project_id: $("project").value,
+          profile_id: $("profile").value,
+        },
+        message: {
+          id: crypto.randomUUID(),
+          prompt,
+          mode,
+          head: conversation?.tasks.at(-1)?.id || null,
+        },
+        create: !id,
+        origin_key: initialKey,
+      };
+      localStorage.setItem(initialKey, json(saved));
+    }
+    id = saved.conversation.id;
+    if (saved.create) {
+      stage = "create";
+      const result = await api("conversations", saved.conversation);
+      if (navigation === navigationRevision) {
+        const draft = $("prompt").value;
+        selectConversation(id);
+        conversation = result.conversation;
+        $("prompt").value = draft;
+        saveDraft();
+        navigation = navigationRevision;
+      }
+      saved.create = false;
+      localStorage.setItem(initialKey, json(saved));
+    }
+    if (!conversationId && navigation === navigationRevision) {
+      const result = await api(`conversations/${id}`);
+      const draft = $("prompt").value;
+      selectConversation(id);
+      conversation = result.conversation;
+      $("prompt").value = draft;
       saveDraft();
-      show("submission-error", false);
+      navigation = navigationRevision;
+    }
+    localStorage.setItem(`alpha-send:${id}`, json(saved));
+    stage = "input";
+    await api(`conversations/${id}/input`, saved.message);
+    if (hold) {
+      clearSend(saved);
+      if (navigation === navigationRevision && revision === draftRevision) {
+        $("prompt").value = "";
+        saveDraft();
+      }
+      conversationSignature = "";
+      return;
+    }
+    stage = "apply";
+    const result = await api(`conversations/${id}/apply`, {
+      id: saved.message.id,
+    });
+    clearSend(saved);
+    if (navigation === navigationRevision && id === conversationId) {
+      conversation = result.conversation;
+      const last = conversation.tasks.at(-1);
+      if (last) {
+        choose(last.id);
+        renderTask(last);
+      }
+      if (revision === draftRevision && $("prompt").value === prompt) {
+        $("prompt").value = "";
+        saveDraft();
+      }
+      $("prompt").focus({ preventScroll: true });
+      $("chat-scroll").scrollTop = $("chat-scroll").scrollHeight;
     }
     conversationSignature = "";
   } catch (error) {
-    if (id === conversationId) {
+    // A known rejection can be corrected. Uncertain transport failures keep
+    // their original IDs; never equate an absent ACK with a rejected run.
+    if (saved && error.status >= 400 && error.status < 500) {
+      if (stage === "create") clearSend(saved);
+      else if (stage === "input") {
+        try {
+          const recorded = (await api(`conversations/${id}`)).conversation;
+          if (!recorded.inputs.some((input) => input.id === saved.message.id))
+            clearSend(saved);
+        } catch {
+          /* Keep retry identity when reconciliation is unavailable. */
+        }
+      }
+    }
+    if (navigation === navigationRevision) {
       set("submission-error", error.message);
       show("submission-error", true);
     }
   } finally {
     submitting = false;
+    selectProfiles();
   }
 }
 
-$("prompt").addEventListener("input", saveDraft);
+$("prompt").addEventListener("input", () => {
+  draftRevision++;
+  saveDraft();
+  $("prompt").style.height = "auto";
+  $("prompt").style.height = Math.min(160, $("prompt").scrollHeight) + "px";
+});
 $("memory-content").addEventListener("input", () => {
   localStorage.setItem(
     `alpha-note-draft:${conversationId}`,
@@ -1222,9 +1612,10 @@ $("memory-content").addEventListener("input", () => {
 });
 $("prompt").addEventListener("keydown", (event) => {
   if (
-    (event.metaKey || event.ctrlKey) &&
     event.key === "Enter" &&
-    !event.isComposing
+    !event.shiftKey &&
+    !event.isComposing &&
+    event.keyCode !== 229
   ) {
     event.preventDefault();
     if (!$("submit").disabled) $("task-form").requestSubmit();
@@ -1263,4 +1654,102 @@ $("prompt").value = localStorage.getItem(draftKey(conversationId)) || "";
 $("memory-content").value =
   localStorage.getItem(`alpha-note-draft:${conversationId}`) || "";
 inputMode();
+let detailsFocus = null;
+const overlayDetails = matchMedia("(max-width: 1199px)");
+function updateDetailsMode() {
+  const modal = !$("inspector").hidden && overlayDetails.matches;
+  $("workspace").inert = modal;
+  $("sidebar").inert = modal;
+  if (modal) {
+    $("inspector").setAttribute("role", "dialog");
+    $("inspector").setAttribute("aria-modal", "true");
+    if (!$("inspector").contains(document.activeElement))
+      $("close-details").focus();
+  } else {
+    $("inspector").removeAttribute("role");
+    $("inspector").removeAttribute("aria-modal");
+  }
+}
+overlayDetails.addEventListener("change", updateDetailsMode);
+function openDetails() {
+  if ($("inspector").hidden) detailsFocus = document.activeElement;
+  show("inspector", true);
+  $("details-toggle").setAttribute("aria-expanded", "true");
+  updateDetailsMode();
+}
+function closeDetails() {
+  show("inspector", false);
+  $("details-toggle").setAttribute("aria-expanded", "false");
+  updateDetailsMode();
+  (detailsFocus?.isConnected ? detailsFocus : $("details-toggle")).focus({
+    preventScroll: true,
+  });
+}
+function closeSidebar() {
+  $("sidebar").classList.remove("open");
+  $("sidebar-toggle").setAttribute("aria-expanded", "false");
+}
+$("details-toggle").addEventListener("click", () =>
+  $("inspector").hidden ? openDetails() : closeDetails(),
+);
+$("inspect-response").addEventListener("click", openDetails);
+$("close-details").addEventListener("click", closeDetails);
+$("sidebar-toggle").addEventListener("click", () => {
+  const open = $("sidebar").classList.toggle("open");
+  $("sidebar-toggle").setAttribute("aria-expanded", String(open));
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Tab" && !$("inspector").hidden && overlayDetails.matches) {
+    const controls = [
+      ...$("inspector").querySelectorAll(
+        "button, input, select, textarea, summary, a[href]",
+      ),
+    ].filter((node) => !node.disabled && node.getClientRects().length);
+    const first = controls[0],
+      last = controls.at(-1);
+    if (
+      (event.shiftKey && document.activeElement === first) ||
+      (!event.shiftKey && document.activeElement === last)
+    ) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  }
+  if (event.key === "Escape") {
+    if (!$("inspector").hidden) closeDetails();
+    if ($("sidebar").classList.contains("open")) {
+      closeSidebar();
+      $("sidebar-toggle").focus();
+    }
+  }
+});
+$("history-search").addEventListener("input", renderHistory);
+$("chat-enabled").addEventListener("change", inputMode);
+$("queue-only").addEventListener("change", inputMode);
+for (const button of document.querySelectorAll("[data-prompt]"))
+  button.addEventListener("click", () => {
+    $("prompt").value = button.dataset.prompt;
+    saveDraft();
+    $("prompt").focus();
+  });
+const themePreference = matchMedia("(prefers-color-scheme: dark)");
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  $("theme-toggle").textContent =
+    theme === "dark" ? "☀ Switch to light mode" : "◐ Switch to dark mode";
+}
+applyTheme(
+  localStorage.getItem("alpha-theme") ||
+    (themePreference.matches ? "dark" : "light"),
+);
+$("theme-toggle").addEventListener("click", () => {
+  const theme =
+    document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  localStorage.setItem("alpha-theme", theme);
+  applyTheme(theme);
+});
+themePreference.addEventListener("change", () => {
+  if (!localStorage.getItem("alpha-theme"))
+    applyTheme(themePreference.matches ? "dark" : "light");
+});
 refresh();

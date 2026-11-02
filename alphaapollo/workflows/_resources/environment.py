@@ -245,18 +245,23 @@ def _validate_continuation_messages(value: object) -> tuple[Mapping[str, Any], .
 
 
 def _validate_environment_resource(resource: ResourceConfig) -> None:
-    if resource.type in {"local_readonly", "local_scoped"}:
+    if resource.type in {"local_readonly", "local_scoped", "local_python"}:
         from alphaapollo.common.execution.tools.readonly import validate_workspace
 
         options = _closed_options(
             resource.options,
             allowed={"workspace_root", "files", "max_tool_calls"}
-            | ({"edit_file", "test_file"} if resource.type == "local_scoped" else set()),
+            | ({"edit_file", "test_file"} if resource.type == "local_scoped" else set())
+            | ({"python_image"} if resource.type == "local_python" else set()),
             required={"workspace_root", "files"},
             where="environment.options",
         )
         try:
             validate_workspace(options["workspace_root"], options["files"])
+            if resource.type == "local_python":
+                from alphaapollo.common.execution.sandbox.approved_python import validate_image
+
+                validate_image(options.get("python_image"))
             if resource.type == "local_scoped":
                 from alphaapollo.common.execution.tools.scoped import validate_scoped
 
@@ -372,11 +377,20 @@ def _build_environment(
         raise ConfigError(
             "environment.type 'none' was selected, but a runtime asked for an Environment"
         )
-    if environment_type in {"local_readonly", "local_scoped"}:
+    if environment_type in {"local_readonly", "local_scoped", "local_python"}:
         from alphaapollo.common.environment.default import DefaultEnvironment, ExecutorToolBridge
         from alphaapollo.common.execution.tools.readonly import ReadOnlyWorkspaceExecutor
 
-        if environment_type == "local_scoped":
+        if environment_type == "local_python":
+            from alphaapollo.common.execution.tools.approved_python import ApprovedPythonExecutor
+
+            executor = ApprovedPythonExecutor(
+                options["workspace_root"],
+                options["files"],
+                options["python_image"],
+                execution_control,
+            )
+        elif environment_type == "local_scoped":
             from alphaapollo.common.execution.tools.scoped import ScopedWorkspaceExecutor
 
             executor = ScopedWorkspaceExecutor(
