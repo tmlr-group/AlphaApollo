@@ -859,6 +859,22 @@ class RobotActionLayout:
     def dimensions(self) -> int:
         return sum(component.width for component in self.components)
 
+    @property
+    def binary_gripper_channel(self) -> tuple[int, str] | None:
+        """Offset and encoding of the single end effector's native gripper command."""
+        if self.action_kind != "continuous" or len(self.end_effector_ids) != 1:
+            return None
+        offset = 0
+        for component in self.components:
+            if (
+                component.name == "gripper"
+                and component.width == 1
+                and component.representation in {"binary_close_positive", "binary_close_01"}
+            ):
+                return offset, component.representation
+            offset += component.width
+        return None
+
     def to_dict(self) -> dict[str, object]:
         return {
             "layout_id": self.layout_id,

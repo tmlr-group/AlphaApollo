@@ -22,6 +22,7 @@ from alphaapollo.common.execution.robotics import (
     PublicRobotTransition,
     RobotEpisode,
     is_robot_episode,
+    read_robot_action_capabilities,
 )
 from alphaapollo.common.execution.robotics.evidence import (
     actions_from_occurrence,
@@ -57,27 +58,27 @@ _monotonic = time.monotonic
 VLA_ACT_SPEC = ToolSpec(
     tool_id="vla_act",
     description=(
-        "Run the learned manipulation policy on the robot for up to max_actions actions and return "
-        "the updated observation. The policy was fine-tuned on complete task instructions like the "
-        "one you were given and recognizes an instruction as a whole, so passing that instruction "
-        "exactly as given -- same words, casing and punctuation -- with the default budget is the "
-        "strongest call you can make, and calling again with the same instruction continues the "
-        "run from where it stopped. Rewordings, shortenings and sub-steps are outside its training "
-        "and usually leave it doing the original task or degrade it. The policy re-predicts from a "
-        "fresh camera frame every few actions, so a long budget is still closed-loop, and the call "
-        "ends early only when the episode ends. It never judges or reports success: the result "
-        "carries actions_executed and simulator_steps_executed beside the environment fields, and "
-        "the images that follow show the scene after the call."
+        "Execute a bounded segment of the learned robot policy from the current observation. "
+        "The policy receives the supplied language instruction and re-predicts between action "
+        "chunks. Inspect the resulting observation before continuing or switching tools."
     ),
     parameters=object_schema(
         {
             "instruction": {
                 "type": "string",
                 "description": (
-                    "The task for the policy in plain language, without provider or model names. "
-                    "Pass the instruction you were given exactly as written, matching its casing "
-                    "and punctuation; the policy's text input is not normalized, and any other "
-                    "wording is outside its training."
+                    "Language instruction sent to the policy. Follow the run protocol when it "
+                    "requires the original task verbatim. Where local instructions are allowed, "
+                    "their effectiveness depends on the checkpoint."
+                ),
+            },
+            "stop_on_gripper_change": {
+                "type": "string",
+                "enum": ["open_to_closed", "closed_to_open"],
+                "description": (
+                    "Optional handoff on a change between consecutive known gripper commands. "
+                    "Returns after executing the first matching action. Inspect the scene to "
+                    "verify physical grasp or release; a command alone cannot establish either."
                 ),
             },
             "max_actions": {
@@ -85,13 +86,8 @@ VLA_ACT_SPEC = ToolSpec(
                 "minimum": 1,
                 "maximum": MAX_ACTIONS_LIMIT,
                 "description": (
-                    "Upper bound on policy actions executed in this call. Omit it to use the run's "
-                    "default; the maximum in this schema is the ceiling the run enforces, and "
-                    "asking for more fails the call. Leave it at the default: the policy "
-                    "re-predicts from a fresh camera frame every few actions, so a long call is "
-                    "still closed-loop, and the call ends as soon as the episode ends. A smaller "
-                    "value only hands control back before the policy has completed what it "
-                    "started. The response reports actions_executed and simulator_steps_executed."
+                    "Maximum policy actions before returning control. Omit to use the configured "
+                    "default. A shorter segment lets the agent inspect progress sooner."
                 ),
             },
         },
@@ -125,12 +121,8 @@ def vla_act_spec(*, max_actions_limit: int = MAX_ACTIONS_LIMIT) -> ToolSpec:
     max_actions = parameters["properties"]["max_actions"]
     max_actions["maximum"] = limit
     max_actions["description"] = (
-        f"Upper bound on policy actions executed in this call (default and maximum {limit} for "
-        "this run); asking for more fails the call. Leave it at the default: the policy "
-        "re-predicts from a fresh camera frame every few actions, so a long call is still "
-        "closed-loop, and the call ends as soon as the episode ends. A smaller value only hands "
-        "control back before the policy has completed what it started. The response reports "
-        "actions_executed and simulator_steps_executed."
+        f"Upper bound on policy actions in this call (default and maximum {limit} for this run). "
+        "A shorter segment returns control sooner; the episode may end before the limit."
     )
     return replace(VLA_ACT_SPEC, parameters=parameters)
 
@@ -244,6 +236,25 @@ class VLAActTool:
             initial_status = self.episode.status()
             if initial_status.done:
                 raise RuntimeError("the episode is already terminal")
+            episode_steps_before = initial_status.episode_steps_used
+            grip_event = request.arguments.get("stop_on_gripper_change")
+            if grip_event is not None:
+                if grip_event not in ("open_to_closed", "closed_to_open"):
+                    raise ToolArgumentError("unknown stop_on_gripper_change")
+                capabilities = read_robot_action_capabilities(self.episode)
+                layout = capabilities.native_layout if capabilities is not None else None
+                read_grip = getattr(self.episode, "gripper_command", None)
+                if (
+                    not callable(read_grip)
+                    or layout is None
+                    or layout.binary_gripper_channel is None
+                ):
+                    raise ToolArgumentError(
+                        "gripper handoff requires a declared single gripper command"
+                    )
+                previous_grip = read_grip()
+                desired_grip = grip_event == "open_to_closed"
+            handoff = False
             # Re-predict between chunks until the action budget is spent or the
             # episode ends: one call completes a whole closed-loop skill
             # segment, so task progress does not depend on how often the
@@ -255,7 +266,6 @@ class VLAActTool:
             deadline = None if total_timeout is None else _monotonic() + total_timeout
             transition = None
             prediction = None
-            episode_steps_before = initial_status.episode_steps_used
             while actions_executed < action_limit:
                 remaining_s: float | None = None
                 if deadline is not None:
@@ -334,8 +344,16 @@ class VLAActTool:
                     action_in_flight = False
                     if transition.done:
                         break
+                    if grip_event is not None:
+                        current_grip = read_grip()
+                        handoff = (
+                            previous_grip is (not desired_grip) and current_grip is desired_grip
+                        )
+                        previous_grip = current_grip
+                        if handoff:
+                            break
                 assert transition is not None
-                if transition.done:
+                if transition.done or handoff:
                     break
             assert transition is not None and prediction is not None
             final_cumulative_steps = self.episode.status().episode_steps_used
@@ -356,6 +374,16 @@ class VLAActTool:
                 "action_chunks": action_chunks,
                 "inference_metadata": inference_metadata,
             }
+            if grip_event is not None:
+                if transition.done:
+                    reason = "episode_terminal"
+                elif handoff:
+                    reason = grip_event
+                elif actions_executed < action_limit:
+                    reason = "timeout"
+                else:
+                    reason = "step_limit" if action_limit < max_actions else "action_limit"
+                payload["stop_reason"] = reason
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
             # Provider/runtime accounting stays exact in the raw tool result.

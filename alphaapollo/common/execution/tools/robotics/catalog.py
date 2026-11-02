@@ -8,6 +8,7 @@ from alphaapollo.common.execution.tools.robotics.inspection import (
     VIEW_CAMERA_META_SPEC,
     VIEW_ENV_STATE_SPEC,
 )
+from alphaapollo.common.execution.tools.robotics.navigation import NAVIGATE_TO_SPEC
 from alphaapollo.common.execution.tools.robotics.observations import OBSERVATION_TOOL_SPECS
 from alphaapollo.common.execution.tools.robotics.perception import DETECT_OBJECTS_SPEC, SEGMENT_SPEC
 from alphaapollo.common.execution.tools.robotics.primitives import (
@@ -48,6 +49,7 @@ FINISH_SPEC = ToolSpec(
 ROBOTICS_EXECUTABLE_SPECS = (
     CONTROL_ARM_SPEC,
     CONTROL_BODY_SPEC,
+    NAVIGATE_TO_SPEC,
     VLA_ACT_SPEC,
     SEGMENT_SPEC,
     DETECT_OBJECTS_SPEC,

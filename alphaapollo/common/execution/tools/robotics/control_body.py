@@ -43,6 +43,8 @@ CONTROL_BODY_SPEC = ToolSpec(
         "the native moving-base controller; its world pose is not held fixed. "
         "Explicitly retain the intended gripper_closed command. Copy episode_steps_used "
         "from the latest feedback; reacquire the EEF pose before using control_arm."
+        " command_completed reports duration completion, not navigation success; "
+        "stop_reason distinguishes completion, step limits, timeout and episode termination."
     ),
     parameters=object_schema(
         {
@@ -105,10 +107,12 @@ class DirectBodyTool:
                 raise TimeoutError("no native-step budget remains")
             timeout = context.effective_timeout_s()
             deadline = None if timeout is None else time.monotonic() + timeout
+            stop_reason = "command_completed" if limit == args["steps"] else "step_limit"
             while used < limit:
                 if deadline is not None and time.monotonic() >= deadline:
                     if used == 0:
                         raise TimeoutError("control_body timed out before execution")
+                    stop_reason = "timeout"
                     break
                 in_flight = True
                 transition = self.episode.execute(
@@ -127,6 +131,7 @@ class DirectBodyTool:
                 used += 1
                 in_flight = False
                 if transition.done:
+                    stop_reason = "episode_terminal"
                     break
             return ToolResponse(
                 call_id=request.call_id,
@@ -135,6 +140,8 @@ class DirectBodyTool:
                     {
                         "simulator_steps_executed": used,
                         "episode_steps_used": self.episode.status().episode_steps_used,
+                        "stop_reason": stop_reason,
+                        "command_completed": used == args["steps"],
                     }
                 ),
             )

@@ -109,7 +109,13 @@ def test_body_grant_refuses_non_mobile_episode_at_initialization():
     "catalog",
     [
         _DIRECT_CATALOG,
-        ToolCatalog(tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_body")),
+        ToolCatalog(
+            tuple(
+                spec
+                for spec in ROBOTICS_TOOL_SPECS
+                if spec.tool_id not in {"control_body", "navigate_to"}
+            )
+        ),
     ],
 )
 def test_direct_start_and_handoff_expose_measured_pose_and_budget(catalog):
@@ -197,7 +203,7 @@ def test_direct_native_success_reports_remaining_budget_without_another_action()
             tuple(
                 spec
                 for spec in ROBOTICS_TOOL_SPECS
-                if spec.tool_id not in {"control_arm", "control_body"}
+                if spec.tool_id not in {"control_arm", "control_body", "navigate_to"}
             )
         ),
     ],

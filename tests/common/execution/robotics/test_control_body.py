@@ -120,6 +120,8 @@ def test_body_maps_all_axes_and_mode_on_owner_thread_and_exposes_measurements(mo
     result = DirectBodyTool(episode).execute(request(), ExecutionContext(session_id="body"))
     assert result.exit_code == 0, result.stdout
     assert json.loads(result.stdout)["simulator_steps_executed"] == 1
+    assert json.loads(result.stdout)["stop_reason"] == "command_completed"
+    assert json.loads(result.stdout)["command_completed"] is True
     # Reordered native slices ensure this exercises Gym's named mapping.
     assert native.actions[0] == pytest.approx([0.2, -0.1, 0.3, 0.1, *([0.0] * 6), 1, 1])
     assert native.step_threads == native.composite.mapping_threads
@@ -156,6 +158,8 @@ def test_body_budget_and_replay(mobile):
     tool = DirectBodyTool(episode)
     result = tool.execute(request(steps=10), ExecutionContext(session_id="body", max_steps=1))
     assert result.exit_code == 0
+    assert json.loads(result.stdout)["stop_reason"] == "step_limit"
+    assert json.loads(result.stdout)["command_completed"] is False
     assert len(native.actions) == 1
     assert tool.execute(request(), ExecutionContext(session_id="body")).exit_code != 0
     assert len(native.actions) == 1
@@ -190,3 +194,30 @@ def test_torso_limit_is_rechecked_after_each_native_step(mobile, monkeypatch):
     assert "torso joint limits" in result.stdout
     assert len(native.actions) == 1
     assert episode.status().episode_steps_used == 1
+
+
+def test_navigation_dispatches_real_mobile_mapping_and_preserves_grip(mobile):
+    from alphaapollo.common.execution.tools.robotics import (
+        RoboticsToolExecutor,
+        build_robotics_tool_executors,
+    )
+
+    native, _, episode = mobile
+    executor = RoboticsToolExecutor(
+        build_robotics_tool_executors(episode=episode, tool_ids=["control_body", "navigate_to"]),
+        enforce_action_capabilities=True,
+    )
+    context = ExecutionContext(session_id="navigation", max_steps=1)
+    assert executor.execute(request(steps=1), context).exit_code == 0
+    response = executor.execute(
+        ToolRequest(
+            call_id="waypoint",
+            tool_id="navigate_to",
+            arguments={"x": 0.1, "y": 0.0, "episode_steps_used": 1},
+        ),
+        context,
+    )
+    result = json.loads(response.stdout)
+    assert response.exit_code == 0 and result["stop_reason"] == "episode_terminal"
+    assert result["simulator_steps_executed"] == 1 and result["episode_steps_used"] == 2
+    assert native.actions[-1] == pytest.approx([0.5, 0, 0, 0, *([0.0] * 6), 1, 1])

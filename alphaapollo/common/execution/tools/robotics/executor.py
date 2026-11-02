@@ -40,6 +40,7 @@ from alphaapollo.common.execution.tools.robotics.control_body import (
     DirectBodyTool,
 )
 from alphaapollo.common.execution.tools.robotics.inspection import InspectionTools
+from alphaapollo.common.execution.tools.robotics.navigation import NavigateToTool
 from alphaapollo.common.execution.tools.robotics.perception import (
     PerceptionCapabilities,
     PerceptionProvider,
@@ -175,6 +176,8 @@ class RoboticsToolExecutor:
             ) as check:
                 try:
                     capabilities = read_robot_action_capabilities(self._episode)
+                    if isinstance(executor, PrimitiveTools):
+                        requirements = executor.action_requirements(capabilities)
                     require_action_capabilities(requirements, capabilities)
                 except Exception as exc:  # noqa: BLE001 - refusal must not enter a handler
                     error = (
@@ -319,10 +322,12 @@ def build_robotics_tool_executors(
         supplied["control_arm"] = DirectPoseTool(episode=episode)
     if "control_body" in pending:
         supplied["control_body"] = DirectBodyTool(episode=episode)
+    if "navigate_to" in pending:
+        supplied["navigate_to"] = NavigateToTool(episode)
     bound = {tool_id: supplied[tool_id] for tool_id in granted if tool_id in supplied}
     action_requirements: dict[str, RobotActionRequirements] = {}
-    if "control_body" in bound:
-        action_requirements["control_body"] = CONTROL_BODY_ACTION_REQUIREMENTS
+    for tool_id in {"control_body", "navigate_to"} & bound.keys():
+        action_requirements[tool_id] = CONTROL_BODY_ACTION_REQUIREMENTS
     for tool_id in primitive_ids | (
         set(supplied)
         & {
