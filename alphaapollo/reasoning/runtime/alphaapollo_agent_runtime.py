@@ -515,12 +515,35 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 else None
             )
             answer_only = continuation is not None
+            history = (
+                self._execution_control.history_messages()
+                if self._execution_control is not None
+                else None
+            )
+            if history is not None:
+                if answer_only or len(slots) != 1:
+                    raise ValueError("Conversation history requires one ordinary execution slot")
+                initial_messages = slots[0].message_snapshot()
+                prefix = _normalize_messages(history)
+                if (
+                    not prefix
+                    or initial_messages[-1].get("role") != "user"
+                    or tuple(m for m in prefix if m.get("role") == "system")
+                    != tuple(m for m in initial_messages if m.get("role") == "system")
+                ):
+                    raise ValueError("Conversation system context differs from current policy")
+                slots[0].messages = [dict(m) for m in (*prefix, initial_messages[-1])]
+                history_answer_only = self._execution_control.history_answer_only()
+            else:
+                history_answer_only = False
             if answer_only:
                 if len(slots) != 1 or self._max_turns < 2:
                     raise ValueError(
                         "Answer continuation requires one slot and remaining turn budget"
                     )
                 slots[0].messages = [dict(message) for message in _normalize_messages(continuation)]
+
+            answer_only = answer_only or history_answer_only
 
             for _ in range(1 if answer_only else self._max_turns):
                 active_mask = [slot.active for slot in slots]

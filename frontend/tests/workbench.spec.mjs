@@ -350,6 +350,100 @@ async function fixture(context) {
   };
 }
 
+test("conversation drafts, pending input and selection survive refresh and delayed acknowledgement", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  const conversations = Object.fromEntries(
+    ["a", "b"].map((id) => [
+      id,
+      {
+        id,
+        title: `Conversation ${id}`,
+        project_id: "local",
+        profile_id: "tiny",
+        parent: null,
+        inputs: [],
+        tasks: [],
+        workspace_notice: "Shared registered workspace; no snapshot.",
+      },
+    ]),
+  );
+  await context.route("**/bootstrap", (route) =>
+    route.fulfill({
+      json: {
+        api_version: 1,
+        capabilities: { conversations: true },
+        projects: [{ id: "local", name: "Public fixtures" }],
+        profiles: [
+          { id: "tiny", project_id: "local", name: "Controlled", settings },
+        ],
+      },
+    }),
+  );
+  let release, received;
+  const arrived = new Promise((resolve) => {
+    received = resolve;
+  });
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  await context.route("**/conversations**", async (route) => {
+    const parts = new URL(route.request().url()).pathname.split("/");
+    if (parts.length === 4)
+      return route.fulfill({
+        json: {
+          api_version: 1,
+          conversations: Object.values(conversations),
+          notices: [],
+        },
+      });
+    const conversation = conversations[parts[4]];
+    if (parts[5] === "input") {
+      conversation.inputs.push({
+        ...route.request().postDataJSON(),
+        state: "queued",
+      });
+      received();
+      await held;
+    }
+    if (parts[5] === "remove") conversation.inputs[0].state = "removed";
+    return route.fulfill({ json: { api_version: 1, conversation } });
+  });
+  await page.goto("http://127.0.0.1:49991/");
+  await page.locator("#conversation-select").selectOption("a");
+  await expect(page.locator("#conversation-title")).toHaveText(
+    "Conversation a",
+  );
+  await page.locator("#prompt").fill("A queued fact question");
+  await page.locator("#submit").click();
+  await arrived;
+  await page.locator("#conversation-select").selectOption("b");
+  await expect(page.locator("#conversation-title")).toHaveText(
+    "Conversation b",
+  );
+  await page.locator("#prompt").fill("B unsent draft");
+  release();
+  await page.reload();
+  await expect(page.locator("#conversation-title")).toHaveText(
+    "Conversation b",
+  );
+  await expect(page.locator("#prompt")).toHaveValue("B unsent draft");
+  await page.locator("#conversation-select").selectOption("a");
+  await expect(page.locator("#conversation-pending")).toContainText("queued");
+  await expect(page.locator("#prompt")).toHaveValue("A queued fact question");
+  await page.locator("#input-mode").selectOption("steer");
+  await expect
+    .poll(() => page.locator("#input-mode").inputValue())
+    .toBe("steer");
+  const remove = page.getByRole("button", { name: "Remove pending input" });
+  await remove.focus();
+  await remove.press("Enter");
+  await expect(page.locator("#conversation-pending")).toContainText("removed");
+  expect(state.count()).toBe(0);
+});
+
 test("history, safe artifacts, missing usage, comparison and keyboard focus", async ({
   page,
   context,

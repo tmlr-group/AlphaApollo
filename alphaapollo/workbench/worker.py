@@ -55,6 +55,18 @@ def main():
             if checkpoint["sha256"] != ancestry["checkpoint_sha256"]:
                 raise ValueError("Parent boundary changed after admission")
             control.resume = checkpoint
+        conversation = request.get("conversation")
+        if conversation:
+            from .conversations import bound_history, validate_history
+
+            if conversation["binding"] != binding(request["recipe"], ""):
+                raise ValueError("Conversation identity changed after admission")
+            if conversation["source"]:
+                control.history = validate_history(
+                    folder.parent, conversation["source"], request["recipe"]
+                )
+            control.answer_from_history = conversation["mode"] == "answer"
+            bound_history(control.history or [], request["prompt"])
         profile["dispatch_deadline"] = deadline
         control.check()
         run_workflow(
@@ -71,6 +83,12 @@ def main():
                         }
                     }
                     if request.get("continuation")
+                    else {
+                        "workbench_conversation": {
+                            k: v for k, v in conversation.items() if k != "binding"
+                        }
+                    }
+                    if conversation
                     else {},
                 )
             ],

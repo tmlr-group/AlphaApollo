@@ -177,6 +177,9 @@ class TaskService:
                         "created_at": None,
                     }
             self._reconcile()
+            from .conversations import Conversations
+
+            self.conversations = Conversations(self)
         except Exception:
             self.lock_file.close()
             raise
@@ -385,6 +388,11 @@ class TaskService:
                     **(
                         {"continuation": ancestry}
                         if ancestry and ancestry["kind"] == "resume"
+                        else {}
+                    ),
+                    **(
+                        {"conversation": ancestry}
+                        if ancestry and ancestry["kind"] == "conversation"
                         else {}
                     ),
                 },
@@ -622,6 +630,8 @@ class TaskService:
                     )
                 }
                 evidence = project_run(self.directory(task_id)) if detail else {}
+                if item.get("ancestry"):
+                    item["ancestry"] = {k: v for k, v in item["ancestry"].items() if k != "binding"}
                 if task_id in self.recovered_ids and job["status"] in ACTIVE:
                     item["failure"] = {
                         "category": "worker_surviving",
@@ -665,6 +675,12 @@ class TaskService:
             "checkpoint_sha256": None,
             "new_attempt": job["status"] in TERMINAL,
         }
+        if (job.get("ancestry") or {}).get("kind") == "conversation":
+            result.update(
+                new_attempt=False,
+                reason="Use conversation Follow-up or Branch to preserve committed history.",
+            )
+            return result
         if any((folder / "operations").glob("*.json")):
             result.update(
                 reason="Reconciliation required: scoped operations may have effects. "
@@ -716,6 +732,12 @@ class TaskService:
                     "not_settled", "Wait for the prior worker to settle before continuing.", 409
                 )
             folder = self.state / task_id
+            if (job.get("ancestry") or {}).get("kind") == "conversation":
+                raise RequestError(
+                    "conversation_attempt",
+                    "Use conversation Follow-up or Branch to preserve history.",
+                    409,
+                )
             if any((folder / "operations").glob("*.json")):
                 raise RequestError(
                     "reconciliation_required",

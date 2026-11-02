@@ -24,6 +24,8 @@ if (
     "resume-pause",
     "resume-finish",
     "resume-retained",
+    "conversations",
+    "conversations-retained",
   ].includes(mode)
 )
   throw new Error("Unknown acceptance mode");
@@ -32,8 +34,9 @@ await mkdir(destination); // Never overwrite earlier acceptance evidence.
 const toolMode = mode.startsWith("tools");
 const controlMode = mode.startsWith("control");
 const resumeMode = mode.startsWith("resume-");
+const conversationMode = mode.startsWith("conversations");
 const plan =
-  toolMode || controlMode || resumeMode
+  toolMode || controlMode || resumeMode || conversationMode
     ? JSON.parse(await readFile(planFile, "utf8"))
     : null;
 async function fixtureSnapshot() {
@@ -48,6 +51,7 @@ async function fixtureSnapshot() {
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const context = await browser.newContext({
   viewport: { width: 1440, height: 1000 },
+  ...(plan?.storage_state ? { storageState: plan.storage_state } : {}),
 });
 context.setDefaultTimeout(15000);
 const watchdog = setTimeout(() => browser.close(), 180000);
@@ -469,10 +473,154 @@ async function ordinaryJourney() {
     );
 }
 
+async function conversationJourney() {
+  const getConversation = async () =>
+    page.evaluate(async () => {
+      const id = localStorage.getItem("alpha-conversation");
+      return (await (await fetch(`/api/v1/conversations/${id}`)).json())
+        .conversation;
+    });
+  async function create(name, profile) {
+    await page.locator("#new-task").click();
+    await page.locator("#profile").selectOption(profile);
+    await page.locator("#conversation-name").fill(name);
+    await page.locator("#create-conversation").click();
+    await expect(page.locator("#conversation-title")).toHaveText(name);
+    return (await getConversation()).id;
+  }
+  async function send(prompt, expected, inputMode = "followup") {
+    const before = (await getConversation()).tasks.length;
+    await page.locator("#prompt").fill(prompt);
+    await page.locator("#input-mode").selectOption(inputMode);
+    await page.locator("#submit").click();
+    const apply = page.getByRole("button", {
+      name: "Apply pending input",
+      exact: true,
+    });
+    await expect(apply).toBeEnabled();
+    await apply.focus();
+    await apply.press("Enter");
+    await expect
+      .poll(async () => (await getConversation()).tasks.length)
+      .toBe(before + 1);
+    const id = (await getConversation()).tasks.at(-1).id;
+    await expect(page.locator("#task-id")).toHaveText(id);
+    await expect(page.locator("#task-status")).toHaveText("completed", {
+      timeout: 90000,
+    });
+    const task = (await getConversation()).tasks.at(-1);
+    report.tasks.push(task);
+    expect(task.evidence.outputs.map((o) => o.text).join("\n")).toContain(
+      expected,
+    );
+    return task;
+  }
+  if (mode === "conversations-retained") {
+    await expect(page.locator("#conversation-title")).toHaveText(
+      "Separate fixture",
+    );
+    await expect(page.locator("#prompt")).toHaveValue(
+      "Unsent draft retained across restart",
+    );
+    await expect(page.locator("#conversation-pending")).toContainText("queued");
+    const before = await getConversation();
+    await page.waitForTimeout(600);
+    expect((await getConversation()).tasks.map((t) => t.id)).toEqual(
+      before.tasks.map((t) => t.id),
+    );
+    expect(before.inputs.filter((i) => i.state === "queued")).toHaveLength(1);
+    report.conversations = [before];
+    report.scenarios.push(
+      "Restart retained pending input and draft without dispatch",
+    );
+  } else {
+    const parent = await create("Fixture conversation", plan.profile_id);
+    const first = await send(plan.prompt, plan.expected);
+    expect(
+      first.evidence.trajectory
+        .flatMap((t) => t.tools)
+        .some((t) => t.tool_id === "read" || t.name === "read"),
+    ).toBeTruthy();
+    await page.locator("#conversation-name").fill("Alternative");
+    await page.locator("#branch-boundary").selectOption(first.id);
+    await page.locator("#branch-conversation").click();
+    await expect(page.locator("#conversation-title")).toHaveText(
+      "Alternative branch",
+    );
+    const child = (await getConversation()).id;
+    const fork = await send(
+      "Without using tools, write Branch: followed by the release token from the earlier read.",
+      plan.expected,
+      "answer",
+    );
+    await page.locator("#conversation-select").selectOption(parent);
+    await expect(page.locator("#conversation-title")).toHaveText(
+      "Fixture conversation",
+    );
+    expect((await getConversation()).tasks).toHaveLength(1);
+    const follow = await send(
+      "Without using tools, write Parent: followed by the release token from the earlier read.",
+      plan.expected,
+      "answer",
+    );
+    expect(fork.evidence.outputs[0].text).not.toEqual(
+      follow.evidence.outputs[0].text,
+    );
+    const original = await getConversation();
+    await page.locator("#conversation-select").selectOption(child);
+    await expect(page.locator("#conversation-title")).toHaveText(
+      "Alternative branch",
+    );
+    const branch = await getConversation();
+    expect(branch.tasks.map((t) => t.id)).toEqual([first.id, fork.id]);
+    await create("Separate fixture", plan.second_profile_id);
+    const separate = await send(plan.prompt, plan.second_expected);
+    expect(separate.evidence.outputs[0].text).not.toContain(plan.expected);
+    await page
+      .locator("#prompt")
+      .fill("Repeat only the release token from this conversation.");
+    await page.locator("#submit").click();
+    await expect(
+      page.getByRole("button", { name: "Apply pending input", exact: true }),
+    ).toBeEnabled();
+    await page.locator("#prompt").fill("Unsent draft retained across restart");
+    await page.reload();
+    await expect(page.locator("#prompt")).toHaveValue(
+      "Unsent draft retained across restart",
+    );
+    await expect(page.locator("#conversation-pending")).toContainText("queued");
+    report.conversations = [original, branch, await getConversation()];
+    report.scenarios.push(
+      "Real read and exact-history follow-up",
+      "Two isolated fixture conversations",
+      "Committed branch with distinct continuations",
+      "Refresh preserved draft and pending input",
+    );
+  }
+  await context.storageState({ path: join(destination, "browser-state.json") });
+  await page.screenshot({
+    path: join(destination, "conversations-desktop.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.screenshot({
+    path: join(destination, "conversations-laptop.png"),
+    fullPage: true,
+  });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth > innerWidth,
+    ),
+  ).toBe(false);
+  report.passed = !errors.length;
+  if (!report.passed) throw new Error("Browser errors; evidence preserved");
+}
+
 try {
   await page.goto(url);
   await expect(page.locator("#connection")).toContainText("Connected");
-  if (resumeMode) {
+  if (conversationMode) await conversationJourney();
+  else if (resumeMode) {
     if (mode === "resume-pause") {
       await page.locator("#profile").selectOption(plan.profile_id);
       await page.getByLabel("Your input").fill(plan.prompt);

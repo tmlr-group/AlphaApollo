@@ -153,13 +153,22 @@ class Handler(BaseHTTPRequestHandler):
                 action = (
                     parts[4] if len(parts) == 5 and parts[:3] == ["api", "v1", "tasks"] else None
                 )
-                if path != "/api/v1/tasks" and action not in {
-                    "stop",
-                    "approval",
-                    "resume",
-                    "restart",
-                    "pause-read",
-                }:
+                conversation_route = parts[:3] == ["api", "v1", "conversations"] and len(parts) in {
+                    3,
+                    5,
+                }
+                if (
+                    not conversation_route
+                    and path != "/api/v1/tasks"
+                    and action
+                    not in {
+                        "stop",
+                        "approval",
+                        "resume",
+                        "restart",
+                        "pause-read",
+                    }
+                ):
                     raise RequestError(
                         "unknown_route", "Submission is the only supported operation.", 404
                     )
@@ -175,6 +184,14 @@ class Handler(BaseHTTPRequestHandler):
                 if len(raw) != size:
                     raise RequestError("incomplete_body", "Request body was incomplete.")
                 body = json.loads(raw)
+                if conversation_route:
+                    conversation = (
+                        service.conversations.create(body)
+                        if len(parts) == 3
+                        else service.conversations.mutate(parts[3], parts[4], body)
+                    )
+                    self.reply(200, {"api_version": 1, "conversation": conversation})
+                    return
                 if action == "stop":
                     if body != {}:
                         raise RequestError(
@@ -218,10 +235,20 @@ class Handler(BaseHTTPRequestHandler):
                         ),
                         "cancellation": True,
                         "action_approval": True,
+                        "conversations": True,
                     },
                 }
             elif path == "/api/v1/tasks":
                 result = {"tasks": service.inventory()}
+            elif path == "/api/v1/conversations":
+                result = service.conversations.inventory()
+            elif len(parts) == 4 and parts[:3] == ["api", "v1", "conversations"]:
+                with service.lock:
+                    result = {
+                        "conversation": service.conversations.view(
+                            service.conversations.read(parts[3])
+                        )
+                    }
             elif len(parts) >= 4 and parts[:3] == ["api", "v1", "tasks"]:
                 task = service.view(parts[3])
                 task["elapsed_s"] = elapsed(task)
