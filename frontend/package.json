@@ -1,0 +1,16 @@
+{
+  "name": "alpha-workbench-development",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "scripts": {
+    "check": "node check.mjs && prettier --check ../alphaapollo/workbench/web/*.{js,css,html} *.mjs *.json tests/*.mjs",
+    "format": "prettier --write ../alphaapollo/workbench/web/*.{js,css,html} *.mjs *.json tests/*.mjs",
+    "test": "playwright test",
+    "build": "node check.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "prettier": "3.9.10"
+  }
+}

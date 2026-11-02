@@ -21,6 +21,11 @@ def main() -> int:
     parser.add_argument("--constraints", type=Path, help="optional previously frozen dependencies")
     parser.add_argument("--artifact-path", type=Path)
     parser.add_argument("--server-manifest", type=Path)
+    parser.add_argument(
+        "--web",
+        action="store_true",
+        help="also validate packaged workbench and a base-only install",
+    )
     args = parser.parse_args()
     if args.live and any(
         path is None or not path.is_file() for path in (args.artifact_path, args.server_manifest)
@@ -63,12 +68,35 @@ def main() -> int:
     run([sys.executable, "-m", "venv", str(directory / "venv")])
     py = str(directory / "venv" / "bin" / "python")
     constraints = ["-c", str(args.constraints.resolve())] if args.constraints else []
-    run([py, "-I", "-m", "pip", "install", *constraints, f"{wheel}[api]"])
+    extra = "web" if args.web else "api"
+    run([py, "-I", "-m", "pip", "install", *constraints, f"{wheel}[{extra}]"])
     run([py, "-I", "-m", "pip", "check"])
     run([py, "-I", "-m", "alphaapollo.workflows.main", "--help"])
     shutil.copy2(ROOT / "scripts/check_package.py", directory / "check_package.py")
     shutil.copy2(ROOT / "examples/local_inference/workflow.yaml", directory / "workflow.yaml")
     run([py, "-I", "check_package.py", "--recipe", "workflow.yaml", "--output", "offline"])
+    if args.web:
+        shutil.copy2(ROOT / "scripts/check_workbench.py", directory / "check_workbench.py")
+        run([py, "-I", "check_workbench.py", "--output", "workbench-smoke"])
+        run([sys.executable, "-m", "venv", str(directory / "base-venv")])
+        base_py = str(directory / "base-venv" / "bin" / "python")
+        run([base_py, "-I", "-m", "pip", "install", *constraints, str(wheel)])
+        run([base_py, "-I", "-m", "pip", "check"])
+        run(
+            [
+                base_py,
+                "-I",
+                "-c",
+                "import importlib.util, alphaapollo, alphaapollo.workflows; "
+                "assert importlib.util.find_spec('openai') is None; "
+                "assert importlib.util.find_spec('torch') is None; "
+                "print('Base-only imports passed without inference/GUI dependencies')",
+            ]
+        )
+        run([base_py, "-I", "-m", "alphaapollo.workflows.main", "--help"])
+        run([base_py, "-I", "-m", "alphaapollo.workbench", "--help"])
+        record["base_isolation_passed"] = True
+        record["workbench_smoke_passed"] = True
     if args.live:
         shutil.copy2(args.server_manifest, directory / "server-manifest.json")
         # Local smoke cannot inherit a proxy that sends loopback traffic elsewhere.

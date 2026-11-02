@@ -1,0 +1,413 @@
+const $ = (id) => document.getElementById(id);
+const active = new Set(["accepted", "running"]);
+let bootstrap,
+  inventory = [],
+  selected = location.hash.slice(1),
+  current = null;
+let timer,
+  failures = 0,
+  signature = "",
+  submitting = false;
+const json = (value) => JSON.stringify(value, null, 2);
+const show = (id, visible) => {
+  $(id).hidden = !visible;
+};
+const set = (id, value) => {
+  $(id).textContent = value ?? "Unavailable";
+};
+
+async function api(path, body) {
+  const response = await fetch(`/api/v1/${path}`, {
+    method: body ? "POST" : "GET",
+    credentials: "same-origin",
+    headers: body
+      ? { "Content-Type": "application/json", "X-Alpha-Request": "1" }
+      : {},
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(8000),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    if (data.error?.code === "session_required")
+      await fetch("/", { credentials: "same-origin" });
+    throw new Error(
+      data.error?.message ?? `Request failed (${response.status}).`,
+    );
+  }
+  if (data.api_version !== 1)
+    throw new Error("Unsupported API version. Reload the workbench.");
+  return data;
+}
+
+function options(element, items, label, selectedValue) {
+  element.replaceChildren(
+    ...items.map((item) => {
+      const option = document.createElement("option");
+      option.value = item.id;
+      option.textContent = label(item);
+      return option;
+    }),
+  );
+  if (items.some((item) => item.id === selectedValue))
+    element.value = selectedValue;
+}
+
+function selectProfiles() {
+  const profiles = bootstrap.profiles.filter(
+    (p) => p.project_id === $("project").value,
+  );
+  options($("profile"), profiles, (p) => p.name, $("profile").value);
+  const profile = profiles.find((p) => p.id === $("profile").value);
+  set(
+    "profile-caption",
+    profile
+      ? `${profile.settings.sampling.max_tokens} output tokens · ${profile.settings.max_turns} turn · concurrency ${profile.settings.client.max_concurrency} · ${profile.device_observation?.device ? `${profile.device_observation.device} (startup-log observation)` : "device unavailable"}`
+      : "No runnable profile is configured for this project.",
+  );
+  $("submit").disabled = submitting || !profile;
+}
+
+function renderHistory() {
+  const tasks = inventory.filter((t) => t.project_id === $("project").value);
+  set("history-count", tasks.length);
+  show("history-empty", !tasks.length);
+  $("history").replaceChildren(
+    ...tasks.map((task) => {
+      const button = document.createElement("button");
+      button.className = `history-item${task.id === selected ? " selected" : ""}`;
+      button.setAttribute(
+        "aria-current",
+        task.id === selected ? "true" : "false",
+      );
+      button.textContent = task.title || task.id;
+      const status = document.createElement("small");
+      status.textContent = task.status;
+      button.append(status);
+      button.addEventListener("click", () => choose(task.id));
+      return button;
+    }),
+  );
+  options(
+    $("compare-select"),
+    tasks.filter((t) => t.status === "completed" && t.id !== selected),
+    (t) => t.title,
+    $("compare-select").value,
+  );
+  $("compare-button").disabled =
+    !$("compare-select").value || current?.status !== "completed";
+}
+
+function renderTask(task) {
+  current = task;
+  set(
+    "elapsed",
+    task.elapsed_s == null
+      ? "Wall time unavailable"
+      : `${task.elapsed_s.toFixed(1)}s task wall time`,
+  );
+  show("task-view", true);
+  show("empty-workspace", false);
+  set("task-title", task.title);
+  set("task-id", task.id);
+  set("task-status", task.status);
+  $("task-status").dataset.state = task.status;
+  const evidence = task.evidence;
+  const first = evidence.outputs[0];
+  set(
+    "task-input",
+    task.prompt ||
+      first?.input ||
+      "Input was not recorded in the display projection.",
+  );
+  set(
+    "answer",
+    evidence.outputs
+      .map((o) => o.text)
+      .filter(Boolean)
+      .join("\n\n") ||
+      (active.has(task.status)
+        ? "Waiting for the model response…"
+        : "No usable answer recorded."),
+  );
+  set(
+    "generation-note",
+    active.has(task.status)
+      ? "Generation is in progress. This provider returns a completed response; token streaming is unavailable."
+      : "Recorded output from Apollo. Successful execution does not establish answer correctness.",
+  );
+  set(
+    "task-notice",
+    task.failure?.message ||
+      (!active.has(task.status)
+        ? evidence.notices.join(" ") ||
+          (evidence.trajectory.some(
+            (turn) => turn.output_truncated || turn.finish_reason === "length",
+          )
+            ? "The output reached its token budget and is truncated. Execution completed; the answer may be incomplete."
+            : "")
+        : ""),
+  );
+  $("timeline").replaceChildren(
+    ...(task.events?.length
+      ? task.events
+      : [{ state: task.status, at: null }]
+    ).map((event) => {
+      const li = document.createElement("li");
+      li.textContent = `${event.state}${event.at ? ` · ${new Date(event.at).toLocaleTimeString()}` : " · imported evidence"}`;
+      return li;
+    }),
+  );
+  $("trajectory").replaceChildren(
+    ...evidence.trajectory.map((turn) => {
+      const pre = document.createElement("pre");
+      pre.textContent = `Turn ${turn.turn} · ${turn.finish_reason || "finish reason unavailable"}\n${turn.output || ""}\n${turn.tools.length ? json(turn.tools) : "No tool calls recorded."}`;
+      return pre;
+    }),
+  );
+  if (!evidence.trajectory.length)
+    $("trajectory").textContent = "No completed trajectory available yet.";
+  $("usage").replaceChildren(
+    ...["prompt_tokens", "completion_tokens", "total_tokens"].map((key) => {
+      const row = document.createElement("div");
+      row.className = "usage-row";
+      const name = document.createElement("span");
+      name.textContent = key.replaceAll("_", " ");
+      const value = document.createElement("strong");
+      value.textContent = evidence.usage?.[key] ?? "Unavailable";
+      row.append(name, value);
+      return row;
+    }),
+  );
+  set("configuration", json(evidence.settings));
+  set("identity", json(evidence.identity));
+  $("artifacts").replaceChildren(
+    ...task.artifacts.map((id) => {
+      const button = document.createElement("button");
+      button.textContent = `↗ ${id}`;
+      button.addEventListener("click", () => openArtifact(task.id, id));
+      return button;
+    }),
+  );
+  set("comparison", "");
+  renderHistory();
+}
+
+async function openArtifact(taskId, id) {
+  show("artifact-panel", true);
+  show("artifact-image", false);
+  set("artifact-title", id);
+  set("artifact-content", "Loading artifact…");
+  try {
+    const response = await fetch(
+      `/api/v1/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(id)}`,
+      { signal: AbortSignal.timeout(8000) },
+    );
+    if (!response.ok) {
+      const data = await response.json();
+      throw new Error(data.error.message);
+    }
+    if (response.headers.get("Content-Type").startsWith("image/png")) {
+      $("artifact-image").src = response.url;
+      show("artifact-image", true);
+      set("artifact-content", "");
+    } else set("artifact-content", await response.text());
+  } catch (error) {
+    set("artifact-content", error.message);
+  }
+  $("artifact-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  try {
+    if (!bootstrap) {
+      bootstrap = await api("bootstrap");
+      options(
+        $("project"),
+        bootstrap.projects,
+        (p) => p.name,
+        $("project").value,
+      );
+      selectProfiles();
+    }
+    inventory = (await api("tasks")).tasks;
+    if (selected) {
+      const requested = selected;
+      const task = (
+        await api(`tasks/${encodeURIComponent(requested)}/events?after=0`)
+      ).task;
+      if (selected === requested) {
+        current = task;
+        if ($("project").value !== task.project_id) {
+          $("project").value = task.project_id;
+          selectProfiles();
+        }
+        const next = task.id + task.status + json(task.events);
+        if (signature !== next) {
+          renderTask(task);
+          signature = next;
+        }
+        set(
+          "elapsed",
+          task.elapsed_s == null
+            ? "Wall time unavailable"
+            : `${task.elapsed_s.toFixed(1)}s task wall time`,
+        );
+      }
+    }
+    renderHistory();
+    failures = 0;
+    set("connection", "Connected · local");
+    show("reconnect", false);
+  } catch (error) {
+    failures += 1;
+    set("connection", `Connection lost · ${error.message}`);
+    show("reconnect", failures >= 6);
+  }
+  if (failures < 6)
+    timer = setTimeout(refresh, Math.min(10000, 1000 * 2 ** failures));
+}
+
+function choose(id) {
+  selected = id;
+  location.hash = id;
+  signature = "";
+  show("artifact-panel", false);
+  // One polling loop owns refresh; selection only changes its next snapshot.
+}
+
+$("project").addEventListener("change", () => {
+  selected = "";
+  location.hash = "";
+  current = null;
+  selectProfiles();
+  renderHistory();
+  show("task-view", false);
+  show("empty-workspace", true);
+});
+$("profile").addEventListener("change", selectProfiles);
+$("reconnect").addEventListener("click", () => {
+  failures = 0;
+  refresh();
+});
+$("close-artifact").addEventListener("click", () =>
+  show("artifact-panel", false),
+);
+$("new-task").addEventListener("click", () => {
+  selected = "";
+  current = null;
+  location.hash = "";
+  sessionStorage.removeItem("alpha-pending");
+  show("task-view", false);
+  show("empty-workspace", true);
+  $("prompt").value = "";
+  $("prompt").focus();
+  renderHistory();
+});
+$("task-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (submitting) return;
+  submitting = true;
+  $("submit").disabled = true;
+  show("submission-error", false);
+  const content = {
+    project_id: $("project").value,
+    profile_id: $("profile").value,
+    prompt: $("prompt").value,
+  };
+  try {
+    const digest = Array.from(
+      new Uint8Array(
+        await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(JSON.stringify(content)),
+        ),
+      ),
+    )
+      .map((x) => x.toString(16).padStart(2, "0"))
+      .join("");
+    let pending = JSON.parse(sessionStorage.getItem("alpha-pending") || "null");
+    if (!pending || pending.digest !== digest)
+      pending = { digest, key: crypto.randomUUID() };
+    // No credentials or prompt text in storage; a lost acknowledgement can reuse the same identity.
+    sessionStorage.setItem("alpha-pending", JSON.stringify(pending));
+    const data = await api("tasks", {
+      ...content,
+      idempotency_key: pending.key,
+    });
+    choose(data.task.id);
+    renderTask(data.task);
+  } catch (error) {
+    set("submission-error", error.message);
+    show("submission-error", true);
+  } finally {
+    submitting = false;
+    selectProfiles();
+  }
+});
+$("compare-button").addEventListener("click", async () => {
+  try {
+    const other = (await api(`tasks/${$("compare-select").value}`)).task;
+    const table = document.createElement("table");
+    const config = (task) =>
+      json({
+        sampling: task.evidence.settings.sampling,
+        client: task.evidence.settings.client,
+        max_turns: task.evidence.settings.max_turns,
+      });
+    const model = (task) =>
+      json({
+        model: task.evidence.identity.response_model,
+        artifact: task.evidence.identity.declared_model?.artifact,
+        backend: task.evidence.identity.server_manifest?.backend_version,
+      });
+    const caption = document.createElement("caption");
+    caption.textContent =
+      "Differences are highlighted; different inputs, settings or models do not establish improvement. Missing measurements remain unavailable.";
+    table.append(caption);
+    const rows = [
+      ["Record", current.id, other.id],
+      ["Status", current.status, other.status],
+      [
+        "Input",
+        current.prompt || current.evidence.outputs[0]?.input,
+        other.prompt || other.evidence.outputs[0]?.input,
+      ],
+      [
+        "Answer",
+        current.evidence.outputs.map((x) => x.text).join("\n"),
+        other.evidence.outputs.map((x) => x.text).join("\n"),
+      ],
+      ["Configuration", config(current), config(other)],
+      ["Model / backend", model(current), model(other)],
+      [
+        "Usage (canonical generation responses)",
+        json(current.evidence.usage),
+        json(other.evidence.usage),
+      ],
+      [
+        "Task wall time (service lifecycle)",
+        current.elapsed_s,
+        other.elapsed_s,
+      ],
+    ];
+    for (const values of rows) {
+      const tr = document.createElement("tr");
+      if (values[1] !== values[2]) tr.className = "different";
+      values.forEach((value, index) => {
+        const cell = document.createElement(index ? "td" : "th");
+        cell.textContent = value ?? "Unavailable";
+        tr.append(cell);
+      });
+      table.append(tr);
+    }
+    $("comparison").replaceChildren(table);
+  } catch (error) {
+    set("comparison", error.message);
+  }
+});
+window.addEventListener("hashchange", () => {
+  selected = location.hash.slice(1);
+  signature = "";
+});
+refresh();

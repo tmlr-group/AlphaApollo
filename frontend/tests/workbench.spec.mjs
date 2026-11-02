@@ -1,0 +1,235 @@
+import { test, expect } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+
+const root = new URL("../../alphaapollo/workbench/web/", import.meta.url);
+const settings = {
+  model: "fixture-model",
+  sampling: { max_tokens: 128 },
+  max_turns: 1,
+  client: { max_concurrency: 1 },
+};
+const evidence = {
+  outputs: [
+    { text: '<img src=x onerror="window.unsafe=true"> 5', input: "2 + 3" },
+  ],
+  trajectory: [{ turn: 1, output: "5", finish_reason: "stop", tools: [] }],
+  usage: null,
+  identity: { model: "fixture", acceleration: null },
+  settings,
+  notices: [],
+};
+const completed = {
+  id: "fixture-prior",
+  project_id: "local",
+  title: "Prior public fixture",
+  status: "completed",
+  events: [],
+  evidence,
+  artifacts: ["answer", "trajectory", "configuration", "provenance"],
+};
+
+async function fixture(context) {
+  const tasks = [structuredClone(completed)];
+  let submissions = 0,
+    disconnected = false;
+  await context.route("http://127.0.0.1:49991/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (!url.pathname.startsWith("/api/")) {
+      const name = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+      if (!["index.html", "app.js", "style.css"].includes(name))
+        return route.fulfill({ status: 404, body: "" });
+      return route.fulfill({
+        body: await readFile(new URL(name, root)),
+        contentType: name.endsWith(".js")
+          ? "text/javascript"
+          : name.endsWith(".css")
+            ? "text/css"
+            : "text/html",
+      });
+    }
+    if (disconnected) return route.abort();
+    let body;
+    if (url.pathname.endsWith("/bootstrap"))
+      body = {
+        projects: [{ id: "local", name: "Timing fixtures" }],
+        profiles: [
+          {
+            id: "tiny",
+            project_id: "local",
+            name: "Controlled fixture",
+            settings,
+          },
+        ],
+      };
+    else if (route.request().method() === "POST") {
+      submissions++;
+      const request = route.request().postDataJSON();
+      if (request.prompt === "reject")
+        return route.fulfill({
+          status: 409,
+          json: {
+            error: { message: "Controlled busy failure. Input preserved." },
+          },
+        });
+      const task = {
+        ...structuredClone(completed),
+        id: "fixture-running",
+        title: request.prompt,
+        prompt: request.prompt,
+        status: "running",
+        evidence: { ...structuredClone(evidence), outputs: [], trajectory: [] },
+        events: [
+          { seq: 1, state: "accepted" },
+          { seq: 2, state: "running" },
+        ],
+      };
+      tasks.push(task);
+      body = { task, created: true };
+    } else if (url.pathname === "/api/v1/tasks") body = { tasks };
+    else {
+      const id = url.pathname.split("/")[4];
+      const task = tasks.find((x) => x.id === id);
+      if (url.pathname.includes("/artifacts/"))
+        return route.fulfill({ json: task.evidence.outputs });
+      body = {
+        task,
+        events: task.events,
+        cursor: task.events.length,
+        reset: false,
+      };
+    }
+    return route.fulfill({ json: { api_version: 1, ...body } });
+  });
+  return {
+    tasks,
+    count: () => submissions,
+    disconnect: (value) => {
+      disconnected = value;
+    },
+  };
+}
+
+test("history, safe artifacts, missing usage, comparison and keyboard focus", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  state.tasks.push({
+    ...structuredClone(completed),
+    id: "other",
+    title: "Second fixture",
+  });
+  await page.goto("http://127.0.0.1:49991/");
+  await page.getByRole("button", { name: /Prior public fixture/ }).click();
+  await expect(page.locator("#answer")).toContainText("<img");
+  expect(await page.evaluate(() => window.unsafe)).toBeUndefined();
+  await expect(page.locator("#usage")).toContainText("Unavailable");
+  await page.getByRole("button", { name: "↗ trajectory", exact: true }).click();
+  await expect(page.locator("#artifact-content")).toContainText("5");
+  await page.getByRole("button", { name: "Compare", exact: true }).click();
+  await expect(page.locator("#comparison")).toContainText("other");
+  expect(state.count()).toBe(0);
+  await page.getByRole("button", { name: "＋ New task", exact: true }).click();
+  await expect(page.getByLabel("Your input")).toBeFocused();
+});
+
+test("a delayed old task response cannot reopen a cleared selection", async ({
+  page,
+  context,
+}) => {
+  await fixture(context);
+  let release, seen;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const requested = new Promise((resolve) => {
+    seen = resolve;
+  });
+  await context.route("**/tasks/fixture-prior/events*", async (route) => {
+    seen();
+    await gate;
+    await route.fallback();
+  });
+  await page.goto("http://127.0.0.1:49991/");
+  await page.getByRole("button", { name: /Prior public fixture/ }).click();
+  await requested;
+  await page.getByRole("button", { name: "＋ New task", exact: true }).click();
+  release();
+  await expect(page.locator("#task-view")).toBeHidden();
+  await page.waitForTimeout(1300);
+  await expect(page.locator("#task-view")).toBeHidden();
+});
+
+test("slow fixture survives reload, close, disconnect and ordered snapshot recovery", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  await page.goto("http://127.0.0.1:49991/");
+  await page.getByLabel("Your input").fill("Slow synthetic task");
+  await page.getByRole("button", { name: "Run task" }).click();
+  await expect(page.locator("#task-status")).toHaveText("running");
+  await page.reload();
+  await expect(page.locator("#task-id")).toHaveText("fixture-running");
+  await expect(page.locator("#timeline li")).toHaveCount(2);
+  state.disconnect(true);
+  await expect(page.locator("#connection")).toContainText("Connection lost");
+  state.disconnect(false);
+  await expect(page.locator("#connection")).toContainText("Connected");
+  const url = page.url();
+  await page.close();
+  const running = state.tasks.at(-1);
+  running.status = "completed";
+  running.evidence = structuredClone(evidence);
+  running.events.push({ seq: 3, state: "completed" });
+  const reopened = await context.newPage();
+  await reopened.goto(url);
+  await expect(reopened.locator("#task-status")).toHaveText("completed");
+  await expect(reopened.locator("#timeline li")).toHaveCount(3);
+  expect(state.count()).toBe(1);
+});
+
+test("submission failure keeps input; narrow layout has no horizontal overflow", async ({
+  page,
+  context,
+}) => {
+  await fixture(context);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("http://127.0.0.1:49991/");
+  await page.getByLabel("Your input").fill("reject");
+  await page.getByRole("button", { name: "Run task" }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Controlled busy failure",
+  );
+  await expect(page.getByLabel("Your input")).toHaveValue("reject");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+});
+
+test("a registered PNG is displayed as an inert image", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  state.tasks[0].artifacts.push("plot");
+  await context.route("**/artifacts/plot", (route) =>
+    route.fulfill({
+      contentType: "image/png",
+      body: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jHn8AAAAASUVORK5CYII=",
+        "base64",
+      ),
+    }),
+  );
+  await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  await page.getByRole("button", { name: "↗ plot", exact: true }).click();
+  await expect(page.getByAltText("Registered research plot")).toBeVisible();
+  await expect
+    .poll(() =>
+      page.locator("#artifact-image").evaluate((image) => image.naturalWidth),
+    )
+    .toBe(1);
+});
