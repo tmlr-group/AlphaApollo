@@ -196,7 +196,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--projects", type=Path, default=Path.cwd().parent)
     parser.add_argument("--expect-apollo", type=Path)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--local-config", type=Path, help="opt-in local profile inspection/probe")
+    parser.add_argument("--set", action="append", default=[], dest="overrides")
+    parser.add_argument(
+        "--probe-output",
+        type=Path,
+        help="fresh evidence directory; enables one real Apollo request",
+    )
     args = parser.parse_args(argv)
+    if (args.probe_output is not None or args.overrides) and args.local_config is None:
+        parser.error("--probe-output and --set require --local-config")
+    if args.local_config:
+        report = diagnose_local(args.local_config, args.overrides, args.probe_output)
+        print(json.dumps(report, indent=2))
+        return 0 if report["status"] == "ok" else 1
     report = collect(args.repo, args.projects, args.expect_apollo)
     if args.json:
         print(json.dumps(report, indent=2))
@@ -204,6 +217,66 @@ def main(argv: list[str] | None = None) -> int:
         for key, value in report.items():
             print(f"{key}:\n{json.dumps(value, indent=2)}")
     return 0 if all(report["required"].values()) else 1
+
+
+def diagnose_local(recipe: Path, overrides: list[str], output: Path | None) -> dict:
+    """A public, bounded probe through the production workflow; no private input."""
+    from alphaapollo.common.generation.local import diagnose_exception
+    from alphaapollo.workflows import WorkflowInput, run_workflow
+    from alphaapollo.workflows.config import (
+        _apply_override,
+        compose_config_mapping,
+        parse_run_config,
+    )
+    from alphaapollo.workflows.local import local_options, local_run_record
+    from alphaapollo.workflows.resources import validate_composition_config
+
+    try:
+        raw = compose_config_mapping(recipe)
+        for override in overrides:
+            _apply_override(raw, override)
+        if output is not None:
+            if output.exists() and any(output.iterdir()):
+                raise ValueError("probe output must be empty")
+            raw["output"]["directory"] = str(output.resolve())
+        config = parse_run_config(raw, base_dir=recipe.resolve().parent)
+        validate_composition_config(config)
+        if local_options(config) is None:
+            raise ValueError("diagnostic requires an opted-in local_profile")
+        report = {"status": "ok", "mode": "inspect", "identity": local_run_record(config)}
+        if output is None:
+            return report
+        results = run_workflow(
+            config,
+            inputs=[WorkflowInput("endpoint-probe", "What is 2 + 3? Reply with only the number.")],
+        )
+        if (
+            len(results) != 1
+            or results[0].status != "completed"
+            or not results[0].output
+            or not results[0].output.final_text.strip()
+        ):
+            from alphaapollo.common.generation.base import GenerationError
+
+            raise GenerationError("unusable local probe result")
+        trajectories = [
+            json.loads(line) for line in (output / "trajectories.jsonl").read_text().splitlines()
+        ]
+        response = trajectories[0]["turns"][0]["generation_response"]
+        usage = response.get("usage")
+        report.update(
+            mode="real_apollo_probe",
+            response=results[0].output.final_text,
+            answer_correct=results[0].output.final_text.strip() == "5",
+            usage=usage,
+            accounting="available"
+            if usage and usage.get("completion_tokens") is not None
+            else "unavailable",
+            backend_identity=response["backend_metadata"].get("local_identity"),
+        )
+        return report
+    except Exception as exc:
+        return diagnose_exception(exc)
 
 
 if __name__ == "__main__":

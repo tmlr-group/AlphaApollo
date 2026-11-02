@@ -15,6 +15,7 @@ TESTS = [
     "tests/common/generation/test_base.py",
     "tests/common/generation/test_openai_compatible.py",
     "tests/common/generation/test_review_hardening.py",
+    "tests/common/generation/test_local_profile.py",
     "tests/common/prompts/test_prompts.py",
     "tests/workflows/resources/test_composition_contract.py",
     "tests/workflows/core/test_config.py",

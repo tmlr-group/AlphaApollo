@@ -323,6 +323,26 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> _Resolved
     if not isinstance(provider_options, Mapping):
         raise ConfigError(f"{where}.options.sampling.provider_options must be a mapping")
     backend = _validate_backend_options(options["backend"], where=f"{where}.options.backend")
+    profile = backend.options.get("local_profile")
+    if profile is not None:
+        from types import SimpleNamespace
+
+        from alphaapollo.common.generation.local import bounded, validate_request
+
+        try:
+            if provider_options or tool_choice is not None:
+                raise ValueError(
+                    "local profile supports declared sampling fields only; "
+                    "remove provider_options/tool_choice"
+                )
+            bounded(max_turns, profile["limits"]["turns"], "max_turns")
+            validate_request(
+                profile, options["model"], SimpleNamespace(max_tokens=max_tokens), provider_options
+            )
+            if options.get("tools"):
+                raise ValueError("local profile does not support tools")
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
     options.update(max_turns=max_turns, image_history_messages=image_history_messages)
     options["sampling"] = {
         "temperature": temperature,
@@ -819,6 +839,7 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
             "timeout",
             "return_token_ids",
             "max_concurrency",
+            "local_profile",
         },
         required={"base_url"},
         where=f"{where}.options",
@@ -860,6 +881,13 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
         return_token_ids=return_token_ids,
         max_concurrency=max_concurrency,
     )
+    if "local_profile" in options:
+        from alphaapollo.common.generation.local import validate_transport
+
+        try:
+            validate_transport(options["local_profile"], options)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
     return ResourceConfig(backend_type, options)
 
 
@@ -1064,6 +1092,7 @@ def _build_backend(value: object, *, verifier_formats: Mapping[str, str]) -> obj
             timeout=float(options["timeout"]),
             return_token_ids=options["return_token_ids"],
             max_concurrency=options["max_concurrency"],
+            **({"local_profile": options["local_profile"]} if "local_profile" in options else {}),
         )
     )
 

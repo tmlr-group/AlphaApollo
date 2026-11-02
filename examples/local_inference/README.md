@@ -7,7 +7,8 @@ requirement is disabled. `roles.model_default` comes from the installed prompt
 resources. Expected answers in the synthetic fixtures are only read by the
 inspection script, not supplied to the model.
 
-Follow the [development and server setup guide](../../docs/environments/mac-local-development.md).
+Follow the [development setup guide](../../docs/environments/mac-local-development.md)
+and [validated profile, server and benchmark guide](../../docs/environments/mac-local-profiles.md).
 With the verified local server listening, run from the checkout:
 
 ```bash
@@ -36,7 +37,7 @@ failures. This tiny smoke set is not an independent benchmark or evidence of
 scientific capability. Empty/unavailable usage stays `null`, never zero.
 
 The recipe fixes loopback, a dummy API key, zero transport retries, a 60-second
-request timeout, 64 output tokens, greedy sampling, seed 0, one turn, and
+request timeout, 128 output tokens, greedy sampling, seed 0, one turn, and
 concurrency 1. The server sets the 2,048-token context. No hosted fallback or
 model-based judge is configured. Stop only the server process you started
 after validation; the setup guide includes cleanup commands.

@@ -48,6 +48,8 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--expect-source", type=Path)
     parser.add_argument("--live", action="store_true", help="explicit loopback model request")
+    parser.add_argument("--artifact-path", type=Path)
+    parser.add_argument("--server-manifest", type=Path)
     args = parser.parse_args()
     report = check_origins(args.expect_source)
 
@@ -56,6 +58,7 @@ def main() -> int:
     from alphaapollo.common.generation.backends.openai_compatible import (
         OpenAICompatibleGenerationBackend,
     )
+    from alphaapollo.common.generation.local import file_sha256
     from alphaapollo.common.prompts import resolve_prompt
     from alphaapollo.workflows import WorkflowInput, load_run_config, run_workflow
 
@@ -63,6 +66,7 @@ def main() -> int:
         "alphaapollo.workflows",
         "alphaapollo.common.prompts",
         OpenAICompatibleGenerationBackend.__module__,
+        "alphaapollo.common.generation.local",
     ):
         origin = Path(sys.modules[name].__file__).resolve()
         expected = Path(report["origins"]["alphaapollo"]).parent
@@ -81,6 +85,14 @@ def main() -> int:
         url = urlsplit(backend["options"]["base_url"])
         if backend["type"] != "openai_compatible" or url.hostname not in {"127.0.0.1", "::1"}:
             raise RuntimeError("live smoke requires the production adapter and a loopback endpoint")
+        profile = backend["options"].get("local_profile")
+        if not isinstance(profile, dict):
+            raise RuntimeError("live wheel validation requires local_profile")
+        for name in ("artifact_path", "server_manifest"):
+            path = getattr(args, name)
+            if path is None or not path.is_file():
+                raise RuntimeError(f"--{name.replace('_', '-')} must name a file")
+            profile[name] = str(path.resolve())
     else:
         raw["runtimes"]["solver"]["options"]["backend"] = {"type": "fake", "options": {"text": "5"}}
     args.output.mkdir(parents=True, exist_ok=True)
@@ -104,8 +116,8 @@ def main() -> int:
             ],
         }
     )
+    report["checks_passed"] = False
     (args.output / "package-report.json").write_text(json.dumps(report, indent=2))
-    print(json.dumps(report, indent=2))
     if (
         len(results) != 1
         or results[0].status != "completed"
@@ -115,6 +127,24 @@ def main() -> int:
         raise RuntimeError("workflow failed or produced no usable text; inspect saved evidence")
     if not (args.output / "run" / "trajectories.jsonl").is_file():
         raise RuntimeError("workflow produced no trajectory")
+    if args.live:
+        trajectory = json.loads(
+            (args.output / "run" / "trajectories.jsonl").read_text().splitlines()[0]
+        )
+        response = trajectory["turns"][0]["generation_response"]
+        identity = response["backend_metadata"]["local_identity"]
+        if identity["locally_verified"]["artifact_sha256"] != profile["artifact"]["sha256"]:
+            raise RuntimeError("trajectory does not verify the declared artifact")
+        if identity["server_manifest"]["sha256"] != file_sha256(Path(profile["server_manifest"])):
+            raise RuntimeError("trajectory server manifest differs")
+        report.update(
+            local_identity=identity,
+            response_model=response["backend_metadata"]["model"],
+            usage=response.get("usage"),
+        )
+    report["checks_passed"] = True
+    (args.output / "package-report.json").write_text(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2))
     return 0
 
 

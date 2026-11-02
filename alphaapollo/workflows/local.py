@@ -1,0 +1,152 @@
+"""Narrow opt-in workflow admission and local run evidence; no execution layer."""
+
+from __future__ import annotations
+
+import importlib.metadata
+import json
+import platform
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+
+import alphaapollo
+from alphaapollo.common.generation.local import bounded, diagnose_exception, stable_profile
+from alphaapollo.workflows.config import ConfigError, _jsonable, config_digest
+
+
+def local_options(config):
+    for resource in config.runtimes.values():
+        options = resource.options.get("backend", {}).get("options", {})
+        if options.get("local_profile") is not None:
+            return resource.options, options
+    return None
+
+
+def validate_local_workflow(config, input_count=None):
+    selected = local_options(config)
+    if selected is None:
+        return
+    runtime, backend = selected
+    profile = backend["local_profile"]
+    workflow = config.workflow
+    if (
+        len(config.runtimes) != 1
+        or len(workflow.roles) != 1
+        or len(workflow.steps) != 1
+        or workflow.steps[0].kind != "agent"
+        or workflow.transitions
+        or config.verifiers
+        or config.memory is not None
+        or config.scoring is not None
+        or config.execution.samples != 1
+        or config.execution.concurrency != 1
+        or config.execution.limit is not None
+        or workflow.ensemble is not None
+        or config.environment.type != "text_only"
+    ):
+        raise ConfigError(
+            "local profile requires one runtime, role and agent step, text_only, "
+            "samples=1, execution.concurrency=1; "
+            "no limit/ensemble/transitions/verifiers/memory/scoring"
+        )
+    role = workflow.roles[0]
+    if role.tools or (role.model is not None and role.model != profile["served_model"]):
+        raise ConfigError("local profile role must use the served model without tools")
+    if input_count is not None:
+        try:
+            bounded(input_count, profile["limits"]["inputs"], "input count")
+            bounded(
+                input_count * runtime["sampling"]["max_tokens"],
+                profile["limits"]["total_output_tokens"],
+                "reserved output tokens",
+            )
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+
+
+def local_run_record(config):
+    """Reuse the existing config digest; effective snapshot also shows concurrency."""
+    raw = _jsonable(config)
+    # Configuration identity covers the full recipe; inspectable settings do
+    # not reproduce user prompts, dataset contents or arbitrary metadata.
+    raw = {key: raw[key] for key in ("runtimes", "execution")}
+    for runtime in raw["runtimes"].values():
+        backend = runtime["options"]["backend"]["options"]
+        backend.pop("api_key", None)
+        backend["local_profile"] = stable_profile(backend["local_profile"])
+    origin = Path(alphaapollo.__file__).resolve()
+
+    def git(*args):
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(origin.parent), *args], capture_output=True, text=True, timeout=5
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    revision = git("rev-parse", "HEAD")
+    status = git("status", "--porcelain") if revision else None
+    dist = importlib.metadata.distribution("alphaapollo")
+    direct = json.loads(dist.read_text("direct_url.json") or "{}")
+
+    def sysctl(name):
+        try:
+            return subprocess.check_output(
+                ["sysctl", "-n", name], text=True, stderr=subprocess.DEVNULL, timeout=2
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    return {
+        "config_digest": config_digest(config),
+        "effective_configuration": raw,
+        "apollo": {
+            "revision": revision,
+            "dirty": bool(status) if status is not None else None,
+            "origin": str(origin),
+            "distribution": dist.version,
+            "editable": direct.get("dir_info", {}).get("editable", False),
+        },
+        "python": {
+            "executable": sys.executable,
+            "version": platform.python_version(),
+            "architecture": platform.machine(),
+        },
+        "hardware": {
+            "architecture": platform.machine(),
+            "macos": platform.mac_ver()[0],
+            "chip": sysctl("machdep.cpu.brand_string"),
+            "memory_bytes": sysctl("hw.memsize"),
+        },
+        "status": "started",
+        "error": None,
+        "notes": "Artifact/server identity: trajectory response.backend_metadata.local_identity. "
+        "Null means unknown.",
+    }
+
+
+def persist_local_record(config, record, error=None):
+    if error is not None:
+        record.update(status="failed", error=diagnose_exception(error))
+    config.output.directory.mkdir(parents=True, exist_ok=True)
+    (config.output.directory / "local-run.json").write_text(json.dumps(record, indent=2))
+
+
+@contextmanager
+def local_run_evidence(config):
+    if local_options(config) is None:
+        yield
+        return
+    if config.output.directory.exists() and any(config.output.directory.iterdir()):
+        raise ValueError("local output directory must be empty; preserve previous evidence")
+    record = local_run_record(config)
+    try:
+        yield
+    except Exception as exc:
+        persist_local_record(config, record, exc)
+        raise
+    else:
+        record["status"] = "completed"
+        persist_local_record(config, record)

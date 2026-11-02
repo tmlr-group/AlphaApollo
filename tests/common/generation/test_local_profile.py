@@ -1,0 +1,321 @@
+"""Opt-in policy, real SDK transport doubles, and unchanged generic contracts."""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import threading
+import time
+from pathlib import Path
+
+import openai
+import pytest
+
+from alphaapollo.common.generation import GenerationRequest, SamplingOptions
+from alphaapollo.common.generation.backends.openai_compatible import (
+    OpenAICompatibleGenerationBackend,
+)
+from alphaapollo.common.generation.local import LocalBudgetExceeded, file_sha256
+from alphaapollo.workflows import WorkflowInput, run_workflow
+from alphaapollo.workflows.config import (
+    ConfigError,
+    compose_config_mapping,
+    config_digest,
+    parse_run_config,
+)
+from alphaapollo.workflows.local import local_run_record, validate_local_workflow
+from alphaapollo.workflows.resources import validate_composition_config
+
+ROOT = Path(__file__).resolve().parents[3]
+# Use the SDK's installed transport dependency (httpx or httpx2), without
+# installing a second HTTP stack for these controlled transport fixtures.
+httpx = __import__(
+    next(
+        cls.__module__.split(".")[0]
+        for cls in openai.DefaultHttpxClient.__mro__
+        if cls.__module__.startswith("httpx")
+    )
+)
+spec = importlib.util.spec_from_file_location("local_doctor", ROOT / "scripts/doctor.py")
+doctor = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(doctor)
+
+
+@pytest.fixture
+def raw(tmp_path):
+    value = compose_config_mapping(ROOT / "examples/local_inference/workflow.yaml")
+    value["output"]["directory"] = str(tmp_path / "run")
+    return value
+
+
+@pytest.fixture
+def endpoint(monkeypatch):
+    state = {"mode": "ok", "calls": 0, "active": 0, "maximum": 0}
+    lock = threading.Lock()
+
+    def handle(request):
+        with lock:
+            state["calls"] += 1
+            state["active"] += 1
+            state["maximum"] = max(state["maximum"], state["active"])
+        try:
+            time.sleep(0.01)
+            assert request.url.host == "127.0.0.1"
+            mode = state["mode"]
+            if mode == "redirect":
+                return httpx.Response(
+                    307, headers={"location": "https://example.invalid/v1/chat/completions"}
+                )
+            if mode == "timeout":
+                raise httpx.ReadTimeout("private provider body", request=request)
+            if mode == "transport":
+                raise httpx.ConnectError("private provider body", request=request)
+            if mode in {"model_unavailable", "provider_rejected"}:
+                return httpx.Response(
+                    404 if mode == "model_unavailable" else 400,
+                    json={"error": {"message": "private provider body"}},
+                )
+            payload = json.loads(request.content)
+            assert payload["seed"] == 0
+            return httpx.Response(
+                200,
+                json={
+                    "id": "controlled-response",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": None
+                    if mode == "model_identity_unavailable"
+                    else "different"
+                    if mode == "model_mismatch"
+                    else payload["model"],
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {
+                                "role": "assistant",
+                                "content": "" if mode == "invalid_response" else "5",
+                            },
+                        }
+                    ],
+                    "usage": None
+                    if mode == "missing_usage"
+                    else {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+                },
+            )
+        finally:
+            with lock:
+                state["active"] -= 1
+
+    original = openai.OpenAI
+
+    def factory(**kwargs):
+        kwargs.pop("http_client").close()
+        return original(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(handle)))
+
+    monkeypatch.setattr(openai, "OpenAI", factory)
+    monkeypatch.setattr(
+        "alphaapollo.common.generation.local.server_properties",
+        lambda *a: {"status": "unavailable"},
+    )
+    return state
+
+
+def options(raw):
+    return raw["runtimes"]["solver"]["options"]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("max_concurrency", 5),
+        ("max_concurrency", True),
+        ("timeout", 61),
+        ("max_retries", 1),
+        ("base_url", "https://example.com/v1"),
+        ("base_url", "http://127.0.0.1:8080/v1?key=secret"),
+    ],
+)
+def test_invalid_transport_before_client(raw, endpoint, field, value):
+    options(raw)["backend"]["options"][field] = value
+    with pytest.raises(ConfigError):
+        run_workflow(parse_run_config(raw), inputs=[WorkflowInput("one", "public")])
+    assert endpoint["calls"] == 0
+
+
+@pytest.mark.parametrize(
+    "change", ["tokens", "turns", "provider", "model", "limit", "ensemble", "inputs"]
+)
+def test_admission_before_generation(raw, endpoint, change):
+    count = 1
+    if change == "tokens":
+        options(raw)["sampling"]["max_tokens"] = 257
+    if change == "turns":
+        options(raw)["max_turns"] = 2
+    if change == "provider":
+        options(raw)["sampling"]["provider_options"] = {"extra_body": {}}
+    if change == "model":
+        options(raw)["model"] = "wrong"
+    if change == "limit":
+        raw["execution"]["limit"] = 121
+    if change == "ensemble":
+        raw["workflow"]["ensemble"] = {"replicas": 2}
+    if change == "inputs":
+        count = 129
+    with pytest.raises(ConfigError):
+        run_workflow(
+            parse_run_config(raw), inputs=[WorkflowInput(str(i), "public") for i in range(count)]
+        )
+    assert endpoint["calls"] == 0
+
+
+def test_seed_concurrency_order_evidence_and_preservation(raw, endpoint):
+    options(raw)["backend"]["options"]["max_concurrency"] = 2
+    config = parse_run_config(raw)
+    results = run_workflow(config, inputs=[WorkflowInput(str(i), "public") for i in range(8)])
+    assert [r.input_id for r in results] == [str(i) for i in range(8)]
+    assert all(r.output.final_text == "5" for r in results)
+    assert endpoint["maximum"] == 2
+    path = config.output.directory / "local-run.json"
+    saved = path.read_text()
+    assert json.loads(saved)["status"] == "completed"
+    with pytest.raises(ValueError, match="empty"):
+        run_workflow(config, inputs=[WorkflowInput("x", "public")])
+    assert path.read_text() == saved
+    assert endpoint["calls"] == 8
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "transport",
+        "timeout",
+        "model_unavailable",
+        "provider_rejected",
+        "invalid_response",
+        "model_mismatch",
+        "model_identity_unavailable",
+    ],
+)
+def test_diagnostic_categories_and_recovery(tmp_path, endpoint, mode):
+    endpoint["mode"] = mode
+    recipe = ROOT / "examples/local_inference/workflow.yaml"
+    report = doctor.diagnose_local(recipe, [], tmp_path / "failed")
+    assert report["category"] == mode
+    assert "private provider body" not in json.dumps(report)
+    endpoint["mode"] = "ok"
+    assert doctor.diagnose_local(recipe, [], tmp_path / "recovered")["status"] == "ok"
+
+
+def test_missing_usage_is_unknown(tmp_path, endpoint):
+    endpoint["mode"] = "missing_usage"
+    report = doctor.diagnose_local(
+        ROOT / "examples/local_inference/workflow.yaml", [], tmp_path / "probe"
+    )
+    assert report["status"] == "ok"
+    assert report["accounting"] == "unavailable"
+    assert report["usage"] == {}  # Historical response contract; no zero token count is invented.
+
+
+def test_digest_ignores_only_ephemeral_local_fields(raw):
+    original = config_digest(parse_run_config(raw))
+    profile = options(raw)["backend"]["options"]["local_profile"]
+    profile.update(
+        artifact_path="/tmp/model.gguf", server_manifest="/tmp/server.json", dispatch_deadline=1
+    )
+    assert config_digest(parse_run_config(raw)) == original
+    options(raw)["backend"]["options"]["max_concurrency"] = 2
+    assert config_digest(parse_run_config(raw)) != original
+
+
+def test_artifact_mismatch_before_generation(raw, endpoint, tmp_path):
+    artifact = tmp_path / "model.gguf"
+    artifact.write_bytes(b"controlled fixture")
+    profile = options(raw)["backend"]["options"]["local_profile"]
+    profile["artifact_path"] = str(artifact)
+    with pytest.raises(ValueError, match="checksum"):
+        run_workflow(parse_run_config(raw), inputs=[WorkflowInput("one", "public")])
+    assert endpoint["calls"] == 0
+    assert file_sha256(artifact) != profile["artifact"]["sha256"]
+
+
+def test_deadline_and_mutation_cannot_dispatch(raw, endpoint):
+    backend_options = copy.deepcopy(options(raw)["backend"]["options"])
+    profile = backend_options["local_profile"]
+    profile["dispatch_deadline"] = time.monotonic() - 1
+    backend = OpenAICompatibleGenerationBackend(**backend_options)
+    identity = backend.run_identity
+    profile["artifact"]["sha256"] = "0" * 64
+    profile["dispatch_deadline"] = time.monotonic() + 60
+    request = GenerationRequest(
+        request_id="one",
+        model=profile["served_model"],
+        messages=[{"role": "user", "content": "public"}],
+        sampling=SamplingOptions(temperature=0, max_tokens=64),
+        provider_options={"seed": 0},
+    )
+    try:
+        with pytest.raises(LocalBudgetExceeded):
+            backend.generate_batch([request])
+        assert identity["local_profile"]["artifact"]["sha256"] != "0" * 64
+        assert endpoint["calls"] == 0
+    finally:
+        backend._client.close()
+
+
+def test_limits_cannot_be_raised(raw):
+    options(raw)["backend"]["options"]["local_profile"]["limits"]["concurrency"] = 100
+    with pytest.raises(ConfigError, match="limits.concurrency"):
+        validate_composition_config(parse_run_config(raw))
+
+
+def test_reserved_output_boundary(raw):
+    options(raw)["sampling"]["max_tokens"] = 256
+    config = parse_run_config(raw)
+    validate_local_workflow(config, 120)
+    with pytest.raises(ConfigError, match="reserved output"):
+        validate_local_workflow(config, 121)
+
+
+def test_missing_git_is_unknown(raw, monkeypatch):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("controlled missing executable")
+
+    monkeypatch.setattr("alphaapollo.workflows.local.subprocess.run", missing)
+    record = local_run_record(parse_run_config(raw))
+    assert record["apollo"]["revision"] is None
+    assert record["apollo"]["dirty"] is None
+
+
+def test_redirect_does_not_leave_loopback(tmp_path, endpoint):
+    endpoint["mode"] = "redirect"
+    report = doctor.diagnose_local(
+        ROOT / "examples/local_inference/workflow.yaml", [], tmp_path / "probe"
+    )
+    assert report["status"] == "failed"
+    assert endpoint["calls"] == 1
+
+
+def test_doctor_requires_profile_for_probe(tmp_path):
+    with pytest.raises(SystemExit) as error:
+        doctor.main(["--probe-output", str(tmp_path)])
+    assert error.value.code == 2
+
+
+def test_benchmark_unknown_accounting_stays_unknown():
+    from examples.local_inference.benchmark import summarize
+
+    row = {
+        "usage": {},
+        "quality_pass": False,
+        "truncated": True,
+        "timing": {"service_s": 1, "dispatch_started_monotonic_s": 2, "completed_monotonic_s": 3},
+        "batch_timing": {"started_monotonic_s": 2, "elapsed_s": 1},
+    }
+    result = summarize([row], 2)
+    assert result["completion_tokens"] is None
+    assert result["completion_tokens_per_s"] is None
+    assert result["usage_samples"] == 0
+    assert result["generation_requests_per_s"] == 1
+    assert result["requests_per_s"] == 0.5

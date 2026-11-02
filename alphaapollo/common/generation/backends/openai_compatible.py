@@ -36,6 +36,7 @@ see :meth:`OpenAICompatibleGenerationBackend._one`.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import math
 import time
@@ -81,7 +82,40 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         tokenizer_fingerprint: str = "",
         chat_template_fingerprint: str = "",
         actor: str = "",
+        local_profile: Mapping[str, Any] | None = None,
     ) -> None:
+        self._local_profile = local_profile
+        self._local_identity = None
+        if local_profile is not None:
+            from alphaapollo.common.generation.local import (
+                local_identity,
+                stable_profile,
+                validate_transport,
+            )
+
+            validate_transport(
+                local_profile,
+                {
+                    "base_url": base_url,
+                    "api_key": api_key,
+                    "max_retries": max_retries,
+                    "timeout": timeout,
+                    "max_concurrency": max_concurrency,
+                    "return_token_ids": return_token_ids,
+                },
+            )
+            # Copy nested configuration so caller mutation cannot change admission
+            # after the evidence snapshot or client has been constructed.
+            local_profile = {
+                **stable_profile(local_profile),
+                **{
+                    key: local_profile[key]
+                    for key in ("artifact_path", "server_manifest", "dispatch_deadline")
+                    if key in local_profile
+                },
+            }
+            self._local_profile = local_profile
+            self._local_identity = local_identity(local_profile, base_url)
         # Validate the capability switch BEFORE importing/constructing any client,
         # so a truthy string/int can't flip an eval endpoint into a purported
         # token-native one and an invalid value can't allocate client resources or
@@ -96,6 +130,7 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             or max_concurrency < 1
         ):
             raise ValueError("max_concurrency must be a positive integer")
+        client_options = {}
         if client_factory is None:
             try:
                 from openai import OpenAI
@@ -105,8 +140,18 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
                     "pip install openai"
                 ) from exc
             client_factory = OpenAI
+            if local_profile is not None:
+                from openai import DefaultHttpxClient
+
+                client_options["http_client"] = DefaultHttpxClient(
+                    trust_env=False, follow_redirects=False
+                )
         self._client = client_factory(
-            api_key=api_key, base_url=base_url, max_retries=max_retries, timeout=timeout
+            api_key=api_key,
+            base_url=base_url,
+            max_retries=max_retries,
+            timeout=timeout,
+            **client_options,
         )
         self._return_token_ids = return_token_ids
         self._tokenizer_id = tokenizer_id
@@ -128,6 +173,8 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             "chat_template_fingerprint": chat_template_fingerprint,
             "actor": actor,
         }
+        if self._local_identity is not None:
+            self._run_identity["local_profile"] = self._local_identity["declared"]
 
     @property
     def capabilities(self) -> BackendCapabilities:
@@ -148,12 +195,16 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
     def run_identity(self) -> dict[str, Any]:
         """Return non-secret endpoint and retry identity for resumable runs."""
 
-        return dict(self._run_identity)
+        return copy.deepcopy(self._run_identity)
 
     def _generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
         requests = list(requests)
         if not requests:
             return []
+        if self._local_profile is not None:
+            from alphaapollo.common.generation.local import validate_batch
+
+            validate_batch(self._local_profile, requests)
         batch_started = time.monotonic()
         if self._max_concurrency == 1 or len(requests) == 1:
             responses = [self._timed_one(request, batch_started) for request in requests]
@@ -189,7 +240,23 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         queued_at: float,
     ) -> GenerationResponse:
         dispatch_started = time.monotonic()
+        if self._local_profile is not None:
+            from alphaapollo.common.generation.local import check_deadline
+
+            check_deadline(self._local_profile)
         response = self._one(request)
+        if self._local_profile is not None:
+            from alphaapollo.common.generation.local import LocalModelMismatch, LocalModelUnknown
+
+            if not response.content.strip():
+                raise GenerationError("local model returned no usable text")
+            if not response.backend_metadata.get("model"):
+                raise LocalModelUnknown("local model identity unavailable")
+            if response.backend_metadata.get("model") != self._local_profile["served_model"]:
+                raise LocalModelMismatch("response model does not match the local profile")
+            response = with_backend_metadata(
+                response, {"local_identity": copy.deepcopy(self._local_identity)}
+            )
         completed = time.monotonic()
         return with_backend_metadata(
             response,

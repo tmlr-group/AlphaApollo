@@ -1796,6 +1796,12 @@ def config_digest(config: RunConfig | object) -> str:
         backend_options = resource.get("options", {}).get("backend", {}).get("options", {})
         backend_options.pop("api_key", None)
         backend_options.pop("base_url", None)
+        profile = backend_options.get("local_profile")
+        if isinstance(profile, dict):
+            # Machine paths and the process-local dispatch deadline are evidence,
+            # not portable configuration identity. Absent-profile hashes are unchanged.
+            for key in ("artifact_path", "server_manifest", "dispatch_deadline"):
+                profile.pop(key, None)
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
 
