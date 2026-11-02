@@ -24,6 +24,7 @@ let modelFresh = false;
 let modelRevision = 0;
 let modelPollError = "";
 let modelOpener = null;
+let preparingModel = null;
 const modelErrors = new Map();
 const modelDrafts = new Map();
 const modelPending = new Set();
@@ -193,7 +194,7 @@ function renderAnswer(text, completed, target = $("answer")) {
 let historySignature = "";
 let capabilityChanging = false;
 
-async function api(path, body) {
+async function api(path, body, timeout = 8000) {
   const response = await fetch(`/api/v1/${path}`, {
     method: body ? "POST" : "GET",
     credentials: "same-origin",
@@ -201,7 +202,7 @@ async function api(path, body) {
       ? { "Content-Type": "application/json", "X-Alpha-Request": "1" }
       : {},
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(timeout),
   });
   const data = await response.json();
   if (!response.ok) {
@@ -217,6 +218,81 @@ async function api(path, body) {
   if (data.api_version !== 1)
     throw new Error("Unsupported API version. Reload the workbench.");
   return data;
+}
+
+async function sendWithModel(path, body, profile, stillCurrent) {
+  try {
+    return await api(path, body);
+  } catch (error) {
+    // Only a definite pre-admission rejection is safe to retry automatically.
+    // Applied messages and lost acknowledgements keep the existing ID contract.
+    if (error.code !== "model_not_ready") throw error;
+    const id = bootstrap.profiles.find(
+      (p) =>
+        p.project_id === profile?.project_id && p.id === profile?.profile_id,
+    )?.model_id;
+    if (!id || preparingModel || modelPending.has(id)) throw error;
+    preparingModel = id;
+    modelPending.add(id);
+    modelRevision++;
+    const deadline = Date.now() + 120000;
+    let attempted = false;
+    const check = () => {
+      if (!stillCurrent())
+        throw new Error(
+          "Message was not sent because the chat or draft changed while loading. Send again when ready.",
+        );
+      if (Date.now() >= deadline)
+        throw new Error(
+          "Model loading took too long. Your message is retained; check Local models and retry. The server may still be loading.",
+        );
+    };
+    try {
+      renderModels();
+      while (true) {
+        check();
+        modelInventory = await api(
+          "models",
+          undefined,
+          Math.max(1, Math.min(8000, deadline - Date.now())),
+        );
+        modelFresh = true;
+        modelPollError = "";
+        renderModels();
+        check();
+        const model = modelInventory.models.find((m) => m.id === id);
+        if (!model)
+          throw new Error(
+            "This model is no longer registered. Select an available profile.",
+          );
+        if (["loaded", "sleeping"].includes(model.state)) break;
+        if (model.state === "unloaded" && !attempted) {
+          attempted = true;
+          await api(
+            `models/${encodeURIComponent(id)}/load`,
+            {},
+            Math.max(1, Math.min(8000, deadline - Date.now())),
+          );
+        } else if (model.state === "loading") {
+          // Share an existing load, but never restart a failed load in this send.
+          attempted = true;
+        } else {
+          throw new Error(
+            model.error ||
+              "Model is not available for automatic loading. Check Local models, then retry your retained message.",
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      check();
+      return await api(path, body);
+    } finally {
+      preparingModel = null;
+      modelPending.delete(id);
+      modelRevision++;
+      renderModels();
+    }
+  }
 }
 
 function options(element, items, label, selectedValue) {
@@ -270,7 +346,7 @@ function renderModelCaption() {
   if (model)
     set(
       "composer-model-status",
-      `${model.name} · ${modelFresh ? modelStates[model.state] || "Unknown" : "Status unavailable"}${modelFresh && model.state === "sleeping" ? " · wakes on next message" : ""}`,
+      `${model.name} · ${preparingModel === model.id ? "Loading before sending…" : modelFresh ? modelStates[model.state] || "Unknown" : "Status unavailable"}${modelFresh && ["sleeping", "unloaded"].includes(model.state) && preparingModel !== model.id ? " · loads on next message" : ""}`,
     );
 }
 function renderModels() {
@@ -298,6 +374,7 @@ function renderModels() {
   );
   const busy =
     !modelFresh ||
+    Boolean(preparingModel) ||
     modelInventory.busy ||
     modelPending.has(model?.id) ||
     ["loading", "unloading"].includes(model?.state);
@@ -325,7 +402,7 @@ function renderModels() {
         : model?.state === "sleeping"
           ? "Weights and context are unloaded. Status checks do not wake the model."
           : model?.state === "unloaded"
-            ? "Load this model before sending a message with its profile."
+            ? "Your next message loads this model automatically. You can also load it now."
             : "Unload stops this owned model server. Loading may take a few seconds.",
   );
   $("model-load").disabled =
@@ -403,7 +480,7 @@ function openModels() {
 }
 async function modelAction(action, body) {
   const id = $("managed-model").value;
-  if (!id || modelPending.has(id)) return;
+  if (!id || preparingModel || modelPending.has(id)) return;
   modelPending.add(id);
   modelRevision++;
   modelErrors.delete(id);
@@ -1364,6 +1441,7 @@ $("task-form").addEventListener("submit", async (event) => {
     prompt: $("prompt").value,
   };
   const navigation = navigationRevision;
+  const revision = draftRevision;
   try {
     const digest = Array.from(
       new Uint8Array(
@@ -1380,10 +1458,19 @@ $("task-form").addEventListener("submit", async (event) => {
       pending = { digest, key: crypto.randomUUID() };
     // No credentials or prompt text in storage; a lost acknowledgement can reuse the same identity.
     sessionStorage.setItem("alpha-pending", JSON.stringify(pending));
-    const data = await api("tasks", {
-      ...content,
-      idempotency_key: pending.key,
-    });
+    const data = await sendWithModel(
+      "tasks",
+      {
+        ...content,
+        idempotency_key: pending.key,
+      },
+      content,
+      () =>
+        navigation === navigationRevision &&
+        revision === draftRevision &&
+        content.project_id === $("project").value &&
+        content.profile_id === $("profile").value,
+    );
     if (navigation === navigationRevision) {
       choose(data.task.id);
       renderTask(data.task);
@@ -1575,11 +1662,27 @@ async function refreshConversations() {
 }
 
 async function conversationAction(action, body, id = conversationId) {
+  if (action === "apply" && submitting) return;
+  const applying = action === "apply";
+  const profile = conversation?.id === id ? conversation : null;
   const submittedRevision = contextRevision;
   const submittedNavigation = navigationRevision;
   const submittedDraft = draftRevision;
+  if (applying) {
+    submitting = true;
+    inputMode();
+  }
   try {
-    const data = await api(`conversations/${id}/${action}`, body);
+    const path = `conversations/${id}/${action}`;
+    const data = applying
+      ? await sendWithModel(
+          path,
+          body,
+          profile,
+          () =>
+            submittedNavigation === navigationRevision && id === conversationId,
+        )
+      : await api(path, body);
     let saved;
     if (action === "apply" || action === "remove") {
       const key = `alpha-send:${id}`;
@@ -1615,6 +1718,11 @@ async function conversationAction(action, body, id = conversationId) {
     conversationSignature = "";
   } catch (error) {
     if (id === conversationId) set("conversation-error", error.message);
+  } finally {
+    if (applying) {
+      submitting = false;
+      selectProfiles();
+    }
   }
 }
 
@@ -1814,9 +1922,17 @@ async function sendChatMessage() {
       return;
     }
     stage = "apply";
-    const result = await api(`conversations/${id}/apply`, {
-      id: saved.message.id,
-    });
+    const result = await sendWithModel(
+      `conversations/${id}/apply`,
+      {
+        id: saved.message.id,
+      },
+      saved.conversation,
+      () =>
+        navigation === navigationRevision &&
+        revision === draftRevision &&
+        id === conversationId,
+    );
     clearSend(saved);
     if (navigation === navigationRevision && id === conversationId) {
       conversation = result.conversation;

@@ -5,6 +5,17 @@ the composer. Choose a registered model, load/unload it, or change its prompt
 cache and idle settings. Managing a model does not switch an existing chat's
 profile. Select the appropriate profile when starting a new chat.
 
+Sending a message automatically loads an unloaded managed model, shows
+**Loading before sending…**, and continues once it is ready. This also applies
+to **Send pending message**. Saving held input alone does not load anything.
+The GUI only retries an explicit pre-admission `model_not_ready` rejection and
+reuses the same request identity; an ambiguous network failure is not retried.
+Loading is attempted once, with a two-minute readiness deadline. A load failure
+retains the draft/pending input. Changing the chat or draft while loading stops
+automatic dispatch; it does not claim to cancel the backend's loading operation.
+External services and unloading operations are left untouched. Direct API
+clients retain the explicit load/admission contract.
+
 Defaults are **512 MiB prompt cache** and **300 seconds idle**. Cache accepts
 0–2,048 MiB (0 disables it). Idle accepts 0 or 5–3,600 seconds (0 disables sleep).
 **Apply and restart model** restarts a loaded server; applying to an unloaded
@@ -18,7 +29,7 @@ Context, decoding and tool permissions remain defined by the existing profile.
 | Loaded | Owned process reports the expected model path, alias, context, slot count and build; `is_sleeping` is false. |
 | Sleeping | Same process reports `is_sleeping: true`. llama.cpp unloads weights and context; inference wakes it. Explicit Load uses empty tokenization, not a generated answer. |
 | Loading / unloading | Lifecycle action is in progress; duplicate actions and new task admission are held. |
-| Unloaded | No owned process is running and the port is free. Load before sending. |
+| Unloaded | No owned process is running and the port is free. The GUI loads on the next sent message, or use Load explicitly. |
 | Externally managed | Another process occupies the port; Apollo never adopts its PID or stops/reconfigures it. |
 | Status unavailable | Readiness could not be established. Stale observations are not shown as current readiness. |
 

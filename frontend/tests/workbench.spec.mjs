@@ -126,8 +126,9 @@ test("stop hides pending decisions and rejects delayed pre-stop snapshots", asyn
 
 const root = new URL("../../alphaapollo/workbench/web/", import.meta.url);
 
-async function modelFixture(context) {
-  const state = await fixture(context, false);
+async function modelFixture(context, chatOptions) {
+  const chat = chatOptions ? await chatFixture(context, chatOptions) : null;
+  const state = chat?.state || (await fixture(context, false));
   const controls = {
     fail: false,
     reject: false,
@@ -135,6 +136,7 @@ async function modelFixture(context) {
     getStarted: false,
     actionWait: null,
     posts: [],
+    loadFailure: null,
   };
   const models = [
     {
@@ -164,7 +166,7 @@ async function modelFixture(context) {
     route.fulfill({
       json: {
         api_version: 1,
-        capabilities: { model_management: true },
+        capabilities: { model_management: true, conversations: Boolean(chat) },
         projects: [{ id: "local", name: "Public fixtures" }],
         profiles: [
           {
@@ -172,6 +174,7 @@ async function modelFixture(context) {
             project_id: "local",
             name: "Public local profile",
             model_id: "large",
+            conversation_supported: Boolean(chat),
             settings,
           },
         ],
@@ -194,8 +197,10 @@ async function modelFixture(context) {
       const model = models.find((m) => m.id === id);
       if (action === "settings") model.settings = body;
       else {
-        model.state = action === "load" ? "loaded" : "unloaded";
-        model.owned = action === "load";
+        model.state =
+          action === "load" && !controls.loadFailure ? "loaded" : "unloaded";
+        model.owned = model.state === "loaded";
+        model.error = controls.loadFailure;
       }
       return route.fulfill({ json: { api_version: 1, model } });
     }
@@ -221,8 +226,210 @@ async function modelFixture(context) {
     }
     return route.fulfill({ json: result });
   });
-  return { state, models, controls };
+  const attempts = [];
+  await context.route(
+    /\/api\/v1\/(tasks$|conversations\/[^/]+\/apply$)/,
+    async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const body = route.request().postDataJSON();
+      attempts.push(body);
+      if (chat?.controls.busy) return route.fallback();
+      const alreadyApplied =
+        chat &&
+        [...chat.chats.values()].some((c) =>
+          c.inputs.some((i) => i.id === body.id && i.state === "applied"),
+        );
+      if (!alreadyApplied && !["loaded", "sleeping"].includes(models[0].state))
+        return route.fulfill({
+          status: 409,
+          json: {
+            error: { code: "model_not_ready", message: "Model is not ready." },
+          },
+        });
+      return route.fallback();
+    },
+  );
+  return { state, models, controls, chat, attempts };
 }
+
+test("sending loads an unloaded model once and retries the identical request", async ({
+  page,
+  context,
+}) => {
+  const { models, controls, attempts } = await modelFixture(context);
+  models[0].state = "unloaded";
+  let release;
+  controls.actionWait = new Promise((resolve) => {
+    release = resolve;
+  });
+  await page.goto("http://127.0.0.1:49991/");
+  await page.getByLabel("Your input").fill("Load then answer");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.locator("#composer-model-status")).toContainText(
+    "Loading before sending",
+  );
+  await page.getByLabel("Your input").press("Enter");
+  expect(attempts).toHaveLength(1);
+  release();
+  await expect.poll(() => attempts.length).toBe(2);
+  expect(attempts[1]).toEqual(attempts[0]);
+  expect(controls.posts.map((p) => p.action)).toEqual(["load"]);
+  await expect(page.getByLabel("Your input")).toHaveValue("");
+});
+
+test("new chat and follow-up both reload after explicit unload", async ({
+  page,
+  context,
+}) => {
+  const { models, controls, attempts, chat } = await modelFixture(context, {});
+  models[0].state = "unloaded";
+  await page.goto("http://127.0.0.1:49991/");
+  for (const prompt of ["First automatic load", "Continue after unload"]) {
+    models[0].state = "unloaded";
+    await page.getByLabel("Your input").fill(prompt);
+    await page
+      .getByRole("button", { name: "Send message", exact: true })
+      .click();
+    await expect(page.getByLabel("Your input")).toHaveValue("");
+  }
+  expect(chat.chats.size).toBe(1);
+  expect([...chat.chats.values()][0].tasks).toHaveLength(2);
+  expect(controls.posts.map((p) => p.action)).toEqual(["load", "load"]);
+  expect(attempts[1]).toEqual(attempts[0]);
+  expect(attempts[3]).toEqual(attempts[2]);
+});
+
+test("busy admission never starts an unloaded model", async ({
+  page,
+  context,
+}) => {
+  const { models, controls } = await modelFixture(context, { busy: true });
+  models[0].state = "unloaded";
+  await page.goto("http://127.0.0.1:49991/");
+  await page.getByLabel("Your input").fill("Wait for the active task");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.locator("#submission-error")).toContainText("Worker busy");
+  expect(controls.posts).toHaveLength(0);
+});
+
+test("held chat input stays unloaded and sending pending input loads it", async ({
+  page,
+  context,
+}) => {
+  const { models, controls, attempts } = await modelFixture(context, {});
+  await page.goto("http://127.0.0.1:49991/");
+  await page.getByLabel("Your input").fill("First answer");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.getByLabel("Your input")).toHaveValue("");
+  models[0].state = "unloaded";
+  await page.getByRole("button", { name: "Chat details", exact: true }).click();
+  await page.locator("#queue-only").check();
+  await page.getByLabel("Your input").fill("Held answer");
+  await page
+    .getByRole("button", { name: "Save pending message", exact: true })
+    .click();
+  await expect(page.getByLabel("Your input")).toHaveValue("");
+  expect(controls.posts).toHaveLength(0);
+  await page
+    .getByRole("button", { name: "Send pending message", exact: true })
+    .click();
+  await expect.poll(() => attempts.length).toBe(3);
+  expect(attempts[2]).toEqual(attempts[1]);
+  expect(controls.posts.map((p) => p.action)).toEqual(["load"]);
+});
+
+test("load failure preserves the draft without looping or dispatching", async ({
+  page,
+  context,
+}) => {
+  const { models, controls, attempts } = await modelFixture(context);
+  models[0].state = "unloaded";
+  controls.loadFailure =
+    "Model checksum differs from its profile; loading refused.";
+  await page.goto("http://127.0.0.1:49991/");
+  await page.getByLabel("Your input").fill("Retain on failure");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.locator("#submission-error")).toContainText("checksum");
+  await expect(page.getByLabel("Your input")).toHaveValue("Retain on failure");
+  expect(attempts).toHaveLength(1);
+  expect(controls.posts).toHaveLength(1);
+});
+
+for (const change of ["draft", "navigation", "timeout"]) {
+  test(`loading cancels dispatch on ${change} without repeating a load`, async ({
+    page,
+    context,
+  }) => {
+    const { models, controls, attempts } = await modelFixture(context);
+    models[0].state = "loading";
+    if (change === "timeout") await page.clock.install();
+    await page.goto("http://127.0.0.1:49991/");
+    await page.getByLabel("Your input").fill("Retain pending send");
+    await page
+      .getByRole("button", { name: "Send message", exact: true })
+      .click();
+    await expect(page.locator("#composer-model-status")).toContainText(
+      "Loading before sending",
+    );
+    if (change === "draft")
+      await page.getByLabel("Your input").fill("Edited draft");
+    if (change === "navigation")
+      await page.getByRole("button", { name: "New chat", exact: true }).click();
+    if (change === "timeout") await page.clock.fastForward(120001);
+    await expect(
+      page.getByRole("button", { name: "Send message", exact: true }),
+    ).toBeEnabled();
+    expect(attempts).toHaveLength(1);
+    expect(controls.posts).toHaveLength(0);
+    if (change === "timeout") {
+      await expect(page.locator("#submission-error")).toContainText(
+        "may still be loading",
+      );
+      await expect(page.getByLabel("Your input")).toHaveValue(
+        "Retain pending send",
+      );
+    }
+  });
+}
+
+test("lost Apply acknowledgement reconciles without loading an unloaded model", async ({
+  page,
+  context,
+}) => {
+  const { models, controls, chat } = await modelFixture(context, {
+    lose: "apply",
+  });
+  await page.goto("http://127.0.0.1:49991/");
+  await page.getByLabel("Your input").fill("One answer only");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.locator("#submission-error")).toBeVisible();
+  models[0].state = "unloaded";
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.getByLabel("Your input")).toHaveValue("");
+  expect([...chat.chats.values()][0].tasks).toHaveLength(1);
+  expect(controls.posts).toHaveLength(0);
+});
+
+test("sleeping models dispatch without explicit load and external services remain untouched", async ({
+  page,
+  context,
+}) => {
+  const { models, controls, attempts } = await modelFixture(context);
+  models[0].state = "sleeping";
+  await page.goto("http://127.0.0.1:49991/");
+  await page.getByLabel("Your input").fill("Wake with inference");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.getByLabel("Your input")).toHaveValue("");
+  expect(attempts).toHaveLength(1);
+  expect(controls.posts).toHaveLength(0);
+  models[0].state = "external";
+  await page.getByLabel("Your input").fill("Preserve external service");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.locator("#submission-error")).toContainText(
+    "not available for automatic loading",
+  );
+  expect(controls.posts).toHaveLength(0);
+});
 
 test("model controls preserve drafts and target only the selected registered model", async ({
   page,
