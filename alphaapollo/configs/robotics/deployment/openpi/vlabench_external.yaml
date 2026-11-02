@@ -1,0 +1,14 @@
+# Policy runs separately, as with the RoboCasa fork. The server handshake must
+# provide the selected source, configuration and checkpoint identity.
+type: openpi
+options:
+  lifecycle: external
+  host: ${oc.env:ALPHAAPOLLO_OPENPI_HOST,127.0.0.1}
+  port: ${oc.decode:${oc.env:ALPHAAPOLLO_OPENPI_PORT,8000}}
+  startup_timeout_s: 300
+  infer_timeout_s: 120
+  expected:
+    openpi_source_revision: 4483d1da6332da44115fe530e4e6fdd89bd57b13
+    policy_config: pi0_ft_vlabench_primitive
+    model_type: pi0
+    checkpoint_identity: ${oc.env:ALPHAAPOLLO_OPENPI_CHECKPOINT_ID}

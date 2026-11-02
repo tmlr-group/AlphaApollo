@@ -1,7 +1,7 @@
 """CPU tests for the Common ``OpenPIClientPolicy`` (#294 policy-layer slice).
 
-No ``openpi_client`` install is required: the websocket client module is
-stubbed via ``sys.modules``. The constructor's reachability pre-check runs against real local
+No ``openpi_client`` install is required: the transport is stubbed.
+The constructor's reachability pre-check runs against real local
 sockets so the code path under test is the production one. The fake server's
 metadata matches the versioned envelope emitted by the #321 launcher.
 """
@@ -9,10 +9,8 @@ metadata matches the versioned envelope emitted by the #321 launcher.
 from __future__ import annotations
 
 import socket
-import sys
 import threading
 import time
-import types
 from collections.abc import Iterator, Mapping
 from typing import Any
 
@@ -20,6 +18,7 @@ import numpy as np
 import pytest
 
 from alphaapollo.common.generation.vla import OpenPIClientPolicy
+from alphaapollo.common.generation.vla import openpi as boundary
 
 OPENPI_SOURCE_REVISION = "15a9616a00943ada6c20a0f158e3adb39df2ccac"
 EXPECTED_IDENTITY = {
@@ -77,10 +76,12 @@ class _FakeWebsocketClientPolicy:
     construct_stall_s: float | None = None
     stall_s: float | None = None
 
-    def __init__(self, *, host: str, port: int, api_key: str | None = None) -> None:
+    def __init__(
+        self, *, host: str, port: int, api_key: str | None = None, startup_timeout_s: float
+    ) -> None:
         if type(self).construct_stall_s is not None:
             time.sleep(type(self).construct_stall_s)
-        self._uri = f"ws://{host}:{port}"
+        self.endpoint = f"ws://{host}:{port}"
         self._ws = _FakeConnection()
         type(self).constructed.append({"host": host, "port": port, "api_key": api_key})
         type(self).instances.append(self)
@@ -89,6 +90,9 @@ class _FakeWebsocketClientPolicy:
         if type(self).metadata_error is not None:
             raise type(self).metadata_error
         return type(self).server_metadata
+
+    def close(self) -> None:
+        self._ws.close()
 
     def infer(self, obs: dict) -> dict:
         type(self).infer_inputs.append(obs)
@@ -100,11 +104,7 @@ class _FakeWebsocketClientPolicy:
 
 @pytest.fixture()
 def fake_client(monkeypatch: pytest.MonkeyPatch) -> type[_FakeWebsocketClientPolicy]:
-    module = types.ModuleType("openpi_client.websocket_client_policy")
-    module.WebsocketClientPolicy = _FakeWebsocketClientPolicy  # type: ignore[attr-defined]
-    package = types.ModuleType("openpi_client")
-    monkeypatch.setitem(sys.modules, "openpi_client", package)
-    monkeypatch.setitem(sys.modules, "openpi_client.websocket_client_policy", module)
+    monkeypatch.setattr(boundary, "OpenPIConnection", _FakeWebsocketClientPolicy)
     _FakeWebsocketClientPolicy.constructed.clear()
     _FakeWebsocketClientPolicy.instances.clear()
     _FakeWebsocketClientPolicy.infer_inputs.clear()
@@ -416,6 +416,59 @@ def test_abandoned_handshake_closes_the_late_client(fake_client, reachable_port)
     assert fake_client.instances[-1]._ws.closed
 
 
+@pytest.mark.parametrize("infer_timeout", [1.0, 0.05])
+def test_native_frames_survive_cold_inference_but_respect_deadline(monkeypatch, infer_timeout):
+    """Block a real server event loop beyond its client's normal heartbeat limit."""
+    pytest.importorskip("openpi_client.msgpack_numpy")
+    pytest.importorskip("websockets", minversion="15")
+    from openpi_client import msgpack_numpy
+    from websockets.exceptions import ConnectionClosed
+    from websockets.sync import client
+
+    from tests.workflows.test_robodojo_policy_connection import server
+
+    original_connect = client.connect
+    calls = []
+
+    def short_heartbeat(uri, *, ping_interval=0.01, **kwargs):
+        calls.append(ping_interval)
+        return original_connect(uri, ping_interval=ping_interval, ping_timeout=0.01, **kwargs)
+
+    monkeypatch.setattr(client, "connect", short_heartbeat)
+    request = {"state": np.arange(7, dtype=np.float32), "prompt": "select book"}
+    actions = np.zeros((50, 7), dtype=np.float32)
+    received = []
+
+    async def handler(connection):
+        codec = msgpack_numpy.Packer()
+        await connection.send(codec.pack(_server_metadata()))
+        received.append(msgpack_numpy.unpackb(await connection.recv()))
+        time.sleep(0.2)
+        try:
+            await connection.send(codec.pack({"actions": actions}))
+        except ConnectionClosed:
+            pass
+
+    with server(handler, ping_interval=None) as port:
+        policy = _policy(port, startup_timeout_s=2, infer_timeout_s=infer_timeout)
+        try:
+            if infer_timeout < 0.2:
+                with pytest.raises(TimeoutError, match="OpenPI inference"):
+                    policy.infer(request)
+                with pytest.raises(RuntimeError, match="closed"):
+                    policy.infer(request)
+            else:
+                response = policy.infer(request)
+                np.testing.assert_array_equal(response["actions"], actions)
+                assert response["actions"].dtype == actions.dtype
+        finally:
+            policy.close()
+    assert calls == [None]
+    assert len(received) == 1
+    np.testing.assert_array_equal(received[0]["state"], request["state"])
+    assert received[0]["prompt"] == request["prompt"]
+
+
 def test_startup_probe_aborts_a_stalled_handshake_and_closes_late_client(
     fake_client, reachable_port
 ) -> None:
@@ -440,31 +493,3 @@ def test_startup_probe_aborts_a_stalled_handshake_and_closes_late_client(
         time.sleep(0.05)
     assert fake_client.instances
     assert fake_client.instances[-1]._ws.closed
-
-
-def test_call_site_contract_matches_the_pinned_real_client() -> None:
-    """Every other test here runs against the fake above, which shadows a real
-    install via ``sys.modules``; nothing else would notice the pinned
-    ``WebsocketClientPolicy`` renaming a parameter or changing its signature.
-
-    Runs wherever the pinned ``openpi-client`` is importable (#321 installs
-    it in CI); skips otherwise, since the base environment does not carry it.
-    """
-    real = pytest.importorskip(
-        "openpi_client.websocket_client_policy",
-        reason="the pinned openpi-client is not installed in this environment",
-    )
-    import inspect
-
-    # signature() on the class itself drops ``self``; exactly the keywords the
-    # policy passes in openpi.py's construct().
-    constructor = inspect.signature(real.WebsocketClientPolicy)
-    bound = constructor.bind(host="127.0.0.1", port=8000, api_key=None)
-    assert set(bound.arguments) == {"host", "port", "api_key"}
-    # infer takes one positional observation; metadata takes no arguments.
-    infer_params = list(inspect.signature(real.WebsocketClientPolicy.infer).parameters)
-    assert infer_params == ["self", "obs"]
-    metadata_params = list(
-        inspect.signature(real.WebsocketClientPolicy.get_server_metadata).parameters
-    )
-    assert metadata_params == ["self"]

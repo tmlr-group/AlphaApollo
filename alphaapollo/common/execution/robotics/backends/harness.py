@@ -11,6 +11,7 @@ import logging
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from contextvars import copy_context
 from pathlib import Path
 from typing import Any
@@ -34,7 +35,7 @@ def resolve(module: str, name: str) -> Any:
     """Load the audited adapter only from a clean, pinned source checkout."""
     spec = importlib.util.find_spec("vla_eval")
     if spec is None or spec.origin is None:
-        raise RuntimeError("use containers exec to load the pinned RoboCasa harness container")
+        raise RuntimeError("use containers exec to load the pinned robotics harness container")
     package = Path(spec.origin).resolve().parent
     try:
         root = Path(git_output(package, "rev-parse", "--show-toplevel"))
@@ -62,11 +63,19 @@ class Session:
     Deadlock-freedom invariant: work units are submitted only while the
     caller holds ``_lock`` and blocks on their result, and executor-thread
     code never acquires ``_lock`` itself.
+
+    Subclasses implement ``_reset`` and may extend ``_dispose`` to release
+    benchmark-specific resources on the simulator thread. ``_before_close`` is
+    for resources that must be flushed on the thread initiating close. Session
+    owns ``_owner``, executor shutdown, and idempotence, including close callbacks.
     """
 
     def __init__(self, *, factory: Callable[..., Any]) -> None:
         self._factory = factory
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="harness")
+        self._owner: int | None = None
+        self._executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="harness", initializer=self._bind_owner
+        )
         self._lock = threading.RLock()
         self._closed = False
         self._benchmark: Any = None
@@ -122,15 +131,30 @@ class Session:
             return self._state.episode_steps_used
 
     def close(self) -> None:
-        with self._lock:
+        owner_thread = threading.get_ident() == self._owner
+        # The caller can hold _lock while waiting for this worker. The owner
+        # must neither acquire that lock nor wait for its own executor.
+        with nullcontext() if owner_thread else self._lock:
             if self._closed:
                 return
             self._closed = True
             self._observation = None
             try:
-                self._executor.submit(self._dispose).result()
+                try:
+                    self._before_close()
+                finally:
+                    if owner_thread:
+                        self._dispose()
+                    else:
+                        self._executor.submit(self._dispose).result()
             finally:
-                self._executor.shutdown(wait=True)
+                self._executor.shutdown(wait=not owner_thread)
+
+    def _bind_owner(self) -> None:
+        self._owner = threading.get_ident()
+
+    def _before_close(self) -> None:
+        """Flush caller-owned resources once, after marking this session closed."""
 
     def _open(self) -> None:
         if self._closed:

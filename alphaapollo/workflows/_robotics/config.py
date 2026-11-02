@@ -63,6 +63,7 @@ _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES = MappingProxyType(
         "libero_lifelong_v1": ("robotics/profiles/libero/libero_lifelong_v1.yaml"),
         "robocasa365_v1": ("robotics/profiles/robocasa/robocasa365_v1.yaml"),
         "robodojo_panel60_v1": ("robotics/profiles/robodojo/panel60_v1.yaml"),
+        "vlabench_track1_openpi_v1": ("robotics/profiles/vlabench/track1_openpi_v1.yaml"),
     }
 )
 
@@ -217,7 +218,11 @@ def _parse_robot_evaluation_profile_record(value: Any) -> RobotEvaluationProfile
             f"{where}.task_order_index",
         ),
         rollouts_per_task=_raw_int(raw["rollouts_per_task"], f"{where}.rollouts_per_task"),
-        numpy_seed=_raw_int(raw["numpy_seed"], f"{where}.numpy_seed"),
+        numpy_seed=(
+            None
+            if raw["numpy_seed"] is None
+            else _raw_int(raw["numpy_seed"], f"{where}.numpy_seed")
+        ),
         simulator_seed=_raw_int(raw["simulator_seed"], f"{where}.simulator_seed"),
         simulator_seed_scope=_raw_string(
             raw["simulator_seed_scope"], f"{where}.simulator_seed_scope"
