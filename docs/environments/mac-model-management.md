@@ -248,3 +248,22 @@ change concerns the optional local workbench. Browser failure cases use
 controlled fixtures, not disruption of user services. Raw trajectories, logs,
 hash inventories and machine paths stay outside Git; only this sanitized
 summary is published.
+
+### Send-triggered loading follow-up
+
+Application commit `0631f7ca` adds automatic GUI loading on a definite
+pre-admission rejection. Validation passed: 531 fast tests (56.50 seconds
+overall), frontend static checks and 53 browser tests (1.2 minutes). Coverage
+includes new chats, follow-ups, held/pending inputs, busy admission, failed loads,
+timeout, navigation/draft changes, sleeping/external models and lost-ACK identity.
+
+The clean wheel check passed again. Wheel SHA256:
+`0cd5c43fc00d19deac0baab3b3a26914708c5c700617c151fef20f9721ba6e91`.
+A disposable GUI running that installed wheel automatically loaded the real
+Qwen3 4B model, returned `AUTO READY`, then returned `AUTO AGAIN` in the same
+chat after explicit unload and automatic reload. Each turn recorded one
+pre-admission rejection, one load action and one successful Apply with the same
+input ID. The first acceptance harness checked the previous turn's completed
+status too early; after waiting for the new task identity, the full check passed.
+Both original real runs had also completed successfully. Test services were
+stopped. The persistent daily GUI was updated with this tested wheel.
