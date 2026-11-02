@@ -22,6 +22,8 @@ dependencies = [
 # The Workflow YAML entry point is part of the base package; ``api`` only adds
 # the optional live OpenAI-compatible transport.
 api = ["openai>=1.0"]
+# Fast local inference development; broad CPU/domain suites keep their own extras.
+dev-light = ["openai>=1.0", "pytest>=7.0", "ruff==0.15.6", "build>=1.2,<2"]
 # Subscription-backed text generation uses the official Codex App Server SDK.
 # It stays separate from ``api`` because it reuses ChatGPT login and intentionally
 # does not expose OpenAI API sampling semantics.
