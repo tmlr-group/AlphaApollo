@@ -29,6 +29,7 @@ def validate_local_workflow(config, input_count=None):
         return
     runtime, backend = selected
     profile = backend["local_profile"]
+    tool_mode = profile.get("mode") == "read_only_tools"
     workflow = config.workflow
     if (
         len(config.runtimes) != 1
@@ -43,7 +44,7 @@ def validate_local_workflow(config, input_count=None):
         or config.execution.concurrency != 1
         or config.execution.limit is not None
         or workflow.ensemble is not None
-        or config.environment.type != "text_only"
+        or config.environment.type != ("local_readonly" if tool_mode else "text_only")
     ):
         raise ConfigError(
             "local profile requires one runtime, role and agent step, text_only, "
@@ -51,13 +52,25 @@ def validate_local_workflow(config, input_count=None):
             "no limit/ensemble/transitions/verifiers/memory/scoring"
         )
     role = workflow.roles[0]
-    if role.tools or (role.model is not None and role.model != profile["served_model"]):
+    if (role.tools and not tool_mode) or (
+        role.model is not None and role.model != profile["served_model"]
+    ):
         raise ConfigError("local profile role must use the served model without tools")
+    if tool_mode:
+        from alphaapollo.common.execution.tools.readonly import READ_ONLY_TOOL_IDS
+
+        grants = set(role.tools) | set(runtime.get("tools", ()))
+        if not grants or grants - set(READ_ONLY_TOOL_IDS):
+            raise ConfigError("local read-only profile requires registered read-only tools")
+        if backend.get("max_concurrency", 1) != 1 or not 2 <= runtime.get("max_turns", 1) <= 4:
+            raise ConfigError("local read-only profile requires concurrency=1 and 2–4 turns")
+        if input_count is not None and input_count != 1:
+            raise ConfigError("local read-only profile accepts one input per run")
     if input_count is not None:
         try:
             bounded(input_count, profile["limits"]["inputs"], "input count")
             bounded(
-                input_count * runtime["sampling"]["max_tokens"],
+                input_count * runtime["sampling"]["max_tokens"] * runtime.get("max_turns", 1),
                 profile["limits"]["total_output_tokens"],
                 "reserved output tokens",
             )
@@ -71,6 +84,12 @@ def local_run_record(config):
     # Configuration identity covers the full recipe; inspectable settings do
     # not reproduce user prompts, dataset contents or arbitrary metadata.
     raw = {key: raw[key] for key in ("runtimes", "execution")}
+    if config.environment.type == "local_readonly":
+        raw["workspace"] = {
+            "files": dict(config.environment.options["files"]),
+            "mode": "verified_read_only_snapshot",
+            "max_tool_calls": config.environment.options.get("max_tool_calls", 3),
+        }
     for runtime in raw["runtimes"].values():
         backend = runtime["options"]["backend"]["options"]
         backend.pop("api_key", None)

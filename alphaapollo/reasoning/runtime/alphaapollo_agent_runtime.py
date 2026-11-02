@@ -417,6 +417,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         provider_options: Mapping[str, Any] | None = None,
         image_history_messages: int | None = None,
         observer: RuntimeObserver | None = None,
+        event_observer: Callable[[dict], None] | None = None,
     ) -> None:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be non-empty")
@@ -479,6 +480,9 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         self._tool_choice = tool_choice
         self._provider_options = copy.deepcopy(dict(provider_options or {}))
         self._observer = observer
+        if event_observer is not None and not callable(event_observer):
+            raise TypeError("event_observer must be callable")
+        self._event_observer = event_observer
         if seed is not None and "seed" not in self._provider_options:
             self._provider_options["seed"] = seed
 
@@ -520,6 +524,17 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                     time.perf_counter() - started,
                 )
                 _validate_generation_responses(requests, responses)
+                if self._event_observer is not None:
+                    from alphaapollo.reasoning.runtime.evidence import generation_response_record
+
+                    for response in responses:
+                        self._emit_event(
+                            {
+                                "kind": "generation_completed",
+                                "request_id": response.request_id,
+                                "response": generation_response_record(response),
+                            }
+                        )
 
                 current_stage = RuntimeStage.ENVIRONMENT_STEP
                 projectors: dict[int, EnvironmentProjector] = {}
@@ -564,6 +579,18 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                     )
                     if transition.done:
                         slot.finish(_termination_reason(transition))
+                    if self._event_observer is not None:
+                        from alphaapollo.reasoning.runtime.evidence import (
+                            environment_transition_record,
+                        )
+
+                        self._emit_event(
+                            {
+                                "kind": "turn_completed",
+                                "request_id": request.request_id,
+                                "transition": environment_transition_record(transition),
+                            }
+                        )
 
             remaining_mask = [slot.active for slot in slots]
             if any(remaining_mask):
@@ -596,6 +623,12 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             except BaseException:
                 if primary_error is None:
                     raise
+
+    def _emit_event(self, event):
+        try:
+            self._event_observer(event)
+        except (Exception, asyncio.CancelledError):
+            return
 
     def _observe(
         self,

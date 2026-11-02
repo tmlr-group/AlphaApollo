@@ -7,6 +7,7 @@ let bootstrap,
 let timer,
   failures = 0,
   signature = "",
+  refreshing = false,
   submitting = false;
 const json = (value) => JSON.stringify(value, null, 2);
 const show = (id, visible) => {
@@ -132,7 +133,7 @@ function renderTask(task) {
   set(
     "generation-note",
     active.has(task.status)
-      ? "Generation is in progress. This provider returns a completed response; token streaming is unavailable."
+      ? "Generation is in progress. Partial output is not a final answer."
       : "Recorded output from Apollo. Successful execution does not establish answer correctness.",
   );
   set(
@@ -190,6 +191,76 @@ function renderTask(task) {
   );
   set("comparison", "");
   renderHistory();
+  renderProgress(task);
+}
+
+function renderProgress(task) {
+  const area = $("live-activity");
+  if (area.dataset.task !== task.id) {
+    area.replaceChildren();
+    area.dataset.task = task.id;
+  }
+  const requests = task.progress?.requests || [];
+  while (area.children.length > requests.length) area.lastElementChild.remove();
+  if (task.progress?.notice) set("generation-note", task.progress.notice);
+  for (const [index, request] of requests.entries()) {
+    let section = area.children[index];
+    if (!section) {
+      section = document.createElement("section");
+      section.className = "stream-message";
+      const title = document.createElement("h4");
+      const output = document.createElement("pre");
+      output.className = "stream-text";
+      const tools = document.createElement("div");
+      section.append(title, output, tools);
+      area.append(section);
+    }
+    const state =
+      !active.has(task.status) && request.state === "receiving"
+        ? "incomplete"
+        : request.state;
+    section.children[0].textContent = `Model turn ${index + 1} · ${state}${state === "receiving" ? " · partial" : ""}`;
+    const output = section.children[1];
+    const nearBottom =
+      output.scrollHeight - output.scrollTop - output.clientHeight < 40;
+    output.textContent = request.text || "No assistant text in this turn.";
+    if (nearBottom) output.scrollTop = output.scrollHeight;
+    const cards = section.children[2];
+    while (cards.children.length > request.tools.length)
+      cards.lastElementChild.remove();
+    for (const [toolIndex, call] of request.tools.entries()) {
+      let card = cards.children[toolIndex];
+      if (!card) {
+        card = document.createElement("details");
+        card.className = "tool-card";
+        const summary = document.createElement("summary");
+        const args = document.createElement("pre");
+        const result = document.createElement("pre");
+        card.append(summary, args, result);
+        cards.append(card);
+      }
+      card.dataset.callId = call.call_id || "";
+      card.children[0].textContent = `${call.name || "Tool request"} · ${call.status}`;
+      card.children[1].textContent = `Call: ${call.call_id || "identity pending"}\nArguments${call.status === "arguments incomplete" ? " (partial; never executed)" : ""}:\n${call.arguments || ""}`;
+      card.children[2].textContent = call.result
+        ? json(call.result)
+        : call.error
+          ? json(call.error)
+          : "No execution result yet.";
+    }
+  }
+  if (active.has(task.status) && requests.length) {
+    const last = requests.at(-1);
+    set(
+      "answer",
+      last.text ||
+        "Tool request received; waiting for the next model response…",
+    );
+    set(
+      "generation-note",
+      "Live provider output · partial until Apollo records completion. Tool arguments are display-only until fully validated.",
+    );
+  }
 }
 
 async function openArtifact(taskId, id) {
@@ -218,6 +289,8 @@ async function openArtifact(taskId, id) {
 }
 
 async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
   clearTimeout(timer);
   try {
     if (!bootstrap) {
@@ -247,6 +320,7 @@ async function refresh() {
           renderTask(task);
           signature = next;
         }
+        renderProgress(task);
         set(
           "elapsed",
           task.elapsed_s == null
@@ -264,8 +338,16 @@ async function refresh() {
     set("connection", `Connection lost · ${error.message}`);
     show("reconnect", failures >= 6);
   }
+  refreshing = false;
   if (failures < 6)
-    timer = setTimeout(refresh, Math.min(10000, 1000 * 2 ** failures));
+    timer = setTimeout(
+      refresh,
+      failures
+        ? Math.min(10000, 1000 * 2 ** failures)
+        : active.has(current?.status)
+          ? 100
+          : 500,
+    );
 }
 
 function choose(id) {

@@ -72,6 +72,14 @@ class TaskService:
                         raise ValueError("profile identifiers must be unique within each project")
                     source = Path(profile["recipe"]).resolve()
                     recipe = compose_config_mapping(source)
+                    if recipe.get("environment", {}).get("type") == "local_readonly":
+                        manifest_path = Path(profile["workspace_manifest"])
+                        manifest = read_json(manifest_path.parent, manifest_path.name)
+                        if set(manifest) != {"root", "files"}:
+                            raise ValueError("workspace manifest requires root and files")
+                        recipe["environment"]["options"].update(
+                            workspace_root=manifest["root"], files=manifest["files"]
+                        )
                     config = parse_run_config(recipe, base_dir=source.parent)
                     if not isinstance(recipe["workflow"], dict):
                         raise ValueError("workbench local profiles require an inline workflow")
@@ -386,6 +394,11 @@ class TaskService:
                 raise RequestError("unknown_task", "Task not found in configured projects.", 404)
             if detail:
                 item["evidence"] = evidence
+                from .progress import progress_view
+
+                item["progress"] = (
+                    progress_view(self.state / task_id) if task_id in self.jobs else None
+                )
                 item["artifacts"] = ["answer", "trajectory", "configuration", "provenance"]
                 item["artifacts"] += list(self.histories.get(task_id, {}).get("artifacts", {}))
             return copy.deepcopy(item)

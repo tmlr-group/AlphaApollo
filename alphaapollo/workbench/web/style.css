@@ -569,3 +569,34 @@ footer {
     font-size: 8px;
   }
 }
+/* Live updates retain expanded cards and the reader's scroll position. */
+.stream-message {
+  border-top: 1px solid #d8e2d9;
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+}
+.stream-message h4 {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+  color: #4b6654;
+}
+.stream-text {
+  max-height: 14rem;
+  overflow: auto;
+}
+.tool-card {
+  border: 1px solid #d8e2d9;
+  border-radius: 0.5rem;
+  padding: 0.65rem;
+  margin: 0.5rem 0;
+}
+.tool-card summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.tool-card pre {
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
