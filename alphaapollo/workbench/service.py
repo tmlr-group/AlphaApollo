@@ -23,7 +23,8 @@ from alphaapollo.workflows.local import validate_local_workflow
 from alphaapollo.workflows.resources import validate_composition_config
 
 from .control import operation_views
-from .projection import pick, project_run, settings
+from .projection import pick, project_run, settings, tool_projection
+from .recovery import execution_lease, read_checkpoint, supports_boundary, validate_resume
 from .storage import atomic_json, read_json
 
 ID = re.compile(r"[a-zA-Z0-9_-]{1,80}\Z")
@@ -64,6 +65,8 @@ class TaskService:
         self.worker = None
         self.monitor = None
         self.closing = False
+        self.recovered_ids = set()
+        self.legacy_quarantine = set()
         try:
             for project in raw["projects"]:
                 pid = project["id"]
@@ -136,23 +139,31 @@ class TaskService:
                     job = read_json(path.parent, "task.json")
                     if job["id"] != path.parent.name or not ID.fullmatch(job["id"]):
                         raise ValueError("invalid task identity")
+                    # Visibility changes cannot make a legacy worker's unknown
+                    # ownership safe. Quarantine before filtering project data.
+                    if job.get("legacy_ownership_unknown") or (
+                        job["status"] in ACTIVE and job.get("ownership_version") != 1
+                    ):
+                        job["legacy_ownership_unknown"] = True
+                        self.legacy_quarantine.add(job["id"])
                     if job["project_id"] not in self.projects:
                         continue
                     if job["status"] not in TERMINAL | ACTIVE:
                         raise ValueError("invalid saved task status")
-                    self.jobs[job["id"]] = job
-                    if job["status"] not in TERMINAL:
-                        self._transition(
-                            job,
-                            "interrupted",
-                            {
-                                "category": "outcome_unknown",
-                                "message": "Service stopped before a settled outcome. "
-                                "Not replayed; model-side completion is unknown.",
-                            },
+                    if (
+                        not isinstance(job.get("events"), list)
+                        or len(job["events"]) > 100
+                        or any(
+                            not isinstance(event, dict) or event.get("seq") != index + 1
+                            for index, event in enumerate(job["events"])
                         )
+                    ):
+                        raise ValueError("invalid task events")
+                    self.jobs[job["id"]] = job
+                    self.recovered_ids.add(job["id"])
                 except (OSError, ValueError, KeyError, TypeError):
                     # Preserve corrupt records and surface a bounded notice in inventory.
+                    self.legacy_quarantine.add(path.parent.name)
                     self.jobs[path.parent.name] = {
                         "id": path.parent.name,
                         "project_id": next(iter(self.projects)),
@@ -165,6 +176,7 @@ class TaskService:
                         "events": [],
                         "created_at": None,
                     }
+            self._reconcile()
         except Exception:
             self.lock_file.close()
             raise
@@ -172,9 +184,77 @@ class TaskService:
     def directory(self, task_id):
         return self.state / task_id / "run"
 
+    def _reconcile(self):
+        if self.worker is not None:
+            return
+        lease = execution_lease(self.state)
+        if lease is None:
+            return
+        try:
+            for job in self.jobs.values():
+                if job["status"] not in ACTIVE:
+                    continue
+                folder = self.state / job["id"]
+                try:
+                    outcome = read_json(folder, "outcome.json")
+                    valid = (
+                        outcome.get("version") == 1
+                        and job.get("attempt")
+                        and outcome.get("attempt") == job["attempt"]
+                        and outcome.get("id") == job["id"]
+                        and type(outcome.get("exit_code")) is int
+                    )
+                except (OSError, ValueError, AttributeError):
+                    valid = False
+                if valid:
+                    self._settle(job, outcome["exit_code"])
+                    continue
+                if self._completed(job):
+                    self._transition(
+                        job,
+                        "completed",
+                        {
+                            "category": "recovered_completion",
+                            "message": "Canonical completion was saved before service loss. "
+                            "Worker cleanup receipt unavailable.",
+                        },
+                    )
+                    continue
+                never_started = (
+                    job["status"] == "accepted"
+                    and job.get("ownership_version") == 1
+                    and not job.get("worker_pid")
+                    and not (folder / "started.json").exists()
+                )
+                self._transition(
+                    job,
+                    "interrupted",
+                    {
+                        "category": "not_started" if never_started else "outcome_unknown",
+                        "message": "Request never started; not replayed."
+                        if never_started
+                        else "Execution interrupted before a settled outcome. Saved evidence "
+                        "remains available. No automatic replay; server-side outcome is unknown.",
+                    },
+                )
+        finally:
+            lease.close()
+
+    def _completed(self, job):
+        view = project_run(self.directory(job["id"]))
+        return (
+            isinstance(job.get("config_digest"), str)
+            and bool(job["config_digest"])
+            and view["complete"]
+            and len(view["outputs"]) == 1
+            and view["outputs"][0].get("text")
+            and view["outputs"][0]["input_id"] == job["id"]
+            and view["identity"].get("config_digest") == job.get("config_digest")
+        )
+
     def _transition(self, job, status, failure=None):
         allowed = {
-            "accepted": {"running", "failed", "interrupted", "stop_requested"},
+            "accepted": TERMINAL | {"running", "stop_requested"},
             "running": TERMINAL | {"stop_requested"},
             "stop_requested": TERMINAL | {"stopping"},
             "stopping": TERMINAL,
@@ -217,7 +297,7 @@ class TaskService:
             signal_process_group(process, signal.SIGKILL)
             process.wait(timeout=3)
 
-    def submit(self, request):
+    def submit(self, request, *, ancestry=None):
         fields = {"project_id", "profile_id", "prompt", "idempotency_key"}
         if not isinstance(request, dict) or set(request) != fields:
             raise RequestError(
@@ -239,12 +319,19 @@ class TaskService:
         content = {key: value for key, value in request.items() if key != "idempotency_key"}
         digest = hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
         with self.lock:
+            self._reconcile()
             for job in self.jobs.values():
                 if job.get("idempotency_key") == request["idempotency_key"]:
                     if job["content_sha256"] != digest:
                         raise RequestError(
                             "identity_conflict",
                             "Submission identity was already used with different content.",
+                            409,
+                        )
+                    if job.get("ancestry") != ancestry:
+                        raise RequestError(
+                            "identity_conflict",
+                            "Submission identity belongs to a different attempt.",
                             409,
                         )
                     return self.view(job["id"]), False
@@ -260,6 +347,23 @@ class TaskService:
                     "Keep your input and retry after it settles.",
                     409,
                 )
+            if self.legacy_quarantine:
+                raise RequestError(
+                    "legacy_ownership_unknown",
+                    "Legacy workers have no execution lease. "
+                    "Verify they have exited before using a fresh state directory; "
+                    "retain this history.",
+                    409,
+                )
+            lease = execution_lease(self.state)
+            if lease is None:
+                raise RequestError(
+                    "worker_surviving",
+                    "A prior owned worker is still exiting. Admission is blocked until its "
+                    "execution lease closes; no duplicate work was launched.",
+                    409,
+                )
+            lease.close()
             task_id = uuid.uuid4().hex
             folder = self.state / task_id
             recipe = copy.deepcopy(self.profiles[key]["recipe"])
@@ -267,13 +371,29 @@ class TaskService:
             config = parse_run_config(recipe)
             validate_composition_config(config)
             validate_local_workflow(config, 1)
+            # Keep the lease through spawn, including a service crash before
+            # worker initialization. The child alone retains it after handoff.
             folder.mkdir(mode=0o700)
+            attempt = uuid.uuid4().hex
             atomic_json(
                 folder / "request.json",
-                {"recipe": recipe, "prompt": request["prompt"], "id": task_id},
+                {
+                    "recipe": recipe,
+                    "prompt": request["prompt"],
+                    "id": task_id,
+                    "attempt": attempt,
+                    **(
+                        {"continuation": ancestry}
+                        if ancestry and ancestry["kind"] == "resume"
+                        else {}
+                    ),
+                },
             )
             job = {
                 "version": 1,
+                "ownership_version": 1,
+                "attempt": attempt,
+                "ancestry": ancestry,
                 "id": task_id,
                 **request,
                 "content_sha256": digest,
@@ -295,6 +415,17 @@ class TaskService:
                 for key, value in os.environ.items()
                 if key not in {"PYTHONPATH", "PYTHONHOME"}
             }
+            lease = execution_lease(self.state)
+            if lease is None:
+                self._transition(
+                    job,
+                    "interrupted",
+                    {
+                        "category": "worker_surviving",
+                        "message": "An execution lease is held; this request was not launched.",
+                    },
+                )
+                raise RequestError("worker_surviving", "Wait for the prior worker to exit.", 409)
             try:
                 with (folder / "worker.log").open("wb") as log:
                     self.worker = subprocess.Popen(
@@ -305,6 +436,7 @@ class TaskService:
                             "alphaapollo.workbench.worker",
                             str(folder),
                             str(os.getpid()),
+                            str(lease.fileno()),
                         ],
                         cwd=self.state,
                         env=env,
@@ -312,6 +444,7 @@ class TaskService:
                         stdout=log,
                         stderr=log,
                         start_new_session=True,
+                        pass_fds=(lease.fileno(),),
                     )
                 job["worker_pid"] = self.worker.pid
                 self._transition(job, "running")
@@ -335,6 +468,8 @@ class TaskService:
                     )
                 except OSError:
                     self._storage_failed(job)
+            finally:
+                lease.close()
             return self.view(task_id), True
 
     def _watch(self, job, process):
@@ -349,15 +484,7 @@ class TaskService:
 
     def _settle(self, job, code):
         if job["status"] not in TERMINAL:
-            view = project_run(self.directory(job["id"]))
-            if (
-                code == 0
-                and view["complete"]
-                and len(view["outputs"]) == 1
-                and view["outputs"][0].get("text")
-                and view["outputs"][0]["input_id"] == job["id"]
-                and view["identity"].get("config_digest") == job["config_digest"]
-            ):
+            if code == 0 and self._completed(job):
                 self._transition(job, "completed")
             elif code == 130 and (self.state / job["id"] / "stopped.json").is_file():
                 required = {
@@ -427,7 +554,7 @@ class TaskService:
             raise RequestError("invalid_decision", "Choose an existing operation identity.")
         with self.lock:
             job = self.jobs.get(task_id)
-            if job is None or job["status"] != "running":
+            if job is None or job["status"] != "running" or task_id in self.recovered_ids:
                 raise RequestError(
                     "not_approvable", "Task is not running; approval cannot enable dispatch.", 409
                 )
@@ -454,6 +581,7 @@ class TaskService:
 
     def inventory(self):
         with self.lock:
+            self._reconcile()
             return [self.view(key, detail=False) for key in (*self.histories, *reversed(self.jobs))]
 
     def view(self, task_id, detail=True):
@@ -490,9 +618,17 @@ class TaskService:
                         "failure",
                         "events",
                         "config_digest",
+                        "ancestry",
                     )
                 }
                 evidence = project_run(self.directory(task_id)) if detail else {}
+                if task_id in self.recovered_ids and job["status"] in ACTIVE:
+                    item["failure"] = {
+                        "category": "worker_surviving",
+                        "message": "A prior worker still holds the execution lease. "
+                        "Waiting for its exit; "
+                        "new dispatch and approvals are blocked. Server-side outcome is unknown.",
+                    }
             else:
                 raise RequestError("unknown_task", "Task not found in configured projects.", 404)
             if detail:
@@ -504,14 +640,133 @@ class TaskService:
                 )
                 item["artifacts"] = ["answer", "trajectory", "configuration", "provenance"]
                 item["operations"] = (
-                    operation_views(self.state / task_id, item["status"] in TERMINAL)
+                    operation_views(
+                        self.state / task_id,
+                        item["status"] in TERMINAL or task_id in self.recovered_ids,
+                    )
                     if task_id in self.jobs
                     else []
                 )
                 if item["operations"]:
                     item["artifacts"].append("operations")
+                if task_id in self.jobs:
+                    item["recovery"] = self.recovery(task_id)
+                    if item["recovery"].get("checkpoint_sha256"):
+                        item["artifacts"].append("read-boundary")
                 item["artifacts"] += list(self.histories.get(task_id, {}).get("artifacts", {}))
             return copy.deepcopy(item)
+
+    def recovery(self, task_id):
+        job = self.jobs[task_id]
+        folder = self.state / task_id
+        result = {
+            "available": False,
+            "reason": "No supported committed read boundary.",
+            "checkpoint_sha256": None,
+            "new_attempt": job["status"] in TERMINAL,
+        }
+        if any((folder / "operations").glob("*.json")):
+            result.update(
+                reason="Reconciliation required: scoped operations may have effects. "
+                "Their receipts are preserved; this workflow cannot be resumed "
+                "or retried automatically.",
+                new_attempt=False,
+            )
+            return result
+        if job["status"] not in {"interrupted", "stopped", "failed"}:
+            result["reason"] = (
+                "Completed continuation: one fresh answer generation, no new tools. "
+                "The parent retains its saved read and earlier outcome."
+                if job["status"] == "completed"
+                and (job.get("ancestry") or {}).get("kind") == "resume"
+                else "This task completed; no continuation is needed. A new attempt starts fresh."
+                if job["status"] == "completed"
+                else "Continuation is offered only after the prior worker settles."
+            )
+            return result
+        try:
+            record = read_checkpoint(folder)
+            result.update(
+                available=True,
+                checkpoint_sha256=record["sha256"],
+                reason="Resume makes one fresh answer generation from the confirmed first read, "
+                "with no new tools. Identities and workspace are revalidated on request. "
+                "Parent usage is not charged to this attempt.",
+            )
+            result["saved_tools"] = tool_projection(
+                record["turn"]["generation_response"], record["turn"]["environment_transition"]
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return result
+
+    def continue_task(self, task_id, request, *, resume):
+        fields = {"idempotency_key", "checkpoint_sha256"} if resume else {"idempotency_key"}
+        if not isinstance(request, dict) or set(request) != fields:
+            raise RequestError(
+                "invalid_continuation",
+                "Supply an attempt idempotency key and, for Resume, "
+                "the displayed checkpoint digest.",
+            )
+        with self.lock:
+            self._reconcile()
+            job = self.jobs.get(task_id)
+            if job is None or job["status"] not in TERMINAL:
+                raise RequestError(
+                    "not_settled", "Wait for the prior worker to settle before continuing.", 409
+                )
+            folder = self.state / task_id
+            if any((folder / "operations").glob("*.json")):
+                raise RequestError(
+                    "reconciliation_required",
+                    "Scoped operation evidence requires reconciliation; no replay is supported.",
+                    409,
+                )
+            profile = self.profiles.get((job.get("project_id"), job.get("profile_id")))
+            if profile is None:
+                raise RequestError(
+                    "profile_missing", "The prior profile is no longer registered.", 409
+                )
+            ancestry = {"parent_id": task_id, "kind": "resume" if resume else "new_attempt"}
+            # Stable choice identity survives a lost HTTP acknowledgement.
+            if resume:
+                try:
+                    record = validate_resume(folder, profile["recipe"], job["prompt"])
+                    if (
+                        job["status"] == "completed"
+                        or record["sha256"] != request["checkpoint_sha256"]
+                    ):
+                        raise ValueError("The selected boundary is no longer eligible.")
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    raise RequestError("unsafe_resume", str(exc), 409) from None
+                ancestry["checkpoint_sha256"] = record["sha256"]
+                ancestry["policy"] = "one_answer_no_tools"
+            return self.submit(
+                {
+                    "project_id": job["project_id"],
+                    "profile_id": job["profile_id"],
+                    "prompt": job["prompt"],
+                    "idempotency_key": request["idempotency_key"],
+                },
+                ancestry=ancestry,
+            )
+
+    def pause_read(self, task_id):
+        with self.lock:
+            job = self.jobs.get(task_id)
+            if job is None or job["status"] != "running":
+                raise RequestError(
+                    "not_running", "Only a running read-only task can pause at its first read.", 409
+                )
+            recipe = self.profiles[(job["project_id"], job["profile_id"])]["recipe"]
+            if not supports_boundary(recipe) or job.get("ancestry"):
+                raise RequestError(
+                    "unsupported_boundary", "This task has no supported first-read pause."
+                )
+            atomic_json(self.state / task_id / "pause-read.json", {"requested_at": now()})
+            if (self.state / task_id / "read-boundary.json").exists():
+                return self.stop(task_id)
+            return self.view(task_id)
 
     def shutdown(self):
         try:

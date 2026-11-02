@@ -14,6 +14,7 @@ from alphaapollo.common.execution.sandbox._podman.runner import streaming_runner
 from alphaapollo.common.execution.tools.base import ExecutionContext, ToolRequest
 from alphaapollo.common.execution.tools.scoped import ScopedWorkspaceExecutor
 from alphaapollo.workbench.control import TaskControl, operation_views
+from alphaapollo.workbench.service import RequestError, TaskService
 from alphaapollo.workbench.storage import atomic_json
 
 
@@ -90,6 +91,60 @@ def test_approved_patch_then_actual_test_and_no_replay(workspace):
     test = next(r for r in records if r["proposal"]["tool"] == "run_tests")
     assert test["result"]["process_returncode"] == 0
     assert test["proposal"]["context"]["branch_id"] == "attempt-1"
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_restart_after_actual_write_counts_effect_once(workspace, registry, monkeypatch, ambiguous):
+    """Real policy/tool/write with injected process-loss window; no model claim."""
+    import os
+
+    root, executor, control = workspace
+    counter = control.folder / "effect-count.json"
+    original_replace = os.replace
+    count = 0
+
+    def counted_replace(source, target, **kwargs):
+        nonlocal count
+        original_replace(source, target, **kwargs)
+        if target == "settings.json":
+            count += 1
+            atomic_json(counter, {"applied": count})
+            if ambiguous:
+                # BaseException models loss before the executor can write a receipt.
+                raise KeyboardInterrupt("injected crash after effect")
+
+    monkeypatch.setattr(os, "replace", counted_replace)
+    responder = decide(control)
+    if ambiguous:
+        with pytest.raises(KeyboardInterrupt):
+            executor.execute(edit(), CONTEXT)
+    else:
+        assert executor.execute(edit(), CONTEXT).exit_code == 0
+    responder.join()
+    executor.close()
+    atomic_json(
+        control.folder / "task.json",
+        {
+            "id": control.folder.name,
+            "project_id": "local",
+            "status": "running",
+            "events": [{"seq": 1, "state": "running"}],
+            "ownership_version": 1,
+            "attempt": "write-fixture",
+            "config_digest": "fixture",
+        },
+    )
+    service = TaskService(registry, control.folder.parent)
+    try:
+        view = service.view(control.folder.name)
+        assert view["status"] == "interrupted"
+        assert view["operations"][0]["state"] == ("uncertain" if ambiguous else "completed")
+        with pytest.raises(RequestError, match="reconciliation"):
+            service.continue_task(control.folder.name, {"idempotency_key": "retry"}, resume=False)
+        assert json.loads(counter.read_text()) == {"applied": 1}
+        assert json.loads((root / "settings.json").read_text())["multiplier"] == 7
+    finally:
+        service.shutdown()
 
 
 def test_denial_cannot_write_or_spawn(workspace, monkeypatch):

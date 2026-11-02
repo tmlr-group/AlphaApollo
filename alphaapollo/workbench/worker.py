@@ -14,6 +14,7 @@ from alphaapollo.workflows.config import parse_run_config
 
 from .control import TaskControl
 from .progress import ProgressJournal
+from .recovery import binding, supports_boundary, validate_resume
 from .storage import atomic_json, read_json
 
 
@@ -40,11 +41,39 @@ def main():
 
     threading.Thread(target=watch_parent, daemon=True).start()
     try:
+        atomic_json(
+            folder / "started.json",
+            {"id": request["id"], "attempt": request.get("attempt"), "pid": os.getpid()},
+        )
+        if supports_boundary(request["recipe"]):
+            control.boundary_binding = binding(request["recipe"], request["prompt"])
+        if request.get("continuation"):
+            ancestry = request["continuation"]
+            checkpoint = validate_resume(
+                folder.parent / ancestry["parent_id"], request["recipe"], request["prompt"]
+            )
+            if checkpoint["sha256"] != ancestry["checkpoint_sha256"]:
+                raise ValueError("Parent boundary changed after admission")
+            control.resume = checkpoint
         profile["dispatch_deadline"] = deadline
         control.check()
         run_workflow(
             parse_run_config(request["recipe"]),
-            inputs=[WorkflowInput(request["id"], request["prompt"])],
+            inputs=[
+                WorkflowInput(
+                    request["id"],
+                    request["prompt"],
+                    metadata={
+                        "workbench_continuation": {
+                            **request["continuation"],
+                            "max_fresh_turns": 1,
+                            "additional_tools": 0,
+                        }
+                    }
+                    if request.get("continuation")
+                    else {},
+                )
+            ],
             event_observer=ProgressJournal(folder) if backend.get("stream") else None,
             execution_control=control,
         )
@@ -66,5 +95,21 @@ def main():
     return 0
 
 
+def run_owned():
+    # The inherited descriptor is retained through cleanup and process exit.
+    # Never unlock it here: the parent and child share the open-file description.
+    lease_fd = int(sys.argv[3]) if len(sys.argv) > 3 else None
+    if lease_fd is not None:
+        os.fstat(lease_fd)
+    code = main()
+    folder = Path(sys.argv[1])
+    request = read_json(folder, "request.json")
+    atomic_json(
+        folder / "outcome.json",
+        {"version": 1, "id": request["id"], "attempt": request.get("attempt"), "exit_code": code},
+    )
+    return code
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_owned())

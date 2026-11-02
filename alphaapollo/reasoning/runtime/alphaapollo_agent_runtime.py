@@ -509,8 +509,20 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             for slot, init_result in zip(slots, initial, strict=True):
                 slot.initialize(normalize_environment_init(init_result))
             init_completed = True
+            continuation = (
+                self._execution_control.continuation_messages()
+                if self._execution_control is not None
+                else None
+            )
+            answer_only = continuation is not None
+            if answer_only:
+                if len(slots) != 1 or self._max_turns < 2:
+                    raise ValueError(
+                        "Answer continuation requires one slot and remaining turn budget"
+                    )
+                slots[0].messages = [dict(message) for message in _normalize_messages(continuation)]
 
-            for _ in range(self._max_turns):
+            for _ in range(1 if answer_only else self._max_turns):
                 active_mask = [slot.active for slot in slots]
                 if not any(active_mask):
                     break
@@ -518,7 +530,9 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                     self._execution_control.check()
                 active_slots = [slot for slot in slots if slot.active]
                 current_stage = RuntimeStage.GENERATE
-                requests = [self._request_for(slot) for slot in active_slots]
+                requests = [
+                    self._request_for(slot, answer_only=answer_only) for slot in active_slots
+                ]
                 _validate_generation_requests(requests)
                 started = time.perf_counter()
                 responses = list(self._generation.generate_batch(requests))
@@ -540,6 +554,10 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                             }
                         )
 
+                if answer_only and any(response.tool_calls for response in responses):
+                    raise ValueError(
+                        "Answer continuation permits no new tool calls; nothing executed"
+                    )
                 current_stage = RuntimeStage.ENVIRONMENT_STEP
                 projectors: dict[int, EnvironmentProjector] = {}
                 actions: list[Any | None] = [None] * len(slots)
@@ -547,6 +565,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                     projector = self._projector_for(environment_batch, slot.position)
                     projectors[slot.position] = projector
                     action = projector.project_response(response)
+                    if self._execution_control is not None:
+                        self._execution_control.validate_action(action)
                     if action is None:
                         raise RuntimeError(
                             "Environment projector returned no action for active slot"
@@ -569,7 +589,11 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 for slot, request, response in zip(active_slots, requests, responses, strict=True):
                     transition = _normalize_transition(transitions[slot.position])
                     continuation = ()
-                    if not transition.done and slot.next_turn_index + 1 < self._max_turns:
+                    if (
+                        not answer_only
+                        and not transition.done
+                        and slot.next_turn_index + 1 < self._max_turns
+                    ):
                         continuation = _normalize_messages(
                             projectors[slot.position].continuation_messages(response, transition)
                         )
@@ -597,6 +621,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                                 "transition": environment_transition_record(transition),
                             }
                         )
+                    if continuation and self._execution_control is not None:
+                        self._execution_control.commit_turn(slot.turns[-1], slot.message_snapshot())
 
             remaining_mask = [slot.active for slot in slots]
             if any(remaining_mask):
@@ -740,11 +766,12 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             )
         return _require_projector(environment_batch.projector(slot_index))
 
-    def _request_for(self, slot: _TrajectorySlot) -> Any:
+    def _request_for(self, slot: _TrajectorySlot, *, answer_only=False) -> Any:
         task_model = slot.task.model or self._model
         turn_index = slot.next_turn_index
         granted_schemas = tuple(
-            copy.deepcopy(self._tool_schemas_by_name[name]) for name in slot.task.tools
+            copy.deepcopy(self._tool_schemas_by_name[name])
+            for name in (() if answer_only else slot.task.tools)
         )
         provider_options = copy.deepcopy(self._provider_options)
         effective_seed = effective_task_seed(slot.task, self._seed)

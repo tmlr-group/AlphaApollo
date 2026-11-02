@@ -21,6 +21,9 @@ if (
     "control",
     "control-wheel",
     "control-actions",
+    "resume-pause",
+    "resume-finish",
+    "resume-retained",
   ].includes(mode)
 )
   throw new Error("Unknown acceptance mode");
@@ -28,8 +31,11 @@ const destination = resolve(output);
 await mkdir(destination); // Never overwrite earlier acceptance evidence.
 const toolMode = mode.startsWith("tools");
 const controlMode = mode.startsWith("control");
+const resumeMode = mode.startsWith("resume-");
 const plan =
-  toolMode || controlMode ? JSON.parse(await readFile(planFile, "utf8")) : null;
+  toolMode || controlMode || resumeMode
+    ? JSON.parse(await readFile(planFile, "utf8"))
+    : null;
 async function fixtureSnapshot() {
   const root = join(dirname(resolve(planFile)), "workspace");
   const settings = await readFile(join(root, "settings.json"), "utf8");
@@ -88,9 +94,7 @@ const report = {
   browser: browser.version(),
   started: new Date().toISOString(),
 };
-try {
-  await page.goto(url);
-  await expect(page.locator("#connection")).toContainText("Connected");
+async function ordinaryJourney() {
   await page.screenshot({
     path: join(destination, "history-desktop.png"),
     fullPage: true,
@@ -463,6 +467,102 @@ try {
     throw new Error(
       "One or more actual tool/streaming acceptance gates failed; evidence retained.",
     );
+}
+
+try {
+  await page.goto(url);
+  await expect(page.locator("#connection")).toContainText("Connected");
+  if (resumeMode) {
+    if (mode === "resume-pause") {
+      await page.locator("#profile").selectOption(plan.profile_id);
+      await page.getByLabel("Your input").fill(plan.prompt);
+      await page.locator("#submit").click();
+      await expect(page.locator("#task-status")).toHaveText("running");
+      const id = await page.locator("#task-id").textContent();
+      await page.locator("#pause-read").click();
+      report.before_reconnect = await page.evaluate(
+        async (id) => (await (await fetch(`/api/v1/tasks/${id}`)).json()).task,
+        id,
+      );
+      await page.reload();
+      await expect(page.locator("#task-id")).toHaveText(id);
+      await expect(page.locator("#task-status")).toHaveText("stopped", {
+        timeout: 90000,
+      });
+      await expect(page.locator("#resume-task")).toBeVisible();
+      report.reconnected_while_running =
+        report.before_reconnect.status === "running";
+    } else {
+      await page.goto(`${url}/#${plan.parent_id}`);
+      if (mode === "resume-finish") {
+        await expect(page.locator("#resume-task")).toBeVisible();
+        await page
+          .getByLabel("Your input")
+          .fill("Preserved draft during continuation");
+        await page.locator("#resume-task").focus();
+        await page.locator("#resume-task").press("Enter");
+        await expect(page.locator("#task-status")).toHaveText("completed", {
+          timeout: 90000,
+        });
+        await expect(page.locator("#attempt-ancestry")).toContainText(
+          plan.parent_id,
+        );
+        await expect(page.getByLabel("Your input")).toHaveValue(
+          "Preserved draft during continuation",
+        );
+      } else await expect(page.locator("#task-status")).toHaveText("completed");
+      await expect(page.locator("#answer")).toContainText(plan.expected);
+    }
+    const id = await page.locator("#task-id").textContent();
+    const task = await page.evaluate(
+      async (id) => (await (await fetch(`/api/v1/tasks/${id}`)).json()).task,
+      id,
+    );
+    report.tasks.push(task);
+    await page.screenshot({
+      path: join(destination, "recovery-desktop.png"),
+      fullPage: true,
+    });
+    if (mode === "resume-pause") {
+      await page
+        .getByRole("button", { name: "↗ read-boundary", exact: true })
+        .click();
+      await expect(page.locator("#artifact-content")).toContainText(
+        plan.expected,
+      );
+    } else {
+      await page
+        .getByRole("button", { name: "↗ trajectory", exact: true })
+        .click();
+      await expect(page.locator("#artifact-content")).toContainText(
+        plan.expected,
+      );
+    }
+    await page.screenshot({
+      path: join(destination, "recovery-evidence.png"),
+      fullPage: true,
+    });
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.locator(".task-heading").evaluate((e) => e.scrollIntoView());
+    await page.screenshot({
+      path: join(destination, "recovery-laptop.png"),
+      fullPage: true,
+    });
+    if (
+      await page.evaluate(
+        () => document.documentElement.scrollWidth > innerWidth,
+      )
+    )
+      throw new Error("Laptop viewport overflow");
+    report.passed =
+      !errors.length &&
+      (mode !== "resume-pause" || report.reconnected_while_running) &&
+      (mode !== "resume-finish" ||
+        (task.evidence.trajectory.length === 1 &&
+          !task.evidence.trajectory[0].tools.length));
+    if (!report.passed)
+      throw new Error("Recovery journey failed; evidence retained");
+  } else await ordinaryJourney();
 } catch (error) {
   report.failure = String(error);
   throw error;

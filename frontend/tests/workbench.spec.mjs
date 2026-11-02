@@ -93,6 +93,95 @@ test("stop hides pending decisions and rejects delayed pre-stop snapshots", asyn
 
 const root = new URL("../../alphaapollo/workbench/web/", import.meta.url);
 
+test("recovery remains explicit, preserves input, and blocks unsupported resume", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  const parent = {
+    ...structuredClone(completed),
+    id: "interrupted",
+    status: "interrupted",
+    failure: { message: "Outcome unknown; saved read remains available." },
+    recovery: {
+      available: true,
+      new_attempt: true,
+      checkpoint_sha256: "a".repeat(64),
+      reason: "One answer from saved read; no new tools.",
+    },
+  };
+  state.tasks.push(parent);
+  let resumes = 0;
+  await context.route("**/tasks/interrupted/resume", async (route) => {
+    resumes++;
+    expect(route.request().postDataJSON().checkpoint_sha256).toBe(
+      "a".repeat(64),
+    );
+    await route.fulfill({
+      status: 409,
+      json: { error: { message: "Workspace changed. Start a new attempt." } },
+    });
+  });
+  await page.goto("http://127.0.0.1:49991/#interrupted");
+  await expect(page.locator("#resume-task")).toBeVisible();
+  await page.reload();
+  await expect(page.locator("#resume-task")).toBeVisible();
+  expect(resumes).toBe(0);
+  await page.getByLabel("Your input").fill("Preserve new draft");
+  await page.locator("#resume-task").focus();
+  await page.locator("#resume-task").press("Enter");
+  await expect(page.locator("#control-error")).toContainText(
+    "Workspace changed",
+  );
+  await expect(page.getByLabel("Your input")).toHaveValue("Preserve new draft");
+  parent.recovery = {
+    available: false,
+    new_attempt: false,
+    reason: "Reconciliation required: uncertain write.",
+  };
+  await expect(page.locator("#resume-task")).toBeHidden();
+  await expect(page.locator("#restart-task")).toBeHidden();
+  await expect(page.locator("#recovery-note")).toContainText(
+    "Reconciliation required",
+  );
+  await expect(page.locator("#task-notice")).toContainText("Outcome unknown");
+});
+
+test("delayed resume acknowledgement does not steal selection or composer focus", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  state.tasks.push({
+    ...structuredClone(completed),
+    id: "parent",
+    status: "stopped",
+    recovery: { available: true, checkpoint_sha256: "a".repeat(64) },
+  });
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  await context.route("**/tasks/parent/resume", async (route) => {
+    await gate;
+    await route.fulfill({
+      json: {
+        task: {
+          ...structuredClone(completed),
+          id: "child",
+          ancestry: { kind: "resume", parent_id: "parent" },
+        },
+      },
+    });
+  });
+  await page.goto("http://127.0.0.1:49991/#parent");
+  await page.locator("#resume-task").click();
+  await page.getByRole("button", { name: "＋ New task", exact: true }).click();
+  await page.getByLabel("Your input").fill("Keep typing");
+  release();
+  await page.waitForTimeout(300);
+  await expect(page.getByLabel("Your input")).toBeFocused();
+  await expect(page.locator("#task-view")).toBeHidden();
+});
+
 test("approved test failure stays visible beside a false model success claim", async ({
   page,
   context,

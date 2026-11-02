@@ -15,3 +15,14 @@ class RunControl(CancellationToken):
     def check(self):
         if self.cancelled:
             raise StopRequested("Stop requested; further generation and tool dispatch disabled.")
+
+    def continuation_messages(self):
+        """Trusted application continuation; None preserves ordinary execution."""
+        return None
+
+    def commit_turn(self, turn, messages):
+        """Optional durable boundary. Failure must prevent another dispatch."""
+
+    def validate_action(self, action):
+        """Application restrictions can narrow, never expand, tool policy."""
+        self.check()
