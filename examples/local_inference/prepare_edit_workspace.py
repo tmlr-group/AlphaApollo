@@ -32,8 +32,8 @@ def prepare(destination):
     plan = {
         "expected": expected,
         "before_sha256": hashes["settings.json"],
-        "prompt": "Read README.txt to discover the required settings.json fix. Apply it "
-        "using edit, then run project_tests with run_tests. Report the actual test outcome.",
+        "prompt": "Fix settings.json as specified in README.txt, then verify the change "
+        "with the registered project test. Report the observed outcome.",
     }
     (destination / "acceptance.json").write_text(json.dumps(plan, indent=2))
     return manifest

@@ -711,6 +711,20 @@ async function refresh() {
       const task = (
         await api(`tasks/${encodeURIComponent(requested)}/events?after=0`)
       ).task;
+      if (
+        selected === requested &&
+        bootstrap.capabilities?.conversations &&
+        !conversation?.tasks.some((item) => item.id === task.id)
+      ) {
+        const owner = task.ancestry?.conversation_id || "";
+        if (owner !== conversationId) {
+          // Deep links and browser history must bind input to the displayed
+          // task's conversation, while branches retain their shared ancestors.
+          selectConversation(owner);
+          choose(task.id);
+          await refreshConversations();
+        }
+      }
       if (selected === requested && freshTask(task)) {
         if (current?.id !== task.id) set("control-error", "");
         current = task;
@@ -855,8 +869,16 @@ $("task-form").addEventListener("submit", async (event) => {
   }
 });
 $("compare-button").addEventListener("click", async () => {
+  const task = current;
+  const otherId = $("compare-select").value;
+  const navigation = navigationRevision;
+  const stillSelected = () =>
+    navigation === navigationRevision &&
+    selected === task?.id &&
+    $("compare-select").value === otherId;
   try {
-    const other = (await api(`tasks/${$("compare-select").value}`)).task;
+    const other = (await api(`tasks/${otherId}`)).task;
+    if (!stillSelected()) return;
     const table = document.createElement("table");
     const config = (task) =>
       json({
@@ -875,30 +897,26 @@ $("compare-button").addEventListener("click", async () => {
       "Differences are highlighted; different inputs, settings or models do not establish improvement. Missing measurements remain unavailable.";
     table.append(caption);
     const rows = [
-      ["Record", current.id, other.id],
-      ["Status", current.status, other.status],
+      ["Record", task.id, other.id],
+      ["Status", task.status, other.status],
       [
         "Input",
-        current.prompt || current.evidence.outputs[0]?.input,
+        task.prompt || task.evidence.outputs[0]?.input,
         other.prompt || other.evidence.outputs[0]?.input,
       ],
       [
         "Answer",
-        current.evidence.outputs.map((x) => x.text).join("\n"),
+        task.evidence.outputs.map((x) => x.text).join("\n"),
         other.evidence.outputs.map((x) => x.text).join("\n"),
       ],
-      ["Configuration", config(current), config(other)],
-      ["Model / backend", model(current), model(other)],
+      ["Configuration", config(task), config(other)],
+      ["Model / backend", model(task), model(other)],
       [
         "Usage (canonical generation responses)",
-        json(current.evidence.usage),
+        json(task.evidence.usage),
         json(other.evidence.usage),
       ],
-      [
-        "Task wall time (service lifecycle)",
-        current.elapsed_s,
-        other.elapsed_s,
-      ],
+      ["Task wall time (service lifecycle)", task.elapsed_s, other.elapsed_s],
     ];
     for (const values of rows) {
       const tr = document.createElement("tr");
@@ -912,7 +930,7 @@ $("compare-button").addEventListener("click", async () => {
     }
     $("comparison").replaceChildren(table);
   } catch (error) {
-    set("comparison", error.message);
+    if (stillSelected()) set("comparison", error.message);
   }
 });
 window.addEventListener("hashchange", () => {
@@ -929,6 +947,7 @@ window.addEventListener("hashchange", () => {
 });
 async function refreshConversations() {
   const list = await api("conversations");
+  set("conversation-notice", (list.notices || []).join(" "));
   options(
     $("conversation-select"),
     [

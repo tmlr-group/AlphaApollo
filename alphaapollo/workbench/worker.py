@@ -109,10 +109,15 @@ def main():
             folder / "stopped.json",
             {
                 "client_dispatch": "confirmed_stopped",
-                "owned_tool_cleanup": "confirmed",
+                "owned_tool_cleanup": "unknown" if control.cleanup_unknown else "confirmed",
                 "backend_outcome": "unknown",
-                "message": "Client dispatch stopped and owned tools closed. "
-                "Model-server computation is not confirmed stopped.",
+                "message": "Client dispatch stopped. "
+                + (
+                    "Native test descendant termination is unknown. "
+                    if control.cleanup_unknown
+                    else "Registered executors and active owned process groups closed. "
+                )
+                + "Model-server computation is not confirmed stopped.",
             },
         )
         return 130

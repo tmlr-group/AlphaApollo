@@ -90,8 +90,21 @@ let page = await context.newPage();
 const errors = [];
 const networkFailures = [],
   samples = [];
+const resourceSamples = [];
+const resourceSessions = [];
+let resourceSampling = false;
 let posts = 0;
 function observe(tab) {
+  // CDP counters describe this renderer, not physical unified-memory usage.
+  context
+    .newCDPSession(tab)
+    .then(async (session) => {
+      await session.send("Performance.enable");
+      resourceSessions.push({ tab, session });
+    })
+    .catch((error) =>
+      resourceSamples.push({ at: Date.now(), unavailable: String(error) }),
+    );
   tab.on("pageerror", (error) => errors.push(error.message));
   tab.on("requestfailed", (request) =>
     networkFailures.push({ url: request.url(), error: request.failure() }),
@@ -125,10 +138,47 @@ const report = {
   console_errors: errors,
   network_failures: networkFailures,
   progress_samples: samples,
+  renderer_resources: resourceSamples,
   scenarios: [],
   browser: browser.version(),
   started: new Date().toISOString(),
 };
+
+async function sampleResources() {
+  if (resourceSampling) return;
+  resourceSampling = true;
+  try {
+    for (const { tab, session } of resourceSessions) {
+      if (tab.isClosed()) continue;
+      try {
+        const { metrics } = await session.send("Performance.getMetrics");
+        resourceSamples.push({
+          at: Date.now(),
+          url: tab.url(),
+          scope: "Chrome renderer CDP; heap bytes are not physical memory",
+          metrics: Object.fromEntries(
+            metrics
+              .filter((m) =>
+                [
+                  "JSHeapUsedSize",
+                  "JSHeapTotalSize",
+                  "Nodes",
+                  "Documents",
+                  "JSEventListeners",
+                ].includes(m.name),
+              )
+              .map((m) => [m.name, m.value]),
+          ),
+        });
+      } catch (error) {
+        resourceSamples.push({ at: Date.now(), unavailable: String(error) });
+      }
+    }
+  } finally {
+    resourceSampling = false;
+  }
+}
+const resourceTimer = setInterval(sampleResources, 15000);
 
 // The plan contains user questions and independent acceptance expectations.
 // Tool requests still come only from the live model and the existing runtime.
@@ -692,6 +742,33 @@ async function ordinaryJourney() {
 }
 
 async function conversationJourney() {
+  async function selectConversationWithKeyboard(id) {
+    const select = page.locator("#conversation-select");
+    const { prefix, matches } = await select.evaluate((element, value) => {
+      const choices = [...element.options];
+      const prefix = choices
+        .find((option) => option.value === value)
+        ?.textContent.trim()[0]
+        .toLowerCase();
+      return {
+        prefix,
+        matches: choices.filter((option) =>
+          option.textContent.trim().toLowerCase().startsWith(prefix),
+        ).length,
+      };
+    }, id);
+    expect(prefix).toBeTruthy();
+    expect(matches).toBe(1);
+    await select.focus();
+    // macOS headless Chrome does not open native select popups with arrows.
+    // Unique fixture initials exercise real keyboard typeahead/change events.
+    await select.press(prefix);
+    await select.press("Tab");
+    await expect(select).toHaveValue(id);
+    report.scenarios.push(
+      "Conversation selected with keyboard typeahead and Tab",
+    );
+  }
   const getConversation = async () =>
     page.evaluate(async () => {
       const id = localStorage.getItem("alpha-conversation");
@@ -771,7 +848,7 @@ async function conversationJourney() {
       plan.expected,
       "answer",
     );
-    await page.locator("#conversation-select").selectOption(parent);
+    await selectConversationWithKeyboard(parent);
     await expect(page.locator("#conversation-title")).toHaveText(
       "Fixture conversation",
     );
@@ -785,7 +862,7 @@ async function conversationJourney() {
       follow.evidence.outputs[0].text,
     );
     const original = await getConversation();
-    await page.locator("#conversation-select").selectOption(child);
+    await selectConversationWithKeyboard(child);
     await expect(page.locator("#conversation-title")).toHaveText(
       "Alternative branch",
     );
@@ -850,7 +927,7 @@ async function contextJourney() {
     if ((await page.locator("#context-panel").getAttribute("open")) === null) {
       await page.locator("#context-panel > summary").click();
     }
-    await configure(2048);
+    await configure(plan.context_budget ?? 2048);
   }
   async function configure(budget, constraints = "") {
     await page.locator("#context-enabled").check();
@@ -986,9 +1063,18 @@ async function contextJourney() {
         (call) =>
           call.name === "calculate" &&
           call.status === "completed" &&
-          call.result?.stdout === plan.csv.sum,
+          typeof call.result?.stdout === "string" &&
+          call.result.stdout.trim() !== "" &&
+          Number.isFinite(Number(call.result?.stdout)) &&
+          Number(call.result?.stdout) === Number(plan.csv.sum),
       ),
     ).toBe(true);
+    expect(
+      answer.tasks
+        .at(-1)
+        .evidence.outputs.map((o) => o.text)
+        .join("\n"),
+    ).toContain("measurements.csv");
     await page.screenshot({
       path: join(destination, "csv-desktop.png"),
       fullPage: true,
@@ -1094,6 +1180,7 @@ async function contextJourney() {
 try {
   await page.goto(url);
   await expect(page.locator("#connection")).toContainText("Connected");
+  await sampleResources();
   if (conversationMode) await conversationJourney();
   else if (resumeMode) {
     if (mode === "resume-pause") {
@@ -1193,6 +1280,8 @@ try {
   throw error;
 } finally {
   clearTimeout(watchdog);
+  clearInterval(resourceTimer);
+  await sampleResources();
   report.finished = new Date().toISOString();
   await writeFile(
     join(destination, "browser-report.json"),

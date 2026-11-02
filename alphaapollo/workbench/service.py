@@ -83,7 +83,7 @@ class TaskService:
                         "local_readonly",
                         "local_scoped",
                     }:
-                        manifest_path = Path(profile["workspace_manifest"])
+                        manifest_path = Path(profile["workspace_manifest"]).resolve(strict=True)
                         manifest = read_json(manifest_path.parent, manifest_path.name)
                         if set(manifest) != {"root", "files"}:
                             raise ValueError("workspace manifest requires root and files")
@@ -497,13 +497,14 @@ class TaskService:
             elif code == 130 and (self.state / job["id"] / "stopped.json").is_file():
                 required = {
                     "client_dispatch": "confirmed_stopped",
-                    "owned_tool_cleanup": "confirmed",
                     "backend_outcome": "unknown",
                 }
                 try:
                     receipt = read_json(self.state / job["id"], "stopped.json")
-                    if not isinstance(receipt, dict) or any(
-                        receipt.get(key) != value for key, value in required.items()
+                    if (
+                        not isinstance(receipt, dict)
+                        or receipt.get("owned_tool_cleanup") not in {"confirmed", "unknown"}
+                        or any(receipt.get(key) != value for key, value in required.items())
                     ):
                         raise ValueError("invalid stop receipt")
                 except (OSError, ValueError):
@@ -523,8 +524,14 @@ class TaskService:
                         {
                             "category": "client_stopped",
                             **required,
-                            "message": "Client dispatch stopped and owned tools closed. "
-                            "Model-server computation is not confirmed stopped.",
+                            "owned_tool_cleanup": receipt["owned_tool_cleanup"],
+                            "message": "Client dispatch stopped. "
+                            + (
+                                "Native test descendant termination is unknown. "
+                                if receipt["owned_tool_cleanup"] == "unknown"
+                                else "Registered executors and active owned process groups closed. "
+                            )
+                            + "Model-server computation is not confirmed stopped.",
                         },
                     )
             else:

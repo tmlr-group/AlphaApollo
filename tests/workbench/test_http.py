@@ -1,12 +1,19 @@
 import json
 from http.client import HTTPConnection
+from http.cookiejar import CookieJar
+from threading import Thread
+from urllib.error import HTTPError
+from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 import pytest
+
+from alphaapollo.workbench.http import WorkbenchServer
+from alphaapollo.workbench.service import TaskService
 
 
 def request(server, path, *, method="GET", body=None, headers=None):
     conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
-    base = {"Cookie": f"alpha_session={server.session}"}
+    base = {"Cookie": f"{server.cookie_name}={server.session}"}
     base.update(headers or {})
     conn.request(method, path, body=body, headers=base)
     response = conn.getresponse()
@@ -25,6 +32,55 @@ def test_session_assets_inventory_and_projection(server):
     status, _, body = request(server, "/api/v1/tasks/history-local-prior")
     assert status == 200 and b"CANARY" not in body
     assert json.loads(body)["task"]["status"] == "completed"
+
+
+def test_shared_cookie_jar_keeps_two_workbench_sessions_authenticated(server, registry, tmp_path):
+    other_service = TaskService(registry, tmp_path / "other-state")
+    other = WorkbenchServer(other_service)
+    thread = Thread(target=other.serve_forever, daemon=True)
+    thread.start()
+    browser = build_opener(HTTPCookieProcessor(CookieJar()))
+    try:
+        for current in (server, other):
+            with browser.open(current.origin + "/", timeout=3) as response:
+                assert response.status == 200
+        for active in (server, other):
+            with browser.open(active.origin + "/", timeout=3) as response:
+                assert response.status == 200
+            # Cookies share a host across ports; refreshing either page must not
+            # invalidate API polling or actions in the other tab.
+            for current in (server, other):
+                with browser.open(current.origin + "/api/v1/tasks", timeout=3) as response:
+                    assert response.status == 200
+                action = Request(
+                    current.origin + "/api/v1/tasks/history-local-prior/stop",
+                    data=b"{}",
+                    headers={
+                        "Origin": current.origin,
+                        "X-Alpha-Request": "1",
+                        "Content-Type": "application/json",
+                    },
+                )
+                # Historical tasks cannot be stopped, but authentication must
+                # reach that policy check rather than fail with session_required.
+                with pytest.raises(HTTPError) as error:
+                    browser.open(action, timeout=3)
+                with error.value as response:
+                    assert response.code == 404
+                    assert json.load(response)["error"]["code"] == "unknown_task"
+        for cookie in (
+            f"alpha_session={server.session}",
+            f"{other.cookie_name}={other.session}",
+            f"{server.cookie_name}={other.session}",
+        ):
+            status, _, body = request(server, "/api/v1/tasks", headers={"Cookie": cookie})
+            assert status == 403
+            assert json.loads(body)["error"]["code"] == "session_required"
+    finally:
+        other.shutdown()
+        other.server_close()
+        thread.join(timeout=2)
+        other_service.shutdown()
 
 
 @pytest.mark.parametrize(

@@ -144,7 +144,7 @@ driver accepts `source_conversation`, `source_task`, `source_title` and
 `context_only: true` for that explicit branch journey. Budgets are fixture-specific;
 use 2,048 for ordinary work and inspect counts before choosing a stress budget.
 
-For CSV, use two user turns: “Use read once on measurements.csv with offset 0.
+For CSV, use two user turns: “Use read once on measurements.csv with offset 1.
 Quote its contents.” Then “Use calculate to add the two values in the earlier
 measurements.csv read. Report the sum and its file path.” A plan with
 `csv: {"first_value": "313", "sum": "378"}` exercises this alternative journey;

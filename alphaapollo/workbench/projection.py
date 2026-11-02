@@ -60,8 +60,12 @@ def pick(value, keys):
 def scalar(value):
     if isinstance(value, str):
         return text(value)
-    if isinstance(value, (int, float)) and math.isfinite(value):
-        return value
+    if isinstance(value, (int, float)):
+        try:
+            if math.isfinite(value):
+                return value
+        except OverflowError as exc:
+            raise ValueError("Evidence number exceeds the display range") from exc
     return None
 
 
@@ -123,6 +127,8 @@ def identity(local, response):
     verified = model.get("locally_verified", {})
     reported = model.get("server_reported", {})
     manifest = model.get("server_manifest", {})
+    if manifest is None:
+        manifest = {}
     return {
         "config_digest": text(local.get("config_digest")),
         "apollo": pick(local.get("apollo"), ("revision", "dirty", "distribution", "editable")),

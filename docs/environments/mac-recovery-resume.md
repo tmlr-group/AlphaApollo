@@ -95,8 +95,6 @@ pnpm --dir frontend install --offline --frozen-lockfile
 pnpm --dir frontend run check
 pnpm --dir frontend test
 python examples/local_inference/prepare_workspace.py "$EVIDENCE/fixture"
-python -I -m alphaapollo.workbench --registry "$EVIDENCE/registry.json" \
-  --state "$EVIDENCE/tasks" --port 8787
 ```
 
 Register `examples/local_inference/readonly_stream.yaml` with the existing
@@ -125,6 +123,9 @@ plan.update(profile_id="read", prompt="Read notes/aster.txt. Report the release 
             "with its file path. Use read once.")
 (root / "plan.json").write_text(json.dumps(plan))
 PY
+python -I -m alphaapollo.workbench --registry "$EVIDENCE/registry.json" \
+  --state "$EVIDENCE/tasks" --port 8787 > "$EVIDENCE/service.log" 2>&1 &
+GUI_PID=$!
 ```
 
 Use a prompt such as “Read notes/aster.txt. Report the release token with its
@@ -140,7 +141,37 @@ evidence directory and preserves failures:
 
 ```bash
 node frontend/live.mjs http://127.0.0.1:8787 "$EVIDENCE/browser-pause" resume-pause "$EVIDENCE/plan.json"
+python - <<'PY'
+import json, os
+from pathlib import Path
+root = Path(os.environ["EVIDENCE"])
+report = json.loads((root / "browser-pause/browser-report.json").read_text())
+assert report["passed"]
+plan = json.loads((root / "plan.json").read_text())
+plan["parent_id"] = report["tasks"][-1]["id"]
+(root / "plan.json").write_text(json.dumps(plan))
+PY
+# Restart only the GUI process launched above; keep the existing model server.
+kill -TERM "$GUI_PID"
+wait "$GUI_PID"
+python -I -m alphaapollo.workbench --registry "$EVIDENCE/registry.json" \
+  --state "$EVIDENCE/tasks" --port 8787 > "$EVIDENCE/service-restarted.log" 2>&1 &
+GUI_PID=$!
+# Wait until the loopback page is ready before invoking the browser driver.
+python - <<'PY'
+import time, urllib.request
+for attempt in range(40):
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8787/", timeout=1):
+            break
+    except OSError:
+        time.sleep(.25)
+else:
+    raise SystemExit("GUI did not become ready; inspect service-restarted.log")
+PY
 node frontend/live.mjs http://127.0.0.1:8787 "$EVIDENCE/browser-resume" resume-finish "$EVIDENCE/plan.json"
+kill -TERM "$GUI_PID"
+wait "$GUI_PID"
 python scripts/check_wheel.py --web --live --constraints "$CONSTRAINTS" \
   --artifact-path "$MODEL" --server-manifest "$SERVER_MANIFEST"
 ```

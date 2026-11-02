@@ -204,7 +204,13 @@ class Conversations:
     def inventory(self):
         values, notices = [], []
         with self.service.lock:
-            for path in sorted(self.root.glob("*.json"))[:100]:
+            paths = sorted(self.root.glob("*.json"))
+            if len(paths) > 100:
+                notices.append(
+                    "Conversation inventory exceeds 100 records; only the first 100 are listed. "
+                    "Additional records remain preserved and readable by their existing IDs."
+                )
+            for path in paths[:100]:
                 try:
                     record = self.read(path.stem)
                     values.append(
@@ -216,6 +222,15 @@ class Conversations:
                 except RequestError as exc:
                     notices.append(str(exc))
         return {"conversations": values, "notices": notices}
+
+    def admit_creation(self):
+        if sum(1 for _ in self.root.glob("*.json")) >= 100:
+            raise RequestError(
+                "conversation_capacity",
+                "This service state contains 100 conversations. Reuse an existing conversation "
+                "or start a separate state directory; existing records are preserved.",
+                409,
+            )
 
     def create(self, body):
         if not isinstance(body, dict) or set(body) != {"id", "title", "project_id", "profile_id"}:
@@ -237,6 +252,7 @@ class Conversations:
                         "identity_conflict", "Conversation identity already used.", 409
                     )
             else:
+                self.admit_creation()
                 record = {
                     "version": 1,
                     **body,
@@ -462,6 +478,7 @@ class Conversations:
             if existing["parent"] != parent:
                 raise RequestError("identity_conflict", "Branch identity already used.", 409)
             return self.view(existing)
+        self.admit_creation()
         child.update(
             version=1,
             created_at=now(),
@@ -552,7 +569,13 @@ class Conversations:
         if configured["enabled"]:
             try:
                 notes = self.notes.selected(record["project_id"], configured["memory_ids"])
-                ancestry["context"] = snapshot(self.service.state, ids, configured, notes)
+                ancestry["context"] = snapshot(
+                    self.service.state,
+                    ids,
+                    configured,
+                    notes,
+                    pins=[record["parent"]] if record.get("parent") else [],
+                )
             except (ValueError, OSError) as exc:
                 raise RequestError("context_invalid", str(exc), 409) from exc
         item["source"] = source

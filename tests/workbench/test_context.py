@@ -32,6 +32,75 @@ conversation = conversation_fixture
 boundary = boundary_fixture
 
 
+@pytest.mark.parametrize("branch", [False, True])
+@pytest.mark.parametrize("pin_kind", ["source", "context"])
+@pytest.mark.parametrize("mutation", ["trajectory", "status"])
+def test_context_rejects_changed_previously_pinned_ancestor(
+    conversation, monkeypatch, branch, pin_kind, mutation
+):
+    from alphaapollo.workbench.conversations import completed_history
+
+    store, raw, _ = conversation
+    store.mutate("a", "context", {**DEFAULTS, "enabled": True})
+    identity = "b" if branch else "a"
+    if branch:
+        store.mutate("a", "branch", {"id": "b", "task_id": "first", "title": "B"})
+    saved = completed_history(store.service.state / "first")
+    folder = store.service.state / "child"
+    folder.mkdir()
+    recipe = copy.deepcopy(raw)
+    recipe["output"]["directory"] = str(folder / "run")
+    control = TaskControl(folder, time.monotonic() + 30)
+    control.history = saved["messages"]
+    prompt = "Repeat the release token"
+    run_workflow(
+        parse_run_config(recipe), inputs=[WorkflowInput("child", prompt)], execution_control=control
+    )
+    ancestry = copy.deepcopy(store.service.jobs["first"]["ancestry"])
+    pin = {"task_id": "first", "sha256": saved["sha256"]}
+    ancestry.update(conversation_id=identity, message_id="child-message", parent_id="first")
+    ancestry[pin_kind] = pin if pin_kind == "source" else {"sources": [pin]}
+    job = copy.deepcopy(store.service.jobs["first"])
+    job.update(id="child", prompt=prompt, title=prompt, ancestry=ancestry)
+    atomic_json(folder / "task.json", job)
+    atomic_json(
+        folder / "request.json", {"recipe": recipe, "prompt": prompt, "conversation": ancestry}
+    )
+    store.service.jobs["child"] = job
+    record = store.read(identity)
+    record["inputs"].append(
+        {
+            "id": "child-message",
+            "prompt": prompt,
+            "mode": "followup",
+            "head": "first",
+            "state": "queued",
+        }
+    )
+    store.save(record)
+    store.mutate(
+        identity,
+        "input",
+        {"id": "next", "prompt": "Repeat again", "mode": "followup", "head": "child"},
+    )
+    submitted = []
+    monkeypatch.setattr(store.service, "submit", lambda request, **kwargs: submitted.append(kwargs))
+    store.mutate(identity, "apply", {"id": "next"})
+    assert len(submitted) == 1
+    path = store.service.state / (
+        "first/run/trajectories.jsonl" if mutation == "trajectory" else "first/task.json"
+    )
+    data = json.loads(path.read_text())
+    if mutation == "trajectory":
+        data["metadata"]["changed_after_branch"] = True
+    else:
+        data["status"] = "interrupted"
+    path.write_text(json.dumps(data) + "\n")
+    with pytest.raises(RequestError):
+        store.mutate(identity, "apply", {"id": "next"})
+    assert len(submitted) == 1
+
+
 def test_explicit_notes_scope_exclusion_and_removal(tmp_path):
     notes = ProjectNotes(tmp_path)
     key = notes.save("a", "branch-a", "Synthetic project token: CEDAR-7351")

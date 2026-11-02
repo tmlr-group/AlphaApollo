@@ -110,7 +110,11 @@ def local_run_record(config):
             return None
         return result.stdout.strip() if result.returncode == 0 else None
 
-    revision = git("rev-parse", "HEAD")
+    top = git("rev-parse", "--show-toplevel")
+    source_checkout = (
+        top is not None and (Path(top) / "alphaapollo/__init__.py").resolve() == origin
+    )
+    revision = git("rev-parse", "HEAD") if source_checkout else None
     status = git("status", "--porcelain") if revision else None
     dist = importlib.metadata.distribution("alphaapollo")
     direct = json.loads(dist.read_text("direct_url.json") or "{}")

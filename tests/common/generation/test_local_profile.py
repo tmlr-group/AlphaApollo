@@ -5,9 +5,11 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import runpy
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import openai
 import pytest
@@ -124,6 +126,128 @@ def endpoint(monkeypatch):
 
 def options(raw):
     return raw["runtimes"]["solver"]["options"]
+
+
+@pytest.mark.parametrize("initial", ["accepted", "running"])
+def test_optional_manifest_preserves_completed_history_and_recovery(
+    raw, endpoint, tmp_path, monkeypatch, initial
+):
+    from alphaapollo.workbench.projection import project_run
+    from alphaapollo.workbench.service import TaskService
+    from alphaapollo.workbench.storage import atomic_json
+
+    state = tmp_path / "state"
+    folder = state / "saved"
+    raw["output"]["directory"] = str(folder / "run")
+    config = parse_run_config(raw)
+    run_workflow(config, inputs=[WorkflowInput("saved", "What is 2 + 3?")])
+
+    trajectory = json.loads((folder / "run/trajectories.jsonl").read_text())
+    response = trajectory["turns"][0]["generation_response"]
+    assert response["backend_metadata"]["local_identity"]["server_manifest"] is None
+
+    projected = project_run(folder / "run")
+    assert projected["complete"] and not projected["notices"]
+    assert projected["outputs"][0]["text"] == "5"
+    assert projected["usage"]["total_tokens"] == 12
+    manifest = projected["identity"]["server_manifest"]
+    assert manifest["sha256"] is None and manifest["backend_version"] is None
+    assert all(value is None for value in manifest["serving"].values())
+
+    registry = tmp_path / "registry.json"
+    atomic_json(
+        registry,
+        {
+            "version": 1,
+            "projects": [
+                {
+                    "id": "local",
+                    "name": "Synthetic",
+                    "profiles": [],
+                    "runs": [{"id": "prior", "directory": str(folder / "run")}],
+                }
+            ],
+        },
+    )
+    atomic_json(
+        folder / "task.json",
+        {
+            "id": "saved",
+            "project_id": "local",
+            "status": initial,
+            "ownership_version": 1,
+            "attempt": "nonce",
+            "config_digest": config_digest(config),
+            "events": [{"seq": 1, "state": initial}],
+        },
+    )
+    monkeypatch.setattr(
+        "alphaapollo.workbench.service.subprocess.Popen",
+        lambda *a, **k: pytest.fail("completed evidence must not replay"),
+    )
+    service = TaskService(registry, state)
+    try:
+        assert service.view("history-local-prior")["status"] == "completed"
+        recovered = service.view("saved")
+        assert recovered["status"] == "completed"
+        assert recovered["failure"]["category"] == "recovered_completion"
+        assert recovered["evidence"]["complete"]
+        assert service.worker is None
+        assert endpoint["calls"] == 1
+    finally:
+        service.shutdown()
+
+
+def test_scoped_runtime_tools_accept_supported_grants_before_dispatch(tmp_path):
+    prepare = runpy.run_path(str(ROOT / "examples/local_inference/prepare_edit_workspace.py"))[
+        "prepare"
+    ]
+    manifest = prepare(tmp_path / "fixture")
+    raw = compose_config_mapping(ROOT / "examples/local_inference/scoped_edit.yaml")
+    raw["environment"]["options"].update(workspace_root=manifest["root"], files=manifest["files"])
+    validate_composition_config(parse_run_config(raw))
+    options(raw)["tools"] = ["read", "edit", "run_tests"]
+    validate_composition_config(parse_run_config(raw))
+    options(raw)["tools"].append("bash")
+    with pytest.raises(ConfigError):
+        validate_composition_config(parse_run_config(raw))
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_local_identity_does_not_inherit_enclosing_repository(
+    raw, tmp_path, monkeypatch, installed
+):
+    from alphaapollo.workflows import local
+
+    origin = tmp_path / (
+        ".venv/site-packages/alphaapollo/__init__.py" if installed else "alphaapollo/__init__.py"
+    )
+    monkeypatch.setattr(local.alphaapollo, "__file__", str(origin))
+    calls = []
+
+    def git(args, **kwargs):
+        calls.append(args[3:])
+        result = (
+            str(tmp_path)
+            if args[3:] == ["rev-parse", "--show-toplevel"]
+            else "revision"
+            if args[3:] == ["rev-parse", "HEAD"]
+            else ""
+        )
+        return SimpleNamespace(returncode=0, stdout=result)
+
+    monkeypatch.setattr(local.subprocess, "run", git)
+    monkeypatch.setattr(
+        local.importlib.metadata,
+        "distribution",
+        lambda _: SimpleNamespace(version="fixture", read_text=lambda _: "{}"),
+    )
+    identity = local_run_record(parse_run_config(raw))["apollo"]
+    assert identity["revision"] == (None if installed else "revision")
+    assert identity["dirty"] is (None if installed else False)
+    assert not identity["editable"]
+    if installed:
+        assert ["rev-parse", "HEAD"] not in calls
 
 
 @pytest.mark.parametrize(
@@ -319,3 +443,56 @@ def test_benchmark_unknown_accounting_stays_unknown():
     assert result["usage_samples"] == 0
     assert result["generation_requests_per_s"] == 1
     assert result["requests_per_s"] == 0.5
+
+
+@pytest.mark.parametrize(
+    "recipe,base",
+    [
+        ("qwen3_4b_readonly.yaml", "readonly_stream.yaml"),
+        ("qwen3_4b_scoped.yaml", "scoped_edit.yaml"),
+    ],
+)
+def test_qwen3_overlay_preserves_tool_scope_and_admission_limits(tmp_path, recipe, base):
+    recipes = ROOT / "examples/local_inference"
+    inherited = compose_config_mapping(recipes / base)
+    raw = compose_config_mapping(recipes / recipe)
+    runtime = options(raw)
+    backend = runtime["backend"]["options"]
+    profile = backend["local_profile"]
+    original = options(inherited)["backend"]["options"]
+    assert runtime["model"] == profile["served_model"] == "qwen3-4b"
+    assert backend["base_url"] == "http://127.0.0.1:8081/v1"
+    assert profile["context_tokens"] == 4096
+    assert profile["artifact"]["source"] == "Qwen/Qwen3-4B-GGUF"
+    assert profile["artifact"]["sha256"] != original["local_profile"]["artifact"]["sha256"]
+
+    # Opting into another model must not expand execution authority or budgets.
+    assert raw["workflow"]["roles"] == inherited["workflow"]["roles"]
+    assert raw["environment"] == inherited["environment"]
+    assert profile["mode"] == original["local_profile"]["mode"]
+    assert profile["limits"] == original["local_profile"]["limits"]
+    assert runtime["max_turns"] == options(inherited)["max_turns"] == 4
+    assert backend["max_concurrency"] == 1
+    assert backend["max_retries"] == 0
+    assert original["base_url"] == "http://127.0.0.1:8080/v1"
+    assert options(inherited)["model"] == "qwen2.5-0.5b-instruct"
+
+    prepare = runpy.run_path(str(recipes / "prepare_edit_workspace.py"))["prepare"]
+    manifest = prepare(tmp_path / "fixture")
+    raw["environment"]["options"].update(workspace_root=manifest["root"], files=manifest["files"])
+    config = parse_run_config(raw)
+    validate_composition_config(config)
+    validate_local_workflow(config, 1)
+    for change in ("tokens", "context", "turns"):
+        invalid = copy.deepcopy(raw)
+        changed = options(invalid)
+        if change == "tokens":
+            changed["sampling"]["max_tokens"] = 257
+        elif change == "context":
+            changed["backend"]["options"]["local_profile"]["context_tokens"] = 4097
+        else:
+            changed["max_turns"] = 5
+        with pytest.raises(ConfigError):
+            config = parse_run_config(invalid)
+            validate_composition_config(config)
+            validate_local_workflow(config, 1)

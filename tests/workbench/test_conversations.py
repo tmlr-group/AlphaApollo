@@ -25,6 +25,33 @@ from alphaapollo.workflows.config import config_digest, parse_run_config
 from .test_recovery import boundary  # noqa: F401 — shared real-tool fixture
 
 
+def test_conversation_capacity_rejects_invisible_creation_and_branch(conversation):
+    store, _, _ = conversation
+    for index in range(99):
+        store.create(
+            {"id": f"c{index:03}", "title": "Public", "project_id": "local", "profile_id": "read"}
+        )
+    assert len(store.inventory()["conversations"]) == 100
+    # Idempotent retries remain readable at capacity.
+    assert (
+        store.create(
+            {"id": "c000", "title": "Public", "project_id": "local", "profile_id": "read"}
+        )["id"]
+        == "c000"
+    )
+    with pytest.raises(RequestError, match="100"):
+        store.create(
+            {"id": "overflow", "title": "Public", "project_id": "local", "profile_id": "read"}
+        )
+    with pytest.raises(RequestError, match="100"):
+        store.mutate("a", "branch", {"id": "overflow", "task_id": "first", "title": "Branch"})
+    assert not (store.root / "overflow.json").exists()
+    legacy = {**store.read("c000"), "id": "z-legacy"}
+    store.save(legacy)
+    assert store.inventory()["notices"]
+    assert store.read("z-legacy")["id"] == "z-legacy"
+
+
 @pytest.fixture
 def conversation(service, request, monkeypatch):
     _, raw, _, observed = request.getfixturevalue("boundary")

@@ -43,22 +43,52 @@ def settings(value, maximum):
     return copy.deepcopy(value)
 
 
-def snapshot(state, task_ids, config, notes):
+def snapshot(state, task_ids, config, notes, *, pins=()):
     # Import lazily: Conversations owns validation of existing answer boundaries.
     from .conversations import completed_history
 
+    # An advanced head does not release the digests pinned by earlier requests.
+    # Read the lineage first so every source is checked before adopting any hash.
+    records = [
+        (
+            task_id,
+            read_json(state / task_id, "task.json"),
+            read_json(state / task_id, "request.json"),
+        )
+        for task_id in task_ids
+    ]
+    expected = {}
+    references = list(pins)
+    for _, _, stored in records:
+        ancestry = stored.get("conversation") or {}
+        if ancestry.get("source"):
+            references.append(ancestry["source"])
+        references.extend((ancestry.get("context") or {}).get("sources", []))
+    for reference in references:
+        if (
+            not isinstance(reference, dict)
+            or reference.get("task_id") not in task_ids
+            or not isinstance(reference.get("sha256"), str)
+        ):
+            raise ValueError("Saved history contains an invalid source pin.")
+        identity, checksum = reference["task_id"], reference["sha256"]
+        if identity in expected and expected[identity] != checksum:
+            raise ValueError("Saved history contains conflicting source pins.")
+        expected[identity] = checksum
     sources, omitted, messages, extracts = [], [], [], []
-    for task_id in task_ids:
+    for task_id, task, stored in records:
         folder = state / task_id
-        task = read_json(folder, "task.json")
-        stored = read_json(folder, "request.json")
         if task["status"] != "completed":
+            if task_id in expected:
+                raise ValueError("Previously pinned conversation history is no longer completed.")
             omitted.append({"task_id": task_id, "reason": "Incomplete attempt; output untrusted"})
             extracts.append(
                 {"task_id": task_id, "goal": stored["prompt"], "status": task["status"]}
             )
             continue
         history = completed_history(folder)
+        if expected.get(task_id, history["sha256"]) != history["sha256"]:
+            raise ValueError("Previously pinned conversation history changed; reuse refused.")
         sources.append({"task_id": task_id, "sha256": history["sha256"]})
         result = read_records(folder / "run", "trajectories.jsonl")[0]
         original = result["turns"][0]["generation_request"]["messages"][-1]

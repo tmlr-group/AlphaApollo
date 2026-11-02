@@ -54,6 +54,11 @@ directory. These files are outside Git and readable only through configured
 projects. The task index links to execution artifacts; it does not duplicate
 Apollo's trajectory, configuration-digest or model-identity schema.
 
+This guide records the tasks 12–18 implementation and its historical validation.
+For current behavior, including Stop, recovery and conversations, use
+[the integration audit](mac-integration-audit.md). Historical measurements
+below are not claims about a later build.
+
 ## Setup and launch
 
 Reuse the existing development interpreter and model installation. A new
@@ -63,6 +68,7 @@ environment can use the existing installer without changing system Python:
 bash installation.sh --python python3 --venv .venv --extras dev-light --skip-verify
 .venv/bin/python -m pip install -e '.[web]'
 .venv/bin/python -m pip check
+source .venv/bin/activate
 ```
 
 Use the verified interpreter rather than assuming `python3` has the right
@@ -112,6 +118,12 @@ Open **http://127.0.0.1:8787**. Omitting `--port` selects a free port and prints
 the actual URL. Use that exact host/port. The page establishes a per-service
 HttpOnly, SameSite=Strict session cookie; credentials are not placed in browser
 storage. There is no externally reachable binding or wildcard CORS.
+
+Cookie names include the bound port (`alpha_session_<port>`) so opening another
+workbench on the same host does not overwrite the first session. Browser cookies
+remain host-scoped; the port suffix prevents name collisions, not cross-port
+cookie transmission. After upgrading from the unsuffixed cookie, reload `/` on
+each workbench to establish its new session. Stored tasks are unaffected.
 
 Select a profile, enter a short input and click **Run task**. Its stable ID is
 also the URL fragment. Reload or return to that URL to reconnect. The next
