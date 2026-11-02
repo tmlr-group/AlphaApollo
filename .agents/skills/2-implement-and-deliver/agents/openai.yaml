@@ -1,0 +1,4 @@
+interface:
+  display_name: "2 · Implement and Deliver"
+  short_description: "Implement, verify, and deliver a scoped change"
+  default_prompt: "Use $2-implement-and-deliver to complete this change at the requested delivery endpoint."

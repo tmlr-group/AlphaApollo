@@ -46,21 +46,21 @@ Component schema changes must include regenerated adjacent JSON Schema artifacts
 ## Main integration policy
 
 - Follow `DEVELOPMENT.md` for A/B classification, validation, review deadlines, branch cleanup, and cross-repository dependencies. Classify the entire pending range from target main to candidate head by semantics, not filenames or the last commit.
-- Use `$land-change` when choosing direct-main versus reviewed landing or preparing to land an authorized change. Class A needs applicable verification but no ordinary human review; class B needs one independent human reviewer. Mixed changes use the higher class.
+- Use `$2-implement-and-deliver` when implementing or completing an authorized change. Class A needs applicable verification but no ordinary human review; class B needs one independent human reviewer. Mixed changes use the higher class.
 - Human review has a 4-working-hour response and 8-working-hour decision deadline, including re-review. Escalate to the backup on timeout; timeout is never approval. Do not require repeated clean AI reviews by default.
 - Bind evidence to the actual candidate and environment. If main advances or fixes change the candidate, inspect the final diff and rerun affected checks. Keep concurrent agents in separate working directories and preserve unrelated changes.
 - Honor the requested outcome: local-only work does not authorize remote writes, and PR creation alone does not authorize merge. Authorized delivery to main may use a server-required short PR unless the user excludes that route. Previously granted authorization remains valid; do not repeatedly ask for it. Policy adoption itself does not authorize extra messages, branch deletion, paid experiments, deployment, or permissions changes.
 - Follow current server PR and approval requirements. Never force-push main, bypass protection, or weaken checks to manufacture a pass. Verify remote results before claiming publication; query uncertain results before retrying.
+- After every authorized direct push or merge to main, verify the actual integrated SHA with the applicable [post-merge checks](.agents/skills/_shared/post-merge-checks.md). Report failed or missing checks explicitly; do not close acceptance work as complete while they remain unresolved.
 - Development skills live in `.agents/skills/`; do not change product runtime skills or dependency pins to install this workflow.
 
-## Contribution and review
+## Development skills
 
-- Follow the matching form under `.github/ISSUE_TEMPLATE/` or `.github/PULL_REQUEST_TEMPLATE.md` when creating that artifact; the forms do not make issues/PRs mandatory for class A.
-- Repository skills are under `.agents/skills/`, where Codex discovers project-scoped skills.
-- Use `$write-clear-code` when implementing or refactoring code to keep ownership, reuse, file boundaries, and control flow simple and navigable.
-- Use `$prepare-contribution` when the task actually calls for drafting, checking, creating, or updating an issue or PR; ordinary landing uses `$land-change`.
-- Use `$review-pr` for an evidence-first PR review against the actual base branch.
-- Use `$review-fix-loop` only when the user explicitly requests iterative, multi-round hardening; ordinary PR completion or careful checking does not trigger its three-round procedure.
-- Review the diff and relevant code paths yourself; do not rely on the PR summary, checkboxes, CI, or another AI review as evidence.
-- Review correctness, contracts, compatibility, and tests before style. Report only actionable findings introduced by the change, with a concrete impact and code location.
-- Separate blockers from optional improvements. AI review is supporting evidence and does not supply the independent human approval required for class B.
+Choose one main entry from [SKILLS.md](SKILLS.md): `0-propose-action` for contribution proposals, `1-raise-issue` for requirements/issues, `2-implement-and-deliver` for implementation and delivery, `3-review-pr` for a specific diff, `4-check-code-quality` for source/architecture quality, `5-clean-up-backlog` for unfinished work, and `6-run-evaluation` for system verification or research experiments. Numbers are navigation, not mandatory stages.
+
+- Skill 0 presents proposals and waits for the developer's selection before turning one into an action, issue, or evaluation. Silence is not selection; an existing explicit choice can be reused. Continue within the selected task's existing authority without repeated confirmation.
+- Skill 4 examines code; skill 5 examines queue state and blockers. Neither implies permission to publish findings, reassign work, delete branches, or merge.
+- Follow the matching issue/PR template when the requested artifact exists or is needed; templates do not make issues/PRs mandatory for class A. Read passive `.agents/skills/_shared/` references as needed; do not recursively invoke workflow skills.
+- Review the diff and relevant paths yourself. Treat PR summaries, checkboxes, CI, and other AI reviews as claims to verify. In a specific-change review, report concrete introduced defects; a quality audit may also identify pre-existing debt. Separate blockers from optional suggestions. AI review does not supply class B human approval.
+- Multi-round hardening is available in the shared advanced-review reference only when explicitly requested. Ordinary completion or careful checking does not require three clean reviews.
+- A full evaluation request must cover the agreed full scope; a smoke run does not fulfill it. Keep engineering correctness and research effectiveness separate, and honor the existing resource budget.

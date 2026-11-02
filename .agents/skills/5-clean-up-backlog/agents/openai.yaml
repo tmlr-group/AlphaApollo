@@ -1,0 +1,4 @@
+interface:
+  display_name: "5 · Clean Up Backlog"
+  short_description: "Resolve stalled issues, PRs, and branches"
+  default_prompt: "Use $5-clean-up-backlog to identify blockers and next actions without changing remote state."

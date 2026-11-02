@@ -121,6 +121,14 @@ Review: B类审查人、批准对象或允许的机械条件；A类无需此项
 
 如需强制保证受保护变更经过审查、候选检查通过后才进入main，应由受保护的自动落地入口校验分类、批准和最终候选。普通A类仍无需人工排队。具体权限与自动化建设是独立的仓库管理变更，不在规范文件安装时隐式完成。
 
+### 5.4 合入后快速验证与任务收尾
+
+所有直接push或合并进入main的路径，都由实际落地者核对远端集成SHA，并在隔离checkout或CI中执行按影响选择的快速验证。具体执行说明只有一份：[_shared/post-merge-checks.md](.agents/skills/_shared/post-merge-checks.md)。不能用PR head替代squash后的main身份；同一集成SHA和适当环境的已有有效证据可以复用。
+
+运行改动检查相关最小入口、执行路径和回归；契约及跨仓依赖增加必要消费者检查；安装/打包增加相应安装验证。纯文档与规范检查格式、链接和适用流程场景。命令来自本仓验证矩阵，不假设存在统一smoke脚本。main继续前进时明确已验证SHA，要声称最新main可用则补查新增影响。
+
+记录实际SHA、环境、命令、结果、耗时及未覆盖项。快速验证不代替完整benchmark，也不证明科研效果。必要检查失败或未执行时，状态为“已合入，验证失败/未完成”；按第7节和既有授权明确负责人、恢复并复验。PR已合并不等于所有Issue验收完成；研究实验仍未完成时只更新已完成子项，误自动关闭的回归按授权重开或建立关联任务。
+
 ## 6 Review时限与阻塞条件
 
 统一默认工作时段：周一至周五10:00—18:00，香港时间；团队已公布其他排班时采用该排班。所有SLA按工作时间累计。
@@ -197,24 +205,26 @@ Review: B类审查人、批准对象或允许的机械条件；A类无需此项
 
 ## 10 AGENTS与skills的文件职责
 
-推荐三个仓库采用相同布局：
+三个仓库采用时使用相同开发流程，保留各自实际命令和领域契约：
 
 ```text
-AGENTS.md                              简短、自动加载的规则入口
+AGENTS.md                              简短、自动加载的规则与路由
+SKILLS.md                              使用场景与七个入口的选择指南
 DEVELOPMENT.md                         本规范的同版本正文
-docs/development/validation.md         本仓库命令与验证范围
-docs/development/rollout.md            初次迁移与旧分支处理说明
+docs/development/validation.md         本仓命令与验证范围
+docs/development/rollout.md            采用与旧分支处理说明
 docs/development/compatibility.md      Apollo维护的公共组合记录，其他仓库链接
-.agents/skills/land-change/SKILL.md     分类、验证与落地的操作流程
+.agents/skills/{0..6}-*/SKILL.md       七个按场景选择的工作流程
+.agents/skills/_shared/*.md            被流程按需读取的共享资料
 ```
 
-AGENTS规定必须遵守的分类、证据和授权边界，引用正文并要求适时使用skill。skill承载重复操作，正文是规则来源；不能只把规范藏在可能未被选中的skill中。
+`SKILLS.md`说明何时使用哪个入口；每项任务选一个主流程，从现有状态继续。数字不是必须执行的流水线，A类小修无需先建Issue或增加review。流程通过Issue、PR、代码SHA、审查和评测产物交接，不互相强制递归调用。`_shared`不放`SKILL.md`，不会成为额外技能入口。多轮强化只在用户明确要求时执行，不是默认合入条件。
 
-已有 `prepare-contribution`、`review-pr`、`write-clear-code`、`review-fix-loop` 保留各自窄职责。A类不强制调用PR创建/多轮审查流程；B类使用一次对应审查。仅在用户明确要求强化多轮审查时使用相应循环。
+本规范是分类、验证和授权规则的来源，AGENTS保留必须遵守的简短规则，skills负责操作。规范不能只藏在可能未被选中的skill里；共享资料也不能另设一套门槛。
 
-开发skills位于仓库根 `.agents/skills/`。**不要写入 Diana 的 `alphadiana/harness/skills/` 或 Hebe 的 `alphahebe/skills/`，这些属于产品运行时能力。** Hebe可在本仓库放置轻量land-change skill，不为更新开发规范而升级Diana运行pin。
+开发skills位于仓库根`.agents/skills/`。**不要写入 Diana 的 `alphadiana/harness/skills/` 或 Hebe 的 `alphahebe/skills/`，这些属于产品运行时能力。** 安装开发流程不需要初始化科研子模块，也不授权升级运行依赖pin。
 
-公共规范默认以AlphaApollo根目录的版本为维护源，另外两个仓库保存同版本副本；通过一次协调的B类变更同步版本号和正文。命令附件保持仓库本地维护，不能为了文本一致而调用错误环境。执行时读取本仓库已采用版本，不依赖作者机器上的绝对路径或浮动网络文档。
+现阶段共享流程以AlphaApollo为维护源，Diana/Hebe各自通过B类采用变更同步固定版本的七个入口、共享资料和本指南，并记录来源提交；不能只复制入口却遗漏引用。后续重构时将共享资料整体迁入AlphaCore，维持名称与使用方式，不另建工具仓库。各仓命令附件保持本地维护，不能为了文本一致使用错误环境；执行读取目标仓库已采用版本，不依赖作者机器绝对路径或浮动网络文档。
 
 ## 11 生效与两周检查
 

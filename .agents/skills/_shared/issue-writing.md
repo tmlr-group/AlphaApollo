@@ -1,9 +1,4 @@
----
-name: proposal-issue
-description: Draft concise, evidence-based AlphaApollo proposal issues before implementation. Use when an RA needs to turn an idea, design task, or research question into a clear issue with explicit ownership, scope, boundaries, references, and acceptance criteria.
----
-
-# Proposal Issue
+# Issue writing
 
 Draft an issue that lets a teammate understand the proposed work in about five minutes and start implementation without guessing the contract. The issue is a proposal, not a project diary or an AI-generated design essay.
 
@@ -17,7 +12,7 @@ Draft an issue that lets a teammate understand the proposed work in about five m
 
 Use the repository's issue template when one applies. Keep the following information explicit and concise:
 
-- **Ownership:** owner, reviewers, workstream, parent and related issues/PRs.
+- **Ownership:** actual owner or `Unassigned`, dependencies and related work; name a reviewer only when relevant, and distinguish a suggested owner from one who has accepted.
 - **Goal:** one or two sentences describing the problem and the observable outcome. Start with the conclusion or decision the issue must produce.
 - **Current state:** concrete files, APIs, external sources, or observed behavior. Distinguish implemented facts from unresolved questions.
 - **Scope and non-goals:** what this issue will change, and what it deliberately leaves to another issue or PR.
@@ -26,7 +21,7 @@ Use the repository's issue template when one applies. Keep the following informa
 - **Acceptance criteria:** a short checklist of closure conditions. Each item must be observable and traceable to the scope.
 - **References:** official documentation or pinned source revisions first; then relevant implementation references. Explain what each link is evidence for.
 
-For an experiment, separate engineering correctness from effectiveness measurement. State only settings that differ from the shared defaults, the changed variable, metrics, and result location. For an engineering-only issue, write `Not applicable` rather than inventing an experiment.
+For an experiment, separate engineering correctness from effectiveness measurement. State only settings that differ from the shared defaults, the changed variable, metrics, and result location. For an engineering-only issue, omit experiment details, or write `Not applicable` if the template requires a field. Scale the body to the work: a small bug needs reproduction and acceptance, not a full design contract.
 
 ## Rewrite an existing issue
 
@@ -62,10 +57,10 @@ Before handing the issue to an RA, check:
 - Are external references pinned or versioned when they affect behavior?
 - Does each acceptance criterion have a concrete artifact or observation?
 - Is the issue short enough to scan, with detail included only when it prevents a wrong implementation?
-- Has the owner read and edited the issue and confirmed that every item is understood?
+- Does the issue accurately distinguish confirmed decisions from owner input still needed? Do not invent an owner sign-off or require another sign-off for an already authorized publication.
 - If this is a rewrite, can the important changes be explained as resolved ambiguities or stronger checks rather than stylistic edits?
 - Does the final version preserve accepted decisions while moving nonessential detail into references?
 
-Return a concise title and Markdown body, followed by `Missing information` and `Readiness`. Draft by default; create or edit a GitHub issue only when the user explicitly asks for publication. When publishing is requested, use the repository's contribution workflow and preserve the author's intent.
+Return a concise title and Markdown body, followed by `Missing information` and `Readiness`. Draft by default; create or edit a GitHub issue only when the user explicitly asks for publication. A request to create or update the issue supplies publication authorization; preserve the author's intent and verify the resulting URL and fields. Do not add a second confirmation step.
 
-For the rationale distilled from the LIBERO proposal issues, read [references/issue-evolution.md](references/issue-evolution.md).
+For the rationale distilled from the LIBERO proposal issues, read [issue-evolution.md](issue-evolution.md).

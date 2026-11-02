@@ -1,6 +1,6 @@
 # Established AlphaApollo Patterns
 
-Worked examples of the structures `SKILL.md` asks for. Prefer an existing pattern
+Worked examples for [write-clear-code.md](write-clear-code.md). Prefer an existing pattern
 here over inventing a new shape. Verify the cited paths still exist before
 copying one; when the repository has moved on, follow the pattern, not the path.
 

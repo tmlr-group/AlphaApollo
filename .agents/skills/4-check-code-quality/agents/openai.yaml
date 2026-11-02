@@ -1,0 +1,4 @@
+interface:
+  display_name: "4 · Check Code Quality"
+  short_description: "Inspect code structure and quality hotspots"
+  default_prompt: "Use $4-check-code-quality to assess recent changes and identify actionable quality work."

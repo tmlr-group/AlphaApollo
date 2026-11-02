@@ -1,13 +1,13 @@
 ---
-name: review-pr
-description: Reviews AlphaApollo pull requests and local change sets using base-branch comparison, repository contracts, and evidence-first findings. Use when asked to review a PR URL or number, assess a branch or diff before merge, find correctness or compatibility problems, evaluate tests, or check whether an AlphaApollo change is safe to merge.
+name: 3-review-pr
+description: Review a specific pull request, branch, or local diff for evidence-backed correctness and compatibility defects. Use for a change-level review; repository-wide quality audits and backlog triage have separate workflows.
 ---
 
-# Review AlphaApollo Pull Requests
+# Review a specific change
 
 Find actionable defects introduced by the change. Review the implementation independently: treat the PR description, checkboxes, CI status, and prior AI reviews as claims to verify, not substitutes for reading the code. Prioritize correctness and compatibility over summaries, formatting, and generic advice.
 
-Read [references/review-checklist.md](references/review-checklist.md) before reviewing the diff.
+Read [../_shared/review-checklist.md](../_shared/review-checklist.md) before reviewing the diff.
 
 ## 1. Establish the review target
 
@@ -16,13 +16,13 @@ Read [references/review-checklist.md](references/review-checklist.md) before rev
 3. Obtain the PR diff and changed-file list. Use GitHub metadata, a `.diff` URL, or local Git refs according to available tools.
 4. Compare the stated scope, validation, and checklist with the actual diff. Record unavailable metadata or checks instead of silently guessing.
 
-Fetching refs is allowed during a requested review. Do not check out branches, edit files, publish comments, or approve/reject the PR unless the user explicitly requests that action.
+Fetching refs is allowed during a requested review. Use a separate scratch checkout if execution needs one; do not switch the user's active checkout. A review-only request does not authorize editing the candidate, posting comments, submitting a GitHub review, or merging. Previously authorized actions remain authorized.
 
 ## 2. Understand the change
 
 - Read every changed hunk, then inspect the complete changed functions and relevant callers.
 - Compare modified behavior with the base revision to distinguish introduced defects from pre-existing code.
-- Trace contracts across `common`, `schema`, `reasoning`, `learning`, `evolving`, and `workflows` when boundaries are affected.
+- Trace contracts through the actual module map and downstream consumers. In Apollo these include `common`, `reasoning`, `learning`, and `workflows`; do not assume those names in other repositories.
 - Inspect changed and nearby tests. Check whether assertions can fail for the intended reason.
 - Treat generated files and vendored code as evidence, not the primary review surface.
 - Check for an overlapping open PR when the change appears to duplicate active work; report overlap as coordination context, not a code defect.
@@ -53,7 +53,7 @@ Distinguish clearly among:
 
 A passing test suite does not replace code-path review.
 
-Separate concrete blockers from optional suggestions. A single substantive review is the ordinary route; do not launch `review-fix-loop` unless the user explicitly requests multi-round hardening. An AI review is supporting evidence, not the independent human approval required for class B. After a fix, review the affected portions and apply the same response/decision deadlines from `DEVELOPMENT.md`.
+Separate concrete blockers from optional suggestions. A single substantive review is the ordinary route; read [advanced-review.md](../_shared/advanced-review.md) only when the user explicitly requests multi-round hardening. An AI review is supporting evidence, not the independent human approval required for class B. After a fix, review the affected portions and apply the same response/decision deadlines from `DEVELOPMENT.md`.
 
 ## 5. Write the review
 
@@ -75,3 +75,11 @@ After findings, include:
 - `Summary` in no more than three sentences.
 
 If no qualifying findings exist, say `No actionable findings.` and still state untested or residual risks.
+
+## 6. When review and merge are both authorized
+
+A read-only review ends with findings and evidence. If the task explicitly includes landing, continue within that scope without another permission ritual: classify the **entire** target-main-to-candidate range under `DEVELOPMENT.md`, confirm applicable checks, unresolved blockers, current server requirements and any required independent human approval. An AI review or assignee is not that approval.
+
+Refresh the remote base/head before landing. Inspect integration changes and rerun affected checks; significant protected changes need updated approval, while nonsemantic synchronization does not reset the entire review. Use the permitted normal merge/fast-forward route, never force-push main or bypass branch rules. On an uncertain write result, query the remote before retrying.
+
+After every successful merge/direct-main publication, complete [post-merge-checks.md](../_shared/post-merge-checks.md) against the **actual integrated SHA**. Report merge and validation separately; close the issue only when its acceptance is met and closure is authorized. Merge alone does not authorize deployment, paid evaluation, extra messages or branch deletion.

@@ -1,4 +1,0 @@
-interface:
-  display_name: "Review Pull Request"
-  short_description: "Independently review Apollo PRs with evidence"
-  default_prompt: "Use $review-pr to independently review this Apollo pull request and report evidence-backed findings."
