@@ -1,6 +1,6 @@
 # RFC: Product Direction and Responsibility Boundaries for AlphaApollo, AlphaDiana, AlphaHebe, and AlphaCore
 
-Status: Proposed, pending discussion and agreement. Created: 2026-10-28. Updated: 2026-10-30.
+Status: Proposed, pending discussion and agreement. Created: 2026-10-28. Updated: 2026-11-02.
 
 This document proposes target boundaries for the four systems and a phased migration plan. The proposal has not been implemented. If adopted, Apollo's formal evaluation responsibilities move to Diana, reusable execution mechanisms and fixed training/optimization jobs move to Core, and Hebe controls adaptive improvement campaigns. Apollo retains inference and the bindings needed to train or modify an Apollo target. Publishing this document does not approve every interface change; existing interfaces retain their semantics until compatibility decisions are made.
 
@@ -16,6 +16,8 @@ These decisions supersede the earlier proposal to place dataset interfaces in Co
 **Benchmark ownership clarification:** Concrete benchmark interfaces, implementations, configurations, and evaluation entry points are owned by AlphaDiana. Migrate the corresponding benchmark code, configurations, and entry points from Apollo to Diana. This extends beyond moving dataset access or scoring alone; section 3.8 defines the complete boundary.
 
 **Direction recorded on 2026-10-30:** Develop one personal research product with independently usable Apollo execution, Diana system assessment/diagnosis and research-artifact verification, Hebe adaptive improvement, and Core mechanisms. All four repositories must provide useful, tested MacBook/Mac mini operation with resource-aware configurations; Mac model training is a staged integration target. The immediate priority through **Friday, 2026-11-13** is scoped refactoring across the four repositories, testing/debugging, and Mac adaptation (section 10.1). These requirements do not claim that the capabilities already work or that the full one-to-three-year vision is due in two weeks.
+
+**Interaction ownership decision recorded on 2026-11-02:** All user-facing CLI, GUI, and TUI implementations, including Run/Evaluate/Improve views and the workbench shell, belong in AlphaCore. Separate the application-independent Core foundation from optional interaction applications that compose public backend APIs/providers. Apollo, Diana, and Hebe retain their business logic, programmatic APIs, workflow configurations, and data. This replaces the earlier split of business UI modules across the three systems and the temporary Apollo-hosted shell; sections 7 and 8 define the new layering.
 
 ## 1. Product direction, responsibilities, and eight usage scenarios
 
@@ -86,17 +88,17 @@ The strongest evidence for Alpha's value would be a reproducible mathematical re
 | Apollo | Advance research tasks and projects; own the inference harness, running data, workflow configurations, action policies, and native target bindings | Answers, actions, research artifacts, recoverable sessions, raw trajectories, execution observations, loadable Apollo configurations |
 | Diana | Assess agent capability/efficiency/reliability, diagnose failures and bottlenecks, and verify research artifacts; own public training/test dataset interfaces, concrete benchmarks, protocols/configurations/evaluation entry points, and required data | Authorized dataset views/manifests, system profiles, diagnostic findings and hypotheses, claim-level verification reports, calibrated estimates where supported, protected evaluation evidence |
 | Hebe | Use authorized measurements and diagnostic evidence to choose and test improvement strategies under a budget; own campaign configurations and required data | Candidate versions, campaign history, job requests, measured tradeoffs, selection and promotion decisions, including a decision not to change |
-| Core | Implement shared environment/tool/memory and workflow/runtime mechanisms; execute specified jobs and test these capabilities independently | Neutral APIs and artifact IO, reusable mechanisms, job receipts, conformance and performance evidence |
+| Core | Maintain the independent foundation for shared mechanisms/fixed jobs and separately packaged CLI/GUI/TUI interaction applications | Neutral APIs/artifact IO, reusable mechanisms, job receipts, conformance/performance evidence, and unified user interactions over public backend APIs |
 
 Ownership follows the decision being made, not whether code calls a model, uses a tool, contains a loop, or has `score` in its name. All three applications may call Core generation, tools, and workflow services directly.
 
 Apollo's pure inference includes long sessions, concurrent tasks/branches, tool use, planning, test-time search, self-checks, voting, budgets, context management, and observation recording. It excludes official benchmark gold, final scoring policies, and cross-task evaluation statistics. Apollo owns validation, materialization, and loading of its model/harness candidates; it does not need to own the training engine or require Hebe to invoke it.
 
-Diana continues to support external harnesses. Its base installation should not require Apollo or GPU training packages. Core must not import any application.
+Diana continues to support external harnesses. Its base installation should not require Apollo or GPU training packages. The Core foundation must not import any application or interaction package; optional Core interaction applications compose public backend APIs/providers.
 
 ### 1.6 Scenario matrix
 
-These are target behaviors, not claims about commands currently implemented. Core is used in every row; install only the applications and optional backends needed for that scenario.
+These are target behaviors, not claims about commands currently implemented. The Core foundation is used in every row; install only the selected interaction application, business backends, and optional capabilities needed for that scenario. Direct backend API use does not require an interaction package.
 
 | # | User intent | Required composition | Entry point and expected result |
 |---|---|---|---|
@@ -125,7 +127,7 @@ alpha eval      --recipe benchmark.yaml
 alpha improve   --recipe campaign.yaml
 ~~~
 
-Core's CLI discovers installed providers through declared plugin entry points. It does not eagerly import Apollo, Diana, Hebe, or training backends. Missing providers produce actionable installation/configuration errors. Application-native APIs remain usable; a unified CLI does not create a mandatory combined deployment.
+The separately packaged CLI in Core's `apps/cli/` discovers available providers through declared metadata and loads them only for the requested operation. CLI help, TUI startup, and the GUI shell must not eagerly import Apollo, Diana, Hebe, or training backends. Missing providers produce actionable installation/configuration errors. Application-native APIs remain usable; a unified CLI does not create a mandatory combined deployment.
 
 A recipe identifies the target and baseline, mutable surfaces, data, method/objective, evaluation provider when needed, budget, and execution profile. Common status/log/cancel operations delegate to the owner; resume is offered only where recovery is implemented. Long sessions require bounded concurrency, persisted state, cancellation, and recovery of uncertain side effects, not just an async wrapper.
 
@@ -133,7 +135,7 @@ The distinction between `optimize` and `improve` is who controls the experiment:
 
 ### 1.8 One-to-three-year direction and independent use
 
-Build one research workbench around projects, tasks, experiments, evidence, and versions. Apollo is the daily execution partner; Diana makes system behavior and research outputs inspectable; Hebe improves reusable system behavior; Core supplies independently tested mechanisms. Repository boundaries do not require four user-facing products or four always-running services. Explicit Python APIs, CLI entry points, and versioned artifacts may connect local components; isolated workers or remote services are optional deployment choices.
+Build one research workbench around projects, tasks, experiments, evidence, and versions. Apollo is the daily execution partner; Diana makes system behavior and research outputs inspectable; Hebe improves reusable system behavior; Core supplies independently tested mechanisms and separately packaged CLI/GUI/TUI applications. Repository boundaries do not require four user-facing products or four always-running services. Explicit Python APIs, CLI entry points, and versioned artifacts may connect local components; isolated workers or remote services are optional deployment choices.
 
 Apollo's scientific exploration can include repeated experiments, counterexample search, code changes, and user-requested training. A loop or a persistent change alone does not imply Hebe ownership. Fixed user recipes use the same target/job bindings directly; Hebe adds adaptive selection of methods, candidates, and resource allocation across a campaign. Apollo repairs a current task's artifact, Diana verifies its claims, and Hebe can investigate recurring failures to improve future tasks.
 
@@ -161,7 +163,7 @@ These are planning horizons with acceptance gates, not delivery guarantees or cl
 | Apollo reasoning/robotics/evaluator.py, metrics.py, accounting.py | Move experiment protocols and measurement to Diana | Episode scheduling, validity, retries, statistics, and evidence accounting belong to evaluation. [E07] |
 | Apollo reasoning/robotics/controller.py | Split roles | Policy actions stay in Apollo; Diana's harness controls benchmark reset/initial-state, horizon, success, and validity protocols. |
 | Apollo benchmark data preparation and official evaluator bindings | Move source preparation to Diana datasets and evaluation bindings to the corresponding Diana benchmark | Sources, membership, answers, scoring criteria, and official environment identities need to be managed together. |
-| Apollo concrete benchmark interfaces, implementations, registration, configs, and evaluation entry points | Migrate together to Diana benchmarks and Diana-owned configuration/API/CLI locations | One owner defines and runs each benchmark protocol; moving only loaders or scorers is insufficient. Apollo retains solver execution and its solver configurations. |
+| Apollo concrete benchmark interfaces, implementations, registration, configs, and evaluation entry points | Migrate benchmark semantics/configurations and programmatic entry points to Diana; put user command presentation in Core | One owner defines and runs each benchmark protocol; moving only loaders or scorers is insufficient. Apollo retains solver execution and its solver configurations. |
 | Public/open training and test dataset loaders, catalogs, and dataset-specific preparation | Move to Diana datasets; keep evaluation protocols in Diana benchmarks | Training data access and test data access have one interface owner, separate from the training engine. |
 | Apollo sessions, trajectories, observations, tool outputs, and recovery-state persistence | Keep ownership in Apollo; use Core storage and memory mechanisms | Diana consumes authorized evidence snapshots; ownership of derived measurements remains in Diana. |
 | Application workflow configs, prompts, and required domain data | Keep in the owning application | Extract reusable executors and mechanisms, not the application's configured behavior or data stores. |
@@ -252,7 +254,7 @@ Concrete benchmark interfaces, implementations, configurations, and evaluation e
 
 Diana organizes the benchmark, invokes Apollo or another subject through an adapter, and evaluates the returned evidence. Apollo retains inference, its solver configurations, public online checks, and its running data; Core provides reusable execution, environment, tool, and memory mechanisms. A benchmark recipe may reference an Apollo solver configuration without transferring ownership of that solver configuration. Benchmark configurations belong to Diana even if their current files are in Apollo; the application-owned configuration rule follows responsibility rather than the old file location.
 
-The shared `alpha eval` command is a thin dispatcher to Diana-owned evaluation entry points. It does not put benchmark registration or protocols in Core. Existing Apollo benchmark commands may temporarily forward to an explicitly installed Diana integration under an agreed compatibility plan; they must not retain a second benchmark implementation or introduce a Diana dependency into Apollo's base inference. Upstream benchmark packages remain upstream, with their Alpha integration and protocol/version binding owned by Diana.
+Here, benchmark evaluation entry points mean Diana-owned programmatic APIs/providers that implement the protocol. User command parsing, terminal output, GUI forms, and TUI views belong in Core. The shared `alpha eval` command in Core is a thin dispatcher to those Diana-owned entry points. It does not put benchmark registration or protocols in Core. Existing Apollo benchmark commands may temporarily forward to an explicitly installed Diana integration under an agreed compatibility plan; they must not retain a second benchmark implementation or introduce a Diana dependency into Apollo's base inference. Upstream benchmark packages remain upstream, with their Alpha integration and protocol/version binding owned by Diana.
 
 Core retains its own unit and conformance tests; internal performance-regression tests and fixtures live under `tests/performance/`. These validate Core mechanisms independently; they do not own concrete research benchmark definitions or formal benchmark evaluation. Migrate benchmark code, configurations, callers, documentation, and compatibility tests as one reviewable unit, preserving fixed-evidence behavior before removing the old implementation.
 
@@ -340,7 +342,7 @@ Diana's source-specific loaders and optional Hugging Face dependencies remain in
 
 ## 5. Target interfaces and dependency direction
 
-These are proposed responsibility interfaces, not existing APIs or a requirement to freeze every type at once.
+These are proposed responsibility interfaces, not existing APIs or a requirement to freeze every type at once. The Core entries below refer to the foundation; interaction applications consume public backend APIs as described in section 7.
 
 ~~~text
 Apollo:
@@ -393,7 +395,7 @@ flowchart TD
   H --> C
 ~~~
 
-The diagram shows calls/composition; feedback returns through artifacts. Core calls injected ports without importing application implementations. Diana's Apollo adapter may use Python or an isolated worker. Training, inference, and evaluation workers may use separate dependency environments.
+The diagram shows calls/composition; feedback returns through artifacts. Core foundation jobs call injected ports without importing application implementations. The interaction applications in the same repository sit above these backends through public APIs/providers, as shown in section 7.1. Diana's Apollo adapter may use Python or an isolated worker. Training, inference, and evaluation workers may use separate dependency environments.
 
 The optional data/job integration calls Diana's dataset API or consumes an earlier export; Apollo's base inference never imports it. DatasetRef and dataset access policy belong to Diana; Core manifests carry opaque source provenance and permitted artifact references rather than reimplementing the dataset interface. Dataset access does not activate the Evaluate GUI module or require a running evaluation service.
 
@@ -415,31 +417,51 @@ Apollo should not receive the complete BenchmarkTask and rely on a promise not t
 
 Preserve the existing separation between protected promotion tasks and training/search tasks, feedback authorization, and evaluator identity. [E19]
 
-## 7. Unified GUI and four target repository structures
+## 7. Unified CLI, GUI, TUI, and four target repository structures
 
-### 7.1 One workbench with optional business modules
+### 7.1 Foundation and interaction applications in AlphaCore
 
-Provide one unified GUI organized around projects, tasks, experiments, research evidence, artifacts, and versions. Run, Evaluate, and Improve are actions/modules within that shared project context. The three applications own business UI modules, not three mandatory standalone GUI products:
+All user-facing CLI, GUI, and TUI implementations live in AlphaCore, including domain-specific Run, Evaluate, and Improve presentation. Organize them around the same projects, tasks, experiments, evidence, artifacts, and versions. The web workbench, desktop wrapper, navigation, forms, command parsing/output, terminal views, and presentation/client bindings belong to this interaction layer. This supersedes the earlier proposal to distribute business UI modules across Apollo/Diana/Hebe and initially ship the shell with Apollo.
 
-| Workbench module | Owner | Behavior |
+| Layer | Owner and responsibilities | Dependency boundary |
 |---|---|---|
-| Run | Apollo | Chat/task execution, sessions, concurrent branches, tool permissions, and candidate/model loading |
-| Evaluate | Diana | Dataset/system evaluation, capability and efficiency profiles, diagnosis, artifact verification, claim coverage/uncertainty, and reports |
-| Improve | Hebe | Improvement targets, campaign budgets, candidate history, experiments, and promotion decisions |
+| Foundation | Core `src/alphacore/`: shared execution, tools, environments, memory, artifact IO, resource mechanisms, and specified jobs | No imports of Apollo/Diana/Hebe, interaction applications, or their client bindings |
+| Business backends | Apollo execution/target loading; Diana datasets, benchmarks, diagnosis and verification; Hebe campaign strategy and promotion | Use the Core foundation and explicit public integration ports; usable without any CLI/GUI/TUI package |
+| Interaction applications | Core `apps/cli/`, `apps/tui/`, `apps/gui/`: unified user commands and views, optional backend composition | Call compatible public APIs or lazily loaded providers; never import private backend modules or reimplement their policies |
+| Interaction support | Core `packages/client/`, `packages/ui/`: transport/events, shared operation clients, forms, charts, logs and artifact viewers | Used by interaction applications; optional backend-specific client bindings follow backend-owned public schemas and do not enter the foundation dependency graph |
 
-An Apollo-only installation opens a useful Run workspace without installing or starting Diana or Hebe. Evaluate and Improve become available when their components are explicitly installed or connected. Fixed training/optimization jobs remain accessible through the Apollo target/job UI without enabling Hebe; the Improve module represents adaptive campaigns. Domain views supply math, biology, and robotics context within the same project, not separate products.
+~~~mermaid
+flowchart TD
+  I[Core interaction applications: CLI / GUI / TUI] --> P[Public APIs / optional providers]
+  P --> A[Apollo backend]
+  P --> D[Diana backend]
+  P --> H[Hebe backend]
+  A --> F[Core foundation]
+  D --> F
+  H --> F
+  I --> F
+~~~
 
-Core owns reusable presentation and communication packages: design components, layout/theme primitives, generic charts/tables, log/trace/artifact viewers, and transport/event-reconnection helpers. Applications own their API routes, business client bindings, permissions, forms, workflow semantics, and domain interpretation. A shared chart does not define a Diana metric, and a shared trajectory viewer does not grant Apollo access to protected evaluation fields.
+Arrows show package/public-integration dependency direction, not mandatory installations or processes. Foundation jobs may call injected target/evaluator ports without importing the application implementations, as in section 5. The foundation and interaction applications have separate package boundaries even though they share a repository. A Python provider may run in process when dependencies are compatible; otherwise use an explicitly selected worker or service. There is no requirement for four always-on services or a fifth repository.
 
-The thin workbench shell owns navigation and optional module composition; it is a product composition layer outside the Core libraries. Initially it can ship with Apollo's optional interface distribution and connect Diana/Hebe modules through versioned APIs and separately packaged UI modules. It must not introduce hard imports of Diana/Hebe into Apollo's inference package or mandatory cross-application dependencies in shared UI. No fifth repository is required by this proposal; a separate console repository can be considered later if independent ownership/release needs justify it.
+| User operation | Core interaction responsibility | Authoritative backend responsibility |
+|---|---|---|
+| Run | Commands, chat, task/trajectory views, action controls | Apollo inference, sessions/running data, action policy, recovery, and actual candidate loading |
+| Evaluate / verify | Input forms, capability/efficiency comparisons, diagnostic evidence and claim-level reports | Diana benchmark execution APIs, protocols/configurations, diagnosis, verification, scores and confidence calculations |
+| Improve | Target/budget controls, candidate comparisons, campaign history | Hebe method selection, campaign decisions and promotion policy |
+| Fixed train / optimize | Unified job submission/status and target controls | Application-owned recipes/target bindings plus Core job execution; no Hebe requirement |
 
-Backend services own durable task state, scheduling, execution, authorization, and recovery. Closing or reconnecting the GUI does not cancel a background task; an explicit cancel action does. Backend services must remain running for work to continue, and restart recovery requires persisted state. Each service enforces its own permissions and sends only authorized data projections; the frontend is not the security boundary or the authoritative scoring engine.
+An Apollo-only installation with a selected Core interaction package provides a useful Run experience without Diana/Hebe. Diana can independently assess external agents/artifacts through the same interfaces. Missing or incompatible providers produce actionable connection/installation errors without loading unrelated systems. CLI help and initial TUI/GUI navigation must work without all providers. Supported operations share task/artifact identities, status/error semantics, budgets, authorization requests, cancel/resume behavior, and event ordering across the three surfaces; expose unavailable capabilities explicitly rather than inventing defaults or promising immediate feature parity.
 
-Web and desktop surfaces should reuse the same business modules where practical. A desktop wrapper handles installation, local-service lifecycle, and native integration; its exit behavior must clearly distinguish closing a window from stopping services. Modules may later be deployed independently, without duplicating their implementation or requiring users to operate three separate GUIs.
+Backends own their public API schemas, capability declarations, scientific defaults, validation, permissions, durable state, and domain interpretation. Core interaction clients consume those contracts; test compatible client/backend combinations and reject unsupported versions. UI layout, themes, navigation, and connection preferences belong in Core. Scientific workflow recipes, benchmark configurations, training defaults, and application data remain with their existing owners. A report renderer displays Diana's version-bound conclusion and uncertainty; it cannot calculate a substitute score/confidence or create its own verified badge. Candidate activation uses the target backend's API and actual loaded identity.
+
+Backend execution owns scheduling, authorization, side effects, persistence, cancellation, and recovery. Closing a GUI or detaching a TUI does not itself cancel a job owned by a continuing backend. Work continues only while that backend runs; service-restart recovery requires supported persisted state. Foreground CLI interrupt/exit and background-job cancellation must have documented semantics. Shared interaction code must not replay side effects on reconnect or bypass protected-data access. The frontend is not the security or scoring authority.
+
+The desktop wrapper and web app reuse the GUI implementation where practical. The wrapper manages local installation/service lifecycle and native integration, with explicit window-close versus service-stop behavior. Package the GUI/TUI/CLI independently from the foundation and from heavy optional backends, while allowing a supported installer to assemble a convenient user profile.
 
 ### 7.2 Target source locations
 
-These are responsibility locations, not a request to create empty directories or immediately move every application into a `src/` layout. Existing APIs and paths require compatibility review. Application workflow configurations, recipes, and required domain data stay with their application; shared mechanism examples and test fixtures stay in Core. Data/run directories below hold owning code, schemas, and manifests; actual private or large contents use configured local/external storage and are not committed to Git.
+These are responsibility locations, not a request to create empty directories or immediately move every application into a `src/` layout. Existing APIs and paths require compatibility review. Business workflow configurations, recipes, and required domain data stay with their application; interaction layout/navigation configuration, shared mechanism examples, and independent test fixtures stay in Core. Data/run directories below hold owning code, schemas, and manifests; actual private or large contents use configured local/external storage and are not committed to Git.
 
 ~~~text
 AlphaApollo/
@@ -454,11 +476,8 @@ AlphaApollo/
     inputs/                  # public task projections and domain conversion
     targets/                 # validate/materialize/load Apollo model or harness
     integrations/            # provider/rollout, optional Diana data/verification bindings
-  interfaces/                # optional interface distribution, not base inference
-    api/                     # Apollo service routes and business client bindings
-    web/                     # Run module, including fixed job controls
-    workbench/               # thin optional module shell, initially shipped here
-    desktop/                 # optional wrapper for the same web modules
+  interfaces/
+    api/                     # public execution/target APIs and optional service routes
   recipes/                   # solve, fixed training, fixed harness optimization
   config/workflows/          # Apollo-owned workflow configurations and prompts
   tests/
@@ -487,9 +506,7 @@ AlphaDiana/
     training/                # controlled sampling/capture when Diana is used
     targets/                 # candidate judge/measurement bindings
   interfaces/
-    api/                     # Diana benchmark/evaluation entry points and clients
-    cli/                     # Diana-owned evaluation commands; alpha eval dispatches here
-    web/                     # profiles, diagnostic evidence, version-bound claim reports
+    api/                     # programmatic benchmark/diagnosis/verification APIs
   recipes/                   # datasets, benchmarks, diagnostics, artifact verification
   config/benchmarks/         # benchmark configurations migrated from Apollo
   config/workflows/          # Diana-owned workflow configurations and prompts
@@ -507,8 +524,7 @@ AlphaHebe/
     integrations/            # Diana calls and target/job/plugin bindings
     targets/                 # isolated candidate Hebe campaign binding
   interfaces/
-    api/                     # Hebe service routes and business client bindings
-    web/                     # Improve module
+    api/                     # public campaign/target APIs and optional service routes
   recipes/                   # Hebe campaign configurations and improvement recipes
   config/workflows/          # Hebe-owned workflow configurations and prompts
   tests/
@@ -528,10 +544,17 @@ AlphaCore/
     sandbox/                 # session/pool/isolation implementations
     robotics/                # simulator/backend lifecycle and typed adapters
     jobs/                    # specified jobs, algorithms, optional training backends
-    cli/                     # thin optional-provider dispatcher
+  apps/                      # separately packaged user-facing applications
+    cli/                     # alpha run/eval/train/optimize/improve; thin dispatch
+    tui/                     # terminal workbench over the same operation contracts
+    gui/                     # web/desktop workbench and optional backend composition
+      run/                   # Apollo execution and fixed-job presentation
+      evaluate/              # Diana profiles, diagnosis and verification presentation
+      improve/               # Hebe campaigns/candidates presentation
+      desktop/               # optional native wrapper and service lifecycle
   packages/
-    ui/                      # independently built/tested shared frontend components
-    client/                  # neutral transport/events; no application business API
+    ui/                      # independently built/tested shared interface components
+    client/                  # shared operation/transport clients; public API bindings
     verl-adapter/
       pyproject.toml
       src/alphacore_verl/     # separate optional distribution and import namespace
@@ -545,17 +568,25 @@ AlphaCore/
   docs/
 ~~~
 
-Core directory names use `tools/`, `workflows/`, `sandbox/`, `packages/ui/`, `packages/client/`, and `packages/verl-adapter/`, without an `alpha-` prefix. Python imports retain the unique `alphacore` namespace; do not introduce generic top-level imports such as `tools`. There is one authoritative standalone `alphahebe` distribution after migration, not a second copy packaged inside Apollo.
+Core directory names use `tools/`, `workflows/`, `sandbox/`, `apps/cli/`, `apps/tui/`, `apps/gui/`, `packages/ui/`, `packages/client/`, and `packages/verl-adapter/`, without an `alpha-` prefix. Python imports retain the unique `alphacore` namespace; do not introduce generic top-level imports such as `tools`. There is one authoritative standalone `alphahebe` distribution after migration, not a second copy packaged inside Apollo.
+
+### 7.3 Interface migration without a duplicate implementation
+
+First define shared operation/client contracts and move the unified CLI into Core's interaction package. Then relocate the existing Apollo workbench presentation, assets, client calls, launch packaging, and relevant tests into `apps/gui/`, extracting stable public backend APIs where it currently calls internal code. Preserve the current user workflows, event/state semantics, identity, authorization, and recovery behavior. Add an optional desktop wrapper in Core when implemented. Implement TUI capabilities incrementally over the same contracts. Do not rebuild a parallel workbench or duplicate business rules in each surface.
+
+A mixed frontend/server module must be split by responsibility: presentation and interaction composition move to Core; Apollo execution/session authority, Diana measurement/verification authority, and Hebe campaign authority stay in their respective backends. Shared mechanisms may move to the Core foundation independently. Temporary legacy commands may forward under an explicit compatibility/deprecation plan; preserve argument/output/exit semantics or document an approved break, and avoid importing optional UI packages into backend base installs.
+
+Acceptance is per interface and operation. Use fake providers and public contract fixtures for independent CLI/TUI/GUI checks; add optional real-backend integration checks for dispatch, identity, authorization, streaming/reconnect, cancellation, unsupported versions, and resource loading. The November 13 refactor/testing/Mac priority can accept an initial contract/CLI or GUI slice; it does not require complete feature parity across all three interfaces.
 
 ## 8. AlphaCore packaging and public APIs
 
-### 8.1 One main package with optional capabilities
+### 8.1 Independent foundation and optional interaction packages
 
 Start with one regular `alphacore` Python package (proposed distribution name `alpha-core`), instead of a separate distribution for every directory. Keep contracts/identity imports lightweight, with optional dependencies and lazy provider imports for model SDKs, format-level IO, memory backends, sandbox providers, robotics, and training. Public dataset catalogs/loaders and their dependencies belong to Diana's optional dataset capability. Retain Python >=3.10 as the proposed base; specialized workers may require newer versions. Core's base install must not require Torch/CUDA, simulators, or any application.
 
-Use a separate distribution only where dependency isolation or release cadence justifies it. The optional `packages/verl-adapter/` package has a distinct `alphacore_verl` import namespace and adapts to a pinned official verl installation. It does not contribute another regular `alphacore/__init__.py` or bundle the upstream framework.
+The CLI, TUI, and GUI are separate installable interaction applications with their own manifests and dependencies; the foundation has no dependency on them. For additional foundation capabilities, use a separate distribution only where dependency isolation or release cadence justifies it. The optional `packages/verl-adapter/` package has a distinct `alphacore_verl` import namespace and adapts to a pinned official verl installation. It does not contribute another regular `alphacore/__init__.py` or bundle the upstream framework.
 
-Frontend packages use their own package manifests, build dependencies, and release/tests; they are not Python extras that force a Node toolchain into the base installation. Installing Python Core must not build the GUI, and using shared UI must not install Python training dependencies. Shared frontend contracts and event versions receive the same compatibility discipline as Python/wire APIs.
+Interaction applications and UI/client support use their own build dependencies, release versions, and tests. Installing the foundation must not build the GUI, require Node or a TUI library, or install Apollo/Diana/Hebe. Installing a CLI or opening the workbench must not require all providers or training dependencies. Backend packages depend only on the foundation capabilities they use, never the interaction applications. Version the public operation/event contracts and test supported client/backend combinations so an interface release does not force a foundation or backend release when those contracts are unchanged.
 
 Illustrative imports below are proposed APIs, not exports added by this RFC:
 
@@ -568,9 +599,9 @@ from alphacore.memory import MemoryStore
 from alphacore.jobs import JobSpec, JobRunner
 ~~~
 
-Apollo, Diana, and Hebe declare their actual Core dependency in `pyproject.toml` and import these public APIs normally. Each composes application policy with shared services and injects its target/evaluator/rollout ports. A fixed job and a Hebe campaign use the same `JobRunner`; Core has no hardcoded application imports or campaign policy.
+Apollo, Diana, and Hebe declare their actual Core dependency in `pyproject.toml` and import these public APIs normally. Each composes application policy with shared services and injects its target/evaluator/rollout ports. A fixed job and a Hebe campaign use the same `JobRunner`; the Core foundation has no hardcoded application imports or campaign policy; interaction applications invoke public providers outside that foundation.
 
-An optional application data/job integration may import `DatasetRef` and dataset access functions from `alphadiana.datasets`. Keep that import outside Apollo's base inference and Core, and ensure Diana's dataset module does not eagerly import its evaluator or subject adapters. A separately packaged SDK is an option if dependency isolation requires it; the API and implementation remain owned by Diana. Worker environments that receive already prepared manifests need neither this SDK nor a Diana service.
+An optional application data/job integration may import `DatasetRef` and dataset access functions from `alphadiana.datasets`. Keep that import outside Apollo's base inference and the Core foundation, and ensure Diana's dataset module does not eagerly import its evaluator or subject adapters. A separately packaged SDK is an option if dependency isolation requires it; the API and implementation remain owned by Diana. Worker environments that receive already prepared manifests need neither this SDK nor a Diana service.
 
 Generic numerical/search algorithms can be shared Core jobs or adapters when reusable. Apollo retains its task-solving search composition; Diana retains evaluation design; Hebe retains adaptive choice of methods and cross-experiment policy. Do not relocate entire algorithm directories solely because they contain search or optimization.
 
@@ -750,17 +781,17 @@ Core owns backend execution/adaptation; Apollo owns target validation and loadin
 
 | Phase | Deliverable | Gate |
 |---|---|---|
-| B0: Boundary decisions | Record ownership decisions; product/domain/GUI scope, Diana diagnostic/verification contracts, Mac profiles, eight-scenario/API/schema inventory, namespace plan, and exact baselines | Name dataset, running-data, mechanism, and application-config owners; resolve remaining interfaces and bundled-Hebe/pin transition without waiting for every issue to close |
+| B0: Boundary decisions | Record ownership decisions; product/domain/CLI-GUI-TUI scope, foundation/interaction package boundaries, Diana diagnostic/verification contracts, Mac profiles, eight-scenario/API/schema inventory, namespace plan, and exact baselines | Name dataset, running-data, mechanism, and application-config owners; resolve remaining interfaces and bundled-Hebe/pin transition without waiting for every issue to close |
 | B1: Execution/evaluation interface | Diana Apollo adapter, explicit public inputs, Apollo-owned running data and authorized evidence exports | Fixed-task inference behavior is unchanged; protected inputs do not leak into inference; Diana reports and Hebe history retain their own owners |
 | B2: Small end-to-end pilot | Reuse Diana #124's AIME pilot; move its benchmark interface/implementation/configuration/evaluation entry point plus loaders/scoring/reports to Diana; establish the Run/Evaluate handoff | Compare fixed evidence across valid, incorrect, invalid, failed, and missing-usage cases; one benchmark owner after cutover, with explicit compatibility forwarding only. This pilot does not establish general research or GUI acceptance |
 | B3: Remaining benchmark, dataset, and measurement ownership | Migrate Apollo's remaining concrete benchmarks, configs, and evaluation entry points to Diana; migrate public training/test interfaces and Hebe judge measurement per component; add bounded domain workflows/views | One Diana owner per benchmark; preserve protocol/source identities, protected splits, and domain evidence; dataset access remains independent of evaluator services; accept modules independently |
-| B4: Independently usable Core | Extract environment/tool/memory and workflow/runtime mechanisms, UI/client primitives, measured Mac/local resource profiles, and independent packaging/tests | No application dependencies, dataset catalog, or application workflow/data relocation into Core; conformance, isolation, and profile-specific local checks pass. Coordinate memory/context with Apollo #611 |
+| B4: Independently usable Core foundation and interaction applications | Extract shared mechanisms with independent packaging/tests; establish separate CLI/GUI/TUI packages and shared client/UI support; migrate existing presentation incrementally and validate Mac profiles | Foundation has no application/interaction dependencies or dataset/business-workflow ownership; optional interaction apps use public APIs/providers and independent fixtures. Backend semantics remain with their owners; conformance and profile checks pass. Coordinate memory/context with Apollo #611 |
 | B5: Fixed jobs and Apollo loop | Core jobs + Apollo target binding + Diana dataset interface or authorized input exports; optional Improve module; Hebe invokes the same jobs under explicit budgets | Fixed train/optimize works without Hebe or mandatory evaluation; numerical/publication checks and selected-version loading pass; held-out tasks show improvement/regressions and cost |
 | B6: Additional targets and efficiency | Diana/Core/Hebe/external targets, reproducible efficiency campaigns, and broader supported research/device profiles | Demonstrate scenarios 5–8 with fixed reference evaluation, actual candidate identity, explicit activation, and quality-constrained resource measurements |
 
 Apollo's embedded alphahebe and the standalone Hebe have diverged. Before a migration that runs them together, decide on one distribution source and align APIs; do not simply delete the copy. Merge necessary fixes for the selected components into each repository's main and pin an actually validated set of commits and environments. Unrelated development can continue; experimental branches do not all need to merge.
 
-Core packaging, identity inventory, independent tests, and sibling development support can be prepared alongside B0/B1. B2 need not wait for every benchmark or all of B4. B3 and B4 proceed per component; do not make either a global barrier to a narrow B5 pilot. Move code, callers, resources, and compatibility tests together. GUI delivery can progress incrementally across B1–B5; it must not block API/CLI integration or weaken standalone operation. Reuse the existing engine, result store, and reports behind the workbench rather than building a second workflow/evaluation system in the frontend.
+Core packaging, identity inventory, independent tests, and sibling development support can be prepared alongside B0/B1. B2 need not wait for every benchmark or all of B4. B3 and B4 proceed per component; do not make either a global barrier to a narrow B5 pilot. Move code, callers, resources, and compatibility tests together. Interface migration follows section 7.3: shared contracts and CLI first, existing GUI relocation next, then incremental TUI capabilities. These slices can progress across B1–B5 without blocking foundational API integration or standalone backend use. Reuse the existing engine, result store, and reports; do not build a second workflow/evaluation system in the interaction applications.
 
 B5 must at least verify that SFT updates weights and that Diana can reload the checkpoint; GRPO performs at least two sampling/update rounds and uses the new publication; and numerical tolerances for tensors/logprobs/advantages on fixed inputs are declared in advance. Cover complete groups, masks, tokenizer/template identity, baseline invariance, and failure cleanup. Internal training diagnostics do not replace Diana's independent promotion evaluation.
 
@@ -782,22 +813,22 @@ Start with Diana as the first Core consumer and bring Apollo in promptly as the 
 
 Repository responsibilities for this window:
 
-- **Core:** minimal packaging/API, independent tests, one shared environment/tool/runtime mechanism with demonstrated reuse, Mac-compatible dependency boundaries, and resource/identity contracts.
+- **Core:** minimal foundation packaging/API and independent tests, one shared mechanism with demonstrated reuse, Mac-compatible dependencies, resource/identity contracts, and an initial separately packaged interaction contract/CLI slice. Preserve the same dependency boundary for later GUI/TUI work.
 - **Diana:** first Core adoption, sole ownership of the selected migrated benchmark, preserved scoring/coverage/failure semantics, and local evaluation/diagnostic checks. Define the claim/report contracts for deeper verification without promising a complete artifact-verification engine in this window.
 - **Apollo:** second Core adoption, a clean public execution seam, benchmark migration/compatibility forwarding, and local inference/tool/recovery checks. Resolve the bundled `alphahebe` ownership before co-installation or retain explicit isolated environments while that transition is incomplete.
 - **Hebe:** adapt target/Diana/Core contracts and source/import provenance without bypassing safeguards; verify the selected candidate is actually used in a bounded non-training campaign. Use one authoritative Hebe distribution in a co-installed profile.
 
 Testing and debugging are deliverables throughout both weeks, not a final-day activity. For the selected slices, record targeted unit/contract checks, fixed-evidence parity, failure/timeout/cancellation/cleanup cases, real imports and package resources in editable and clean-wheel environments, and a small actual local workflow. Freeze the compared code/config/data/backend versions; use a synthetic or recorded fixture to isolate a contract regression, then run the declared real-workload acceptance. A smoke run is not proof of scientific quality or broad platform coverage.
 
-By November 13, review each scoped deliverable against its recorded evidence and publish passed, failed, unsupported, and not-run checks separately. A component with unresolved blocking checks remains incomplete rather than being declared supported to meet the date. Keep the complete GUI, all-domain benchmark migration, exhaustive artifact verification, and general Mac model training on their staged plans. A small training feasibility probe may proceed if resourced, but it must not displace the three stated priorities or block the initial non-training local loop.
+By November 13, review each scoped deliverable against its recorded evidence and publish passed, failed, unsupported, and not-run checks separately. A component with unresolved blocking checks remains incomplete rather than being declared supported to meet the date. Keep complete CLI/GUI/TUI feature parity, all-domain benchmark migration, exhaustive artifact verification, and general Mac model training on their staged plans. A small training feasibility probe may proceed if resourced, but it must not displace the three stated priorities or block the initial non-training local loop.
 
 ## 11. Independent Core validation, acceptance, and rollback
 
 ### 11.1 Core is independently developed and tested
 
-Core owns its own CI and runnable environment profiles; contributors must be able to develop and test it without installing Apollo, Diana, or Hebe. Use fake providers and public/synthetic fixtures for the default suite, and explicit optional environments for real providers, containers, GPU training, or simulators.
+Core owns CI and runnable profiles for its foundation and interaction applications. Foundation tests and CLI/GUI/TUI tests using fake providers/public contract fixtures must run without installing Apollo, Diana, or Hebe. Real-backend end-to-end tests use explicit optional integration environments; do not make them prerequisites for independent foundation development. Optional container, GPU, and simulator suites retain their own profiles.
 
-Core's test fixtures, conformance workloads, and mechanism examples remain Core-owned. They must not require Diana's public dataset catalog or any application's workflow configurations or private data. Test dataset integration in Diana/consumer suites instead of making it a prerequisite for Core's standalone tests.
+Core's test fixtures, conformance workloads, and mechanism examples remain Core-owned. They must not require Diana's public dataset catalog or any backend application's workflow configurations or private data. Test dataset integration in Diana/consumer suites instead of making it a prerequisite for Core's standalone tests.
 
 Internal performance regression belongs in Core's `tests/performance/`; concrete benchmark interfaces, implementations, configurations, and formal evaluation entry points belong in Diana, as specified in section 3.8.
 
@@ -807,8 +838,8 @@ Internal performance regression belongs in Core's `tests/performance/`; concrete
 | Provider/backend conformance | Actual backend behavior, reset and state isolation, resource cleanup, timeout/failure paths, publication identity where applicable |
 | Packaging | Built-wheel installation outside source roots, declared dependencies/resources/entry points, actual import origins, no application imports in base Core |
 | Performance | Reproducible cold/warm start, throughput, latency distributions, concurrency scaling, token/resource cost, and environment identity |
-| Shared frontend | UI/client build, component/interaction checks, accessibility, event reconnect/version handling, and fixtures independent of application services; no Node requirement for Python-only Core |
-| Consumer integration | Separate Apollo/Diana/Hebe jobs verify adoption of shared APIs and business UI modules; these do not become prerequisites for Core's standalone unit suite |
+| Interaction applications and support | Independent CLI/help/dispatch, TUI and GUI fixtures, UI/client builds, accessibility, status/error/event consistency, reconnect, missing/incompatible providers, and packaged assets; no Node/TUI/application dependency in the foundation |
+| Consumer integration | Optional Apollo/Diana/Hebe jobs verify public provider/API compatibility with Core interfaces and use of foundation APIs; these do not become prerequisites for independent Core tests |
 
 Core owns local correctness and performance regression checks. Diana owns independent experiment-level comparisons when evaluating a Core candidate; Hebe chooses candidate changes and uses that evidence. A stopwatch or a Core assertion does not need to be relocated into Diana merely because it measures something.
 
@@ -823,7 +854,7 @@ Efficiency acceptance is constrained by preserved behavior, evidence completenes
 - Apollo owns running-data persistence and authorized exports; Diana owns evaluation records/reports, and Hebe owns campaign history. Shared memory/storage mechanisms preserve these scopes and retention rules.
 - Environment/tool/memory mechanisms are implemented and independently tested in Core. Workflow configurations and application-specific required data remain in their owner repositories; Core keeps its own mechanism options and fixtures.
 - Fixed model training and harness optimization run with Apollo target bindings and Core jobs without Hebe; dataset access and reward/evaluation dependencies are specified separately.
-- All eight scenarios have runnable examples and acceptance evidence before migration completion. Core runs its own tests without any application; scenarios 5–8 keep reference assessment outside candidate control.
+- All eight scenarios have runnable examples and acceptance evidence before migration completion. Core foundation and fake-provider interaction tests run without backend applications; real-backend combinations are separate integration gates. Scenarios 5–8 keep reference assessment outside candidate control.
 - Joint development uses verified editable imports from sibling checkouts; clean wheel tests independently validate packaging. Shared tools and workflow mechanisms preserve application permissions and semantics.
 - On identical evidence, preserve scores, denominators, coverage, error classifications, and historical digests that are designated unchanged.
 - Online self-check, voting, and test-time search behavior is not accidentally removed.
@@ -840,8 +871,9 @@ These are future acceptance requirements, not results claimed by this RFC:
 
 - A first-time user completes a declared local baseline task through the installed workbench without cloning repositories, manually managing language runtimes, or supplying a paid model API key. Record download/setup time separately from task time, along with installation failures and recovery steps.
 - Supported device profiles record OS/hardware, model/backend/quantization, context and concurrency limits, tool versions, memory/disk peaks, allowed network use, and scope-specific quality/latency targets. No silent remote fallback occurs.
-- Run works without Diana/Hebe. Optional Evaluate/Improve modules connect through compatible APIs; fixed training/optimization does not require Improve. Navigation preserves project/task/artifact identity without exposing protected evaluation data to unauthorized consumers.
-- Long tasks survive GUI reconnects; declared service-restart recovery preserves goals, evidence, checkpoints, and action completion state without replaying confirmed side effects. Cancellation and unavailable services are visible and recoverable where supported.
+- CLI, GUI, and TUI user interfaces, including Run/Evaluate/Improve presentation, reside in Core interaction applications. Run works with Apollo without Diana/Hebe; Evaluate/Improve use optional compatible providers. Fixed training/optimization does not require Improve. Navigation preserves project/task/artifact identity and authorized projections.
+- Long tasks owned by a continuing backend survive GUI reconnects and TUI detach; declared service-restart recovery preserves goals, evidence, checkpoints, and completed effects. CLI interrupt/exit, cancellation and unsupported recovery have explicit semantics; no interface silently replays side effects.
+- Installation tests prove that the foundation has no interaction-app/Node/TUI dependency and that backend packages do not acquire interface dependencies transitively. Tool-specific runtimes remain explicit optional capabilities. Help and initial navigation do not eagerly import all providers. Fake-provider suites exercise common operation semantics; separately validated real-backend cases prove public API/version compatibility and authoritative permissions, scoring/confidence, and activation behavior.
 - Each selected math, biology, and robotics example has a reproducible baseline, domain-specific acceptance evidence, documented limitations, and a report that separates checked results from hypotheses or unverified claims.
 - Compare task acceptance rate, reproducibility, human interventions, end-to-end time, peak resources, and total cost under fixed device/model/budget conditions. Report quality and efficiency together rather than using model size, context length, concurrency, or tool count as proxies for success.
 - Improvement campaigns preserve held-out tasks/protocols, account for optimization cost as well as later execution savings, expose regressions, and support selecting a prior validated version. Personal-device defaults do not assume continuous background training.
@@ -874,14 +906,14 @@ Section 14 lists existing related work and its relationship to this proposal. Th
 
 ## 13. Decisions still to confirm
 
-The slogan, initial personal-research focus, three domains, open-model-first/local direction, and unified workbench guide this proposal. The four ownership decisions recorded from the 2026-10-29 afternoon discussion govern this revision: Diana's public dataset interfaces, Apollo's running data, Core's environment/tool/memory mechanisms, and application-owned workflow configurations and required data. The benchmark clarification in section 3.8 also establishes Diana as the owner of concrete benchmark interfaces, implementations, configurations, and evaluation entry points, including their migration from Apollo. The October 30 discussion adds Diana system diagnosis/artifact verification, calibrated uncertainty where supported, first-class Mac operation and staged training, and the near-term priorities through November 13. These decisions do not mark the whole RFC Accepted or any implementation gate complete. The remaining technical decisions include:
+The slogan, initial personal-research focus, three domains, open-model-first/local direction, and unified workbench guide this proposal. The four ownership decisions recorded from the 2026-10-29 afternoon discussion govern this revision: Diana's public dataset interfaces, Apollo's running data, Core's environment/tool/memory mechanisms, and application-owned workflow configurations and required data. The benchmark clarification in section 3.8 also establishes Diana as the owner of concrete benchmark interfaces, implementations, configurations, and evaluation entry points, including their migration from Apollo. The October 30 discussion adds Diana system diagnosis/artifact verification, calibrated uncertainty where supported, first-class Mac operation and staged training, and the near-term priorities through November 13. The November 2 decision places all user-facing CLI/GUI/TUI in Core interaction applications while keeping the Core foundation independent and backend semantics with Apollo/Diana/Hebe. These decisions do not mark the whole RFC Accepted or any implementation gate complete. The remaining technical decisions include:
 
 1. Whether to accept this definition of pure inference: retain online public verification and test-time search; move formal evaluation to Diana; expose fixed training/optimization through Core with Apollo bindings and adaptive campaigns through Hebe.
 2. Align with the small initial AIME deliverable already proposed in Diana #124 and confirm exact tasks and execution baselines. Do not start a duplicate pilot or assume the existing implementations are equivalent.
 3. Whether the public APIs/CLIs selected for cutover may introduce breaking changes, and what compatibility period is required. Relocation must not silently remove entry points.
 4. Which exact commits/environments and namespace/pin transition form the migration baseline. A combination of current main branches is not automatically a supported run combination.
-5. Exact dataset SDK/export and diagnostic/verification report schemas, plugin/recipe/API and frontend module naming, first optional backends, performance workloads/tolerances, and maintainers/child issues for each component. The user-set November 13 priority window is recorded; individual assignments and detailed delivery commitments still require coordination.
-6. The first bounded research workflow per domain, measured Mac/device/OS profiles, initial training backend/model/algorithm, installer/update packaging, and GUI/API compatibility and accessibility gates. Keep these measurable; do not infer device support or research capability from the slogan.
+5. Exact dataset SDK/export and diagnostic/verification report schemas, plugin/recipe/API and interaction package naming, first optional backends, performance workloads/tolerances, and maintainers/child issues for each component. The user-set November 13 priority window is recorded; individual assignments and detailed delivery commitments still require coordination.
+6. The first bounded research workflow per domain, measured Mac/device/OS profiles, initial training backend/model/algorithm, installer/update packaging, and CLI/GUI/TUI/API compatibility and accessibility gates. Keep these measurable; do not infer device support or research capability from the slogan.
 7. Verification protocols, independent reference cases, confidence-calibration populations/methods, acceptable false-acceptance and coverage criteria, and resource budgets per supported artifact class. Do not freeze a universal confidence scale before obtaining validation evidence.
 
 ## 14. Related work and coordination
@@ -915,7 +947,9 @@ Additional coordination refreshed on **2026-10-30**: searched open and closed is
 | [Diana #96: Composable execution and analysis APIs](https://github.com/tmlr-group/AlphaDiana/issues/96) | Closed | Preserve the execution/analysis separation and associated API work; a closed tracker is not proof that every live-provider or semantic-judge check is complete. |
 | [Diana PR #130: Native EvoX task evaluation migration](https://github.com/tmlr-group/AlphaDiana/pull/130) | Merged | Reuse the established benchmark/runtime boundary and explicit invalid-evaluation semantics. Hebe consumer cutover and broader Apollo/Core migration remain separate. |
 
-Search also found the open Apollo workbench PRs #631–#638. Coordinate overlapping interface/state work before editing those modules; the two-week refactor/testing/Mac priority does not create a second workbench implementation or require the entire UI stack to merge first.
+The October 30 search found open Apollo workbench PRs #631–#638. The November 2 refresh below supersedes that status; migration reuses the existing implementation rather than starting a second workbench.
+
+**Interaction migration refresh, 2026-11-02:** open/closed PR searches for `workbench` report Apollo #631–#638 and [#642](https://github.com/tmlr-group/AlphaApollo/pull/642) merged. The `TUI` issue search found no relevant TUI proposal. Read [#631](https://github.com/tmlr-group/AlphaApollo/pull/631), [#638](https://github.com/tmlr-group/AlphaApollo/pull/638), and #642 for scope and limitations; their reported checks were not rerun here. Use the existing workbench as the migration source, including chat/state, streaming, approvals, actual execution receipts, asset packaging, and relevant tests. Keep execution/permission authority in the backend when splitting mixed modules. Historical failed daily-use cases in #638 remain evidence, not implicit passes after relocation. Freeze the actual integration revision before implementation; PR descriptions may retain historical stacked-branch instructions even after the live PR state becomes merged.
 
 ## 15. Code evidence and baselines
 
