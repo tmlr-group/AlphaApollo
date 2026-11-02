@@ -120,6 +120,8 @@ def test_body_maps_all_axes_and_mode_on_owner_thread_and_exposes_measurements(mo
     result = DirectBodyTool(episode).execute(request(), ExecutionContext(session_id="body"))
     assert result.exit_code == 0, result.stdout
     assert json.loads(result.stdout)["simulator_steps_executed"] == 1
+    assert json.loads(result.stdout)["stop_reason"] == "command_completed"
+    assert json.loads(result.stdout)["command_completed"] is True
     # Reordered native slices ensure this exercises Gym's named mapping.
     assert native.actions[0] == pytest.approx([0.2, -0.1, 0.3, 0.1, *([0.0] * 6), 1, 1])
     assert native.step_threads == native.composite.mapping_threads
@@ -156,6 +158,8 @@ def test_body_budget_and_replay(mobile):
     tool = DirectBodyTool(episode)
     result = tool.execute(request(steps=10), ExecutionContext(session_id="body", max_steps=1))
     assert result.exit_code == 0
+    assert json.loads(result.stdout)["stop_reason"] == "step_limit"
+    assert json.loads(result.stdout)["command_completed"] is False
     assert len(native.actions) == 1
     assert tool.execute(request(), ExecutionContext(session_id="body")).exit_code != 0
     assert len(native.actions) == 1

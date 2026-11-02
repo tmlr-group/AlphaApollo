@@ -121,6 +121,22 @@ handoffs, capability enforcement, model-result projection, and the pinned
 RoboCasa adapter with a constructed native controller. It does not establish
 physical simulator success rates or obstacle safety.
 
+`control_arm` and `control_body` also expose `stop_reason` and
+`command_completed`. The latter means the requested number of native steps ran,
+not that a pose was reached or navigation succeeded. Step-budget truncation and
+partial timeout remain successful tool responses containing actual counters;
+failure before any action and uncertain dispatch retain the existing failure
+envelope. These fields survive the model-visible projection; VLA feedback is
+unchanged.
+
+For real-simulator validation, run `python -m
+examples.robotics.diagnostics.primitive_smoke --dataset <prepared-dataset>
+--output <new-output-directory>` inside each benchmark's pinned runtime, with
+the existing source/asset environment and an external process timeout. The
+probe performs bounded movements, records a JSON summary, exits nonzero on
+unreached primitive targets or tool failures, and closes the episode in `finally`.
+It uses no planner or policy server and does not measure task success.
+
 ## Stable refusal codes
 
 | Code | Meaning |
