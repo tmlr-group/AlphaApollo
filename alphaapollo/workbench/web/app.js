@@ -2,7 +2,7 @@ const $ = (id) => document.getElementById(id);
 const active = new Set(["accepted", "running", "stop_requested", "stopping"]);
 let bootstrap,
   inventory = [],
-  selected = location.hash.slice(1),
+  selected = location.hash === "#workspace" ? "" : location.hash.slice(1),
   current = null;
 let timer,
   failures = 0,
@@ -15,6 +15,7 @@ let conversationSignature = "";
 let contextDirty = false;
 let contextSignature = "";
 let contextRevision = 0;
+let navigationRevision = 0;
 const draftKey = (id) => `alpha-draft:${id || "independent"}`;
 function saveDraft() {
   localStorage.setItem(draftKey(conversationId), $("prompt").value);
@@ -33,6 +34,8 @@ function inputMode() {
   $("profile").disabled = Boolean(conversationId);
 }
 function selectConversation(id) {
+  navigationRevision++;
+  artifactRequest++;
   saveDraft();
   localStorage.setItem(
     `alpha-note-draft:${conversationId}`,
@@ -53,6 +56,7 @@ function selectConversation(id) {
   current = null;
   location.hash = "";
   show("task-view", false);
+  show("artifact-panel", false);
   show("conversation-panel", Boolean(id));
   inputMode();
 }
@@ -61,8 +65,62 @@ const show = (id, visible) => {
   $(id).hidden = !visible;
 };
 const set = (id, value) => {
-  $(id).textContent = value ?? "Unavailable";
+  const text = String(value ?? "Unavailable");
+  if ($(id).textContent !== text) $(id).textContent = text;
 };
+
+// A deliberately small Markdown subset. All source text stays inert, including
+// HTML, image syntax and URLs; no model-supplied markup becomes executable DOM.
+function renderAnswer(text, completed) {
+  const target = $("answer");
+  const key = json([text, completed]);
+  if (target.dataset.content === key) return;
+  target.dataset.content = key;
+  if (!completed) {
+    target.textContent = text;
+    return;
+  }
+  const blocks = text.split(/(```[^\n]*\n[\s\S]*?(?:```|$))/g);
+  target.replaceChildren(
+    ...blocks.filter(Boolean).map((block) => {
+      const code = /^```[^\n]*\n/.test(block);
+      const element = document.createElement(code ? "pre" : "div");
+      if (code) {
+        const content = document.createElement("code");
+        content.textContent = block
+          .replace(/^```[^\n]*\n/, "")
+          .replace(/```$/, "");
+        element.append(content);
+      } else {
+        for (const line of block.split("\n")) {
+          const heading = line.match(/^#{1,3} (.*)$/);
+          const row = document.createElement(heading ? "h4" : "div");
+          const parts = (heading ? heading[1] : line).split(
+            /((?<!`)`[^`]+`(?!`)|\*\*[^*]+\*\*)/g,
+          );
+          for (const part of parts) {
+            const codeSpan = /^`[^`]+`$/.test(part);
+            const strongSpan = /^\*\*[^*]+\*\*$/.test(part);
+            const inline = document.createElement(
+              codeSpan ? "code" : strongSpan ? "strong" : "span",
+            );
+            inline.textContent = codeSpan
+              ? part.slice(1, -1)
+              : strongSpan
+                ? part.slice(2, -2)
+                : part;
+            row.append(inline);
+          }
+          if (!line) row.append(document.createElement("br"));
+          element.append(row);
+        }
+      }
+      return element;
+    }),
+  );
+}
+
+let historySignature = "";
 
 async function api(path, body) {
   const response = await fetch(`/api/v1/${path}`, {
@@ -88,14 +146,18 @@ async function api(path, body) {
 }
 
 function options(element, items, label, selectedValue) {
-  element.replaceChildren(
-    ...items.map((item) => {
-      const option = document.createElement("option");
-      option.value = item.id;
-      option.textContent = label(item);
-      return option;
-    }),
-  );
+  const key = json(items.map((item) => [item.id, label(item)]));
+  if (element.dataset.options !== key) {
+    element.dataset.options = key;
+    element.replaceChildren(
+      ...items.map((item) => {
+        const option = document.createElement("option");
+        option.value = item.id;
+        option.textContent = label(item);
+        return option;
+      }),
+    );
+  }
   if (items.some((item) => item.id === selectedValue))
     element.value = selectedValue;
 }
@@ -119,28 +181,45 @@ function renderHistory() {
   const tasks = inventory.filter((t) => t.project_id === $("project").value);
   set("history-count", tasks.length);
   show("history-empty", !tasks.length);
-  $("history").replaceChildren(
-    ...tasks.map((task) => {
-      const button = document.createElement("button");
-      button.className = `history-item${task.id === selected ? " selected" : ""}`;
-      button.setAttribute(
-        "aria-current",
-        task.id === selected ? "true" : "false",
-      );
-      button.textContent = task.title || task.id;
-      const status = document.createElement("small");
-      status.textContent = task.status;
-      button.append(status);
-      button.addEventListener("click", () => {
-        if (!conversation?.tasks.some((t) => t.id === task.id)) {
-          const owner = task.ancestry?.conversation_id || "";
-          if (owner !== conversationId) selectConversation(owner);
-        }
-        choose(task.id);
-      });
-      return button;
-    }),
+  const next = json(
+    tasks.map((task) => [
+      task.id,
+      task.title,
+      task.status,
+      task.id === selected,
+    ]),
   );
+  if (next !== historySignature) {
+    historySignature = next;
+    const focusedId = document.activeElement?.dataset.historyId;
+    $("history").replaceChildren(
+      ...tasks.map((task) => {
+        const button = document.createElement("button");
+        button.className = `history-item${task.id === selected ? " selected" : ""}`;
+        button.dataset.historyId = task.id;
+        button.setAttribute(
+          "aria-current",
+          task.id === selected ? "true" : "false",
+        );
+        button.textContent = task.title || task.id;
+        const status = document.createElement("small");
+        status.textContent = task.status;
+        button.append(status);
+        button.addEventListener("click", () => {
+          if (!conversation?.tasks.some((t) => t.id === task.id)) {
+            const owner = task.ancestry?.conversation_id || "";
+            if (owner !== conversationId) selectConversation(owner);
+          }
+          choose(task.id);
+        });
+        return button;
+      }),
+    );
+    if (focusedId)
+      [...$("history").children]
+        .find((button) => button.dataset.historyId === focusedId)
+        ?.focus({ preventScroll: true });
+  }
   options(
     $("compare-select"),
     tasks.filter((t) => t.status === "completed" && t.id !== selected),
@@ -151,8 +230,27 @@ function renderHistory() {
     !$("compare-select").value || current?.status !== "completed";
 }
 
+function readingAnchor() {
+  const viewport = $("output-scroll");
+  if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 40)
+    return null;
+  const rect = viewport.getBoundingClientRect();
+  const element = [...$("live-activity").children].find(
+    (child) =>
+      child.getBoundingClientRect().bottom > rect.top &&
+      child.getBoundingClientRect().top < rect.bottom,
+  );
+  return element ? { element, top: element.getBoundingClientRect().top } : null;
+}
+function restoreAnchor(anchor) {
+  if (anchor?.element.isConnected)
+    $("output-scroll").scrollTop +=
+      anchor.element.getBoundingClientRect().top - anchor.top;
+}
+
 function renderTask(task) {
   if (!freshTask(task)) return;
+  const anchor = current?.id === task.id ? readingAnchor() : null;
   if (current?.id !== task.id) set("control-error", "");
   current = task;
   set(
@@ -181,8 +279,7 @@ function renderTask(task) {
       first?.input ||
       "Input was not recorded in the display projection.",
   );
-  set(
-    "answer",
+  renderAnswer(
     evidence.outputs
       .map((o) => o.text)
       .filter(Boolean)
@@ -190,6 +287,7 @@ function renderTask(task) {
       (active.has(task.status)
         ? "Waiting for the model response…"
         : "No usable answer recorded."),
+    !active.has(task.status),
   );
   set(
     "generation-note",
@@ -272,6 +370,7 @@ function renderTask(task) {
   renderProgress(task);
   renderOperations(task);
   renderRecovery(task);
+  restoreAnchor(anchor);
 }
 
 function renderRecovery(task) {
@@ -446,7 +545,15 @@ $("stop-task").addEventListener("click", async () => {
 });
 
 function renderProgress(task) {
+  const anchor = readingAnchor();
   const area = $("live-activity");
+  const viewport = $("output-scroll");
+  const follow =
+    viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 40;
+  const pageBottom =
+    window.scrollY + window.innerHeight >=
+    document.documentElement.scrollHeight - 40;
+  const before = area.textContent;
   if (area.dataset.task !== task.id) {
     area.replaceChildren();
     area.dataset.task = task.id;
@@ -472,10 +579,7 @@ function renderProgress(task) {
         : request.state;
     section.children[0].textContent = `Model turn ${index + 1} · ${state}${state === "receiving" ? " · partial" : ""}`;
     const output = section.children[1];
-    const nearBottom =
-      output.scrollHeight - output.scrollTop - output.clientHeight < 40;
     output.textContent = request.text || "No assistant text in this turn.";
-    if (nearBottom) output.scrollTop = output.scrollHeight;
     const cards = section.children[2];
     while (cards.children.length > request.tools.length)
       cards.lastElementChild.remove();
@@ -487,7 +591,12 @@ function renderProgress(task) {
         const summary = document.createElement("summary");
         const args = document.createElement("pre");
         const result = document.createElement("pre");
-        card.append(summary, args, result);
+        const evidence = document.createElement("button");
+        evidence.textContent = "View execution evidence";
+        evidence.addEventListener("click", () =>
+          openArtifact(task.id, "trajectory"),
+        );
+        card.append(summary, args, result, evidence);
         cards.append(card);
       }
       card.dataset.callId = call.call_id || "";
@@ -498,23 +607,49 @@ function renderProgress(task) {
         : call.error
           ? json(call.error)
           : "No execution result yet.";
+      card.dataset.state = call.status;
+      card.children[3].hidden = !task.artifacts.includes("trajectory");
     }
   }
   if (active.has(task.status) && requests.length) {
     const last = requests.at(-1);
-    set(
-      "answer",
+    renderAnswer(
       last.text ||
         "Tool request received; waiting for the next model response…",
+      false,
     );
     set(
       "generation-note",
       "Live provider output · partial until Apollo records completion. Tool arguments are display-only until fully validated.",
     );
   }
+  if (area.textContent !== before) {
+    if (follow) viewport.scrollTop = viewport.scrollHeight;
+    else restoreAnchor(anchor);
+    show("jump-latest", !follow);
+    if (pageBottom) window.scrollTo(0, document.documentElement.scrollHeight);
+  }
 }
 
+$("output-scroll").addEventListener("scroll", () => {
+  const area = $("output-scroll");
+  show(
+    "jump-latest",
+    area.scrollHeight - area.scrollTop - area.clientHeight >= 40,
+  );
+});
+$("jump-latest").addEventListener("click", () => {
+  $("output-scroll").scrollTop = $("output-scroll").scrollHeight;
+  show("jump-latest", false);
+  $("output-scroll").focus({ preventScroll: true });
+});
+
+let artifactRequest = 0;
+let artifactFocus = null;
 async function openArtifact(taskId, id) {
+  const request = ++artifactRequest;
+  artifactFocus = document.activeElement;
+  const originFocus = artifactFocus;
   show("artifact-panel", true);
   show("artifact-image", false);
   set("artifact-title", id);
@@ -528,15 +663,30 @@ async function openArtifact(taskId, id) {
       const data = await response.json();
       throw new Error(data.error.message);
     }
+    if (request !== artifactRequest || selected !== taskId) return;
     if (response.headers.get("Content-Type").startsWith("image/png")) {
       $("artifact-image").src = response.url;
       show("artifact-image", true);
       set("artifact-content", "");
-    } else set("artifact-content", await response.text());
+    } else {
+      const text = await response.text();
+      if (request !== artifactRequest || selected !== taskId) return;
+      set("artifact-content", text);
+    }
   } catch (error) {
+    if (request !== artifactRequest || selected !== taskId) return;
     set("artifact-content", error.message);
   }
-  $("artifact-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  if (
+    document.activeElement === originFocus ||
+    document.activeElement === document.body
+  ) {
+    $("artifact-panel").scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
+    $("close-artifact").focus({ preventScroll: true });
+  }
 }
 
 async function refresh() {
@@ -587,7 +737,7 @@ async function refresh() {
     }
     renderHistory();
     failures = 0;
-    set("connection", "Connected · local");
+    set("connection", "Connected · local service");
     show("reconnect", false);
   } catch (error) {
     failures += 1;
@@ -607,6 +757,8 @@ async function refresh() {
 }
 
 function choose(id) {
+  navigationRevision++;
+  artifactRequest++;
   selected = id;
   location.hash = id;
   signature = "";
@@ -629,9 +781,11 @@ $("reconnect").addEventListener("click", () => {
   failures = 0;
   refresh();
 });
-$("close-artifact").addEventListener("click", () =>
-  show("artifact-panel", false),
-);
+$("close-artifact").addEventListener("click", () => {
+  artifactRequest++;
+  show("artifact-panel", false);
+  if (artifactFocus?.isConnected) artifactFocus.focus({ preventScroll: true });
+});
 $("new-task").addEventListener("click", () => {
   selectConversation("");
   selected = "";
@@ -667,6 +821,7 @@ $("task-form").addEventListener("submit", async (event) => {
     profile_id: $("profile").value,
     prompt: $("prompt").value,
   };
+  const navigation = navigationRevision;
   try {
     const digest = Array.from(
       new Uint8Array(
@@ -687,8 +842,10 @@ $("task-form").addEventListener("submit", async (event) => {
       ...content,
       idempotency_key: pending.key,
     });
-    choose(data.task.id);
-    renderTask(data.task);
+    if (navigation === navigationRevision) {
+      choose(data.task.id);
+      renderTask(data.task);
+    }
   } catch (error) {
     set("submission-error", error.message);
     show("submission-error", true);
@@ -759,7 +916,15 @@ $("compare-button").addEventListener("click", async () => {
   }
 });
 window.addEventListener("hashchange", () => {
-  selected = location.hash.slice(1);
+  if (location.hash === "#workspace") return;
+  const id = location.hash.slice(1);
+  // choose/selectConversation already applied their own fragment change.
+  // Its queued browser event must not invalidate a subsequently submitted task.
+  if (id === selected) return;
+  navigationRevision++;
+  artifactRequest++;
+  show("artifact-panel", false);
+  selected = id;
   signature = "";
 });
 async function refreshConversations() {
@@ -806,43 +971,63 @@ async function refreshConversations() {
   );
   $("branch-conversation").disabled =
     !$("branch-boundary").value || data.tasks.some((t) => active.has(t.status));
-  $("conversation-history").replaceChildren(
-    ...data.tasks.map((task) => {
-      const section = document.createElement("section");
-      const button = document.createElement("button");
-      button.textContent = `${task.status} · ${task.title} · execution evidence`;
-      button.addEventListener("click", () => choose(task.id));
-      const text = document.createElement("pre");
-      text.textContent =
-        task.evidence.outputs.map((o) => o.text).join("\n") ||
-        "No completed answer.";
-      section.append(button, text);
-      return section;
-    }),
+  const historyKey = json(
+    data.tasks.map((task) => [
+      task.id,
+      task.status,
+      task.title,
+      task.evidence.outputs,
+    ]),
   );
-  $("conversation-pending").replaceChildren(
-    ...data.inputs.map((item) => {
-      const section = document.createElement("section");
-      section.dataset.inputId = item.id;
-      const text = document.createElement("p");
-      text.textContent = `${item.state} · ${item.mode === "steer" ? "Stop / new attempt" : item.mode === "answer" ? "Answer from history / no tools" : "Follow-up"} · ${item.prompt}`;
-      section.append(text);
-      if (item.state === "queued") {
-        for (const action of ["apply", "remove"]) {
-          const button = document.createElement("button");
-          button.textContent =
-            action === "apply" ? "Apply pending input" : "Remove pending input";
-          button.disabled =
-            action === "apply" && inventory.some((t) => active.has(t.status));
-          button.addEventListener("click", () =>
-            conversationAction(action, { id: item.id }, requested),
-          );
-          section.append(button);
+  if ($("conversation-history").dataset.content !== historyKey) {
+    $("conversation-history").dataset.content = historyKey;
+    $("conversation-history").replaceChildren(
+      ...data.tasks.map((task) => {
+        const section = document.createElement("section");
+        const button = document.createElement("button");
+        button.textContent = `${task.status} · ${task.title} · execution evidence`;
+        button.addEventListener("click", () => choose(task.id));
+        const text = document.createElement("pre");
+        text.textContent =
+          task.evidence.outputs.map((o) => o.text).join("\n") ||
+          "No completed answer.";
+        section.append(button, text);
+        return section;
+      }),
+    );
+  }
+  const pendingKey = json([
+    data.inputs,
+    inventory.some((t) => active.has(t.status)),
+  ]);
+  if ($("conversation-pending").dataset.content !== pendingKey) {
+    $("conversation-pending").dataset.content = pendingKey;
+    $("conversation-pending").replaceChildren(
+      ...data.inputs.map((item) => {
+        const section = document.createElement("section");
+        section.dataset.inputId = item.id;
+        const text = document.createElement("p");
+        text.textContent = `${item.state} · ${item.mode === "steer" ? "Stop / new attempt" : item.mode === "answer" ? "Answer from history / no tools" : "Follow-up"} · ${item.prompt}`;
+        section.append(text);
+        if (item.state === "queued") {
+          for (const action of ["apply", "remove"]) {
+            const button = document.createElement("button");
+            button.textContent =
+              action === "apply"
+                ? "Apply pending input"
+                : "Remove pending input";
+            button.disabled =
+              action === "apply" && inventory.some((t) => active.has(t.status));
+            button.addEventListener("click", () =>
+              conversationAction(action, { id: item.id }, requested),
+            );
+            section.append(button);
+          }
         }
-      }
-      return section;
-    }),
-  );
+        return section;
+      }),
+    );
+  }
 }
 
 async function conversationAction(action, body, id = conversationId) {
@@ -921,6 +1106,11 @@ function renderContext(data) {
       : "No bounded request recorded. Saving settings or notes does not invoke the model.",
   );
   set("context-report", report ? json(report) : "No context evidence yet.");
+  set(
+    "context-summary",
+    report?.summary ||
+      "No compaction was needed. Original history remains available.",
+  );
 }
 
 function dirtyContext() {
@@ -1005,6 +1195,22 @@ async function queueConversationInput() {
 }
 
 $("prompt").addEventListener("input", saveDraft);
+$("memory-content").addEventListener("input", () => {
+  localStorage.setItem(
+    `alpha-note-draft:${conversationId}`,
+    $("memory-content").value,
+  );
+});
+$("prompt").addEventListener("keydown", (event) => {
+  if (
+    (event.metaKey || event.ctrlKey) &&
+    event.key === "Enter" &&
+    !event.isComposing
+  ) {
+    event.preventDefault();
+    if (!$("submit").disabled) $("task-form").requestSubmit();
+  }
+});
 $("conversation-select").addEventListener("change", () =>
   selectConversation($("conversation-select").value),
 );
@@ -1035,5 +1241,7 @@ $("branch-conversation").addEventListener("click", () =>
   }),
 );
 $("prompt").value = localStorage.getItem(draftKey(conversationId)) || "";
+$("memory-content").value =
+  localStorage.getItem(`alpha-note-draft:${conversationId}`) || "";
 inputMode();
 refresh();

@@ -88,6 +88,10 @@
               rows="4"
               placeholder="What is 17 + 25? Reply with only the number."
             ></textarea>
+            <p class="fine">
+              Enter adds a line. ⌘/Ctrl + Enter submits. Drafts stay in this
+              browser.
+            </p>
             <div class="form-footer">
               <div class="profile-field">
                 <label for="profile">Model profile</label
@@ -156,7 +160,11 @@
             <p id="context-status" role="status"></p>
             <details>
               <summary>Summary, sources and included memory</summary>
-              <pre id="context-report"></pre>
+              <pre id="context-summary"></pre>
+              <details>
+                <summary>Exact context record and source identities</summary>
+                <pre id="context-report"></pre>
+              </details>
             </details>
           </details>
           <button id="rename-conversation">
@@ -217,11 +225,18 @@
                   <h3>Answer</h3>
                   <span id="elapsed" class="muted"></span>
                 </div>
-                <pre id="answer">Waiting for recorded output.</pre>
                 <div
-                  id="live-activity"
-                  aria-label="Model and tool activity"
-                ></div>
+                  id="output-scroll"
+                  tabindex="0"
+                  aria-label="Answer and live activity"
+                >
+                  <div id="answer">Waiting for recorded output.</div>
+                  <div
+                    id="live-activity"
+                    aria-label="Model and tool activity"
+                  ></div>
+                </div>
+                <button id="jump-latest" hidden>Jump to latest output ↓</button>
                 <p id="generation-note" class="fine"></p>
               </article>
               <article class="card">

@@ -1,10 +1,39 @@
 import { test, expect } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+
+test("empty or undersized timed acceptance plans fail before browser launch", async ({}, testInfo) => {
+  const directory = testInfo.outputPath("plans");
+  await mkdir(directory, { recursive: true });
+  for (const [index, plan] of [
+    { steps: [] },
+    {
+      steps: [{ scenario: "S1", profile_id: "read", prompt: "Synthetic" }],
+      duration_s: 900,
+    },
+  ].entries()) {
+    const file = `${directory}/plan-${index}.json`;
+    await writeFile(file, JSON.stringify(plan));
+    const result = spawnSync(
+      process.execPath,
+      [
+        new URL("../live.mjs", import.meta.url).pathname,
+        "http://127.0.0.1:49991",
+        `${directory}/evidence-${index}`,
+        "daily",
+        file,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Daily plan needs");
+  }
+});
 
 test("approval denial preserves composer, focus, literal diff and visible receipt", async ({
   page,
   context,
-}) => {
+}, testInfo) => {
   const state = await fixture(context);
   const task = {
     ...structuredClone(completed),
@@ -36,6 +65,9 @@ test("approval denial preserves composer, focus, literal diff and visible receip
   await page.getByLabel("Your input").fill("Preserve this draft");
   const deny = page.getByRole("button", { name: "Deny this action" });
   await deny.focus();
+  await page.screenshot({
+    path: testInfo.outputPath("fixture-permission.png"),
+  });
   await deny.press("Enter");
   await expect(page.locator("#operations")).toContainText("denied");
   await expect(page.locator("#operations")).toContainText("<img src=x>");
@@ -44,6 +76,7 @@ test("approval denial preserves composer, focus, literal diff and visible receip
   await expect(page.getByLabel("Your input")).toHaveValue(
     "Preserve this draft",
   );
+  await page.screenshot({ path: testInfo.outputPath("fixture-denied.png") });
 });
 
 test("stop hides pending decisions and rejects delayed pre-stop snapshots", async ({
@@ -93,10 +126,240 @@ test("stop hides pending decisions and rejects delayed pre-stop snapshots", asyn
 
 const root = new URL("../../alphaapollo/workbench/web/", import.meta.url);
 
-test("recovery remains explicit, preserves input, and blocks unsupported resume", async ({
+test("a queued local hash change does not lose a rapid new task acknowledgement", async ({
   page,
   context,
 }) => {
+  await fixture(context);
+  await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  await expect(page.locator("#task-id")).toHaveText("fixture-prior");
+  await page.evaluate(() => {
+    document.getElementById("new-task").click();
+    document.getElementById("prompt").value = "Rapid new question";
+    document.getElementById("task-form").requestSubmit();
+  });
+  await expect(page.locator("#task-id")).toHaveText("fixture-running");
+});
+
+test("skip navigation and history keyboard focus survive polling", async ({
+  page,
+  context,
+}) => {
+  await fixture(context);
+  await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  await expect(page.locator("#task-id")).toHaveText("fixture-prior");
+  await page.locator(".skip").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#workspace")).toBeFocused();
+  const history = page.locator("#history button").first();
+  await history.focus();
+  await page.waitForTimeout(1200);
+  await expect(history).toBeFocused();
+  await expect(page.locator("#connection")).toContainText("Connected");
+  await history.press("Enter");
+  await expect(page.locator("#task-id")).toHaveText("fixture-prior");
+});
+
+test("keyboard submit keeps multiline draft and a late acknowledgement cannot steal navigation", async ({
+  page,
+  context,
+}) => {
+  await fixture(context);
+  let release, seen;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const requested = new Promise((resolve) => {
+    seen = resolve;
+  });
+  await context.route("**/api/v1/tasks", async (route) => {
+    if (route.request().method() === "POST") {
+      seen();
+      await gate;
+    }
+    await route.fallback();
+  });
+  await page.goto("http://127.0.0.1:49991/");
+  await page.locator("#prompt").fill("First line");
+  await page.locator("#prompt").press("Enter");
+  await page.locator("#prompt").press("Control+Enter");
+  await requested;
+  await page.locator("#new-task").click();
+  await page.locator("#prompt").fill("New draft");
+  release();
+  await page.waitForTimeout(800);
+  await expect(page.locator("#task-view")).toBeHidden();
+  await expect(page.locator("#prompt")).toHaveValue("New draft");
+});
+
+test("artifact close prevents delayed content or focus theft", async ({
+  page,
+  context,
+}) => {
+  await fixture(context);
+  let release, seen;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const requested = new Promise((resolve) => {
+    seen = resolve;
+  });
+  await context.route("**/artifacts/trajectory", async (route) => {
+    seen();
+    await gate;
+    await route.fulfill({ contentType: "text/plain", body: "Late artifact" });
+  });
+  await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  const opener = page.getByRole("button", {
+    name: "↗ trajectory",
+    exact: true,
+  });
+  await opener.click();
+  await requested;
+  await page.locator("#close-artifact").click();
+  await expect(opener).toBeFocused();
+  await page.locator("#prompt").focus();
+  release();
+  await page.waitForTimeout(700);
+  await expect(page.locator("#artifact-panel")).toBeHidden();
+  await expect(page.locator("#prompt")).toBeFocused();
+  await expect(page.locator("#artifact-content")).not.toContainText(
+    "Late artifact",
+  );
+});
+
+test("completed Markdown stays inert and stream reading position is preserved", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  state.tasks[0].evidence.outputs = [
+    {
+      text: "## Result\n**Verified** `code`\n```python\n<img src=x onerror=alert(1)>\n```",
+    },
+  ];
+  await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  await expect(page.locator("#answer h4")).toHaveText("Result");
+  await expect(page.locator("#answer strong")).toHaveText("Verified");
+  await expect(page.locator("#answer pre code")).toContainText("<img");
+  await expect(page.locator("#answer img")).toHaveCount(0);
+  state.tasks[0].evidence.outputs = [
+    { text: "`unfinished\n**unfinished\n```hello```" },
+  ];
+  state.tasks[0].events = [{ seq: 1, state: "completed" }];
+  await expect(page.locator("#answer")).toHaveText(
+    "`unfinished**unfinished```hello```",
+  );
+  await expect(page.locator("#answer pre")).toHaveCount(0);
+  const task = state.tasks[0];
+  task.status = "running";
+  task.events = [{ seq: 2, state: "running" }];
+  task.progress = {
+    requests: Array.from({ length: 12 }, (_, i) => ({
+      text: `Turn ${i}\n` + "Long public text\n".repeat(20),
+      state: "receiving",
+      tools: [],
+    })),
+  };
+  await expect(page.locator(".stream-message")).toHaveCount(12);
+  await page
+    .locator(".stream-message")
+    .first()
+    .evaluate((e) => {
+      const viewport = document.getElementById("output-scroll");
+      viewport.scrollTop +=
+        e.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+    });
+  await page.locator("#prompt").focus();
+  const before = await page
+    .locator(".stream-message")
+    .first()
+    .evaluate((e) => e.getBoundingClientRect().top);
+  task.progress.requests.at(-1).text += "More output\n".repeat(20);
+  await expect(page.locator(".stream-text").last()).toContainText(
+    "More output",
+  );
+  // Browser scrollTop is integer-rounded while layout coordinates are fractional.
+  expect(
+    Math.abs(
+      (await page
+        .locator(".stream-message")
+        .first()
+        .evaluate((e) => e.getBoundingClientRect().top)) - before,
+    ),
+  ).toBeLessThan(1);
+  await expect(page.locator("#prompt")).toBeFocused();
+  await expect(page.locator("#jump-latest")).toBeVisible();
+  await page.locator("#jump-latest").focus();
+  await page.locator("#jump-latest").press("Enter");
+  await expect(page.locator("#output-scroll")).toBeFocused();
+  await expect(page.locator("#jump-latest")).toBeHidden();
+  task.progress.requests.push({
+    text: "Newest turn",
+    state: "receiving",
+    tools: [],
+  });
+  await expect(page.locator(".stream-message")).toHaveCount(13);
+  expect(
+    await page
+      .locator("#output-scroll")
+      .evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight),
+  ).toBeLessThan(40);
+});
+
+test("a live tool card opens the trajectory published after completion", async ({
+  page,
+  context,
+}) => {
+  const state = await fixture(context);
+  const task = state.tasks[0];
+  task.status = "running";
+  task.artifacts = [];
+  task.progress = {
+    requests: [
+      {
+        text: "",
+        state: "receiving",
+        tools: [
+          {
+            call_id: "late-evidence",
+            name: "read",
+            arguments: "{}",
+            status: "running",
+          },
+        ],
+      },
+    ],
+  };
+  await context.route("**/artifacts/trajectory", (route) =>
+    route.fulfill({
+      body: "Canonical late-evidence trajectory",
+      contentType: "text/plain",
+    }),
+  );
+  await context.route("**/artifacts/progress", (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  await page.goto("http://127.0.0.1:49991/#fixture-prior");
+  await page.locator(".tool-card summary").click();
+  await expect(
+    page.getByRole("button", { name: "View execution evidence" }),
+  ).toBeHidden();
+  task.status = "completed";
+  task.artifacts = ["trajectory"];
+  task.events = [{ seq: 1, state: "completed" }];
+  task.progress.requests[0].state = "completed";
+  task.progress.requests[0].tools[0].status = "completed";
+  await page.getByRole("button", { name: "View execution evidence" }).click();
+  await expect(page.locator("#artifact-content")).toHaveText(
+    "Canonical late-evidence trajectory",
+  );
+});
+
+test("recovery remains explicit, preserves input, and blocks unsupported resume", async ({
+  page,
+  context,
+}, testInfo) => {
   const state = await fixture(context);
   const parent = {
     ...structuredClone(completed),
@@ -145,6 +408,7 @@ test("recovery remains explicit, preserves input, and blocks unsupported resume"
     "Reconciliation required",
   );
   await expect(page.locator("#task-notice")).toContainText("Outcome unknown");
+  await page.screenshot({ path: testInfo.outputPath("fixture-recovery.png") });
 });
 
 test("delayed resume acknowledgement does not steal selection or composer focus", async ({
@@ -185,7 +449,7 @@ test("delayed resume acknowledgement does not steal selection or composer focus"
 test("approved test failure stays visible beside a false model success claim", async ({
   page,
   context,
-}) => {
+}, testInfo) => {
   const state = await fixture(context);
   const task = {
     ...structuredClone(completed),
@@ -199,6 +463,7 @@ test("approved test failure stays visible beside a false model success claim", a
         proposal: {
           tool: "run_tests",
           arguments: { command: "project_tests" },
+          command: ["registered Python", "-I", "-B", "test_project.py"],
           revisions: {},
         },
       },
@@ -218,6 +483,12 @@ test("approved test failure stays visible beside a false model success claim", a
   await expect(
     page.getByText("All tests passed.", { exact: true }).first(),
   ).toBeVisible();
+  await page
+    .locator("#operations")
+    .evaluate((element) => element.scrollIntoView({ block: "start" }));
+  await page.screenshot({
+    path: testInfo.outputPath("fixture-failed-test.png"),
+  });
 });
 const settings = {
   model: "fixture-model",
@@ -439,6 +710,14 @@ test("conversation drafts, pending input and selection survive refresh and delay
     .toBe("steer");
   const remove = page.getByRole("button", { name: "Remove pending input" });
   await remove.focus();
+  conversations.a.tasks.push({
+    ...structuredClone(completed),
+    progress: { text: "Partial" },
+  });
+  await page.waitForTimeout(650);
+  conversations.a.tasks[0].progress.text = "Another streamed token";
+  await page.waitForTimeout(650);
+  await expect(remove).toBeFocused();
   await remove.press("Enter");
   await expect(page.locator("#conversation-pending")).toContainText("removed");
   expect(state.count()).toBe(0);
@@ -525,6 +804,14 @@ test("context saves preserve newer edits and render memory as text without dispa
   await expect(page.locator("#context-constraints")).toBeFocused();
   expect(await page.evaluate(() => window.unsafe)).toBeUndefined();
   expect(state.count()).toBe(0);
+  await page.locator("#memory-content").fill("Unsaved note draft");
+  await page.reload();
+  await expect(page.locator("#conversation-title")).toHaveText(
+    "Context fixture",
+  );
+  await expect(page.locator("#memory-content")).toHaveValue(
+    "Unsaved note draft",
+  );
 });
 
 test("history, safe artifacts, missing usage, comparison and keyboard focus", async ({

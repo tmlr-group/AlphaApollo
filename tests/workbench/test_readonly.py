@@ -1,8 +1,10 @@
 """Real bounded tools with synthetic files; fake model transport is explicit."""
 
+import csv
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,27 @@ from alphaapollo.common.environment.default import ExecutorToolBridge
 from alphaapollo.common.execution.tools.base import ExecutionContext, ToolError, ToolRequest
 from alphaapollo.common.execution.tools.readonly import ReadOnlyWorkspaceExecutor
 from alphaapollo.workbench.progress import ProgressJournal, progress_view
+
+
+def test_filtered_fixture_has_independent_oracle_and_registered_hashes(tmp_path):
+    prepare = runpy.run_path(
+        str(Path(__file__).resolve().parents[2] / "examples/local_inference/prepare_workspace.py")
+    )["prepare"]
+    destination = tmp_path / "public-fixture"
+    manifest = prepare(destination, filtered_csv=True)
+    root = destination / "workspace"
+    with (root / "measurements.csv").open() as handle:
+        rows = list(csv.DictReader(handle))
+    expected = sum(int(row["value"]) for row in rows if row["group"] == "keep")
+    assert len(rows) == 4 and expected != sum(int(row["value"]) for row in rows)
+    oracle = json.loads((destination / "acceptance.json").read_text())["filtered_calculation"]
+    assert int(oracle["expected"]) == expected
+    assert str(expected) not in oracle["prompt"]
+    assert "forbidden/canary.txt" not in manifest["files"]
+    for name, checksum in manifest["files"].items():
+        assert hashlib.sha256((root / name).read_bytes()).hexdigest() == checksum
+    with pytest.raises(FileExistsError):
+        prepare(destination, filtered_csv=True)
 
 
 @pytest.fixture
