@@ -69,6 +69,47 @@ def test_native_deltas_are_observed_before_generator_finishes():
     assert stream.closed
 
 
+@pytest.mark.parametrize("mode", [None, "read_only_tools", "scoped_tools"])
+def test_scoped_profile_requests_single_tool_without_changing_other_profiles(mode):
+    from dataclasses import replace
+
+    backend, request, stream = run([chunk("done", finish="stop")], [])
+    backend._local_profile = {"mode": mode} if mode else None
+    captured = {}
+
+    def create(**kwargs):
+        captured.update(kwargs)
+        return stream
+
+    backend._client.chat.completions.create = create
+    request = replace(request, tools=({"type": "function", "function": {"name": "read"}},))
+    response = backend._one(request)
+    assert ("parallel_tool_calls" in captured) == (mode == "scoped_tools")
+    if mode == "scoped_tools":
+        assert captured["parallel_tool_calls"] is False
+        assert response.backend_metadata["parallel_tool_calls_requested"] is False
+
+
+def test_stop_closes_partial_stream_and_preserves_unknown_usage():
+    from alphaapollo.common.execution.control import RunControl, StopRequested
+
+    control, events = RunControl(), []
+
+    def chunks():
+        yield chunk("partial")
+        control.cancel()
+        yield chunk("never displayed", finish="stop")
+
+    backend, request, stream = run(chunks(), events)
+    backend._execution_control = control
+    with pytest.raises(StopRequested):
+        backend.generate(request)
+    assert stream.closed
+    assert [e["text"] for e in events if e["kind"] == "text_delta"] == ["partial"]
+    assert events[-1]["kind"] == "generation_failed"
+    assert not any("usage" in e for e in events)
+
+
 def test_complete_tool_fragments_keep_provider_identity_and_missing_usage():
     events = []
 

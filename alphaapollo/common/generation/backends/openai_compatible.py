@@ -96,6 +96,7 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         local_profile: Mapping[str, Any] | None = None,
         stream: bool = False,
         event_observer: Callable[[dict], None] | None = None,
+        execution_control=None,
     ) -> None:
         if type(stream) is not bool or (stream and return_token_ids):
             raise ValueError("stream must be boolean; token-native streaming is unsupported")
@@ -104,6 +105,7 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         if event_observer is not None and not callable(event_observer):
             raise TypeError("event_observer must be callable")
         self._stream, self._event_observer = stream, event_observer
+        self._execution_control = execution_control
         self._stream_timeout = timeout
         self._local_profile = local_profile
         self._local_identity = None
@@ -272,7 +274,8 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             from alphaapollo.common.generation.local import LocalModelMismatch, LocalModelUnknown
 
             if not response.content.strip() and not (
-                self._local_profile.get("mode") == "read_only_tools" and response.tool_calls
+                self._local_profile.get("mode") in {"read_only_tools", "scoped_tools"}
+                and response.tool_calls
             ):
                 raise GenerationError("local model returned no usable text")
             if not response.backend_metadata.get("model"):
@@ -320,6 +323,14 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             if request.tool_choice is not None:
                 kwargs["tool_choice"] = request.tool_choice
         kwargs.update(request.provider_options)
+        if (
+            self._local_profile
+            and self._local_profile.get("mode") == "scoped_tools"
+            and request.tools
+        ):
+            # The selected runtime admits one tool per turn. llama.cpp supports
+            # this request option; parsing/policy still reject multiple calls.
+            kwargs["parallel_tool_calls"] = False
         # ``request.routing_key`` is deliberately NOT sent, and specifically not as
         # the ``X-Request-Id`` header. Measured against vLLM 0.19.1 (qwen3.5-27b,
         # 2026-08-16): the server does adopt that header -- the completion returns as
@@ -347,9 +358,16 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             from ._chat_stream import receive_stream
 
             raw = receive_stream(
-                self._client, kwargs, request, self._event_observer, self._stream_timeout
+                self._client,
+                kwargs,
+                request,
+                self._event_observer,
+                self._stream_timeout,
+                self._execution_control,
             )
         else:
+            if self._execution_control is not None:
+                self._execution_control.check()
             raw = self._client.chat.completions.create(**kwargs)
         choices = getattr(raw, "choices", None)
         if not choices:
@@ -405,6 +423,11 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             backend_metadata={
                 "response_id": getattr(raw, "id", None),
                 "model": getattr(raw, "model", None),
+                **(
+                    {"parallel_tool_calls_requested": False}
+                    if "parallel_tool_calls" in kwargs
+                    else {}
+                ),
                 **({"stream_timing": raw.stream_timing} if self._stream else {}),
             },
             prompt_token_ids=prompt_ids,

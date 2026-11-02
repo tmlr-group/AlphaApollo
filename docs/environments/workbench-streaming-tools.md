@@ -3,7 +3,8 @@
 Task 19 is verified for the existing llama.cpp backend. Task 24A is **partial**:
 real calculation and file reading work, but Qwen2.5-0.5B did not reliably perform
 the requested search → read → cited answer journey. The bundle is not fully
-accepted. Task 24 still requires the separate side-effect work in bundle 2.
+accepted. See [bundle 2 stopping and scoped permissions](mac-stop-permissions.md)
+for Task 20 and Task 24B implementation, validation and remaining live-model gaps.
 
 ## Baseline and audit
 

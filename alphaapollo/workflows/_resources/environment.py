@@ -108,9 +108,10 @@ class _TextOnlyEnvironment:
 class _OwnedEnvironment:
     """Make Runtime-owned Environment cleanup observable and idempotent."""
 
-    def __init__(self, environment: object) -> None:
+    def __init__(self, environment: object, execution_control=None) -> None:
         self._environment = environment
         self._closed = False
+        self._execution_control = execution_control
 
     def tool_specs(self) -> tuple[ToolSpec, ...] | None:
         """Preserve the wrapped Environment's optional, possibly dynamic catalog."""
@@ -150,8 +151,19 @@ class _OwnedEnvironment:
             return
         self._closed = True
         close = getattr(self._environment, "close", None)
-        if callable(close):
-            close()
+        try:
+            if callable(close):
+                close()
+        except Exception:
+            if self._execution_control is not None:
+                self._execution_control.cleanup_errors.append("Environment close failed.")
+            raise
+        finally:
+            if self._execution_control is not None:
+                session = getattr(self._environment, "_session", None)
+                self._execution_control.cleanup_errors.extend(
+                    getattr(session, "cleanup_errors", ())
+                )
 
 
 def _provider_response_action(response: object) -> dict[str, Any]:
@@ -233,17 +245,22 @@ def _validate_continuation_messages(value: object) -> tuple[Mapping[str, Any], .
 
 
 def _validate_environment_resource(resource: ResourceConfig) -> None:
-    if resource.type == "local_readonly":
+    if resource.type in {"local_readonly", "local_scoped"}:
         from alphaapollo.common.execution.tools.readonly import validate_workspace
 
         options = _closed_options(
             resource.options,
-            allowed={"workspace_root", "files", "max_tool_calls"},
+            allowed={"workspace_root", "files", "max_tool_calls"}
+            | ({"edit_file", "test_file"} if resource.type == "local_scoped" else set()),
             required={"workspace_root", "files"},
             where="environment.options",
         )
         try:
             validate_workspace(options["workspace_root"], options["files"])
+            if resource.type == "local_scoped":
+                from alphaapollo.common.execution.tools.scoped import validate_scoped
+
+                validate_scoped(options)
             count = options.get("max_tool_calls", 3)
             if type(count) is not int or not 1 <= count <= 3:
                 raise ValueError("local_readonly max_tool_calls must be 1–3")
@@ -348,16 +365,31 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         )
 
 
-def _build_environment(environment_type: str, options: Mapping[str, Any], task: object) -> object:
+def _build_environment(
+    environment_type: str, options: Mapping[str, Any], task: object, *, execution_control=None
+) -> object:
     if environment_type == "none":
         raise ConfigError(
             "environment.type 'none' was selected, but a runtime asked for an Environment"
         )
-    if environment_type == "local_readonly":
+    if environment_type in {"local_readonly", "local_scoped"}:
         from alphaapollo.common.environment.default import DefaultEnvironment, ExecutorToolBridge
         from alphaapollo.common.execution.tools.readonly import ReadOnlyWorkspaceExecutor
 
-        executor = ReadOnlyWorkspaceExecutor(options["workspace_root"], options["files"])
+        if environment_type == "local_scoped":
+            from alphaapollo.common.execution.tools.scoped import ScopedWorkspaceExecutor
+
+            executor = ScopedWorkspaceExecutor(
+                options["workspace_root"],
+                options["files"],
+                options["edit_file"],
+                options["test_file"],
+                execution_control,
+            )
+        else:
+            executor = ReadOnlyWorkspaceExecutor(
+                options["workspace_root"], options["files"], execution_control
+            )
         return DefaultEnvironment(
             tool_bridge=ExecutorToolBridge(
                 executor,

@@ -998,6 +998,7 @@ def _build_runtime(
     verifier_formats: Mapping[str, str],
     tools: Sequence[Mapping[str, Any]],
     event_observer=None,
+    execution_control=None,
 ) -> tuple[object, object | None]:
     options = _thaw_json(resolved.options)
     if resolved.resource.type == "external":
@@ -1013,6 +1014,7 @@ def _build_runtime(
         resolved.backend,
         verifier_formats=verifier_formats,
         **({"event_observer": event_observer} if event_observer else {}),
+        **({"execution_control": execution_control} if execution_control else {}),
     )
     sampling = options["sampling"]
     try:
@@ -1030,6 +1032,7 @@ def _build_runtime(
             provider_options=sampling["provider_options"],
             image_history_messages=options["image_history_messages"],
             **({"event_observer": event_observer} if event_observer else {}),
+            **({"execution_control": execution_control} if execution_control else {}),
         )
     except BaseException:
         lifecycle_resources._shutdown_resources((backend,))
@@ -1070,7 +1073,11 @@ def _build_external_runtime(
 
 
 def _build_backend(
-    value: object, *, verifier_formats: Mapping[str, str], event_observer=None
+    value: object,
+    *,
+    verifier_formats: Mapping[str, str],
+    event_observer=None,
+    execution_control=None,
 ) -> object:
     spec = (
         value
@@ -1109,6 +1116,7 @@ def _build_backend(
             **({"local_profile": options["local_profile"]} if "local_profile" in options else {}),
             **({"stream": options["stream"]} if "stream" in options else {}),
             **({"event_observer": event_observer} if event_observer else {}),
+            **({"execution_control": execution_control} if execution_control else {}),
         )
     )
 

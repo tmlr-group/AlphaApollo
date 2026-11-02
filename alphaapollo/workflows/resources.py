@@ -315,7 +315,9 @@ def validate_composition_config(config: RunConfig) -> None:
     _validate_composition_config(config)
 
 
-def compose_resources(config: RunConfig, *, event_observer=None) -> ExecutionResources:
+def compose_resources(
+    config: RunConfig, *, event_observer=None, execution_control=None
+) -> ExecutionResources:
     """Resolve one validated config into owned Runtime and Verifier registries."""
 
     if config.execution.mode != "workflow":
@@ -327,7 +329,7 @@ def compose_resources(config: RunConfig, *, event_observer=None) -> ExecutionRes
     )
     owned: list[object] = []
     try:
-        environment_factory = _environment_factory(config.environment)
+        environment_factory = _environment_factory(config.environment, execution_control)
         needed_runtime_keys = runtime_resources._needed_runtime_keys(config, verifier_specs)
         runtimes: dict[str, object] = {}
         verifier_formats = verifier_resources._fake_verifier_formats(verifier_specs)
@@ -340,6 +342,7 @@ def compose_resources(config: RunConfig, *, event_observer=None) -> ExecutionRes
                 verifier_formats=verifier_formats.get(name, {}),
                 tools=_runtime_tool_schemas(config, verifier_specs, name),
                 **({"event_observer": event_observer} if event_observer else {}),
+                **({"execution_control": execution_control} if execution_control else {}),
             )
             owned.extend((backend, runtime))
             runtimes[name] = runtime
@@ -371,6 +374,7 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         "text_only",
         "none",
         "local_readonly",
+        "local_scoped",
     }:
         raise ConfigError(
             "environment.type must be 'appworld', 'circle_packing', 'default', "
@@ -380,14 +384,19 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
     environment_resources._validate_environment_resource(resource)
 
 
-def _environment_factory(resource: ResourceConfig) -> Any:
+def _environment_factory(resource: ResourceConfig, execution_control=None) -> Any:
     options = _thaw_json(resource.options)
 
     def create(task: object) -> environment_resources._OwnedEnvironment:
-        environment = environment_resources._build_environment(resource.type, options, task)
+        environment = environment_resources._build_environment(
+            resource.type,
+            options,
+            task,
+            **({"execution_control": execution_control} if execution_control else {}),
+        )
         if resource.type == "circle_packing":
             environment = math_resources.adapt_environment(environment, task)
-        return environment_resources._OwnedEnvironment(environment)
+        return environment_resources._OwnedEnvironment(environment, execution_control)
 
     return create
 
@@ -404,7 +413,11 @@ def _runtime_tool_schemas(
 
     common_specs = (*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS)
 
-    if config.environment.type == "local_readonly":
+    if config.environment.type == "local_scoped":
+        from alphaapollo.common.execution.tools.scoped import SCOPED_SPECS
+
+        catalog = ToolCatalog(SCOPED_SPECS)
+    elif config.environment.type == "local_readonly":
         from alphaapollo.common.execution.tools.readonly import READ_ONLY_SPECS
 
         catalog = ToolCatalog(READ_ONLY_SPECS)
