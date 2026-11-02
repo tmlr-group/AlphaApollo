@@ -11,6 +11,9 @@ from types import SimpleNamespace
 from alphaapollo.workflows._resources.environment import _generation_response_message
 from alphaapollo.workflows.config import config_digest, parse_run_config
 
+from .context import DEFAULTS, settings, snapshot
+from .notes import ProjectNotes
+from .projection import context_projection
 from .recovery import binding, digest, supports_boundary
 from .service import ACTIVE, ID, RequestError, now
 from .storage import atomic_json, read_json, read_records
@@ -91,6 +94,14 @@ class Conversations:
         self.service = service
         self.root = service.state / ".conversations"
         self.root.mkdir(mode=0o700, exist_ok=True)
+        self.notes = ProjectNotes(service.state)
+
+    def context_settings(self, record):
+        recipe = self.profile(record)
+        maximum = recipe["runtimes"]["solver"]["options"]["backend"]["options"]["local_profile"][
+            "context_tokens"
+        ]
+        return settings(record.get("context", {**DEFAULTS, "budget_tokens": maximum}), maximum)
 
     def read(self, identity):
         if not isinstance(identity, str) or not ID.fullmatch(identity):
@@ -169,6 +180,25 @@ class Conversations:
             "Shared registered workspace; no filesystem snapshot. "
             "Files and permissions revalidated on Apply."
         )
+        value["context"] = self.context_settings(record)
+        try:
+            value["project_notes"] = self.notes.selected(
+                record["project_id"], list(self.notes.read(record["project_id"]))
+            )
+            value["memory_error"] = None
+        except (ValueError, OSError) as exc:
+            value["project_notes"] = []
+            value["memory_error"] = str(exc)
+        value["context_report"] = None
+        if ids and (self.service.state / ids[-1] / "context.json").exists():
+            try:
+                value["context_report"] = context_projection(
+                    read_json(self.service.state / ids[-1], "context.json")
+                )
+            except (OSError, ValueError):
+                value["memory_error"] = (
+                    "Context report unavailable; inspect the preserved task evidence."
+                )
         return value
 
     def inventory(self):
@@ -234,6 +264,34 @@ class Conversations:
             if action == "rename" and set(body) == {"title"}:
                 self.title(body["title"])
                 record["title"] = body["title"]
+            elif action in {"context", "save-memory", "remove-memory"}:
+                try:
+                    if action == "context":
+                        candidate = {**record, "context": body}
+                        configured = self.context_settings(candidate)
+                        if not configured["enabled"] and any(
+                            self.service.jobs[t].get("ancestry", {}).get("context")
+                            for t in self.tasks(record)
+                        ):
+                            raise ValueError(
+                                "This history contains bounded context. Start a new conversation "
+                                "to turn it off without reusing injected notes."
+                            )
+                        self.notes.selected(record["project_id"], configured["memory_ids"])
+                        record["context"] = configured
+                    elif action == "save-memory" and set(body) == {"content"}:
+                        self.notes.save(record["project_id"], record["id"], body["content"])
+                    elif action == "remove-memory" and set(body) == {"id"}:
+                        self.notes.remove(record["project_id"], body["id"])
+                        configured = self.context_settings(record)
+                        configured["memory_ids"] = [
+                            k for k in configured["memory_ids"] if k != body["id"]
+                        ]
+                        record["context"] = configured
+                    else:
+                        raise ValueError("Unsupported memory fields")
+                except (ValueError, OSError) as exc:
+                    raise RequestError("context_invalid", str(exc), 409) from exc
             elif action == "branch" and set(body) == {"id", "task_id", "title"}:
                 return self.branch(record, body)
             elif action == "input" and set(body) == {"id", "prompt", "mode", "head"}:
@@ -361,6 +419,11 @@ class Conversations:
         )
         try:
             messages = completed_history(self.service.state / source)["messages"] if source else []
+            if self.context_settings(record)["enabled"]:
+                raise ValueError(
+                    "For bounded context, Stop explicitly, then branch from the last "
+                    "completed answer or start a new conversation."
+                )
             bound_history(messages, combined)
         except (ValueError, OSError) as exc:
             raise RequestError("input_limit", str(exc), 409) from exc
@@ -405,6 +468,7 @@ class Conversations:
             parent=parent,
             ancestors=ids[: ids.index(body["task_id"]) + 1],
             inputs=[],
+            context=copy.deepcopy(self.context_settings(record)),
         )
         self.save(child)
         return self.view(child)
@@ -463,7 +527,8 @@ class Conversations:
                     if item.get("source") is not None and item["source"] != source:
                         raise ValueError("Applied history boundary changed; reuse refused.")
                     validate_history(self.service.state, source, self.profile(record))
-                    bound_history(history["messages"], prompt)
+                    if not self.context_settings(record)["enabled"]:
+                        bound_history(history["messages"], prompt)
                 except (ValueError, OSError) as exc:
                     raise RequestError("history_refused", str(exc), 409) from exc
         try:
@@ -483,6 +548,13 @@ class Conversations:
             if item["mode"] == "answer"
             else None,
         }
+        configured = self.context_settings(record)
+        if configured["enabled"]:
+            try:
+                notes = self.notes.selected(record["project_id"], configured["memory_ids"])
+                ancestry["context"] = snapshot(self.service.state, ids, configured, notes)
+            except (ValueError, OSError) as exc:
+                raise RequestError("context_invalid", str(exc), 409) from exc
         item["source"] = source
         self.save(record)
         # submit persists this ancestry before spawn. A lost acknowledgement is

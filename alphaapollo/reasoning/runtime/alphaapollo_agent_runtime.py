@@ -535,7 +535,11 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 slots[0].messages = [dict(m) for m in (*prefix, initial_messages[-1])]
                 history_answer_only = self._execution_control.history_answer_only()
             else:
-                history_answer_only = False
+                history_answer_only = (
+                    self._execution_control.history_answer_only()
+                    if self._execution_control is not None
+                    else False
+                )
             if answer_only:
                 if len(slots) != 1 or self._max_turns < 2:
                     raise ValueError(
@@ -557,6 +561,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                     self._request_for(slot, answer_only=answer_only) for slot in active_slots
                 ]
                 _validate_generation_requests(requests)
+                if self._execution_control is not None:
+                    self._execution_control.check()
                 started = time.perf_counter()
                 responses = list(self._generation.generate_batch(requests))
                 self._observe(
@@ -801,6 +807,18 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         if effective_seed is not None:
             provider_options["seed"] = effective_seed
         messages = _window_image_history(slot.message_snapshot(), self._image_history_messages)
+        if self._execution_control is not None:
+            prepared = self._execution_control.prepare_messages(
+                messages,
+                granted_schemas,
+                self._sampling,
+                model=task_model,
+                tool_choice=self._tool_choice if granted_schemas else None,
+                provider_options=provider_options,
+            )
+            if prepared is not messages:
+                messages = prepared
+                slot.messages = [dict(message) for message in messages]
         return GenerationRequest(
             request_id=f"{slot.task.task_id}:{turn_index}",
             model=task_model,

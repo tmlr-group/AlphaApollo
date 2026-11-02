@@ -26,6 +26,7 @@ if (
     "resume-retained",
     "conversations",
     "conversations-retained",
+    "context",
   ].includes(mode)
 )
   throw new Error("Unknown acceptance mode");
@@ -36,7 +37,11 @@ const controlMode = mode.startsWith("control");
 const resumeMode = mode.startsWith("resume-");
 const conversationMode = mode.startsWith("conversations");
 const plan =
-  toolMode || controlMode || resumeMode || conversationMode
+  toolMode ||
+  controlMode ||
+  resumeMode ||
+  conversationMode ||
+  mode === "context"
     ? JSON.parse(await readFile(planFile, "utf8"))
     : null;
 async function fixtureSnapshot() {
@@ -616,6 +621,199 @@ async function conversationJourney() {
   if (!report.passed) throw new Error("Browser errors; evidence preserved");
 }
 
+async function contextJourney() {
+  const get = () =>
+    page.evaluate(async () => {
+      const id = localStorage.getItem("alpha-conversation");
+      return (await (await fetch(`/api/v1/conversations/${id}`)).json())
+        .conversation;
+    });
+  async function create(name) {
+    await page.locator("#new-task").click();
+    await page.locator("#profile").selectOption(plan.profile_id);
+    await page.locator("#conversation-name").fill(name);
+    await page.locator("#create-conversation").click();
+    await expect(page.locator("#conversation-title")).toHaveText(name);
+    if ((await page.locator("#context-panel").getAttribute("open")) === null) {
+      await page.locator("#context-panel > summary").click();
+    }
+    await configure(2048);
+  }
+  async function configure(budget, constraints = "") {
+    await page.locator("#context-enabled").check();
+    await page.locator("#context-budget").fill(String(budget));
+    await page.locator("#context-constraints").fill(constraints);
+    await page.locator("#save-context").click();
+    await expect
+      .poll(async () => (await get()).context)
+      .toMatchObject({ enabled: true, budget_tokens: budget, constraints });
+    await expect(page.locator("#context-settings-note")).not.toContainText(
+      "Unsaved",
+    );
+  }
+  async function send(prompt, expected, inputMode = "answer") {
+    const before = (await get()).tasks.length;
+    await page.locator("#prompt").fill(prompt);
+    await page.locator("#input-mode").selectOption(inputMode);
+    await page.locator("#submit").click();
+    const apply = page.getByRole("button", {
+      name: "Apply pending input",
+      exact: true,
+    });
+    await expect(apply).toBeEnabled();
+    await apply.focus();
+    await apply.press("Enter");
+    await expect.poll(async () => (await get()).tasks.length).toBe(before + 1);
+    const accepted = (await get()).tasks.at(-1).id;
+    await expect(page.locator("#task-id")).toHaveText(accepted);
+    await expect(page.locator("#task-status")).toHaveText(
+      /completed|failed|interrupted/,
+      { timeout: 90000 },
+    );
+    const data = await get();
+    const task = data.tasks.at(-1);
+    report.tasks.push(task);
+    report.scenarios.push({
+      prompt,
+      context: data.context_report,
+      status: task.status,
+    });
+    expect(task.status).toBe("completed");
+    expect(task.evidence.outputs.map((o) => o.text).join("\n")).toContain(
+      expected,
+    );
+    return data;
+  }
+  const constraints = "Reply in English. Cite file paths.";
+  if (plan.csv) {
+    await create("CSV analysis fixture");
+    await send(
+      "Use read once on measurements.csv with offset 0. Quote its contents.",
+      plan.csv.first_value,
+      "followup",
+    );
+    const answer = await send(
+      "Use calculate to add the two values in the earlier measurements.csv read. Report the sum and its file path.",
+      plan.csv.sum,
+      "followup",
+    );
+    const calls = answer.tasks.flatMap((task) =>
+      task.evidence.trajectory.flatMap((turn) => turn.tools),
+    );
+    expect(
+      calls.some(
+        (call) =>
+          call.name === "read" && call.result?.stdout.includes("sample,value"),
+      ),
+    ).toBe(true);
+    expect(
+      calls.some(
+        (call) =>
+          call.name === "calculate" && call.result?.stdout === plan.csv.sum,
+      ),
+    ).toBe(true);
+    await page.screenshot({
+      path: join(destination, "csv-desktop.png"),
+      fullPage: true,
+    });
+    report.passed = errors.length === 0;
+    return;
+  }
+  if (plan.source_conversation) {
+    await page
+      .locator("#conversation-select")
+      .selectOption(plan.source_conversation);
+    await expect(page.locator("#conversation-title")).toHaveText(
+      plan.source_title || "Context research fixture",
+    );
+    await page.locator("#branch-boundary").selectOption(plan.source_task);
+    await page.locator("#conversation-name").fill("Recovered context");
+    await page.locator("#branch-conversation").click();
+    await expect(page.locator("#conversation-title")).toHaveText(
+      "Recovered context branch",
+    );
+    await page.locator("#context-panel > summary").click();
+  } else {
+    await create("Context research fixture");
+    await send(plan.prompt, plan.expected, "followup");
+  }
+  await configure(2048, constraints);
+  if (!plan.compaction_only)
+    await send(
+      "Without using tools, write Result: followed by the release token from the earlier read and its file path.",
+      plan.expected,
+    );
+  await configure(plan.stress_budget, constraints);
+  const compacted = await send(
+    "Give the exact release token and source path shown in the extracted history. Do not use tools.",
+    plan.expected,
+  );
+  expect(compacted.context_report.summary).toContain(plan.expected);
+  expect(compacted.context_report.requests[0].compacted).toBe(true);
+  expect(compacted.tasks.at(-1).evidence.outputs[0].text).toContain(
+    "notes/aster.txt",
+  );
+  await page.screenshot({
+    path: join(destination, "context-desktop.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await page.locator("#context-panel").scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: join(destination, "context-laptop.png"),
+    fullPage: false,
+  });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  if (plan.context_only) {
+    report.passed = errors.length === 0;
+    return;
+  }
+  await create("Approved memory fixture");
+  await page.locator("#memory-content").fill(plan.memory);
+  await page.locator("#save-memory").click();
+  await expect(page.locator("#project-notes")).toContainText(plan.memory);
+  await page.locator("#project-notes input").check();
+  await page.locator("#save-context").click();
+  await expect
+    .poll(async () => (await get()).context.memory_ids.length)
+    .toBe(1);
+  const included = await send(
+    "What is the approved project codename? Reply with the codename only. Do not use tools.",
+    plan.codename,
+    "followup",
+  );
+  expect(included.context_report.memory).toHaveLength(1);
+  await page.locator("#project-notes input").uncheck();
+  await page.locator("#save-context").click();
+  await expect
+    .poll(async () => (await get()).context.memory_ids.length)
+    .toBe(0);
+  const excluded = await send("Reply READY only.", "READY");
+  expect(excluded.context_report.memory).toHaveLength(0);
+  await page
+    .getByRole("button", { name: "Remove project note", exact: true })
+    .click();
+  await expect(page.locator("#project-notes input")).toHaveCount(0);
+  await create("After removal fixture");
+  const removed = await send(
+    "Reply READY only. Do not use tools.",
+    "READY",
+    "followup",
+  );
+  expect(removed.context_report.memory).toHaveLength(0);
+  await page.screenshot({
+    path: join(destination, "memory-removed-desktop.png"),
+    fullPage: true,
+  });
+  report.passed = errors.length === 0;
+  if (!report.passed) throw new Error("Context journey console errors");
+}
+
 try {
   await page.goto(url);
   await expect(page.locator("#connection")).toContainText("Connected");
@@ -710,7 +908,8 @@ try {
           !task.evidence.trajectory[0].tools.length));
     if (!report.passed)
       throw new Error("Recovery journey failed; evidence retained");
-  } else await ordinaryJourney();
+  } else if (mode === "context") await contextJourney();
+  else await ordinaryJourney();
 } catch (error) {
   report.failure = String(error);
   throw error;

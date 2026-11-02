@@ -28,6 +28,11 @@ class RunControl(CancellationToken):
         """Explicitly restrict a history answer to one generation and no tools."""
         return False
 
+    def prepare_messages(self, messages, tools, sampling, **options):
+        """Optional bounded context assembly before request identity is computed."""
+        self.check()
+        return messages
+
     def commit_turn(self, turn, messages):
         """Optional durable boundary. Failure must prevent another dispatch."""
 

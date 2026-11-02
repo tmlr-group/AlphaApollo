@@ -29,6 +29,13 @@ class TaskControl(RunControl):
         self.resume = None
         self.history = None
         self.answer_from_history = False
+        self.context = None
+
+    def prepare_messages(self, messages, tools, sampling, **options):
+        self.check()
+        return (
+            self.context.prepare(messages, tools, sampling, **options) if self.context else messages
+        )
 
     def history_messages(self):
         return self.history

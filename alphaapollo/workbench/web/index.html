@@ -109,6 +109,56 @@
           <h2 id="conversation-title"></h2>
           <p id="conversation-ancestry" class="fine"></p>
           <p id="conversation-workspace" class="fine"></p>
+          <details id="context-panel">
+            <summary>Context and project memory · optional</summary>
+            <p class="fine">
+              Settings affect future Apply actions. Accepted requests keep a
+              frozen snapshot. Original history remains available below.
+            </p>
+            <label
+              ><input id="context-enabled" type="checkbox" /> Enable bounded
+              context</label
+            >
+            <label for="context-budget"
+              >Context budget (input + output + 32-token margin)</label
+            >
+            <input
+              id="context-budget"
+              type="number"
+              min="512"
+              max="2048"
+              value="2048"
+            />
+            <label for="context-constraints"
+              >Explicit constraints for this branch</label
+            >
+            <textarea
+              id="context-constraints"
+              maxlength="600"
+              rows="3"
+            ></textarea>
+            <button id="save-context">Save context settings</button>
+            <p id="context-settings-note" class="fine"></p>
+            <h3>Approved project notes</h3>
+            <p class="fine">
+              Notes are claims, never tool permission. Inclusion is opt-in per
+              branch. Remove prevents future retrieval; historical answers may
+              still quote a removed note.
+            </p>
+            <label for="memory-content"
+              >Note to approve and save (up to 600 characters)</label
+            >
+            <textarea id="memory-content" maxlength="600" rows="2"></textarea>
+            <button id="save-memory">Approve and save project note</button>
+            <div id="project-notes"></div>
+            <p id="memory-error" role="alert"></p>
+            <h3>Latest request context</h3>
+            <p id="context-status" role="status"></p>
+            <details>
+              <summary>Summary, sources and included memory</summary>
+              <pre id="context-report"></pre>
+            </details>
+          </details>
           <button id="rename-conversation">
             Rename using conversation name
           </button>

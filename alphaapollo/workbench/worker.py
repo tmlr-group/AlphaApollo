@@ -61,12 +61,18 @@ def main():
 
             if conversation["binding"] != binding(request["recipe"], ""):
                 raise ValueError("Conversation identity changed after admission")
-            if conversation["source"]:
+            if conversation.get("context"):
+                from .context import ContextGuard, validate_snapshot
+
+                validate_snapshot(folder.parent, conversation["context"])
+                control.context = ContextGuard(folder, conversation["context"], backend)
+            elif conversation["source"]:
                 control.history = validate_history(
                     folder.parent, conversation["source"], request["recipe"]
                 )
             control.answer_from_history = conversation["mode"] == "answer"
-            bound_history(control.history or [], request["prompt"])
+            if not control.context:
+                bound_history(control.history or [], request["prompt"])
         profile["dispatch_deadline"] = deadline
         control.check()
         run_workflow(
@@ -85,7 +91,7 @@ def main():
                     if request.get("continuation")
                     else {
                         "workbench_conversation": {
-                            k: v for k, v in conversation.items() if k != "binding"
+                            k: v for k, v in conversation.items() if k not in {"binding", "context"}
                         }
                     }
                     if conversation
