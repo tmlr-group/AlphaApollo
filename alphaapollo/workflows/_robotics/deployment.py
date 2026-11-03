@@ -54,6 +54,8 @@ _MANAGED_OPENPI_SERVER = _OPENPI_SERVICE_ROOT / "openpi_policy_server.py"
 
 def _openpi_adapter_for_benchmark(
     benchmark: str,
+    *,
+    source_revision: str | None = None,
 ) -> tuple[OpenPIAdapterIdentity, OpenPIAdapterFactory]:
     """The pinned OpenPI adapter (identity, class) a benchmark evaluates with."""
 
@@ -65,6 +67,19 @@ def _openpi_adapter_for_benchmark(
         RoboCasaOpenPIAdapter,
         VLABenchOpenPIAdapter,
     )
+
+    if benchmark == "robocasa" and source_revision is not None:
+        from functools import partial
+
+        from alphaapollo.common.generation.vla.adapters.robocasa_openpi import (
+            robocasa_openpi_identity,
+        )
+
+        try:
+            identity = robocasa_openpi_identity(source_revision)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+        return identity, partial(RoboCasaOpenPIAdapter, source_revision=source_revision)
 
     selected = {
         "libero": (LIBERO_OPENPI_ADAPTER_IDENTITY, LiberoOpenPIAdapter),

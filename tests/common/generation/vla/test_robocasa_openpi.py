@@ -566,3 +566,31 @@ def test_adapter_rejects_tampered_or_mismatched_artifacts(
             RoboCasaOpenPIAdapter(policy=_FakePolicy(), load_artifact=lambda ref: wrong_content),
             _observation(store),
         )
+
+
+def test_issue613_adapter_preserves_inputs_actions_and_records_selected_pin(
+    tmp_path, image_tools_stub
+):
+    from alphaapollo.common.generation.vla.adapters.robocasa_openpi import ISSUE613_OPENPI_REVISION
+
+    store = ArtifactStore(tmp_path)
+    policy = _FakePolicy()
+    for identity in (
+        policy.provenance["expected"],
+        policy.provenance["server_reported"]["alphaapollo"],
+    ):
+        identity["openpi_source_revision"] = ISSUE613_OPENPI_REVISION
+    # An old/default adapter must not silently accept the alternate server.
+    with pytest.raises(RoboCasaOpenPICompatibilityError):
+        _adapter(policy, store)
+    adapter = RoboCasaOpenPIAdapter(
+        policy=policy, load_artifact=store.get, source_revision=ISSUE613_OPENPI_REVISION
+    )
+    result = _infer(adapter, _observation(store))
+    assert policy.inputs[0]["observation/state"].shape == (16,)
+    assert policy.inputs[0]["observation/image"].shape == (224, 224, 3)
+    assert len(result.actions) == 50
+    assert all(len(action.arguments["values"]) == 12 for action in result.actions)
+    identity = result.metadata["adapter"]
+    assert identity["openpi_source_revision"] == ISSUE613_OPENPI_REVISION
+    assert ISSUE613_OPENPI_REVISION in identity["image_transform_revision"]

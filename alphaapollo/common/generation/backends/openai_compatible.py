@@ -86,6 +86,7 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         max_retries: int = 3,
         timeout: float = 300.0,
         max_concurrency: int = 1,
+        context_limit: int | None = None,
         client_factory: Callable[..., Any] | None = None,
         return_token_ids: bool = False,
         tokenizer_id: str | None = None,
@@ -98,6 +99,8 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         event_observer: Callable[[dict], None] | None = None,
         execution_control=None,
     ) -> None:
+        if context_limit is not None and (type(context_limit) is not int or context_limit < 1):
+            raise ValueError("context_limit must be a positive integer when provided")
         if type(stream) is not bool or (stream and return_token_ids):
             raise ValueError("stream must be boolean; token-native streaming is unsupported")
         if stream and max_retries != 0:
@@ -183,6 +186,8 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         self._chat_template_fingerprint = chat_template_fingerprint
         self._actor = actor
         self._max_concurrency = max_concurrency
+        self._context_limit = context_limit
+        self._tokenize_url = base_url.rstrip("/").removesuffix("/v1") + "/tokenize"
         self._run_identity = {
             "backend": f"{type(self).__module__}.{type(self).__qualname__}",
             "client": f"{type(self._client).__module__}.{type(self._client).__qualname__}",
@@ -195,6 +200,7 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             "tokenizer_fingerprint": tokenizer_fingerprint,
             "chat_template_fingerprint": chat_template_fingerprint,
             "actor": actor,
+            **({"context_limit": context_limit} if context_limit is not None else {}),
         }
         if self._local_identity is not None:
             self._run_identity["local_profile"] = self._local_identity["declared"]
@@ -355,6 +361,7 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             extra_body["return_token_ids"] = True
             kwargs["extra_body"] = extra_body
 
+        budget = self._fit_context(kwargs) if self._context_limit is not None else {}
         if self._stream:
             from ._chat_stream import receive_stream
 
@@ -370,6 +377,13 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             if self._execution_control is not None:
                 self._execution_control.check()
             raw = self._client.chat.completions.create(**kwargs)
+        if budget:
+            usage = _object_mapping(getattr(raw, "usage", None))
+            if usage.get("prompt_tokens") != budget["prompt_tokens"]:
+                raise GenerationError(
+                    f"tokenize count {budget['prompt_tokens']} disagrees with completion "
+                    f"prompt usage {usage.get('prompt_tokens')}"
+                )
         choices = getattr(raw, "choices", None)
         if not choices:
             raise GenerationError(f"request {request.request_id!r}: response contained no choices")
@@ -424,6 +438,7 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             backend_metadata={
                 "response_id": getattr(raw, "id", None),
                 "model": getattr(raw, "model", None),
+                **({"context_budget": budget} if budget else {}),
                 **(
                     {"parallel_tool_calls_requested": False}
                     if "parallel_tool_calls" in kwargs
@@ -436,6 +451,65 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             response_logprobs=logprobs,
             provenance=provenance,
         )
+
+    def _fit_context(self, kwargs: dict[str, Any]) -> dict[str, int]:
+        """Count the complete multimodal prompt on vLLM; never trim history.
+
+        Opt-in endpoints must serve /tokenize with the same model, processor and
+        template as chat completions. Unsupported counting fails before generation.
+        """
+        body = {key: value for key, value in kwargs.items() if key != "extra_body"}
+        extra = kwargs.get("extra_body") or {}
+        if set(body) & set(extra):
+            raise GenerationError("context budgeting forbids extra_body request overrides")
+        body.update(extra)
+        if any(key in body for key in ("truncate_prompt_tokens", "max_completion_tokens")):
+            raise GenerationError("context budgeting forbids truncation or a second output limit")
+        if body.get("tool_choice") not in (None, "auto"):
+            raise GenerationError("context budgeting supports only automatic tool choice")
+        render_keys = {
+            "model",
+            "messages",
+            "tools",
+            "chat_template",
+            "chat_template_kwargs",
+            "add_generation_prompt",
+            "continue_final_message",
+            "add_special_tokens",
+            "media_io_kwargs",
+            "mm_processor_kwargs",
+        }
+        payload = {key: value for key, value in body.items() if key in render_keys}
+        # Chat completion aliases legacy reasoning_content before rendering;
+        # /tokenize skips that normalization. Keep the same reasoning history
+        # visible to both routes without modifying the completion messages.
+        payload["messages"] = [dict(message) for message in body["messages"]]
+        for message in payload["messages"]:
+            if message.get("role") == "assistant" and message.get("reasoning") is None:
+                if message.get("reasoning_content") is not None:
+                    message["reasoning"] = message["reasoning_content"]
+        template = dict(payload.get("chat_template_kwargs") or {})
+        # Chat completion injects these into the template; /tokenize does not.
+        template.update(
+            documents=body.get("documents"), reasoning_effort=body.get("reasoning_effort")
+        )
+        payload["chat_template_kwargs"] = template
+        counted = self._client.post(self._tokenize_url, cast_to=dict[str, Any], body=payload)
+        count = counted.get("count")
+        server_limit = counted.get("max_model_len")
+        if type(count) is not int or count < 1:
+            raise GenerationError("tokenize must return a positive prompt token count")
+        if type(server_limit) is not int or server_limit < self._context_limit:
+            raise GenerationError("tokenize server context is smaller than context_limit")
+        remaining = self._context_limit - count
+        if remaining < 1:
+            raise GenerationError("prompt exhausts context_limit; history was not truncated")
+        kwargs["max_tokens"] = min(kwargs["max_tokens"], remaining)
+        return {
+            "context_limit": self._context_limit,
+            "prompt_tokens": count,
+            "max_tokens": kwargs["max_tokens"],
+        }
 
 
 def _tool_calls_of(message: Any, request_id: str) -> tuple[ToolCall, ...]:

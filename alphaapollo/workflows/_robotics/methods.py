@@ -152,6 +152,12 @@ def _resolve_agent_capabilities(
     benchmark = config.evaluation_profile.benchmark
     if {"control_body", "navigate_to"}.intersection(granted) and benchmark != "robocasa":
         raise ConfigError("control_body and navigate_to require the RoboCasa mobile-body backend")
+    if "back_project" in granted:
+        backend = config.environment.options.get("backend", {})
+        if not backend.get("options", {}).get("enable_depth", False):
+            raise ConfigError(
+                "back_project requires environment.options.backend.options.enable_depth"
+            )
     if config.deployment is None and config.policy is None:
         if "vla_act" in granted:
             raise ConfigError("granting vla_act requires deployment or policy")
@@ -379,11 +385,31 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             )
         return spec
     sampling = runtime_options.get("sampling", {})
-    if isinstance(sampling, Mapping) and sampling.get("provider_options"):
-        raise ConfigError(
-            "robotics Agent runtime sampling.provider_options must be empty so the resolved "
-            "method identity cannot omit provider-specific result-affecting fields"
+    provider_options = sampling.get("provider_options", {})
+    if provider_options:
+        # Only non-secret, persisted reasoning controls are supported here.
+        controls = _closed_options(
+            provider_options,
+            allowed={"reasoning_effort", "extra_body"},
+            required=set(),
+            where="robotics sampling.provider_options",
         )
+        if controls.get("reasoning_effort") not in {None, "low", "medium", "high", "xhigh"}:
+            raise ConfigError("robotics reasoning_effort is invalid")
+        extra = _closed_options(
+            controls.get("extra_body", {}),
+            allowed={"chat_template_kwargs"},
+            required=set(),
+            where="robotics sampling.provider_options.extra_body",
+        )
+        template = _closed_options(
+            extra.get("chat_template_kwargs", {}),
+            allowed={"enable_thinking"},
+            required=set(),
+            where="robotics sampling.provider_options.extra_body.chat_template_kwargs",
+        )
+        if "enable_thinking" in template and type(template["enable_thinking"]) is not bool:
+            raise ConfigError("enable_thinking must be a boolean")
 
     return spec
 
@@ -678,6 +704,11 @@ def _agent_method_identity(
                     "max_retries": generation_options["max_retries"],
                     "timeout": generation_options["timeout"],
                     "return_token_ids": generation_options["return_token_ids"],
+                    **(
+                        {"context_limit": generation_options["context_limit"]}
+                        if generation_options.get("context_limit") is not None
+                        else {}
+                    ),
                 },
             }
         elif generation_backend.type == "codex_subscription":
@@ -719,6 +750,11 @@ def _agent_method_identity(
             "top_p": sampling["top_p"],
             "seed": sampling["seed"],
             "tool_choice": sampling["tool_choice"],
+            **(
+                {"provider_options": _thaw_json(sampling["provider_options"])}
+                if sampling.get("provider_options")
+                else {}
+            ),
         }
     if runtime_resource.type == "external":
         # Top-level Runtime behavior is not covered by the raw session digest.

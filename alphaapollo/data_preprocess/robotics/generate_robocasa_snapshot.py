@@ -33,9 +33,10 @@ from alphaapollo.common.execution.robotics.sources import source
 from alphaapollo.data_preprocess.robotics.prepare_robocasa import (
     ROBOCASA_REVISION,
     ROBOSUITE_REVISION,
-    SNAPSHOT_PATH,
+    SNAPSHOT_PATHS,
     SNAPSHOT_PROTOCOL_VERSION,
     SUITES,
+    SUPPORTED_ROBOCASA_REVISIONS,
     _snapshot_rows,
     _validate_rows,
 )
@@ -109,29 +110,40 @@ def _registry_rows(content: bytes) -> list[dict[str, Any]]:
     return rows
 
 
-def generate_rows(source_root: Path) -> tuple[list[dict[str, Any]], str]:
+def generate_rows(
+    source_root: Path, source_revision: str = ROBOCASA_REVISION
+) -> tuple[list[dict[str, Any]], str]:
     """Bind registry bytes to a clean, full-revision official Git checkout."""
+    if source_revision not in SUPPORTED_ROBOCASA_REVISIONS:
+        raise ValueError("unsupported RoboCasa source revision")
     source_root = source_root.resolve(strict=True)
 
     def git(*args: str) -> bytes:
         return subprocess.check_output(["git", "-C", str(source_root), *args])
 
-    if git("rev-parse", "HEAD").decode().strip() != ROBOCASA_REVISION:
-        raise ValueError(f"RoboCasa catalog requires source revision {ROBOCASA_REVISION}")
+    if git("rev-parse", "HEAD").decode().strip() != source_revision:
+        raise ValueError(f"RoboCasa catalog requires source revision {source_revision}")
     if git("status", "--porcelain", "--untracked-files=no").strip():
         raise ValueError("RoboCasa catalog requires clean tracked source")
     content = (source_root / _REGISTRY).read_bytes()
-    if content != git("show", f"{ROBOCASA_REVISION}:{_REGISTRY}"):
+    if content != git("show", f"{source_revision}:{_REGISTRY}"):
         raise ValueError("RoboCasa registry content disagrees with the pinned Git blob")
     return _registry_rows(content), hashlib.sha256(content).hexdigest()
 
 
-def write_catalog(output: Path, rows: list[dict[str, Any]], registry_sha256: str) -> None:
+def write_catalog(
+    output: Path,
+    rows: list[dict[str, Any]],
+    registry_sha256: str,
+    source_revision: str = ROBOCASA_REVISION,
+) -> None:
+    if source_revision not in SUPPORTED_ROBOCASA_REVISIONS:
+        raise ValueError("unsupported RoboCasa source revision")
     _validate_rows(rows)
     content = "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows).encode()
     metadata = {
         "protocol": {"version": SNAPSHOT_PROTOCOL_VERSION, "name": "openpi_task_catalog"},
-        "upstream_pins": {"robocasa": ROBOCASA_REVISION, "robosuite": ROBOSUITE_REVISION},
+        "upstream_pins": {"robocasa": source_revision, "robosuite": ROBOSUITE_REVISION},
         "source_registry": _REGISTRY,
         "source_registry_sha256": registry_sha256,
         "sha256": hashlib.sha256(content).hexdigest(),
@@ -145,19 +157,25 @@ def write_catalog(output: Path, rows: list[dict[str, Any]], registry_sha256: str
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-root", type=Path, default=None)
-    parser.add_argument("--output", type=Path, default=SNAPSHOT_PATH)
+    parser.add_argument(
+        "--source-revision", choices=sorted(SUPPORTED_ROBOCASA_REVISIONS), default=ROBOCASA_REVISION
+    )
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--check", type=Path, metavar="CATALOG")
     args = parser.parse_args(argv)
-    rows, registry_digest = generate_rows(args.source_root or source("robocasa"))
+    rows, registry_digest = generate_rows(
+        args.source_root or source("robocasa"), args.source_revision
+    )
     if args.check is not None:
         metadata = json.loads(args.check.with_suffix(".meta.json").read_text())
         if metadata.get("source_registry_sha256") != registry_digest:
             raise ValueError("RoboCasa catalog source registry digest disagrees with the checkout")
-        if _snapshot_rows(args.check, "all") != rows:
+        if _snapshot_rows(args.check, "all", args.source_revision) != rows:
             raise ValueError("RoboCasa catalog disagrees with the official source registry")
         return 0
-    write_catalog(args.output, rows, registry_digest)
-    print(args.output)
+    output = args.output or SNAPSHOT_PATHS[args.source_revision]
+    write_catalog(output, rows, registry_digest, args.source_revision)
+    print(output)
     return 0
 
 

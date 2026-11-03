@@ -875,6 +875,7 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
             "max_retries",
             "timeout",
             "return_token_ids",
+            "context_limit",
             "max_concurrency",
             "local_profile",
             "stream",
@@ -895,6 +896,9 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
         or timeout <= 0
     ):
         raise ConfigError(f"{where}.options.timeout must be finite and positive")
+    context_limit = options.get("context_limit")
+    if context_limit is not None:
+        _positive_int(context_limit, f"{where}.options.context_limit")
     return_token_ids = options.get("return_token_ids", False)
     if not isinstance(return_token_ids, bool):
         raise ConfigError(f"{where}.options.return_token_ids must be a bool")
@@ -1149,6 +1153,11 @@ def _build_backend(
             max_retries=options["max_retries"],
             timeout=float(options["timeout"]),
             return_token_ids=options["return_token_ids"],
+            **(
+                {"context_limit": options["context_limit"]}
+                if options.get("context_limit") is not None
+                else {}
+            ),
             max_concurrency=options["max_concurrency"],
             **({"local_profile": options["local_profile"]} if "local_profile" in options else {}),
             **({"stream": options["stream"]} if "stream" in options else {}),

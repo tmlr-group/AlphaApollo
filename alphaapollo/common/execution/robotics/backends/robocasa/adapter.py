@@ -17,7 +17,6 @@ from alphaapollo.common.execution.robotics.backends.robocasa import observation 
 from alphaapollo.common.execution.robotics.backends.robocasa import runtime
 from alphaapollo.common.execution.robotics.backends.robocasa.control import Control
 from alphaapollo.common.execution.robotics.backends.robocasa.runtime import (
-    ROBOCASA_REVISION,
     ROBOSUITE_REVISION,
 )
 from alphaapollo.common.execution.robotics.evidence import recording_execution_metadata
@@ -53,13 +52,16 @@ def validate(task: RobotTask) -> None:
         )
     if {"layout_id", "style_id", "obj_instance_split"} & metadata.keys():
         raise _Invalid("RoboCasa OpenPI samples scenes; regenerate legacy fixed-scene rows")
+    source_revision = metadata.get("source_revision")
+    if source_revision not in runtime.SUPPORTED_ROBOCASA_REVISIONS:
+        raise _Invalid("RoboCasa source_revision must equal a supported pinned revision")
     for field, revision in (
-        ("source_revision", ROBOCASA_REVISION),
+        ("source_revision", source_revision),
         ("robosuite_revision", ROBOSUITE_REVISION),
     ):
         if metadata.get(field) != revision:
             raise _Invalid(f"RoboCasa {field} must equal the pinned revision {revision}")
-    version = f"robocasa-{ROBOCASA_REVISION}+robosuite-{ROBOSUITE_REVISION}"
+    version = f"robocasa-{metadata['source_revision']}+robosuite-{ROBOSUITE_REVISION}"
     if task.environment_version != version:
         raise _Invalid(f"RoboCasa environment_version must equal {version!r}")
     if metadata.get("action_format") != ACTION_FORMAT:

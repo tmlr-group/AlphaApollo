@@ -30,9 +30,8 @@ PERCEPTION_TOOL_IDS = _PERCEPTION_TOOL_IDS
 # provider, which is a method capability rather than a shared evaluation
 # service -- Direct has no perception at all -- so it is configured on the
 # Agent driver and granting these without it is a configuration error.
-# ``view_camera_meta``/``back_project`` remain absent because they require an
-# inspection capability the controller's attach-only Backend view does not
-# expose.
+# The controller proxy forwards public camera/depth inspection on the same
+# episode. Backends must enable depth to serve ``back_project``.
 EVALUATION_TOOL_IDS = (
     "control_arm",
     "control_body",
@@ -40,6 +39,8 @@ EVALUATION_TOOL_IDS = (
     _VLA_ACT_TOOL_ID,
     *_PRIMITIVE_TOOL_IDS,
     _VIEW_ENV_STATE_TOOL_ID,
+    "view_camera_meta",
+    "back_project",
     "inspect_image",
     "review_history",
     *_PERCEPTION_TOOL_IDS,

@@ -26,6 +26,9 @@ class _RoboCasaEvidenceValueError(RobotEvidenceError, ValueError):
 
 ROBOCASA_REVISION = VERSIONS["robocasa"]
 ROBOSUITE_REVISION = VERSIONS["robosuite"]
+# Explicit additional campaign pin; defaults and historical datasets stay unchanged.
+ISSUE613_ROBOCASA_REVISION = "921c9a5736a8d0ea5589657898aadcfa55a6a195"
+SUPPORTED_ROBOCASA_REVISIONS = frozenset({ROBOCASA_REVISION, ISSUE613_ROBOCASA_REVISION})
 
 
 def verify(task: RobotTask) -> dict[str, Any]:
@@ -43,11 +46,13 @@ def verify(task: RobotTask) -> dict[str, Any]:
             "RoboCasa environment_version must be 'robocasa-<40-hex>+robosuite-<40-hex>' "
             f"to run against the official checkouts; got {task.environment_version!r}"
         )
+    if expected.group(1) not in SUPPORTED_ROBOCASA_REVISIONS:
+        raise _RoboCasaProtocolValueError("unsupported RoboCasa source revision")
     checkouts = (
         (
             "robocasa",
             source("robocasa"),
-            ROBOCASA_REVISION,
+            expected.group(1),
             expected.group(1),
         ),
         (

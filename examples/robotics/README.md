@@ -25,6 +25,15 @@ For RoboCasa365 with the v24 four-tool Agent and metric-depth segmentation,
 see [RoboCasa v24](ROBOCASA_V24.md) and
 `configs/runs/robocasa365_openpi_pi05_v24.yaml`.
 
+Use **DS** for LIBERO-PRO and **DSN** for RoboCasa as the default capability
+sets for #613-style tool-enabled runs. Select
+`liberopro_agent_ds_<family>_<task|swap>` or `robocasa365_agent_ds` (the retained
+filename for DSN). Both grant VLA, observation, direct control and arm skills;
+RoboCasa also grants mobile-body control and world-XY waypoint navigation.
+These defaults do not claim a measured success-rate improvement. The original
+all-tools recipes remain available for perception and geometry experiments.
+See [configuration and launch instructions](AGENT_ALL_TOOLS.md).
+
 For diagnostic VLABench Track 1 through the pinned harness, see
 [VLABench integration](../../docs/robotics/vlabench.md) and
 `configs/runs/vlabench_openpi_pi0_direct.yaml`. The guide records the external

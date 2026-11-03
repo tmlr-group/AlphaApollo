@@ -135,11 +135,11 @@ def test_workflow_validates_both_sources_of_merged_robotics_tool_grants(
 ) -> None:
     raw = _workflow_raw_config(tmp_path)
     if tool_source == "role":
-        raw["workflow"]["roles"][1]["tools"].append("view_camera_meta")
+        raw["workflow"]["roles"][1]["tools"].append("check_task")
     else:
-        raw["runtimes"]["executor"]["options"]["tools"].append("view_camera_meta")
+        raw["runtimes"]["executor"]["options"]["tools"].append("check_task")
 
-    with pytest.raises(ConfigError, match="view_camera_meta"):
+    with pytest.raises(ConfigError, match="check_task"):
         validate_composition_config(parse_run_config(raw))
 
 

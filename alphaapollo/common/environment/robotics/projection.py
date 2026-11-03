@@ -382,8 +382,12 @@ _VLA_TOOL_ID = "vla_act"
 _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 # Ten fully grounded SAM3 instances from the captured RoboCasa probe require
 # about 6 KiB. Keep their per-instance contract intact within a bounded 8 KiB
-# result; errors and other tools retain the shared 1 KiB stream limit.
+# result. Camera calibration and proposal review have separate budgets below;
+# errors and ordinary tool results retain the shared 1 KiB stream limit.
 MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
+# Three full-precision camera calibrations need about 2 KiB. Keep their matrices
+# structured within 8 KiB; a single back-projected point fits the shared 1 KiB.
+MAX_CAMERA_META_RESULT_BYTES = 8 * 1024
 MAX_REVIEW_RESULT_BYTES = 64 * 1024
 _PRIMITIVE_TOOL_IDS = frozenset({"set_gripper", "retreat", "move_to", "rotate_wrist"})
 
@@ -691,10 +695,10 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
     The agent projection reparses the tool's raw stdout, so without this bound
     a large provider result or traceback could grow the retained planner
-    context without limit. Successful perception results have their own bounded
-    allowance; all other fields retain the shared 1 KiB limit. Oversized
-    descriptive fields are replaced by their
-    serialized form truncated with the standard visible marker; execution
+    context without limit. Successful perception, camera calibration and proposal
+    review results have bounded allowances; other fields keep the shared 1 KiB.
+    Oversized descriptive fields are replaced by their serialized form truncated
+    with the standard visible marker; execution
     counters are dropped instead so their integer-only contract stays intact.
     ``truncate_tail`` keeps the end, where an error or traceback carries its
     conclusion.
@@ -719,6 +723,12 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             and payload.get("exit_code") == 0
         ):
             limit = MAX_PERCEPTION_RESULT_BYTES
+        elif (
+            key == "result"
+            and payload.get("tool_id") == "view_camera_meta"
+            and payload.get("exit_code") == 0
+        ):
+            limit = MAX_CAMERA_META_RESULT_BYTES
         if len(text.encode("utf-8")) <= limit:
             continue
         if key in _EXECUTION_COUNTER_KEYS:

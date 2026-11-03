@@ -366,3 +366,166 @@ def test_provider_options_cannot_override_standard_keys() -> None:
     )
     with pytest.raises(GenerationError, match="cannot override standard keys"):
         backend.generate(req)
+
+
+@pytest.mark.parametrize(
+    "count,ceiling,expected", [(3, 262144, 262141), (3, 8, 8), (262143, 262144, 1)]
+)
+def test_context_budget_counts_exact_request_before_generation(count, ceiling, expected):
+    response = _response()
+    response.usage.prompt_tokens = count
+    backend, client = _backend(response, context_limit=262144)
+    calls = []
+
+    def post(url, *, cast_to, body):
+        calls.append((url, body))
+        assert not client.chat.completions.kwargs
+        return {"count": count, "max_model_len": 262144}
+
+    client.post = post
+    request = replace(
+        _req(tools=[{"type": "function", "function": {"name": "vla_act"}}]),
+        sampling=SamplingOptions(temperature=0, max_tokens=ceiling),
+        provider_options={
+            "reasoning_effort": "xhigh",
+            "extra_body": {"chat_template_kwargs": {"enable_thinking": True}},
+        },
+    )
+    response = backend.generate_batch([request])[0]
+    url, body = calls[0]
+    assert url == "http://vllm:8000/tokenize"
+    assert body["messages"] == request.messages
+    assert body["tools"] == list(request.tools)
+    assert body["chat_template_kwargs"]["enable_thinking"] is True
+    assert body["chat_template_kwargs"]["reasoning_effort"] == "xhigh"
+    assert client.chat.completions.kwargs["max_tokens"] == expected
+    assert response.backend_metadata["context_budget"]["max_tokens"] == expected
+
+
+@pytest.mark.parametrize(
+    "count,server", [(262144, 262144), (True, 262144), (None, 262144), (3, 16384)]
+)
+def test_invalid_context_count_never_generates_or_trims(count, server):
+    backend, client = _backend(_response(), context_limit=262144)
+    client.post = lambda *args, **kwargs: {"count": count, "max_model_len": server}
+    with pytest.raises(GenerationError):
+        backend.generate_batch([_req()])
+    assert not client.chat.completions.kwargs
+
+
+def test_context_count_mismatch_is_invalid():
+    backend, client = _backend(_response(), context_limit=262144)
+    client.post = lambda *args, **kwargs: {"count": 4, "max_model_len": 262144}
+    with pytest.raises(GenerationError, match="disagrees"):
+        backend.generate_batch([_req()])
+
+
+@pytest.mark.parametrize(
+    "extra", [{"max_tokens": 262144}, {"truncate_prompt_tokens": 1}, {"max_completion_tokens": 99}]
+)
+def test_context_budget_rejects_bypass_options(extra):
+    backend, client = _backend(_response(), context_limit=262144)
+    request = replace(_req(), provider_options={"extra_body": extra})
+    with pytest.raises(GenerationError):
+        backend.generate_batch([request])
+    assert not client.chat.completions.kwargs
+
+
+@pytest.mark.parametrize(
+    "reasoning_fields",
+    [
+        {},
+        {"reasoning_content": "preserved history"},
+        {"reasoning": None, "reasoning_content": "preserved history"},
+        {"reasoning": "canonical history", "reasoning_content": "legacy history"},
+        {"reasoning": "", "reasoning_content": "legacy history"},
+    ],
+)
+def test_context_budget_uses_real_sdk_tokenize_and_completion_routes(reasoning_fields):
+    """Constructed HTTP fixture; exercises serialization, not a real model."""
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    pytest.importorskip("openai")
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            received.append((self.path, body))
+            assistant = next(
+                message for message in body["messages"] if message["role"] == "assistant"
+            )
+            reasoning = assistant.get("reasoning")
+            # vLLM chat normalizes this legacy field; /tokenize does not.
+            if self.path != "/tokenize" and reasoning is None:
+                reasoning = assistant.get("reasoning_content")
+            count = 123 + len(reasoning or "")
+            if self.path == "/tokenize":
+                response = {"count": count, "max_model_len": 262144, "tokens": []}
+            else:
+                response = {
+                    "id": "fixture",
+                    "model": "fixture",
+                    "created": 0,
+                    "object": "chat.completion",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "ok"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": count,
+                        "completion_tokens": 1,
+                        "total_tokens": count + 1,
+                    },
+                }
+            data = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    backend = OpenAICompatibleGenerationBackend(
+        base_url=f"http://127.0.0.1:{server.server_port}/v1",
+        context_limit=262144,
+        max_retries=0,
+        timeout=5,
+    )
+    try:
+        messages = [
+            {"role": "user", "content": "first"},
+            {"role": "assistant", "content": "answer", **reasoning_fields},
+            {"role": "user", "content": "continue"},
+        ]
+        request = replace(
+            _req(),
+            messages=messages,
+            sampling=SamplingOptions(temperature=0, max_tokens=262144),
+        )
+        result = backend.generate_batch([request])[0]
+        assert [path for path, body in received] == ["/tokenize", "/v1/chat/completions"]
+        assert received[1][1]["messages"] == messages
+        assert request.messages == messages
+        assert messages[1] == {"role": "assistant", "content": "answer", **reasoning_fields}
+        reasoning = reasoning_fields.get("reasoning")
+        if reasoning is None:
+            reasoning = reasoning_fields.get("reasoning_content")
+        count = 123 + len(reasoning or "")
+        assert received[0][1]["messages"][1].get("reasoning") == reasoning
+        assert received[1][1]["max_tokens"] == 262144 - count
+        assert result.backend_metadata["context_budget"]["prompt_tokens"] == count
+    finally:
+        backend._client.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
