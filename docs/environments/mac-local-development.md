@@ -1,46 +1,74 @@
 # Lightweight development and real local inference
 
-This foundation uses the implemented Apollo workflow API on `main`, independently
-of the proposed architecture in [#626](https://github.com/tmlr-group/AlphaApollo/issues/626)
-and design-only [#627](https://github.com/tmlr-group/AlphaApollo/pull/627).
-It introduces no Core package, namespace migration, GUI, training path, or new
-generation engine. Python support remains `>=3.10`; full CPU CI's 3.10/3.13
-matrix and domain validation requirements remain in [INSTALL.md](../../INSTALL.md).
+The local inference profile uses Apollo's public workflow API and the canonical
+Core runtime mechanisms. Core also distributes the independent command and
+browser applications; Diana owns formal evaluation and Hebe owns optimization
+and training. The migration is tracked in
+[#626](https://github.com/tmlr-group/AlphaApollo/issues/626).
+Python support remains `>=3.10`; full CPU CI's 3.10/3.13 matrix and domain
+validation requirements remain in [INSTALL.md](../../INSTALL.md).
 
 ## Development setup
 
 Run from the intended Apollo checkout or isolated worktree. Select an installed
-native Python satisfying `pyproject.toml`; the measured Mac profile used Python
-3.14.6 arm64, not the system Python 3.9.6. Python 3.14 is this lightweight profile's
-measured interpreter, not a replacement for the full CPU matrix.
+native Python satisfying `pyproject.toml`. The original local-inference evidence
+below used Python 3.14.6 arm64; that historical measurement does not replace the
+current full CPU matrix or certify a different dependency combination.
+
+Obtain the exact approved Core, CLI and GUI wheels from the selected combination
+manifest and compare their SHA256 values before running the installer. These
+private distributions must not be replaced with same-named index packages. The
+paths below are explicit inputs; the installer does not discover sibling
+checkouts, use a globally installed provider, or choose a release for you.
 
 ```bash
 PYTHON="$(command -v python3)"  # inspect this choice; override if it is too old
 "$PYTHON" -c 'import sys,platform; print(sys.executable,sys.version,platform.machine())'
-bash installation.sh --python "$PYTHON" --venv .venv --extras dev-light --verify-fast
+CORE_WHEEL=/absolute/approved/wheels/alphacore-0.1.0-py3-none-any.whl
+CLI_WHEEL=/absolute/approved/wheels/alphacore_cli-0.1.0-py3-none-any.whl
+GUI_WHEEL=/absolute/approved/wheels/alphacore_gui-0.1.0-py3-none-any.whl
+shasum -a 256 "$CORE_WHEEL" "$CLI_WHEEL" "$GUI_WHEEL"
+# Compare every printed hash with the approved manifest before continuing.
+bash installation.sh --python "$PYTHON" --venv .venv --extras dev-light --verify-fast \
+  --alpha-wheel "$CORE_WHEEL" --alpha-wheel "$CLI_WHEEL" --alpha-wheel "$GUI_WHEEL"
 source .venv/bin/activate
 python scripts/check_dev.py
 ```
 
-The existing installer remains the setup entry point. `dev-light` adds the API
-client, pytest, Ruff 0.15.6 (the repository's existing version), and the wheel
-build frontend. Base dependencies continue to come from `pyproject.toml`.
+The installer remains the setup entry point. `dev-light` adds the API client,
+Core CLI and GUI, pytest, Ruff 0.15.6, and the wheel build frontend. Base and
+capability dependencies continue to come from `pyproject.toml`.
 There was no project-wide lock/constraints mechanism to extend. This path keeps
 the existing dependency bounds instead of introducing a competing lock manager.
 It does not install Torch, simulators, Bio, SciPy, PyArrow, or standalone Hebe.
-The serving binary has no Python dependency and remains separate.
+The serving binary has no Python dependency and remains separate. A directory
+containing one approved wheel per provider can instead be passed with
+`--alpha-wheelhouse /absolute/approved/wheels`. Supply each provider once; a
+duplicate is refused. A full release wheelhouse may include Apollo and ordinary
+dependency wheels, but the installer selects only the five private provider
+distributions from it and installs Apollo from this checkout. Extras determine
+which providers are needed: `api` needs Core; `dev-light` also needs CLI and GUI;
+full `dev`/`test` also need Diana and Hebe. An omitted provider needed by a selected
+extra fails against an absent local path, without an index fallback. Ordinary
+dependencies still use the configured package index. The script's computed hashes
+bind the install to the supplied bytes; they do not approve those bytes.
 
 Rerunning reuses a healthy environment with the selected Python minor version
-and architecture. An incompatible or broken existing path is refused and
-preserved. To reproduce the exact measured resolution on a compatible platform,
+and architecture only when already installed private providers record the
+supplied wheel hashes. Pip can otherwise retain a different wheel with the same
+version. A mismatch, unverifiable source install, incompatible interpreter, or
+broken existing path is refused and preserved; select a fresh `--venv` path.
+This origin check is not a package-tampering audit. To reproduce the exact
+measured resolution on a compatible platform,
 keep the constraints outside Git and supply them on a fresh install:
 
 ```bash
 EVIDENCE="$(mktemp -d /tmp/apollo-development-XXXXXX)"
 python -m pip freeze --exclude-editable > "$EVIDENCE/dependencies.txt"
 PIP_CONSTRAINT="$EVIDENCE/dependencies.txt" bash installation.sh \
-  --python "$PYTHON" --venv "$EVIDENCE/fresh-env" --extras dev-light --verify-fast
-python -m pip check
+  --python "$PYTHON" --venv "$EVIDENCE/fresh-env" --extras dev-light --verify-fast \
+  --alpha-wheel "$CORE_WHEEL" --alpha-wheel "$CLI_WHEEL" --alpha-wheel "$GUI_WHEEL"
+"$EVIDENCE/fresh-env/bin/python" -m pip check
 ```
 
 Dependency resolution requires package-index access. The frozen constraints are
@@ -70,12 +98,18 @@ version, editable source location and available VCS pin. It detects conflicting
 owners and unexpected source origins. Keep raw reports local: paths and working
 tree filenames are machine-specific.
 
-Apollo currently distributes **both `alphaapollo` and `alphahebe`**. Standalone
-Hebe can collide with that namespace; develop it in its own environment. Inspect
-Diana/Hebe source pins and provenance checks before installing their integrations.
-Do not change submodule pins, bypass guards or add `PYTHONPATH`/`sys.path` shortcuts.
-Diana, standalone Hebe and Core were absent on the measured Mac; their absence is
-optional, and four-repository compatibility has not been tested.
+Apollo now distributes only `alphaapollo`; the standalone Hebe distribution is
+the unique owner of `alphahebe`. Core is a base dependency. Diana and Hebe remain
+optional for inference and are installed when their integrations are selected.
+CLI/GUI are separate distributions, selected by the corresponding extras.
+Use a tested combination rather than mixing artifacts that happen to share a
+version number. Hebe verifies Diana's exact trusted runtime: the accepted wheel
+and the pinned clean source checkout are distinct installation modes. A later
+documentation-only Diana delivery revision does not automatically satisfy that
+source pin. Do not bypass provenance checks or add `PYTHONPATH`/`sys.path`
+shortcuts. The historical local-model measurements below are not evidence for
+all four repositories; current combination evidence records its own exact
+artifacts, installation orders, consumer checks and remaining platform limits.
 
 ## Fast offline feedback
 
