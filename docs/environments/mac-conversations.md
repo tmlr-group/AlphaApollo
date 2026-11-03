@@ -1,5 +1,16 @@
 # Persistent local conversations (bundle 4 / task 23)
 
+> Current refactor setup: this guide retains earlier measurements and command
+> records. Use the approved private wheels and profiles in [INSTALL.md](../../INSTALL.md)
+> for the current version. The installer now requires `--alpha-wheelhouse
+> "$ALPHA_WHEELHOUSE"` (or explicit `--alpha-wheel` inputs). Frontend commands
+> target `"$ALPHA_CORE_GUI_SOURCE/frontend"`, where `ALPHA_CORE_GUI_SOURCE` is the
+> reviewed `AlphaCore/apps/gui` checkout; see [frontend ownership](../../frontend/README.md).
+> Every current `check_wheel.py` invocation requires `--core-wheel "$CORE_WHEEL"
+> --cli-wheel "$CLI_WHEEL"`; `--web` also requires `--gui-wheel "$GUI_WHEEL"`.
+> Historical command tables below are preserved as evidence, not current
+> installation instructions.
+
 This implementation stacks on `codex/mac-recovery-resume` at
 `9ea7827d8fa6f89004108b5f1d74feac6b963bf3`. Its branch is pushed, but Draft PR
 creation was blocked by GitHub access. Target that branch and retarget to main

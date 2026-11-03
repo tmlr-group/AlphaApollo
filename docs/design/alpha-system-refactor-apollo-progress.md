@@ -9,9 +9,9 @@ Coordination: [#626](https://github.com/tmlr-group/AlphaApollo/issues/626),
 - Working branch: `refactor/626-continuous`; an isolated checkout preserves the original checkout.
 - Authorized work: the four-repository migration, applicable tests, and focused commits. Cross-repository dependencies and final publication are coordinated centrally.
 - Classification: the complete migration is Class B because it changes public contracts, dependency ownership, execution identity and installation behavior. Local implementation does not constitute independent human approval for integration.
-- Current phases: P1 accepted in its limited installed-wheel combination; P0 and P2–P11 retain active implementation or validation slices. The shared plan is authoritative for the phase count.
+- Current phases: the supported M2 ownership and engineering gates are recorded in the [final phase audit](alpha-system-refactor-apollo-final-phase-audit.md). The shared plan distinguishes those results from P11 delivery/review and incomplete M3 native platform acceptance.
 
-## P0: merged baseline
+## P0: initial merged baseline (historical)
 
 | Check | Status | Evidence / limitation |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ All substantial checks use the shared local serialization/evidence runner. Its e
 
 ## Current integration work
 
-Finish the bounded VLA transport consumer and the final six serving command forwards. Assemble the final Core, Apollo, Diana and Hebe candidate for both Python CPU profiles, installed-wheel checks and public entry-point validation. The earlier namespace, timeout, public inference, preparation, provider, memory, tool and GUI slices are recorded below; their focused passes do not replace final combination evidence.
+The inventoried ownership cuts, six service command forwards and canonical provider consumers are complete. The final candidate and actual combined checks are summarized in the [final phase audit](alpha-system-refactor-apollo-final-phase-audit.md); review, main integration and post-merge verification are separate delivery gates. The entries below preserve the chronological evidence, including historical candidate identities, failed checks and earlier pending states. Those historical states are not current installation instructions.
 
 ## Baseline repair and first public seams
 
@@ -571,3 +571,16 @@ Python 3.10 and 3.13, with source fingerprints unchanged. Evidence labels:
 (1,072 files), schema snapshots and bytecode compilation also passed. The full
 CPU matrices will be repeated against the frozen corrected candidate before
 claiming their final acceptance.
+
+## Final corrected candidate and phase audit
+
+The frozen runtime `708854d7a25a8f9eee02d1e84e3db0be8b7ea7bf` passed the
+complete non-Learning CPU suites: Python 3.10 **7,520 passed / 95 skipped**;
+Python 3.13 **7,511 passed / 104 skipped**, with zero failures and unchanged
+source fingerprints. Exact V2 installed Learning separately passed **356 / 1**.
+The final [phase audit](alpha-system-refactor-apollo-final-phase-audit.md) records
+the exact artifacts, installed six-package proof, real model/browser/control
+checks, corrected failures and remaining platform boundaries. The current plan
+accepts 11 of 12 engineering phases within local M2; P11 delivery remains open
+and M3 native/quality acceptance remains incomplete. These documentation-only
+updates do not alter the frozen runtime wheel.

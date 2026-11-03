@@ -90,12 +90,17 @@ beat, not an implementation of adaptive scaling.
 
 ## Install
 
-Requires Python >= 3.10.
+Requires Python >= 3.10. Select and verify the approved private provider wheel
+paths described in [INSTALL.md](INSTALL.md) before resolving editable extras.
+The base profile needs only Core; data/development profiles add their owners.
 
 ```bash
+python -m pip install --force-reinstall --no-deps "$CORE_WHEEL"
 python -m pip install -e .          # core: hydra-core, omegaconf, pydantic, numpy, pyyaml
 python -m pip install -e ".[api]"   # OpenAI-compatible model transport
+python -m pip install --force-reinstall --no-deps "$DIANA_WHEEL"
 python -m pip install -e ".[data]"  # dataset preparation (datasets, pyarrow)
+python -m pip install --force-reinstall --no-deps "$CLI_WHEEL" "$GUI_WHEEL" "$HEBE_WHEEL"
 python -m pip install -e ".[dev]"   # shared test tools and lint; domain extras are separate
 ```
 

@@ -1,29 +1,29 @@
 # Four-repository continuous refactor and Mac mini validation plan
 
-Prepared: 2026-11-03 (Asia/Hong_Kong). Status: implementation in progress; establishing the post-merge runtime baseline. Code migration and phase acceptance are not complete.
+Prepared: 2026-11-03 (Asia/Hong_Kong). Status: M2 ownership migration and supported local engineering validation complete; final reviewed delivery and M3 platform acceptance remain separate gates.
 
 Sources: [coordination issue #626](https://github.com/tmlr-group/AlphaApollo/issues/626), [merged RFC #627](https://github.com/tmlr-group/AlphaApollo/pull/627), [local boundary RFC](alpha-system-boundaries.md), and the current source, tests, package metadata, and recent merges of the three populated repositories. This document adds execution order and acceptance methods. It does not replace the RFC or interpret merging a Proposed document as approval for every breaking interface change.
 
 ## Current progress
 
-Last updated: 2026-11-04 (Asia/Hong_Kong). **1 of 12 refactor phases accepted: P1. P0 and P2–P11 have active implementation or validation slices.** Frozen foundation and public API slices have passed focused checks; full combined and platform gates remain open. Each repository records its actual checks separately; see the [Apollo execution record](alpha-system-refactor-apollo-progress.md). Source audit and plan review do not constitute passing runtime tests.
+Last updated: 2026-11-04 (Asia/Hong_Kong). **11 of 12 phase engineering gates are accepted within the stated local M2 scope (P0–P10); the current phase is 12/12 (P11), whose installed combination passed while review, main integration and post-merge delivery remain open.** This is not a 12/12 full-platform completion claim. M3 Linux/CUDA/distributed/scientific/simulator gates that were not executed remain incomplete. The [Apollo final phase audit](alpha-system-refactor-apollo-final-phase-audit.md), [implementation evidence](alpha-system-refactor-apollo-progress.md), provider audits and canonical Core compatibility record distinguish actual passes, corrected failures and explicit gaps.
 
 | Number | Phase | Work | Current status |
 | --- | --- | --- | --- |
-| 1/12 | P0 | Post-merge baseline, environments, necessary defect fixes | Running: baseline evidence recorded; environment gaps and inherited defects being repaired |
-| 2/12 | P1 | Minimal Core package and two real consumers | Accepted: independent Core wheel and two actual installed Apollo/Diana consumers; limited combination 626-core-hash-20261104 |
-| 3/12 | P2 | Public APIs, input isolation, process lifecycle | Running: Diana lifecycle/public reader and Apollo execution API implemented; boundary tests passing |
-| 4/12 | P3 | Complete AIME evaluation slice moves to Diana | Running: Diana AIME preparation/scorer and public execution adapter validated; 12 real attempts and fixed DSH diagnostics recorded, phase audit pending |
-| 5/12 | P4 | Single Hebe namespace and source verification | Running: independent Hebe provenance checks passed; Apollo namespace cutover under test |
-| 6/12 | P5 | Hebe evaluators and measurement move to Diana | Running: evaluator ownership migration and regression in Diana |
-| 7/12 | P6 | Shared execution, tools, environments, memory move to Core | Running: Core process, generation, robotics/STATE, memory, atomic storage, tool/sandbox mechanisms and Bash/file/CAS implemented; HTTP/PDF/MCP and workspace mechanisms verified; bounded VLA transport and final combined gates underway |
-| 8/12 | P7 | Remaining existing benchmarks and datasets | Running: Diana search/research/math/Bio/robotics and secured formal providers consumed; remaining evaluation integrations under validation |
-| 9/12 | P8 | Existing CLI and GUI move to Core interaction packages | Running: Core CLI/GUI extraction and real local execution verified in bounded slices; remaining commands underway |
-| 10/12 | P9 | Training algorithms and generic runtime separation | Running: HF/native collectors, trainers, DPO and Megatron providers moved to Hebe; Core launchers and CPU consumer checks passed, native GPU/distributed gates remain |
-| 11/12 | P10 | Local improvement, actual loading, failure recovery loop | Running: four-package HTTP/TextGrad/Diana scoring/Hebe CAS selection and cross-process resume passed (7bc96fc2); real-model and failure matrix remain |
-| 12/12 | P11 | Final combined regression, compatibility record, delivery | Running: shared development guidance moved to Core; final candidate and combined regression being assembled |
+| 1/12 | P0 | Post-merge baseline, environments, necessary defect fixes | M2 accepted: original baseline failures retained; corrected environments, import boundaries and compatibility defects have actual CPU evidence |
+| 2/12 | P1 | Minimal Core package and two real consumers | Accepted: independent Core and two actual installed consumers; original limited 626-core-hash-20261104 evidence plus final six-wheel identities |
+| 3/12 | P2 | Public APIs, input isolation, process lifecycle | M2 accepted: public-only execution and input allowlists; strict direct Darwin process isolation refused, tested Docker/emulation alternatives explicitly scoped |
+| 4/12 | P3 | Complete AIME evaluation slice moves to Diana | M2 accepted: preparation, formal protocols, public adapter and replay/resume; 12 actual attempts were incorrect, so no quality-success claim |
+| 5/12 | P4 | Single Hebe namespace and source verification | M2 accepted: standalone sole owner, both installation orders and forged/drifted source rejection; explicit immutable Diana trust anchor |
+| 6/12 | P5 | Hebe evaluators and measurement move to Diana | M2 accepted: canonical evaluator/measurement owners and actual native adapter consumers; optional platform gaps retained |
+| 7/12 | P6 | Shared execution, tools, environments, memory move to Core | M2 accepted: inventoried generic mechanisms and their real consumers migrated; independent providers, lifecycle/failure checks and canonical alias identities retained |
+| 8/12 | P7 | Remaining existing benchmarks and datasets | M2 accepted: existing data/formal/Bio/robotics owners and resources migrated; unsupported or unavailable graders/assets explicitly reported |
+| 9/12 | P8 | Existing CLI and GUI move to Core interaction packages | M2 accepted: all inventoried user presentation moved, legacy forwards preserve supported behavior, installed browser/command checks executed; private worker/developer exceptions documented |
+| 10/12 | P9 | Training algorithms and generic runtime separation | M2 accepted: native/HF, DPO/SFT and Megatron owners migrated; actual CPU contracts pass; CUDA/distributed/native Megatron execution remains M3 |
+| 11/12 | P10 | Local improvement, actual loading, failure recovery loop | M2 accepted: deterministic promotion, real local-model tie retention, actual selected-version load, fresh-process resume and failure matrix; no quality-improvement claim |
+| 12/12 | P11 | Final combined regression, compatibility record, delivery | Current: installed combination and final artifact/CPU/browser/real-model checks passed; shared Core guidance assembled; review, main integration and post-merge verification remain |
 
-Update this table when a phase starts, passes, fails a test, or encounters a blocker. Conversation updates report the current phase, ongoing work, verified results, and next item. Long phases retain subtask and test results; concurrent phases are listed separately. P8a/P8b are P8 subtasks and do not increase the phase count. The completion count means accepted phases, not an equal-weight estimate of time. Partial passes, skips, and missing platform validation do not count as a completed phase.
+These statuses describe the stated M2 engineering scope, not universal backend support. Phase count is not an equal-weight estimate of time. M3 omissions are never converted into passed checks. P8a/P8b remain subtasks of P8. Update P11 only after the applicable delivery gates actually complete.
 
 This table is maintained during execution; it does not imply a background job or automatic monitor has been started.
 

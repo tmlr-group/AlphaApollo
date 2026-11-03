@@ -11,10 +11,13 @@ and verify their recorded SHA256 values. Set `CORE_WHEEL`, `CLI_WHEEL`, `GUI_WHE
 `DIANA_WHEEL`, and `HEBE_WHEEL` to those absolute wheel paths as required by the
 chosen profile. Private Alpha packages must be provisioned from those approved
 artifacts or the exact source references in the register; do not rely on public
-package-index resolution for them. The base profile needs only Core:
+package-index resolution for them. The explicit wheel installation below uses
+`--force-reinstall --no-deps` so a different same-version wheel cannot be retained;
+the subsequent editable installation resolves ordinary dependencies. The base
+profile needs only Core:
 
 ```bash
-python -m pip install "$CORE_WHEEL"
+python -m pip install --force-reinstall --no-deps "$CORE_WHEEL"
 python -m pip install -e .
 ```
 
@@ -57,7 +60,7 @@ for each version, then run the following commands from the repository root:
 python -m venv .venv-dev
 source .venv-dev/bin/activate
 python -m pip install --upgrade pip
-python -m pip install "$CORE_WHEEL" "$CLI_WHEEL" "$GUI_WHEEL" "$DIANA_WHEEL" "$HEBE_WHEEL"
+python -m pip install --force-reinstall --no-deps "$CORE_WHEEL" "$CLI_WHEEL" "$GUI_WHEEL" "$DIANA_WHEEL" "$HEBE_WHEEL"
 python -m pip install -e ".[dev,bio]"
 git submodule update --init --depth 1 third_party/vla-evaluation-harness
 python -m pip install -e third_party/vla-evaluation-harness
@@ -89,8 +92,9 @@ the corresponding optional dependencies.
 
 `installation.sh` currently verifies with unqualified `pytest -q`; its default
 `dev` extra does not satisfy that whole-suite command. For CPU development use
-the explicit setup above, or use `--extras dev,bio --skip-verify` to create the
-environment and then install the harness and run the listed checks.
+the explicit setup above, or pass `--alpha-wheelhouse "$ALPHA_WHEELHOUSE"`
+with `--extras dev,bio --skip-verify` to create the environment, then install
+the harness and run the listed checks.
 
 The workflow definition is [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 If Actions is disabled or unavailable, execute the checks selected by the
