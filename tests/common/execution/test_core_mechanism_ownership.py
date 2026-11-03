@@ -9,6 +9,11 @@ import pytest
     "suffix",
     [
         "tools.schemas",
+        "tools.builtins.files",
+        "tools.builtins._files.tools",
+        "tools.builtins._files.command",
+        "tools.builtins._files.worker",
+        "tools.builtins._shell.bash",
         "output",
         "process_group",
         "sandbox.local",
@@ -52,3 +57,14 @@ def test_apollo_still_selects_catalog_and_lifecycle_defaults():
     manager = SandboxLifecycleManager(backend_factory=lambda _: None)
     assert isinstance(manager, CoreLifecycle)
     assert manager.default_profile is PYTHON_DEFAULT
+
+
+def test_workspace_and_native_facade_share_canonical_artifact_store():
+    from alphacore.artifacts.store import ArtifactStore, InMemoryArtifactStore
+
+    from alphaapollo import native_runtime
+    from alphaapollo.common.execution import workspace
+
+    assert workspace.ArtifactStore is ArtifactStore
+    assert workspace.InMemoryArtifactStore is InMemoryArtifactStore
+    assert native_runtime.ArtifactStore is ArtifactStore

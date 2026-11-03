@@ -403,3 +403,14 @@ Reference preparation adopts Hebe's immutable remote revision, guarded model
 loading and default truncation rejection. Existing cache identities must be
 recomputed under that canonical contract. No native GPU/distributed training,
 checkpoint load or Megatron bridge availability is claimed by the CPU checks.
+
+## Core Bash, workspace files and artifact storage
+
+Bash execution, workspace file workers and the content-addressed artifact store
+now resolve to Core's exact implementation objects, including the public native
+training facade's `ArtifactStore`. Apollo retains Python compatibility behavior,
+workspace lifecycle selection and artifact retention policy. The affected tool,
+workspace and environment consumers passed 1,443 tests with 16 explicit optional
+skips against combined Core `3e1e5be7` (`p6-file-cas-consumers313`). Independent
+Core-only installed verification passed all 52 provider cases and verified wheel
+RECORD/origins. HTTP/PDF/MCP extraction remains separate.
