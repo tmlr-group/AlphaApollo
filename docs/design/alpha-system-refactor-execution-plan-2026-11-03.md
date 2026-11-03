@@ -6,18 +6,18 @@ Sources: [coordination issue #626](https://github.com/tmlr-group/AlphaApollo/iss
 
 ## Current progress
 
-Last updated: 2026-11-04 (Asia/Hong_Kong). **0 of 12 refactor phases accepted. P0–P9 have active implementation or validation slices.** Frozen foundation and public API slices have passed focused checks; full combined and platform gates remain open. Each repository records its actual checks separately; see the [Apollo execution record](alpha-system-refactor-apollo-progress.md). Source audit and plan review do not constitute passing runtime tests.
+Last updated: 2026-11-04 (Asia/Hong_Kong). **1 of 12 refactor phases accepted: P1. P0 and P2–P9 have active implementation or validation slices.** Frozen foundation and public API slices have passed focused checks; full combined and platform gates remain open. Each repository records its actual checks separately; see the [Apollo execution record](alpha-system-refactor-apollo-progress.md). Source audit and plan review do not constitute passing runtime tests.
 
 | Number | Phase | Work | Current status |
 | --- | --- | --- | --- |
 | 1/12 | P0 | Post-merge baseline, environments, necessary defect fixes | Running: baseline evidence recorded; environment gaps and inherited defects being repaired |
-| 2/12 | P1 | Minimal Core package and two real consumers | Running: Core foundation frozen; real Apollo/Diana consumers under combined validation |
+| 2/12 | P1 | Minimal Core package and two real consumers | Accepted: independent Core wheel and two actual installed Apollo/Diana consumers; limited combination 626-core-hash-20261104 |
 | 3/12 | P2 | Public APIs, input isolation, process lifecycle | Running: Diana lifecycle/public reader and Apollo execution API implemented; boundary tests passing |
 | 4/12 | P3 | Complete AIME evaluation slice moves to Diana | Running: Diana AIME preparation/scorer frozen; Apollo forwarding and real adapter validation |
 | 5/12 | P4 | Single Hebe namespace and source verification | Running: independent Hebe provenance checks passed; Apollo namespace cutover under test |
 | 6/12 | P5 | Hebe evaluators and measurement move to Diana | Running: evaluator ownership migration and regression in Diana |
 | 7/12 | P6 | Shared execution, tools, environments, memory move to Core | Running: Core process and neutral robotics/STATE consumers validated; generation/tools/memory extraction remains |
-| 8/12 | P7 | Remaining existing benchmarks and datasets | Running: Diana search/research/math/Bio and secured formal providers consumed; robotics policy cut underway |
+| 8/12 | P7 | Remaining existing benchmarks and datasets | Running: Diana search/research/math/Bio/robotics and secured formal providers consumed; remaining evaluation integrations under validation |
 | 9/12 | P8 | Existing CLI and GUI move to Core interaction packages | Running: Core CLI/GUI extraction and real local execution verified in bounded slices; remaining commands underway |
 | 10/12 | P9 | Training algorithms and generic runtime separation | Running: HF ownership frozen; native collector/trainer migration through public execution port underway |
 | 11/12 | P10 | Local improvement, actual loading, failure recovery loop | Pending |

@@ -9,7 +9,7 @@ Coordination: [#626](https://github.com/tmlr-group/AlphaApollo/issues/626),
 - Working branch: `refactor/626-continuous`; an isolated checkout preserves the original checkout.
 - Authorized work: the four-repository migration, applicable tests, and focused commits. Cross-repository dependencies and final publication are coordinated centrally.
 - Classification: the complete migration is Class B because it changes public contracts, dependency ownership, execution identity and installation behavior. Local implementation does not constitute independent human approval for integration.
-- Current phases: P0/P1/P3/P4/P8 running in Apollo, with P2/P5/P7 owned by the corresponding repository. No migration phase is accepted yet.
+- Current phases: P1 accepted in its limited installed-wheel combination; P0 and P2–P9 retain active or partial slices. P10/P11 remain open. The shared plan is authoritative for the phase count.
 
 ## P0: merged baseline
 
@@ -279,3 +279,20 @@ execution regression passed 939 tests with 26 explicit official-checkout or
 simulator skips in 6.73 seconds (`p7-robotics-canonical-consumers313`). This covers
 real shared evaluator contracts with fake physics and preserves the separate
 OpenPI optional-profile gate; it does not certify simulator or GPU execution.
+
+
+## P1 accepted: actual installed dual-consumer foundation slice
+
+Root verified the frozen Core `7aad345`, Apollo `5ff2b218`, and Diana `31d60d39`
+wheels in an installed-only Python 3.13 environment. Apollo local-model identity
+used an actual loopback `/props` endpoint; Diana's Harbor artifact adapter used
+the identical Core hash function. Empty, one-byte and 1,048,593-byte artifacts,
+file sizes, missing/unreadable files and mismatch refusal passed. All three wheel
+RECORDs and actual import origins were measured. A separate Python 3.12 Core-only
+wheel environment passed 42 foundation tests without Apollo, Diana or Hebe.
+
+The limited compatibility entry is `626-core-hash-20261104`. Hebe did not
+participate, and this does not establish a complete four-repository combination
+or close other phase/platform gates. Evidence: `installed-dual-consumer`,
+`independent-foundation-wheel-provisioned`, and the measured
+`.refactor/evidence/core/dual-consumer-7aad345.json` record.
