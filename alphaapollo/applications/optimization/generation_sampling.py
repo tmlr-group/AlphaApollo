@@ -155,14 +155,18 @@ class GenerationMessageLLM:
             raise MessageLLMError(
                 f"reflection batch returned {len(responses)} responses for {len(requests)} requests"
             )
-        return [
-            MessageLLMResult(
-                text=self._visible_text(response),
-                request_id=response.request_id,
-                backend_metadata=dict(response.backend_metadata),
-            )
-            for response in responses
-        ]
+        try:
+            return [
+                MessageLLMResult(
+                    text=self._visible_text(response),
+                    request_id=response.request_id,
+                    backend_metadata=dict(response.backend_metadata),
+                )
+                for response in responses
+            ]
+        except MessageLLMError as error:
+            error.partial_responses = tuple(responses)
+            raise
 
     def _request(
         self,
@@ -197,6 +201,15 @@ class GenerationMessageLLM:
         return effective
 
     def _visible_text(self, response: Any) -> str:
+        try:
+            return self._validated_visible_text(response)
+        except MessageLLMError as error:
+            # A rejected completion still consumed resources and is evidence.
+            # Keep the actual response without admitting its text as a proposal.
+            error.partial_response = response
+            raise
+
+    def _validated_visible_text(self, response: Any) -> str:
         if response.finish_reason == "length":
             raise MessageLLMError("reflection completion was truncated")
         if response.finish_reason not in (None, "", "stop", "tool_calls"):

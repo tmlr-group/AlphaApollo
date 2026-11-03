@@ -547,8 +547,33 @@ def test_generation_message_llm_validates_every_batch_response(
         max_tokens=100,
     )
 
-    with pytest.raises(MessageLLMError, match=message):
+    with pytest.raises(MessageLLMError, match=message) as caught:
         llm.propose_batch([[{"role": "user", "content": "prompt"}]])
+    assert caught.value.partial_response.content == content
+    assert caught.value.partial_response.finish_reason == finish_reason
+    assert caught.value.partial_responses == (caught.value.partial_response,)
+
+
+def test_truncated_reflection_retains_consumed_usage() -> None:
+    from alphahebe.search.sampling import MessageLLMError
+
+    from alphaapollo.common.generation import GenerationResponse
+
+    class Backend:
+        def generate(self, request):
+            return GenerationResponse(
+                request_id=request.request_id,
+                content="Incomplete reflection",
+                finish_reason="length",
+                usage={"prompt_tokens": 590, "completion_tokens": 256},
+                backend_metadata={"physical_attempts": 1},
+            )
+
+    llm = GenerationMessageLLM(Backend(), model="reflection", temperature=0, max_tokens=256)
+    with pytest.raises(MessageLLMError, match="truncated") as caught:
+        llm.propose([{"role": "user", "content": "Improve the prompt."}])
+    assert caught.value.partial_response.usage == {"prompt_tokens": 590, "completion_tokens": 256}
+    assert caught.value.partial_response.backend_metadata["physical_attempts"] == 1
 
 
 def test_generation_message_llm_fails_on_backend_order_mismatch() -> None:
