@@ -10,7 +10,6 @@ It does not start a policy server or change controller/tool semantics.
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
@@ -625,7 +624,7 @@ def gitconfig(
     return path
 
 
-def build(args: argparse.Namespace) -> None:
+def build(args: ContainerInvocation) -> None:
     directory = root(args.root)
     mirror = getattr(args, "mirror", None)
     if mirror and args.engine != "podman":
@@ -724,7 +723,7 @@ def build(args: argparse.Namespace) -> None:
     print(json.dumps({"receipt": str(receipt), "image_id": identity, "runtime_verified": False}))
 
 
-def plan(args: argparse.Namespace) -> tuple[list[str], dict[str, str], str]:
+def plan(args: ContainerInvocation) -> tuple[list[str], dict[str, str], str]:
     directory = root(args.root)
     spec = CATALOG[args.env]
     if args.gpu is not None and not re.fullmatch(r"[0-9]+", str(args.gpu)):
@@ -835,7 +834,7 @@ def plan(args: argparse.Namespace) -> tuple[list[str], dict[str, str], str]:
     return command, env, name
 
 
-def run(args: argparse.Namespace) -> int:
+def run(args: ContainerInvocation) -> int:
     command, env, name = plan(args)
     base = engine(args.engine, root(args.root))
     child = subprocess.Popen(command, env=env)
@@ -926,43 +925,15 @@ def execute_invocation(request: ContainerInvocation) -> int:
     return run(request)
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("build", "exec"))
-    parser.add_argument("--env", choices=tuple(CATALOG), required=True)
-    parser.add_argument("--engine", choices=("podman", "docker"), default="podman")
-    parser.add_argument("--root", required=True)
-    parser.add_argument("--gpu")
-    parser.add_argument("--network", choices=("host",), help="Reach host-loopback model services")
-    parser.add_argument("--runtime", help="Explicit OCI runtime for legacy Podman GPU integration")
-    parser.add_argument("--base-image", help="Explicit harness base image for builds")
-    parser.add_argument(
-        "--mirror", help="Podman build-only bare Git mirrors under ROOT/builds/mirrors"
-    )
-    parser.add_argument("--assets", help="RoboCasa/LIBERO-Pro Podman build-only asset snapshot")
-    values = list(sys.argv[1:] if argv is None else argv)
-    separator = values.index("--") if "--" in values else len(values)
-    args = parser.parse_args(values[:separator])
-    args.remainder = values[separator + 1 :]
-    allowed = {
-        "build": {"base_image", "mirror", "assets"},
-        "exec": {"gpu", "runtime", "network"},
-    }[args.command]
-    for field in {"gpu", "runtime", "network", "base_image", "mirror", "assets"} - allowed:
-        if getattr(args, field) is not None:
-            parser.error(f"{args.command} does not accept --{field.replace('_', '-')}")
-    if args.runtime is not None and args.gpu is None:
-        parser.error("--runtime requires an explicit --gpu")
-    if args.command != "exec" and args.remainder:
-        parser.error("only exec accepts a command after --")
-    try:
-        if args.command == "build":
-            build(args)
-            return 0
-        return run(args)
-    except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        print(f"containers: {exc}", file=sys.stderr)
-        return 1
+def main(argv=None):
+    """Forward the historical command to its independent Core presentation owner."""
+    import runpy
+
+    bootstrap_path = Path(__file__).resolve().parents[3] / "_installed_bootstrap.py"
+    runpy.run_path(str(bootstrap_path))["installed_package"]("alphacore_cli")
+    from alphacore_cli.robotics_containers import main as command
+
+    return command(argv, operation=sys.modules[__name__])
 
 
 if __name__ == "__main__":

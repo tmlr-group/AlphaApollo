@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import importlib.metadata
 import json
@@ -147,18 +146,11 @@ def verify_state_image_identity(
 SERVING_API_VERSION = 1
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--identity", type=Path, required=True)
-    parser.add_argument("--mapping", type=Path, required=True)
-    parser.add_argument("--model-dir", type=Path, default=Path("/models/state-model"))
-    args = parser.parse_args()
-    identity = verify_state_image_identity(
-        identity_path=args.identity,
-        mapping_path=args.mapping,
-        model_dir=args.model_dir,
-    )
-    print(json.dumps({"model_spec_digest": identity["model_spec_digest"], "status": "verified"}))
+def main(argv=None):
+    """Forward the historical command to its independent Core presentation owner."""
+    from alphacore_cli.state_image import main as command
+
+    return command(argv)
 
 
 if __name__ == "__main__":

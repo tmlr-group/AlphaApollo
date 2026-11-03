@@ -9,7 +9,7 @@ Coordination: [#626](https://github.com/tmlr-group/AlphaApollo/issues/626),
 - Working branch: `refactor/626-continuous`; an isolated checkout preserves the original checkout.
 - Authorized work: the four-repository migration, applicable tests, and focused commits. Cross-repository dependencies and final publication are coordinated centrally.
 - Classification: the complete migration is Class B because it changes public contracts, dependency ownership, execution identity and installation behavior. Local implementation does not constitute independent human approval for integration.
-- Current phases: P1 accepted in its limited installed-wheel combination; P0 and P2–P9 retain active or partial slices. P10/P11 remain open. The shared plan is authoritative for the phase count.
+- Current phases: P1 accepted in its limited installed-wheel combination; P0 and P2–P11 retain active implementation or validation slices. The shared plan is authoritative for the phase count.
 
 ## P0: merged baseline
 
@@ -25,9 +25,9 @@ Coordination: [#626](https://github.com/tmlr-group/AlphaApollo/issues/626),
 
 All substantial checks use the shared local serialization/evidence runner. Its external records retain the command, candidate SHA and diff digest, environment and exit status. No unexecuted or skipped check is recorded as passing.
 
-## Next independent work
+## Current integration work
 
-Complete real standalone Hebe caller/registry integration and enforced trial timeout, then validate both installation orders. Continue the public execution/input seam used by Diana's AIME adapter without importing evaluator or protected answers into the solver. Freeze the workbench business facade for the independent Core GUI application.
+Finish the bounded VLA transport consumer and the final six serving command forwards. Assemble the final Core, Apollo, Diana and Hebe candidate for both Python CPU profiles, installed-wheel checks and public entry-point validation. The earlier namespace, timeout, public inference, preparation, provider, memory, tool and GUI slices are recorded below; their focused passes do not replace final combination evidence.
 
 ## Baseline repair and first public seams
 
@@ -375,7 +375,7 @@ external skips in 102 seconds (`p6-tools-sandbox-consumers313`). No failure was
 suppressed and the source fingerprint stayed unchanged throughout the run.
 Core's independent installed provider profile separately passed 144 tests with
 only Core, Pydantic and pytest. Real container image execution remains a separate
-gate. File/shell/CAS and HTTP/PDF/MCP mechanisms are subsequent bounded slices.
+gate. The later slices below complete file/shell/CAS and HTTP/PDF/MCP ownership.
 
 ## Off-policy and pretraining ownership
 
@@ -413,7 +413,7 @@ workspace lifecycle selection and artifact retention policy. The affected tool,
 workspace and environment consumers passed 1,443 tests with 16 explicit optional
 skips against combined Core `3e1e5be7` (`p6-file-cas-consumers313`). Independent
 Core-only installed verification passed all 52 provider cases and verified wheel
-RECORD/origins. HTTP/PDF/MCP extraction remains separate.
+RECORD/origins. The next recorded slice covers HTTP/PDF/MCP.
 
 ## Core HTTP, PDF, media and MCP consumers
 
@@ -446,10 +446,78 @@ The three subprocess bootstrap cases passed in that gate.
 
 Six remaining service entry modules now expose versioned parser-free operations:
 OpenPI, RoboDojo policy, SAM3, Bio MCP, STATE image verification, and robotics
-container invocation. The existing CLI flags remain until the paired Core
-presentation modules are frozen. OpenPI validates public options before loading;
+container invocation. The paired Core presentation modules preserve the existing CLI flags. OpenPI validates public options before loading;
 RoboDojo retains loopback-only admission and checkpoint rehash; Bio MCP retains
 owned bridge cleanup; container requests reject unsupported combinations before
 acquisition. The focused existing and new consumer gate passed 115 cases without
 loading a model or starting an image build. Evidence:
 `20261103T212104895036Z-p8-serving-public-operations313`.
+
+### Final Core support mechanisms and independent command consumers
+
+VLA records and bounded OpenPI transport, HTML extraction, robot RPC, image
+encoding and recording now resolve to their canonical Core implementations.
+Apollo retains accepted OpenPI revisions and validates provenance through
+explicit callbacks. Six service/container commands forward to the independent
+Core CLI; direct `-I -S` container entry points supply their own versioned public
+operation facade and load only the current interpreter's installed package.
+The independent command extra is explicit, and development profiles include it.
+
+The final Core `f05c1dea` / CLI `6597211f` consumer gate passed 213 cases;
+eight launcher fixture failures exposed copied standalone Python binaries that
+could not locate their standard library. The temporary environments now use
+symlinks, and all 17 real isolated launcher/setup cases passed, without skips.
+This includes pinned-source provenance rejection, ambient import shadow refusal,
+missing or incompatible CLI rejection, and an explicitly supplied local wheel.
+The setup script never falls back to a package index for the Core CLI. Its
+version/contract checks supplement, rather than replace, the combination
+manifest's artifact hash verification. Evidence:
+`20261103T214959006630Z-p6-p8-final-mechanism-serving310-verified` and
+`20261103T215044760760Z-p8-openpi-launcher-real-isolated310`.
+
+The earlier actual OpenPI client/runtime gate passed 319 cases and exposed one
+isolated container bootstrap failure; that case and explicit operation dispatch
+now pass. The pinned OpenPI source was initialized from the reviewed local
+cache; no model/JAX/GPU installation or server execution is claimed.
+
+### Remaining Apollo ownership after the mechanical extractions
+
+The following remaining modules are application operations or policies, rather
+than duplicate implementations of the migrated generic providers:
+
+- `common/execution/tools/gateway.py` authorizes Apollo actors, execution modes,
+  tool grants, workspace paths and timeout requirements before acquisition.
+  `common/execution/_session/` borrows generic backends within an Apollo episode
+  and composes the application catalog, budgets and artifact lifecycle. Core owns
+  the backend protocols, subprocess/container execution, tool request/record
+  types, explicit registry and cancellation mechanisms.
+- `common/execution/_workspace/export.py` selects Apollo run paths and retention,
+  and gathers the solve's trajectory and result-package references. The verifier
+  module controls verifier workspace policy. Core owns content-addressed stores,
+  deterministic snapshots, explicit leases and bounded storage primitives.
+- `common/execution/robotics/backends/` and `common/generation/vla/adapters/`
+  connect declared benchmark environments, harness revisions, observation/action
+  layouts, task protocols and application evidence. They remain optional runtime
+  integration/composition in Apollo. Core owns neutral robotics types,
+  orientation/geometry/source mechanisms, VLA contracts, bounded transport,
+  generic robot RPC, image encoding and recording;
+  Diana owns formal panel/catalog/track rules and dataset preparation.
+- `common/execution/robotics/containers.py` chooses application image recipes,
+  source pins, environment assets and run policy. Its public invocation executes
+  the existing build/run operations. Core CLI owns its argument parsing and
+  rendering. The six serving command modules similarly retain model identity,
+  scientific tool grants and actual service operations behind versioned APIs.
+- `common/generation/vla/openpi.py` retains accepted source revisions and the
+  application provenance envelope. Core's bounded client requires explicit
+  identity validators and owns connection, timeout and cleanup behavior.
+- `reasoning/runtime/external/bridge/mcp_server.py`,
+  `common/execution/robotics/backends/robodojo/worker.py` and Bio `state_worker.py`
+  are private child-process protocol entry points. Their arguments carry
+  application-owned worker configuration rather than user presentation flows.
+  `_schema_export.py` is a developer artifact-generation entry point. These are
+  recorded exceptions to the user-facing CLI migration, not extra public CLIs.
+
+The legacy import and command paths are compatibility forwards. New consumers
+should use the owning public packages. This inventory does not certify native
+GPU training, real simulator execution or scientific model effectiveness on a
+Mac CPU; those remain separately recorded platform acceptance gates.

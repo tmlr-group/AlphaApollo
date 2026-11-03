@@ -13,6 +13,7 @@ Install only the capability you are working on:
 
 ```bash
 python -m pip install -e ".[api]"   # OpenAI-compatible API transport
+python -m pip install -e ".[cli]"   # Independent Core command application
 python -m pip install -e ".[test]"  # Shared test tools; domain extras remain separate
 python -m pip install -e ".[dev]"   # API + shared test tools + Ruff
 ```
@@ -34,7 +35,9 @@ The canonical launcher is `alpha-workbench`; `python -m alphaapollo.workbench`
 forwards the same arguments. Dataset and optimization extras install the
 independent Diana and Hebe providers; use the jointly validated wheel set when
 these distributions are not available from the configured package index.
-Base imports and the existing CLI do not start or require the workbench service.
+Base inference imports do not require the command or browser applications. Historical
+CLI entry points forward to `alphacore-cli`, installed by `.[cli]` or the development
+extras; commands do not start or require the workbench service.
 
 The CPU CI job targets Python **3.10 and 3.13**. Use a fresh environment
 for each version, then run the following commands from the repository root:

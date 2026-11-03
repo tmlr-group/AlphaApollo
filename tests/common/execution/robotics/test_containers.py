@@ -839,3 +839,27 @@ def test_host_network_is_explicit_for_loopback_model_services(inputs):
     command, _, _ = container.plan(args)
     assert command[command.index("--network") + 1] == "host"
     assert "-p" not in command
+
+
+def test_container_direct_file_reaches_own_validation_without_apollo_import(tmp_path):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            container.__file__,
+            "exec",
+            "--env",
+            "libero",
+            "--root",
+            str(tmp_path),
+            "--runtime",
+            "invalid-without-gpu",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "--runtime requires an explicit --gpu" in result.stderr
+    assert "ModuleNotFoundError" not in result.stderr

@@ -11,7 +11,6 @@ validation adapters in the MCP process and returns a BioScientificToolExecutor.
 
 from __future__ import annotations
 
-import argparse
 import importlib
 import json
 import sys
@@ -171,23 +170,11 @@ def serve_bio_mcp(
         bridge.close()
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Serve Apollo-Bio tools over MCP stdio")
-    parser.add_argument("--factory", required=True)
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--tools", default=",".join(CORE_BIO_TOOL_IDS))
-    parser.add_argument("--session-id", default=None)
-    parser.add_argument("--timeout-s", type=float, default=None)
-    parser.add_argument("--max-tool-calls", type=int, default=None)
-    args = parser.parse_args(argv)
-    serve_bio_mcp(
-        factory=args.factory,
-        config=args.config,
-        tool_ids=tuple(part.strip() for part in args.tools.split(",") if part.strip()),
-        session_id=args.session_id,
-        timeout_s=args.timeout_s,
-        max_tool_calls=args.max_tool_calls,
-    )
+def main(argv=None):
+    """Forward the historical command to its independent Core presentation owner."""
+    from alphacore_cli.bio_mcp import main as command
+
+    return command(argv)
 
 
 def _factory_parts(value: str) -> tuple[str, str]:

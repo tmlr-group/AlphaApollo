@@ -362,12 +362,14 @@ def serve(*, checkpoint: str, checkpoint_identity: str, port: int, host: str = "
 
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", required=True, type=_checkpoint_locator)
-    parser.add_argument("--checkpoint-identity", required=True, type=_checkpoint_identity)
-    parser.add_argument("--host", type=_host, default="127.0.0.1")
-    parser.add_argument("--port", type=_port, default=8000)
-    return parser.parse_args(argv)
+    """Use the Core parser with this module's public validator, including direct -S runs."""
+    import runpy
+
+    bootstrap_path = pathlib.Path(__file__).resolve().parents[5] / "_installed_bootstrap.py"
+    runpy.run_path(str(bootstrap_path))["installed_package"]("alphacore_cli")
+    from alphacore_cli.openpi_server import parse_args
+
+    return parse_args(argv, validate=validate_serve_options)
 
 
 def main(argv: Sequence[str] | None = None) -> None:

@@ -15,7 +15,6 @@ them from planner text. Numbered overlays are stored beside the source RGB.
 
 from __future__ import annotations
 
-import argparse
 import io
 import re
 import time
@@ -330,21 +329,11 @@ def serve(*, host: str, port: int, model_path: str, artifact_root: Path, device:
     ).run(transport="streamable-http")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8003)
-    parser.add_argument("--model-path", required=True)
-    parser.add_argument("--artifact-root", required=True, type=Path)
-    parser.add_argument("--device", default="cpu")
-    args = parser.parse_args()
-    serve(
-        host=args.host,
-        port=args.port,
-        model_path=args.model_path,
-        artifact_root=args.artifact_root,
-        device=args.device,
-    )
+def main(argv=None):
+    """Forward the historical command to its independent Core presentation owner."""
+    from alphacore_cli.sam3_server import main as command
+
+    return command(argv)
 
 
 if __name__ == "__main__":

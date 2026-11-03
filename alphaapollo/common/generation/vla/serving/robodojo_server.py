@@ -4,7 +4,6 @@ Model loading, normalization, image conversion and the single warmup belong to
 RoboDojoPi05ModelServer. This wrapper adds checkpoint evidence and request IDs.
 """
 
-import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -87,19 +86,11 @@ def serve(
     ).serve_forever()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", required=True)
-    parser.add_argument("--identity-output", required=True, type=Path)
-    parser.add_argument("--host", default="127.0.0.1", choices=["127.0.0.1"])
-    parser.add_argument("--port", type=int, default=18830)
-    args = parser.parse_args()
-    serve(
-        checkpoint=args.checkpoint,
-        identity_output=args.identity_output,
-        host=args.host,
-        port=args.port,
-    )
+def main(argv=None):
+    """Forward the historical command to its independent Core presentation owner."""
+    from alphacore_cli.robodojo_server import main as command
+
+    return command(argv)
 
 
 if __name__ == "__main__":
