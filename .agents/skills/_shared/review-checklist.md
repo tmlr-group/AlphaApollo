@@ -1,57 +1,7 @@
-# Review checklist
+# Shared development guidance
 
-Use this checklist selectively. Spend most review effort on correctness and contracts; do not turn every item into boilerplate output.
+This entry is maintained in AlphaCore. Read the complete [canonical review-checklist.md](https://github.com/tmlr-group/AlphaCore/blob/5a7bf834463a7199ec4219a0bcae116c4c1101a6/.agents/skills/_shared/review-checklist.md) at revision `5a7bf834463a7199ec4219a0bcae116c4c1101a6` before applying it.
 
-## Correctness and failure paths
+Resolve the bundle from that exact Core revision, locally or through GitHub, including its referenced `_shared` files. The bundle inventory and hashes are in `.agents/core-skills.json`. Do not fall back to an unrelated Core checkout or initialize scientific submodules to load development guidance.
 
-- Check branch conditions, boundary values, empty inputs, partial results, and exception paths.
-- Verify state transitions, retries, idempotency, cancellation, timeouts, and resource cleanup.
-- Check async or distributed code for ownership, ordering, races, duplicate work, and stale state.
-- Confirm validation occurs before side effects and that failures do not leave corrupt artifacts.
-- Trace serialization, copying, mutation, and object lifetime assumptions.
-
-## Contracts and compatibility
-
-- Preserve public Python APIs, CLI behavior, configuration keys/defaults, and serialized records unless a migration is explicit.
-- Check imports and dependency direction across repository domains.
-- For schema changes, inspect exporters, packaged JSON schemas, old-record compatibility, and round trips.
-- For optional dependencies, ensure base installs still import and extras remain correctly declared.
-- Check the supported versions in the target repository's validation matrix (Apollo currently records Python 3.10 and 3.13).
-- Treat external dependencies as pinned contracts; verify adapters rather than assuming upstream internals (for example Apollo's `third_party/verl`).
-
-## Tests and CI
-
-- Require a regression test for a fixed defect when practical.
-- Ensure tests fail for the intended behavior and were not weakened to pass.
-- Cover success, failure, cleanup, compatibility, and boundary paths according to risk.
-- Prefer targeted tests first, then consider the repository CI commands from `AGENTS.md`.
-- For schema or packaging changes, check schema export and installed-wheel resources.
-- Record environment-dependent GPU, service, or integration tests that were not run.
-
-## Security and operational risk
-
-- Check shell, file, network, and deserialization inputs for injection or unsafe trust boundaries.
-- Look for credential leakage, private paths, unsafe logging, destructive defaults, and unbounded resource use.
-- Verify new retries, workers, caches, or queues have limits and cleanup behavior.
-- Check that observability does not change semantics or expose sensitive data.
-
-## Documentation and contribution quality
-
-- Update documentation, examples, configuration, and migration notes for user-visible changes.
-- Confirm the PR description states motivation, scope, non-goals, validation, and risks.
-- Verify checked boxes and validation claims against the diff and observed command output.
-- Check whether the linked issue and related-work search match the implemented scope.
-- Keep unrelated refactors out of the PR or explain why they are inseparable.
-
-## False-positive filter
-
-Before reporting a finding, answer all of these:
-
-1. What exact changed behavior introduces the problem?
-2. What concrete input or state reaches it?
-3. What user, runtime, or data impact follows?
-4. What line should the author change?
-5. Did the same problem already exist in the base revision?
-6. Does nearby code or a test disprove the concern?
-
-If the evidence remains uncertain, ask a focused question or omit the finding.
+The target remains this repository. Its `AGENTS.md`, `DEVELOPMENT.md`, templates and `docs/development/validation.md` remain authoritative. Existing task authorization and review gates are unchanged; this redirect grants no additional publication or messaging authority.

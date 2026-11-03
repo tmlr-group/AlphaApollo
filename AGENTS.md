@@ -52,7 +52,7 @@ Component schema changes must include regenerated adjacent JSON Schema artifacts
 - Honor the requested outcome: local-only work does not authorize remote writes, and PR creation alone does not authorize merge. Authorized delivery to main may use a server-required short PR unless the user excludes that route. Previously granted authorization remains valid; do not repeatedly ask for it. Policy adoption itself does not authorize extra messages, branch deletion, paid experiments, deployment, or permissions changes.
 - Follow current server PR and approval requirements. Never force-push main, bypass protection, or weaken checks to manufacture a pass. Verify remote results before claiming publication; query uncertain results before retrying.
 - After every authorized direct push or merge to main, verify the actual integrated SHA with the applicable [post-merge checks](.agents/skills/_shared/post-merge-checks.md). Report failed or missing checks explicitly; do not close acceptance work as complete while they remain unresolved.
-- Development skills live in `.agents/skills/`; do not change product runtime skills or dependency pins to install this workflow.
+- Development skill entry points in `.agents/skills/` forward to the pinned AlphaCore bundle in `.agents/core-skills.json`; do not change product runtime skills or dependency pins to load this workflow.
 
 ## Development skills
 
