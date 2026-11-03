@@ -15,6 +15,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from alphacore.hashing import file_sha256 as file_sha256
+
 from alphaapollo.common.generation.base import GenerationError
 
 LIMIT_CEILINGS = {
@@ -184,14 +186,6 @@ def stable_profile(profile: Mapping) -> dict:
         return {k: plain(v) for k, v in value.items()} if isinstance(value, Mapping) else value
 
     return {k: plain(v) for k, v in profile.items() if k not in _EPHEMERAL}
-
-
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def server_properties(base_url: str, timeout: float = 2) -> dict:

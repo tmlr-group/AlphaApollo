@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import re
 
+from alphacore.text import normalize_latex
+
 __all__ = ["fix_fracs", "fix_sqrt", "normalize_latex", "strip_string"]
 
-_WRAPPERS = ("\\text", "\\mathrm", "\\mathbf", "\\mathit", "\\mbox")
 _TEXT_WRAPPER_RE = re.compile(r"\\(?:text|mbox)\{(.*?)\}")
 _DEGREES_RE = re.compile(r"\s*degrees", re.IGNORECASE)
 # Units seen in MATH-style answers. Deliberately a short, explicit list: a
@@ -28,18 +29,6 @@ _UNIT_RES = (
     re.compile(r"\s*cm\^2", re.IGNORECASE),
     re.compile(r"\s*cm\b", re.IGNORECASE),
 )
-
-
-def normalize_latex(value: str) -> str:
-    """Unwrap one layer of answer wrappers and math delimiters."""
-
-    current = value.strip()
-    for wrapper in _WRAPPERS:
-        if current.startswith(wrapper + "{") and current.endswith("}"):
-            current = current[len(wrapper) + 1 : -1].strip()
-    if len(current) >= 2 and current[0] == "$" and current[-1] == "$":
-        current = current[1:-1].strip()
-    return current
 
 
 def fix_fracs(value: str) -> str:

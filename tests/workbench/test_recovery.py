@@ -143,6 +143,8 @@ def test_explicit_resume_acknowledgement_is_idempotent(boundary, registry, monke
     launches = []
 
     def launch(args, **kwargs):
+        if args[1:4] != ["-I", "-m", "alphaapollo.workbench.worker"]:
+            return original(args, **kwargs)
         child = original([sys.executable, "-c", "raise SystemExit(4)"], **kwargs)
         launches.append(child)
         return child
@@ -434,3 +436,31 @@ def test_write_counter_preserved_and_ambiguous_effect_never_replayed(
         )
     finally:
         recovered.shutdown()
+
+
+def test_core_identity_is_bound_and_changed_provider_refuses_resume(boundary, monkeypatch):
+    from alphaapollo.workbench import recovery
+
+    folder, raw, checkpoint, observed = boundary
+    core = checkpoint["binding"]["components"]["alphacore"]
+    assert core["component"] == "alphacore"
+    assert core["version"] == "0.1.0"
+    assert core["package_origin"] and len(core["package_sha256"]) == 64
+    monkeypatch.setattr(
+        recovery, "component_identity", lambda: {**core, "package_sha256": "0" * 64}
+    )
+    with pytest.raises(ValueError, match="changed"):
+        validate_resume(folder, raw, "Read notes.txt")
+    assert read_checkpoint(folder) == checkpoint
+    assert len(observed) == 1
+
+
+def test_legacy_boundary_remains_readable_but_cannot_silently_resume(boundary):
+    folder, raw, checkpoint, observed = boundary
+    checkpoint["binding"].pop("components")
+    checkpoint["sha256"] = digest({k: v for k, v in checkpoint.items() if k != "sha256"})
+    atomic_json(folder / "read-boundary.json", checkpoint)
+    assert read_checkpoint(folder) == checkpoint
+    with pytest.raises(ValueError, match="changed"):
+        validate_resume(folder, raw, "Read notes.txt")
+    assert len(observed) == 1

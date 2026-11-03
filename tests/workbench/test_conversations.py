@@ -366,6 +366,8 @@ raise SystemExit(130)
 """
 
     def launch(args, **kwargs):
+        if args[1:4] != ["-I", "-m", "alphaapollo.workbench.worker"]:
+            return original(args, **kwargs)
         child = original([sys.executable, "-c", code, args[4]], **kwargs)
         children.append(child)
         return child
@@ -455,3 +457,25 @@ def test_steering_byte_bound_is_checked_before_persistence_or_stop(
     finally:
         store.service.worker = None
         active["status"] = "stopped"
+
+
+def test_legacy_history_requires_explicit_current_setup_binding(conversation):
+    from alphaapollo.workbench.setup_transition import make_setup, validate_setup
+
+    store, raw, _ = conversation
+    folder = store.service.state / "first"
+    request = read_json(folder, "request.json")
+    request["conversation"]["binding"].pop("components")
+    atomic_json(folder / "request.json", request)
+    task = read_json(folder, "task.json")
+    task["ancestry"]["binding"].pop("components")
+    atomic_json(folder / "task.json", task)
+    history = completed_history(folder)
+    with pytest.raises(ValueError):
+        validate_history(store.service.state, history, raw)
+    source = {"task_id": "first", "sha256": history["sha256"]}
+    transition = make_setup(store.service.state, source, raw)
+    assert "components" not in transition["from_binding"]
+    assert "alphacore" in transition["to_binding"]["components"]
+    validate_setup(store.service.state, transition, source, raw)
+    assert "components" not in read_json(folder, "request.json")["conversation"]["binding"]
