@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from alphaapollo.common.runtime_events import RuntimeStage
 from alphaapollo.learning.on_policy.rollout.execution import (
     FailureScope,
     GroupDecision,
@@ -27,7 +28,6 @@ from alphaapollo.learning.on_policy.rollout.observability import (
     event_for_attempt,
 )
 from alphaapollo.learning.rollout_contract import LearningTrajectoryBatch
-from alphaapollo.reasoning.runtime.observability import RuntimeStage
 
 
 @dataclass(frozen=True, slots=True)

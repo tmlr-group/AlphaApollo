@@ -21,7 +21,7 @@ def test_fifteen_resets_keep_original_views_and_buffers():
             for _ in range(self.num_cams):
                 self.tiled_cameras.append(object())
                 self.tiled_render_products.append(object())
-                self.annotator_type.append(['rgb'])
+                self.annotator_type.append(["rgb"])
 
     install_capture_reset(Capture)
     install_capture_reset(Capture)
@@ -35,5 +35,5 @@ def test_fifteen_resets_keep_original_views_and_buffers():
     assert len(capture.tiled_render_products) == 3
     assert capture.buffers is buffers
     capture.cameras[0][0]._resolution = (320, 240)
-    with pytest.raises(RuntimeError, match='topology changed'):
+    with pytest.raises(RuntimeError, match="topology changed"):
         capture.reset()

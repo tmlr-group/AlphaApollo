@@ -12,8 +12,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from alphaapollo.common.runtime_events import RuntimeStageEvent
 from alphaapollo.learning.on_policy.rollout.execution import FailureScope, RolloutAttempt
-from alphaapollo.reasoning.runtime.observability import RuntimeStageEvent
 
 
 @dataclass(frozen=True, slots=True)
