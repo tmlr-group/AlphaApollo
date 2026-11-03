@@ -162,7 +162,11 @@ class EpisodeSpec:
             _non_negative_int(getattr(self, name), path=f"$.{name}")
         for name in ("prediction_horizon", "replan_steps", "policy_horizon"):
             _positive_int(getattr(self, name), path=f"$.{name}")
-        if isinstance(self.task, RobotTask) and self.task.benchmark in {"robocasa", "robodojo"}:
+        if isinstance(self.task, RobotTask) and self.task.benchmark in {
+            "robocasa",
+            "robodojo",
+            "vlabench",
+        }:
             if type(self.settling_steps) is not int or self.settling_steps != 0:
                 raise ValueError(f"{self.task.benchmark} requires settling_steps=0")
         else:
@@ -445,7 +449,7 @@ def _classify_backend_terminal(
     if not (terminated or truncated):
         return None
     if (
-        benchmark == "robocasa"
+        benchmark in {"robocasa", "vlabench"}
         and horizon_exhausted
         and truncated
         and success is False
@@ -459,7 +463,7 @@ def _classify_backend_terminal(
 
 
 def _instruction(task: RobotTask, observation: RobotObservation) -> str:
-    if task.benchmark not in {"robocasa", "robodojo"}:
+    if task.benchmark not in {"robocasa", "robodojo", "vlabench"}:
         return task.instruction
     state = observation.state
     instruction = state.get("instruction") if isinstance(state, Mapping) else None
@@ -759,7 +763,11 @@ def _run_interactive_phase(
             agent_failure = getattr(exc, "evidence", None)
             if isinstance(agent_failure, Mapping):
                 evidence["agent"] = dict(agent_failure)
-            decision = DriverDecision(stop_reason=DriverStopReason.UNRECOVERABLE, evidence=evidence)
+            decision = DriverDecision(
+                stop_reason=DriverStopReason.UNRECOVERABLE,
+                usage=getattr(exc, "usage", {}),
+                evidence=evidence,
+            )
         raise
     finally:
         # A malformed failure payload may prevent even a synthetic decision.

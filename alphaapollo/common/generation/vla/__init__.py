@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from alphaapollo.common.generation.vla.adapters import (
         LIBERO_OPENPI_ADAPTER_IDENTITY,
         ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+        VLABENCH_OPENPI_ADAPTER_IDENTITY,
         LiberoOpenPIAdapter,
         LiberoOpenPIAdapterError,
         LiberoOpenPIAdapterIdentity,
@@ -39,12 +40,15 @@ if TYPE_CHECKING:
         RoboCasaOpenPICompatibilityError,
         RoboCasaOpenPIEvidenceError,
         RoboCasaOpenPIProtocolError,
+        VLABenchOpenPIAdapter,
     )
     from alphaapollo.common.generation.vla.base import PublicVLAAdapter, VLAPolicy
     from alphaapollo.common.generation.vla.openpi import OpenPIClientPolicy
     from alphaapollo.common.generation.vla.result import VLAResult
 
 __all__ = [
+    "VLABENCH_OPENPI_ADAPTER_IDENTITY",
+    "VLABenchOpenPIAdapter",
     "LIBERO_OPENPI_ADAPTER_IDENTITY",
     "LiberoOpenPIAdapter",
     "LiberoOpenPIAdapterError",

@@ -75,6 +75,7 @@ def test_real_tool_path_recomputes_scaled_action_and_stops_on_success(pose_episo
     result = tool.execute(_request(), ExecutionContext(session_id="test"))
     assert result.exit_code == 0
     assert json.loads(result.stdout)["simulator_steps_executed"] == 3
+    assert json.loads(result.stdout)["stop_reason"] == "episode_terminal"
     assert episode.status().success is True
     assert [v[0] for v in env.actions] == pytest.approx([1.0, 1.0, 1.0])
     assert all(v[-1] == 1 for v in env.actions)
@@ -87,6 +88,8 @@ def test_tool_respects_remaining_budget_and_refuses_stale_replay(pose_episode):
     )
     assert result.exit_code == 0
     assert json.loads(result.stdout)["episode_steps_used"] == 2
+    assert json.loads(result.stdout)["stop_reason"] == "step_limit"
+    assert json.loads(result.stdout)["command_completed"] is False
     assert [v[0] for v in env.actions] == pytest.approx([1.0, 0.5])
     stale = tool.execute(_request(), ExecutionContext(session_id="test"))
     assert stale.exit_code != 0
@@ -130,6 +133,7 @@ def test_timeout_between_steps_returns_exact_partial_progress(pose_episode, monk
     result = tool.execute(_request(), ExecutionContext(session_id="test", timeout_s=1))
     assert result.exit_code == 0
     assert json.loads(result.stdout)["simulator_steps_executed"] == 1
+    assert json.loads(result.stdout)["stop_reason"] == "timeout"
     assert len(env.actions) == 1
 
 

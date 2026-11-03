@@ -273,6 +273,8 @@ def direct_pose_proprioception(observation: PublicRobotObservation) -> dict[str,
         value = getattr(proprio, name)
         if value is not None:
             result[name] = list(value)
+    if proprio.gripper_closed is not None:
+        result["gripper_closed"] = proprio.gripper_closed
     return result
 
 
@@ -389,6 +391,7 @@ _PUBLIC_PROPRIO_FIELDS = frozenset(
     {
         "joint_positions_rad",
         "gripper_joint_positions_m",
+        "gripper_closed",
         "end_effector_position_m",
         "end_effector_quaternion_xyzw",
         "end_effector_frame",
@@ -425,6 +428,13 @@ _PERCEPTION_ITEM_FIELDS = frozenset(
 _CAMERA_FIELDS = frozenset({"width", "height", "intrinsics", "extrinsics"})
 _PRIMITIVE_RESULT_FIELDS = frozenset(
     {
+        "stop_reason",
+        "episode_steps_used",
+        "error_unit",
+        "position_error_m",
+        "orientation_error_rad",
+        "position_hold_satisfied",
+        "max_position_drift_m",
         "primitive",
         "reached",
         "error",
@@ -457,9 +467,19 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
     if tool_id in {_VLA_TOOL_ID, "control_arm", "control_body"}:
         if output.get("review_protocol") == "gpt6_vla_review_v1":
             return _project_review_result(output)
+        if tool_id in {"control_arm", "control_body"}:
+            return _copy_fields(
+                output,
+                {
+                    "simulator_steps_executed",
+                    "episode_steps_used",
+                    "stop_reason",
+                    "command_completed",
+                },
+            )
         return _copy_fields(
             output,
-            {"actions_executed", "simulator_steps_executed", "episode_steps_used"},
+            {"actions_executed", "simulator_steps_executed", "episode_steps_used", "stop_reason"},
         )
     if tool_id in {"inspect_image", "review_history"}:
         return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
@@ -484,6 +504,18 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
             result["overlay"] = _copy_fields(output["overlay"], {"camera"})
             result["instances_omitted"] = output.get("instances_omitted", 0)
         return _bound_perception_items(result)
+    if tool_id == "navigate_to":
+        return _copy_fields(
+            output,
+            {
+                "reached",
+                "stop_reason",
+                "position_error_m",
+                "final_base_xy_m",
+                "simulator_steps_executed",
+                "episode_steps_used",
+            },
+        )
     if tool_id in _PRIMITIVE_TOOL_IDS:
         return _copy_fields(output, _PRIMITIVE_RESULT_FIELDS)
     if tool_id == "view_env_state":

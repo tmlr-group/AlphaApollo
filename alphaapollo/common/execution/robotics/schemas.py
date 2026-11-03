@@ -321,10 +321,15 @@ class PublicRobotProprioception:
         tuple[float, float, float, float] | Sequence[float] | None
     ) = None
     end_effector_frame: Literal["world"] = "world"
+    # A backend's discrete closed-state sensor is distinct from measured
+    # finger displacement. None means that this signal is not published.
+    gripper_closed: bool | None = None
 
     def __post_init__(self) -> None:
         if self.end_effector_frame != "world":
             raise ValueError("$.end_effector_frame must be 'world'")
+        if self.gripper_closed is not None and type(self.gripper_closed) is not bool:
+            raise ValueError("$.gripper_closed must be a boolean or None")
         shapes = {
             "joint_positions_rad": None,
             "gripper_joint_positions_m": None,
@@ -337,7 +342,7 @@ class PublicRobotProprioception:
             "end_effector_position_in_base_m": 3,
             "end_effector_quaternion_in_base_xyzw": 4,
         }
-        populated = False
+        populated = self.gripper_closed is not None
         for name, length in shapes.items():
             value = getattr(self, name)
             if value is None:
@@ -681,6 +686,7 @@ def to_public_robot_observation(
     aliases = {
         "joint_positions_rad": ("robot0_joint_pos", "joint_pos"),
         "gripper_joint_positions_m": ("robot0_gripper_qpos", "gripper_qpos"),
+        "gripper_closed": ("gripper_closed",),
         "end_effector_position_m": ("robot0_eef_pos", "eef_pos"),
         "end_effector_quaternion_xyzw": ("robot0_eef_quat", "eef_quat"),
         "base_position_m": ("robot0_base_pos", "base_pos"),
@@ -852,6 +858,22 @@ class RobotActionLayout:
     @property
     def dimensions(self) -> int:
         return sum(component.width for component in self.components)
+
+    @property
+    def binary_gripper_channel(self) -> tuple[int, str] | None:
+        """Offset and encoding of the single end effector's native gripper command."""
+        if self.action_kind != "continuous" or len(self.end_effector_ids) != 1:
+            return None
+        offset = 0
+        for component in self.components:
+            if (
+                component.name == "gripper"
+                and component.width == 1
+                and component.representation in {"binary_close_positive", "binary_close_01"}
+            ):
+                return offset, component.representation
+            offset += component.width
+        return None
 
     def to_dict(self) -> dict[str, object]:
         return {

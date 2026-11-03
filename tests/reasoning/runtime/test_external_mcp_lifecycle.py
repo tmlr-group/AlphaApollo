@@ -70,6 +70,24 @@ def test_sigterm_exits_while_client_keeps_stdin_open(mcp_process, partial_input:
     assert not process.stdin.closed, "exiting must not depend on the client sending EOF"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="SIGTERM and pipe readiness are POSIX contracts")
+@pytest.mark.parametrize("attempt", range(20))
+def test_sigterm_during_partial_utf8_reader_is_reliably_cancellable(
+    mcp_process, attempt: int
+) -> None:
+    del attempt
+    process = mcp_process
+    assert process.stdin is not None
+    process.stdin.write(json.dumps(INITIALIZE).encode() + b"\n")
+    process.stdin.flush()
+    assert _read_response(process)["id"] == 1
+    process.stdin.write(b'{"jsonrpc":"2.0","unfinished":"\xe4')
+    process.stdin.flush()
+    process.send_signal(signal.SIGTERM)
+    assert process.wait(timeout=3) == 128 + signal.SIGTERM
+    assert not process.stdin.closed
+
+
 @pytest.mark.skipif(os.name != "posix", reason="pipe readiness is a POSIX contract")
 def test_stdio_preserves_split_utf8_and_normal_eof(mcp_process) -> None:
     process = mcp_process

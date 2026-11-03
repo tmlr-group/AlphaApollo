@@ -17,18 +17,21 @@ python -m pip install -e ".[test]"  # Shared test tools; domain extras remain se
 python -m pip install -e ".[dev]"   # API + shared test tools + Ruff
 ```
 
+For a small local inference environment and fast offline feedback, use
+`.[dev-light]` and the [Mac/local development guide](docs/environments/mac-local-development.md).
+It includes machine/import diagnostics, a repeatable installer, a bounded
+Qwen 0.5B example, and independent wheel validation. It does not replace the
+full CPU, Learning, Robotics, or Bio installation below.
+
 ## CPU development and validation
 
-Select the required checks using [DEVELOPMENT.md](DEVELOPMENT.md#4-validation-requirements)
-and [the validation matrix](docs/development/validation.md). Pure documentation
-changes do not require a runtime installation; governance/skill changes require
-appropriate document and workflow-scenario checks. Local code changes use
-affected tests and static checks; broad or unbounded runtime changes require the
-full relevant suite. These rules do not bypass required server checks.
+The optional [local Alpha workbench](docs/environments/alpha-workbench.md) uses
+`pip install '.[web]'` and packaged browser assets. End users need no Node build;
+frontend development dependencies and their lockfile live under `frontend/`.
+Base imports and the existing CLI do not start or require the workbench service.
 
-The CPU CI job targets Python **3.10 and 3.13**. When the full CPU environment
-and suite are required, use a fresh environment for each version and run the
-following commands from the repository root:
+The CPU CI job targets Python **3.10 and 3.13**. Use a fresh environment
+for each version, then run the following commands from the repository root:
 
 ```bash
 python -m venv .venv-dev
@@ -139,4 +142,8 @@ prerequisites, verification, and environment ownership.
 
 RoboCasa365 uses a separate container-backed harness installation; follow
 [`docs/environments/robotics-harness.md`](docs/environments/robotics-harness.md).
-Neither Robotics installation is part of the base or development extras.
+VLABench Track 1 uses `requirements/install.sh robotics --env vlabench` and an
+external π0 server with its own pinned OpenPI environment. See
+[`docs/robotics/vlabench.md`](docs/robotics/vlabench.md) for the harness contract,
+server commands, diagnostic scope and measured results.
+These Robotics installations are not part of the base or development extras.

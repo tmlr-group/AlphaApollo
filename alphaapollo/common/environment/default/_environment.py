@@ -58,6 +58,14 @@ logger = logging.getLogger(__name__)
 Cleanup = Callable[[EnvironmentSession], None]
 
 
+def _tool_artifact_flags(result: ToolBridgeResult) -> tuple[str, ...]:
+    if result.response is None:
+        return ()
+    return tuple(
+        sorted({flag for ref in result.response.artifacts for flag in ref.contamination_flags})
+    )
+
+
 # Environment lifecycle ------------------------------------------------------
 class DefaultEnvironment(BaseEnvironment[str, Any]):
     """One policy-free episode between an agent runtime and atomic tools.
@@ -268,6 +276,10 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
                 session.execution_context(timeout_s=self._tool_timeout_s),
             )
         except Exception as exc:
+            from alphaapollo.common.execution.control import StopRequested
+
+            if isinstance(exc, StopRequested):
+                raise
             return self._internal_failure(exc)
         if not isinstance(result, ToolBridgeResult):
             return self._internal_failure(
@@ -506,6 +518,7 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
                 kind=EnvironmentCaptureKind.TOOL_RESPONSE,
                 content=capture_content,
                 artifact_refs=result.response.artifacts,
+                contamination_flags=_tool_artifact_flags(result),
             ),
         )
 
@@ -553,6 +566,9 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         )
         if not isinstance(sanitized_payload, dict):
             raise TypeError("sanitized tool observation payload must remain an object")
+        contamination_flags = tuple(
+            sorted(set(contamination_flags).union(_tool_artifact_flags(result)))
+        )
         if contamination_flags:
             sanitized_payload["contamination_flags"] = list(contamination_flags)
         return EnvironmentObservation(

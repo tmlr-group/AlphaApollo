@@ -36,6 +36,7 @@ def _compose(
     parallel=False,
     success_after=None,
     finish_content="",
+    usage=None,
 ):
     raw = _workflow_raw_config(tmp_path)
     raw["driver"]["options"].update(max_turns=budget, max_vla_actions=1)
@@ -98,6 +99,7 @@ def _compose(
                 return ExternalRunOutcome(
                     final_text=finish_content,
                     events=tuple(events),
+                    usage=usage or {},
                     termination_reason="final" if failure in {None, "identity_error"} else failure,
                     provider_metadata={"identity_error": "wrong model"}
                     if failure == "identity_error"
@@ -109,7 +111,9 @@ def _compose(
                 else "plan or summary"
             )
             return ExternalRunOutcome(
-                final_text=final, events=(ExternalEvent(kind="message", content=final),)
+                final_text=final,
+                events=(ExternalEvent(kind="message", content=final),),
+                usage=usage or {},
             )
 
         def close(self):
@@ -269,3 +273,23 @@ def test_controller_terminal_priority_preserves_external_return_semantics(
             "task_success" if terminal == "oracle" else "policy_horizon_exhausted"
         )
     assert _evidence(result)["workflow"]["stages"][-1]["metadata"]["external"]["agent"] == "codex"
+
+
+@pytest.mark.parametrize("failure", [None, "external_error"])
+def test_external_usage_survives_workflow_success_and_failure(tmp_path, monkeypatch, failure):
+    method, _identity, backend, calls, _sessions, _options, owned = _compose(
+        tmp_path,
+        monkeypatch,
+        all_external=True,
+        failure=failure,
+        usage={"input": 100, "output": 10, "cacheRead": 20, "cacheWrite": 5},
+    )
+    try:
+        result = _run(method, backend)
+    finally:
+        lifecycle_resources._shutdown_resources(owned)
+    usage = result.driver_attempts[0].decision.usage
+    assert usage["input"] == len(calls) * 100
+    assert usage["prompt_tokens"] == len(calls) * 125
+    assert usage["completion_tokens"] == len(calls) * 10
+    assert result.validity is (EpisodeValidity.SYSTEM_INVALID if failure else EpisodeValidity.VALID)

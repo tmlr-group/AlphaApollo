@@ -256,6 +256,8 @@ def run_workflow(
     *,
     inputs: Sequence[WorkflowInput] | None = None,
     memory_adapter: WorkflowMemoryAdapter | None = None,
+    event_observer=None,
+    execution_control=None,
 ) -> list[WorkflowResult]:
     """Compose, execute, persist, and clean up one validated Workflow run."""
 
@@ -267,7 +269,19 @@ def run_workflow(
     materialized_inputs = (
         load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
     )
-    with compose_resources(config) as resources:
+    from alphaapollo.workflows.local import local_run_evidence, validate_local_workflow
+
+    validate_local_workflow(config, len(materialized_inputs))
+    if event_observer is not None and not callable(event_observer):
+        raise TypeError("event_observer must be callable")
+    with (
+        local_run_evidence(config),
+        compose_resources(
+            config,
+            **({"event_observer": event_observer} if event_observer else {}),
+            **({"execution_control": execution_control} if execution_control else {}),
+        ) as resources,
+    ):
         for verifier in resources.verifiers.values():
             prepare_inputs = getattr(verifier, "prepare_inputs", None)
             if callable(prepare_inputs):

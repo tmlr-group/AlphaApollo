@@ -330,6 +330,20 @@ def test_agent_tool_counter_projection_uses_explicit_delta_and_cumulative_names(
     )
 
 
+@pytest.mark.parametrize("tool_id", ["control_arm", "control_body"])
+def test_direct_command_completion_survives_projection(tool_id):
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    result = {
+        "simulator_steps_executed": 2,
+        "episode_steps_used": 12,
+        "command_completed": False,
+        "stop_reason": "timeout",
+    }
+    response = ToolResponse(call_id="partial", tool_id=tool_id, stdout=json.dumps(result))
+    assert agent_tool_response_payload(response)["result"] == result
+
+
 def test_agent_tool_failures_follow_rpent_debug_contract() -> None:
     from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
 

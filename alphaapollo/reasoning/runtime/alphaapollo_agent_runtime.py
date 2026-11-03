@@ -417,6 +417,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         provider_options: Mapping[str, Any] | None = None,
         image_history_messages: int | None = None,
         observer: RuntimeObserver | None = None,
+        event_observer: Callable[[dict], None] | None = None,
+        execution_control=None,
     ) -> None:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be non-empty")
@@ -479,6 +481,10 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         self._tool_choice = tool_choice
         self._provider_options = copy.deepcopy(dict(provider_options or {}))
         self._observer = observer
+        if event_observer is not None and not callable(event_observer):
+            raise TypeError("event_observer must be callable")
+        self._event_observer = event_observer
+        self._execution_control = execution_control
         if seed is not None and "seed" not in self._provider_options:
             self._provider_options["seed"] = seed
 
@@ -503,15 +509,60 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             for slot, init_result in zip(slots, initial, strict=True):
                 slot.initialize(normalize_environment_init(init_result))
             init_completed = True
+            continuation = (
+                self._execution_control.continuation_messages()
+                if self._execution_control is not None
+                else None
+            )
+            answer_only = continuation is not None
+            history = (
+                self._execution_control.history_messages()
+                if self._execution_control is not None
+                else None
+            )
+            if history is not None:
+                if answer_only or len(slots) != 1:
+                    raise ValueError("Conversation history requires one ordinary execution slot")
+                initial_messages = slots[0].message_snapshot()
+                prefix = _normalize_messages(history)
+                if (
+                    not prefix
+                    or initial_messages[-1].get("role") != "user"
+                    or tuple(m for m in prefix if m.get("role") == "system")
+                    != tuple(m for m in initial_messages if m.get("role") == "system")
+                ):
+                    raise ValueError("Conversation system context differs from current policy")
+                slots[0].messages = [dict(m) for m in (*prefix, initial_messages[-1])]
+                history_answer_only = self._execution_control.history_answer_only()
+            else:
+                history_answer_only = (
+                    self._execution_control.history_answer_only()
+                    if self._execution_control is not None
+                    else False
+                )
+            if answer_only:
+                if len(slots) != 1 or self._max_turns < 2:
+                    raise ValueError(
+                        "Answer continuation requires one slot and remaining turn budget"
+                    )
+                slots[0].messages = [dict(message) for message in _normalize_messages(continuation)]
 
-            for _ in range(self._max_turns):
+            answer_only = answer_only or history_answer_only
+
+            for _ in range(1 if answer_only else self._max_turns):
                 active_mask = [slot.active for slot in slots]
                 if not any(active_mask):
                     break
+                if self._execution_control is not None:
+                    self._execution_control.check()
                 active_slots = [slot for slot in slots if slot.active]
                 current_stage = RuntimeStage.GENERATE
-                requests = [self._request_for(slot) for slot in active_slots]
+                requests = [
+                    self._request_for(slot, answer_only=answer_only) for slot in active_slots
+                ]
                 _validate_generation_requests(requests)
+                if self._execution_control is not None:
+                    self._execution_control.check()
                 started = time.perf_counter()
                 responses = list(self._generation.generate_batch(requests))
                 self._observe(
@@ -520,7 +571,22 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                     time.perf_counter() - started,
                 )
                 _validate_generation_responses(requests, responses)
+                if self._event_observer is not None:
+                    from alphaapollo.reasoning.runtime.evidence import generation_response_record
 
+                    for response in responses:
+                        self._emit_event(
+                            {
+                                "kind": "generation_completed",
+                                "request_id": response.request_id,
+                                "response": generation_response_record(response),
+                            }
+                        )
+
+                if answer_only and any(response.tool_calls for response in responses):
+                    raise ValueError(
+                        "Answer continuation permits no new tool calls; nothing executed"
+                    )
                 current_stage = RuntimeStage.ENVIRONMENT_STEP
                 projectors: dict[int, EnvironmentProjector] = {}
                 actions: list[Any | None] = [None] * len(slots)
@@ -528,6 +594,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                     projector = self._projector_for(environment_batch, slot.position)
                     projectors[slot.position] = projector
                     action = projector.project_response(response)
+                    if self._execution_control is not None:
+                        self._execution_control.validate_action(action)
                     if action is None:
                         raise RuntimeError(
                             "Environment projector returned no action for active slot"
@@ -537,6 +605,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 # Exactly one masked Environment batch step follows each active
                 # Generation batch. Inactive slots are never projected or stepped.
                 started = time.perf_counter()
+                if self._execution_control is not None:
+                    self._execution_control.check()
                 transitions = _align_transitions(
                     list(environment_batch.step(actions, active_mask)), active_mask
                 )
@@ -548,7 +618,11 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 for slot, request, response in zip(active_slots, requests, responses, strict=True):
                     transition = _normalize_transition(transitions[slot.position])
                     continuation = ()
-                    if not transition.done and slot.next_turn_index + 1 < self._max_turns:
+                    if (
+                        not answer_only
+                        and not transition.done
+                        and slot.next_turn_index + 1 < self._max_turns
+                    ):
                         continuation = _normalize_messages(
                             projectors[slot.position].continuation_messages(response, transition)
                         )
@@ -564,6 +638,20 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                     )
                     if transition.done:
                         slot.finish(_termination_reason(transition))
+                    if self._event_observer is not None:
+                        from alphaapollo.reasoning.runtime.evidence import (
+                            environment_transition_record,
+                        )
+
+                        self._emit_event(
+                            {
+                                "kind": "turn_completed",
+                                "request_id": request.request_id,
+                                "transition": environment_transition_record(transition),
+                            }
+                        )
+                    if continuation and self._execution_control is not None:
+                        self._execution_control.commit_turn(slot.turns[-1], slot.message_snapshot())
 
             remaining_mask = [slot.active for slot in slots]
             if any(remaining_mask):
@@ -596,6 +684,12 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             except BaseException:
                 if primary_error is None:
                     raise
+
+    def _emit_event(self, event):
+        try:
+            self._event_observer(event)
+        except (Exception, asyncio.CancelledError):
+            return
 
     def _observe(
         self,
@@ -701,17 +795,30 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             )
         return _require_projector(environment_batch.projector(slot_index))
 
-    def _request_for(self, slot: _TrajectorySlot) -> Any:
+    def _request_for(self, slot: _TrajectorySlot, *, answer_only=False) -> Any:
         task_model = slot.task.model or self._model
         turn_index = slot.next_turn_index
         granted_schemas = tuple(
-            copy.deepcopy(self._tool_schemas_by_name[name]) for name in slot.task.tools
+            copy.deepcopy(self._tool_schemas_by_name[name])
+            for name in (() if answer_only else slot.task.tools)
         )
         provider_options = copy.deepcopy(self._provider_options)
         effective_seed = effective_task_seed(slot.task, self._seed)
         if effective_seed is not None:
             provider_options["seed"] = effective_seed
         messages = _window_image_history(slot.message_snapshot(), self._image_history_messages)
+        if self._execution_control is not None:
+            prepared = self._execution_control.prepare_messages(
+                messages,
+                granted_schemas,
+                self._sampling,
+                model=task_model,
+                tool_choice=self._tool_choice if granted_schemas else None,
+                provider_options=provider_options,
+            )
+            if prepared is not messages:
+                messages = prepared
+                slot.messages = [dict(message) for message in messages]
         return GenerationRequest(
             request_id=f"{slot.task.task_id}:{turn_index}",
             model=task_model,
@@ -1056,4 +1163,6 @@ def _termination_reason(transition: Any) -> str:
 
 
 def _is_cancellation(exc: BaseException) -> bool:
-    return isinstance(exc, (KeyboardInterrupt, asyncio.CancelledError))
+    from alphaapollo.common.execution.control import StopRequested
+
+    return isinstance(exc, (KeyboardInterrupt, asyncio.CancelledError, StopRequested))

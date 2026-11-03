@@ -183,6 +183,55 @@ python -m alphaapollo.workflows.main \
 python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,codex,pi --bridged
 ```
 
+## Workflow metadata and resource ownership
+
+The executor and agent-backed verifier write execution identity fields after
+copying the caller's metadata, so their identity values take precedence.
+Runtime controls have field-specific rules.
+
+| Key | Owner | Values and consumer |
+| --- | --- | --- |
+| `actor` | Workflow executor or `AgentVerifier` | Fixed to `solver` for agent steps and `verifier` for agent-backed verification. The Runtime and Environment lifecycle use it to identify the execution actor. |
+| `role` | Workflow executor or `AgentVerifier` | The configured role ID for the current step. It is configurable and may be renamed; it is not the resource name. |
+| `workflow_input_id`, `workflow_name`, `workflow_step_id`, `branch_index`, `iteration` | Workflow executor | Stable invocation coordinates used by trajectory, memory, and persistence consumers. |
+| `verification_request_id` | `AgentVerifier` | The verification request identity used to correlate the verifier task and result. |
+| `environment_config` | Environment lifecycle | Reads the supplied mapping (default `{}`) when building the environment context. |
+| `environment_user_prompt` | Workflow executor | Supplies the rendered prompt before memory context is appended. The lifecycle uses it as the environment prompt. |
+| `agent_memory_context` | Workflow memory and runtime | When workflow memory renders nonempty context, the executor replaces any caller value. Otherwise the caller value survives. When the environment supplies an initial observation, the runtime appends nonblank context to the first model message. The lifecycle removes this key from the environment's public metadata. |
+
+Caller and memory metadata may add descriptive keys, but they cannot replace
+executor-owned coordinates. Memory metadata that collides with executor fields
+fails before the Runtime is called. The Environment lifecycle consumes
+`actor` first and falls back to `role` only for legacy tasks that have no actor;
+the resulting value is stored as `EnvironmentContext.actor`. This keeps the
+fixed actor contract separate from configurable role IDs.
+
+Runtime and verifier resource names are configuration identifiers. An agent
+role resolves its `target` in `RunConfig.runtimes`; a verifier role resolves
+its `target` in `RunConfig.verifiers`, and an agent-backed verifier may then
+reference a runtime through its own options. Names such as `solver` and
+`verifier_runtime` are conventional identifiers, not reserved semantic names,
+so renaming them is supported as long as all references are updated together.
+
+## Configuration, plans, records, and persistence
+
+Configuration records and their loading facade remain in `workflows.config`, so
+Hydra path resolution, unknown-key rejection, defaults, and configuration
+digests keep one compatibility owner. Route conditions and graph validation live
+in `workflows.graph`; both config validation and the executor call its typed
+condition matcher. `workflows.plans.WorkflowPlan` owns the immutable topology
+and lookup indexes. `records.Workflow` remains an alias for that plan for
+existing callers, while `records` owns step, result, and historical run
+records.
+
+Durable `workflow_results` and incremental step checkpoints are owned by
+`workflows.persistence`. The established `data.persist_results` and
+`data.IncrementalWorkflowRecorder` names delegate to that boundary, preserving
+imports and wire formats while keeping input loading and private-gold alignment
+separate from writes. Live execution and resume use the same plan traversal and
+transition conditions; persistence records the effects without becoming a second
+executor.
+
 ## Workflow and verification contracts
 
 `WorkflowExecutor` interprets `agent` and `verifier` steps from validated YAML.

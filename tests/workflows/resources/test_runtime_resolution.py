@@ -62,6 +62,26 @@ def _capture_runtimes(monkeypatch, config):
 
 
 @pytest.mark.parametrize("workflow", [False, True], ids=["single-agent", "workflow"])
+def test_explicit_pi_sampling_identity_matches_session(tmp_path, monkeypatch, workflow):
+    raw, name = _external_config(tmp_path, workflow=workflow, agent="pi")
+    sampling = {"temperature": 0, "top_p": 1, "seed": 7, "max_tokens": 16384}
+    raw["runtimes"][name]["options"]["session"]["sampling"] = sampling
+    _install_healthy_policy(monkeypatch)
+    config = parse_robotics_run_config(raw)
+    built = _capture_runtimes(monkeypatch, config)
+    with robot_resources.compose_robotics_evaluation_resources(config) as owned:
+        identity = (
+            owned.method["runtimes"][name]["sampling"] if workflow else owned.method["sampling"]
+        )
+        session = built[name]._session_factory()
+        try:
+            assert session._sampling == sampling
+            assert all(identity[key] == value for key, value in sampling.items())
+        finally:
+            session.close()
+
+
+@pytest.mark.parametrize("workflow", [False, True], ids=["single-agent", "workflow"])
 @pytest.mark.parametrize("agent", ["codex", "codex_app_server", "pi"])
 @pytest.mark.parametrize("timeout", [None, 17], ids=["default-timeout", "explicit-timeout"])
 def test_external_identity_uses_the_constructed_session_settings(

@@ -111,6 +111,7 @@ def _validate_robotics_evaluation_config(config: RoboticsRunConfig) -> _Robotics
         # hardcodes 256x256 (UPSTREAM.md records the adjudication).
         "robocasa": (256, 256),
         "robodojo": (480, 640),
+        "vlabench": (480, 480),
     }.get(profile.benchmark)
     if official_resolution is None and config.environment.options.get("backend", {}).get(
         "type"
@@ -141,6 +142,8 @@ def _validate_robotics_evaluation_config(config: RoboticsRunConfig) -> _Robotics
     assert config.driver is not None
     driver_type = config.driver.type
     backend = _nested_resource(options["backend"], where="environment.options.backend")
+    if (profile.benchmark == "vlabench") != (backend.type == "vlabench") and backend.type != "fake":
+        raise ConfigError("VLABench Profile and Backend must be selected together")
     if (
         profile.benchmark == "robodojo" or backend.type == "robodojo"
     ) and "worker_command" in backend.options:
@@ -169,17 +172,17 @@ def _validate_robotics_evaluation_config(config: RoboticsRunConfig) -> _Robotics
             raise ConfigError("fake robotics evaluation can only request diagnostic scope")
         return _RoboticsEvaluationSpec(backend=backend)
 
-    if backend.type not in {"libero", "robocasa", "remote", "fake", "robodojo"}:
+    if backend.type not in {"libero", "robocasa", "remote", "fake", "robodojo", "vlabench"}:
         raise ConfigError(
             f"robotics evaluation {driver_type} driver requires a LIBERO or RoboCasa "
             f"Backend, got {backend.type!r}"
         )
     if (
-        backend.type in {"robocasa", "remote", "fake", "robodojo"}
+        backend.type in {"robocasa", "remote", "fake", "robodojo", "vlabench"}
         and config.execution.scope != "diagnostic"
     ):
         raise ConfigError(
-            "RoboCasa harness runtime/assets require verification; use diagnostic scope"
+            f"{backend.type} runtime/assets require verification; use diagnostic scope"
         )
     if profile.invalid_episode_retries != 0:
         raise ConfigError(
@@ -230,7 +233,7 @@ def _validate_robotics_evaluation_config(config: RoboticsRunConfig) -> _Robotics
         if config.policy is not None:
             providers._validate_robotics_provider(_thaw_resource(config.policy), kind="vla")
             if (
-                backend.type in {"libero", "robocasa"}
+                backend.type in {"libero", "robocasa", "vlabench"}
                 and providers._vla_action_layout(config.policy.options) is None
             ):
                 raise ConfigError(
@@ -361,6 +364,9 @@ def _native_backend_binding(
     elif backend.type == "robocasa":
         builder = backends._robocasa_robot_backend
         native_options = {}
+    elif backend.type == "vlabench":
+        builder = backends._vlabench_robot_backend
+        native_options = {}
     elif backend.type == "robodojo":
         return (
             {
@@ -411,6 +417,15 @@ def _native_backend_binding(
             diagnostic_only=False,
             assets_verified=False,
             verification_stage="reset",
+        )
+    elif backend.type == "vlabench":
+        from alphaapollo.common.execution.robotics.backends.harness import REVISION
+
+        identity.update(
+            adapter="harness",
+            harness_revision=REVISION,
+            diagnostic_only=True,
+            assets_verified=False,
         )
 
     def build_backend() -> object:

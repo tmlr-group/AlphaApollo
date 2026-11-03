@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from alphaapollo.common.execution.output import OutputAccumulator, TruncationResult
-from alphaapollo.common.execution.process_group import signal_process_group
+from alphaapollo.common.execution.process_group import signal_process_group, stop_process_group
 from alphaapollo.common.execution.sandbox.base import CancellationToken, OutputChunk, OutputSink
 
 logger = logging.getLogger(__name__)
@@ -52,6 +52,9 @@ class PodmanResult:
     stderr_truncation: TruncationResult | None = None
     stdout_capture_path: Path | None = None
     stderr_capture_path: Path | None = None
+    process_returncode: int | None = None
+    process_pid: int | None = None
+    output_limit_exceeded: bool = False
 
 
 #: A runner executes a podman argv and returns a PodmanResult. Production uses
@@ -145,6 +148,9 @@ def streaming_runner(
     timeout_seconds: float | None = None,
     on_output: OutputSink | None = None,
     cancellation: CancellationToken | None = None,
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+    max_capture_bytes: int | None = None,
 ) -> PodmanResult:
     """Run an ordinary argv with live output and cooperative cancellation.
 
@@ -155,11 +161,19 @@ def streaming_runner(
     """
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise PodmanCliError("timeout_seconds must be positive when provided")
+    if max_capture_bytes is not None and (
+        type(max_capture_bytes) is not int or max_capture_bytes < 1
+    ):
+        raise PodmanCliError("max_capture_bytes must be positive when provided")
+    if cancellation is not None and cancellation.cancelled:
+        return PodmanResult("", "Cancelled before process dispatch.", 130, cancelled=True)
     stdout = OutputAccumulator(temp_file_prefix="apollo-podman-stdout-")
     stderr = OutputAccumulator(temp_file_prefix="apollo-podman-stderr-")
     process: subprocess.Popen[bytes] | None = None
     output_reader: threading.Thread | None = None
     output_done = threading.Event()
+    output_limit = threading.Event()
+    captured_bytes = 0
     started_at = time.monotonic()
     timed_out = False
     cancelled = False
@@ -176,6 +190,7 @@ def streaming_runner(
     stderr_source_path = Path(stderr_source.name)
 
     def follow_output_files() -> None:
+        nonlocal captured_bytes
         try:
             with (
                 stdout_source_path.open("rb", buffering=0) as stdout_reader,
@@ -193,6 +208,12 @@ def streaming_runner(
                         if not chunk:
                             continue
                         made_progress = True
+                        if max_capture_bytes is not None:
+                            remaining = max(0, max_capture_bytes - captured_bytes)
+                            if len(chunk) > remaining:
+                                output_limit.set()
+                            chunk = chunk[:remaining]
+                        captured_bytes += len(chunk)
                         text = accumulator.append(chunk)
                         _safe_emit(on_output, stream_name, text)
                     # Once the process has stopped, keep looping until both files
@@ -220,6 +241,9 @@ def streaming_runner(
     try:
         process = subprocess.Popen(  # noqa: S603 - fixed argv, never shell
             list(argv),
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
             stdout=stdout_source,
             stderr=stderr_source,
             # Lead a new session so a timeout or cancellation below signals the
@@ -240,11 +264,14 @@ def streaming_runner(
 
         stop_requested_at: float | None = None
         while process.poll() is None:
+            if output_limit.is_set():
+                stop_process_group(process)
+                break
             if cancellation is not None and cancellation.cancelled:
                 if not cancelled and not timed_out:
                     cancelled = True
                     stop_requested_at = time.monotonic()
-                    signal_process_group(process, signal.SIGTERM)
+                    stop_process_group(process)
             elif (
                 timeout_seconds is not None
                 and time.monotonic() - started_at >= timeout_seconds
@@ -253,7 +280,7 @@ def streaming_runner(
             ):
                 timed_out = True
                 stop_requested_at = time.monotonic()
-                signal_process_group(process, signal.SIGTERM)
+                stop_process_group(process)
             if (
                 stop_requested_at is not None
                 and time.monotonic() - stop_requested_at >= 0.5
@@ -280,10 +307,13 @@ def streaming_runner(
             ) from reader_errors[0]
         stdout_snapshot = stdout.finish()
         stderr_snapshot = stderr.finish()
+        process_returncode = exit_code
         if timed_out:
             exit_code = 124
         elif cancelled:
             exit_code = 130
+        elif output_limit.is_set():
+            exit_code = 125
         return PodmanResult(
             stdout=stdout_snapshot.content,
             stderr=stderr_snapshot.content,
@@ -298,6 +328,9 @@ def streaming_runner(
             ),
             stdout_capture_path=stdout_snapshot.capture_path,
             stderr_capture_path=stderr_snapshot.capture_path,
+            process_returncode=process_returncode,
+            process_pid=process.pid,
+            output_limit_exceeded=output_limit.is_set(),
         )
     except FileNotFoundError as exc:
         stdout.discard()

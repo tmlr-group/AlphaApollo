@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Apollo · Your local research companion</title>
+    <link rel="icon" href="/apollo.png" type="image/png" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#workspace">Skip to workspace</a>
+    <div class="shell">
+      <aside class="sidebar" id="sidebar" aria-label="Chat history">
+        <div class="brand">
+          <img src="/apollo.png" alt="Apollo" />
+          <div>Apollo<small>ALPHA WORKBENCH</small></div>
+        </div>
+        <button id="new-task" class="new-chat">
+          <span aria-hidden="true">＋</span> New chat
+        </button>
+        <label class="sr-only" for="project">Project</label
+        ><select id="project"></select>
+        <label class="search-field" for="history-search"
+          ><span aria-hidden="true">⌕</span
+          ><input
+            id="history-search"
+            type="search"
+            placeholder="Search chats"
+            autocomplete="off"
+        /></label>
+        <div class="section-label">
+          Your chats <span id="history-count">0</span>
+        </div>
+        <div class="history-scroll">
+          <p id="history-empty" class="muted">
+            Start a conversation. Find it here anytime.
+          </p>
+          <div id="history"></div>
+        </div>
+        <p id="conversation-notice" class="fine" role="status"></p>
+        <div class="sidebar-footer">
+          <nav class="systems" aria-label="Alpha systems">
+            <span class="active-module" aria-current="page"
+              ><img src="/apollo.png" alt="" /><span
+                >Apollo<small>Chat &amp; tools</small></span
+              ></span
+            >
+            <span title="Evaluation integration is not available yet"
+              ><img src="/diana.png" alt="" /><span
+                >Diana<small>Evaluation · soon</small></span
+              ></span
+            >
+            <span title="Adaptive improvement integration is not available yet"
+              ><img src="/hebe.png" alt="" /><span
+                >Hebe<small>Improvement · soon</small></span
+              ></span
+            >
+          </nav>
+          <button id="models-toggle" class="quiet">
+            Local models &amp; storage
+          </button>
+          <button id="theme-toggle" class="quiet">Switch to dark mode</button>
+          <small class="local-label"
+            ><span class="status-dot"></span> On this Mac · one active
+            run</small
+          >
+        </div>
+      </aside>
+      <main id="workspace" tabindex="-1">
+        <header class="chat-header">
+          <button
+            id="sidebar-toggle"
+            class="icon-button"
+            aria-label="Toggle chat history"
+            aria-expanded="false"
+            aria-controls="sidebar"
+          >
+            ☰
+          </button>
+          <div class="chat-heading">
+            <h1 id="page-title">New chat</h1>
+            <span id="connection" role="status">Connecting…</span
+            ><button id="reconnect" hidden>Reconnect</button>
+          </div>
+          <button
+            id="details-toggle"
+            class="quiet"
+            aria-expanded="false"
+            aria-controls="inspector"
+          >
+            Chat details <span aria-hidden="true">☷</span>
+          </button>
+        </header>
+        <div class="chat-scroll" id="chat-scroll">
+          <div id="empty-workspace" class="welcome">
+            <img src="/apollo.png" alt="" /><span class="eyebrow"
+              >YOUR LOCAL RESEARCH COMPANION</span
+            >
+            <h2>What shall we explore?</h2>
+            <p>
+              Ask a question, work through an idea, or pick up a conversation.
+            </p>
+            <div class="suggestions">
+              <button
+                data-prompt="Explain one useful way to check a research claim."
+              >
+                Explore an idea <span>↗</span></button
+              ><button
+                data-prompt="Use calculate to multiply 137 by 29. Explain the result briefly."
+              >
+                Work through a calculation <span>↗</span>
+              </button>
+            </div>
+          </div>
+          <div
+            id="conversation-history"
+            class="transcript"
+            aria-label="Current chat"
+          >
+            <section id="task-view" hidden>
+              <h2 id="task-title" class="sr-only" tabindex="-1"></h2>
+              <article class="message user-message">
+                <span class="sr-only">You</span>
+                <pre id="task-input"></pre>
+              </article>
+              <article class="message assistant-message">
+                <div class="assistant-label">
+                  <img src="/apollo.png" alt="" /><strong>Apollo</strong
+                  ><span id="task-status" class="badge"></span
+                  ><span id="elapsed" class="fine"></span>
+                </div>
+                <div
+                  id="output-scroll"
+                  tabindex="0"
+                  aria-label="Answer and live activity"
+                >
+                  <div id="answer">Waiting for recorded output.</div>
+                  <details id="activity-details">
+                    <summary>Model &amp; tool activity</summary>
+                    <div
+                      id="live-activity"
+                      aria-label="Model and tool activity"
+                    ></div>
+                  </details>
+                </div>
+                <button id="jump-latest" hidden>Jump to latest output ↓</button>
+                <p id="task-notice" role="status"></p>
+                <p id="control-error" role="alert"></p>
+                <section
+                  id="operations"
+                  aria-label="Action permissions and receipts"
+                ></section>
+                <div class="response-actions">
+                  <button id="stop-task" hidden>Stop task</button
+                  ><button id="inspect-response" class="quiet">
+                    View run details
+                  </button>
+                </div>
+                <section
+                  id="recovery-panel"
+                  class="recovery"
+                  aria-label="Recovery and attempts"
+                >
+                  <p id="recovery-note"></p>
+                  <p id="attempt-ancestry"></p>
+                  <button id="pause-read" hidden>Pause after first read</button
+                  ><button id="resume-task" hidden>Resume saved read</button
+                  ><button id="restart-task" hidden>Start a new attempt</button>
+                </section>
+              </article>
+            </section>
+          </div>
+        </div>
+        <section id="composer" class="composer">
+          <h2 id="composer-title" class="sr-only">Message Apollo</h2>
+          <div id="conversation-pending" aria-live="polite"></div>
+          <p id="conversation-error" role="alert"></p>
+          <p id="submission-error" role="alert" hidden></p>
+          <form id="task-form">
+            <label class="sr-only" for="prompt">Your input</label
+            ><textarea
+              id="prompt"
+              required
+              maxlength="4000"
+              rows="2"
+              placeholder="Message Apollo…"
+            ></textarea>
+            <div class="form-footer">
+              <div class="profile-field">
+                <label class="sr-only" for="profile">Model profile</label
+                ><select id="profile" required></select>
+              </div>
+              <button
+                id="submit"
+                class="primary send-button"
+                type="submit"
+                aria-label="Send message"
+              >
+                ↑
+              </button>
+            </div>
+          </form>
+          <p id="input-mode-note" class="composer-note"></p>
+          <button
+            id="composer-model-status"
+            class="quiet model-caption"
+            hidden
+          ></button>
+          <div class="python-capability">
+            <button id="enable-python" type="button" class="quiet" hidden>
+              Enable Python · ask before each run
+            </button>
+            <span id="python-scope" class="fine"></span>
+          </div>
+          <p id="python-error" class="error" role="alert"></p>
+          <p class="composer-help">
+            Enter to send · Shift + Enter for a new line · Responses can be
+            incorrect.
+          </p>
+        </section>
+      </main>
+      <aside
+        id="inspector"
+        class="inspector"
+        aria-label="Chat and run details"
+        hidden
+      >
+        <div class="card-title inspector-heading">
+          <h2>Chat details</h2>
+          <button id="close-details" aria-label="Close chat details">×</button>
+        </div>
+        <section class="card">
+          <h3>Model &amp; input</h3>
+          <label
+            ><input id="chat-enabled" type="checkbox" checked /> Create a chat
+            when this profile supports history</label
+          >
+          <p id="profile-caption" class="fine"></p>
+          <label
+            ><input id="queue-only" type="checkbox" /> Hold conversation input
+            for later; do not dispatch</label
+          >
+          <label for="input-mode">Input mode</label
+          ><select id="input-mode">
+            <option value="new">Independent task</option>
+            <option value="followup">Follow-up · continue this chat</option>
+            <option value="steer">
+              Steer · Stop, then apply a new attempt
+            </option>
+            <option value="answer">Answer from history · no new tools</option>
+          </select>
+          <p class="fine">
+            Sending dispatches only the selected input. Closing this page leaves
+            an accepted run running.
+          </p>
+        </section>
+        <section class="card">
+          <h3>Manage chats</h3>
+          <label for="conversation-select">Conversation</label
+          ><select id="conversation-select">
+            <option value="">New chat</option></select
+          ><label for="conversation-name">Conversation name</label
+          ><input
+            id="conversation-name"
+            maxlength="120"
+            value="New conversation"
+          /><button id="create-conversation">Create conversation</button>
+        </section>
+        <section id="conversation-panel" class="card" hidden>
+          <h2 id="conversation-title"></h2>
+          <p id="conversation-ancestry" class="fine"></p>
+          <p id="conversation-workspace" class="fine"></p>
+          <details>
+            <summary>After an app upgrade or storage move</summary>
+            <p class="fine">
+              Use the current setup with this chat's completed history. This
+              verifies the same model, workspace files and tool policy. It
+              grants no new tools and runs nothing.
+            </p>
+            <button id="use-current-setup">Use current setup</button>
+            <p id="setup-result" class="fine" role="status"></p>
+          </details>
+          <button id="rename-conversation">
+            Rename using conversation name</button
+          ><label for="branch-boundary">Branch from completed answer</label
+          ><select id="branch-boundary"></select
+          ><button id="branch-conversation">Create conversation branch</button>
+          <details id="context-panel">
+            <summary>Context and project memory · optional</summary>
+            <p class="fine">
+              Settings affect future messages. Accepted requests keep a frozen
+              snapshot. Original history remains available in the chat.
+            </p>
+            <label
+              ><input id="context-enabled" type="checkbox" /> Enable bounded
+              context</label
+            ><label for="context-budget"
+              >Context budget (input + output + 32-token margin)</label
+            ><input
+              id="context-budget"
+              type="number"
+              min="512"
+              max="2048"
+              value="2048"
+            />
+            <label for="context-constraints"
+              >Explicit constraints for this branch</label
+            ><textarea
+              id="context-constraints"
+              maxlength="600"
+              rows="3"
+            ></textarea
+            ><button id="save-context">Save context settings</button>
+            <p id="context-settings-note" class="fine"></p>
+            <h3>Approved project notes</h3>
+            <p class="fine">
+              Notes are claims, never tool permission. Inclusion is opt-in per
+              branch. Removal prevents future retrieval; historical answers may
+              still quote a removed note.
+            </p>
+            <label for="memory-content"
+              >Note to approve and save (up to 600 characters)</label
+            ><textarea id="memory-content" maxlength="600" rows="2"></textarea
+            ><button id="save-memory">Approve and save project note</button>
+            <div id="project-notes"></div>
+            <p id="memory-error" role="alert"></p>
+            <h3>Latest request context</h3>
+            <p id="context-status" role="status"></p>
+            <details>
+              <summary>Summary, sources and included memory</summary>
+              <pre id="context-summary"></pre>
+              <details>
+                <summary>Exact context record and source identities</summary>
+                <pre id="context-report"></pre>
+              </details>
+            </details>
+          </details>
+        </section>
+        <section id="run-details" hidden>
+          <section class="card">
+            <h3>Selected run</h3>
+            <code id="task-id"></code>
+            <p id="generation-note" class="fine"></p>
+            <h3>Execution timeline</h3>
+            <ol id="timeline"></ol>
+            <details>
+              <summary>Trajectory &amp; tool records</summary>
+              <div id="trajectory"></div>
+            </details>
+          </section>
+          <section class="card">
+            <h3>Recorded usage</h3>
+            <div id="usage"></div>
+            <p id="usage-note" class="fine"></p>
+          </section>
+          <section class="card">
+            <h3>Evidence</h3>
+            <div id="artifacts" class="artifact-list"></div>
+            <details>
+              <summary>Effective configuration</summary>
+              <pre id="configuration"></pre>
+            </details>
+            <details>
+              <summary>Model &amp; run identity</summary>
+              <pre id="identity"></pre>
+            </details>
+          </section>
+          <section id="artifact-panel" class="card" hidden>
+            <div class="card-title">
+              <h3 id="artifact-title">Artifact</h3>
+              <button id="close-artifact">Close artifact</button>
+            </div>
+            <pre id="artifact-content"></pre>
+            <img id="artifact-image" alt="Registered research plot" hidden />
+          </section>
+          <section class="card">
+            <h3>Compare recorded runs</h3>
+            <label for="compare-select">Another completed task</label>
+            <div class="compare-controls">
+              <select id="compare-select"></select
+              ><button id="compare-button">Compare</button>
+            </div>
+            <p class="fine">
+              Recorded differences only. No new evaluation or quality score is
+              computed.
+            </p>
+            <div id="comparison" class="table-scroll"></div>
+          </section>
+        </section>
+      </aside>
+    </div>
+    <dialog id="model-manager" aria-labelledby="models-title">
+      <div class="card-title">
+        <div>
+          <span class="eyebrow">ON THIS MAC</span>
+          <h2 id="models-title">Local models</h2>
+        </div>
+        <button id="models-close" aria-label="Close local models">×</button>
+      </div>
+      <p class="fine">
+        Choose which registered models stay in memory. Model controls do not
+        change the model selected for an existing chat.
+      </p>
+      <label for="managed-model">Model</label
+      ><select id="managed-model"></select>
+      <div class="model-summary">
+        <strong id="model-status" role="status">Checking…</strong
+        ><span id="model-identity" class="fine"></span>
+      </div>
+      <p id="model-state-note" class="fine"></p>
+      <div class="model-actions">
+        <button id="model-load" class="primary">Load model</button
+        ><button id="model-unload">Unload model</button>
+      </div>
+      <form id="model-settings">
+        <div class="model-fields">
+          <label for="model-cache-mib"
+            >Prompt cache limit (MiB)<input
+              id="model-cache-mib"
+              type="number"
+              min="0"
+              max="2048"
+              step="1"
+              required
+          /></label>
+          <label for="model-idle-seconds"
+            >Sleep after idle (seconds)<input
+              id="model-idle-seconds"
+              type="number"
+              min="0"
+              max="3600"
+              step="1"
+              required
+          /></label>
+        </div>
+        <p class="fine">
+          Cache: 0 disables it. Idle: 0 disables sleep; otherwise 5–3,600
+          seconds. Sleep unloads weights and context while the server waits. A
+          new message wakes it.
+        </p>
+        <p class="fine">
+          The cache limit is not a total RAM or GPU memory limit. macOS may
+          retain reclaimable file cache after unloading.
+        </p>
+        <button id="model-apply" type="submit">Apply settings</button>
+        <p id="model-effective" class="fine"></p>
+      </form>
+      <p id="model-error" class="error" role="alert"></p>
+      <section class="storage-summary">
+        <h3>Chat storage</h3>
+        <p id="storage-location"></p>
+        <p id="storage-scope" class="fine"></p>
+      </section>
+    </dialog>
+  </body>
+</html>

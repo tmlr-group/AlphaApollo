@@ -20,13 +20,13 @@ value() {
 
 usage() {
   cat <<'EOF'
-Build a LIBERO simulator image from the pinned VLA evaluation harness.
+Build a robotics simulator image from the pinned VLA evaluation harness.
 
 Usage:
   bash requirements/install.sh robotics --env ENV --root PATH [options]
 
 Required:
-  --env ENV        libero or liberopro
+  --env ENV        libero, liberopro or vlabench
   --root PATH      Persistent container storage, cache, data and output root
 
 Options:
@@ -84,8 +84,8 @@ done
 
 [[ -n "$environment" ]] || die "--env is required"
 case "$environment" in
-  libero | liberopro) ;;
-  *) die "unsupported Robotics environment '${environment}'; expected libero or liberopro" ;;
+  libero | liberopro | vlabench) ;;
+  *) die "unsupported Robotics environment '${environment}'; expected libero, liberopro or vlabench" ;;
 esac
 [[ -n "$storage" ]] || die "--root is required"
 case "$engine" in

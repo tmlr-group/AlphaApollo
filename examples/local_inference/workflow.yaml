@@ -1,0 +1,73 @@
+version: 1
+workflow:
+  version: 1
+  name: local_inference
+  roles:
+    - id: solver
+      target: solver
+      prompt_ref: roles.model_default
+      tools: []
+  steps:
+    - id: solve
+      kind: agent
+      role: solver
+      output: true
+  entry_step: solve
+  transitions: []
+dataset:
+  path: single.jsonl
+  format: jsonl
+  input_key: question
+  id_key: id
+runtimes:
+  solver:
+    type: alphaapollo
+    options:
+      backend:
+        type: openai_compatible
+        options:
+          base_url: http://127.0.0.1:8080/v1
+          api_key: EMPTY
+          max_retries: 0
+          timeout: 60
+          return_token_ids: false
+          max_concurrency: 1
+          # Opt-in policy; server context is checked when /props is available.
+          local_profile:
+            backend: llama.cpp
+            served_model: qwen2.5-0.5b-instruct
+            artifact:
+              source: Qwen/Qwen2.5-0.5B-Instruct-GGUF
+              revision: 9217f5db79a29953eb74d5343926648285ec7e67
+              filename: qwen2.5-0.5b-instruct-q4_k_m.gguf
+              sha256: 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db
+              quantization: Q4_K_M
+            context_tokens: 2048
+            limits:
+              concurrency: 4
+              output_tokens: 256
+              turns: 1
+              timeout_s: 60
+              inputs: 128
+              total_output_tokens: 30720
+              experiment_s: 2700
+      model: qwen2.5-0.5b-instruct
+      tools: []
+      max_turns: 1
+      sampling:
+        temperature: 0.0
+        max_tokens: 128
+        top_p: 1.0
+        seed: 0
+verifiers: {}
+environment:
+  type: text_only
+  options: {}
+execution:
+  samples: 1
+  seed: 0
+  concurrency: 1
+  resume: false
+output:
+  directory: output
+  format: jsonl

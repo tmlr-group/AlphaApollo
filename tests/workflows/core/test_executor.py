@@ -194,6 +194,46 @@ def test_batch_branching_routing_and_input_order() -> None:
     assert results[0].status == results[1].status == "completed"
 
 
+def test_executor_owned_metadata_overrides_conflicting_input_identity() -> None:
+    workflow = Workflow.from_config(parse_workflow_config(_single_agent_config()))
+    runtime = FakeRuntime(lambda _task: "answer")
+
+    WorkflowExecutor(workflow, runtimes={"runtime": runtime}, verifiers={}).run(
+        WorkflowInput(
+            input_id="metadata-conflict",
+            problem="P",
+            metadata={"actor": "caller", "role": "caller-role", "source": "fixture"},
+        )
+    )
+
+    metadata = runtime.batches[0][0].metadata
+    assert metadata["actor"] == "solver"
+    assert metadata["role"] == "solver"
+    assert metadata["source"] == "fixture"
+
+
+@pytest.mark.parametrize("rendered_context", ["", "workflow context"])
+def test_memory_context_replaces_caller_value_only_when_rendered(rendered_context: str) -> None:
+    class Memory(FakeMemory):
+        def render_context(self, *args, **kwargs):
+            return rendered_context
+
+    workflow = Workflow.from_config(parse_workflow_config(_single_agent_config()))
+    runtime = FakeRuntime(lambda _task: "answer")
+    executor = WorkflowExecutor(
+        workflow, runtimes={"runtime": runtime}, verifiers={}, memory=Memory()
+    )
+    executor.run(
+        WorkflowInput(
+            input_id="input", problem="P", metadata={"agent_memory_context": "caller context"}
+        )
+    )
+
+    assert runtime.batches[0][0].metadata["agent_memory_context"] == (
+        rendered_context or "caller context"
+    )
+
+
 @pytest.mark.parametrize("stop_after", [1, 2])
 def test_stop_condition_preserves_real_outputs_without_running_later_nodes(
     stop_after: int,

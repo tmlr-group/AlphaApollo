@@ -13,7 +13,9 @@ alphaapollo/workflows/
 ├── prepare_math.py   # Math recipe preparation: config, graph and prepared-data binding.
 ├── run.py            # Application runner: one run or repeated/resumable scored cells.
 ├── robotics.py       # Independent Robotics CLI/API, planning and execution.
-├── config.py         # Immutable config models, Hydra composition, and static graph checks.
+├── config.py         # Immutable config models, Hydra composition, and parser facade.
+├── graph.py          # Shared route conditions, reachability, and graph validation.
+├── plans.py          # Immutable WorkflowPlan topology and lookup indexes.
 ├── resources.py      # General Workflow validation and resource composition.
 ├── _math/
 │   └── resources.py  # Math memory validation, Circle Packing construction, mutation adaptation.
@@ -36,8 +38,9 @@ alphaapollo/workflows/
 │   ├── workflow.py   # All Robotics Agent execution via shared WorkflowExecutor and stage evidence.
 │   ├── verification.py # Validate opt-in Robotics stop reviews before shared verifier composition.
 │   └── ensemble.py   # Independent replicas, output selection, and aggregation.
-├── data.py           # Public input loading, private-gold alignment, and durable projections.
-├── records.py        # Ordinary Workflow records and historical compatibility.
+├── data.py           # Public input loading, private-gold alignment, and compatibility facades.
+├── persistence.py    # Durable Workflow result/checkpoint writes and stable wire shapes.
+├── records.py        # Execution records and historical result compatibility.
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
 ├── memory/           # The memory subsystem behind one package boundary.
 │   ├── __init__.py   # Core working/persistent memory; the public entry point (#311).
@@ -57,8 +60,12 @@ alphaapollo/workflows/
 Reusable topology presets live in `alphaapollo/configs/preset/` beside the
 other Hydra config groups, rather than inside the execution package.
 
-`config.py` owns configuration models and pure option guards. `data.py` keeps the
-public/private projection beside its input loader. Each resource family keeps
+`config.py` owns configuration models and parser/binding compatibility. `graph.py`
+owns route semantics consumed by both config validation and the executor.
+`plans.py` owns the immutable execution topology; `records.py` owns execution
+and historical result records, while `persistence.py` owns durable writes.
+`data.py` keeps the public/private projection beside its input loader and retains
+the old persistence entry points as facades. Each resource family keeps
 its validation beside construction, so an accepted option has one owner.
 
 ### Resource ownership

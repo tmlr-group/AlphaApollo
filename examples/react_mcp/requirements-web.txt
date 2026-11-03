@@ -1,0 +1,2 @@
+# Optional PDF text extraction; scanned-image OCR is not included.
+pypdf>=6,<7

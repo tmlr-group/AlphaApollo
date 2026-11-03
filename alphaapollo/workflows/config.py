@@ -26,16 +26,18 @@ a closed condition vocabulary and prompt templates use simple named
 placeholders.  Python expressions, imports, attribute traversal, and ``eval``
 are never accepted.
 
-The records, their parsers, and the graph checks stay in one module on purpose.
-Two config schemas once both claimed the ``evaluation:`` key and the two entry
+The records and their parsers stay in one module on purpose. Two config schemas
+once both claimed the ``evaluation:`` key and the two entry
 points scored against different gold; the fix was one recipe with one authority,
 and splitting the record from the parser that is the only thing allowed to build
-it would reopen the seam this package exists to close.  Read it by section:
+it would reopen the seam this package exists to close. Graph validation is a
+separate pure semantic owner in :mod:`alphaapollo.workflows.graph`. Read it by
+section:
 
 1. records          -- the immutable ``*Config`` dataclasses and their invariants
 2. loading          -- reading a mapping and resolving a Hydra defaults list
 3. parsers          -- mapping -> record, rejecting unknown keys
-4. graph validation -- routing, reachability, and bounded-cycle checks
+4. graph facade     -- route validation delegated to ``workflows.graph``
 5. primitives       -- frozen JSON values and the small ``_require_*`` guards
 6. repeated-run     -- digest, per-cell binding, and the condition label
 """
@@ -55,6 +57,14 @@ from typing import Any
 
 from alphaapollo.common.grader.bio import BioGradingConfig
 from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
+from alphaapollo.workflows.graph import (
+    MAX_SEMANTIC_ROUTE_STATES,
+    TRANSITION_CONDITIONS,
+    validate_workflow_graph,
+)
+from alphaapollo.workflows.graph import (
+    _validate_semantic_route_reachability as _graph_validate_semantic_route_reachability,
+)
 
 __all__ = [
     "CONFIG_VERSION",
@@ -84,7 +94,7 @@ __all__ = [
 
 CONFIG_VERSION = 1
 _STEP_KINDS = frozenset({"agent", "verifier"})
-_TRANSITION_CONDITIONS = frozenset({"always", "passed", "failed", "inconclusive", "not_passed"})
+_TRANSITION_CONDITIONS = TRANSITION_CONDITIONS
 _AGENT_VERIFIER_OUTPUT_FORMATS = frozenset({"json", "verdict-line"})
 _ENSEMBLE_STRATEGIES = frozenset({"first", "majority_vote"})
 _ENSEMBLE_SELECTION_KEYS = frozenset({"exact_text", "declared_answer"})
@@ -97,7 +107,7 @@ _DATASET_FORMATS = frozenset({"json", "jsonl", "parquet"})
 _TASK_PAYLOAD_ENVELOPES = frozenset({"direct", "robot_task"})
 _OUTPUT_FORMATS = frozenset({"json", "jsonl"})
 _MAX_LOOP_ITERATIONS = 100
-_MAX_SEMANTIC_ROUTE_STATES = 100_000
+_MAX_SEMANTIC_ROUTE_STATES = MAX_SEMANTIC_ROUTE_STATES
 _MAX_ENSEMBLE_REPLICAS = 64
 _TEMPLATE_FIELDS = frozenset(
     {
@@ -377,48 +387,20 @@ class WorkflowConfig:
                     f"{sorted(_AGENT_VERIFIER_OUTPUT_FORMATS)}, got {role.output_format!r}"
                 )
 
-        outgoing: dict[str, list[tuple[int, TransitionConfig]]] = {step_id: [] for step_id in steps}
-        for index, transition in enumerate(self.transitions):
-            if transition.source not in steps:
-                raise ConfigError(
-                    f"transition {index} references unknown source {transition.source!r}"
-                )
-            if transition.target is not None and transition.target not in steps:
-                raise ConfigError(
-                    f"transition {index} references unknown target {transition.target!r}"
-                )
-            source_step = steps[transition.source]
-            if transition.condition != "always" and source_step.kind != "verifier":
-                raise ConfigError(
-                    f"transition {index}: condition {transition.condition!r} is only valid "
-                    "after a verifier step"
-                )
-            outgoing[transition.source].append((index, transition))
-
         outputs = [step for step in self.steps if step.output]
         if len(outputs) != 1:
             raise ConfigError(
                 f"workflow must declare exactly one output step, found {len(outputs)}"
             )
         output_step = outputs[0]
-        if outgoing[output_step.id]:
-            raise ConfigError(f"output step {output_step.id!r} must be terminal")
-
-        reachable = _reachable_steps(self.entry_step, outgoing)
-        unreachable = sorted(set(steps) - reachable)
-        if unreachable:
-            raise ConfigError(f"workflow contains unreachable steps: {unreachable}")
-        if output_step.id not in reachable:
-            raise ConfigError(f"output step {output_step.id!r} is not reachable")
-        _validate_candidate_availability(self.entry_step, self.steps, outgoing)
-
-        for source, indexed in outgoing.items():
-            _validate_ordered_routes(source, indexed)
-            if source != output_step.id:
-                _validate_total_routing(steps[source], indexed)
-        _validate_output_reachability(output_step.id, steps, outgoing)
-        _validate_bounded_cycles(self.steps, self.transitions)
-        _validate_semantic_route_reachability(self.entry_step, steps, outgoing)
+        validate_workflow_graph(
+            entry_step=self.entry_step,
+            steps=steps,
+            transitions=self.transitions,
+            output_step_id=output_step.id,
+            error_type=ConfigError,
+            semantic_route_validator=_validate_semantic_route_reachability,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1219,245 +1201,22 @@ def _validate_template(template: str, *, where: str) -> None:
             raise ConfigError(f"{where} placeholders cannot use conversions or format specs")
 
 
-def _validate_ordered_routes(source: str, indexed: Sequence[tuple[int, TransitionConfig]]) -> None:
-    outcomes = ("agent", "pass", "fail", "inconclusive")
-    permanently_covered: set[str] = set()
-    for index, transition in indexed:
-        matched = {
-            outcome
-            for outcome in outcomes
-            if _config_condition_matches(transition.condition, outcome)
-        }
-        if matched <= permanently_covered:
-            raise ConfigError(
-                f"transition {index} from {source!r} is shadowed by earlier unbounded "
-                f"routes for outcomes {sorted(matched)!r}"
-            )
-        if transition.max_iterations is None:
-            permanently_covered.update(matched)
-
-
+# Kept as a private compatibility hook for callers that instrument config
+# validation.  The implementation lives in ``workflows.graph``; this facade
+# preserves the old patch point while allowing the semantic layer to be shared
+# with the executor.
 def _validate_semantic_route_reachability(
     entry: str,
-    steps: Mapping[str, StepConfig],
-    outgoing: Mapping[str, Sequence[tuple[int, TransitionConfig]]],
+    steps: Mapping[str, Any],
+    outgoing: Mapping[str, Sequence[tuple[int, Any]]],
 ) -> None:
-    """Require every declared route to be selectable under the executor contract.
-
-    Ordered finite routes do not automatically make their fallbacks reachable:
-    their budgets can only be exhausted if execution returns to the source.  We
-    therefore explore the finite executor state (current step plus bounded-edge
-    counts) over every possible typed step outcome.  This accepts genuine
-    bounded revise loops while rejecting routes hidden behind a one-shot branch
-    whose target can never return to its source.
-    """
-
-    all_routes = {index for indexed in outgoing.values() for index, _transition in indexed}
-    if not all_routes:
-        return
-    pending: list[tuple[str, frozenset[tuple[int, int]]]] = [(entry, frozenset())]
-    visited: set[tuple[str, frozenset[tuple[int, int]]]] = set()
-    selected_routes: set[int] = set()
-
-    while pending:
-        step_id, counts = pending.pop()
-        state = (step_id, counts)
-        if state in visited:
-            continue
-        if len(visited) >= _MAX_SEMANTIC_ROUTE_STATES:
-            raise ConfigError(
-                "workflow ordered routing exceeds the semantic validation limit of "
-                f"{_MAX_SEMANTIC_ROUTE_STATES} states; reduce bounded routes or their budgets"
-            )
-        visited.add(state)
-        step = steps[step_id]
-        count_by_index = dict(counts)
-        outcomes = ("pass", "fail", "inconclusive") if step.kind == "verifier" else ("agent",)
-        for outcome in outcomes:
-            selected: tuple[int, TransitionConfig] | None = None
-            for index, transition in outgoing[step_id]:
-                if transition.max_iterations is not None and (
-                    count_by_index.get(index, 0) >= transition.max_iterations
-                ):
-                    continue
-                if _config_condition_matches(transition.condition, outcome):
-                    selected = (index, transition)
-                    break
-            if selected is None:
-                continue
-            index, transition = selected
-            selected_routes.add(index)
-            if selected_routes == all_routes:
-                return
-            next_counts = counts
-            if transition.max_iterations is not None:
-                updated = dict(counts)
-                updated[index] = updated.get(index, 0) + 1
-                next_counts = frozenset(updated.items())
-            if transition.target is not None:
-                pending.append((transition.target, next_counts))
-
-    for indexed in outgoing.values():
-        for index, transition in indexed:
-            if index not in selected_routes:
-                raise ConfigError(
-                    f"transition {index} from {transition.source!r} is semantically unreachable "
-                    "under ordered routing and edge budgets"
-                )
-
-
-def _validate_total_routing(
-    step: StepConfig,
-    indexed: Sequence[tuple[int, TransitionConfig]],
-) -> None:
-    if not indexed:
-        raise ConfigError(f"non-output step {step.id!r} must declare a transition")
-    outcomes = ("pass", "fail", "inconclusive") if step.kind == "verifier" else ("agent",)
-    for outcome in outcomes:
-        covered = any(
-            transition.max_iterations is None
-            and _config_condition_matches(transition.condition, outcome)
-            for _, transition in indexed
-        )
-        if not covered:
-            raise ConfigError(
-                f"step {step.id!r} has no unbounded fallback transition for outcome {outcome!r}"
-            )
-
-
-def _config_condition_matches(condition: str, outcome: str) -> bool:
-    if condition == "always":
-        return True
-    if outcome == "agent":
-        return False
-    if condition == "passed":
-        return outcome == "pass"
-    if condition == "failed":
-        return outcome == "fail"
-    if condition == "inconclusive":
-        return outcome == "inconclusive"
-    if condition == "not_passed":
-        return outcome != "pass"
-    return False
-
-
-def _validate_output_reachability(
-    output_step_id: str,
-    steps: Mapping[str, StepConfig],
-    outgoing: Mapping[str, Sequence[tuple[int, TransitionConfig]]],
-) -> None:
-    reverse: dict[str, list[str]] = {step_id: [] for step_id in steps}
-    for source, indexed in outgoing.items():
-        for _, transition in indexed:
-            if transition.target is not None:
-                reverse[transition.target].append(source)
-    pending = [output_step_id]
-    reaches_output: set[str] = set()
-    while pending:
-        node = pending.pop()
-        if node in reaches_output:
-            continue
-        reaches_output.add(node)
-        pending.extend(reverse[node])
-    stranded = sorted(set(steps) - reaches_output)
-    if stranded:
-        raise ConfigError(f"steps cannot reach output {output_step_id!r}: {stranded}")
-
-
-def _validate_bounded_cycles(
-    steps: Sequence[StepConfig], transitions: Sequence[TransitionConfig]
-) -> None:
-    """Reject cycles made entirely of unbounded transitions.
-
-    A finite edge anywhere in a cycle bounds how often that cycle can be
-    completed.  Requiring every edge in the same cycle to carry a duplicate
-    bound would make the budget ambiguous and is intentionally avoided.
-    """
-
-    adjacency: dict[str, list[str]] = {step.id: [] for step in steps}
-    for transition in transitions:
-        if transition.target is not None and transition.max_iterations is None:
-            adjacency[transition.source].append(transition.target)
-    visiting: set[str] = set()
-    visited: set[str] = set()
-
-    def visit(node: str) -> None:
-        if node in visiting:
-            raise ConfigError("workflow contains a cycle without an explicit max_iterations edge")
-        if node in visited:
-            return
-        visiting.add(node)
-        for target in adjacency[node]:
-            visit(target)
-        visiting.remove(node)
-        visited.add(node)
-
-    for step in steps:
-        visit(step.id)
-
-
-def _reachable_steps(
-    entry: str,
-    outgoing: Mapping[str, Sequence[tuple[int, TransitionConfig]]],
-) -> set[str]:
-    pending = [entry]
-    visited: set[str] = set()
-    while pending:
-        step_id = pending.pop()
-        if step_id in visited:
-            continue
-        visited.add(step_id)
-        pending.extend(
-            transition.target
-            for _, transition in outgoing[step_id]
-            if transition.target is not None
-        )
-    return visited
-
-
-def _validate_candidate_availability(
-    entry: str,
-    steps: Sequence[StepConfig],
-    outgoing: Mapping[str, Sequence[tuple[int, TransitionConfig]]],
-) -> None:
-    """Require explicit candidate sources to dominate their consuming step.
-
-    A source that dominates a step has executed on every route from the entry
-    before that step can be reached for the first time.  This rejects self and
-    forward references as well as branch-local candidates consumed after a
-    branch merge where the producing branch may not have run.
-    """
-
-    step_ids = {step.id for step in steps}
-    predecessors: dict[str, set[str]] = {step_id: set() for step_id in step_ids}
-    for source, indexed in outgoing.items():
-        for _, transition in indexed:
-            if transition.target is not None:
-                predecessors[transition.target].add(source)
-
-    dominators: dict[str, set[str]] = {
-        step_id: ({entry} if step_id == entry else set(step_ids)) for step_id in step_ids
-    }
-    changed = True
-    while changed:
-        changed = False
-        for step_id in step_ids:
-            if step_id == entry:
-                continue
-            incoming = predecessors[step_id]
-            common = set.intersection(*(dominators[source] for source in incoming))
-            updated = {step_id, *common}
-            if updated != dominators[step_id]:
-                dominators[step_id] = updated
-                changed = True
-
-    for step in steps:
-        source = step.candidate_from
-        if source is not None and source not in dominators[step.id] - {step.id}:
-            raise ConfigError(
-                f"step {step.id!r}.candidate_from {source!r} must reference an agent step "
-                "guaranteed to run before the step is first reached"
-            )
+    _graph_validate_semantic_route_reachability(
+        entry,
+        steps,
+        outgoing,
+        ConfigError,
+        max_states=_MAX_SEMANTIC_ROUTE_STATES,
+    )
 
 
 # ---- 5. Frozen JSON values and primitive guards ---------------------------
@@ -1796,6 +1555,12 @@ def config_digest(config: RunConfig | object) -> str:
         backend_options = resource.get("options", {}).get("backend", {}).get("options", {})
         backend_options.pop("api_key", None)
         backend_options.pop("base_url", None)
+        profile = backend_options.get("local_profile")
+        if isinstance(profile, dict):
+            # Machine paths and the process-local dispatch deadline are evidence,
+            # not portable configuration identity. Absent-profile hashes are unchanged.
+            for key in ("artifact_path", "server_manifest", "dispatch_deadline"):
+                profile.pop(key, None)
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
 

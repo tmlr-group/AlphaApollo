@@ -1,0 +1,29 @@
+# Pinned Shiduo OpenPI client + VLABench track-1. Diagnostic until runtime,
+# assets and checkpoint evidence support a formal reference comparison.
+profile_id: vlabench_track1_openpi_v1
+authority_revision: 4483d1da6332da44115fe530e4e6fdd89bd57b13
+benchmark: vlabench
+benchmark_revision: cf588fe60c0c7282174fe979f5913170cfe69017
+task_order_index: 0
+rollouts_per_task: 50
+# The reference declares Args.seed=7 but never applies it to configured episodes.
+# Null leaves the process NumPy stream untouched, as the public evaluator does.
+numpy_seed: null
+# The configured-episode reference does not reseed at reset. Backend reset
+# evidence reports simulator_seed_applied=false; this is not a formal seed claim.
+simulator_seed: 7
+simulator_seed_scope: episode
+camera_height: 480
+camera_width: 480
+settling_action: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+settling_steps: 0
+prediction_horizon: 50
+replan_steps: 5
+invalid_episode_retries: 0
+initial_state_selection: rollout_index
+suites:
+  - name: track_1_in_distribution
+    task_count: 10
+    policy_horizon: 300
+    formal_score: false
+success_metric: backend_task_success

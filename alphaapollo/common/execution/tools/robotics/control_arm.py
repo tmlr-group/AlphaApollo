@@ -58,6 +58,8 @@ CONTROL_ARM_SPEC = ToolSpec(
         "Targets must be within 0.05 m and 0.35 rad of the current EEF pose. "
         "The environment backend converts the target to native control each step; "
         "reaching the target is not guaranteed. "
+        "command_completed reports duration completion, not target arrival; stop_reason "
+        "distinguishes completion, step limits, timeout and episode termination. "
         "Copy episode_steps_used from the latest observation to prevent stale actions."
         " For observations with named arms, instead supply targets mapping EVERY observed "
         "arm name to position/quaternion_xyzw/gripper_closed; both arms move in the same "
@@ -190,10 +192,12 @@ class DirectPoseTool:
                 raise TimeoutError("no native-step budget remains")
             timeout = context.effective_timeout_s()
             deadline = None if timeout is None else time.monotonic() + timeout
+            stop_reason = "command_completed" if limit == args["steps"] else "step_limit"
             while used < limit:
                 if deadline is not None and time.monotonic() >= deadline:
                     if used == 0:
                         raise TimeoutError("control_arm timed out before execution")
+                    stop_reason = "timeout"
                     break
                 in_flight = True
                 transition = self.episode.execute(
@@ -212,6 +216,7 @@ class DirectPoseTool:
                 used += 1
                 in_flight = False
                 if transition.done:
+                    stop_reason = "episode_terminal"
                     break
             return ToolResponse(
                 call_id=request.call_id,
@@ -220,6 +225,8 @@ class DirectPoseTool:
                     {
                         "simulator_steps_executed": used,
                         "episode_steps_used": self.episode.status().episode_steps_used,
+                        "stop_reason": stop_reason,
+                        "command_completed": used == args["steps"],
                     }
                 ),
             )

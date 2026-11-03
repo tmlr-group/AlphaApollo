@@ -1,0 +1,12 @@
+[
+  {"id":"add","question":"What is 2 + 3? Reply with only the number.","exact":"5"},
+  {"id":"multiply","question":"What is 7 times 6? Reply with only the number.","exact":"42"},
+  {"id":"subtract","question":"What is 19 minus 8? Reply with only the number.","exact":"11"},
+  {"id":"extract","question":"Extract the color from: The door is blue. Reply with only the color.","exact":"blue"},
+  {"id":"classify","question":"Classify rose as plant or animal. Reply with exactly one word.","exact":"plant"},
+  {"id":"uppercase","question":"Convert hello to uppercase. Reply with only the converted word.","exact":"HELLO"},
+  {"id":"parity","question":"Is 4 even or odd? Reply with exactly one word.","exact":"even"},
+  {"id":"copy","question":"Reply with exactly: small models run locally","exact":"small models run locally"},
+  {"id":"count","question":"Write the integers from 1 through 60 in order, separated by single spaces. No other text.","integers":60},
+  {"id":"story","question":"Write a short story of about 80 words about a robot observing the moon. No title.","words_min":60,"words_max":100,"contains":"moon"}
+]
