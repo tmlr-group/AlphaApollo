@@ -323,3 +323,16 @@ external/profile skips (`p6-generation-core-consumers313-verified`). The prior
 failed run found the eager parent import that blocked stdlib serving help; the
 existing guard was preserved and the facade repaired. VLA adapters/serving and
 remaining tools, sandbox and memory mechanisms are separate open P6 slices.
+
+
+## Exact OpenPI optional profile on Python 3.10
+
+The original missing OpenPI dependency gate now passes in the isolated Python
+3.10 profile with the exact configured `openpi-client` commit
+`15a9616a00943ada6c20a0f158e3adb39df2ccac`, NumPy 1.26.4 and dm-tree 0.1.10.
+All 201 generation/VLA, workflow VLABench and harness checks passed without skips
+(`p0-exact-openpi310`, 22.74 seconds, candidate `c2478a0f`). These checks exercise
+the actual pinned image-transform implementation and direct CLI path with fake
+physics; they do not establish simulator or GPU execution. The Python 3.13
+profile does not satisfy that pinned client's NumPy constraint, so its optional
+profile is not substituted for this verified Python 3.10 environment.
