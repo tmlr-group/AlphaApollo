@@ -10,10 +10,23 @@ import re
 from pathlib import Path
 from typing import Any
 
+from alphadiana.data_preprocess.robotics.protocols.robocasa import (
+    ISSUE613_ROBOCASA_REVISION as ISSUE613_ROBOCASA_REVISION,
+)
+from alphadiana.data_preprocess.robotics.protocols.robocasa import (
+    ROBOCASA_REVISION as ROBOCASA_REVISION,
+)
+from alphadiana.data_preprocess.robotics.protocols.robocasa import (
+    ROBOSUITE_REVISION as ROBOSUITE_REVISION,
+)
+from alphadiana.data_preprocess.robotics.protocols.robocasa import (
+    SUPPORTED_ROBOCASA_REVISIONS as SUPPORTED_ROBOCASA_REVISIONS,
+)
+
 from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError, RobotProtocolError
 from alphaapollo.common.execution.robotics.schemas import RobotTask
-from alphaapollo.common.execution.robotics.sources import VERSIONS, source
 from alphaapollo.common.execution.robotics.sources import git_output as _git_output
+from alphaapollo.common.execution.robotics.sources import source
 
 
 class _RoboCasaProtocolValueError(RobotProtocolError, ValueError):
@@ -24,11 +37,7 @@ class _RoboCasaEvidenceValueError(RobotEvidenceError, ValueError):
     """Evidence error that preserves direct-backend ``ValueError`` catches."""
 
 
-ROBOCASA_REVISION = VERSIONS["robocasa"]
-ROBOSUITE_REVISION = VERSIONS["robosuite"]
 # Explicit additional campaign pin; defaults and historical datasets stay unchanged.
-ISSUE613_ROBOCASA_REVISION = "921c9a5736a8d0ea5589657898aadcfa55a6a195"
-SUPPORTED_ROBOCASA_REVISIONS = frozenset({ROBOCASA_REVISION, ISSUE613_ROBOCASA_REVISION})
 
 
 def verify(task: RobotTask) -> dict[str, Any]:

@@ -1,4 +1,17 @@
-# Dataset preprocessing
+# Dataset preprocessing compatibility
+
+Canonical benchmark preparation, dataset I/O and formal data contracts now live
+in `alphadiana.data_preprocess`. The matching Apollo modules are compatibility
+forwards. Training preference rows and frozen-reference caches remain training
+interfaces until their explicit Hebe transfer. The descriptions below document
+the retained behavior, not ownership of duplicate implementations.
+
+Robot preparation uses `ALPHACORE_ROBOTICS_SOURCES`, falling back to the retained
+`ALPHAAPOLLO_ROBOTICS_SOURCES` variable. Set an absolute checkout root explicitly
+when migrating an existing Apollo workspace. With neither variable, the canonical
+Diana preparer uses its own checkout default; the Apollo simulator runtime keeps
+its historical Apollo `third_party` default. Packaged catalog/resource copies in
+the legacy tree are compatibility snapshots; execution reads Diana resources.
 
 The preprocessing package keeps general sources flat and groups robotics
 sources by benchmark:
@@ -40,7 +53,7 @@ Parquet is the default output format. The dataset identity is always stated
 explicitly, so no invocation silently picks a year:
 
 ```bash
-python -m alphaapollo.data_preprocess.prepare_aime \
+python -m alphadiana.data_preprocess.prepare_aime \
   --data-source MathArena/aime_2026 \
   --dataset-name aime2026_30 \
   --output-root data
@@ -56,9 +69,9 @@ as provenance the build does not have.
 Choose another output format when needed:
 
 ```bash
-python -m alphaapollo.data_preprocess.prepare_aime \
+python -m alphadiana.data_preprocess.prepare_aime \
   --data-source MathArena/aime_2026 --dataset-name aime2026_30 --format jsonl
-python -m alphaapollo.data_preprocess.prepare_aime \
+python -m alphadiana.data_preprocess.prepare_aime \
   --data-source MathArena/aime_2026 --dataset-name aime2026_30 --format json
 ```
 

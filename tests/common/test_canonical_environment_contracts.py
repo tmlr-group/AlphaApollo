@@ -69,6 +69,7 @@ def test_generic_contract_imports_do_not_load_diana():
             "sys.meta_path.insert(0, Reject())\n"
             "from alphaapollo.common.execution.bio.state_model import StateModelBinding\n"
             "from alphaapollo.common.execution.robotics.schemas import RobotTask\n"
+            "from alphaapollo.common.execution.robotics.backends import FakeBackend\n"
             "from alphaapollo.common.artifacts.schemas import ArtifactRef\n",
         ],
         capture_output=True,
@@ -77,3 +78,34 @@ def test_generic_contract_imports_do_not_load_diana():
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("legacy", "canonical"),
+    [
+        ("robodojo.contracts", "robodojo_contracts"),
+        ("robodojo.memory_panel", "robodojo_memory"),
+        ("robodojo.runtime", "robodojo_panel"),
+        ("vlabench.contracts", "vlabench_contracts"),
+    ],
+)
+def test_benchmark_protocols_have_one_diana_owner(legacy, canonical):
+    assert importlib.import_module(
+        f"alphaapollo.common.execution.robotics.backends.{legacy}"
+    ) is importlib.import_module(f"alphadiana.data_preprocess.robotics.protocols.{canonical}")
+
+
+def test_mixed_robotics_runtime_keeps_execution_and_forwards_rules():
+    from alphadiana.data_preprocess.robotics.protocols import libero, vlabench_track
+
+    from alphaapollo.common.execution.robotics.backends.libero import runtime
+    from alphaapollo.common.execution.robotics.backends.vlabench import runtime as vla
+
+    assert runtime.horizon is libero.horizon
+    assert runtime.validate_asset_metadata is libero.validate_asset_metadata
+    assert runtime._LiberoProtocolValueError is libero._LiberoProtocolValueError
+    assert vla.read_track is vlabench_track.read_track
+    assert vla.verify_checkout is vlabench_track.verify_checkout
+    assert runtime.verify.__module__.startswith("alphaapollo.")
+    assert runtime.load_initial_states.__module__.startswith("alphaapollo.")
+    assert vla.episode.__module__.startswith("alphaapollo.")

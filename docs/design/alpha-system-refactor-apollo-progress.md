@@ -255,3 +255,27 @@ cases (`p7-formal-bio-compatibility313`). The remaining VLABench test records th
 known baseline missing `openpi_client` dependency in the Python 3.13 profile; it
 is still a required Python 3.10 optional-profile gate, not an added skip. Lint,
 format and schema snapshots passed (`p7-formal-bio-forward-static313`).
+
+
+## Robotics preparation and benchmark protocol ownership
+
+All robotics preparers and their private dataset helpers now forward to Diana.
+LIBERO catalog/horizon/asset metadata rules, RoboCasa campaign revisions, RoboDojo
+formal panel and memory catalogs, and VLABench track readers have one canonical
+Diana owner. Apollo retains source and asset verification during runtime, scene
+creation, episode execution, initial-state loading and cleanup. Mixed runtime
+modules import the exact canonical rule functions and exception classes. The
+backend facade is lazy so selecting a generic fake/remote backend does not import
+Diana. Existing JSON schema and catalog files remain compatibility snapshots.
+
+Preparation source discovery now follows Diana's checkout default; existing
+workspaces should set the documented absolute `ALPHACORE_ROBOTICS_SOURCES` or
+retained `ALPHAAPOLLO_ROBOTICS_SOURCES`. Runtime source discovery still retains
+Apollo's checkout default. No canonical provider global is mutated to change
+that behavior.
+
+The affected robotics preparation, runtime, reasoning, exact-identity and public
+execution regression passed 939 tests with 26 explicit official-checkout or
+simulator skips in 6.73 seconds (`p7-robotics-canonical-consumers313`). This covers
+real shared evaluator contracts with fake physics and preserves the separate
+OpenPI optional-profile gate; it does not certify simulator or GPU execution.
