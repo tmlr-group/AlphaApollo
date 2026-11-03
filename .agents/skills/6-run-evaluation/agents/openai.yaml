@@ -1,0 +1,4 @@
+interface:
+  display_name: "6 · Run Evaluation"
+  short_description: "Run reproducible system or research evaluations"
+  default_prompt: "Use $6-run-evaluation to execute the agreed evaluation scope and report reproducible evidence."

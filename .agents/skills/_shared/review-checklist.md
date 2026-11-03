@@ -1,4 +1,4 @@
-# AlphaApollo PR Review Checklist
+# Review checklist
 
 Use this checklist selectively. Spend most review effort on correctness and contracts; do not turn every item into boilerplate output.
 
@@ -16,8 +16,8 @@ Use this checklist selectively. Spend most review effort on correctness and cont
 - Check imports and dependency direction across repository domains.
 - For schema changes, inspect exporters, packaged JSON schemas, old-record compatibility, and round trips.
 - For optional dependencies, ensure base installs still import and extras remain correctly declared.
-- Consider both supported Python versions, 3.10 and 3.13.
-- Treat `third_party/verl` as a pinned external contract; verify adapters rather than assuming upstream internals.
+- Check the supported versions in the target repository's validation matrix (Apollo currently records Python 3.10 and 3.13).
+- Treat external dependencies as pinned contracts; verify adapters rather than assuming upstream internals (for example Apollo's `third_party/verl`).
 
 ## Tests and CI
 

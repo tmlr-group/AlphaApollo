@@ -1,0 +1,4 @@
+interface:
+  display_name: "0 · Propose Action"
+  short_description: "Find evidence-backed contribution proposals"
+  default_prompt: "Use $0-propose-action to propose valuable contributions and wait for my choice."

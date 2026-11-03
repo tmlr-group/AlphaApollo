@@ -1,17 +1,12 @@
----
-name: write-clear-code
-description: Guides AlphaApollo implementation and refactoring toward code, files, configuration, and control flow that are simple, cohesive, and easy for humans and coding agents to navigate, and toward changes that fail loudly instead of publishing a broken run as a result. Use when creating or reorganizing modules, splitting an oversized file, centralizing shared configuration or resources, extracting or reusing logic, removing dead code or unread fields, choosing file or directory boundaries, adding or bounding a dependency, or simplifying an existing implementation without changing its contract.
----
-
 # Write Clear Code
 
 Implement the requested behavior with the smallest design that explains the current requirements. Optimize for correctness first, then for a reader's ability to locate ownership, follow data flow, and change the code safely.
 
-Read [references/patterns.md](references/patterns.md) for the repository's established structural patterns and worked examples.
+For structural refactors, consult [code-patterns.md](code-patterns.md), which preserves the Apollo examples. Apply the target repository's actual module map and validation matrix; examples do not impose Apollo package names on another system.
 
 ## 1. Establish the contract
 
-1. Read `AGENTS.md` and any nearer guidance.
+1. Read `AGENTS.md` and any nearer guidance from the target Git root.
 2. Identify the public APIs, schemas, configuration sources, side effects, producers, consumers, subclasses, and tests that constrain the change.
 3. State the requested outcome and explicit non-goals. Preserve behavior that is outside the request.
 4. Search for the canonical owner of the concept before adding a new implementation.
@@ -60,7 +55,7 @@ Do not split a file because of line count. Line count is a symptom worth investi
 - Split along the lines the code already follows, and let the resulting names read as the pipeline they are.
 - Separate the decision from the effect: keep pure planning, binding, and expansion apart from the one module that reaches a model, a network, or a disk.
 - Separate measuring from rendering, and format projection from execution, so a change to how a result is displayed cannot quietly change what was measured.
-- Keep the established module path as a thin stable facade that re-exports the public names, and move implementations into a sibling private package. See [references/patterns.md](references/patterns.md).
+- Keep the established module path as a thin stable facade that re-exports the public names, and move implementations into a sibling private package. See [code-patterns.md](code-patterns.md).
 - Pin the facade with an identity test asserting each public name is the split implementation, and record the split in the owning package's README module map.
 - Move code intact. A split is mechanical and the existing suite is its evidence; any behavior change made alongside is named and justified separately.
 - Before moving a class, check for consumers of its `__module__`, of pickles, or of reflection.
@@ -154,7 +149,7 @@ Review the diff as a new reader before running checks:
 
 Then produce evidence rather than confidence:
 
-- Run it. The defects worth finding in this repository were found by executing the path—building the dataset, calling the live server, driving the real CLI—not by reading it. Reading finds inconsistencies; running finds the ones that matter.
+- Run the affected path within the task's existing resource authorization. The defects worth finding in this repository were found by executing the path—building the dataset, calling the live server, driving the real CLI—not by reading it. Reading finds inconsistencies; running finds the ones that matter.
 - Prefer a real captured fixture to a constructed one; a constructed fixture can only confirm what you already believed. When no capture is possible, mark it as constructed and say what it does not cover.
 - Record the measurement beside the constant it justifies, and state the relation a future editor will break. Correct a comment whose reasoning you discover is wrong instead of leaving it beside the corrected value.
 - Move a test that pinned the old value along with the contract it states, rather than deleting the assertion.

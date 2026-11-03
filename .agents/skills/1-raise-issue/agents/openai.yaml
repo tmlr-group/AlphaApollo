@@ -1,0 +1,4 @@
+interface:
+  display_name: "1 · Raise Issue"
+  short_description: "Turn a chosen idea into an actionable issue"
+  default_prompt: "Use $1-raise-issue to draft a scoped issue with concrete acceptance criteria."

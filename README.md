@@ -1,5 +1,9 @@
 # AlphaApollo v3
 
+Development and contributions follow [DEVELOPMENT.md](DEVELOPMENT.md), with
+[local validation commands](docs/development/validation.md) and the
+repository's [development skills guide](SKILLS.md).
+
 AlphaApollo v3 is a research harness for **verified reasoning under a fixed
 compute budget**. The question it is built around is not "can a model produce an
 answer" but "how many answers can we *confirm* are right, for a budget fixed in
