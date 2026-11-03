@@ -25,6 +25,4 @@ def trial_control(config: RunConfig, timeout_s: float | None) -> RunControl | No
             "openai_compatible",
         }:
             raise ValueError("bounded optimization requires a deadline-aware native backend")
-        if backend.get("options", {}).get("local_profile") is not None:
-            raise ValueError("local-profile admission is not covered by the trial deadline")
     return control

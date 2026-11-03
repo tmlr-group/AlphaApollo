@@ -221,16 +221,24 @@ def server_properties(base_url: str, timeout: float = 2) -> dict:
         return {"status": "unavailable"}
 
 
-def local_identity(profile: Mapping, base_url: str) -> dict:
+def local_identity(profile: Mapping, base_url: str, *, execution_control=None) -> dict:
     """Keep declared, filesystem-verified and server-reported claims distinct."""
     verified = {"artifact_sha256": None, "artifact_bytes": None}
+    checks = {"check": execution_control.check} if execution_control is not None else {}
     path = profile.get("artifact_path")
     if path:
-        digest = file_sha256(Path(path))
+        digest = file_sha256(Path(path), **checks)
         if digest != profile["artifact"]["sha256"]:
             raise ValueError("local artifact checksum mismatch; generation refused")
         verified.update(artifact_sha256=digest, artifact_bytes=Path(path).stat().st_size)
-    reported = server_properties(base_url)
+    timeout = 2
+    if execution_control is not None:
+        remaining = execution_control.remaining_seconds()
+        if remaining is not None:
+            timeout = min(timeout, remaining)
+    reported = server_properties(base_url, timeout)
+    if execution_control is not None:
+        execution_control.check()
     if (
         reported.get("context_tokens") is not None
         and reported["context_tokens"] != profile["context_tokens"]
@@ -247,7 +255,7 @@ def local_identity(profile: Mapping, base_url: str) -> dict:
         raw = json.loads(manifest_path.read_text())
         # A retained manifest is a local observation, not server authentication.
         manifest = {
-            "sha256": file_sha256(manifest_path),
+            "sha256": file_sha256(manifest_path, **checks),
             "backend_version": raw.get("backend_version"),
             "pid": raw.get("pid"),
             "serving": raw.get("serving"),

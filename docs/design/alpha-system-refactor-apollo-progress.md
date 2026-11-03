@@ -122,8 +122,8 @@ deadline. OpenAI chat/tokenization dispatch receives the remaining budget with
 SDK retries disabled; owned circle-packing execution receives the same remaining
 budget. Transport pools and existing Workflow resources close on failure.
 Unsupported backends/environments are rejected before dispatch. Local-profile
-identity admission is temporarily excluded until its hashing, server probes and
-local evidence subprocesses share the deadline. These checks do not claim hard
+identity admission now shares the deadline through cooperative artifact hashing,
+server probes and local evidence subprocesses. These checks do not claim hard
 interruption of arbitrary Python callbacks, blocked filesystem reads or remote
 server computation; cleanup may require its existing bounded grace period.
 
@@ -169,3 +169,23 @@ rerun (`p7-sdk-pin-alias313`), including its tamper guard, canonical alias ident
 Math CLI migration and legacy GUI launcher. Lint/format and dependency checks
 passed. This validates the specific ownership cut; full Python-version, combined
 wheel-order and platform acceptance remain open.
+
+## Local-profile admission deadlines
+
+Local model identity verification now forwards the same absolute trial deadline
+to Core's chunked hashing, the optional `/props` request, and the Git/sysctl
+evidence probes. Approved Python admission also bounds Docker inspection and
+container creation by the remaining task budget; forced cleanup retains its
+existing five-second grace period. A deadline failure disables further dispatch
+without weakening model checksum, manifest, approval or cleanup checks.
+
+The affected regression passed 94 tests in 14.28 seconds, including an actual
+stalled loopback properties endpoint, owned sleeping child processes, an expired
+deadline before artifact opening, successful bounded local-profile sampling,
+HTTP pool closure and approved-container lifecycle behavior. Evidence label:
+`p4-local-profile-deadline313-verified`. Earlier attempts recorded one incorrect
+test path and fixture-contract mistakes (prompt references and explicit scoring);
+those attempts remain in the evidence directory and are not passing checks.
+The macOS project-file permission interruption was resolved before this run.
+These cooperative deadlines cannot interrupt an already blocked filesystem
+operation or certify that a remote server stopped its computation.

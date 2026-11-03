@@ -275,7 +275,9 @@ def run_workflow(
     if event_observer is not None and not callable(event_observer):
         raise TypeError("event_observer must be callable")
     with (
-        local_run_evidence(config),
+        local_run_evidence(
+            config, **({"execution_control": execution_control} if execution_control else {})
+        ),
         compose_resources(
             config,
             **({"event_observer": event_observer} if event_observer else {}),

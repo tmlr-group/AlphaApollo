@@ -36,7 +36,7 @@ def validate_image(image):
         )
 
 
-def runtime(image):
+def runtime(image, *, control=None):
     validate_image(image)
     executable = shutil.which("docker")
     if not executable:
@@ -44,10 +44,18 @@ def runtime(image):
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": os.path.expanduser("~")}
 
     def inspect(argv):
+        timeout = 5
+        if control is not None:
+            remaining = control.remaining_seconds()
+            if remaining is not None:
+                timeout = min(timeout, remaining)
         try:
-            result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=5)
+            result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             raise ValueError("Local Docker did not respond within five seconds.") from exc
+        finally:
+            if control is not None:
+                control.check()
         if result.returncode:
             raise ValueError(
                 "Local Docker or the registered Python image is unavailable. "
@@ -70,6 +78,8 @@ def runtime(image):
 
 def execute(code, image, command, env, control, timeout, name):
     control.check()
+    remaining = control.remaining_seconds()
+    create_timeout = 5 if remaining is None else min(5, remaining)
     started = time.monotonic()
     result = None
     cleanup = None
@@ -106,7 +116,7 @@ def execute(code, image, command, env, control, timeout, name):
                 "-c",
                 code,
             ],
-            timeout_seconds=5,
+            timeout_seconds=create_timeout,
             max_capture_bytes=4096,
             env=env,
         )
@@ -118,7 +128,8 @@ def execute(code, image, command, env, control, timeout, name):
         finally:
             _discard(create)
         control.check()
-        remaining = min(timeout, control.deadline - time.monotonic())
+        remaining = control.remaining_seconds()
+        remaining = timeout if remaining is None else min(timeout, remaining)
         if remaining <= 0:
             raise ValueError(
                 "Task deadline expired during container setup; Python was not started."

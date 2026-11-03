@@ -6,14 +6,18 @@ import copy
 import importlib.util
 import json
 import runpy
+import subprocess
+import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
 import openai
 import pytest
 
+from alphaapollo.common.execution.control import RunControl
 from alphaapollo.common.generation import GenerationRequest, SamplingOptions
 from alphaapollo.common.generation.backends.openai_compatible import (
     OpenAICompatibleGenerationBackend,
@@ -126,6 +130,89 @@ def endpoint(monkeypatch):
 
 def options(raw):
     return raw["runtimes"]["solver"]["options"]
+
+
+def test_local_identity_checks_deadline_before_artifact_open(tmp_path):
+    from alphaapollo.common.generation.local import local_identity
+
+    control = RunControl(timeout_s=1)
+    control.deadline = time.monotonic() - 1
+    with pytest.raises(TimeoutError, match="deadline expired"):
+        local_identity(
+            {"artifact_path": str(tmp_path / "missing.gguf")},
+            "http://127.0.0.1:1/v1",
+            execution_control=control,
+        )
+
+
+def test_local_identity_probe_obeys_trial_deadline():
+    from alphaapollo.common.generation.local import local_identity
+
+    entered, release = threading.Event(), threading.Event()
+
+    class Properties(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            assert self.path == "/props"
+            entered.set()
+            release.wait(2)
+            self.close_connection = True
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Properties)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="deadline expired"):
+            local_identity(
+                {},
+                f"http://127.0.0.1:{server.server_port}/v1",
+                execution_control=RunControl(timeout_s=0.15),
+            )
+        assert entered.is_set() and time.monotonic() - started < 1
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+
+
+def test_local_evidence_stops_owned_subprocess_at_trial_deadline(raw, monkeypatch):
+    original_run = subprocess.run
+    calls = []
+
+    def stalled_git(argv, **kwargs):
+        calls.append((argv, kwargs["timeout"]))
+        return original_run([sys.executable, "-c", "import time; time.sleep(2)"], **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", stalled_git)
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="deadline expired"):
+        local_run_record(parse_run_config(raw), execution_control=RunControl(timeout_s=0.15))
+    assert time.monotonic() - started < 1
+    assert len(calls) == 1 and 0 < calls[0][1] <= 0.15
+
+
+def test_bounded_sampler_admits_local_profile(raw, endpoint, tmp_path):
+    from alphaapollo.applications.optimization.adapters.prompt import WorkflowPromptSampler
+
+    role = raw["workflow"]["roles"][0]
+    role.pop("prompt_ref")
+    role["system_prompt"] = "Answer briefly."
+    sampler = WorkflowPromptSampler(
+        parse_run_config(raw),
+        role_id="solver",
+        inputs=[WorkflowInput("sum", "What is 2 + 3?")],
+        output_root=tmp_path / "search",
+        evaluator_id="deadline-admission-fixture",
+        score_result=lambda result: (float(result.output.final_text == "5"), "Public fixture"),
+    )
+    sample = sampler.sample_with_timeout("Answer briefly.", "What is 2 + 3?", timeout_s=5)
+    assert sample.completion == "5"
+    assert endpoint["calls"] == 1
 
 
 @pytest.mark.parametrize("initial", ["accepted", "running"])

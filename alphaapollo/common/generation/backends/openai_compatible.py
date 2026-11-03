@@ -141,7 +141,11 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
                 },
             }
             self._local_profile = local_profile
-            self._local_identity = local_identity(local_profile, base_url)
+            self._local_identity = local_identity(
+                local_profile,
+                base_url,
+                **({"execution_control": execution_control} if execution_control else {}),
+            )
         # Validate the capability switch BEFORE importing/constructing any client,
         # so a truthy string/int can't flip an eval endpoint into a purported
         # token-native one and an invalid value can't allocate client resources or
