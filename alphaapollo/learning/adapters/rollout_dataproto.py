@@ -1,36 +1,13 @@
-"""Pure conversion from the Learning rollout contract to DataProto."""
+"""Compatibility alias for the canonical Hebe training provider."""
 
-from __future__ import annotations
+import importlib
+import sys
 
-from typing import Any
+try:
+    _owner = importlib.import_module("alphahebe.integrations.apollo.adapters.rollout_dataproto")
+except ModuleNotFoundError as exc:
+    if exc.name != "alphahebe":
+        raise
+    raise ImportError("Install alphaapollo[learning] to use the Hebe training provider.") from exc
 
-from alphaapollo.learning.rollout_contract import RolloutBatch
-
-
-class RolloutDataProtoAdapter:
-    """Convert an already assembled rollout without changing training semantics."""
-
-    def __init__(self, *, dataproto_class: type[Any] | None = None) -> None:
-        self._dataproto_class = dataproto_class
-
-    def convert(self, rollout: RolloutBatch) -> Any:
-        dataproto_class = self._dataproto_class or _load_dataproto_class()
-        return dataproto_class.from_dict(
-            tensors=dict(rollout.tensors),
-            non_tensors=dict(rollout.non_tensors),
-            meta_info=dict(rollout.meta_info),
-        )
-
-
-def _load_dataproto_class() -> type[Any]:
-    try:
-        from verl.protocol import DataProto
-    except ImportError as exc:
-        raise ImportError(
-            "verl is required to convert RolloutBatch; install the Learning runtime or "
-            "inject dataproto_class"
-        ) from exc
-    return DataProto
-
-
-__all__ = ["RolloutDataProtoAdapter"]
+sys.modules[__name__] = _owner

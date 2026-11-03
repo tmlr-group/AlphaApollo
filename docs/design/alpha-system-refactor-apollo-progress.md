@@ -336,3 +336,27 @@ the actual pinned image-transform implementation and direct CLI path with fake
 physics; they do not establish simulator or GPU execution. The Python 3.13
 profile does not satisfy that pinned client's NumPy constraint, so its optional
 profile is not substituted for this verified Python 3.10 environment.
+
+## Native and HF training ownership
+
+Apollo's native rollout contracts, capture adapters, reward attribution,
+collectors, trainer and task runner now resolve to the canonical Hebe modules.
+The HF worker/task runner similarly resolve to Hebe, whose model execution is
+Core-owned. Historical class names are same-object aliases. Apollo continues to
+own the public native execution port, environment/trajectory capture and recipe
+composition; the training algorithms have no second Apollo implementation.
+
+Legacy on-policy launchers call the Core command applications. Explicit relative
+Hydra config paths remain anchored to the old Apollo module directory, and argv
+is restored on failure. Existing YAML files remain compatibility snapshots;
+normal command execution consumes Hebe's packaged recipes. Canonical Hebe also
+provides an `alphaapollo_on_policy` defaults alias for existing custom recipe
+inheritance, with all settings in `native_on_policy`.
+
+The base-only compatibility run passed 22 tests. The real pinned Torch/verl CPU
+profile passed 173 existing/native/HF/adapter tests; four example recipe failures
+identified the missing inherited config name. After the provider alias fix,
+all five affected default/example recipe checks passed. Evidence labels are
+`p9-native-base-contracts310-verified`, `p9-native-legacy-learning-cpu`, and
+`p9-native-legacy-recipes-verified`. GPU training remains a separate gate.
+Off-policy, pretraining and remaining command presentation are subsequent slices.

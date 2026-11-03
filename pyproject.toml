@@ -76,6 +76,8 @@ dev = [
     "anyio>=4.7,<5",
 ]
 learning = [
+    "alphahebe>=0.1.0,<0.2",
+    "alphacore-cli[training]>=0.1.0,<0.2",
     "torch>=2.1",
     "tensordict>=0.10,<=0.10.0",
     "datasets>=2.16,<6",
