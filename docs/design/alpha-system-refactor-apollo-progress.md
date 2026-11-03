@@ -414,3 +414,19 @@ workspace and environment consumers passed 1,443 tests with 16 explicit optional
 skips against combined Core `3e1e5be7` (`p6-file-cas-consumers313`). Independent
 Core-only installed verification passed all 52 provider cases and verified wheel
 RECORD/origins. HTTP/PDF/MCP extraction remains separate.
+
+## Core HTTP, PDF, media and MCP consumers
+
+Public HTTP/PDF workers and model-media bounds/validation now use Core. MCP
+registration and serial dispatch use its explicit catalog and mandatory result
+projector. Apollo continues to select tools, truncate its own observation type
+and supply deterministic failure guidance; remote observations retain their own
+projection. Legacy direct worker paths remain executable forwards.
+
+The broad consumer check passed 1,997 cases with 25 explicit optional skips.
+Two cancellation tests initially instrumented the old module's private helper
+instead of its new Core owner. After updating that instrumentation, both actual
+MCP cancellation cases passed with their original assertions: an in-flight
+request completes, while a cancelled queued request is discarded. Evidence is
+`p6-web-mcp-consumers313` and `p6-web-mcp-cancellation-owner313`. The frozen Core
+transport wheel separately passed all 55 independent source and installed tests.

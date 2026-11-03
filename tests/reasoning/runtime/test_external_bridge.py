@@ -384,7 +384,8 @@ def test_mcp_cancellation_discards_only_work_that_has_not_started(
     from mcp import types
     from mcp.shared.exceptions import McpError
 
-    from alphaapollo.common.execution.tools import mcp as shared_mcp
+    # Instrument the canonical dispatch owner; Apollo supplies only projection policy.
+    from alphacore.execution.tools import mcp as shared_mcp
 
     entered = threading.Event()
     release = threading.Event()

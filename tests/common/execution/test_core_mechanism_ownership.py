@@ -9,6 +9,9 @@ import pytest
     "suffix",
     [
         "tools.schemas",
+        "tools.mcp_content",
+        "tools.web._http",
+        "tools.web._pdf",
         "tools.builtins.files",
         "tools.builtins._files.tools",
         "tools.builtins._files.command",
@@ -68,3 +71,11 @@ def test_workspace_and_native_facade_share_canonical_artifact_store():
     assert workspace.ArtifactStore is ArtifactStore
     assert workspace.InMemoryArtifactStore is InMemoryArtifactStore
     assert native_runtime.ArtifactStore is ArtifactStore
+
+
+def test_model_media_bounds_have_one_canonical_owner():
+    from alphacore import media
+
+    from alphaapollo.common.environment import model_content
+
+    assert model_content is media
