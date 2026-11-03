@@ -90,6 +90,9 @@ def main() -> int:
                 "import importlib.util, alphaapollo, alphaapollo.workflows; "
                 "assert importlib.util.find_spec('openai') is None; "
                 "assert importlib.util.find_spec('torch') is None; "
+                "assert importlib.util.find_spec('alphahebe') is None; "
+                "assert importlib.util.find_spec('alphadiana') is None; "
+                "import alphaapollo.execution; "
                 "print('Base-only imports passed without inference/GUI dependencies')",
             ]
         )

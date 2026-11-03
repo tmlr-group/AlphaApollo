@@ -11,13 +11,6 @@ import pytest
 
 pytest.importorskip("gepa")
 
-from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
-from alphaapollo.common.generation import (
-    BATCH_EXECUTION_CLIENT_CONCURRENT,
-    POLICY_SOURCE_REMOTE_ENGINE,
-    BackendCapabilities,
-    OpenAICompatibleGenerationBackend,
-)
 from alphahebe.methods.gepa.reflection.combee import (
     AlphaHebeComBEEReflectionLM,
     build_reflection_template,
@@ -25,6 +18,14 @@ from alphahebe.methods.gepa.reflection.combee import (
 )
 from alphahebe.search.compute import ComputeBudget
 from alphahebe.search.prompt.sampling import TaskSample
+
+from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
+from alphaapollo.common.generation import (
+    BATCH_EXECUTION_CLIENT_CONCURRENT,
+    POLICY_SOURCE_REMOTE_ENGINE,
+    BackendCapabilities,
+    OpenAICompatibleGenerationBackend,
+)
 
 
 class _RecordingLM:

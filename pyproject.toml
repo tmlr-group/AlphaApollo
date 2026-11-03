@@ -20,6 +20,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Prepared dataset contracts and formal integer scoring are owned by Diana.
+evaluation = ["alphadiana[data]>=0.1.0,<0.2"]
 # The Workflow YAML entry point is part of the base package; ``api`` only adds
 # the optional live OpenAI-compatible transport.
 api = ["openai>=1.0"]
@@ -81,16 +83,12 @@ learning = [
     "openai>=1.23.6",
     "pyyaml>=6.0",
 ]
-alphahebe-textgrad = ["textgrad==0.1.8"]
-alphahebe-gepa = [
-    "gepa @ git+https://github.com/gepa-ai/gepa.git@0632cdb5dcc052e690eab439e1b4a7e3e9cfe407",
-]
-alphahebe-optimize-anything = [
-    "gepa @ git+https://github.com/gepa-ai/gepa.git@0632cdb5dcc052e690eab439e1b4a7e3e9cfe407",
-]
-alphahebe-skillopt = [
-    "skillopt @ git+https://github.com/microsoft/SkillOpt.git@e4ea6a6771e797ef820cdd8bfea64c57e0481065",
-]
+# Legacy extra names forward to the independently distributed optimizer owner.
+optimization = ["alphahebe>=0.1.0,<0.2"]
+alphahebe-textgrad = ["alphahebe[textgrad]>=0.1.0,<0.2"]
+alphahebe-gepa = ["alphahebe[gepa]>=0.1.0,<0.2"]
+alphahebe-optimize-anything = ["alphahebe[optimize-anything]>=0.1.0,<0.2"]
+alphahebe-skillopt = ["alphahebe[skillopt]>=0.1.0,<0.2"]
 # Pillow is load-bearing here, not incidental: the robotics projection decodes
 # every model-visible frame to put a raw render buffer the right way up. The
 # official LIBERO environment happens to pull it in transitively, but a Remote
@@ -117,7 +115,7 @@ memory = [
 # across one -- ``datasets`` 3.0 changed script-dataset loading and ``pyarrow``
 # bumps its major yearly. Raise a bound only after running ``pytest -q`` against
 # the new major and updating the version recorded here.
-data = ["datasets>=2.16,<6", "pyarrow>=15,<26"]
+data = ["alphadiana[data]>=0.1.0,<0.2", "datasets>=2.16,<6", "pyarrow>=15,<26"]
 # Reproduces the environment recorded by the pinned PerturbHD Gate A report.
 # The CLI rejects every other version before reading the official archive.
 perturbhd-conformance = ["numpy==2.5.1", "pandas==3.0.5", "pyarrow==25.0.1"]
@@ -205,7 +203,7 @@ include-package-data = true
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["alphaapollo*", "alphahebe*"]
+include = ["alphaapollo*"]
 
 [tool.pytest.ini_options]
 addopts = "--strict-markers"
@@ -215,5 +213,5 @@ testpaths = ["tests"]
 line-length = 100
 
 [tool.ruff.lint]
-isort = {known-first-party = ["alphaapollo", "alphahebe"]}
+isort = {known-first-party = ["alphaapollo"]}
 select = ["E", "F", "B", "I", "UP"]

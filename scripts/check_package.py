@@ -11,7 +11,7 @@ import sysconfig
 import time
 from importlib import resources
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 
 def check_origins(expected_source: Path | None) -> dict:
@@ -22,14 +22,27 @@ def check_origins(expected_source: Path | None) -> dict:
         raise RuntimeError("wheel check refuses an editable distribution")
     origins = {}
     owners = metadata.packages_distributions()
-    for name in ("alphaapollo", "alphahebe"):
+    for name in ("alphaapollo", "alphacore", "alphahebe", "alphadiana"):
         spec = importlib.util.find_spec(name)
+        if spec is None and name in {"alphahebe", "alphadiana"}:
+            continue
         if spec is None or spec.origin is None:
             raise RuntimeError(f"{name}: no concrete import origin")
         origin = Path(spec.origin).resolve()
-        if not origin.is_relative_to(expected.resolve() / name):
+        owner = metadata.distribution(name)
+        owner_direct = json.loads(owner.read_text("direct_url.json") or "{}")
+        if name == "alphaapollo":
+            allowed = expected.resolve() / name
+        elif owner_direct.get("dir_info", {}).get("editable"):
+            source = urlsplit(owner_direct.get("url", ""))
+            if source.scheme != "file":
+                raise RuntimeError(f"{name}: editable owner has no local source")
+            allowed = Path(unquote(source.path)).resolve()
+        else:
+            allowed = Path(owner.locate_file("")).resolve() / name
+        if not origin.is_relative_to(allowed):
             raise RuntimeError(f"{name}: unexpected import origin {origin}")
-        if owners.get(name) != ["alphaapollo"]:
+        if owners.get(name) != [name]:
             raise RuntimeError(f"{name}: ambiguous distribution ownership {owners.get(name)}")
         origins[name] = str(origin)
     return {

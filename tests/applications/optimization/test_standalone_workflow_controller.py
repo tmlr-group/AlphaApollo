@@ -4,6 +4,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from alphahebe.control import (
+    ArtifactVersion,
+    ExecutionEvidence,
+    TrialBudget,
+    WorkflowCandidateProposal,
+    WorkflowOptimizationController,
+)
 
 from alphaapollo.applications.optimization.adapters.workflow.mutation import (
     WorkflowMutationPolicy,
@@ -14,13 +21,6 @@ from alphaapollo.workflows.config import (
     RunConfig,
     config_digest,
     parse_run_config,
-)
-from alphahebe.control import (
-    ArtifactVersion,
-    ExecutionEvidence,
-    TrialBudget,
-    WorkflowCandidateProposal,
-    WorkflowOptimizationController,
 )
 
 

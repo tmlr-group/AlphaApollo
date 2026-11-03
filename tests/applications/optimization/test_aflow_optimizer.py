@@ -4,9 +4,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-
-from alphaapollo.applications.optimization.adapters.workflow import WorkflowArtifactAdapter
-from alphaapollo.workflows.config import RunConfig, parse_run_config
 from alphahebe.artifacts import ArtifactMutation
 from alphahebe.control import (
     SearchTrialFeedback,
@@ -18,6 +15,9 @@ from alphahebe.methods.aflow.contracts import (
     AFlowSearchResult,
 )
 from alphahebe.methods.aflow.optimizer import AFlowWorkflowOptimizer
+
+from alphaapollo.applications.optimization.adapters.workflow import WorkflowArtifactAdapter
+from alphaapollo.workflows.config import RunConfig, parse_run_config
 
 
 class _LLM:

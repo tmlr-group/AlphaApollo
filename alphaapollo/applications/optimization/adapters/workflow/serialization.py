@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from dataclasses import asdict, fields, replace
 from typing import Any
 
+from alphahebe.artifacts import ArtifactMutation
+
 from alphaapollo.workflows.config import (
     ConfigError,
     RoleConfig,
@@ -15,7 +17,6 @@ from alphaapollo.workflows.config import (
     parse_workflow_config,
 )
 from alphaapollo.workflows.resources import validate_composition_config
-from alphahebe.artifacts import ArtifactMutation
 
 _ROLE_PROMPT_FIELDS = ("system_prompt",)
 _ROLE_FIXED_FIELDS = tuple(

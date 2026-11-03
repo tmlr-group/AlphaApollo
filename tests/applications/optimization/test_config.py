@@ -135,3 +135,51 @@ def test_circle_packing_recipe_is_an_example_not_an_application_resource(
     assert config.promotion.run_config.dataset.path.name == "promotion.jsonl"
     assert prompt_search["data"]["train"] == "../data/search.jsonl"
     assert not list(Path("alphaapollo/applications/optimization/configs").glob("*.yaml"))
+
+
+def test_example_config_declares_disjoint_aime_splits() -> None:
+    """The example config must stay coherent now that gold is not bundled.
+
+    The referenced file is a prepared-dataset build output, so it is absent in a
+    clean checkout; the split ranges are asserted structurally instead of by
+    loading rows.
+    """
+
+    config_path = Path(__file__).parents[3] / "examples/aime/optimization/prompt_search.yaml"
+    root = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    cfg = root["alphahebe"]["prompt_search"]
+
+    train = cfg["data"]["train"]
+    val = cfg["data"]["val"]
+
+    assert train["stop"] - train["start"] == 20
+    assert val["stop"] - val["start"] == 10
+    assert train["stop"] <= val["start"], "train and val ranges must not overlap"
+    assert not Path(train["path"]).is_absolute()
+    assert "data_preprocess" not in train["path"], "gold is no longer shipped in the package"
+    assert cfg["batch_size"] == 3
+    assert cfg["budget"]["max_tokens"] == 32768
+    assert cfg["budget"]["wall_time_s"] == 7200
+    assert cfg["endpoint"]["request_timeout_s"] == 7200
+    assert cfg["endpoint"]["model_source"] == "Qwen/Qwen3.5-27B"
+    assert cfg["endpoint"]["enable_thinking"] is False
+    assert cfg["reflection_endpoint"]["enable_thinking"] is True
+    assert cfg["seed_text"] == (
+        "You are a careful mathematician. Solve the problem step by step and put the "
+        "final answer in \\boxed{...}. Only the boxed value is graded."
+    )
+
+
+def test_optimizer_extras_are_separate_from_model_learning() -> None:
+    tomllib = pytest.importorskip("tomllib")
+    pyproject = Path(__file__).parents[3] / "pyproject.toml"
+    metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    extras = metadata["project"]["optional-dependencies"]
+
+    assert extras["optimization"] == ["alphahebe>=0.1.0,<0.2"]
+    for name in ("textgrad", "gepa", "optimize-anything", "skillopt"):
+        assert extras[f"alphahebe-{name}"] == [f"alphahebe[{name}]>=0.1.0,<0.2"]
+    assert all(
+        not requirement.startswith(("textgrad", "gepa", "skillopt"))
+        for requirement in extras["learning"]
+    )

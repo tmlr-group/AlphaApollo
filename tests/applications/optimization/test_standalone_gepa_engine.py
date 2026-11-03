@@ -7,13 +7,13 @@ import types
 from types import SimpleNamespace
 
 import pytest
+from alphahebe.search.compute import ComputeBudget
+from alphahebe.search.prompt.sampling import UnscorableTaskSample
 
 from alphaapollo.common.generation import (
     POLICY_SOURCE_REMOTE_ENGINE,
     BackendCapabilities,
 )
-from alphahebe.search.compute import ComputeBudget
-from alphahebe.search.prompt.sampling import UnscorableTaskSample
 
 RUN_IDENTITY = {"test_endpoint": "fake-gepa"}
 

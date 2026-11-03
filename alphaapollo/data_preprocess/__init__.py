@@ -27,6 +27,7 @@ from alphaapollo.data_preprocess.io import (
     open_dataset,
     read_manifest,
     read_prepared,
+    read_public_prepared,
     read_records,
 )
 
@@ -48,6 +49,7 @@ __all__ = [
     "raw_digest",
     "read_manifest",
     "read_prepared",
+    "read_public_prepared",
     "read_records",
     "sha256_hex",
     "task_uid",

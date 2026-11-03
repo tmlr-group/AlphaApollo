@@ -20,8 +20,6 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-
-from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
 from alphahebe.search.compute import (
     ComputeBudget,
     ComputeBudgetExceeded,
@@ -29,6 +27,8 @@ from alphahebe.search.compute import (
 )
 from alphahebe.search.prompt.metering import MeteredLLM, MeteredTaskSampler
 from alphahebe.search.prompt.sampling import TaskSample
+
+from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
 
 
 class _EchoLLM:
@@ -525,8 +525,9 @@ def test_generation_message_llm_validates_every_batch_response(
     finish_reason: str,
     message: str,
 ) -> None:
-    from alphaapollo.common.generation import GenerationResponse
     from alphahebe.search.prompt.sampling import MessageLLMError
+
+    from alphaapollo.common.generation import GenerationResponse
 
     class Backend:
         def generate_batch(self, requests):  # noqa: ANN001, ANN201

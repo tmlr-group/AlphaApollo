@@ -15,7 +15,6 @@ from collections.abc import Callable
 from alphaapollo.common.grader.base import Grader, Verdict
 from alphaapollo.common.grader.environment import EnvironmentSuccessGrader
 from alphaapollo.common.grader.exact import ExactMatchGrader
-from alphaapollo.common.grader.math.integer import IntegerAnswerGrader
 
 __all__ = [
     "available_graders",
@@ -32,9 +31,15 @@ def _math_expression_grader() -> Grader:
     return MathExpressionGrader()
 
 
+def _integer_answer_grader() -> Grader:
+    from alphaapollo.common.grader.math.integer import IntegerAnswerGrader
+
+    return IntegerAnswerGrader()
+
+
 _FACTORIES: dict[str, Callable[[], Grader]] = {
     ExactMatchGrader.grader_id: ExactMatchGrader,
-    IntegerAnswerGrader.grader_id: IntegerAnswerGrader,
+    "integer_answer": _integer_answer_grader,
     EnvironmentSuccessGrader.grader_id: EnvironmentSuccessGrader,
     "math_expression": _math_expression_grader,
 }

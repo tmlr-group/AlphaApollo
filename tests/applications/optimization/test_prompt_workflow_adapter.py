@@ -6,6 +6,7 @@ from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
+from alphahebe.control import ExecutionEvidence, PromptPatch, RolePromptTarget, text_digest
 
 from alphaapollo.applications.optimization.adapters.prompt import (
     PromptArtifactAdapter,
@@ -21,7 +22,6 @@ from alphaapollo.common.environment import EnvironmentTransition
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.workflows.config import ResourceConfig, parse_run_config
 from alphaapollo.workflows.records import StepResult, WorkflowInput, WorkflowResult
-from alphahebe.control import ExecutionEvidence, PromptPatch, RolePromptTarget, text_digest
 
 
 def _config(tmp_path: Path):  # noqa: ANN202 - test fixture helper

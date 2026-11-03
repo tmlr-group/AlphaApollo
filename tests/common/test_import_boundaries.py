@@ -9,7 +9,6 @@ from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE_ROOT = _PROJECT_ROOT / "alphaapollo"
-_ALPHAHEBE_ROOT = _PROJECT_ROOT / "alphahebe"
 _COMMON_ROOT = _PACKAGE_ROOT / "common"
 _DATA_PREPROCESS_ROOT = _PACKAGE_ROOT / "data_preprocess"
 _REASONING_ROOT = _PACKAGE_ROOT / "reasoning"
@@ -199,26 +198,11 @@ def test_vla_generation_does_not_import_execution_tools() -> None:
     )
 
 
-def test_alphahebe_has_no_alphaapollo_imports() -> None:
-    assert (
-        _find_violations(
-            _ALPHAHEBE_ROOT,
-            {"alphaapollo"},
-            package_root=_ALPHAHEBE_ROOT,
-        )
-        == []
-    )
+def test_apollo_does_not_ship_the_alphahebe_namespace() -> None:
+    assert not (_PROJECT_ROOT / "alphahebe").exists()
+    import importlib.metadata
 
-
-def test_artifact_neutral_search_has_no_prompt_runtime_imports() -> None:
-    generic_modules = (_ALPHAHEBE_ROOT / "search").glob("*.py")
-    violations = [
-        f"{path.name}: {name}"
-        for path in generic_modules
-        for name in _imports(path, package_root=_ALPHAHEBE_ROOT)
-        if name == "alphahebe.search.prompt" or name.startswith("alphahebe.search.prompt.")
-    ]
-    assert violations == []
+    assert importlib.metadata.packages_distributions().get("alphahebe") == ["alphahebe"]
 
 
 def test_only_optimization_application_imports_alphahebe() -> None:

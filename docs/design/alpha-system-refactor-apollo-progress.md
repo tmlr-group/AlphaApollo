@@ -9,7 +9,7 @@ Coordination: [#626](https://github.com/tmlr-group/AlphaApollo/issues/626),
 - Working branch: `refactor/626-continuous`; an isolated checkout preserves the original checkout.
 - Authorized work: the four-repository migration, applicable tests, and focused commits. Cross-repository dependencies and final publication are coordinated centrally.
 - Classification: the complete migration is Class B because it changes public contracts, dependency ownership, execution identity and installation behavior. Local implementation does not constitute independent human approval for integration.
-- Current phase: P0 running; no migration phase is accepted yet.
+- Current phases: P0/P1/P3/P4/P8 running in Apollo, with P2/P5/P7 owned by the corresponding repository. No migration phase is accepted yet.
 
 ## P0: merged baseline
 
@@ -27,7 +27,7 @@ All substantial checks use the shared local serialization/evidence runner. Its e
 
 ## Next independent work
 
-Prepare the Apollo consumer of the standalone Hebe prompt runner with real caller/registry tests and enforced trial timeout; preserve the bundled namespace until the coordinated packaging transition is validated. Establish the public execution/input seam used by Diana's AIME adapter without importing evaluator or protected answers into the solver.
+Complete real standalone Hebe caller/registry integration and enforced trial timeout, then validate both installation orders. Continue the public execution/input seam used by Diana's AIME adapter without importing evaluator or protected answers into the solver. Freeze the workbench business facade for the independent Core GUI application.
 
 ## Baseline repair and first public seams
 
@@ -66,3 +66,44 @@ Evidence labels: `p0-focused313`, `p0-full-cpu313`,
 source hashes, output and exit status. Dependency-only downloads may run while
 source work continues; only checks with unchanged source qualify as acceptance
 evidence. No phase is marked accepted yet.
+
+## Canonical providers and workbench business facade
+
+Apollo now packages only `alphaapollo*`. Its optimization extra installs the
+independent Hebe distribution, and legacy optimizer extras forward to the same
+owner. The adapter supplies Hebe's required explicit optimizer registry resolver.
+Package/doctor checks verify each imported namespace against its own distribution;
+base-only inference does not require Hebe or Diana. This establishes the source
+cutover, not full optimizer or installation-order acceptance.
+
+The removed pure Hebe implementation/tests have their canonical counterparts in
+the standalone repository. Apollo-specific consumer coverage was retained under
+`tests/applications/optimization`: configuration, Workflow controller, metering,
+Combee reflection and GEPA engine integration. No consumer assertion was replaced
+with a provider-only test. The standalone owner separately recorded its baseline
+1,381 core tests; this is provider evidence, not an Apollo integration result.
+
+Prepared-data core/I/O, AIME/custom preparation and formal integer scoring now
+forward through optional Diana imports. Their original signatures and module
+alias behavior remain available. AIME shell/config callers use Diana's canonical
+preparation entry point. PerturbHD's owned-runner fingerprint now binds the actual
+executing I/O SDK bytes, including a tamper check, rather than hashing an inert
+forwarding shim. Its new runner identity deliberately requires regenerated
+owned-run receipts; old receipts are not silently reclassified as current.
+
+`alphaapollo.workbench.api` version 1 retains task services, approvals, history
+and authorized projections. The HTTP layer uses `read_resource`,
+`mutate_resource` and `validate_mutation_route`; unknown mutations are still
+rejected before reading request bodies. Route parity compares the exact wire
+bytes, including pre-encoded artifact projections. Authentication, framing and
+static serving remain unchanged until the Core application consumes this API.
+
+Validation on the unchanged candidate: **775 passed, 7 skipped** in 29.90 seconds
+(`p3-p4-p8-contracts313-rerun`), covering optimization consumers, all data
+preparation tests, graders, import boundaries, execution/gold isolation,
+workbench facade/HTTP and installation helpers. Skips require official GEPA/AFlow
+dependencies, licensed/explicitly granted scientific assets, initialized CALVIN
+submodules or optional openpyxl. These remain open checks. Lint, formatting
+(1,048 files) and diff checks passed (`p3-p4-p8-static313-rerun`). The first static
+invocation lacked the environment's Ruff executable on PATH; the recorded rerun
+uses the selected Python module explicitly. No gate was relaxed.

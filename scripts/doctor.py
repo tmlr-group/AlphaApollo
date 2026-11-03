@@ -56,8 +56,8 @@ def module_record(name: str, owners: dict[str, list[str]], expected: Path | None
     spec = importlib.util.find_spec(name)
     if spec is None:
         record["status"] = "absent"
-        if name == "alphaapollo":
-            record["issues"].append("Apollo is not installed in this interpreter")
+        if name in {"alphaapollo", "alphacore"}:
+            record["issues"].append(f"{name} is not installed in this interpreter")
         return record
     record["resolved_origin"] = spec.origin
     try:
@@ -84,8 +84,8 @@ def module_record(name: str, owners: dict[str, list[str]], expected: Path | None
             record["issues"].append(
                 "unexpected origin: outside owning distribution source/location"
             )
-    if name in {"alphaapollo", "alphahebe"} and names != ["alphaapollo"]:
-        record["issues"].append("expected Apollo distribution to own this bundled package")
+    if name in {"alphaapollo", "alphahebe", "alphadiana", "alphacore"} and names != [name]:
+        record["issues"].append(f"expected the {name} distribution to own its package")
     record["status"] = "warning" if record["issues"] else "ok"
     return record
 
@@ -93,7 +93,7 @@ def module_record(name: str, owners: dict[str, list[str]], expected: Path | None
 def collect(repo: Path, projects: Path, expected: Path | None = None) -> dict:
     owners = metadata.packages_distributions()
     modules = [
-        module_record(name, owners, expected if name in {"alphaapollo", "alphahebe"} else None)
+        module_record(name, owners, expected if name == "alphaapollo" else None)
         for name in ("alphaapollo", "alphadiana", "alphahebe", "alphacore")
     ]
     tools = {
@@ -150,7 +150,7 @@ def collect(repo: Path, projects: Path, expected: Path | None = None) -> dict:
         "pip": importlib.util.find_spec("pip") is not None,
         "git": tools["git"]["status"] == "ok",
         "apollo_import_origin": modules[0]["status"] == "ok",
-        "bundled_hebe_import_origin": modules[2]["status"] == "ok",
+        "core_import_origin": modules[3]["status"] == "ok",
         "unambiguous_present_packages": all(module["status"] != "warning" for module in modules),
     }
     return {
@@ -182,7 +182,7 @@ def collect(repo: Path, projects: Path, expected: Path | None = None) -> dict:
         "siblings": siblings,
         "loopback_ports": listeners,
         "notes": [
-            "Standalone Hebe must use a separate environment: Apollo owns bundled alphahebe.",
+            "Hebe and Diana are optional standalone packages; each must have one matching owner.",
             "Absent siblings are optional; four-repository compatibility is not certified.",
             "Null measurements are unavailable, not zero. "
             "Reports contain local paths; keep them outside Git.",

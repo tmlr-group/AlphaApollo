@@ -134,7 +134,7 @@ def canonical_digest(value: object) -> str:
     return f"sha256:{hashlib.sha256(payload).hexdigest()}"
 
 
-SPLIT_RUNNER_REVISION = "sha256:cf6cafb0757345afcdfa7a72ede687c2d51080ca0cdba695027cae95afbf93f5"
+SPLIT_RUNNER_REVISION = "sha256:95afb3b180053ce05bfe5b0a6d8b965d87c7cc716d866b4633dc0cdd027a17d8"
 SPLIT_ENVIRONMENT_IDENTITY = {
     "platform": "Linux",
     "machine": "x86_64",

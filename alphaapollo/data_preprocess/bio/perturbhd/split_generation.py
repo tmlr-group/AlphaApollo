@@ -222,7 +222,10 @@ def _runner_revision() -> str:
         "source_and_splits.py": package_root / "source_and_splits.py",
         "contracts.py": package_root / "contracts.py",
         "conformance.py": package_root / "conformance.py",
-        "data_preprocess/io.py": package_root.parents[1] / "io.py",
+        # Bind the executed SDK module, including when the legacy import is an alias.
+        "data_preprocess/io.py": Path(
+            importlib.import_module(commit_directory.__module__).__file__
+        ),
     }
     digests: dict[str, str] = {}
     for name, path in files.items():

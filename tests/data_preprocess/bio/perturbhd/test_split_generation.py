@@ -144,6 +144,15 @@ def test_owned_runner_revision_matches_packaged_code_bundle() -> None:
     assert _runner_revision() == SPLIT_RUNNER_REVISION
 
 
+def test_owned_runner_binds_executed_sdk_bytes(monkeypatch, tmp_path: Path) -> None:
+    from alphaapollo.data_preprocess import io as sdk
+
+    altered = tmp_path / "io.py"
+    altered.write_bytes(Path(sdk.__file__).read_bytes() + b"\n# changed SDK\n")
+    monkeypatch.setattr(sdk, "__file__", str(altered))
+    assert _runner_revision() != SPLIT_RUNNER_REVISION
+
+
 def test_owned_runner_keeps_unverified_sources_inconclusive(tmp_path: Path) -> None:
     registry = load_source_registry()
     source_report = PerturbHDSourceVerificationReport(
