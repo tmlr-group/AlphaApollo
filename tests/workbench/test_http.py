@@ -2,6 +2,7 @@ import copy
 import json
 from http.client import HTTPConnection
 from http.cookiejar import CookieJar
+from importlib.resources import files
 from threading import Thread
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
@@ -40,7 +41,7 @@ def test_session_assets_inventory_and_projection(server):
         status, headers, content = request(server, f"/{name}.png")
         assert status == 200 and headers["Content-Type"] == "image/png"
         assert content.startswith(b"\x89PNG\r\n\x1a\n")
-        assert content == (ROOT / f"alphaapollo/workbench/web/{name}.png").read_bytes()
+        assert content == files("alphacore_gui").joinpath("web", f"{name}.png").read_bytes()
 
 
 @pytest.mark.parametrize(

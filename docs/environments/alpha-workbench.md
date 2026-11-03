@@ -237,7 +237,8 @@ No upstream code, assets, agent loop or plugin ecosystem was copied.
 ```bash
 python scripts/check_dev.py
 python -m pytest -q tests/workbench
-cd frontend
+# Set this to the independent Core checkout's GUI source directory.
+cd "$ALPHA_CORE_GUI_SOURCE/frontend"
 pnpm install --frozen-lockfile
 pnpm run check
 pnpm run build
@@ -245,6 +246,11 @@ pnpm test
 # Explicit live browser acceptance; existing model and workbench must be running.
 node live.mjs http://127.0.0.1:8787 "$APOLLO_WORKBENCH_HOME/browser-evidence" real
 ```
+
+The GUI source and lockfile are owned by `AlphaCore/apps/gui`. Install
+`alphaapollo[web]` for the packaged application and use `alpha-workbench`.
+The old Python launcher forwards unchanged arguments; existing
+`node frontend/live.mjs ...` calls use the [compatibility driver](../../frontend/README.md).
 
 Frontend development uses Node 24, pnpm 11.25.0 and separately locked Playwright/
 Prettier. Tests launch installed Chrome in an isolated profile. Browser fixture

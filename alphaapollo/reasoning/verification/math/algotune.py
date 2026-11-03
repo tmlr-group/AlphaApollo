@@ -14,13 +14,14 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
-from alphaapollo.data_preprocess.math.algotune import (
+from alphadiana.data_preprocess.math.algotune import (
     BENCHMARK_NAME,
     SOURCE_REVISION,
     load_tasks,
     validate_task_id,
 )
-from alphaapollo.data_preprocess.math.task import MathTask, bind_math_task
+from alphadiana.data_preprocess.math.task import MathTask, bind_math_task
+
 from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
 from alphaapollo.reasoning.verification.math.support import (
     audit_git_checkout,

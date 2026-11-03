@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.data_preprocess.math.ale_bench import (
+from alphadiana.data_preprocess.math.ale_bench import (
     ALE_BENCH_CODE_LANGUAGE,
     ALE_BENCH_SOURCE_REVISION,
     BENCHMARK_NAME,
@@ -26,7 +26,8 @@ from alphaapollo.data_preprocess.math.ale_bench import (
     load_catalog,
     release_public_asset_directory,
 )
-from alphaapollo.data_preprocess.math.task import MathTask, bind_math_task
+from alphadiana.data_preprocess.math.task import MathTask, bind_math_task
+
 from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
 from alphaapollo.reasoning.verification.math.support import audit_git_checkout
 

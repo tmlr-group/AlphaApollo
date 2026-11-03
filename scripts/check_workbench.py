@@ -15,14 +15,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    import alphacore_gui.http as transport
+
     import alphaapollo.workbench.http as http
     import alphaapollo.workbench.service as service
 
     expected = Path(sysconfig.get_path("purelib")).resolve()
     origins = {}
-    for module in (http, service):
+    for module in (http, service, transport):
         origin = Path(module.__file__).resolve()
-        if not origin.is_relative_to(expected / "alphaapollo"):
+        owner = "alphacore_gui" if module is transport else "alphaapollo"
+        if not origin.is_relative_to(expected / owner):
             raise RuntimeError("workbench import did not originate in installed site-packages")
         origins[module.__name__] = str(origin)
     direct = json.loads(
@@ -31,7 +34,7 @@ def main():
     if direct.get("dir_info", {}).get("editable"):
         raise RuntimeError("workbench smoke refuses editable installations")
     for name, _ in http.ASSETS.values():
-        if not files("alphaapollo.workbench").joinpath("web", name).read_bytes():
+        if not files("alphacore_gui").joinpath("web", name).read_bytes():
             raise RuntimeError("missing packaged frontend assets")
     args.output.mkdir(parents=True, exist_ok=False)
     registry = args.output / "registry.json"
@@ -62,9 +65,7 @@ def main():
             response = client.getresponse()
             assert response.status == 200
             assert response.getheader("Content-Type").split(";")[0] == mime
-            assert (
-                response.read() == files("alphaapollo.workbench").joinpath("web", name).read_bytes()
-            )
+            assert response.read() == files("alphacore_gui").joinpath("web", name).read_bytes()
         client.close()
         report = {
             "passed": True,

@@ -7,6 +7,7 @@ calls. It does not restore provider state or broaden the original turn budget.
 import copy
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import sys
@@ -14,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from alphacore.hashing import file_sha256
-from alphacore.identity import component_identity
+from alphacore.identity import component_identity, measure_package
 
 import alphaapollo
 from alphaapollo.common.execution.tools.readonly import ReadOnlyWorkspaceExecutor
@@ -87,7 +88,7 @@ def binding(recipe, prompt):
         "effective_recipe_sha256": digest(raw),
         "prompt_sha256": digest(prompt),
         "application_sha256": app.hexdigest(),
-        "components": {"alphacore": component_identity()},
+        "components": {"alphacore": component_identity(), "alphacore_gui": _gui_identity()},
         "python": [sys.executable, sys.version],
         "package_origin": str(package.resolve()),
         "workspace": {"device": root.st_dev, "inode": root.st_ino, "files": options["files"]},
@@ -96,6 +97,14 @@ def binding(recipe, prompt):
             Path(local["server_manifest"]).read_bytes()
         ).hexdigest(),
     }
+
+
+def _gui_identity():
+    if importlib.util.find_spec("alphacore_gui") is None:
+        return None
+    import alphacore_gui
+
+    return measure_package(alphacore_gui, "alphacore-gui")
 
 
 def read_checkpoint(folder):

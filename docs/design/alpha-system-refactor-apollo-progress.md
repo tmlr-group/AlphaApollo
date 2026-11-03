@@ -142,3 +142,30 @@ to 2.54.0; the recorded regression uses that actual environment.
 Distribution checks distinguish repeated metadata discovery for the same owner
 (checkout egg-info plus editable dist-info) from two distinct namespace owners.
 The latter still fails, and resolved import origins remain mandatory.
+
+## First broader dataset and independent GUI cutover
+
+CSV, search/research preparation, AlgoTune/ALE/Horizon loaders and the Horizon
+qualification resource now belong to Diana. Apollo's legacy leaf modules alias
+the actual canonical module objects, preserving class identity and monkeypatch
+compatibility. Native Math consumers and current preparation examples use the
+canonical public SDK. Workflow recipe composition stays in Apollo. The old
+Math recipe command still returns its migration error and exit status.
+
+The installed Core GUI now owns HTTP/auth/framing, assets and the launcher.
+Apollo's legacy Python launcher/HTTP imports are thin forwards. The duplicate
+frontend source, lockfile and browser suite were removed after the Core owner
+ran its independent Python/browser and installed-service checks. Apollo retains
+one small `frontend/live.mjs` command forward for existing Mac acceptance scripts;
+its README explains canonical source selection. Registry and state paths remain
+unchanged. Recovery binds the GUI package's actual files/RECORD and refuses
+continuation after either GUI or Core identity changes.
+
+Combined regression (`p7-p8-canonical-consumers313`) recorded 941 passes,
+19 explicit external/backend skips and one correctly detected stale PerturbHD
+runner pin: the newer Diana SDK changed dependency error messages in the hashed
+I/O module. Rebinding the runner to those actual bytes passed the 27-test focused
+rerun (`p7-sdk-pin-alias313`), including its tamper guard, canonical alias identity,
+Math CLI migration and legacy GUI launcher. Lint/format and dependency checks
+passed. This validates the specific ownership cut; full Python-version, combined
+wheel-order and platform acceptance remain open.

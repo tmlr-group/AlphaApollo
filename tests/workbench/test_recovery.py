@@ -438,16 +438,21 @@ def test_write_counter_preserved_and_ambiguous_effect_never_replayed(
         recovered.shutdown()
 
 
-def test_core_identity_is_bound_and_changed_provider_refuses_resume(boundary, monkeypatch):
+@pytest.mark.parametrize("provider", ["alphacore", "alphacore_gui"])
+def test_core_identity_is_bound_and_changed_provider_refuses_resume(
+    boundary, monkeypatch, provider
+):
     from alphaapollo.workbench import recovery
 
     folder, raw, checkpoint, observed = boundary
-    core = checkpoint["binding"]["components"]["alphacore"]
-    assert core["component"] == "alphacore"
+    core = checkpoint["binding"]["components"][provider]
+    assert core["component"] == provider
     assert core["version"] == "0.1.0"
     assert core["package_origin"] and len(core["package_sha256"]) == 64
     monkeypatch.setattr(
-        recovery, "component_identity", lambda: {**core, "package_sha256": "0" * 64}
+        recovery,
+        "component_identity" if provider == "alphacore" else "_gui_identity",
+        lambda: {**core, "package_sha256": "0" * 64},
     )
     with pytest.raises(ValueError, match="changed"):
         validate_resume(folder, raw, "Read notes.txt")

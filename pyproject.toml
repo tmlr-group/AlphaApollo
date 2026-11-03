@@ -25,11 +25,10 @@ evaluation = ["alphadiana[data]>=0.1.0,<0.2"]
 # The Workflow YAML entry point is part of the base package; ``api`` only adds
 # the optional live OpenAI-compatible transport.
 api = ["openai>=1.0"]
-# The browser assets and stdlib HTTP service need no framework or Node runtime.
-# This optional path adds only Apollo's existing local-model API transport.
-web = ["openai>=1.0"]
+# The independent interaction package owns browser assets, transport and launcher.
+web = ["openai>=1.0", "alphacore-gui>=0.1.0,<0.2"]
 # Fast local inference development; broad CPU/domain suites keep their own extras.
-dev-light = ["openai>=1.0", "pytest>=7.0", "ruff==0.15.6", "build>=1.2,<2"]
+dev-light = ["openai>=1.0", "pytest>=7.0", "ruff==0.15.6", "build>=1.2,<2", "alphacore-gui>=0.1.0,<0.2"]
 # Subscription-backed text generation uses the official Codex App Server SDK.
 # It stays separate from ``api`` because it reuses ChatGPT login and intentionally
 # does not expose OpenAI API sampling semantics.
@@ -42,6 +41,9 @@ codex-subscription = ["openai-codex==0.147.0"]
 # Cancellable stdio pipe reads use anyio.wait_readable (introduced in 4.7).
 mcp = ["mcp>=1.27,<2", "anyio>=4.7,<5"]
 test = [
+    "alphacore-gui>=0.1.0,<0.2",
+    "alphadiana[data]>=0.1.0,<0.2",
+    "alphahebe>=0.1.0,<0.2",
     "pytest>=7.0",
     "pillow>=10",
     "pyarrow>=15,<26",
@@ -55,6 +57,9 @@ test = [
     "anyio>=4.7,<5",
 ]
 dev = [
+    "alphacore-gui>=0.1.0,<0.2",
+    "alphadiana[data]>=0.1.0,<0.2",
+    "alphahebe>=0.1.0,<0.2",
     "tomli>=2,<3; python_version < '3.11'",
     "openai>=1.0",
     "pytest>=7.0",
@@ -177,11 +182,9 @@ alphaapollo-openpi-libero = "alphaapollo.common.generation.vla.serving.openpi:ma
 include-package-data = true
 
 [tool.setuptools.package-data]
-"alphaapollo.workbench" = ["web/*.html", "web/*.js", "web/*.css", "web/*.png"]
 "alphaapollo.common.execution.robotics" = ["versions.json"]
 "alphaapollo.common.execution.tools.robotics.serving" = ["README.md"]
 "alphaapollo.common.generation.vla.serving.openpi" = ["*.sh", "README.md"]
-"alphaapollo.data_preprocess.math.horizon_math" = ["qualification.json"]
 "alphaapollo.configs" = ["**/*.yaml", "robotics/README.md", "bio/state/public_mappings/*.json"]
 "alphaapollo.common.artifacts" = ["json/*.json"]
 "alphaapollo.common.execution.tools" = ["json/*.json"]

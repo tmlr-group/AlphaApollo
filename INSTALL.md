@@ -1,7 +1,7 @@
 # Installation
 
 The base package supports Python 3.10+ and installs on CPU. Its direct
-dependencies are Hydra, NumPy, OmegaConf, Pydantic v2, and PyYAML;
+dependencies are AlphaCore, Hydra, NumPy, OmegaConf, Pydantic v2, and PyYAML;
 [`pyproject.toml`](pyproject.toml) is the authority for version bounds.
 Installing the base package does not install Torch or a simulator.
 
@@ -26,8 +26,14 @@ full CPU, Learning, Robotics, or Bio installation below.
 ## CPU development and validation
 
 The optional [local Alpha workbench](docs/environments/alpha-workbench.md) uses
-`pip install '.[web]'` and packaged browser assets. End users need no Node build;
-frontend development dependencies and their lockfile live under `frontend/`.
+`pip install '.[web]'`, which installs the independent `alphacore-gui` application
+and packaged browser assets. End users need no Node build. Frontend development
+dependencies and their lockfile now live in `AlphaCore/apps/gui/frontend`;
+the [compatibility guide](frontend/README.md) preserves existing Mac driver calls.
+The canonical launcher is `alpha-workbench`; `python -m alphaapollo.workbench`
+forwards the same arguments. Dataset and optimization extras install the
+independent Diana and Hebe providers; use the jointly validated wheel set when
+these distributions are not available from the configured package index.
 Base imports and the existing CLI do not start or require the workbench service.
 
 The CPU CI job targets Python **3.10 and 3.13**. Use a fresh environment

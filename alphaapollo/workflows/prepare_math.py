@@ -13,8 +13,8 @@ import shutil
 from pathlib import Path
 
 import yaml
+from alphadiana.data_preprocess.math import prepare as math_data
 
-from alphaapollo.data_preprocess.math import prepare as math_data
 from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
 
 

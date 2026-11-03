@@ -17,6 +17,6 @@ except ModuleNotFoundError as exc:
     raise
 
 if __name__ == "__main__":
-    _owner.main()
+    raise SystemExit(_owner.main())
 else:
     sys.modules[__name__] = _owner
