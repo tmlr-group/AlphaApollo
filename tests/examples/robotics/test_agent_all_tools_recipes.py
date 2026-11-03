@@ -192,7 +192,8 @@ def test_ds_grants_and_service_dependencies(configured, monkeypatch, recipe):
         "set_gripper", "move_to", "retreat", "rotate_wrist",
     }
     if recipe.startswith("robocasa"):
-        tools.add("control_body")
+        tools.update({"control_body", "navigate_to"})
+        assert config.execution.run_id == "robocasa-agent-dsn"
     assert set(config.runtimes["robot_agent"].options["tools"]) == tools
     assert config.driver.options.get("perception") is None
     assert config.environment.options["backend"]["options"]["enable_depth"] is False

@@ -28,7 +28,7 @@ see [RoboCasa v24](ROBOCASA_V24.md) and
 Use the **DS** recipes as the default for #613-style tool-enabled runs on
 LIBERO-PRO and RoboCasa. Select `liberopro_agent_ds_<family>_<task|swap>` or
 `robocasa365_agent_ds`. DS grants VLA, observation, direct control and arm
-skills. RoboCasa also grants mobile-body control. The explicitly named
+skills. RoboCasa also grants mobile-body control and world-XY waypoint navigation. The explicitly named
 all-tools recipes remain available for perception and geometry experiments.
 See [configuration and launch instructions](AGENT_ALL_TOOLS.md).
 
