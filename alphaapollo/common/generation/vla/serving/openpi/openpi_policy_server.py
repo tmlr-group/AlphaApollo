@@ -24,6 +24,8 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
+SERVING_API_VERSION = 1
+
 POLICY_CONFIG = "pi05_libero"
 PROVENANCE_KEY = "alphaapollo"
 PROVENANCE_SCHEMA_VERSION = 1
@@ -303,11 +305,22 @@ class _RecordedPolicy:
         return self._policy.reset()
 
 
+def validate_serve_options(
+    *, checkpoint: str, checkpoint_identity: str, host: str, port: int
+) -> None:
+    """Validate public serving input before any model or upstream imports."""
+    _validate_host(host)
+    _validate_checkpoint_locator(checkpoint)
+    _validate_checkpoint_identity(checkpoint_identity)
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError("port must be from 1 to 65535")
+
+
 def serve(*, checkpoint: str, checkpoint_identity: str, port: int, host: str = "127.0.0.1") -> None:
     """Load one pinned policy and serve it forever on the verified JAX GPU."""
-    host = _validate_host(host)
-    checkpoint = _validate_checkpoint_locator(checkpoint)
-    checkpoint_identity = _validate_checkpoint_identity(checkpoint_identity)
+    validate_serve_options(
+        checkpoint=checkpoint, checkpoint_identity=checkpoint_identity, host=host, port=port
+    )
     openpi_source_revision = _verify_openpi_source()
     jax_version, jax_backend, jax_devices = _jax_provenance()
     policy = _load_policy(checkpoint)

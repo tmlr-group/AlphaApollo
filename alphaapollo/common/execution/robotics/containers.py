@@ -20,6 +20,7 @@ import signal
 import subprocess
 import sys
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 VERSIONS = json.loads(Path(__file__).with_name("versions.json").read_text(encoding="utf-8"))
@@ -85,6 +86,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 source = Path(sys.argv[1])
@@ -148,6 +150,7 @@ import hashlib
 import json
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 source = Path(sys.argv[1])
@@ -864,6 +867,63 @@ def run(args: argparse.Namespace) -> int:
         finally:
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
+
+
+SERVING_API_VERSION = 1
+
+
+@dataclass(frozen=True)
+class ContainerInvocation:
+    """Explicit input to the existing environment image and container operations."""
+
+    command: str
+    env: str
+    root: str
+    engine: str = "podman"
+    gpu: str | None = None
+    network: str | None = None
+    runtime: str | None = None
+    base_image: str | None = None
+    mirror: str | None = None
+    assets: str | None = None
+    remainder: tuple[str, ...] = ()
+
+
+def environment_names() -> tuple[str, ...]:
+    """Return the application-owned environment catalog names."""
+    return tuple(CATALOG)
+
+
+def validate_invocation(request: ContainerInvocation) -> None:
+    """Reject unsupported combinations before acquiring container resources."""
+    if request.command not in {"build", "exec"}:
+        raise ValueError("command must be build or exec")
+    if request.env not in CATALOG:
+        raise ValueError(f"unknown robotics environment: {request.env}")
+    if request.engine not in {"podman", "docker"}:
+        raise ValueError("engine must be podman or docker")
+    if request.network not in {None, "host"}:
+        raise ValueError("network must be host or None")
+    allowed = {
+        "build": {"base_image", "mirror", "assets"},
+        "exec": {"gpu", "runtime", "network"},
+    }[request.command]
+    for field in {"gpu", "runtime", "network", "base_image", "mirror", "assets"} - allowed:
+        if getattr(request, field) is not None:
+            raise ValueError(f"{request.command} does not accept --{field.replace('_', '-')}")
+    if request.runtime is not None and request.gpu is None:
+        raise ValueError("--runtime requires an explicit --gpu")
+    if request.command != "exec" and request.remainder:
+        raise ValueError("only exec accepts a command after --")
+
+
+def execute_invocation(request: ContainerInvocation) -> int:
+    """Execute the validated existing operation; preserve failures for presentation."""
+    validate_invocation(request)
+    if request.command == "build":
+        build(request)
+        return 0
+    return run(request)
 
 
 def main(argv: list[str] | None = None) -> int:

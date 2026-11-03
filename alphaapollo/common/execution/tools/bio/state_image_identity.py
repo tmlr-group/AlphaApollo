@@ -144,6 +144,9 @@ def verify_state_image_identity(
     return identity
 
 
+SERVING_API_VERSION = 1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--identity", type=Path, required=True)

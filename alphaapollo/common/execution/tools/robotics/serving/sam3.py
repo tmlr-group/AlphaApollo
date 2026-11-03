@@ -320,6 +320,16 @@ def build_server(
     return server
 
 
+SERVING_API_VERSION = 1
+
+
+def serve(*, host: str, port: int, model_path: str, artifact_root: Path, device: str) -> None:
+    """Run the existing perception service over its explicit HTTP transport."""
+    build_server(
+        host=host, port=port, model_path=model_path, artifact_root=artifact_root, device=device
+    ).run(transport="streamable-http")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
@@ -328,13 +338,13 @@ def main() -> None:
     parser.add_argument("--artifact-root", required=True, type=Path)
     parser.add_argument("--device", default="cpu")
     args = parser.parse_args()
-    build_server(
+    serve(
         host=args.host,
         port=args.port,
         model_path=args.model_path,
         artifact_root=args.artifact_root,
         device=args.device,
-    ).run(transport="streamable-http")
+    )
 
 
 if __name__ == "__main__":

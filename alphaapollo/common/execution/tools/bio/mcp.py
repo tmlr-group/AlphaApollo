@@ -135,10 +135,43 @@ def load_bio_executor(factory: str, config: Path | str) -> BioScientificToolExec
     return executor
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+SERVING_API_VERSION = 1
+
+
+def serve_bio_mcp(
+    *,
+    factory: str,
+    config: Path | str,
+    tool_ids: Sequence[str] | None = None,
+    session_id: str | None = None,
+    timeout_s: float | None = None,
+    max_tool_calls: int | None = None,
+) -> None:
+    """Run one operator-configured stdio bridge and close its owned resources."""
     import anyio
     from mcp.server.stdio import stdio_server
 
+    selected = _tool_ids(CORE_BIO_TOOL_IDS if tool_ids is None else tool_ids)
+    executor = load_bio_executor(factory, config)
+    server, bridge = build_bio_mcp_server(
+        executor,
+        tool_ids=selected,
+        session_id=session_id,
+        timeout_s=timeout_s,
+        max_tool_calls=max_tool_calls,
+    )
+
+    async def run_stdio() -> None:
+        async with stdio_server() as (read_stream, write_stream):
+            await server.run(read_stream, write_stream, server.create_initialization_options())
+
+    try:
+        anyio.run(run_stdio)
+    finally:
+        bridge.close()
+
+
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Serve Apollo-Bio tools over MCP stdio")
     parser.add_argument("--factory", required=True)
     parser.add_argument("--config", required=True)
@@ -147,24 +180,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--timeout-s", type=float, default=None)
     parser.add_argument("--max-tool-calls", type=int, default=None)
     args = parser.parse_args(argv)
-    executor = load_bio_executor(args.factory, args.config)
-    selected = _tool_ids(tuple(part.strip() for part in args.tools.split(",") if part.strip()))
-    server, bridge = build_bio_mcp_server(
-        executor,
-        tool_ids=selected,
+    serve_bio_mcp(
+        factory=args.factory,
+        config=args.config,
+        tool_ids=tuple(part.strip() for part in args.tools.split(",") if part.strip()),
         session_id=args.session_id,
         timeout_s=args.timeout_s,
         max_tool_calls=args.max_tool_calls,
     )
-
-    async def serve() -> None:
-        async with stdio_server() as (read_stream, write_stream):
-            await server.run(read_stream, write_stream, server.create_initialization_options())
-
-    try:
-        anyio.run(serve)
-    finally:
-        bridge.close()
 
 
 def _factory_parts(value: str) -> tuple[str, str]:
@@ -198,5 +221,7 @@ __all__ = [
     "bio_external_bridge",
     "build_bio_mcp_server",
     "load_bio_executor",
+    "serve_bio_mcp",
+    "SERVING_API_VERSION",
     "main",
 ]

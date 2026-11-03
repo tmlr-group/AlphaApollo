@@ -441,3 +441,15 @@ A narrow installed-package bootstrap supports explicit `python -I -S` entry poin
 it considers only the current interpreter installation, leaves `sys.path` unchanged,
 and refuses missing packages rather than searching sibling source trees.
 The three subprocess bootstrap cases passed in that gate.
+
+### P8 serving and container operation seams
+
+Six remaining service entry modules now expose versioned parser-free operations:
+OpenPI, RoboDojo policy, SAM3, Bio MCP, STATE image verification, and robotics
+container invocation. The existing CLI flags remain until the paired Core
+presentation modules are frozen. OpenPI validates public options before loading;
+RoboDojo retains loopback-only admission and checkpoint rehash; Bio MCP retains
+owned bridge cleanup; container requests reject unsupported combinations before
+acquisition. The focused existing and new consumer gate passed 115 cases without
+loading a model or starting an image build. Evidence:
+`20261103T212104895036Z-p8-serving-public-operations313`.
