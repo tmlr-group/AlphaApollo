@@ -15,7 +15,7 @@ def export_mcore_to_hf(mcore_ckpt_dir, hf_out_dir, **opts):
     Delegates to the registered ``"qwen2"`` ``BaseCheckpointConverter``. The import is lazy
     so importing this shim does not pull torch/megatron.
     """
-    from alphaapollo.learning.off_policy.pretrain.converters import get_converter
+    from alphahebe.integrations.megatron.converters import get_converter
 
     return get_converter("qwen2").export(mcore_ckpt_dir, hf_out_dir, **opts)
 

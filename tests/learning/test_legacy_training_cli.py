@@ -5,7 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.learning._cli_compat import invoke_hydra, legacy_config_paths
+from alphaapollo.learning._cli_compat import (
+    invoke_hydra,
+    legacy_config_paths,
+    legacy_off_policy_overrides,
+)
 
 
 @pytest.mark.parametrize("option", ["--config-path", "-cp"])
@@ -42,3 +46,43 @@ def test_failed_parser_restores_original_argv(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="invalid recipe"):
         invoke_hydra(fail, Path(tmp_path))
     assert sys.argv is original
+
+
+def test_old_training_overrides_resolve_in_canonical_packaged_recipe():
+    assert legacy_off_policy_overrides(
+        [
+            "program",
+            "alphaapollo.off_policy_algo=dpo",
+            "+alphaapollo.dpo.beta=0.2",
+            "~alphaapollo.dpo.loss_type",
+            "alphaapollo.run_name=custom",
+        ]
+    ) == [
+        "program",
+        "alphahebe.off_policy_algo=dpo",
+        "+alphahebe.dpo.beta=0.2",
+        "~alphahebe.dpo.loss_type",
+        "alphaapollo.run_name=custom",
+    ]
+
+
+@pytest.mark.parametrize("option", ["--config-path", "-cp", "--config-dir", "-cd"])
+@pytest.mark.parametrize("joined", [False, True])
+def test_custom_recipe_keeps_its_original_training_namespace(option, joined):
+    args = ["program", f"{option}=recipes"] if joined else ["program", option, "recipes"]
+    args += ["alphaapollo.off_policy_algo=dpo", "alphaapollo.dpo.beta=0.2"]
+    assert legacy_off_policy_overrides(args) == args
+
+
+@pytest.mark.parametrize("option", ["--converter", "--load-hf"])
+@pytest.mark.parametrize("joined", [False, True])
+def test_obsolete_pretraining_options_fail_before_optional_provider_import(
+    option, joined, monkeypatch
+):
+    from alphaapollo.learning.off_policy.pretrain import main_pretrain
+
+    args = ["program", f"{option}=model"] if joined else ["program", option, "model"]
+    monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.setattr(main_pretrain, "import_module", lambda _: pytest.fail("provider imported"))
+    with pytest.raises(ValueError, match="not supported by the training entry"):
+        main_pretrain.main_entry()

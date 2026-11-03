@@ -376,3 +376,30 @@ suppressed and the source fingerprint stayed unchanged throughout the run.
 Core's independent installed provider profile separately passed 144 tests with
 only Core, Pydantic and pytest. Real container image execution remains a separate
 gate. File/shell/CAS and HTTP/PDF/MCP mechanisms are subsequent bounded slices.
+
+## Off-policy and pretraining ownership
+
+Legacy DPO, paired preference data/reference helpers and modular Megatron
+components now resolve to the canonical Hebe implementations. Core owns the
+off-policy, pretraining, mapping and parity command parsers. Historical module
+paths remain compatibility aliases; explicit custom Hydra paths retain their
+original anchor and namespace. Packaged recipe overrides translate only the old
+training keys. Canonical Hebe rejects conflicting duplicate namespaces and never
+silently dispatches legacy DPO configuration to SFT.
+
+The CPU consumer suite passed 90 tests with one explicit missing Megatron bridge
+skip (`p9-offpolicy-legacy-cpu-verified`). The initial run exposed old fixtures
+without required model/data identity and with mutable reference revisions; the
+fixtures now use valid explicit inputs and added rejection checks preserve the
+stricter provider boundary. The pinned verl no longer contains `recipe.spin`.
+The four mathematical comparisons use the already captured official SPIN
+float64 losses and gradients from revision `81d782765e6ddcd3d0371d64acee3a1d5645ef73`,
+with source hash/provenance in `tests/learning/off_policy/fixtures/spin_dpo_vectors.json`.
+They compare the canonical provider and do not regenerate expected values from it.
+
+The old unused `--converter` and blocked `--load-hf` training flags fail before
+optional training imports with an explicit conversion-command explanation.
+Reference preparation adopts Hebe's immutable remote revision, guarded model
+loading and default truncation rejection. Existing cache identities must be
+recomputed under that canonical contract. No native GPU/distributed training,
+checkpoint load or Megatron bridge availability is claimed by the CPU checks.

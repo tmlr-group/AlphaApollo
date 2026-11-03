@@ -16,11 +16,11 @@ Last updated: 2026-11-04 (Asia/Hong_Kong). **1 of 12 refactor phases accepted: P
 | 4/12 | P3 | Complete AIME evaluation slice moves to Diana | Running: Diana AIME preparation/scorer frozen; Apollo forwarding and real adapter validation |
 | 5/12 | P4 | Single Hebe namespace and source verification | Running: independent Hebe provenance checks passed; Apollo namespace cutover under test |
 | 6/12 | P5 | Hebe evaluators and measurement move to Diana | Running: evaluator ownership migration and regression in Diana |
-| 7/12 | P6 | Shared execution, tools, environments, memory move to Core | Running: Core process and neutral robotics/STATE consumers validated; generation/tools/memory extraction remains |
+| 7/12 | P6 | Shared execution, tools, environments, memory move to Core | Running: Core process, generation, robotics/STATE, memory, atomic storage, tool/sandbox mechanisms and Bash/file/CAS implemented; HTTP/PDF/MCP and final combined gates remain |
 | 8/12 | P7 | Remaining existing benchmarks and datasets | Running: Diana search/research/math/Bio/robotics and secured formal providers consumed; remaining evaluation integrations under validation |
 | 9/12 | P8 | Existing CLI and GUI move to Core interaction packages | Running: Core CLI/GUI extraction and real local execution verified in bounded slices; remaining commands underway |
 | 10/12 | P9 | Training algorithms and generic runtime separation | Running: HF ownership frozen; native collector/trainer migration through public execution port underway |
-| 11/12 | P10 | Local improvement, actual loading, failure recovery loop | Pending |
+| 11/12 | P10 | Local improvement, actual loading, failure recovery loop | Running: four-package HTTP/TextGrad/Diana scoring/Hebe CAS selection and cross-process resume passed (7bc96fc2); real-model and failure matrix remain |
 | 12/12 | P11 | Final combined regression, compatibility record, delivery | Pending |
 
 Update this table when a phase starts, passes, fails a test, or encounters a blocker. Conversation updates report the current phase, ongoing work, verified results, and next item. Long phases retain subtask and test results; concurrent phases are listed separately. P8a/P8b are P8 subtasks and do not increase the phase count. The completion count means accepted phases, not an equal-weight estimate of time. Partial passes, skips, and missing platform validation do not count as a completed phase.
