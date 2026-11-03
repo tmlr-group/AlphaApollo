@@ -213,3 +213,18 @@ import and stdlib bootstrap coupling; both were repaired without weakening
 their acceptance tests. The existing JSON schema snapshot gate remains part
 of final candidate validation and passed on this cut, together with lint,
 format and diff checks (`p6-environment-static313-verified`).
+
+## Native execution port for training migration
+
+`alphaapollo.native_runtime` exposes version 1 of the existing native execution
+objects and the exact generation/environment/artifact contracts consumed by the
+current rollout collector. Imports are lazy. It adds no runner, optimizer or
+training lifecycle: Apollo owns episode execution and cleanup; the trainer owns
+its injected backend, environment pools and workers. This makes the remaining
+native collector/trainer transfer to Hebe possible without substituting the
+different Diana-sampled training path.
+
+The native runtime, failure/cancellation cleanup and injected verl-server
+contracts passed 95 tests (`p9-native-public-api313-rerun`). The new port also
+checks cold import isolation and execution through the public reexports.
+Training migration and native GPU acceptance remain open.
