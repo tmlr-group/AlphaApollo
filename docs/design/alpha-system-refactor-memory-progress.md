@@ -25,3 +25,12 @@ The migration preserves saved JSON bytes, entry hashes, enum semantics, stable
 ranking, scope filtering and historical Mem0 metadata. These results do not
 establish real Mem0/Chroma persistence, new expiration/deletion APIs, or model
 quality. P6 retains those applicable lifecycle and optional-provider gates.
+
+The exact Apollo `018b0540` archive wheel then passed 482 tests with three
+explicit opt-in container skips under `python -I`, outside its source checkout,
+against installed Core `52b69aa0`. Wheel SHA-256:
+`a6cef8e59ba7ffd5e090277340244c44e926bf41d82932d057d0b760bb84ca33`.
+All 703 packaged files match the Git archive and all Python files are included.
+The existing package configuration excludes 14 source documentation files and
+two converter example JSON files; these exclusions are listed in the source
+audit, rather than claiming every repository file belongs in the wheel.
