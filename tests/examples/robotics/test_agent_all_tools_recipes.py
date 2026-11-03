@@ -173,3 +173,27 @@ def test_reasoning_and_context_controls_reach_backend_and_method_identity(config
     monkeypatch.setattr(runtime, "_canonical_openai_backend_type", lambda: Backend)
     runtime._build_backend(config.runtimes["robot_agent"].options["backend"], verifier_formats={})
     assert observed["context_limit"] == 262144
+
+
+@pytest.mark.parametrize(
+    "recipe",
+    [
+        f"liberopro_agent_ds_{family}_{variant}"
+        for family in ("10", "goal", "object", "spatial")
+        for variant in ("task", "swap")
+    ] + ["robocasa365_agent_ds"],
+)
+def test_ds_grants_and_service_dependencies(configured, monkeypatch, recipe):
+    monkeypatch.delenv("ALPHAAPOLLO_SAM3_ENDPOINT", raising=False)
+    config = parse_robotics_run_config(compose(recipe))
+    validate_composition_config(config)
+    tools = {
+        "view_env_state", "inspect_image", "review_history", "vla_act", "control_arm",
+        "set_gripper", "move_to", "retreat", "rotate_wrist",
+    }
+    if recipe.startswith("robocasa"):
+        tools.add("control_body")
+    assert set(config.runtimes["robot_agent"].options["tools"]) == tools
+    assert config.driver.options.get("perception") is None
+    assert config.environment.options["backend"]["options"]["enable_depth"] is False
+    assert str(config.output.directory).endswith(config.execution.run_id)

@@ -25,8 +25,13 @@ For RoboCasa365 with the v24 four-tool Agent and metric-depth segmentation,
 see [RoboCasa v24](ROBOCASA_V24.md) and
 `configs/runs/robocasa365_openpi_pi05_v24.yaml`.
 
-See [the independent all-tools condition](AGENT_ALL_TOOLS.md) for the new #613-aligned
-VLA + direct control + perception/geometry recipes and their unmeasured status.
+Use the **DS** recipes as the default for #613-style tool-enabled runs on
+LIBERO-PRO and RoboCasa. Select `liberopro_agent_ds_<family>_<task|swap>` or
+`robocasa365_agent_ds`. DS grants VLA, observation, direct control and arm
+skills. RoboCasa also grants mobile-body control. The explicitly named
+all-tools recipes remain available for perception and geometry experiments.
+See [configuration and launch instructions](AGENT_ALL_TOOLS.md).
+
 
 
 For diagnostic VLABench Track 1 through the pinned harness, see

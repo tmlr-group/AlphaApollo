@@ -1,0 +1,11 @@
+defaults:
+  - liberopro_agent_all_tools_goal_task
+  - ../agent_ds/common
+  - _self_
+
+evaluation_profile:
+  profile_id: liberopro-agent-ds-goal-task-hplus1000
+  authority_revision: issue644-ds-v1
+
+execution:
+  run_id: liberopro-agent-ds-goal-task
