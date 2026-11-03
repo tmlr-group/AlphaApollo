@@ -1,71 +1,37 @@
-# Copyright 2026 TMLR Group
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+"""Lazy generation facade; optional serving bootstrap needs no installed providers."""
 
-"""Text-generation contract and backends; VLA inference lives in ``.vla``."""
+from importlib import import_module
 
-from alphaapollo.common.generation.backends.codex_subscription import (
-    CodexSubscriptionGenerationBackend,
-)
-from alphaapollo.common.generation.backends.openai_compatible import (
-    OpenAICompatibleGenerationBackend,
-)
-from alphaapollo.common.generation.backends.verl_llm_server import (
-    VerlLLMServerGenerationBackend,
-)
-from alphaapollo.common.generation.base import (
-    BATCH_EXECUTION_CLIENT_CONCURRENT,
-    BATCH_EXECUTION_SEQUENTIAL,
-    BATCH_EXECUTION_SERVER_BATCHED,
-    POLICY_SOURCE_LOCAL_ENGINE,
-    POLICY_SOURCE_REMOTE_ENGINE,
-    BackendCapabilities,
-    CapabilityError,
-    GenerationBackend,
-    GenerationError,
-    GenerationRequest,
-    GenerationResponse,
-    Provenance,
-    SamplingOptions,
-    ToolCall,
-    fingerprint,
-    reject_standard_key_overrides,
-    require_trainable,
-    verify_batch_identity,
-    with_backend_metadata,
-)
+_EXPORTS = {
+    "CodexSubscriptionGenerationBackend": "backends.codex_subscription",
+    "OpenAICompatibleGenerationBackend": "backends.openai_compatible",
+    "VerlLLMServerGenerationBackend": "backends.verl_llm_server",
+    "BATCH_EXECUTION_CLIENT_CONCURRENT": "base",
+    "BATCH_EXECUTION_SEQUENTIAL": "base",
+    "BATCH_EXECUTION_SERVER_BATCHED": "base",
+    "POLICY_SOURCE_LOCAL_ENGINE": "base",
+    "POLICY_SOURCE_REMOTE_ENGINE": "base",
+    "BackendCapabilities": "base",
+    "CapabilityError": "base",
+    "GenerationBackend": "base",
+    "GenerationError": "base",
+    "GenerationRequest": "base",
+    "GenerationResponse": "base",
+    "Provenance": "base",
+    "SamplingOptions": "base",
+    "ToolCall": "base",
+    "fingerprint": "base",
+    "reject_standard_key_overrides": "base",
+    "require_trainable": "base",
+    "verify_batch_identity": "base",
+    "with_backend_metadata": "base",
+}
 
-__all__ = [
-    "BATCH_EXECUTION_CLIENT_CONCURRENT",
-    "BATCH_EXECUTION_SEQUENTIAL",
-    "BATCH_EXECUTION_SERVER_BATCHED",
-    "POLICY_SOURCE_LOCAL_ENGINE",
-    "POLICY_SOURCE_REMOTE_ENGINE",
-    "BackendCapabilities",
-    "CapabilityError",
-    "CodexSubscriptionGenerationBackend",
-    "OpenAICompatibleGenerationBackend",
-    "Provenance",
-    "GenerationBackend",
-    "GenerationError",
-    "GenerationRequest",
-    "GenerationResponse",
-    "SamplingOptions",
-    "ToolCall",
-    "VerlLLMServerGenerationBackend",
-    "fingerprint",
-    "reject_standard_key_overrides",
-    "require_trainable",
-    "verify_batch_identity",
-    "with_backend_metadata",
-]
+__all__ = sorted(_EXPORTS)
+
+
+def __getattr__(name):
+    module = _EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(name)
+    return getattr(import_module(f"alphaapollo.common.generation.{module}"), name)

@@ -16,6 +16,8 @@ from tests.reasoning.runtime.test_alphaapollo_agent_runtime import (
 
 
 def test_native_public_exports_keep_actual_provider_identity():
+    import alphacore.generation as core
+
     from alphaapollo.common.generation import GenerationResponse, VerlLLMServerGenerationBackend
     from alphaapollo.reasoning.runtime import AgentTask, AlphaApolloAgentRuntime
 
@@ -24,6 +26,15 @@ def test_native_public_exports_keep_actual_provider_identity():
     assert native_runtime.AlphaApolloAgentRuntime is AlphaApolloAgentRuntime
     assert native_runtime.GenerationResponse is GenerationResponse
     assert native_runtime.VerlLLMServerGenerationBackend is VerlLLMServerGenerationBackend
+    for name in (
+        "GenerationResponse",
+        "GenerationBackend",
+        "BackendCapabilities",
+        "Provenance",
+        "ToolCall",
+        "VerlLLMServerGenerationBackend",
+    ):
+        assert getattr(native_runtime, name) is getattr(core, name)
 
 
 @pytest.mark.parametrize("failure", [None, RuntimeError("generation failed"), KeyboardInterrupt()])

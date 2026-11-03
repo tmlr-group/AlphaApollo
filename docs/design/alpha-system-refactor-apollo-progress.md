@@ -296,3 +296,30 @@ participate, and this does not establish a complete four-repository combination
 or close other phase/platform gates. Evidence: `installed-dual-consumer`,
 `independent-foundation-wheel-provisioned`, and the measured
 `.refactor/evidence/core/dual-consumer-7aad345.json` record.
+
+
+## Shared generation transport consumption
+
+Generation request/response, sampling and provenance records, capability checks,
+stream decoding, and injected verl/Codex transports now resolve to the exact
+Core modules. Apollo's OpenAI compatibility class is a thin Core subclass that
+selects the existing Apollo local-profile policy. Local tool allowlists, resource
+ceilings, response admission and workflow composition remain Apollo-owned. A
+Core caller must supply a complete explicit profile policy before creating a
+client; the Apollo facade refuses replacement of its selected local policy.
+
+The public native runtime port additionally exposes the exact canonical
+`GenerationBackend`, `BackendCapabilities`, `Provenance` and `ToolCall` objects
+needed by training consumers to implement injected backends. API version 1 and
+execution lifecycle remain unchanged. The generation facade is lazy to preserve
+the existing standard-library-only OpenPI serving bootstrap (`python -I -S`).
+
+Core source and independent installed optional-SDK tests passed 120 cases each.
+Its base-only wheel also passed 115 cases with five explicit missing-SDK skips,
+and RECORD/origin measurement proved no Apollo, Diana, Hebe, Torch, Ray, verl or
+OpenAI installation was required. Apollo's affected generation, native runtime,
+public execution and optimization suite passed 1,140 tests with 16 explicit
+external/profile skips (`p6-generation-core-consumers313-verified`). The prior
+failed run found the eager parent import that blocked stdlib serving help; the
+existing guard was preserved and the facade repaired. VLA adapters/serving and
+remaining tools, sandbox and memory mechanisms are separate open P6 slices.

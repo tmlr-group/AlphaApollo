@@ -5,6 +5,7 @@ This is policy around the existing adapter, not a serving engine or memory sandb
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -17,7 +18,7 @@ from urllib.parse import urlsplit
 
 from alphacore.hashing import file_sha256 as file_sha256
 
-from alphaapollo.common.generation.base import GenerationError
+from alphaapollo.common.generation.base import GenerationError, with_backend_metadata
 
 LIMIT_CEILINGS = {
     "concurrency": 4,
@@ -325,3 +326,24 @@ def diagnose_exception(exc: Exception) -> dict:
         ),
     )
     return {"status": "failed", "category": category, "exception_type": name, "message": message}
+
+
+def validate_response(profile, response, identity):
+    """Apply Apollo's local answer/tool admission after shared transport decoding."""
+    if not response.content.strip() and not (
+        profile.get("mode") in {"read_only_tools", "scoped_tools", "approved_python"}
+        and response.tool_calls
+    ):
+        raise GenerationError("local model returned no usable text")
+    if not response.backend_metadata.get("model"):
+        raise LocalModelUnknown("local model identity unavailable")
+    if response.backend_metadata.get("model") != profile["served_model"]:
+        raise LocalModelMismatch("response model does not match the local profile")
+    return with_backend_metadata(response, {"local_identity": copy.deepcopy(identity)})
+
+
+def request_options(profile, request):
+    """The selected Apollo runtime admits one scoped/approved tool per turn."""
+    if profile.get("mode") in {"scoped_tools", "approved_python"} and request.tools:
+        return {"parallel_tool_calls": False}
+    return {}
