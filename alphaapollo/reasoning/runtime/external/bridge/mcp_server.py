@@ -254,12 +254,35 @@ def main(argv: Sequence[str] | None = None) -> None:
             await server.run(read_stream, write_stream, server.create_initialization_options())
 
     termination_signals: list[int] = []
+
+    async def serve_until_sigterm() -> None:
+        # Cancel within the event loop: raising KeyboardInterrupt directly from
+        # a signal handler can interrupt task-group cleanup and strand the loop.
+        with anyio.open_signal_receiver(signal.SIGTERM) as signals:
+            async with anyio.create_task_group() as tasks:
+
+                async def watch_signals() -> None:
+                    async for signum in signals:
+                        termination_signals.append(signum)
+                        tasks.cancel_scope.cancel()
+                        return
+
+                tasks.start_soon(watch_signals)
+                try:
+                    await serve()
+                finally:
+                    tasks.cancel_scope.cancel()
+
     try:
-        with _interrupt_on_sigterm() as termination_signals:
-            anyio.run(serve)
-    except KeyboardInterrupt:
-        if not termination_signals:
-            raise
+        if os.name == "posix":
+            anyio.run(serve_until_sigterm)
+        else:
+            with _interrupt_on_sigterm() as termination_signals:
+                try:
+                    anyio.run(serve)
+                except KeyboardInterrupt:
+                    if not termination_signals:
+                        raise
     finally:
         bridge.close()
     if termination_signals:
