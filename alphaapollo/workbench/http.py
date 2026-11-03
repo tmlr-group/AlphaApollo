@@ -164,8 +164,10 @@ class Handler(BaseHTTPRequestHandler):
                     3,
                     5,
                 }
+                model_route = len(parts) == 5 and parts[:3] == ["api", "v1", "models"]
                 if (
                     not conversation_route
+                    and not model_route
                     and path != "/api/v1/tasks"
                     and action
                     not in {
@@ -191,6 +193,10 @@ class Handler(BaseHTTPRequestHandler):
                 if len(raw) != size:
                     raise RequestError("incomplete_body", "Request body was incomplete.")
                 body = json.loads(raw)
+                if model_route:
+                    model = service.model_action(parts[3], parts[4], body)
+                    self.reply(200, {"api_version": 1, "model": model})
+                    return
                 if conversation_route:
                     conversation = (
                         service.conversations.create(body)
@@ -239,6 +245,7 @@ class Handler(BaseHTTPRequestHandler):
                             },
                             "conversation_supported": supports_conversation(p["recipe"]),
                             "python_profile_id": p.get("python_profile_id"),
+                            "model_id": p.get("model_id"),
                             "python_enabled": p["recipe"]["environment"]["type"] == "local_python",
                         }
                         for p in service.profiles.values()
@@ -254,8 +261,11 @@ class Handler(BaseHTTPRequestHandler):
                         "cancellation": True,
                         "action_approval": True,
                         "conversations": True,
+                        "model_management": bool(service.models.entries),
                     },
                 }
+            elif path == "/api/v1/models":
+                result = service.model_inventory()
             elif path == "/api/v1/tasks":
                 result = {"tasks": service.inventory()}
             elif path == "/api/v1/conversations":

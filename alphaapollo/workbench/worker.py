@@ -70,6 +70,15 @@ def main():
                     conversation["source"],
                     request["recipe"],
                 )
+            if conversation.get("setup_transition"):
+                from .setup_transition import validate_setup
+
+                validate_setup(
+                    folder.parent,
+                    conversation["setup_transition"],
+                    conversation["source"],
+                    request["recipe"],
+                )
             if conversation.get("context"):
                 from .context import ContextGuard, validate_snapshot
 
@@ -81,6 +90,7 @@ def main():
                     conversation["source"],
                     request["recipe"],
                     conversation.get("python_transition"),
+                    setup_transition=conversation.get("setup_transition"),
                 )
             control.answer_from_history = conversation["mode"] == "answer"
             if not control.context:

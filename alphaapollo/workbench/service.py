@@ -23,6 +23,8 @@ from alphaapollo.workflows.local import validate_local_workflow
 from alphaapollo.workflows.resources import validate_composition_config
 
 from .control import operation_views
+from .migrate import MARKER, PENDING, storage_description
+from .models import LIMITS, LocalModels
 from .projection import pick, project_run, settings, tool_projection
 from .recovery import execution_lease, read_checkpoint, supports_boundary, validate_resume
 from .storage import atomic_json, read_json
@@ -67,7 +69,16 @@ class TaskService:
         self.closing = False
         self.recovered_ids = set()
         self.legacy_quarantine = set()
+        self.models = None
         try:
+            if (self.state / MARKER).exists():
+                destination = read_json(self.state, MARKER).get("destination")
+                raise ValueError(f"This state was relocated to {destination}; use that directory.")
+            if (self.state / PENDING).exists():
+                raise ValueError(
+                    "Migration is not finalized; rerun the same migration command first."
+                )
+            self.models = LocalModels(raw.get("models", []), self.state)
             for project in raw["projects"]:
                 pid = project["id"]
                 if not ID.fullmatch(pid) or pid in self.projects:
@@ -100,11 +111,17 @@ class TaskService:
                         raise ValueError(
                             "workbench profiles must use the validated local inference path"
                         )
-                    for field in ("artifact_path", "server_manifest"):
+                    for field in (
+                        ("artifact_path",)
+                        if profile.get("model_id")
+                        else ("artifact_path", "server_manifest")
+                    ):
                         value = profile.get(field, local.get(field))
                         if not value or not Path(value).is_file():
                             raise ValueError(f"profile requires a verified {field} file")
                         local[field] = str(Path(value).resolve())
+                    if profile.get("model_id"):
+                        self.models.bind(profile["model_id"], recipe)
                     config = parse_run_config(recipe)
                     validate_composition_config(config)
                     validate_local_workflow(config, 1)
@@ -112,6 +129,7 @@ class TaskService:
                         "id": key[1],
                         "project_id": pid,
                         "name": profile["name"][:120],
+                        "model_id": profile.get("model_id"),
                         "recipe": recipe,
                         "settings": settings(recipe),
                         "device_observation": pick(
@@ -142,6 +160,8 @@ class TaskService:
                         ):
                             raise ValueError("Python profile identifier must be unique and safe")
                         code_recipe = python_recipe(recipe, capability["image"])
+                        if profile.get("model_id"):
+                            self.models.bind(profile["model_id"], code_recipe)
                         code_config = parse_run_config(code_recipe)
                         validate_composition_config(code_config)
                         validate_local_workflow(code_config, 1)
@@ -212,9 +232,44 @@ class TaskService:
             from .conversations import Conversations
 
             self.conversations = Conversations(self)
+            self.models.start_monitor()
         except Exception:
+            if self.models is not None:
+                self.models.shutdown()
             self.lock_file.close()
             raise
+
+    def model_inventory(self):
+        with self.lock:
+            busy = self.closing or self.worker is not None or bool(self.legacy_quarantine)
+            lease = execution_lease(self.state)
+            busy = busy or lease is None
+            if lease is not None:
+                lease.close()
+            return {
+                "models": self.models.inventory(),
+                "busy": busy,
+                "limits": LIMITS,
+                "storage": storage_description(self.state),
+            }
+
+    def model_action(self, model_id, action, body):
+        with self.lock:
+            self._reconcile()
+            if self.model_inventory()["busy"]:
+                raise RequestError(
+                    "model_busy",
+                    "Wait for the active task and its cleanup before changing models.",
+                    409,
+                )
+            try:
+                result = self.models.action(model_id, action, body)
+            except ValueError as exc:
+                raise RequestError("model_action", str(exc), 409) from exc
+            for profile in self.profiles.values():
+                if profile.get("model_id") == model_id:
+                    profile["settings"] = settings(profile["recipe"])
+            return result
 
     def directory(self, task_id):
         return self.state / task_id / "run"
@@ -399,6 +454,13 @@ class TaskService:
                     409,
                 )
             lease.close()
+            model_observation = None
+            model_id = self.profiles[key].get("model_id")
+            if model_id:
+                try:
+                    model_observation = self.models.admit(model_id)
+                except ValueError as exc:
+                    raise RequestError("model_not_ready", str(exc), 409) from exc
             task_id = uuid.uuid4().hex
             folder = self.state / task_id
             recipe = copy.deepcopy(self.profiles[key]["recipe"])
@@ -417,6 +479,7 @@ class TaskService:
                     "prompt": request["prompt"],
                     "id": task_id,
                     "attempt": attempt,
+                    **({"model_service": model_observation} if model_observation else {}),
                     **(
                         {"continuation": ancestry}
                         if ancestry and ancestry["kind"] == "resume"
@@ -837,6 +900,8 @@ class TaskService:
         try:
             self._shutdown_worker()
         finally:
+            if self.models is not None:
+                self.models.shutdown()
             if self.monitor is not None:
                 try:
                     self.monitor.join(timeout=3)

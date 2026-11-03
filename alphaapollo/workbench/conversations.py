@@ -69,11 +69,18 @@ def completed_history(folder):
         ) from exc
 
 
-def validate_history(state, source, recipe, transition=None):
+def validate_history(state, source, recipe, transition=None, *, setup_transition=None):
     record = completed_history(state / source["task_id"])
     old = read_json(state / source["task_id"], "request.json")
     if record["sha256"] != source["sha256"]:
         raise ValueError("Committed history changed; follow-up refused.")
+    if setup_transition is not None:
+        from .setup_transition import validate_setup
+
+        if transition is not None:
+            raise ValueError("Apply setup and permission changes at separate completed boundaries.")
+        validate_setup(state, setup_transition, source, recipe)
+        return record["messages"]
     if transition is not None:
         from .capabilities import validate_transition
 
@@ -92,7 +99,8 @@ def validate_history(state, source, recipe, transition=None):
         ]
     if old.get("conversation", {}).get("binding") != binding(recipe, ""):
         raise ValueError(
-            "Application, profile, model or workspace changed; start a new conversation."
+            "Application or setup changed. Use 'Use current setup' in Chat details for a "
+            "verified relocation/upgrade, or start a new chat if model or policy changed."
         )
     return record["messages"]
 
@@ -333,6 +341,8 @@ class Conversations:
                 return self.branch(record, body)
             elif action == "enable-python" and set(body) == {"profile_id", "head"}:
                 return self.enable_python(record, body)
+            elif action == "use-current-setup" and set(body) == {"head"}:
+                return self.use_current_setup(record, body)
             elif action == "input" and set(body) == {"id", "prompt", "mode", "head"}:
                 self.queue(record, body)
             elif action in {"remove", "apply"} and set(body) == {"id"}:
@@ -590,8 +600,15 @@ class Conversations:
                     transition = record.get("python_transition")
                     if transition and transition["source"] != source:
                         transition = None
+                    setup = record.get("setup_transition")
+                    if setup and setup["source"] != source:
+                        setup = None
                     validated = validate_history(
-                        self.service.state, source, self.profile(record), transition
+                        self.service.state,
+                        source,
+                        self.profile(record),
+                        transition,
+                        setup_transition=setup,
                     )
                     if not self.context_settings(record)["enabled"]:
                         bound_history(validated, prompt)
@@ -616,6 +633,8 @@ class Conversations:
         }
         if source and record.get("python_transition", {}).get("source") == source:
             ancestry["python_transition"] = record["python_transition"]
+        if source and record.get("setup_transition", {}).get("source") == source:
+            ancestry["setup_transition"] = record["setup_transition"]
         configured = self.context_settings(record)
         if configured["enabled"]:
             try:
@@ -625,7 +644,19 @@ class Conversations:
                     ids,
                     configured,
                     notes,
-                    pins=[record["parent"]] if record.get("parent") else [],
+                    pins=([record["parent"]] if record.get("parent") else [])
+                    + (
+                        [
+                            {
+                                **ancestry["setup_transition"]["source"],
+                                "request_sha256": ancestry["setup_transition"][
+                                    "source_request_sha256"
+                                ],
+                            }
+                        ]
+                        if ancestry.get("setup_transition")
+                        else []
+                    ),
                 )
             except (ValueError, OSError) as exc:
                 raise RequestError("context_invalid", str(exc), 409) from exc
@@ -642,6 +673,42 @@ class Conversations:
             },
             ancestry=ancestry,
         )
+        return self.view(record)
+
+    def use_current_setup(self, record, body):
+        from .setup_transition import make_setup
+
+        ids = self.tasks(record)
+        head = ids[-1] if ids else None
+        if (
+            not head
+            or body["head"] != head
+            or any(self.service.jobs[t]["status"] in ACTIVE for t in ids)
+        ):
+            raise RequestError(
+                "setup_boundary", "Choose the latest completed answer after the chat settles.", 409
+            )
+        if any(item["state"] == "queued" for item in self.view(record)["inputs"]):
+            raise RequestError(
+                "setup_pending",
+                "Remove the held input before accepting the current setup; "
+                "your draft is preserved in the composer.",
+                409,
+            )
+        try:
+            history = completed_history(self.service.state / head)
+            source = {key: history[key] for key in ("task_id", "sha256")}
+            if record.get("python_transition", {}).get("source") == source:
+                raise ValueError(
+                    "A pending Python permission transition requires its original setup; "
+                    "start a new Python chat after an upgrade."
+                )
+            record["setup_transition"] = make_setup(
+                self.service.state, source, self.profile(record)
+            )
+        except (ValueError, OSError) as exc:
+            raise RequestError("setup_refused", str(exc), 409) from exc
+        self.save(record)
         return self.view(record)
 
     def enable_python(self, record, body):
