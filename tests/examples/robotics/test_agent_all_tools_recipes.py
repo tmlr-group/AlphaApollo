@@ -181,15 +181,23 @@ def test_reasoning_and_context_controls_reach_backend_and_method_identity(config
         f"liberopro_agent_ds_{family}_{variant}"
         for family in ("10", "goal", "object", "spatial")
         for variant in ("task", "swap")
-    ] + ["robocasa365_agent_ds"],
+    ]
+    + ["robocasa365_agent_ds"],
 )
 def test_ds_grants_and_service_dependencies(configured, monkeypatch, recipe):
     monkeypatch.delenv("ALPHAAPOLLO_SAM3_ENDPOINT", raising=False)
     config = parse_robotics_run_config(compose(recipe))
     validate_composition_config(config)
     tools = {
-        "view_env_state", "inspect_image", "review_history", "vla_act", "control_arm",
-        "set_gripper", "move_to", "retreat", "rotate_wrist",
+        "view_env_state",
+        "inspect_image",
+        "review_history",
+        "vla_act",
+        "control_arm",
+        "set_gripper",
+        "move_to",
+        "retreat",
+        "rotate_wrist",
     }
     if recipe.startswith("robocasa"):
         tools.update({"control_body", "navigate_to"})
