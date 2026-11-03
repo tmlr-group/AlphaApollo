@@ -101,6 +101,9 @@ def test_real_search_holdout_promotion_restart_and_explicit_loading(tmp_path, en
     assert result["reason"] == "higher_promotion_score"
     assert result["incumbent"]["score"] == 0
     assert result["candidate"]["score"] == 1
+    assert result["search"]["request_timeout_s"] == 30
+    assert result["search"]["reflection_request_timeout_s"] == 60
+    assert result["search"]["reflection_model"] == "reflection-fixture"
     assert result["next_execution"]["status"] == "completed"
     assert result["next_execution"]["final_answer"] == "23"
     assert result["next_execution"]["loaded_version"] == result["selected"]["version_id"]
