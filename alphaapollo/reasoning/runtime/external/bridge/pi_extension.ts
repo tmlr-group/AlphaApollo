@@ -37,6 +37,11 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 const ENV_KEY = "ALPHAAPOLLO_MCP_SERVERS";
 const INITIAL_CONTENT_ENV_KEY = "ALPHAAPOLLO_INITIAL_CONTENT_PATH";
 const IMAGE_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES";
+const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
+const SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:";
+const SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:";
+const COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:";
+const COMPACTION_FAILURE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_FAILURE:";
 const IMAGE_EVIDENCE_DETAILS_KEY = "alphaapolloImageEvidence";
 const IMAGE_ISOLATION_ERROR_DETAILS_KEY = "alphaapolloImageIsolationError";
 const IMAGE_ISOLATION_STDERR_PREFIX = "ALPHAAPOLLO_PI_IMAGE_ISOLATION_FAILURE:";
@@ -432,6 +437,99 @@ class McpStdioClient {
 export default async function (pi: ExtensionAPI) {
   const declared = JSON.parse(process.env[ENV_KEY] ?? "{}") as Record<string, StdioServer>;
   const initialContentPath = process.env[INITIAL_CONTENT_ENV_KEY];
+  // PiSession validates these options before starting Pi. Keep this opt-in so
+  // configured-default sessions retain the provider's own sampling behavior.
+  const samplingRaw = process.env[SAMPLING_ENV_KEY];
+  let sampling: Record<string, number> | undefined;
+  let samplingFailure: string | undefined;
+  if (samplingRaw !== undefined) {
+    try {
+      sampling = JSON.parse(samplingRaw);
+      if (sampling === null || typeof sampling !== "object" || Array.isArray(sampling)) {
+        throw new Error("invalid sampling object");
+      }
+    } catch {
+      samplingFailure = "invalid sampling configuration";
+    }
+  }
+  const failSampling = (context: { abort(): void }, reason: string): void => {
+    samplingFailure = reason;
+    context.abort();
+    pi.setActiveTools([]);
+    process.exitCode = 1;
+    process.stderr.write(`${SAMPLING_FAILURE_PREFIX}${reason}\n`);
+  };
+  if (samplingRaw !== undefined) {
+    const applySampling = (payload: unknown): Record<string, unknown> => {
+      if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+        throw new Error("sampling requires an object payload");
+      }
+      const result = { ...(payload as Record<string, unknown>), ...sampling };
+      if (sampling?.max_tokens !== undefined && "max_completion_tokens" in result) {
+        result.max_completion_tokens = sampling.max_tokens;
+        delete result.max_tokens;
+      }
+      process.stderr.write(`${SAMPLING_APPLIED_PREFIX}${JSON.stringify(sampling)}\n`);
+      return result;
+    };
+    pi.on("before_provider_request", (event, context) => {
+      if (
+        samplingFailure !== undefined ||
+        context.model?.api !== "openai-completions" ||
+        event.payload === null ||
+        typeof event.payload !== "object" ||
+        Array.isArray(event.payload)
+      ) {
+        failSampling(context, samplingFailure ?? "sampling requires openai-completions payloads");
+        return null;
+      }
+      return applySampling(event.payload);
+    });
+    pi.on("session_before_compact", async (event, context) => {
+      // Pi 0.80.10's native summarizer bypasses the Agent's onPayload and
+      // message_end hooks. Reuse its compaction algorithm, but account for and
+      // configure every summary request just like an ordinary agent request.
+      try {
+        if (samplingFailure !== undefined || context.model?.api !== "openai-completions") {
+          throw new Error(samplingFailure ?? "compaction requires openai-completions");
+        }
+        const { compact } = await import("@earendil-works/pi-coding-agent");
+        const { streamSimple } = await import("@earendil-works/pi-ai/compat");
+        const auth = await context.modelRegistry.getApiKeyAndHeaders(context.model);
+        if (!auth.ok) throw new Error(auth.error);
+        const compaction = await compact(
+          event.preparation, context.model, auth.apiKey, auth.headers,
+          event.customInstructions, event.signal, pi.getThinkingLevel(),
+          async (model, messages, options) => {
+            const stream = streamSimple(model, messages, {
+              ...options, maxRetries: 0, onPayload: applySampling,
+            });
+            const response = await stream.result();
+            process.stderr.write(`${COMPACTION_USAGE_PREFIX}${JSON.stringify({
+              provider: response.provider, model: response.model, usage: response.usage,
+              stop_reason: response.stopReason,
+            })}\n`);
+            if (response.stopReason !== "stop" || !response.content.some(
+              (block) => block.type === "text" && block.text.trim().length > 0,
+            )) {
+              throw new Error("compaction did not produce a complete non-empty summary");
+            }
+            return stream;
+          }, auth.env,
+        );
+        return { compaction };
+      } catch (error) {
+        // Returning cancel is essential: Pi catches handler exceptions and
+        // would otherwise fall back to an unconfigured, unaccounted summary.
+        samplingFailure = `compaction failed: ${String(error)}`;
+        context.abort();
+        pi.setActiveTools([]);
+        process.exitCode = 1;
+        process.stderr.write(`${COMPACTION_FAILURE_PREFIX}${samplingFailure}\n`);
+        return { cancel: true };
+      }
+    });
+  }
   const clients: McpStdioClient[] = [];
   const owners = new Map<string, string>();
   let initialContent: PiContent[] | undefined;
@@ -505,11 +603,18 @@ export default async function (pi: ExtensionAPI) {
     });
   }
 
-  if (initialContentPath !== undefined) {
+  if (initialContentPath !== undefined || samplingRaw !== undefined) {
     // The input hook runs before model validation and _runAgentPrompt.  Pi
     // catches before_agent_start failures and continues, so sidecar I/O must
     // happen here to make a malformed observation fail before robot action.
     pi.on("input", async (_event, context) => {
+      if (samplingRaw !== undefined && (
+        samplingFailure !== undefined || context.model?.api !== "openai-completions"
+      )) {
+        failSampling(context, samplingFailure ?? "sampling requires the openai-completions API");
+        return { action: "handled" };
+      }
+      if (initialContentPath === undefined) return { action: "continue" };
       if (initialContentRejected) return { action: "handled" };
       if (initialContent !== undefined) return { action: "continue" };
       try {

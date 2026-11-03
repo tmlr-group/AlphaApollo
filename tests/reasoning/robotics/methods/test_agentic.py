@@ -1045,3 +1045,13 @@ def test_reviewed_runner_binds_one_gate_to_all_motion_tools(monkeypatch, body_co
         assert len({id(handler) for handler in bindings[0].values()}) == 1
     finally:
         interaction._backend.close()
+
+
+@pytest.mark.parametrize("trajectory", [None, {}, {"turns": None}, {"turns": [None]}])
+def test_failure_without_a_readable_trajectory_keeps_its_original_evidence(trajectory):
+    from alphaapollo.reasoning.robotics.methods.agentic import AgenticRunFailure
+
+    failure = AgenticRunFailure("original failure", evidence={"trajectory": trajectory})
+    assert str(failure) == "original failure"
+    assert failure.evidence["trajectory"] == trajectory
+    assert dict(failure.usage) == {}

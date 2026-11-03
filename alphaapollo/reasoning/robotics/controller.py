@@ -763,7 +763,11 @@ def _run_interactive_phase(
             agent_failure = getattr(exc, "evidence", None)
             if isinstance(agent_failure, Mapping):
                 evidence["agent"] = dict(agent_failure)
-            decision = DriverDecision(stop_reason=DriverStopReason.UNRECOVERABLE, evidence=evidence)
+            decision = DriverDecision(
+                stop_reason=DriverStopReason.UNRECOVERABLE,
+                usage=getattr(exc, "usage", {}),
+                evidence=evidence,
+            )
         raise
     finally:
         # A malformed failure payload may prevent even a synthetic decision.

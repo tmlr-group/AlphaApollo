@@ -653,6 +653,8 @@ def _agent_method_identity(
             "tool_choice": None,
             "reasoning": raw_session.get("thinking", "provider_default"),
         }
+        if runtime_options["agent"] in ("pi", "codex_via_pi"):
+            sampling_identity.update(session.get("sampling") or {})
         if runtime_options["agent"] == "codex_app_server":
             generation_identity["config"].update(
                 sandbox=session["sandbox"],
@@ -882,6 +884,10 @@ def _build_robotics_workflow_method(
                 session_timeout_s=session_options.get("timeout_s"),
                 post_termination_grace_s=spec.runtimes[name].options["post_termination_grace_s"],
             )
+            if runtime_config["agent"] in ("pi", "codex_via_pi") and session_options.get(
+                "sampling"
+            ):
+                runtime_identities[name]["sampling"] = _thaw_json(session_options["sampling"])
     workflow_method = RoboticsWorkflowMethod(
         workflow,
         session,
