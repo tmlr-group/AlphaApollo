@@ -6,6 +6,8 @@ Sources: [coordination issue #626](https://github.com/tmlr-group/AlphaApollo/iss
 
 ## Current progress
 
+Provider delivery update: Core, Diana and Hebe are published to main and passed their actual post-integration checks. Apollo remains on the reviewed-delivery path; see the [actual delivery record](alpha-system-refactor-delivery.md). The four-main combination is not yet complete.
+
 Last updated: 2026-11-04 (Asia/Hong_Kong). **11 of 12 phase engineering gates are accepted within the stated local M2 scope (P0–P10); the current phase is 12/12 (P11), whose installed combination passed while review, main integration and post-merge delivery remain open.** This is not a 12/12 full-platform completion claim. M3 Linux/CUDA/distributed/scientific/simulator gates that were not executed remain incomplete. The [Apollo final phase audit](alpha-system-refactor-apollo-final-phase-audit.md), [implementation evidence](alpha-system-refactor-apollo-progress.md), provider audits and canonical Core compatibility record distinguish actual passes, corrected failures and explicit gaps.
 
 | Number | Phase | Work | Current status |

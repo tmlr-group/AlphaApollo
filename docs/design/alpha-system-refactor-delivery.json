@@ -1,0 +1,121 @@
+{
+  "scope": "Three published provider mains and the Apollo candidate pending independent human review; not a complete four-main or M3 acceptance record.",
+  "date": "2026-11-04",
+  "timezone": "Asia/Hong_Kong",
+  "providers": [
+    {
+      "repository": "tmlr-group/AlphaCore",
+      "main": "bd7cd59e770381d6cf0a1f57648327bfaad4b8dc",
+      "publication": "normal Git push, confirmed by remote read",
+      "post_main": "passed",
+      "evidence": [
+        {
+          "path": ".refactor/evidence/delivery/core-preflight.json",
+          "sha256": "5d550b0aba2227ad03af21ce71792e24e80fded38d9cecc0d6a23344e2183fa9"
+        },
+        {
+          "path": ".refactor/evidence/delivery/core-push.json",
+          "sha256": "31760ad991a3d09775d7741b4929361cacbba9da9a61a759172bcbf0fe570a5a"
+        },
+        {
+          "path": ".refactor/evidence/delivery/core-main.json",
+          "sha256": "5e09c2375712ada3ab9aefcdf53f653ce627a61771bfa353dd90420c548844c6"
+        },
+        {
+          "path": ".refactor/evidence/delivery/core-post-main.json",
+          "sha256": "d4c40bbf26bb7461b0cd59118a2b096d5b7e70106c2d6f197e3f36e0733145cd"
+        }
+      ]
+    },
+    {
+      "repository": "AlphaDiana-dev",
+      "main": "47f4485cbef6ab2b4582393932a3b51ea976f76f",
+      "publication": "normal Git push, confirmed by remote read",
+      "post_main": "passed",
+      "evidence": [
+        {
+          "path": ".refactor/evidence/delivery/diana-preflight.json",
+          "sha256": "4d6a4ce21b254ba9fccfd0222702496b48241b0f7fe8aaac1daa299dcc731d60"
+        },
+        {
+          "path": ".refactor/evidence/delivery/diana-push.json",
+          "sha256": "d88f852a2c4ac17edb0b97620a6d72d77d09c50d0f31a330aa1e35e1e55a8b36"
+        },
+        {
+          "path": ".refactor/evidence/delivery/diana-main.json",
+          "sha256": "a79d207efd521af1b5721698006a5b3da69504ad8c3b48729c3990c2c016edf2"
+        },
+        {
+          "path": ".refactor/evidence/delivery/diana-post-main.json",
+          "sha256": "8b63e7f25a13c7cd66ccce4fe228e17546efb54a7c987d933b98ffea10edd06e"
+        }
+      ]
+    },
+    {
+      "repository": "AlphaHebe-dev",
+      "main": "f9bcc6e1815e958c7e07c8b6869233bf13b85c52",
+      "publication": "normal Git push, confirmed by remote read",
+      "post_main": "passed",
+      "evidence": [
+        {
+          "path": ".refactor/evidence/delivery/hebe-preflight.json",
+          "sha256": "ec5c35246012c8723ccdc91d4299f5c608c05e3e93ca61400e6ffcb2be6edb88"
+        },
+        {
+          "path": ".refactor/evidence/delivery/hebe-push.json",
+          "sha256": "7fa06f7682cbed8cbc8816b790aa7386a39748b372bef8c9707ce84a0b2e2f23"
+        },
+        {
+          "path": ".refactor/evidence/delivery/hebe-main.json",
+          "sha256": "59bf260a91c494be0dc52c80524c3bb94eaf141297fd706aedfa36191556da24"
+        },
+        {
+          "path": ".refactor/evidence/delivery/hebe-post-main.json",
+          "sha256": "e749d97ffaf52770a32c05ae4aff07cff6b47b8d13d165e699091dd38e31bbd3"
+        }
+      ]
+    }
+  ],
+  "apollo": {
+    "main": "a7697092b32cbdef519597c76f1edda128c7b99e",
+    "tested_runtime": "708854d7a25a8f9eee02d1e84e3db0be8b7ea7bf",
+    "delivery_branch": "refactor/626-continuous",
+    "status": "Complete local candidate awaiting independent human approval and normal main integration; the containing documentation commit does not alter runtime bytes."
+  },
+  "hosted_ci": "Not verified; private GitHub API access unavailable and Chrome session locked.",
+  "evidence_location": "Paths are relative to the shared four-repository workspace. Original raw receipts contain exact commands and machine paths; hashes bind those retained local files.",
+  "local_main_evidence": [
+    {
+      "path": ".refactor/evidence/delivery/core-local-main.json",
+      "sha256": "ecf839acd5b59923fe7c16e08a4364297855c5b390b1db1b4a98f794114aeaa3",
+      "main": "bd7cd59e770381d6cf0a1f57648327bfaad4b8dc",
+      "clean": true
+    },
+    {
+      "path": ".refactor/evidence/delivery/diana-local-main.json",
+      "sha256": "d7eb675193b9d59bf576c378eb2644a16ff3a3d62a389cba95e7ee6c1476945e",
+      "main": "47f4485cbef6ab2b4582393932a3b51ea976f76f",
+      "clean": true
+    },
+    {
+      "path": ".refactor/evidence/delivery/hebe-local-main-ssh.json",
+      "sha256": "587aa193f4179848e15e6ccc4471478774f4ef63c06891bac51fd0488a3f9597",
+      "main": "f9bcc6e1815e958c7e07c8b6869233bf13b85c52",
+      "clean": true
+    }
+  ],
+  "retained_delivery_attempts": [
+    {
+      "path": ".refactor/evidence/delivery/hebe-local-main.json",
+      "sha256": "94c6b72ca64207c623f10426ce535785ccd21bce0e686e5ff9bfcc944b7b06e7"
+    },
+    {
+      "path": ".refactor/evidence/delivery/hebe-local-main-ssh.json",
+      "sha256": "587aa193f4179848e15e6ccc4471478774f4ef63c06891bac51fd0488a3f9597"
+    },
+    {
+      "path": ".refactor/evidence/delivery/diana-preflight-style-attempt.json",
+      "sha256": "d0884748f75551742a4b5d65f88920d53bff6c968fe8b4d4b068281f34bbc6d5"
+    }
+  ]
+}
