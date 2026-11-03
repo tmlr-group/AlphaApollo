@@ -360,3 +360,19 @@ all five affected default/example recipe checks passed. Evidence labels are
 `p9-native-base-contracts310-verified`, `p9-native-legacy-learning-cpu`, and
 `p9-native-legacy-recipes-verified`. GPU training remains a separate gate.
 Off-policy, pretraining and remaining command presentation are subsequent slices.
+
+## Core tool and sandbox consumers
+
+Tool invocation/response records, strict schema validation, bounded output,
+process-group cleanup and local/Docker/Podman transports now use Core's exact
+types and implementation modules. Apollo retains its tool catalog, named
+sandbox profiles, approved execution admission and lifecycle default selection.
+The optional Core provider has no implicit tool catalog or selected profile.
+
+Against the frozen combined Core `3ee2c0fe` wheel, the execution, environment and
+reasoning consumer regression passed 3,535 tests with 72 explicit optional or
+external skips in 102 seconds (`p6-tools-sandbox-consumers313`). No failure was
+suppressed and the source fingerprint stayed unchanged throughout the run.
+Core's independent installed provider profile separately passed 144 tests with
+only Core, Pydantic and pytest. Real container image execution remains a separate
+gate. File/shell/CAS and HTTP/PDF/MCP mechanisms are subsequent bounded slices.
