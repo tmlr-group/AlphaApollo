@@ -27,20 +27,8 @@ from alphaapollo.common.grader.declared import (
     declared_answers_equivalent,
     extract_declared_answer,
 )
-from alphaapollo.common.grader.exact import check_exact_match
 from alphaapollo.common.grader.math.equivalence import answers_equivalent, normalize_final_answer
 from alphaapollo.common.grader.math.extract import extract_boxed_answer, extract_final_answer
-from alphaapollo.common.grader.math.integer import (
-    check_integer_answer,
-    normalize_integer_answer,
-)
-from alphaapollo.common.grader.registry import (
-    available_graders,
-    get_grader,
-    grade,
-    register_grader,
-    require_offline_grader,
-)
 from alphaapollo.common.grader.text import scan_boxed, strip_presentation
 
 __all__ = [
@@ -64,3 +52,24 @@ __all__ = [
     "scan_boxed",
     "strip_presentation",
 ]
+
+
+def __getattr__(name: str):
+    # Formal scoring is optional for ordinary execution and online consensus.
+    from importlib import import_module
+
+    if name in {"check_integer_answer", "normalize_integer_answer"}:
+        module = "alphaapollo.common.grader.math.integer"
+    elif name == "check_exact_match":
+        module = "alphaapollo.common.grader.exact"
+    elif name in {
+        "available_graders",
+        "get_grader",
+        "grade",
+        "register_grader",
+        "require_offline_grader",
+    }:
+        module = "alphaapollo.common.grader.registry"
+    else:
+        raise AttributeError(name)
+    return getattr(import_module(module), name)

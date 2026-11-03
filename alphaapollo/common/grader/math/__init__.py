@@ -13,11 +13,6 @@ from alphaapollo.common.grader.math.equivalence import (
     parse_number,
 )
 from alphaapollo.common.grader.math.extract import extract_boxed_answer, extract_final_answer
-from alphaapollo.common.grader.math.integer import (
-    IntegerAnswerGrader,
-    check_integer_answer,
-    normalize_integer_answer,
-)
 from alphaapollo.common.grader.math.latex import normalize_latex, strip_string
 
 __all__ = [
@@ -33,3 +28,11 @@ __all__ = [
     "parse_number",
     "strip_string",
 ]
+
+
+def __getattr__(name: str):
+    if name in {"IntegerAnswerGrader", "check_integer_answer", "normalize_integer_answer"}:
+        from alphaapollo.common.grader.math import integer
+
+        return getattr(integer, name)
+    raise AttributeError(name)
