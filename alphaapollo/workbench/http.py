@@ -8,13 +8,9 @@ import secrets
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
-from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
-from .projection import artifact_projection, context_projection
-from .recovery import supports_conversation
-from .service import RequestError, elapsed
-from .storage import read_bytes, read_json
+from .api import RequestError, mutate_resource, read_resource, validate_mutation_route
 
 ASSETS = {
     "/": ("index.html", "text/html"),
@@ -156,31 +152,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError("unknown_api", "Use a supported /api/v1 resource.", 404)
             service = self.server.service
             if mutation:
-                parts = path.strip("/").split("/")
-                action = (
-                    parts[4] if len(parts) == 5 and parts[:3] == ["api", "v1", "tasks"] else None
-                )
-                conversation_route = parts[:3] == ["api", "v1", "conversations"] and len(parts) in {
-                    3,
-                    5,
-                }
-                model_route = len(parts) == 5 and parts[:3] == ["api", "v1", "models"]
-                if (
-                    not conversation_route
-                    and not model_route
-                    and path != "/api/v1/tasks"
-                    and action
-                    not in {
-                        "stop",
-                        "approval",
-                        "resume",
-                        "restart",
-                        "pause-read",
-                    }
-                ):
-                    raise RequestError(
-                        "unknown_route", "Submission is the only supported operation.", 404
-                    )
+                validate_mutation_route(path)
                 if self.headers.get("Content-Type") != "application/json":
                     raise RequestError("content_type", "Use application/json.", 415)
                 try:
@@ -193,146 +165,12 @@ class Handler(BaseHTTPRequestHandler):
                 if len(raw) != size:
                     raise RequestError("incomplete_body", "Request body was incomplete.")
                 body = json.loads(raw)
-                if model_route:
-                    model = service.model_action(parts[3], parts[4], body)
-                    self.reply(200, {"api_version": 1, "model": model})
-                    return
-                if conversation_route:
-                    conversation = (
-                        service.conversations.create(body)
-                        if len(parts) == 3
-                        else service.conversations.mutate(parts[3], parts[4], body)
-                    )
-                    self.reply(200, {"api_version": 1, "conversation": conversation})
-                    return
-                if action == "stop":
-                    if body != {}:
-                        raise RequestError(
-                            "invalid_stop", "Stop accepts an empty JSON object only."
-                        )
-                    task, created = service.stop(parts[3]), False
-                elif action == "approval":
-                    task, created = service.decide(parts[3], body), False
-                elif action in {"resume", "restart"}:
-                    task, created = service.continue_task(parts[3], body, resume=action == "resume")
-                elif action == "pause-read":
-                    if body != {}:
-                        raise RequestError(
-                            "invalid_pause", "Pause accepts an empty JSON object only."
-                        )
-                    task, created = service.pause_read(parts[3]), False
-                else:
-                    task, created = service.submit(body)
-                self.reply(
-                    202 if created else 200, {"api_version": 1, "task": task, "created": created}
-                )
-                return
-            parts = path.strip("/").split("/")
-            if path == "/api/v1/bootstrap":
-                result = {
-                    "projects": list(service.projects.values()),
-                    "profiles": [
-                        {
-                            **{
-                                k: p[k]
-                                for k in (
-                                    "id",
-                                    "project_id",
-                                    "name",
-                                    "settings",
-                                    "device_observation",
-                                )
-                            },
-                            "conversation_supported": supports_conversation(p["recipe"]),
-                            "python_profile_id": p.get("python_profile_id"),
-                            "model_id": p.get("model_id"),
-                            "python_enabled": p["recipe"]["environment"]["type"] == "local_python",
-                        }
-                        for p in service.profiles.values()
-                    ],
-                    "asset_sha256": self.server.asset_digest,
-                    "capabilities": {
-                        "run": True,
-                        "evaluate": False,
-                        "improve": False,
-                        "streaming": any(
-                            p["settings"]["client"].get("stream") for p in service.profiles.values()
-                        ),
-                        "cancellation": True,
-                        "action_approval": True,
-                        "conversations": True,
-                        "model_management": bool(service.models.entries),
-                    },
-                }
-            elif path == "/api/v1/models":
-                result = service.model_inventory()
-            elif path == "/api/v1/tasks":
-                result = {"tasks": service.inventory()}
-            elif path == "/api/v1/conversations":
-                result = service.conversations.inventory()
-            elif len(parts) == 4 and parts[:3] == ["api", "v1", "conversations"]:
-                with service.lock:
-                    result = {
-                        "conversation": service.conversations.view(
-                            service.conversations.read(parts[3])
-                        )
-                    }
-            elif len(parts) >= 4 and parts[:3] == ["api", "v1", "tasks"]:
-                task = service.view(parts[3])
-                task["elapsed_s"] = elapsed(task)
-                if len(parts) == 4:
-                    result = {"task": task}
-                elif len(parts) == 5 and parts[4] == "events":
-                    cursor = int(parse_qs(parsed.query).get("after", ["0"])[0])
-                    events = task.get("events") or []
-                    last = events[-1]["seq"] if events else 0
-                    reset = not 0 <= cursor <= last
-                    result = {
-                        "events": [e for e in events if reset or e["seq"] > cursor],
-                        "cursor": last,
-                        "reset": reset,
-                        "task": task,
-                    }
-                elif len(parts) == 6 and parts[4] == "artifacts":
-                    artifact_id = parts[5]
-                    if artifact_id not in task["artifacts"]:
-                        raise RequestError(
-                            "unknown_artifact", "Artifact is not registered for this task.", 404
-                        )
-                    if artifact_id == "context" and "context" in task["artifacts"]:
-                        self.reply(
-                            200,
-                            context_projection(read_json(service.state / parts[3], "context.json")),
-                        )
-                    elif artifact_id == "operations":
-                        self.reply(200, task["operations"])
-                    elif artifact_id == "read-boundary":
-                        self.reply(200, task["recovery"])
-                    elif artifact_id in {"answer", "trajectory", "configuration", "provenance"}:
-                        self.reply(200, artifact_projection(task["evidence"], artifact_id))
-                    else:
-                        registered = service.histories[parts[3]]
-                        name = registered["artifacts"][artifact_id]
-                        suffix = Path(name).suffix.lower()
-                        if suffix not in {".txt", ".md", ".log", ".png"}:
-                            raise RequestError(
-                                "unsupported_artifact",
-                                "Only reviewed text and PNG attachments are supported; "
-                                "JSON/configuration use authorized projections.",
-                                415,
-                            )
-                        data = read_bytes(Path(registered["directory"]), name)
-                        if suffix == ".png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
-                            raise RequestError("invalid_image", "Artifact is not a PNG.")
-                        if suffix != ".png":
-                            data.decode("utf-8")
-                        self.reply(200, data, "image/png" if suffix == ".png" else "text/plain")
-                    return
-                else:
-                    raise RequestError("unknown_route", "Resource not found.", 404)
+                response = mutate_resource(service, path, body)
             else:
-                raise RequestError("unknown_route", "Resource not found.", 404)
-            self.reply(200, {"api_version": 1, **result})
+                response = read_resource(
+                    service, path, query=parsed.query, asset_digest=self.server.asset_digest
+                )
+            self.reply(response.status, response.body, response.mime)
         except RequestError as exc:
             self.reply(
                 exc.status, {"api_version": 1, "error": {"code": exc.code, "message": str(exc)}}
