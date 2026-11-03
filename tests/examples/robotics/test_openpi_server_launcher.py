@@ -14,6 +14,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import venv
 import zipfile
 from pathlib import Path
@@ -528,3 +529,16 @@ def test_setup_installs_only_the_explicit_local_cli_wheel(tmp_path: Path) -> Non
         str(wheel).encode(),
         b"",
     ]
+
+
+def test_openpi_parser_bootstraps_installed_cli_without_site(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(SERVER_ENTRYPOINT), "--help"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--checkpoint-identity" in result.stdout

@@ -43,6 +43,7 @@ codex-subscription = ["alphacore[codex-subscription]>=0.1.0,<0.2"]
 # Cancellable stdio pipe reads use anyio.wait_readable (introduced in 4.7).
 mcp = ["mcp>=1.27,<2", "anyio>=4.7,<5"]
 test = [
+    "textgrad==0.1.8",  # Actual local improvement and failure/recovery contracts.
     "alphacore-cli>=0.1.0,<0.2",
     "alphacore-gui>=0.1.0,<0.2",
     "alphadiana[data]>=0.1.0,<0.2",
@@ -60,6 +61,7 @@ test = [
     "anyio>=4.7,<5",
 ]
 dev = [
+    "textgrad==0.1.8",  # The complete CPU suite executes the real optimizer.
     "alphacore-cli>=0.1.0,<0.2",
     "alphacore-gui>=0.1.0,<0.2",
     "alphadiana[data]>=0.1.0,<0.2",

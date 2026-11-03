@@ -521,3 +521,53 @@ The legacy import and command paths are compatibility forwards. New consumers
 should use the owning public packages. This inventory does not certify native
 GPU training, real simulator execution or scientific model effectiveness on a
 Mac CPU; those remain separately recorded platform acceptance gates.
+
+## Final matrix corrections and retained failures
+
+The first complete post-migration CPU matrix ran against delivery commit
+`3cdacfc33cb04876aff17ca0757cfd7e30611a1d`. Python 3.10 recorded 7,502 passed,
+96 skipped and 21 failed; Python 3.13 recorded 7,501 passed, 104 skipped and
+14 failed. Their unmodified logs remain in `20261103T220354165560Z-final-full-cpu-collection-fixed-310`
+and `20261103T221428572291Z-final-full-cpu-collection-fixed-313`.
+
+The corrections preserve behavioral assertions:
+
+- The copied OpenPI service folder is a supported installation layout. Its
+  parser now imports the installed Core CLI directly, consulting Apollo's
+  installed-only bootstrap only for an original direct `-S` launch. Actual
+  copied-folder import-origin/GPU-preflight and direct `-I -S` help tests cover
+  both layouts. Neither path discovers sibling checkouts.
+- The full development/test profile now declares TextGrad 0.1.8, which the real
+  improvement-loop tests already execute. The thirteen missing-provider
+  failures on Python 3.10 were resolved by installing that declared provider,
+  not by replacing the optimizer or skipping the loop.
+- Real OpenAI SDK 2.54 HTTP tokenization revealed a Core result-type compatibility
+  defect that the earlier SDK 3.44 profile did not expose. Core revision
+  `5017f632da3a11f83ef65b4330500c98278b0898` uses the SDK-supported object result
+  type and then validates the response dictionary/fields. Its actual SDK 2.54
+  and 3.44 checks run on both supported Python versions; Apollo reruns its real
+  HTTP tokenization contracts with the corrected installed wheel.
+- Architecture checks now recognize exact reviewed module forwards rather than
+  demanding the removed duplicate providers. The Hebe forwarding manifest names
+  61 files and 62 canonical targets and checks finite AST shapes. Runtime
+  Common/Reasoning/Workflow/native-runtime imports remain forbidden. Additional
+  imports or executable policy in a forwarding module are explicitly rejected.
+- The PerturbHD CLI test patches the public canonical Diana operation. Its
+  argument refusal and provenance override assertions remain unchanged.
+- The VLABench native-client integration explicitly requires
+  `openpi_client.image_tools`. Its actual pinned client passed on Python 3.10.
+  That client requires NumPy below 2, so Python 3.13 does not claim this optional
+  native-client profile; the skipped case is documented rather than installing
+  an incompatible numerical stack. All outcome assertions remain in the test.
+
+The final installed CPU learning profile separately passed 356 cases, with one
+explicit unavailable Megatron bridge skip, before these corrections. It used the
+actual pinned verl/Torch/Transformers profile and exact installed Alpha wheels;
+no source-only replacement was used for the training providers.
+
+The corrected focused suites each passed 327 tests with two explicit skips on
+Python 3.10 and 3.13, with source fingerprints unchanged. Evidence labels:
+`final-corrections-310` and `final-corrections-313`. Ruff checks and formatting
+(1,072 files), schema snapshots and bytecode compilation also passed. The full
+CPU matrices will be repeated against the frozen corrected candidate before
+claiming their final acceptance.

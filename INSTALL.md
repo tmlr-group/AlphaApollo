@@ -5,11 +5,22 @@ dependencies are AlphaCore, Hydra, NumPy, OmegaConf, Pydantic v2, and PyYAML;
 [`pyproject.toml`](pyproject.toml) is the authority for version bounds.
 Installing the base package does not install Torch or a simulator.
 
+First select the immutable, jointly validated artifacts from the canonical
+[Core compatibility register](https://github.com/tmlr-group/AlphaCore/blob/main/docs/development/compatibility.md)
+and verify their recorded SHA256 values. Set `CORE_WHEEL`, `CLI_WHEEL`, `GUI_WHEEL`,
+`DIANA_WHEEL`, and `HEBE_WHEEL` to those absolute wheel paths as required by the
+chosen profile. Private Alpha packages must be provisioned from those approved
+artifacts or the exact source references in the register; do not rely on public
+package-index resolution for them. The base profile needs only Core:
+
 ```bash
+python -m pip install "$CORE_WHEEL"
 python -m pip install -e .
 ```
 
-Install only the capability you are working on:
+Install the corresponding approved provider wheels before selecting a capability
+(`CLI_WHEEL` for `cli`; all five private providers for `test` or `dev`), then install
+only the capability you are working on:
 
 ```bash
 python -m pip install -e ".[api]"   # OpenAI-compatible API transport
@@ -33,8 +44,8 @@ dependencies and their lockfile now live in `AlphaCore/apps/gui/frontend`;
 the [compatibility guide](frontend/README.md) preserves existing Mac driver calls.
 The canonical launcher is `alpha-workbench`; `python -m alphaapollo.workbench`
 forwards the same arguments. Dataset and optimization extras install the
-independent Diana and Hebe providers; use the jointly validated wheel set when
-these distributions are not available from the configured package index.
+independent Diana and Hebe providers. Provision the approved private wheel set
+before installing these extras, as shown below.
 Base inference imports do not require the command or browser applications. Historical
 CLI entry points forward to `alphacore-cli`, installed by `.[cli]` or the development
 extras; commands do not start or require the workbench service.
@@ -46,6 +57,7 @@ for each version, then run the following commands from the repository root:
 python -m venv .venv-dev
 source .venv-dev/bin/activate
 python -m pip install --upgrade pip
+python -m pip install "$CORE_WHEEL" "$CLI_WHEEL" "$GUI_WHEEL" "$DIANA_WHEEL" "$HEBE_WHEEL"
 python -m pip install -e ".[dev,bio]"
 git submodule update --init --depth 1 third_party/vla-evaluation-harness
 python -m pip install -e third_party/vla-evaluation-harness
@@ -58,7 +70,9 @@ python -m compileall -q alphaapollo requirements tests
 git diff --check
 ```
 
-The Bio extra supplies the matrix/data dependencies used by the CPU tests. The
+The `dev` and `test` extras pin TextGrad 0.1.8 because the CPU suite executes the
+actual improvement provider and durable selection loop. The Bio extra supplies
+the matrix/data dependencies used by the CPU tests. The
 pinned evaluation harness supplies RoboCasa adapter contracts without installing
 a simulator. Node.js 24 is also needed for browser and external-agent bridge tests.
 `.[dev]` alone is sufficient only for tests whose optional dependencies are

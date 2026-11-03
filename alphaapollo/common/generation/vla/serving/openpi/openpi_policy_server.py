@@ -363,11 +363,18 @@ def serve(*, checkpoint: str, checkpoint_identity: str, port: int, host: str = "
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Use the Core parser with this module's public validator, including direct -S runs."""
-    import runpy
+    try:
+        from alphacore_cli.openpi_server import parse_args
+    except ModuleNotFoundError as error:
+        import sys
 
-    bootstrap_path = pathlib.Path(__file__).resolve().parents[5] / "_installed_bootstrap.py"
-    runpy.run_path(str(bootstrap_path))["installed_package"]("alphacore_cli")
-    from alphacore_cli.openpi_server import parse_args
+        if error.name != "alphacore_cli" or not sys.flags.no_site:
+            raise
+        import runpy
+
+        bootstrap_path = pathlib.Path(__file__).resolve().parents[5] / "_installed_bootstrap.py"
+        runpy.run_path(str(bootstrap_path))["installed_package"]("alphacore_cli")
+        from alphacore_cli.openpi_server import parse_args
 
     return parse_args(argv, validate=validate_serve_options)
 

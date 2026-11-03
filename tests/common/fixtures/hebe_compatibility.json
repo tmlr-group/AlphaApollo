@@ -1,0 +1,186 @@
+{
+  "data_preprocess/preference_dataset.py": [
+    "alphahebe.integrations.verl.preference_dataset"
+  ],
+  "data_preprocess/prepare_dpo_reference.py": [
+    "alphahebe.integrations.verl.prepare_dpo_reference"
+  ],
+  "learning/adapters/dataproto.py": [
+    "alphahebe.integrations.apollo.adapters.dataproto"
+  ],
+  "learning/adapters/rollout_dataproto.py": [
+    "alphahebe.integrations.apollo.adapters.rollout_dataproto"
+  ],
+  "learning/adapters/rollout_tensors.py": [
+    "alphahebe.integrations.apollo.adapters.rollout_tensors"
+  ],
+  "learning/adapters/schemas.py": [
+    "alphahebe.integrations.apollo.adapters.schemas"
+  ],
+  "learning/off_policy/algorithms/dpo.py": [
+    "alphahebe.integrations.verl.dpo"
+  ],
+  "learning/off_policy/pretrain/__init__.py": [
+    "alphahebe.integrations.megatron"
+  ],
+  "learning/off_policy/pretrain/adapters.py": [
+    "alphahebe.integrations.megatron.adapters"
+  ],
+  "learning/off_policy/pretrain/archs/__init__.py": [
+    "alphahebe.integrations.megatron.archs"
+  ],
+  "learning/off_policy/pretrain/archs/bert.py": [
+    "alphahebe.integrations.megatron.archs.bert"
+  ],
+  "learning/off_policy/pretrain/archs/causal_mlp.py": [
+    "alphahebe.integrations.megatron.archs.causal_mlp",
+    "alphahebe.integrations.megatron.archs.causal_mlp_model"
+  ],
+  "learning/off_policy/pretrain/archs/example_custom.py": [
+    "alphahebe.integrations.megatron.archs.example_custom"
+  ],
+  "learning/off_policy/pretrain/archs/gpt.py": [
+    "alphahebe.integrations.megatron.archs.gpt"
+  ],
+  "learning/off_policy/pretrain/archs/myarch.py": [
+    "alphahebe.integrations.megatron.archs.myarch"
+  ],
+  "learning/off_policy/pretrain/base/__init__.py": [
+    "alphahebe.integrations.megatron.base"
+  ],
+  "learning/off_policy/pretrain/base/converter.py": [
+    "alphahebe.integrations.megatron.base.converter"
+  ],
+  "learning/off_policy/pretrain/base/dataset.py": [
+    "alphahebe.integrations.megatron.base.dataset"
+  ],
+  "learning/off_policy/pretrain/base/forward.py": [
+    "alphahebe.integrations.megatron.base.forward"
+  ],
+  "learning/off_policy/pretrain/base/model.py": [
+    "alphahebe.integrations.megatron.base.model"
+  ],
+  "learning/off_policy/pretrain/base/registry.py": [
+    "alphahebe.integrations.megatron.base.registry"
+  ],
+  "learning/off_policy/pretrain/base/tokenizer.py": [
+    "alphahebe.integrations.megatron.base.tokenizer"
+  ],
+  "learning/off_policy/pretrain/checkpoint_bridge.py": [
+    "alphahebe.integrations.megatron.converters"
+  ],
+  "learning/off_policy/pretrain/converters/__init__.py": [
+    "alphahebe.integrations.megatron.converters"
+  ],
+  "learning/off_policy/pretrain/converters/bridge.py": [
+    "alphahebe.integrations.megatron.converters.bridge"
+  ],
+  "learning/off_policy/pretrain/converters/causal_mlp.py": [
+    "alphahebe.integrations.megatron.converters.causal_mlp"
+  ],
+  "learning/off_policy/pretrain/converters/decoder.py": [
+    "alphahebe.integrations.megatron.converters.decoder"
+  ],
+  "learning/off_policy/pretrain/converters/example_custom.py": [
+    "alphahebe.integrations.megatron.converters.example_custom"
+  ],
+  "learning/off_policy/pretrain/converters/hf_models/modeling_causal_mlp.py": [
+    "alphahebe.integrations.megatron.converters.hf_models.modeling_causal_mlp"
+  ],
+  "learning/off_policy/pretrain/converters/mapping.py": [
+    "alphahebe.integrations.megatron.converters.mapping"
+  ],
+  "learning/off_policy/pretrain/converters/parity_check.py": [
+    "alphahebe.integrations.megatron.converters.parity_check"
+  ],
+  "learning/off_policy/pretrain/converters/qwen2.py": [
+    "alphahebe.integrations.megatron.converters.qwen2"
+  ],
+  "learning/off_policy/pretrain/datasets/__init__.py": [
+    "alphahebe.integrations.megatron.datasets"
+  ],
+  "learning/off_policy/pretrain/datasets/_config.py": [
+    "alphahebe.integrations.megatron.datasets._config"
+  ],
+  "learning/off_policy/pretrain/datasets/gpt_mmap.py": [
+    "alphahebe.integrations.megatron.datasets.gpt_mmap"
+  ],
+  "learning/off_policy/pretrain/datasets/mock.py": [
+    "alphahebe.integrations.megatron.datasets.mock"
+  ],
+  "learning/off_policy/pretrain/forward/__init__.py": [
+    "alphahebe.integrations.megatron.forward"
+  ],
+  "learning/off_policy/pretrain/forward/causal_lm.py": [
+    "alphahebe.integrations.megatron.forward.causal_lm"
+  ],
+  "learning/off_policy/pretrain/forward/masked_diffusion.py": [
+    "alphahebe.integrations.megatron.forward.masked_diffusion"
+  ],
+  "learning/off_policy/pretrain/tokenizers/__init__.py": [
+    "alphahebe.integrations.megatron.tokenizers"
+  ],
+  "learning/off_policy/pretrain/tokenizers/hf_tokenizer.py": [
+    "alphahebe.integrations.megatron.tokenizers.hf_tokenizer"
+  ],
+  "learning/off_policy/pretrain/tokenizers/null_tokenizer.py": [
+    "alphahebe.integrations.megatron.tokenizers.null_tokenizer"
+  ],
+  "learning/on_policy/environment_providers.py": [
+    "alphahebe.integrations.apollo.on_policy.environment_providers"
+  ],
+  "learning/on_policy/hf_rollout_worker.py": [
+    "alphahebe.integrations.verl.hf_rollout_worker"
+  ],
+  "learning/on_policy/hf_task_runner.py": [
+    "alphahebe.integrations.verl.hf_task_runner"
+  ],
+  "learning/on_policy/metrics.py": [
+    "alphahebe.integrations.apollo.on_policy.metrics"
+  ],
+  "learning/on_policy/registry.py": [
+    "alphahebe.integrations.apollo.on_policy.registry"
+  ],
+  "learning/on_policy/reward_manager/episode.py": [
+    "alphahebe.integrations.apollo.on_policy.reward_manager.episode"
+  ],
+  "learning/on_policy/reward_manager/penalty.py": [
+    "alphahebe.integrations.apollo.on_policy.reward_manager.penalty"
+  ],
+  "learning/on_policy/reward_manager/signals.py": [
+    "alphahebe.integrations.apollo.on_policy.reward_manager.signals"
+  ],
+  "learning/on_policy/rollout/collector.py": [
+    "alphahebe.integrations.apollo.on_policy.rollout.collector"
+  ],
+  "learning/on_policy/rollout/compatibility.py": [
+    "alphahebe.integrations.apollo.on_policy.rollout.compatibility"
+  ],
+  "learning/on_policy/rollout/execution.py": [
+    "alphahebe.integrations.apollo.on_policy.rollout.execution"
+  ],
+  "learning/on_policy/rollout/observability.py": [
+    "alphahebe.integrations.apollo.on_policy.rollout.observability"
+  ],
+  "learning/on_policy/rollout/provenance.py": [
+    "alphahebe.integrations.apollo.on_policy.rollout.provenance"
+  ],
+  "learning/on_policy/rollout/reasoning_consumer.py": [
+    "alphahebe.integrations.apollo.on_policy.rollout.reasoning_consumer"
+  ],
+  "learning/on_policy/rollout/sequential.py": [
+    "alphahebe.integrations.apollo.on_policy.rollout.sequential"
+  ],
+  "learning/on_policy/rollout/utils.py": [
+    "alphahebe.integrations.apollo.on_policy.rollout.utils"
+  ],
+  "learning/on_policy/task_runner.py": [
+    "alphahebe.integrations.apollo.on_policy.task_runner"
+  ],
+  "learning/on_policy/trainer.py": [
+    "alphahebe.integrations.apollo.on_policy.trainer"
+  ],
+  "learning/rollout_contract.py": [
+    "alphahebe.integrations.apollo.rollout_contract"
+  ]
+}

@@ -20,7 +20,7 @@ runs:
       uses: actions/checkout@v4
       with:
         repository: tmlr-group/AlphaCore
-        ref: f05c1deac3fafaee1f47a4221a60972292d9b41f
+        ref: 5017f632da3a11f83ef65b4330500c98278b0898
         path: .ci-dependencies/alphacore
         token: ${{ inputs.read-token }}
         persist-credentials: false

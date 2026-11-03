@@ -47,9 +47,7 @@ _README = _COMMON_ROOT / "README.md"
 
 _FACADES = (
     "environment/default/environment.py",
-    "execution/sandbox/podman.py",
     "execution/session.py",
-    "execution/tools/builtins/files.py",
     "execution/tools/builtins/shell.py",
     "execution/workspace.py",
     "trajectory/recorder.py",
@@ -128,7 +126,8 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import alphaapollo.common.generation.vla as vla
 from alphaapollo.common.generation.vla import PublicVLAAdapter
-assert PublicVLAAdapter.__module__ == 'alphaapollo.common.generation.vla.base'
+from alphacore.generation.vla.base import PublicVLAAdapter as CorePublicVLAAdapter
+assert PublicVLAAdapter is CorePublicVLAAdapter
 assert 'numpy' not in sys.modules
 assert 'alphaapollo.reasoning' not in sys.modules
 assert 'alphaapollo.common.generation.vla.adapters' not in sys.modules
@@ -180,3 +179,28 @@ def test_workspace_facade_reexports_split_implementations() -> None:
     assert WorkspaceSnapshotter is SplitSnapshotter
     assert WorkspaceExporter is SplitExporter
     assert VerifierWorkspace is SplitVerifierWorkspace
+
+
+@pytest.mark.parametrize(
+    ("relative", "owner"),
+    [
+        ("execution/sandbox/podman.py", "alphacore.execution.sandbox.podman"),
+        ("execution/tools/builtins/files.py", "alphacore.execution.tools.builtins.files"),
+    ],
+)
+def test_core_facades_are_exact_module_aliases(relative: str, owner: str) -> None:
+    tree = ast.parse((_COMMON_ROOT / relative).read_text(encoding="utf-8"))
+    expected = ast.parse(
+        "import importlib\nimport sys\nsys.modules[__name__] = importlib.import_module("
+        + repr(owner)
+        + ")\n"
+    )
+    body = tree.body[1:] if ast.get_docstring(tree) is not None else tree.body
+    assert ast.dump(ast.Module(body=body, type_ignores=[])) == ast.dump(expected)
+    facade = importlib.import_module(_module_name(relative))
+    provider = importlib.import_module(owner)
+    assert facade is provider
+    assert facade.__all__
+    for name in facade.__all__:
+        assert getattr(facade, name) is getattr(provider, name)
+    assert relative in _README.read_text(encoding="utf-8")
