@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import fcntl
 import hashlib
 import os
@@ -182,19 +181,11 @@ def migrate(source, destination):
                 shutil.rmtree(staging)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True, type=Path)
-    parser.add_argument("--destination", type=Path, default=application_directory() / "tasks")
-    args = parser.parse_args()
-    try:
-        result = migrate(args.source, args.destination)
-    except (OSError, ValueError) as exc:
-        parser.exit(1, f"Migration refused: {exc}\n")
-    print(
-        f"Verified {result['file_count']} files ({result['bytes']} bytes). "
-        f"Chat state: {result['destination']}. Source retained as backup."
-    )
+def main(argv=None):
+    """Forward the legacy command to its Core application owner."""
+    from alphacore_cli.workbench_migration import main as command
+
+    return command(argv)
 
 
 if __name__ == "__main__":
