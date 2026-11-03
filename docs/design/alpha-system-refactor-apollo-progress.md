@@ -430,3 +430,14 @@ MCP cancellation cases passed with their original assertions: an in-flight
 request completes, while a cancelled queued request is discarded. Evidence is
 `p6-web-mcp-consumers313` and `p6-web-mcp-cancellation-owner313`. The frozen Core
 transport wheel separately passed all 55 independent source and installed tests.
+
+
+### P6 workspace mechanisms and isolated launch bootstrap
+
+Apollo workspace lease and snapshot modules now alias the canonical Core providers.
+The consumer gate passed 61 cases, including safe symlink restore, the Python 3.10
+archive fallback and environment lifecycle. Evidence: `20261103T211211022635Z-p6-workspace-bootstrap-consumers313`.
+A narrow installed-package bootstrap supports explicit `python -I -S` entry points:
+it considers only the current interpreter installation, leaves `sys.path` unchanged,
+and refuses missing packages rather than searching sibling source trees.
+The three subprocess bootstrap cases passed in that gate.
