@@ -1,0 +1,4 @@
+# Follow-ups use the same grounding rules, backend and limits as first turns.
+defaults:
+  - readonly_stream
+  - _self_

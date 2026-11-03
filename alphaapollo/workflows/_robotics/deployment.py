@@ -62,8 +62,10 @@ def _openpi_adapter_for_benchmark(
     from alphaapollo.common.generation.vla import (
         LIBERO_OPENPI_ADAPTER_IDENTITY,
         ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+        VLABENCH_OPENPI_ADAPTER_IDENTITY,
         LiberoOpenPIAdapter,
         RoboCasaOpenPIAdapter,
+        VLABenchOpenPIAdapter,
     )
 
     if benchmark == "robocasa" and source_revision is not None:
@@ -83,6 +85,7 @@ def _openpi_adapter_for_benchmark(
         "libero": (LIBERO_OPENPI_ADAPTER_IDENTITY, LiberoOpenPIAdapter),
         "liberopro": (LIBERO_OPENPI_ADAPTER_IDENTITY, LiberoOpenPIAdapter),
         "robocasa": (ROBOCASA_OPENPI_ADAPTER_IDENTITY, RoboCasaOpenPIAdapter),
+        "vlabench": (VLABENCH_OPENPI_ADAPTER_IDENTITY, VLABenchOpenPIAdapter),
     }.get(benchmark)
     if selected is None:
         raise ConfigError(

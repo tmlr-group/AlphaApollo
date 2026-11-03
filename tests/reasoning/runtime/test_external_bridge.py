@@ -1662,7 +1662,7 @@ def _canary_robot_environment() -> tuple[Any, Any]:
             tuple(
                 spec
                 for spec in ROBOTICS_TOOL_SPECS
-                if spec.tool_id not in {"control_arm", "control_body"}
+                if spec.tool_id not in {"control_arm", "control_body", "navigate_to"}
             )
         ),
     )

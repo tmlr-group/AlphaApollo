@@ -71,14 +71,15 @@ def _bootstrap(tmp_path: Path) -> Path:
     return executable
 
 
-def test_libero_installer_forwards_harness_build_inputs(tmp_path: Path) -> None:
+@pytest.mark.parametrize("environment", ["libero", "vlabench"])
+def test_installer_forwards_harness_build_inputs(tmp_path: Path, environment: str) -> None:
     bootstrap = _bootstrap(tmp_path)
     completed = _run(
         "robotics",
         "--python",
         str(bootstrap),
         "--env",
-        "libero",
+        environment,
         "--root",
         "/data/robotics",
         "--mirror",
@@ -91,7 +92,7 @@ def test_libero_installer_forwards_harness_build_inputs(tmp_path: Path) -> None:
         str(ROOT / "alphaapollo/common/execution/robotics/containers.py"),
         "build",
         "--env",
-        "libero",
+        environment,
         "--engine",
         "podman",
         "--root",

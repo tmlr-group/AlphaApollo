@@ -20,7 +20,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
 from alphaapollo.reasoning.runtime.evidence import (
@@ -39,6 +39,9 @@ from alphaapollo.workflows.config import (
     _non_empty_string,
     _positive_int,
 )
+
+if TYPE_CHECKING:
+    from alphaapollo.common.environment.default import ToolBridge
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,9 +111,10 @@ class _TextOnlyEnvironment:
 class _OwnedEnvironment:
     """Make Runtime-owned Environment cleanup observable and idempotent."""
 
-    def __init__(self, environment: object) -> None:
+    def __init__(self, environment: object, execution_control=None) -> None:
         self._environment = environment
         self._closed = False
+        self._execution_control = execution_control
 
     def tool_specs(self) -> tuple[ToolSpec, ...] | None:
         """Preserve the wrapped Environment's optional, possibly dynamic catalog."""
@@ -150,8 +154,19 @@ class _OwnedEnvironment:
             return
         self._closed = True
         close = getattr(self._environment, "close", None)
-        if callable(close):
-            close()
+        try:
+            if callable(close):
+                close()
+        except Exception:
+            if self._execution_control is not None:
+                self._execution_control.cleanup_errors.append("Environment close failed.")
+            raise
+        finally:
+            if self._execution_control is not None:
+                session = getattr(self._environment, "_session", None)
+                self._execution_control.cleanup_errors.extend(
+                    getattr(session, "cleanup_errors", ())
+                )
 
 
 def _provider_response_action(response: object) -> dict[str, Any]:
@@ -233,6 +248,33 @@ def _validate_continuation_messages(value: object) -> tuple[Mapping[str, Any], .
 
 
 def _validate_environment_resource(resource: ResourceConfig) -> None:
+    if resource.type in {"local_readonly", "local_scoped", "local_python"}:
+        from alphaapollo.common.execution.tools.readonly import validate_workspace
+
+        options = _closed_options(
+            resource.options,
+            allowed={"workspace_root", "files", "max_tool_calls"}
+            | ({"edit_file", "test_file"} if resource.type == "local_scoped" else set())
+            | ({"python_image"} if resource.type == "local_python" else set()),
+            required={"workspace_root", "files"},
+            where="environment.options",
+        )
+        try:
+            validate_workspace(options["workspace_root"], options["files"])
+            if resource.type == "local_python":
+                from alphaapollo.common.execution.sandbox.approved_python import validate_image
+
+                validate_image(options.get("python_image"))
+            if resource.type == "local_scoped":
+                from alphaapollo.common.execution.tools.scoped import validate_scoped
+
+                validate_scoped(options)
+            count = options.get("max_tool_calls", 3)
+            if type(count) is not int or not 1 <= count <= 3:
+                raise ValueError("local_readonly max_tool_calls must be 1–3")
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+        return
     if resource.type in {"text_only", "none"}:
         _closed_options(
             resource.options,
@@ -287,6 +329,7 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         allowed={
             "max_steps",
             "max_tool_calls",
+            "max_observation_stream_bytes",
             "tool_timeout_s",
             "execution_mode",
             "feedback_mode",
@@ -302,6 +345,11 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
     max_tool_calls = options.get("max_tool_calls")
     if max_tool_calls is not None:
         _positive_int(max_tool_calls, "environment.options.max_tool_calls")
+    if "max_observation_stream_bytes" in options:
+        stream_bytes = options["max_observation_stream_bytes"]
+        _positive_int(stream_bytes, "environment.options.max_observation_stream_bytes")
+        if stream_bytes > 2 * 1024 * 1024:
+            raise ConfigError("environment.options.max_observation_stream_bytes must be <= 2097152")
     timeout = options.get("tool_timeout_s")
     if timeout is not None and (
         isinstance(timeout, bool)
@@ -331,10 +379,48 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         )
 
 
-def _build_environment(environment_type: str, options: Mapping[str, Any], task: object) -> object:
+def _build_environment(
+    environment_type: str, options: Mapping[str, Any], task: object, *, execution_control=None
+) -> object:
     if environment_type == "none":
         raise ConfigError(
             "environment.type 'none' was selected, but a runtime asked for an Environment"
+        )
+    if environment_type in {"local_readonly", "local_scoped", "local_python"}:
+        from alphaapollo.common.environment.default import DefaultEnvironment, ExecutorToolBridge
+        from alphaapollo.common.execution.tools.readonly import ReadOnlyWorkspaceExecutor
+
+        if environment_type == "local_python":
+            from alphaapollo.common.execution.tools.approved_python import ApprovedPythonExecutor
+
+            executor = ApprovedPythonExecutor(
+                options["workspace_root"],
+                options["files"],
+                options["python_image"],
+                execution_control,
+            )
+        elif environment_type == "local_scoped":
+            from alphaapollo.common.execution.tools.scoped import ScopedWorkspaceExecutor
+
+            executor = ScopedWorkspaceExecutor(
+                options["workspace_root"],
+                options["files"],
+                options["edit_file"],
+                options["test_file"],
+                execution_control,
+            )
+        else:
+            executor = ReadOnlyWorkspaceExecutor(
+                options["workspace_root"], options["files"], execution_control
+            )
+        return DefaultEnvironment(
+            tool_bridge=ExecutorToolBridge(
+                executor,
+                max_tool_calls=options.get("max_tool_calls", 3),
+                allowed_tool_ids=getattr(task, "tools", ()),
+            ),
+            max_steps=4,
+            max_observation_stream_bytes=1024,
         )
     if environment_type == "text_only":
         environment: object = _TextOnlyEnvironment()
@@ -359,6 +445,7 @@ def _build_environment(environment_type: str, options: Mapping[str, Any], task: 
             DefaultEnvironment,
             TextOnlyToolBridge,
         )
+        from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
         from alphaapollo.common.execution.tools import INTERNAL_PYTHON_TOOL_ID
 
         allowed_tools = list(getattr(task, "tools", ()) or ())
@@ -375,29 +462,10 @@ def _build_environment(environment_type: str, options: Mapping[str, Any], task: 
                 allowed_tool_ids=allowed_tools,
             )
         elif allowed_tools:
-            from alphaapollo.common.environment.default import GatewayToolBridge
-            from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
-            from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
-            from alphaapollo.common.execution.tools.math import (
-                PYTHON_EXECUTE_SPEC,
-                PYTHON_EXECUTE_TOOL_ID,
-                PythonExecuteTool,
-            )
-
-            if PYTHON_EXECUTE_TOOL_ID in allowed_tools:
-                runtime = ExecutionRuntime(
-                    catalog=ToolCatalog(
-                        (*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC)
-                    ),
-                    additional_tools=(PythonExecuteTool(),),
-                )
-            else:
-                runtime = ExecutionRuntime()
-
-            tool_bridge = GatewayToolBridge(
-                ToolGateway(runtime=runtime),
+            tool_bridge = _default_tool_bridge(
+                allowed_tools,
                 max_tool_calls=options.get("max_tool_calls"),
-                allowed_tool_ids=allowed_tools,
+                allow_internal_tools=options.get("enable_python_code", False),
             )
         else:
             tool_bridge = TextOnlyToolBridge()
@@ -417,8 +485,77 @@ def _build_environment(environment_type: str, options: Mapping[str, Any], task: 
             tool_timeout_s=options.get("tool_timeout_s"),
             execution_mode=options.get("execution_mode", "default"),
             feedback_mode=options.get("feedback_mode", "differentiated"),
+            max_observation_stream_bytes=options.get(
+                "max_observation_stream_bytes", MAX_OBSERVATION_STREAM_BYTES
+            ),
         )
     return environment
+
+
+def _default_tool_bridge(
+    tool_ids: Sequence[str], *, max_tool_calls: int | None, allow_internal_tools: bool = False
+) -> ToolBridge:
+    """Keep sandbox and network execution separate under one role-owned budget."""
+    from contextlib import ExitStack
+
+    from alphaapollo.common.environment.default import (
+        ExecutorToolBridge,
+        GatewayToolBridge,
+        RoutedToolBridge,
+    )
+    from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
+    from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
+    from alphaapollo.common.execution.tools.math import (
+        PYTHON_EXECUTE_SPEC,
+        PYTHON_EXECUTE_TOOL_ID,
+        PythonExecuteTool,
+    )
+    from alphaapollo.common.execution.tools.web import (
+        WEB_TOOL_IDS,
+        WEB_TOOL_SPECS,
+        WebToolExecutor,
+    )
+
+    web_ids = tuple(tool_id for tool_id in tool_ids if tool_id in WEB_TOOL_IDS)
+    sandbox_ids = tuple(tool_id for tool_id in tool_ids if tool_id not in WEB_TOOL_IDS)
+    with ExitStack() as cleanup:
+        routes: dict[str, ToolBridge] = {}
+        if web_ids:
+            web_bridge = ExecutorToolBridge(
+                WebToolExecutor.from_environment(web_ids), allowed_tool_ids=web_ids
+            )
+            cleanup.callback(web_bridge.close)
+            routes.update({tool_id: web_bridge for tool_id in web_ids})
+        if sandbox_ids:
+            if PYTHON_EXECUTE_TOOL_ID in sandbox_ids:
+                runtime = ExecutionRuntime(
+                    catalog=ToolCatalog(
+                        (*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC)
+                    ),
+                    additional_tools=(PythonExecuteTool(),),
+                )
+            else:
+                runtime = ExecutionRuntime()
+            sandbox_bridge = GatewayToolBridge(
+                ToolGateway(runtime=runtime),
+                max_tool_calls=None if web_ids else max_tool_calls,
+                allowed_tool_ids=sandbox_ids,
+            )
+            cleanup.callback(sandbox_bridge.close)
+            if not web_ids:
+                cleanup.pop_all()
+                return sandbox_bridge
+            routes.update({tool_id: sandbox_bridge for tool_id in sandbox_ids})
+        bridge = RoutedToolBridge(
+            routes,
+            catalog=ToolCatalog(
+                (*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC, *WEB_TOOL_SPECS)
+            ),
+            max_tool_calls=max_tool_calls,
+            allow_internal_tools=allow_internal_tools,
+        )
+        cleanup.pop_all()
+        return bridge
 
 
 def _tool_schemas(

@@ -23,10 +23,58 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import sys
+import time
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["signal_process_group"]
+
+
+def stop_process_group(process: subprocess.Popen, grace: float = 0.1) -> None:
+    """Escalate while the owner keeps the leader unreaped, then let it wait.
+
+    macOS cannot resolve getpgid for an exited leader even before wait(). Pin the
+    group only across this short, unreaped ownership window; never reuse a PID
+    from a receipt or after poll/wait. The caller must be the sole reaper.
+    """
+    try:
+        group = os.getpgid(process.pid)
+    except ProcessLookupError:
+        return
+    if group != process.pid:
+        process.terminate()
+        return
+    try:
+        os.killpg(group, 15)
+        time.sleep(grace)
+        try:
+            os.killpg(group, 9)
+        except PermissionError:
+            # Darwin returns EPERM for a group containing only an unreaped
+            # zombie. Verify that narrow case; never suppress a live/unknown
+            # group's cleanup failure or infer descendants from leader exit.
+            if sys.platform != "darwin":
+                raise
+            snapshot = subprocess.run(
+                ["/bin/ps", "-axo", "pgid=,stat="],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=1,
+            )
+            members = [line.split() for line in snapshot.stdout.splitlines()]
+            if (
+                not any(
+                    len(row) == 2 and row[0] == str(group) and row[1].startswith("Z")
+                    for row in members
+                )
+                or any(len(row) != 2 for row in members)
+                or any(row[0] == str(group) and not row[1].startswith("Z") for row in members)
+            ):
+                raise
+    except ProcessLookupError:
+        pass
 
 
 def signal_process_group(process: subprocess.Popen, sig: int) -> None:

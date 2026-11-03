@@ -69,7 +69,7 @@ def test_agent_verifier_delegates_one_ordered_batch_and_preserves_identity() -> 
             "req-b",
             "2+2?",
             "5",
-            {"workflow_input_id": "b"},
+            {"workflow_input_id": "b", "actor": "caller", "role": "caller-role"},
             candidate_ref="solve-b",
             branch_id="branch-3",
             round_index=2,

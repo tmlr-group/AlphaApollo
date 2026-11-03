@@ -35,6 +35,7 @@ PERCEPTION_TOOL_IDS = _PERCEPTION_TOOL_IDS
 EVALUATION_TOOL_IDS = (
     "control_arm",
     "control_body",
+    "navigate_to",
     _VLA_ACT_TOOL_ID,
     *_PRIMITIVE_TOOL_IDS,
     _VIEW_ENV_STATE_TOOL_ID,

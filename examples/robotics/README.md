@@ -28,6 +28,12 @@ see [RoboCasa v24](ROBOCASA_V24.md) and
 See [the independent all-tools condition](AGENT_ALL_TOOLS.md) for the new #613-aligned
 VLA + direct control + perception/geometry recipes and their unmeasured status.
 
+
+For diagnostic VLABench Track 1 through the pinned harness, see
+[VLABench integration](../../docs/robotics/vlabench.md) and
+`configs/runs/vlabench_openpi_pi0_direct.yaml`. The guide records the external
+OpenPI contract, protocol differences and current validation limits.
+
 ## Canonical OpenPI evaluation runs
 
 The run leaves under `configs/runs/` exercise the shared evaluator through its

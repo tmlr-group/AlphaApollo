@@ -38,6 +38,8 @@ CLAUDE.md
 logs/
 outputs/
 results/
+# Curated, portable VLABench evidence is part of the integration documentation.
+!docs/robotics/vlabench/results/
 tmp/
 *.out
 *.log

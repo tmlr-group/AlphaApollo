@@ -15,6 +15,7 @@ import pytest
 import alphaapollo.workflows._resources.environment as environment_resources
 import alphaapollo.workflows._resources.lifecycle as lifecycle_resources
 import alphaapollo.workflows._resources.runtime as runtime_resources
+from alphaapollo.common.execution.control import RunControl
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows import data as workflow_data
@@ -988,14 +989,19 @@ def test_persistence_validates_all_records_before_writing(
     assert list(output.iterdir()) == []
 
 
+@pytest.mark.parametrize("with_control", [False, True])
 def test_runtime_releases_environments_before_persistence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_control: bool
 ) -> None:
     references: list[weakref.ReferenceType[object]] = []
     original_init = environment_resources._OwnedEnvironment.__init__
+    control = RunControl() if with_control else None
 
-    def track_environment(resource: object, environment: object) -> None:
-        original_init(resource, environment)
+    def track_environment(
+        resource: object, environment: object, execution_control: RunControl | None = None
+    ) -> None:
+        assert execution_control is control
+        original_init(resource, environment, execution_control)
         references.append(weakref.ref(resource))
 
     def assert_released(*_args: object, **_kwargs: object) -> None:
@@ -1008,6 +1014,7 @@ def test_runtime_releases_environments_before_persistence(
 
     workflow_main.run_workflow(
         _config(tmp_path),
+        execution_control=control,
         inputs=(
             WorkflowInput("one", "first problem"),
             WorkflowInput("two", "second problem"),

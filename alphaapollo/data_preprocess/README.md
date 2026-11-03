@@ -15,6 +15,8 @@ sources by benchmark:
 - `robotics/prepare_libero.py` normalizes metadata-only LIBERO task records.
 - `core.py` owns stable identity, validation, public/private separation, and builds.
 - `io.py` owns source loading, Parquet/JSON/JSONL I/O, manifests, and atomic commits.
+- `csv_records.py` validates CSV source headers and row widths for adapters,
+  preserving quoted text without coupling source parsing to frozen prepared-data I/O.
 - `math/task.py` owns immutable public benchmark tasks and JSON provenance.
   `math/prepare.py` loads/selects catalogs and exports public datasets, assets
   and manifests. Recipe configuration and `run.yaml` generation belong to

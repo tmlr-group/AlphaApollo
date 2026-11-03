@@ -351,6 +351,13 @@ def execution_failure(exit_code: int) -> tuple[str, str] | None:
     return "execute", "nonzero_exit"
 
 
+def _validate_stream_budget(max_bytes: int | None) -> None:
+    if max_bytes is not None and (
+        isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1
+    ):
+        raise ValueError("max_bytes must be a positive integer or None")
+
+
 def bound_observation_stream(
     stream: str,
     text: str,
@@ -365,10 +372,9 @@ def bound_observation_stream(
     """
     if not isinstance(text, str):
         raise TypeError("observation stream must be text")
+    _validate_stream_budget(max_bytes)
     if max_bytes is None:
         return text
-    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
-        raise ValueError("max_bytes must be a positive integer or None")
     result = truncate_tail(text, max_lines=max_bytes, max_bytes=max_bytes)
     if not result.truncated:
         return text
@@ -388,8 +394,12 @@ def tool_response_payload(
     ``generic`` and ``missing`` modes intentionally redact details for the #170
     ablation, where the tool and retry budget must remain identical across arms.
     Failures from every other tool always retain the differentiated contract.
+    ``max_stream_bytes`` bounds every stream. Executor-declared JSON stdout is
+    preserved intact or replaced with an explicit projection error, never cut
+    into a partial document. The execution result and audit record stay intact.
     """
     feedback_mode = _validate_feedback_mode(feedback_mode)
+    _validate_stream_budget(max_stream_bytes)
     if isinstance(result, ToolResponse):
         feedback_mode = _mode_for_tool(feedback_mode, result.tool_id)
         payload: dict[str, Any] = {
@@ -400,9 +410,31 @@ def tool_response_payload(
         }
         failure = execution_failure(result.exit_code)
         if failure is None or feedback_mode == "differentiated":
+            if result.stdout_format == "json" and max_stream_bytes is not None:
+                actual_bytes = len(result.stdout.encode("utf-8"))
+                if actual_bytes > max_stream_bytes:
+                    payload.update(
+                        ok=False,
+                        stdout="",
+                        stderr=bound_observation_stream(
+                            "stderr", result.stderr, max_bytes=max_stream_bytes
+                        ),
+                        exit_code=result.exit_code,
+                        status="failed",
+                        error={
+                            "stage": "projection",
+                            "code": "observation_too_large",
+                            "attempted": True,
+                            "actual_bytes": actual_bytes,
+                            "max_bytes": max_stream_bytes,
+                        },
+                    )
+                    return payload
             payload.update(
                 {
-                    "stdout": bound_observation_stream(
+                    "stdout": result.stdout
+                    if result.stdout_format == "json"
+                    else bound_observation_stream(
                         "stdout", result.stdout, max_bytes=max_stream_bytes
                     ),
                     "stderr": bound_observation_stream(

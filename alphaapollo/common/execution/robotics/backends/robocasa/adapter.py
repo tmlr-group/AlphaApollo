@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import math
-import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
@@ -110,7 +109,7 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
     - The backend class itself owns the stream identity (suite, seed,
       version), the horizon mirror, the verified flag, the native
       environment handle and episode metadata (``_native``,
-      ``_native_metadata``, ``_task``, ``_owner``, ``_size``,
+      ``_native_metadata``, ``_task``, ``_size``,
       ``_enable_depth``).
     - ``Control`` owns no state: it derives pose actions from the current
       observation and the live controller and delegates stepping back to
@@ -179,11 +178,9 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
         self._task = None
         self._cameras, self._depth_maps = {}, {}
         self._stream = None
-        self._owner = None
         self._recorder = recorder
 
     def _reset(self, task: RobotTask, context: EpisodeResetContext) -> RobotResetResult:
-        self._owner = threading.get_ident()
         self._observation = None
         self._unknown = True
         self._state = RobotEpisodeStatus(
@@ -340,27 +337,6 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
             self._task = None
             self._horizon = 0
             self._cameras, self._depth_maps = {}, {}
-
-    def close(self):
-        """Close from any thread; from the owner thread, dispose inline.
-
-        ``Session.close`` submits ``_dispose`` to the executor and blocks on
-        its result, which would deadlock on the thread that owns the
-        simulator. The owner-thread path therefore disposes directly and
-        shuts the executor down without waiting for itself. No current code
-        path closes from the owner thread; the branch pins the semantics for
-        future in-step cleanup callbacks.
-        """
-        if threading.get_ident() != self._owner:
-            return super().close()
-        if self._closed:
-            return
-        self._closed = True
-        self._observation = None
-        try:
-            self._dispose()
-        finally:
-            self._executor.shutdown(wait=False)
 
     def back_project(self, *, camera, pixel_x, pixel_y):
         with self._lock:

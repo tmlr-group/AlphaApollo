@@ -21,6 +21,7 @@ from alphaapollo.common.artifacts.schemas import require_json_value
 from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
     PublicRobotProprioception,
+    RobotEpisode,
 )
 from alphaapollo.common.execution.tools.base import ToolRequest, ToolResponse
 
@@ -33,6 +34,7 @@ _EXECUTION_COUNTER_KEYS = (
 __all__ = [
     "ToolArgumentError",
     "json_mapping",
+    "last_gripper_command",
     "object_schema",
     "public_observation_payload",
     "public_proprioception_payload",
@@ -50,6 +52,11 @@ class ToolArgumentError(ValueError):
     envelope; any other exception — including a ``TypeError`` raised inside a
     provider or backend — is a runtime fault and keeps its traceback.
     """
+
+
+def last_gripper_command(episode: RobotEpisode) -> bool | None:
+    read = getattr(episode, "gripper_command", None)
+    return read() if callable(read) else None
 
 
 def public_observation_payload(observation: PublicRobotObservation) -> dict[str, Any]:
@@ -122,6 +129,8 @@ def public_proprioception_payload(
         if (value := getattr(proprioception, name)) is not None
     }
     payload["end_effector_frame"] = proprioception.end_effector_frame
+    if proprioception.gripper_closed is not None:
+        payload["gripper_closed"] = proprioception.gripper_closed
     return payload
 
 

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import threading
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import copy_context
 from functools import partial
@@ -200,7 +199,6 @@ class LiberoBackend(harness.Session):
         self._native_metadata: dict[str, Any] = {}
         self._task: RobotTask | None = None
         self._stream: tuple[Any, ...] | None = None
-        self._owner: int | None = None
         self._horizon = 0
 
     def status(self) -> RobotEpisodeStatus:
@@ -216,7 +214,6 @@ class LiberoBackend(harness.Session):
             return self._state
 
     def _reset(self, task: RobotTask, context: EpisodeResetContext) -> RobotResetResult:
-        self._owner = threading.get_ident()
         self._observation = None
         self._unknown = True
         self._state = RobotEpisodeStatus(False, False, None, None, 0)
@@ -526,29 +523,11 @@ class LiberoBackend(harness.Session):
             self._horizon = 0
             self._observations.clear()
 
-    def close(self) -> None:
-        if threading.get_ident() != self._owner:
-            with self._lock:
-                if self._closed:
-                    return
-                try:
-                    if self._recorder is not None:
-                        self._recorder.finish(reason="backend_closed")
-                finally:
-                    super().close()
-            return
-        # The caller may already hold ``_lock`` while the owner-thread work is
-        # in flight. Acquiring it here would deadlock the single-worker executor.
-        if self._closed:
-            return
-        self._closed = True
-        self._observation = None
-        try:
-            if self._recorder is not None:
-                self._recorder.finish(reason="backend_closed")
-            self._dispose()
-        finally:
-            self._executor.shutdown(wait=False)
+    def _before_close(self) -> None:
+        # Preserve caller-thread recorder flushing; Session still disposes the
+        # simulator on its owner thread if finishing the recording raises.
+        if self._recorder is not None:
+            self._recorder.finish(reason="backend_closed")
 
 
 __all__ = [

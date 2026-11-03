@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -111,6 +112,21 @@ def test_ungranted_catalogued_tool_is_a_policy_error() -> None:
     assert result.error.code == "tool_not_granted"
 
 
+def test_catalog_lists_only_routed_public_tools_in_catalog_order() -> None:
+    child = _RecordingBridge()
+    first, second, ungranted = _spec("first"), _spec("second"), _spec("ungranted")
+    internal = replace(_spec("internal"), model_visible=False)
+    bridge = RoutedToolBridge(
+        {"second": child, "internal": child, "first": child},
+        catalog=ToolCatalog((first, ungranted, internal, second)),
+        allow_internal_tools=True,
+    )
+
+    assert bridge.tool_specs() == (first, second)
+    assert child.requests == []
+    bridge.close()
+
+
 def test_shared_child_is_closed_once_and_close_is_idempotent() -> None:
     shared = _RecordingBridge()
     catalog = ToolCatalog((_spec("first"), _spec("second")))
@@ -150,3 +166,30 @@ def test_plain_model_output_bypasses_tool_routing() -> None:
 
     assert result.model_output == "final answer"
     assert child.requests == []
+
+
+def test_internal_route_requires_an_explicit_trusted_opt_in() -> None:
+    child = _RecordingBridge()
+    internal_spec = replace(_spec("internal-operation"), model_visible=False)
+    catalog = ToolCatalog((internal_spec,))
+    with pytest.raises(ValueError, match="internal tool"):
+        RoutedToolBridge({internal_spec.tool_id: child}, catalog=catalog)
+
+    bridge = RoutedToolBridge(
+        {internal_spec.tool_id: child}, catalog=catalog, allow_internal_tools=True
+    )
+    result = bridge.dispatch(_action(internal_spec.tool_id, "accepted"), CONTEXT)
+
+    assert result.response.stdout == "accepted"
+    assert catalog.get(internal_spec.tool_id).model_visible is False
+    assert bridge.tool_specs() == ()
+    bridge.close()
+
+
+@pytest.mark.parametrize("value", [None, 1, "yes"])
+def test_internal_route_opt_in_requires_a_boolean(value) -> None:
+    child = _RecordingBridge()
+    with pytest.raises(TypeError, match="allow_internal_tools"):
+        RoutedToolBridge(
+            {"first": child}, catalog=ToolCatalog((_spec("first"),)), allow_internal_tools=value
+        )

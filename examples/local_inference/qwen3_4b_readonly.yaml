@@ -1,0 +1,1 @@
+defaults: [readonly_stream, qwen3_4b_model, _self_]

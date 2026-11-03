@@ -190,6 +190,7 @@ class BackendRobotEpisode:
         "_reset_attempted",
         "_reset_context",
         "_task",
+        "_last_action",
     )
 
     def __init__(
@@ -213,6 +214,7 @@ class BackendRobotEpisode:
         self._closed = False
         self._poisoned = False
         self._camera_aliases: dict[str, str] = {}
+        self._last_action: RobotAction | None = None
 
     def reset(self) -> PublicRobotResetResult:
         self._require_open()
@@ -323,7 +325,41 @@ class BackendRobotEpisode:
                     boundary.parent_id, steps_after=public_transition.status.episode_steps_used
                 )
             self._poisoned = False
+            self._last_action = action
             return public_transition
+
+    def gripper_command(self) -> bool | None:
+        """Last validated single-arm command, never inferred from finger width.
+
+        Unknown action layouts invalidate the command. All tool and policy actions
+        pass through this boundary, so a primitive cannot retain stale local intent.
+        """
+        self._require_active("read gripper command")
+        return None if self._last_action is None else self._commanded_gripper(self._last_action)
+
+    def _commanded_gripper(self, action: RobotAction) -> bool | None:
+        if action.kind in {"eef_pose", "body_command"}:
+            value = action.arguments.get("gripper_closed")
+            return value if type(value) is bool else None
+        if action.kind != "continuous":
+            return None
+        capabilities = self.action_capabilities()
+        layout = None if capabilities is None else capabilities.native_layout
+        if layout is None or action.kind != layout.action_kind:
+            return None
+        values = action.arguments.get("values")
+        if not isinstance(values, Sequence) or len(values) != layout.dimensions:
+            return None
+        channel = layout.binary_gripper_channel
+        if channel is None:
+            return None
+        offset, representation = channel
+        value = values[offset]
+        if type(value) not in (int, float) or not math.isfinite(value):
+            return None
+        if representation == "binary_close_01":
+            return value >= 0.5
+        return value > 0 if value != 0 else None
 
     def _validated_transition(
         self,

@@ -150,8 +150,8 @@ def _resolve_agent_capabilities(
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"{where} is invalid: {exc}") from exc
     benchmark = config.evaluation_profile.benchmark
-    if "control_body" in granted and benchmark != "robocasa":
-        raise ConfigError("control_body currently requires the RoboCasa mobile-body backend")
+    if {"control_body", "navigate_to"}.intersection(granted) and benchmark != "robocasa":
+        raise ConfigError("control_body and navigate_to require the RoboCasa mobile-body backend")
     if "back_project" in granted:
         backend = config.environment.options.get("backend", {})
         if not backend.get("options", {}).get("enable_depth", False):
@@ -679,6 +679,8 @@ def _agent_method_identity(
             "tool_choice": None,
             "reasoning": raw_session.get("thinking", "provider_default"),
         }
+        if runtime_options["agent"] in ("pi", "codex_via_pi"):
+            sampling_identity.update(session.get("sampling") or {})
         if runtime_options["agent"] == "codex_app_server":
             generation_identity["config"].update(
                 sandbox=session["sandbox"],
@@ -918,6 +920,10 @@ def _build_robotics_workflow_method(
                 session_timeout_s=session_options.get("timeout_s"),
                 post_termination_grace_s=spec.runtimes[name].options["post_termination_grace_s"],
             )
+            if runtime_config["agent"] in ("pi", "codex_via_pi") and session_options.get(
+                "sampling"
+            ):
+                runtime_identities[name]["sampling"] = _thaw_json(session_options["sampling"])
     workflow_method = RoboticsWorkflowMethod(
         workflow,
         session,

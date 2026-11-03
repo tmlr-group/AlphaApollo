@@ -822,6 +822,8 @@ def _public_observation_payload(observation: PublicRobotObservation) -> dict[str
             if (value := getattr(proprioception, name)) is not None
         }
         proprioception_payload["end_effector_frame"] = proprioception.end_effector_frame
+        if proprioception.gripper_closed is not None:
+            proprioception_payload["gripper_closed"] = proprioception.gripper_closed
     return {
         "rgb_views": [
             {
@@ -863,7 +865,7 @@ def _action_attempt_metrics(attempts: list[object]) -> tuple[int, int, int] | No
 def _settling(episode: Mapping[str, Any]) -> bool:
     value = episode.get("settling_steps")
     task = episode.get("task")
-    if isinstance(task, Mapping) and task.get("benchmark") in {"robocasa", "robodojo"}:
+    if isinstance(task, Mapping) and task.get("benchmark") in {"robocasa", "robodojo", "vlabench"}:
         return type(value) is int and value == 0
     return _is_positive_int(value)
 
@@ -884,7 +886,7 @@ def _driver_attempt_metrics(
     ):
         return None
     instruction = task.get("instruction")
-    if task.get("benchmark") in {"robocasa", "robodojo"} and isinstance(reset, Mapping):
+    if task.get("benchmark") in {"robocasa", "robodojo", "vlabench"} and isinstance(reset, Mapping):
         observation = reset.get("observation")
         state = observation.get("state") if isinstance(observation, Mapping) else None
         instruction = state.get("instruction") if isinstance(state, Mapping) else None
@@ -1252,10 +1254,21 @@ def _interactive_terminal_result_is_grounded(
         return isinstance(transition, Mapping) and transition.get("success") is True
     if outcome == "FAILURE" and result.get("terminal_reason") == "policy_horizon_exhausted":
         return _projection_value_matches(result.get("policy_steps"), episode.get("policy_horizon"))
-    if outcome == "FAILURE" and episode.get("task", {}).get("benchmark") == "robodojo":
+    benchmark = episode.get("task", {}).get("benchmark")
+    # Keep historical VLABench evidence readable. The current protocol scores
+    # native last() as success and no longer produces this legacy failure reason.
+    if outcome == "FAILURE" and benchmark in {"robodojo", "vlabench"}:
         transition = actions[-1].get("transition") if actions else None
         return (
             isinstance(transition, Mapping)
+            and (
+                benchmark == "robodojo"
+                or (
+                    result.get("terminal_reason") == "environment_last_without_success"
+                    and transition.get("truncated") is True
+                    and transition.get("terminated") is False
+                )
+            )
             and transition.get("success") is False
             and (transition.get("terminated") is True or transition.get("truncated") is True)
             and transition.get("termination_reason") == result.get("terminal_reason")

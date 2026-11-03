@@ -11,6 +11,7 @@
 #   ./installation.sh --extras test    # just the test suite
 #   ./installation.sh --hf-mirror      # CN hosts: huggingface.co is unreachable
 #   ./installation.sh --skip-verify    # install only, no pytest
+#   ./installation.sh --extras dev-light --verify-fast  # offline inference checks
 #
 # No sudo. Writes nothing outside the repo and the venv it creates.
 
@@ -23,6 +24,7 @@ VENV_DIR="${VENV_DIR:-$REPO_ROOT/.venv}"
 EXTRAS="dev"
 USE_HF_MIRROR=0
 SKIP_VERIFY=0
+VERIFY_FAST=0
 PYTHON_BIN="${PYTHON_BIN:-}"
 
 HF_MIRROR_URL="https://hf-mirror.com"
@@ -38,10 +40,13 @@ while [ $# -gt 0 ]; do
     --python)      PYTHON_BIN="${2:?--python needs a value}"; shift 2 ;;
     --hf-mirror)   USE_HF_MIRROR=1; shift ;;
     --skip-verify) SKIP_VERIFY=1; shift ;;
+    --verify-fast) VERIFY_FAST=1; shift ;;
     -h|--help)     sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *)             die "unknown argument: $1 (try --help)" ;;
   esac
 done
+
+[ "$SKIP_VERIFY$VERIFY_FAST" != 11 ] || die "choose --skip-verify or --verify-fast, not both."
 
 # --------------------------------------------------------------------------
 # 1. Preflight -- refuse early rather than half-install.
@@ -57,7 +62,7 @@ MIN_PY="${MIN_PY:-3.10}"
 if [ -z "$PYTHON_BIN" ]; then
   # Prefer an explicitly-versioned interpreter; bare `python3` on these hosts can
   # be older than the floor.
-  for cand in python3.12 python3.11 python3.10 python3 python; do
+  for cand in python3.13 python3.12 python3.11 python3.10 python3 python; do
     if command -v "$cand" >/dev/null 2>&1; then PYTHON_BIN="$(command -v "$cand")"; break; fi
   done
 fi
@@ -100,24 +105,23 @@ done
 # huggingface.co is unreachable from the CN hosts. Not hardcoded: honoured if
 # already exported, opt-in via --hf-mirror, otherwise left alone.
 if [ -n "${HF_ENDPOINT:-}" ]; then
-  log "HF_ENDPOINT already set to $HF_ENDPOINT; leaving it."
+  log "HF_ENDPOINT already set; leaving it (value not logged)."
 elif [ "$USE_HF_MIRROR" -eq 1 ]; then
   export HF_ENDPOINT="$HF_MIRROR_URL"
   log "HF_ENDPOINT=$HF_ENDPOINT for this run (and appended to the venv activate)."
 fi
 
 # --------------------------------------------------------------------------
-# 3. Virtualenv -- idempotent: reuse a healthy one, replace a broken one.
+# 3. Virtualenv -- reuse a compatible environment; never delete an existing path.
 # --------------------------------------------------------------------------
 
-if [ -x "$VENV_DIR/bin/python" ] && "$VENV_DIR/bin/python" -c 'import sys' 2>/dev/null; then
+if [ -f "$VENV_DIR/pyvenv.cfg" ] && [ -x "$VENV_DIR/bin/python" ] && "$VENV_DIR/bin/python" -c 'import sys; assert sys.prefix != sys.base_prefix' 2>/dev/null; then
+  EXPECTED_PY="$("$PYTHON_BIN" -c 'import platform,sys; print(sys.version_info[:2], platform.machine())')"
+  ACTUAL_PY="$("$VENV_DIR/bin/python" -c 'import platform,sys; print(sys.version_info[:2], platform.machine())')"
+  [ "$EXPECTED_PY" = "$ACTUAL_PY" ] || die "existing venv interpreter differs from --python; choose a fresh --venv path."
   log "reusing existing venv at $VENV_DIR"
 elif [ -e "$VENV_DIR" ]; then
-  # A directory that exists but has no working interpreter is a half-made venv
-  # from an interrupted run. Recreating is safe; repairing is not.
-  warn "$VENV_DIR exists but has no working interpreter; recreating."
-  rm -rf "$VENV_DIR"
-  "$PYTHON_BIN" -m venv "$VENV_DIR"
+  die "$VENV_DIR exists but is not a healthy virtualenv; preserve it and choose a fresh --venv path."
 else
   log "creating venv at $VENV_DIR"
   "$PYTHON_BIN" -m venv "$VENV_DIR"
@@ -128,21 +132,21 @@ VPY="$VENV_DIR/bin/python"
 
 # Always call pip as `python -m pip`: the console script bakes in an absolute
 # shebang and breaks if the venv is ever moved.
-PIP="$VPY -m pip"
+PIP=("$VPY" -m pip)
 
 log "upgrading pip/setuptools/wheel"
-$PIP install --quiet --upgrade pip setuptools wheel
+"${PIP[@]}" install --quiet --upgrade pip setuptools wheel
 
 # --------------------------------------------------------------------------
 # 4. Install the project.
 # --------------------------------------------------------------------------
 
 log "installing -e .[$EXTRAS] (dependency list comes from pyproject.toml)"
-$PIP install -e ".[$EXTRAS]"
+"${PIP[@]}" install -e ".[$EXTRAS]"
 
 if [ "$NEED_SOCKS" -eq 1 ]; then
   log "installing httpx[socks] for the inherited SOCKS proxy"
-  $PIP install "httpx[socks]"
+  "${PIP[@]}" install "httpx[socks]"
 fi
 
 # Persist the mirror into the venv so `source .venv/bin/activate` carries it.
@@ -175,14 +179,14 @@ fi
 
 log "checking the antlr4/Hydra resolution"
 
-if $PIP show latex2sympy2 >/dev/null 2>&1; then
+if "${PIP[@]}" show latex2sympy2 >/dev/null 2>&1; then
   die "latex2sympy2 is installed. It pins antlr4-python3-runtime==4.7.2 and breaks
         every Hydra compose with 'ANTLR runtime and generated code versions disagree'.
         This project deliberately does not use it -- see the module docstring in
         alphaapollo/common/grader/math/symbolic.py. Uninstall it."
 fi
 
-ANTLR_VER="$($VPY - <<'PY'
+ANTLR_VER="$("$VPY" - <<'PY'
 try:
     from importlib.metadata import version
     print(version("antlr4-python3-runtime"))
@@ -200,7 +204,7 @@ esac
 # Functional canary, not just a version string: OmegaConf resolves
 # interpolations through the antlr4-generated parser, which is the exact code
 # path that raises on a runtime/codegen version mismatch.
-$VPY - <<'PY' || die "OmegaConf interpolation failed -- this is the antlr4 version mismatch in action."
+"$VPY" - <<'PY' || die "OmegaConf interpolation failed -- this is the antlr4 version mismatch in action."
 from omegaconf import OmegaConf
 cfg = OmegaConf.create({"a": 1, "b": "${a}"})
 assert cfg.b == 1, cfg.b
@@ -213,6 +217,8 @@ PY
 
 if [ "$SKIP_VERIFY" -eq 1 ]; then
   log "--skip-verify given; stopping before the test suite."
+elif [ "$VERIFY_FAST" -eq 1 ]; then
+  "$VPY" scripts/check_dev.py
 else
   # Verify the way a user runs it -- with the venv activated. The workspace
   # tools shell out to a bare `python`, which on hosts that ship only
@@ -222,9 +228,9 @@ else
   export PATH="$VENV_DIR/bin:$PATH"
   export VIRTUAL_ENV="$VENV_DIR"
   log "importing the package and the workflow entry point"
-  $VPY -c 'import alphaapollo, alphaapollo.workflows.main as m; print("alphaapollo", alphaapollo.__version__ if hasattr(alphaapollo,"__version__") else "(no __version__)", "workflow entry:", m.__name__)'
+  "$VPY" -c 'import alphaapollo, alphaapollo.workflows.main as m; print("alphaapollo", alphaapollo.__version__ if hasattr(alphaapollo,"__version__") else "(no __version__)", "workflow entry:", m.__name__)'
 
-  if $VPY -c 'import pytest' 2>/dev/null; then
+  if "$VPY" -c 'import pytest' 2>/dev/null; then
     log "running the test suite"
     # Not `set -e`-fatal on its own line: report the count, then exit non-zero
     # so a red suite cannot be mistaken for a good install.
@@ -245,7 +251,8 @@ cat <<EOF
 $(log "done")
 
   activate:  source ${VENV_DIR#$REPO_ROOT/}/bin/activate
-  tests:     pytest -q
+  fast:      python scripts/check_dev.py  (requires dev-light)
+  full CPU:  see INSTALL.md for the separate dependencies and test command
   workflow:  python -m alphaapollo.workflows.main --config <your.yaml>
 
   CN hosts: huggingface.co is unreachable. Re-run with --hf-mirror, or export

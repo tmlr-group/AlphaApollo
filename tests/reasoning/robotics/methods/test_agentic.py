@@ -1111,3 +1111,13 @@ def test_geometry_tools_execute_through_the_shared_agent_episode():
     assert generation.calls == 4
     assert outcome.termination_reason == "max_turns"
     assert interaction.policy_steps == 1
+
+
+@pytest.mark.parametrize("trajectory", [None, {}, {"turns": None}, {"turns": [None]}])
+def test_failure_without_a_readable_trajectory_keeps_its_original_evidence(trajectory):
+    from alphaapollo.reasoning.robotics.methods.agentic import AgenticRunFailure
+
+    failure = AgenticRunFailure("original failure", evidence={"trajectory": trajectory})
+    assert str(failure) == "original failure"
+    assert failure.evidence["trajectory"] == trajectory
+    assert dict(failure.usage) == {}

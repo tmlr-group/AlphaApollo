@@ -39,6 +39,7 @@ __all__ = [
     "BRIDGE_MODULE",
     "BRIDGE_SERVER_NAME",
     "alphaapollo_bridge",
+    "bridge_tool_catalog",
     "claude_mcp_config",
     "codex_approval_overrides",
     "codex_config_overrides",
@@ -63,18 +64,26 @@ _STDIO_KEYS = frozenset({"command", "args", "env"})
 _HTTP_KEYS = frozenset({"url", "headers"})
 
 
-def resolve_bridge_tool_specs(tool_ids: Sequence[str], *, include_bio: bool = False):
-    """One catalog for preflight and MCP discovery; importing it needs no MCP SDK."""
+def bridge_tool_catalog(*, include_bio: bool = False):
+    """Build the catalog shared by preflight and MCP discovery without the SDK."""
     from alphaapollo.common.execution.tools.base import list_tool_specs
     from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
     from alphaapollo.common.execution.tools.registry import ToolCatalog
+    from alphaapollo.common.execution.tools.web import WEB_TOOL_SPECS
 
     bio_specs = ()
     if include_bio:
         from alphaapollo.common.execution.tools.bio import BIO_TOOL_SPECS
 
         bio_specs = BIO_TOOL_SPECS
-    catalog = ToolCatalog((*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS, *bio_specs))
+    return ToolCatalog(
+        (*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS, *WEB_TOOL_SPECS, *bio_specs)
+    )
+
+
+def resolve_bridge_tool_specs(tool_ids: Sequence[str], *, include_bio: bool = False):
+    """Resolve model-visible external grants before acquiring runtime resources."""
+    catalog = bridge_tool_catalog(include_bio=include_bio)
     selected = tuple(catalog.get(tool_id) for tool_id in tool_ids)
     if any(not spec.model_visible for spec in selected):
         raise KeyError("external grants must be model-visible tools")
@@ -89,6 +98,7 @@ def alphaapollo_bridge(
     environment_socket: str | None = None,
     tool_socket: str | None = None,
     tool_result_feedback: str = "guided",
+    max_observation_stream_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Return the stdio server declaration for AlphaApollo's own tool bridge.
 
@@ -99,6 +109,18 @@ def alphaapollo_bridge(
 
     if isinstance(tool_ids, (str, bytes)) or not tool_ids:
         raise ValueError("tool_ids must be a non-empty sequence of tool ids")
+    if max_observation_stream_bytes is not None and (
+        isinstance(max_observation_stream_bytes, bool)
+        or not isinstance(max_observation_stream_bytes, int)
+        or max_observation_stream_bytes <= 0
+    ):
+        raise ValueError("max_observation_stream_bytes must be a positive integer")
+    if max_observation_stream_bytes is not None and (
+        environment_socket is not None or tool_socket is not None
+    ):
+        raise ValueError(
+            "Runtime-owned projection limits cannot also be declared on the MCP bridge"
+        )
     if tool_socket is not None:
         if not isinstance(tool_socket, str) or not tool_socket.strip():
             raise ValueError("tool_socket must be a non-empty string when provided")
@@ -123,6 +145,8 @@ def alphaapollo_bridge(
         args.extend(("--timeout-s", str(float(timeout_s))))
     if max_tool_calls is not None:
         args.extend(("--max-tool-calls", str(int(max_tool_calls))))
+    if max_observation_stream_bytes is not None:
+        args.extend(("--max-observation-stream-bytes", str(max_observation_stream_bytes)))
     if environment_socket is not None:
         if not isinstance(environment_socket, str) or not environment_socket.strip():
             raise ValueError("environment_socket must be a non-empty string when provided")

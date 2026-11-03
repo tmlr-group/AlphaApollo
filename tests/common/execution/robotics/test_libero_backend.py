@@ -511,6 +511,44 @@ def test_close_from_the_simulator_owner_thread_does_not_deadlock(tmp_path):
     assert environment.closed is True
 
 
+def test_owner_close_releases_environment_when_recorder_finish_raises(tmp_path):
+    environment = _Env()
+    backend = _backend(environment, tmp_path / "artifacts")
+    backend.reset(_task(), _context(0))
+
+    def fail(**kwargs):
+        raise OSError("recorder finish failed")
+
+    backend._recorder = SimpleNamespace(finish=fail)
+    with backend._lock:
+        with pytest.raises(OSError, match="recorder finish failed"):
+            backend._executor.submit(backend.close).result(timeout=10)
+    assert environment.closed
+    assert backend._benchmark is None
+    backend.close()
+
+
+@pytest.mark.parametrize("owner_callback", [False, True])
+def test_recorder_close_callback_can_reenter_close(tmp_path, owner_callback):
+    environment = _Env()
+    backend = _backend(environment, tmp_path / "artifacts")
+    backend.reset(_task(), _context(0))
+    calls = []
+
+    def finish(**kwargs):
+        calls.append(kwargs)
+        backend.close()
+
+    backend._recorder = SimpleNamespace(finish=finish)
+    if owner_callback:
+        with backend._lock:
+            backend._executor.submit(backend.close).result(timeout=10)
+    else:
+        backend.close()
+    assert len(calls) == 1
+    assert environment.closed
+
+
 def test_reset_recording_failure_closes_the_environment(tmp_path):
     class _BrokenSink:
         def append(self, _frame):

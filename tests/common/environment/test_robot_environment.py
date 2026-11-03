@@ -100,7 +100,7 @@ def test_observation_tools_reach_continuation_without_acting(tool_id, arguments)
             tuple(
                 spec
                 for spec in ROBOTICS_TOOL_SPECS
-                if spec.tool_id not in {"control_arm", "control_body"}
+                if spec.tool_id not in {"control_arm", "control_body", "navigate_to"}
             )
         ),
         load_artifact=lambda _: _png_bytes(),
@@ -190,7 +190,7 @@ def test_segment_overlay_reaches_agent_then_next_turn_returns_to_raw_rgb(instanc
             tuple(
                 spec
                 for spec in ROBOTICS_TOOL_SPECS
-                if spec.tool_id not in {"control_arm", "control_body"}
+                if spec.tool_id not in {"control_arm", "control_body", "navigate_to"}
             )
         ),
         load_artifact=load,
@@ -247,7 +247,7 @@ def test_history_captures_action_boundaries_and_replays_old_camera():
             tuple(
                 spec
                 for spec in ROBOTICS_TOOL_SPECS
-                if spec.tool_id not in {"control_arm", "control_body"}
+                if spec.tool_id not in {"control_arm", "control_body", "navigate_to"}
             )
         ),
         load_artifact=load,
@@ -300,7 +300,7 @@ def test_observation_request_survives_expired_current_frame(tool_id, observation
             tuple(
                 spec
                 for spec in ROBOTICS_TOOL_SPECS
-                if spec.tool_id not in {"control_arm", "control_body"}
+                if spec.tool_id not in {"control_arm", "control_body", "navigate_to"}
             )
         ),
         load_artifact=load,
@@ -1667,7 +1667,9 @@ def test_malformed_prose_finish_and_local_handlers_have_distinct_evidence():
     env = _environment(
         catalog=ToolCatalog(
             tuple(
-                s for s in ROBOTICS_TOOL_SPECS if s.tool_id not in {"control_arm", "control_body"}
+                s
+                for s in ROBOTICS_TOOL_SPECS
+                if s.tool_id not in {"control_arm", "control_body", "navigate_to"}
             )
         )
     )

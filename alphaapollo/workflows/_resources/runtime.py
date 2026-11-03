@@ -323,6 +323,30 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> _Resolved
     if not isinstance(provider_options, Mapping):
         raise ConfigError(f"{where}.options.sampling.provider_options must be a mapping")
     backend = _validate_backend_options(options["backend"], where=f"{where}.options.backend")
+    profile = backend.options.get("local_profile")
+    if profile is not None:
+        from types import SimpleNamespace
+
+        from alphaapollo.common.generation.local import bounded, validate_request
+
+        try:
+            if provider_options or tool_choice is not None:
+                raise ValueError(
+                    "local profile supports declared sampling fields only; "
+                    "remove provider_options/tool_choice"
+                )
+            bounded(max_turns, profile["limits"]["turns"], "max_turns")
+            validate_request(
+                profile, options["model"], SimpleNamespace(max_tokens=max_tokens), provider_options
+            )
+            if options.get("tools") and profile.get("mode") not in {
+                "read_only_tools",
+                "scoped_tools",
+                "approved_python",
+            }:
+                raise ValueError("local profile does not support tools")
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
     options.update(max_turns=max_turns, image_history_messages=image_history_messages)
     options["sampling"] = {
         "temperature": temperature,
@@ -355,6 +379,7 @@ def _validate_external_runtime_resource(
             "tools",
             "reuse_session",
             "tool_result_feedback",
+            "max_observation_stream_bytes",
             "environment_mode",
         },
         required={"agent", "model"},
@@ -376,6 +401,11 @@ def _validate_external_runtime_resource(
             f"{where} final_response_with_tools currently supports {_MATH_TOOL_AGENTS}"
         )
     _positive_int(options.get("concurrency", 1), f"{where}.options.concurrency")
+    if "max_observation_stream_bytes" in options:
+        _positive_int(
+            options["max_observation_stream_bytes"],
+            f"{where}.options.max_observation_stream_bytes",
+        )
     workspace_root = options.get("workspace_root")
     if workspace_root is not None:
         _non_empty_string(workspace_root, f"{where}.options.workspace_root")
@@ -490,6 +520,20 @@ def _external_session_options(
         )
     tool_result_feedback = options.get("tool_result_feedback", "guided")
     mode = options.get("environment_mode", "tool_loop")
+    if "max_observation_stream_bytes" in options:
+        _positive_int(
+            options["max_observation_stream_bytes"],
+            f"{where}.options.max_observation_stream_bytes",
+        )
+        if environment_backed or mode == "final_response_with_tools":
+            raise ConfigError(
+                f"{where}.options.max_observation_stream_bytes requires a direct MCP bridge; "
+                "Runtime-owned projections must configure their owning Environment or tool socket"
+            )
+        if not tool_ids:
+            raise ConfigError(
+                f"{where}.options.max_observation_stream_bytes requires AlphaApollo tool grants"
+            )
     if options.get("reuse_session", False):
         if options["agent"] != "codex":
             raise ConfigError(
@@ -507,17 +551,24 @@ def _external_session_options(
                 f"{where} final_response mode keeps native tools; AlphaApollo tools are unsupported"
             )
         if mode == "final_response_with_tools":
-            from alphaapollo.common.execution.tools.base import PUBLIC_TOOL_IDS
-            from alphaapollo.common.execution.tools.math import MATH_TOOL_IDS
+            from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+                resolve_bridge_tool_specs,
+            )
 
             if agent not in _MATH_TOOL_AGENTS:
                 raise ConfigError(
                     f"{where} final_response_with_tools currently supports {_MATH_TOOL_AGENTS}"
                 )
-            if not tool_ids or set(tool_ids) - set((*PUBLIC_TOOL_IDS, *MATH_TOOL_IDS)):
+            if not tool_ids:
                 raise ConfigError(
                     f"{where} final_response_with_tools requires explicit public Apollo tools"
                 )
+            try:
+                resolve_bridge_tool_specs(tool_ids)
+            except KeyError as exc:
+                raise ConfigError(
+                    f"{where} final_response_with_tools requires explicit public Apollo tools"
+                ) from exc
         if session.get("extra_args"):
             raise ConfigError(
                 f"{where} final_response mode does not support session.extra_args; "
@@ -675,6 +726,7 @@ def _external_session_options(
         )
     else:
         from alphaapollo.common.execution.tools.math import math_bridge_limits
+        from alphaapollo.common.execution.tools.web import web_environment
 
         timeout_s, max_tool_calls = math_bridge_limits(tool_ids)
         bridge = alphaapollo_bridge(
@@ -682,11 +734,16 @@ def _external_session_options(
             timeout_s=timeout_s,
             max_tool_calls=max_tool_calls,
             tool_result_feedback=tool_result_feedback,
+            max_observation_stream_bytes=options.get("max_observation_stream_bytes"),
         )
         bridge["env"] = _merge_bridge_environment(
             bridge["env"],
             _math_bridge_environment(tool_ids),
         )
+        try:
+            bridge["env"] = _merge_bridge_environment(bridge["env"], web_environment(tool_ids))
+        except ValueError as exc:
+            raise ConfigError(f"{where} web tools: {exc}") from exc
         declared[BRIDGE_SERVER_NAME] = bridge
     if options["agent"] == "codex" or (
         options["agent"] == "claude_code" and mode == "final_response_with_tools"
@@ -820,6 +877,8 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
             "return_token_ids",
             "context_limit",
             "max_concurrency",
+            "local_profile",
+            "stream",
         },
         required={"base_url"},
         where=f"{where}.options",
@@ -843,6 +902,11 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
     return_token_ids = options.get("return_token_ids", False)
     if not isinstance(return_token_ids, bool):
         raise ConfigError(f"{where}.options.return_token_ids must be a bool")
+    stream = options.get("stream", False)
+    if type(stream) is not bool or (stream and (return_token_ids or max_retries != 0)):
+        raise ConfigError(
+            "stream must be boolean and requires return_token_ids=false, max_retries=0"
+        )
     max_concurrency = options.get("max_concurrency", 1)
     if (
         isinstance(max_concurrency, bool)
@@ -864,6 +928,13 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
         return_token_ids=return_token_ids,
         max_concurrency=max_concurrency,
     )
+    if "local_profile" in options:
+        from alphaapollo.common.generation.local import validate_transport
+
+        try:
+            validate_transport(options["local_profile"], options)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
     return ResourceConfig(backend_type, options)
 
 
@@ -967,6 +1038,8 @@ def _build_runtime(
     environment_factory: Any,
     verifier_formats: Mapping[str, str],
     tools: Sequence[Mapping[str, Any]],
+    event_observer=None,
+    execution_control=None,
 ) -> tuple[object, object | None]:
     options = _thaw_json(resolved.options)
     if resolved.resource.type == "external":
@@ -978,7 +1051,12 @@ def _build_runtime(
             None,
         )
     assert resolved.backend is not None
-    backend = _build_backend(resolved.backend, verifier_formats=verifier_formats)
+    backend = _build_backend(
+        resolved.backend,
+        verifier_formats=verifier_formats,
+        **({"event_observer": event_observer} if event_observer else {}),
+        **({"execution_control": execution_control} if execution_control else {}),
+    )
     sampling = options["sampling"]
     try:
         runtime = AlphaApolloAgentRuntime(
@@ -994,6 +1072,8 @@ def _build_runtime(
             tool_choice=sampling["tool_choice"],
             provider_options=sampling["provider_options"],
             image_history_messages=options["image_history_messages"],
+            **({"event_observer": event_observer} if event_observer else {}),
+            **({"execution_control": execution_control} if execution_control else {}),
         )
     except BaseException:
         lifecycle_resources._shutdown_resources((backend,))
@@ -1033,7 +1113,13 @@ def _build_external_runtime(
     )
 
 
-def _build_backend(value: object, *, verifier_formats: Mapping[str, str]) -> object:
+def _build_backend(
+    value: object,
+    *,
+    verifier_formats: Mapping[str, str],
+    event_observer=None,
+    execution_control=None,
+) -> object:
     spec = (
         value
         if isinstance(value, ResourceConfig)
@@ -1073,6 +1159,10 @@ def _build_backend(value: object, *, verifier_formats: Mapping[str, str]) -> obj
                 else {}
             ),
             max_concurrency=options["max_concurrency"],
+            **({"local_profile": options["local_profile"]} if "local_profile" in options else {}),
+            **({"stream": options["stream"]} if "stream" in options else {}),
+            **({"event_observer": event_observer} if event_observer else {}),
+            **({"execution_control": execution_control} if execution_control else {}),
         )
     )
 

@@ -37,6 +37,7 @@ from alphaapollo.reasoning.robotics.methods._agentic.outcome import (
     AgenticRunFailure,
     AgenticRunOutcome,
     _positive_int,
+    agent_usage,
 )
 from alphaapollo.reasoning.robotics.methods._agentic.vla_provider import (
     AgenticVLAProvider,
@@ -562,14 +563,7 @@ class AgentEpisode:
         turns = getattr(result, "turns", None)
         if not isinstance(turns, tuple):
             raise RuntimeError("Agent runtime returned an invalid trajectory result")
-        usage: dict[str, int] = {"agent_turns": len(turns)}
-        for turn in turns:
-            raw_usage = getattr(turn.generation_response, "usage", {})
-            if not isinstance(raw_usage, Mapping):
-                continue
-            for key, value in raw_usage.items():
-                if isinstance(key, str) and isinstance(value, int) and not isinstance(value, bool):
-                    usage[key] = usage.get(key, 0) + max(0, value)
+        usage = agent_usage(getattr(turn.generation_response, "usage", {}) for turn in turns)
         evidence = self.completed_evidence()
         fatal = interaction.fatal_error
         if fatal is not None:

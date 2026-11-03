@@ -1187,7 +1187,11 @@ def test_set_gripper_holds_the_command_and_reports_state() -> None:
 def test_move_to_servos_to_the_target_within_tolerance() -> None:
     handlers, backend = _servo_handlers()
     response = _invoke(
-        handlers, "move_to", {"x": 0.12, "y": -0.08, "z": 0.9}, call_id="move-1", timeout_s=5
+        handlers,
+        "move_to",
+        {"x": 0.12, "y": -0.08, "z": 0.9, "hold_gripper_closed": False},
+        call_id="move-1",
+        timeout_s=5,
     )
     payload = json.loads(response.stdout)
 
@@ -1203,7 +1207,7 @@ def test_move_to_respects_the_step_budget() -> None:
     response = _invoke(
         handlers,
         "move_to",
-        {"x": 2.0, "y": 0.0, "z": 0.8, "max_steps": 3},
+        {"x": 2.0, "y": 0.0, "z": 0.8, "max_steps": 3, "hold_gripper_closed": False},
         call_id="move-2",
         timeout_s=5,
     )
@@ -1215,7 +1219,13 @@ def test_move_to_respects_the_step_budget() -> None:
 
 def test_retreat_lifts_straight_up() -> None:
     handlers, backend = _servo_handlers()
-    response = _invoke(handlers, "retreat", {"distance_m": 0.15}, call_id="ret-1", timeout_s=5)
+    response = _invoke(
+        handlers,
+        "retreat",
+        {"distance_m": 0.15, "hold_gripper_closed": False},
+        call_id="ret-1",
+        timeout_s=5,
+    )
     payload = json.loads(response.stdout)
 
     assert payload["reached"] is True
@@ -1226,7 +1236,11 @@ def test_retreat_lifts_straight_up() -> None:
 def test_rotate_wrist_converges_on_relative_yaw() -> None:
     handlers, backend = _servo_handlers()
     response = _invoke(
-        handlers, "rotate_wrist", {"delta_yaw_rad": 0.6}, call_id="rot-1", timeout_s=5
+        handlers,
+        "rotate_wrist",
+        {"delta_yaw_rad": 0.6, "hold_gripper_closed": False},
+        call_id="rot-1",
+        timeout_s=5,
     )
     payload = json.loads(response.stdout)
 
@@ -1733,7 +1747,7 @@ def test_environment_step_allowance_clamps_vla_end_to_end() -> None:
             tuple(
                 spec
                 for spec in ROBOTICS_TOOL_SPECS
-                if spec.tool_id not in {"control_arm", "control_body"}
+                if spec.tool_id not in {"control_arm", "control_body", "navigate_to"}
             )
         ),
         max_episode_steps=1,
@@ -1804,6 +1818,7 @@ def test_primitive_stops_at_the_tool_deadline_instead_of_spending_its_step_budge
     assert response.exit_code == 0
     assert payload["reached"] is False
     assert 0 < payload["simulator_steps_executed"] < 40
+    assert payload["stop_reason"] == "timeout"
     assert len(backend.calls) == payload["simulator_steps_executed"]
 
 
@@ -1813,7 +1828,7 @@ def test_servo_primitive_also_honours_the_tool_deadline() -> None:
     response = _invoke(
         handlers,
         "move_to",
-        {"x": 0.9, "y": 0.9, "z": 0.9, "max_steps": 60},
+        {"x": 0.9, "y": 0.9, "z": 0.9, "max_steps": 60, "hold_gripper_closed": False},
         call_id="move-timeout",
         timeout_s=0.05,
     )
@@ -1822,6 +1837,7 @@ def test_servo_primitive_also_honours_the_tool_deadline() -> None:
     assert response.exit_code == 0
     assert payload["reached"] is False
     assert 0 < payload["simulator_steps_executed"] < 60
+    assert payload["stop_reason"] == "timeout"
     assert len(backend.calls) == payload["simulator_steps_executed"]
 
 
@@ -1912,3 +1928,17 @@ def test_mcp_perception_never_demands_the_stamp_for_identity_frames() -> None:
     )
 
     assert result.items[0]["label"] == "cup"
+
+
+def test_vla_grip_handoff_rejects_unknown_layout_before_inference():
+    handlers, provider, _, backend = _handlers()
+    response = _invoke(
+        handlers,
+        "vla_act",
+        {"instruction": "lift the cup", "stop_on_gripper_change": "open_to_closed"},
+        call_id="unsupported-grip",
+    )
+    assert response.exit_code != 0
+    assert "declared single gripper" in json.loads(response.stdout)["error"]
+    assert json.loads(response.stdout)["simulator_steps_executed"] == 0
+    assert not provider.requests and not backend.calls

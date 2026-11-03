@@ -18,16 +18,13 @@ The GPU process starts through AlphaApollo's ``serve_openpi_server.sh``
 launcher from #321. Its wrapper binds OpenPI commit
 ``15a9616a00943ada6c20a0f158e3adb39df2ccac``, uses the official policy loader
 and WebSocket server, and adds the provenance envelope validated below. This
-module speaks only the official WebSocket client protocol from the lightweight
-``openpi_client`` package, so the AlphaApollo process never imports the OpenPI
-JAX runtime.
+module uses the official MessagePack codec and WebSocket message protocol,
+so the AlphaApollo process never imports the OpenPI JAX runtime.
 
-The pinned ``WebsocketClientPolicy`` leaves three lifecycle gaps this class
-closes. Its constructor waits for the server forever, so startup gets a
-reachability deadline. It exposes no ``close()``, so cleanup is explicit and
-idempotent here. And ``infer`` accepts no timeout, so each delegated call
-runs on a daemon thread with a deadline; a call that misses it is abandoned,
-never retried, and the connection is marked unusable.
+Startup gets a reachability and handshake deadline, and cleanup is explicit
+and idempotent. Each inference runs on a daemon thread with a deadline; a call
+that misses it is abandoned, never retried, and the connection is marked
+unusable. The transport disables heartbeat expiry during cold JAX compilation.
 
 AlphaApollo's pinned server wrapper adds a versioned ``alphaapollo`` envelope
 to the official metadata frame. Construction validates that envelope before
@@ -49,6 +46,8 @@ from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from contextvars import copy_context
 from typing import Any, TypeVar
+
+from alphaapollo.common.generation.vla.openpi_connection import OpenPIConnection
 
 __all__ = ["OpenPIClientPolicy"]
 
@@ -237,10 +236,8 @@ def _call_with_deadline(
 
 
 def _close_client(client: Any) -> None:
-    """Close a client's underlying socket; the pinned client has no ``close()``."""
-    connection = getattr(client, "_ws", None)  # noqa: SLF001 — no public accessor at this pin
-    if connection is not None:
-        connection.close()
+    """Close the transport through its explicit lifecycle contract."""
+    client.close()
 
 
 def _positive_finite_timeout(value: Any, *, name: str) -> float:
@@ -296,10 +293,6 @@ class OpenPIClientPolicy:
         expected_identity = _validate_expected_identity(
             expected, accepted_source_revisions=accepted_source_revisions
         )
-        # openpi_client stays an optional dependency; importing
-        # it lazily keeps module import working without it installed.
-        from openpi_client import websocket_client_policy
-
         self._infer_timeout_s = infer_timeout_s
         self._closed = False
         self._client = None
@@ -339,8 +332,8 @@ class OpenPIClientPolicy:
         late_clients: list[Any] = []
 
         def construct() -> Any:
-            client = websocket_client_policy.WebsocketClientPolicy(
-                host=host, port=port, api_key=api_key
+            client = OpenPIConnection(
+                host=host, port=port, api_key=api_key, startup_timeout_s=handshake_budget
             )
             late_clients.append(client)
             if gave_up.is_set():
@@ -394,8 +387,9 @@ class OpenPIClientPolicy:
         return {
             "expected": dict(self._expected),
             "server_reported": dict(self._server_metadata),
-            "endpoint": client._uri,  # noqa: SLF001 — no public accessor at this pin
-            "client": "openpi_client.websocket_client_policy.WebsocketClientPolicy",
+            "endpoint": client.endpoint,
+            "client": "alphaapollo.common.generation.vla.openpi_connection.OpenPIConnection",
+            "wire_protocol": "openpi_client.websocket_client_policy.WebsocketClientPolicy",
         }
 
     def infer(self, inputs: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -416,12 +410,7 @@ class OpenPIClientPolicy:
             raise
 
     def close(self) -> None:
-        """Close the underlying connection. Idempotent.
-
-        The pinned ``WebsocketClientPolicy`` has no ``close()``; the socket
-        it holds is the only cleanup handle. Replace this when a newer pin
-        exposes a public one.
-        """
+        """Close the underlying connection. Idempotent."""
         if self._closed:
             return
         self._closed = True
