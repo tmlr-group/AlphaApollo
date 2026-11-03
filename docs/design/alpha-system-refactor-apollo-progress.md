@@ -189,3 +189,27 @@ those attempts remain in the evidence directory and are not passing checks.
 The macOS project-file permission interruption was resolved before this run.
 These cooperative deadlines cannot interrupt an already blocked filesystem
 operation or certify that a remote server stopped its computation.
+
+## Core environment contract consumers
+
+Artifact records, generic robot schemas/protocols, image orientation, geometry
+and initial-state reading now resolve to the exact Core module objects. Source
+discovery delegates to Core while keeping Apollo's historical `third_party`
+fallback and legacy environment variable. The standard-library container
+bootstrap still carries its unchanged version metadata snapshot until that CLI
+moves; a consumer check requires equality with the canonical Core manifest.
+
+STATE model/runtime binding classes and inference receipts use Core identities.
+The receipt compatibility wrapper retains Apollo's historical seed/checkpoint
+defaults, while the shared provider requires explicit policy inputs. Public
+mapping classes and loading resolve lazily to Diana; generic STATE and robot
+imports do not require Diana or Hebe. Bio's public facade is lazy to preserve
+that optional dependency boundary.
+
+The affected consumer suite passed 1,164 tests with 28 explicit simulator,
+licensed-data or live-model skips in 9.93 seconds. Evidence label:
+`p6-environment-contracts313-verified`. Earlier failures exposed the Bio eager
+import and stdlib bootstrap coupling; both were repaired without weakening
+their acceptance tests. The existing JSON schema snapshot gate remains part
+of final candidate validation and passed on this cut, together with lint,
+format and diff checks (`p6-environment-static313-verified`).
