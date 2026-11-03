@@ -39,11 +39,9 @@ it is grading input, not model input.
 
 from __future__ import annotations
 
-import argparse
 import json
-import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from shutil import which
 from typing import Any
@@ -113,38 +111,38 @@ BRIDGED_SESSIONS: dict[str, dict[str, Any]] = {
 }
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    arguments = _parse_arguments(argv)
-    selected = [name.strip() for name in arguments.agents.split(",") if name.strip()]
+class UnknownAgentError(ValueError):
+    """A comparison requested an agent outside the declared runtime registry."""
+
+
+def run_comparison(
+    selected: Sequence[str],
+    *,
+    timeout_s: float = 300.0,
+    out: Path | None = None,
+    bridged: bool = False,
+    progress: Callable[[str], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Run the declared comparison, retaining runtime cleanup and result ownership."""
     unknown = [name for name in selected if name not in AGENTS]
     if unknown:
-        print(f"unknown agents: {unknown}; available: {sorted(AGENTS)}", file=sys.stderr)
-        return 2
-
+        raise UnknownAgentError(f"unknown agents: {unknown}; available: {sorted(AGENTS)}")
     task = AgentTask(
         task_id="aime2024-60-external-smoke",
         system=SYSTEM_PROMPT,
         prompt=PROBLEM,
     )
+    return [
+        _run_agent(name, task, timeout_s=timeout_s, out=out, bridged=bridged, progress=progress)
+        for name in selected
+    ]
 
-    rows: list[dict[str, Any]] = []
-    for name in selected:
-        rows.append(
-            _run_agent(
-                name,
-                task,
-                timeout_s=arguments.timeout,
-                out=arguments.out,
-                bridged=arguments.bridged,
-            )
-        )
 
-    _print_table(rows)
-    failures = [row for row in rows if row["status"] != "ok"]
-    if failures:
-        print(f"\n{len(failures)} of {len(rows)} agent(s) did not produce a usable result.")
-        return 1
-    return 0
+def main(argv: Sequence[str] | None = None) -> int:
+    """Forward the legacy command to its Core application owner."""
+    from alphacore_cli.external_smoke import main as command
+
+    return command(argv)
 
 
 def _run_agent(
@@ -154,11 +152,13 @@ def _run_agent(
     timeout_s: float,
     out: Path | None,
     bridged: bool = False,
+    progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     spec = AGENTS[name]
     binary = spec["binary"]
     if which(binary) is None:
-        print(f"[{name}] skipped: {binary!r} is not on PATH")
+        if progress is not None:
+            progress(f"[{name}] skipped: {binary!r} is not on PATH")
         return {"agent": name, "status": "missing_cli"}
 
     options = {**spec["session"], "timeout_s": timeout_s}
@@ -170,12 +170,14 @@ def _run_agent(
     runtime = ExternalAgentRuntime(
         session_factory(name, options), agent=name, model=str(options.get("model", "default"))
     )
-    print(f"[{name}] running (timeout {timeout_s:.0f}s) ...")
+    if progress is not None:
+        progress(f"[{name}] running (timeout {timeout_s:.0f}s) ...")
     started = time.monotonic()
     try:
         result = runtime.run(task)
     except Exception as exc:  # noqa: BLE001 - one agent must not abort the comparison
-        print(f"[{name}] failed: {type(exc).__name__}: {exc}")
+        if progress is not None:
+            progress(f"[{name}] failed: {type(exc).__name__}: {exc}")
         return {"agent": name, "status": "error", "detail": f"{type(exc).__name__}: {exc}"}
     finally:
         runtime.terminate()
@@ -185,7 +187,8 @@ def _run_agent(
         destination = out / f"{name}.json"
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(_summary(result), indent=2, default=str))
-        print(f"[{name}] trajectory summary written to {destination}")
+        if progress is not None:
+            progress(f"[{name}] trajectory summary written to {destination}")
 
     calls = [call for turn in result.turns for call in turn.generation_response.tool_calls]
     return {
@@ -231,56 +234,6 @@ def _summary(result: AgentResult) -> dict[str, Any]:
 def _final_line(text: str) -> str:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     return lines[-1][:60] if lines else ""
-
-
-def _print_table(rows: Sequence[dict[str, Any]]) -> None:
-    print()
-    header = (
-        f"{'agent':<14}{'status':<15}{'turns':>6}{'tools':>7}{'correct':>9}{'sec':>7}  "
-        f"{'via':<26}final line"
-    )
-    print(header)
-    print("-" * len(header))
-    for row in rows:
-        if row["status"] in {"missing_cli", "error"}:
-            print(
-                f"{row['agent']:<14}{row['status']:<15}{'-':>6}{'-':>7}{'-':>9}{'-':>7}  "
-                f"{'-':<26}{row.get('detail', '')[:60]}"
-            )
-            continue
-        print(
-            f"{row['agent']:<14}{row['status']:<15}{row['turns']:>6}{row['tool_calls']:>7}"
-            f"{str(row['correct']):>9}{row['seconds']:>7}  {row['via'][:24]:<26}{row['final_line']}"
-        )
-    print()
-    print(f"expected answer: {EXPECTED_ANSWER} (compared after the run, never shown to an agent)")
-    trainable = [row["agent"] for row in rows if row.get("trainable")]
-    if trainable:
-        print(f"WARNING: {trainable} reported trainable turns; external text must never be.")
-    else:
-        print("all external turns are correctly marked non-trainable")
-
-
-def _parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        prog="python -m alphaapollo.reasoning.runtime.external.smoke",
-        description="Run one task through several external coding agents and compare them.",
-    )
-    parser.add_argument(
-        "--agents",
-        default="claude_code,codex",
-        help=f"comma-separated agents to run; available: {','.join(sorted(AGENTS))}",
-    )
-    parser.add_argument("--timeout", type=float, default=300.0, help="per-agent timeout in seconds")
-    parser.add_argument(
-        "--bridged",
-        action="store_true",
-        help="give each agent AlphaApollo's tools over MCP instead of its own",
-    )
-    parser.add_argument(
-        "--out", type=Path, default=None, help="directory for per-agent trajectory summaries"
-    )
-    return parser.parse_args(argv)
 
 
 if __name__ == "__main__":

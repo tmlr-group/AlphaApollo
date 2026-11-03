@@ -22,8 +22,11 @@ from alphaapollo.workflows._robotics.config import (
     parse_robotics_run_config,
 )
 from alphaapollo.workflows._robotics.config import coerce_robotics_config as coerce_config
+from alphaapollo.workflows._robotics.export import export_robotics_bundle as export_robotics_bundle
 from alphaapollo.workflows._robotics.records import EpisodeReadback, RoboticsRecord, read_episode
 from alphaapollo.workflows._robotics.report import build_report_from_directory
+from alphaapollo.workflows._robotics.report import every_run_failed as robotics_report_failed
+from alphaapollo.workflows._robotics.report import format_report_markdown as format_robotics_report
 from alphaapollo.workflows._robotics.resources import (
     compose_robotics_evaluation_resources,
     validate_composition_config,
@@ -37,6 +40,10 @@ __all__ = [
     "RoboticsRunConfig",
     "RoboticsRecord",
     "build_report_from_directory",
+    "export_robotics_bundle",
+    "format_robotics_report",
+    "robotics_report_failed",
+    "load_configured_robotics",
     "compose_robotics_evaluation_resources",
     "load_robotics_run_config",
     "parse_robotics_run_config",
@@ -69,69 +76,24 @@ def run_robotics_evaluation(
     )
 
 
+def load_configured_robotics(
+    path: str | Path, *, overrides: Sequence[str] = ()
+) -> RoboticsRunConfig:
+    """Bind recipe-relative resources and explicit overrides for one Robotics run."""
+    from alphaapollo.workflows.config import _apply_override, compose_config_mapping
+
+    source = Path(path).resolve()
+    raw = compose_config_mapping(source)
+    for override in overrides:
+        _apply_override(raw, override)
+    return parse_robotics_run_config(raw, base_dir=source.parent)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run Robotics or reconstruct its report without entering the general runner."""
-    import argparse
-    import asyncio
-    import sys
+    """Forward the legacy command to its Core application owner."""
+    from alphacore_cli.robotics import main as command
 
-    from alphaapollo.workflows._robotics.config import parse_robotics_run_config
-    from alphaapollo.workflows._robotics.report import every_run_failed
-    from alphaapollo.workflows.config import ConfigError, _apply_override, compose_config_mapping
-    from alphaapollo.workflows.data import InputDataError
-
-    arguments = list(sys.argv[1:] if argv is None else argv)
-    if arguments[:1] == ["report"]:
-        from alphaapollo.workflows._robotics.report import main as report_main
-
-        return report_main(arguments[1:])
-    parser = argparse.ArgumentParser(
-        prog="python -m alphaapollo.workflows.robotics", allow_abbrev=False
-    )
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--workdir")
-    parser.add_argument("--no-resume", action="store_true")
-    parser.add_argument("--quiet", action="store_true")
-    parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="A.B=VALUE")
-    try:
-        args = parser.parse_args(arguments)
-    except SystemExit as exc:
-        return int(exc.code)
-    try:
-        source = Path(args.config).resolve()
-        raw = compose_config_mapping(source)
-        for override in args.overrides:
-            _apply_override(raw, override)
-        config = parse_robotics_run_config(raw, base_dir=source.parent)
-        report = run_robotics_evaluation(
-            config, workdir=args.workdir, resume=config.execution.resume and not args.no_resume
-        )
-    except (ConfigError, InputDataError) as exc:
-        print(f"configuration error: {exc}", file=sys.stderr)
-        return 2
-    except (KeyboardInterrupt, asyncio.CancelledError):
-        print("robotics cancelled", file=sys.stderr)
-        return 130
-    except Exception as exc:
-        print(f"robotics failed: {exc}", file=sys.stderr)
-        return 1
-    if report.get("type") == "robotics_ensemble" and report.get("status") in {
-        "NO_SELECTION",
-        "PARTIAL_SELECTION",
-    }:
-        print(
-            f"{len(report['abstentions'])} scheduled Episode(s) have no eligible candidates; "
-            "valid replica results are preserved; see abstentions in the ensemble report",
-            file=sys.stderr,
-        )
-        return 1
-    if every_run_failed(report):
-        print(
-            "robotics run has no complete validated measurement; inspect its report and evidence",
-            file=sys.stderr,
-        )
-        return 1
-    return 0
+    return command(argv)
 
 
 if __name__ == "__main__":

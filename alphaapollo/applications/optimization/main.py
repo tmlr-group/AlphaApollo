@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
@@ -259,19 +258,17 @@ def _write_result(result: PromptOptimizationResult, output_directory: Path) -> P
     return target
 
 
-def _cli(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("config", type=Path, help="AlphaHebe composition YAML")
-    parser.add_argument(
-        "--output-directory",
-        type=Path,
-        help="override the configured experiment output directory",
-    )
-    args = parser.parse_args(argv)
+class OptimizationEnvironmentError(ValueError):
+    """An explicitly selected reflection backend lacks its required environment."""
 
-    config = load_config(args.config)
-    if args.output_directory is not None:
-        config = with_output_directory(config, args.output_directory)
+
+def run_configured_optimization(
+    config_path: str | Path, *, output_directory: Path | None = None
+) -> dict[str, Any]:
+    """Bind reflection settings, run optimization and persist its domain result."""
+    config = load_config(config_path)
+    if output_directory is not None:
+        config = with_output_directory(config, output_directory)
     recipe = _load_reflection_recipe(config.source)
     if recipe.backend_type == "codex_subscription":
         backend = CodexSubscriptionGenerationBackend(
@@ -283,11 +280,13 @@ def _cli(argv: list[str] | None = None) -> int:
     else:
         api_key = os.environ.get("ALPHAAPOLLO_API_KEY", "").strip()
         if not api_key:
-            parser.error("ALPHAAPOLLO_API_KEY must be set for openai_compatible")
+            raise OptimizationEnvironmentError(
+                "ALPHAAPOLLO_API_KEY must be set for openai_compatible"
+            )
         configured_url = str(recipe.backend_options["base_url"])
         base_url = os.environ.get("ALPHAAPOLLO_BASE_URL", configured_url).strip()
         if not base_url:
-            parser.error("ALPHAAPOLLO_BASE_URL must be non-empty")
+            raise OptimizationEnvironmentError("ALPHAAPOLLO_BASE_URL must be non-empty")
         backend = OpenAICompatibleGenerationBackend(
             base_url=base_url,
             api_key=api_key,
@@ -304,21 +303,22 @@ def _cli(argv: list[str] | None = None) -> int:
     )
     result = main(config, reflection_llm=reflection_llm)
     result_path = _write_result(result, config.output_directory)
-    print(
-        json.dumps(
-            {
-                "selected": result.selected,
-                "reason": result.reason,
-                "result_path": str(result_path),
-            },
-            ensure_ascii=False,
-        )
-    )
-    return 0
+    return {
+        "selected": result.selected,
+        "reason": result.reason,
+        "result_path": str(result_path),
+    }
+
+
+def _cli(argv: list[str] | None = None) -> int:
+    """Forward the legacy command to its Core application owner."""
+    from alphacore_cli.optimization import main as command
+
+    return command(argv)
 
 
 if __name__ == "__main__":
     raise SystemExit(_cli())
 
 
-__all__ = ["main"]
+__all__ = ["main", "run_configured_optimization", "OptimizationEnvironmentError"]
