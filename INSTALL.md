@@ -19,7 +19,7 @@ python -m pip install -e ".[dev]"   # API + shared test tools + Ruff
 
 ## CPU development and validation
 
-Select the required checks using [DEVELOPMENT.md](DEVELOPMENT.md#4-验证要求)
+Select the required checks using [DEVELOPMENT.md](DEVELOPMENT.md#4-validation-requirements)
 and [the validation matrix](docs/development/validation.md). Pure documentation
 changes do not require a runtime installation; governance/skill changes require
 appropriate document and workflow-scenario checks. Local code changes use

@@ -1,243 +1,243 @@
-# AlphaApollo AlphaDiana AlphaHebe 统一开发规范
+# Shared Development Policy for AlphaApollo, AlphaDiana, and AlphaHebe
 
-版本：1.0。制定日期：2026年10月28日。适用于三个仓库的代码、配置、测试、文档及开发自动化。
+Version: 1.0. Established: October 28, 2026. Applies to code, configuration, tests, documentation, and development automation in all three repositories.
 
-**默认采用主干开发：普通改动完成相应验证后直接进入 main；影响公共契约或研究结论的改动，经过一次限时人工审查后进入 main。** 代码可以集成、功能已通过真实运行、科研效果已确认，必须分别记录。
+**Use trunk-based development by default: ordinary changes enter main after applicable verification; changes affecting public contracts or research conclusions enter main after one time-bounded human review.** Record integration readiness, successful real execution, and demonstrated research effectiveness separately.
 
-本文件是三个仓库共用的规范源。AlphaApollo通过一次独立人工审查的采用PR，将本文件与AGENTS、测试说明及开发skills一起合入main后采用；Diana和Hebe需各自完成对应迁移，不能因Apollo采用而视为已同步。当前服务器的PR、批准及检查要求继续有效，文档合入不会改变GitHub权限。具体接入与剩余运行安排见 [落地与迁移](docs/development/rollout.md)。
+This file is the shared policy source for the three repositories. Apollo adopts it when an adoption PR containing this policy, AGENTS, validation guidance, and development skills receives independent human review and merges into main. Diana and Hebe must complete their own adoption; Apollo's adoption does not synchronize them automatically. Current server requirements for PRs, approvals, and checks remain in force. Merging documentation does not change GitHub permissions. See [adoption and rollout](docs/development/rollout.md) for setup and remaining operational work.
 
-## 1 工作方式与责任
+## 1 Working agreements and responsibilities
 
-1. `main` 是唯一日常集成主线，不建立长期 `develop` 或永久个人开发线。可以使用本地临时分支、独立 checkout 或 worktree。
-2. 普通改动以当天集成为目标。远端任务分支超过两个工作日，作者必须说明下一项可独立合入的内容和阻塞原因。大型研究任务按可验证的小步持续集成，不要求两天完成整个项目。
-3. 每个变更有一名人类任务负责人，负责分类、验证、合入及合入后的回归处理。使用 agent 不转移这项责任，也不允许伪造提交作者。
-4. 每个仓库指定当值维护者及替补。模块审查人优先使用已有维护分工或 CODEOWNERS；缺少对应人时由当值维护者安排一名熟悉该领域、未参与编写本次改动的审查人。尚未公布排班时，由仓库owner或现任维护者负责分流，每项B类变更明确审查人和替补，不能放入无人负责的公共队列。PR的assignee不自动代表其已接手审查或批准。
-5. 每个并发 agent 使用独立工作目录。不得改动其他任务的暂存区、未提交文件或正在测试的 checkout。
-6. 仅本地修改、分析、审查等任务不自动获得推送、合并、发布、删远端分支或付费实验的授权。已有明确任务授权持续有效，不重复索要同一授权。已授权交付到main时，可以使用服务器要求的短PR作为交付路径，除非用户明确排除该路径；仅授权创建PR则不包含合并。本规范规定怎么做，不扩大任务范围。
+1. `main` is the only routine integration branch. Do not maintain a long-lived `develop` branch or permanent personal development branches. Temporary local branches, separate checkouts, and worktrees are allowed.
+2. Aim to integrate ordinary changes on the same day. For a remote task branch older than two working days, the author must identify the next independently mergeable portion and its blockers. Integrate large research tasks in small, verifiable steps; the entire project need not finish in two days.
+3. Each change has one human task owner responsible for classification, verification, integration, and any resulting regressions. Using an agent does not transfer this responsibility or permit falsifying commit authorship.
+4. Each repository designates an on-call maintainer and a backup. Use existing module ownership or CODEOWNERS to select reviewers. If no reviewer is identified, the on-call maintainer assigns someone familiar with the domain who did not help author the change. Until a rota is published, the repository owner or current maintainer handles routing. Every class B change needs a named reviewer and backup rather than an unowned queue. A PR assignee has not necessarily accepted review responsibility or approved the change.
+5. Each concurrent agent uses a separate working directory. Do not modify another task's staging area, uncommitted files, or checkout under test.
+6. Local editing, analysis, or review does not automatically authorize pushing, merging, publishing, deleting remote branches, or paid experiments. Existing explicit task authorization remains valid; do not request it again. Authorized delivery to main includes a short PR required by the server unless the user explicitly excludes that path. Authorization only to create a PR does not include merging. This policy governs execution without expanding task scope.
 
-## 2 A类改动可以直接推 main
+## 2 Class A changes may be pushed directly to main
 
-满足下表且不命中第3节任何B类条件时，作者完成适用验证即可推送，无需先创建Issue、PR或等待人工批准。相关任务已经存在时，引用该任务即可。
+When a change meets the conditions below and none of the class B conditions in section 3, the author may push after applicable verification without first creating an issue or PR or waiting for human approval. Link an existing related task when one exists.
 
-| A类改动 | 必须满足的边界 |
-|---|---|
-| 拼写、链接、注释、说明补充 | 不改变开发规则、验收标准、公共接口含义或正式研究结论；代码示例改变行为时按代码判断 |
-| 局部实现修复、内部重构 | 不涉及受保护的公共契约，不改变共享默认行为，影响范围可解释且可独立回退 |
-| 独立示例、工具或实验模块 | 不改既有默认路径，不引入受保护权限或关键依赖变化；默认不启用未验证的新能力 |
-| 私有实验配置、探索性结果记录 | 明确实验身份与适用范围；不修改正式benchmark定义、公共默认配置或既有结果的原始证据 |
-| 补充普通测试 | 不删除、跳过、削弱原有检查，不通过替换正确答案或放宽阈值掩盖失败 |
+| Class A change | Required boundaries |
+| --- | --- |
+| Spelling, links, comments, or explanatory additions | Does not change development rules, acceptance criteria, public-interface meaning, or formal research conclusions; assess behavior-changing code examples as code |
+| Local implementation fixes or internal refactoring | Does not affect protected public contracts or shared default behavior; impact can be explained and the change can be independently reverted |
+| Independent examples, tools, or experiment modules | Does not alter existing default paths or introduce protected permission or critical dependency changes; unverified capabilities remain disabled by default |
+| Private experiment configuration or exploratory result records | Identifies the experiment and its scope; does not change formal benchmark definitions, public defaults, or raw evidence for existing results |
+| Additional ordinary tests | Does not remove, skip, or weaken existing checks, replace expected answers, or relax thresholds to conceal failures |
 
-“可以直推”表示不要求普通人工review，不表示可以省略相应测试、绕过服务器限制或宣称未执行的检查通过。文件名、扩展名、行数、是否由AI生成都不决定分类。
+Direct push means no ordinary human-review requirement. It does not permit omitting applicable tests, bypassing server restrictions, or claiming that unrun checks passed. Filenames, extensions, line counts, and AI authorship do not determine classification.
 
-## 3 B类改动必须经过一次人工review
+## 3 Class B changes require one human review
 
-改变下表所列契约、语义或保护行为，或者无法判清这些影响时，即为B类。仅触碰相关目录、修正文档拼写、机械重命名或补充保持原判定标准的测试，能够证明不改变受保护行为时，仍可归A类；实验专属配置不等同于公共默认配置。采用短PR承载审查；只要求一位相关、独立的人类审查人，不追加第二轮“允许merge”审批。
+A change is class B if it modifies the contracts, semantics, or protections below, or if those effects cannot be determined. Merely touching a relevant directory, fixing a documentation typo, performing a mechanical rename, or adding tests that preserve existing criteria can remain class A when protected behavior is demonstrably unchanged. Experiment-specific configuration is not the same as a public default. Use a short PR for review, with one relevant independent human reviewer; do not add a second approval round just to permit merging.
 
-| 受保护范围 | 具体例子 |
-|---|---|
-| 公共接口与共享协议 | 公共Python API、CLI语义、配置默认值、跨模块事件/记录Schema、消费者兼容性 |
-| 共享运行与资源生命周期 | Runtime、Workflow调度、并发、进程/容器清理、外部工具执行及隔离 |
-| 研究正确性 | scorer、valid/invalid判定、标准答案、数据切分与泄漏边界、候选准入/晋升、正式benchmark阈值 |
-| 预算与恢复 | token/工具/时间预算、终止、重试、checkpoint、resume、持久记忆查询语义、持久化及恢复兼容 |
-| 可复现性身份 | artifact digest、lineage、CAS/history、replay身份、模型或任务资产身份校验 |
-| 依赖与安装行为 | 跨仓库SHA/pin、运行时关键依赖、基础镜像、影响包内容或安装兼容的构建配置 |
-| 访问与发布能力 | 凭证处理、执行权限、sandbox边界、发布入口及远端写入能力 |
-| 开发规则与验证门槛 | 有规范效力的AGENTS/skill/开发规范修改，CI门禁、测试选择规则、删除/跳过关键测试或降低断言要求 |
-| 广泛行为变化 | 默认启用的新行为、大范围跨模块迁移、破坏性接口变更；存在尚未判清的跨仓库影响 |
+| Protected area | Examples |
+| --- | --- |
+| Public interfaces and shared protocols | Public Python APIs, CLI semantics, configuration defaults, cross-module event/record schemas, consumer compatibility |
+| Shared execution and resource lifecycle | Runtime, Workflow scheduling, concurrency, process/container cleanup, external tool execution and isolation |
+| Research correctness | Scorers, valid/invalid classification, reference answers, data splits and leakage boundaries, candidate admission/promotion, formal benchmark thresholds |
+| Budgets and recovery | Token/tool/time budgets, termination, retries, checkpoints, resume, persistent-memory query semantics, persistence and recovery compatibility |
+| Reproducibility identities | Artifact digests, lineage, CAS/history, replay identities, model or task-asset identity verification |
+| Dependencies and installation behavior | Cross-repository SHAs/pins, critical runtime dependencies, base images, build configuration affecting package contents or installation compatibility |
+| Access and publication capabilities | Credential handling, execution permissions, sandbox boundaries, publication entry points, remote-write capabilities |
+| Development rules and validation gates | Normative AGENTS, skill, or policy changes; CI gates; test-selection rules; removal/skipping of critical tests or weaker assertions |
+| Broad behavior changes | New behavior enabled by default, extensive cross-module migrations, breaking interfaces, or unresolved cross-repository impact |
 
-混合diff按最高类别处理；确实可以独立验证、独立回退时，可以拆分。不得把受保护变更拆成看似普通的小提交来绕过审查。分类不明确时先按B类准备，由当值维护者在首次响应时做一次明确分类决定。
+Classify a mixed diff at its highest applicable level. Split changes only when each part can be independently verified and reverted. Do not fragment protected changes into apparently ordinary commits to evade review. When classification is unclear, prepare the change as class B; the on-call maintainer makes an explicit classification decision at the first response.
 
-仓库典型B类：
+Typical class B changes by repository:
 
-- **Apollo**：共享Runtime/Workflow、预算与记录恢复、持久记忆排序语义、私有答案投影、公共Schema与默认配置。
-- **Diana**：评分与有效性、采样组、retry/resume、worker与容器生命周期、结果存储、公共CLI/API别名迁移。
-- **Hebe**：protected evaluation、候选晋升、CAS与历史、源码隔离、artifact身份、Diana/Apollo等依赖pin。
+- **Apollo:** shared Runtime/Workflow behavior, budget and record recovery, persistent-memory ranking semantics, private-answer projection, public schemas, and default configuration.
+- **Diana:** scoring and validity, sampling groups, retry/resume, worker and container lifecycle, result storage, and public CLI/API alias migrations.
+- **Hebe:** protected evaluation, candidate promotion, CAS and history, source isolation, artifact identity, and dependency pins such as Diana/Apollo.
 
-## 4 验证要求
+## 4 Validation requirements
 
-### 4.1 按影响选择验证
+### 4.1 Select validation by impact
 
-| 等级 | 适用范围 | 合入前要求 |
-|---|---|---|
-| 文档检查 | A类纯文档/注释 | 检查diff、链接/引用与示例准确性；有现成文档检查时运行。无需仅为拼写修改跑完整单元测试 |
-| 开发流程验证 | B类规范、贡献模板、开发skills | 检查格式、引用、现有规则一致性和代表性操作场景；新脚本需实跑。若未改变运行代码或运行检查实现，无需因此执行科研运行套件；当前服务器必需检查仍适用 |
-| 快速代码验证 | A类局部代码、测试、独立配置/示例 | 现有静态检查、受影响模块测试、相关入口或配置解析；涉及包导入则加导入检查。修复应有能覆盖原失败的回归证据，已有测试足够时不重复造测试 |
-| 契约验证 | B类公共行为及共享基础设施 | 快速验证，加提供方/消费者、失败与清理、兼容性等受影响契约测试；影响广或测试边界无法可靠界定时执行对应完整CPU回归 |
-| 安装及真实运行验证 | 依赖、打包、子模块pin、原生工具、GPU/模拟器接口发生变化 | 相应干净安装与身份核对，以及能覆盖新行为的代表性真实运行。纯mock不能替代所声称的真实运行证据 |
-| 完整科研实验 | 效果比较、重复实验、完整benchmark | 固定版本和实验条件后执行；通常不阻塞已正确隔离的基础代码合入，但阻塞效果结论和正式实验验收 |
+| Level | Applies to | Required before integration |
+| --- | --- | --- |
+| Documentation checks | Class A prose/comments | Check the diff, links/references, and example accuracy; run existing documentation checks when available. A spelling fix alone does not require the full unit suite |
+| Development-workflow validation | Class B policies, contribution templates, and development skills | Check formatting, references, consistency with existing rules, and representative workflow scenarios; execute new scripts. Changes without runtime code or runtime-check implementation do not require scientific runtime suites solely for this purpose; current required server checks still apply |
+| Quick code validation | Class A local code, tests, independent configuration/examples | Existing static checks, affected module tests, and relevant entry-point or configuration parsing; add import checks when imports are affected. Fixes need regression evidence covering the original failure; do not duplicate sufficient existing tests |
+| Contract validation | Class B public behavior and shared infrastructure | Quick checks plus affected provider/consumer, failure/cleanup, and compatibility tests. Run the full relevant CPU regression suite when impact is broad or test boundaries cannot be reliably established |
+| Installation and real-execution validation | Changes to dependencies, packaging, submodule pins, native tools, or GPU/simulator interfaces | Relevant clean installation and identity checks, plus representative real execution covering new behavior. Mocks alone do not establish a claimed real integration |
+| Full research experiments | Effectiveness comparisons, repeated experiments, full benchmarks | Run with fixed revisions and experimental conditions. Usually does not block correctly isolated foundation code, but does block effectiveness claims and formal experiment acceptance |
 
-快速验证以5—10分钟为优化目标，**不是删减必要检查的时限**。三个仓库当前没有已确认统一的 `check-fast` 脚本，现阶段使用[已核对的命令与测试路径](docs/development/validation.md)，记录实际选择。不得声称不存在的命令已经执行。
+Optimize quick validation toward 5–10 minutes; **this is not a deadline for cutting required checks**. The three repositories do not currently have a confirmed shared `check-fast` script. Use the [verified commands and test paths](docs/development/validation.md) and record the actual selection. Do not claim to have executed a nonexistent command.
 
-### 4.2 代码、实验与发布分开判定
+### 4.2 Assess code, experiments, and releases separately
 
-- 新能力只有在基础契约、失败处理和隔离正确时才能合入。完整效果实验尚未结束，可以保持显式实验状态、默认关闭或独立入口。
-- 不能因为“没有GPU”把必要的真实运行写成通过。若真实集成尚不能验证，可以拆出不声称该集成可用的基础部分；其余继续保留明确验收事项。
-- 可以报告无提升或失败实验；不得以更改评分、过滤失败样本、放宽阈值来获得表面通过。
-- packaging、依赖pin或关键运行方式改变时，重新检查安装/消费者及对应运行路径；纯文档修改不自动触发这些检查。
+- A new capability may be integrated only when its basic contracts, failure handling, and isolation are correct. While full effectiveness experiments are unfinished, keep it explicitly experimental, disabled by default, or behind a separate entry point.
+- Missing GPU access does not make required real execution a pass. If real integration cannot yet be verified, split out a foundation change that makes no claim that the integration works; retain explicit acceptance work for the remainder.
+- Report null or failed experiments honestly. Do not change scoring, filter failed samples, or relax thresholds to manufacture a pass.
+- When packaging, dependency pins, or critical execution behavior changes, recheck installation/consumers and the affected runtime path. Prose-only changes do not automatically trigger these checks.
 
-### 4.3 证据绑定实际代码
+### 4.3 Bind evidence to the actual code
 
-每次落地只保留一份轻量记录，放在已有任务、PR或提交说明中，无需重复到多个位置。至少写明：
+Keep one lightweight record per delivery in the existing task, PR, or commit description rather than duplicating it across locations. Include at least:
 
 ```text
-Change: 改变的行为与影响范围
-Class: A 或 B，以及分类理由
-Code: 目标仓库、基线SHA、验证的候选SHA
-Checks: 环境、实际命令、结果；必要日志或产物位置
-Limitations: 未跑/跳过的项目及理由；是否阻塞本次合入
-Review: B类审查人、批准对象或允许的机械条件；A类无需此项
+Change: Changed behavior and impact
+Class: A or B, with the classification reason
+Code: Target repository, base SHA, verified candidate SHA
+Checks: Environment, actual commands, results, and necessary logs/artifact locations
+Limitations: Unrun/skipped checks and reasons; whether they block this integration
+Review: Class B reviewer, approved candidate or permitted mechanical conditions; not required for A
 ```
 
-记录不得包含凭证或私有数据。仅同一测试环境、同一代码内容或被证明不影响该测试的变更，可以复用结果；说明复用理由。rebase后不能把旧SHA的所有检查直接改写为新SHA通过。
+Do not include credentials or private data. Reuse results only in the same test environment and for the same code content, or for changes demonstrated not to affect that check; explain why reuse is valid. After a rebase, do not relabel all old-SHA results as passing on the new SHA.
 
-### 4.4 失败与已有基线问题
+### 4.4 Failures and existing baseline problems
 
-- 新增失败、解释不清的失败、受影响路径的必要检查未执行：不能进入普通直推通道。
-- 声称失败来自旧main，必须在同一环境对明确的基线复现并证明与本改动无关。需要带此失败合入时，转B类由维护者记录具体例外、跟进人和期限；不能关闭整套检查。
-- 数据泄漏、评分错误、破坏性持久化、无法安全清理等受本次修改影响的正确性问题，不以流程例外豁免。
-- 远端CI不可用不等于通过。只有当前已生效规则明确允许的手工证据路径才能使用；仍须满足适用验证，且不能绕过服务器要求。
+- New failures, unexplained failures, or missing required checks on affected paths cannot use the ordinary direct-push path.
+- To attribute a failure to the previous main, reproduce it at an explicit baseline in the same environment and establish that it is unrelated to this change. Integration with that failure requires class B handling, with a maintainer recording the specific exception, follow-up owner, and deadline. Do not disable the entire check suite.
+- Correctness problems affected by the change, such as data leakage, incorrect scoring, destructive persistence, or unsafe cleanup, cannot be waived through a process exception.
+- Unavailable remote CI is not a pass. Manual evidence is allowed only through a path explicitly permitted by the currently adopted rules; applicable validation and server requirements still apply.
 
-## 5 main落地流程
+## 5 Integration into main
 
-### 5.1 A类直接落地
+### 5.1 Direct integration for class A
 
-1. 确认当前任务已授权远端交付、目标仓库正确，读取完整diff并完成A/B分类。分类与证据覆盖当前目标main到候选head的完整差异和提交范围，不能只看工作区、暂存区或最后一个提交；其中含有B类变更时，整个候选按B类处理。
-2. 同步目标main，形成范围集中、可独立回退的候选；保留其他任务未提交内容，只暂存本任务文件。
-3. 对候选执行第4节适用检查；若检查或格式化修改了代码/生成物，纳入候选并重新执行受影响检查。
-4. 正常快进push。发生非快进拒绝时重新同步、整合并验证受影响部分；**禁止force push main**。
-5. 核对远端结果及实际落地SHA，报告验证和CI状态。若push结果不明，先读取远端状态确认，不能盲目重复发布。
+1. Confirm remote delivery is authorized and the target repository is correct. Read the full diff and classify it as A or B. Classification and evidence cover the complete diff and commit range from current target main to candidate head, not just the worktree, index, or last commit. Any class B change makes the entire candidate class B.
+2. Synchronize with target main and prepare a focused, independently revertible candidate. Preserve other tasks' uncommitted work and stage only this task's files.
+3. Run the applicable checks from section 4 on the candidate. If checks or formatting change code/generated artifacts, include them and rerun affected checks.
+4. Push normally as a fast-forward. If rejected as non-fast-forward, synchronize, integrate, and revalidate affected portions. **Never force-push main.**
+5. Confirm the remote result and actual integrated SHA, and report validation and CI status. If a push result is uncertain, read remote state before retrying publication.
 
-可以采用本地main，也可以从临时分支把已验证的提交正常落到远端main。无需为“没有长期分支”强制多个agent共享一个checkout。
+Use local main or publish verified commits from a temporary branch to remote main through the normal path. Avoiding long-lived branches does not require concurrent agents to share a checkout.
 
-### 5.2 B类一次审查后落地
+### 5.2 Integrate class B after one review
 
-作者准备简短PR与证据，相关审查人给出明确决定。批准和适用验证齐全后，作者负责及时合入；可以由已授权的自动化执行，无需再次请求“允许merge”。
+The author prepares a short PR and evidence; the relevant reviewer gives a clear decision. Once approval and applicable verification are complete, the author owns prompt integration. Authorized automation may perform it without another request for merge permission.
 
-如果服务器规则仍要求所有改动使用PR，A类采用短PR、无需普通人工批准的自动合入路径；若当前规则还有必需review，则在维护者正式调整规则前继续遵守。不得把本文件当作管理员绕过、删除保护或关闭检查的授权。
+If server rules still require PRs for all changes, use a short PR and a path that can integrate class A without ordinary human approval. If current rules also require review, continue to satisfy them until a maintainer formally changes those rules. This document does not authorize administrator bypasses, removal of protection, or disabled checks.
 
-### 5.3 本地流程与硬性门禁
+### 5.3 Local workflows and enforced gates
 
-本地脚本、hook和AGENTS属于执行约定；允许多人直接写main时，push后的CI只能及时发现已进入main的问题。GitHub分支保护本身不能仅靠这段文档自动实现“某些diff必须review”。
+Local scripts, hooks, and AGENTS are execution agreements. When multiple people can write main directly, post-push CI can only detect problems after they have entered main. Documentation alone cannot make GitHub branch protection enforce review for selected diffs.
 
-如需强制保证受保护变更经过审查、候选检查通过后才进入main，应由受保护的自动落地入口校验分类、批准和最终候选。普通A类仍无需人工排队。具体权限与自动化建设是独立的仓库管理变更，不在规范文件安装时隐式完成。
+To enforce review of protected changes and passing candidate checks before integration, use a protected automated landing entry point that verifies classification, approval, and the final candidate. Ordinary class A changes still need no human queue. Implementing permissions and automation is a separate repository-administration change, not an implicit result of installing this policy.
 
-### 5.4 合入后快速验证与任务收尾
+### 5.4 Post-integration quick checks and task completion
 
-所有直接push或合并进入main的路径，都由实际落地者核对远端集成SHA，并在隔离checkout或CI中执行按影响选择的快速验证。具体执行说明只有一份：[_shared/post-merge-checks.md](.agents/skills/_shared/post-merge-checks.md)。不能用PR head替代squash后的main身份；同一集成SHA和适当环境的已有有效证据可以复用。
+For every direct push or merge into main, the party performing integration verifies the remote integration SHA and runs quick checks selected by impact in an isolated checkout or CI. The single procedure is [_shared/post-merge-checks.md](.agents/skills/_shared/post-merge-checks.md). Do not substitute the PR head for a squash commit's identity. Valid existing evidence from the same integrated SHA and an appropriate environment may be reused.
 
-运行改动检查相关最小入口、执行路径和回归；契约及跨仓依赖增加必要消费者检查；安装/打包增加相应安装验证。纯文档与规范检查格式、链接和适用流程场景。命令来自本仓验证矩阵，不假设存在统一smoke脚本。main继续前进时明确已验证SHA，要声称最新main可用则补查新增影响。
+For runtime changes, check relevant minimal entry points, execution paths, and regressions. Contracts and cross-repository dependencies need the affected consumer checks; installation/packaging needs applicable installation verification. Prose and policy changes need formatting, links, and applicable workflow scenarios. Use the local validation matrix rather than assuming a shared smoke script exists. If main advances, state the SHA actually verified; a claim about the latest main requires checking the intervening effects.
 
-记录实际SHA、环境、命令、结果、耗时及未覆盖项。快速验证不代替完整benchmark，也不证明科研效果。必要检查失败或未执行时，状态为“已合入，验证失败/未完成”；按第7节和既有授权明确负责人、恢复并复验。PR已合并不等于所有Issue验收完成；研究实验仍未完成时只更新已完成子项，误自动关闭的回归按授权重开或建立关联任务。
+Record the actual SHA, environment, commands, results, elapsed time, and uncovered paths. Quick checks do not replace full benchmarks or establish research effectiveness. If a required check fails or is unrun, report “merged, validation failed/pending.” Under section 7 and existing authorization, identify an owner, recover, and revalidate. A merged PR does not satisfy every issue's acceptance. Mark only completed subtasks while research experiments remain unfinished; reopen prematurely auto-closed regression issues or create linked follow-up tasks when authorized.
 
-## 6 Review时限与阻塞条件
+## 6 Review deadlines and blocking conditions
 
-统一默认工作时段：周一至周五10:00—18:00，香港时间；团队已公布其他排班时采用该排班。所有SLA按工作时间累计。
+Default working hours are Monday–Friday, 10:00–18:00 Hong Kong time. Use another team rota when one has been published. All SLAs count working time only.
 
-| 时点 | 必须动作 |
-|---|---|
-| 提交审查时 | 作者给出可审查候选、证据、分类和一名明确审查人；draft只用于确实未就绪的内容 |
-| 4个工作小时内 | 审查人首次实质响应，确认接手或列出缺少的输入 |
-| 8个工作小时内 | 给出批准、具体阻塞项，或需要拆分的决定；复杂验证须列为明确阻塞项，附下一动作、负责人和预计时间，不能只用预计时间代替决定 |
-| 4个工作小时无实质响应，或明确无法接手 | 转给已指定替补；替补仍无法处理时由当值维护者指定接手人，接手不重置原请求的时限 |
-| 作者补齐阻塞并提交复审 | 同样执行4个工作小时响应、8个工作小时决定；只复审受影响部分，并保留首次请求至最终落地的总等待记录 |
-| 批准且必要检查完成 | 作者原则上在2个工作小时内完成合入或记录具体阻塞原因 |
+| When | Required action |
+| --- | --- |
+| Requesting review | The author provides a reviewable candidate, evidence, classification, and a named reviewer; use draft status only for work that is not ready |
+| Within 4 working hours | The reviewer gives a substantive first response, accepting responsibility or identifying missing inputs |
+| Within 8 working hours | Give approval, concrete blockers, or a decision to split the change. Complex validation must be an explicit blocker with a next action, owner, and estimated time; an estimate alone is not a decision |
+| No substantive response after 4 working hours, or the reviewer cannot take it | Route to the named backup. If the backup is also unavailable, the on-call maintainer assigns a replacement. Reassignment does not reset the original deadline |
+| Author resolves blockers and requests re-review | Apply the same 4-hour response and 8-hour decision deadlines. Re-review affected portions and retain the total wait from the first request to final integration |
+| Approval and necessary checks are complete | The author should integrate within 2 working hours or record the specific blocker |
 
-超时永远不等于自动批准。作者不得自批B类改动；AI review可辅助发现问题，不能冒充所要求的独立人工review。
+Timeout is never automatic approval. Authors cannot approve their own class B changes. AI review can assist defect discovery but cannot serve as the required independent human review.
 
-审查应一次性尽量列明可行动的阻塞项。可以阻塞的事项是：行为错误、公共契约/研究正确性破坏、适用验证缺失、明确兼容性或资源生命周期问题。纯偏好、无实际影响的风格建议和未证明必要的重构不能阻塞本次合入。
+Reviewers should identify actionable blockers together wherever possible. Valid blockers include incorrect behavior, broken public contracts or research correctness, missing applicable validation, and concrete compatibility or resource-lifecycle problems. Preferences, style suggestions without practical impact, and unproven refactoring needs must not block integration.
 
-不要求默认“三轮clean review”。修复已指出的问题后，只复审受影响部分。审查人可以预先批准明确的机械修订条件，由作者提供证据后落地；公共行为或关键实现变化需要更新相应批准。没有语义变化的同步、拼写修订不自动触发全套重审，但仍核对最终diff和受影响测试。
+Three clean reviews are not required by default. After fixes, re-review affected portions. A reviewer may pre-approve explicit mechanical revision conditions, which the author can satisfy with evidence before landing. Public-behavior or critical implementation changes need updated approval. Nonsemantic synchronization and spelling fixes do not automatically restart a full review, but the final diff and affected checks still need verification.
 
-同一问题修复一次后仍有争议，应由审查人与作者明确剩余风险和决定，不让agent反复自我审查形成无结束条件的循环。不能为了按时合入忽略新出现的正确性问题。
+If the same issue remains disputed after one repair, the reviewer and author must clarify the remaining risk and decision rather than sending agents through an endless self-review loop. New correctness problems cannot be ignored just to meet an integration deadline.
 
-## 7 主线故障处理
+## 7 Recovering main
 
-发现主线新增故障后，最近相关变更的任务负责人优先接手；无法接手时由当值维护者承担。受影响仓库优先恢复可工作状态，暂停会增加排障困难的无关合入。
+When a new main failure is found, the owner of the recent related change takes responsibility first; if unavailable, the on-call maintainer takes over. Prioritize restoring the affected repository to a working state and pause unrelated integrations that would complicate diagnosis.
 
-已知错误改动的精确revert可以作为恢复通道直接落地：必须确认授权、变更范围、无破坏性数据回迁，验证受影响最小路径，并记录原提交及回退原因。涉及不可逆Schema/数据迁移的回退，按B类检查。恢复修复若改变受保护契约，仍需要一次快速review。
+A precise revert of a known faulty change may use the direct recovery path: confirm authorization, scope, and the absence of destructive data rollback; verify the affected minimum path; and record the original commit and reason. Reverts involving irreversible schema/data migrations require class B checks. A recovery fix that changes protected contracts still needs one expedited review.
 
-不得用force push抹去历史。复杂根因调查不应阻止可安全执行的恢复；恢复后补永久回归及问题记录。该条不授权自动删除数据、撤回他人未提交工作或进行额外部署。
+Never erase history with a force-push. Complex root-cause investigation should not delay recovery that can be performed safely; add a permanent regression check and issue record afterward. This rule does not authorize deleting data, discarding others' uncommitted work, or additional deployment.
 
-## 8 旧分支清理
+## 8 Cleaning up old branches
 
-采用本规范后，先做一次清点；其后在正常团队例会检查超过两个工作日的活跃分支。时限触发处理决定，不触发自动删除。
+After adoption, perform an initial inventory. At regular team meetings, review active branches older than two working days. Age triggers a handling decision, not automatic deletion.
 
-每条分支记录：仓库、分支名、完整head SHA、负责人、关联PR/任务、依赖分支、实际完成内容、未完成事项、下一动作。
+For each branch, record repository, branch name, full head SHA, owner, related PR/task, dependent branches, completed work, unfinished work, and next action.
 
-| 分类 | 处理方式 |
-|---|---|
-| 已批准且验证齐全 | 由作者或维护者当天合入，确认远端后清理任务分支 |
-| 少量验证或审查缺口 | 写出具体缺口与接手人，原则上一个工作日完成或给出可执行后续计划 |
-| 大型功能/实验分支 | 拆出独立可用部分；未验收能力保持关闭/隔离，实验使用固定SHA继续进行 |
-| 重复或已被替代 | 核对实际补丁和功能覆盖，保留原作者credit与替代链接，再关闭 |
-| 暂停但需保留 | 建立明确可恢复的归档引用并核实远端可解析，再按授权删除旧分支 |
-| 关键正确性尚未解决 | 继续隔离，记录复现、修复条件和负责人，不能只标“待review” |
+| Classification | Action |
+| --- | --- |
+| Approved with complete validation | Author or maintainer integrates the same day, confirms remote state, then cleans up the task branch |
+| Small validation or review gaps | Name each gap and owner; aim to resolve within one working day or provide an executable follow-up plan |
+| Large feature/experiment branch | Split out independently usable portions; keep unaccepted capabilities disabled/isolated, and continue experiments at fixed SHAs |
+| Duplicate or superseded | Verify actual patch and feature coverage, preserve original author credit and replacement links, then close |
+| Paused but must be retained | Create an explicitly recoverable archive reference and verify remote resolution before deleting the old branch within authorization |
+| Unresolved critical correctness | Keep isolated; record reproduction, repair conditions, and owner rather than only labeling it “waiting for review” |
 
-只看 `git branch --merged` 不足以判断squash/rebase后的功能是否已整合。删除前必须确认没有其他活跃分支依赖其head。已确认完整合入或完整替代、没有剩余待保留内容的分支，保留原head与对应交付记录即可，不强制另建归档引用；仍有需要保留的未合内容，必须先建立并核实可恢复引用。不能顺带删除本地未提交文件或用户其他工作区。
+`git branch --merged` alone cannot establish integration after squash/rebase. Before deletion, confirm that no active branch depends on the head. For fully integrated or fully replaced branches with no content left to retain, preserve the original head and corresponding delivery record; an extra archive reference is not mandatory. For unmerged content that must be retained, create and verify a recoverable reference first. Do not delete local uncommitted files or the user's other workspaces as incidental cleanup.
 
-归档记录至少保留原分支、原head、作者/责任人、归档引用和关闭理由；验证引用确实存在，不只记录一个计划名称。合并者、原提交作者和实际贡献者分别保留；移植或代提交不能抹去credit。
+An archive record includes at least the original branch, original head, author/owner, archive reference, and closure reason. Verify the reference exists rather than recording only a proposed name. Preserve the merger, original commit author, and actual contributor as distinct roles; cherry-picking or committing on someone else's behalf must not erase credit.
 
-## 9 跨仓库依赖管理
+## 9 Cross-repository dependencies
 
-### 9.1 固定身份与单一责任
+### 9.1 Fixed identities and one shared record
 
-消费者保存实际使用的依赖SHA/pin；同步维护一份三仓库兼容性记录。公共记录位于AlphaApollo的 [docs/development/compatibility.md](docs/development/compatibility.md)，Diana/Hebe在各自依赖变更记录中链接该记录；可以由团队正式指定其他唯一位置，但不建立三份互相竞争的“最新组合”。
+Consumers retain their actual dependency SHAs/pins. Maintain one shared compatibility record for the three repositories at Apollo's [docs/development/compatibility.md](docs/development/compatibility.md); Diana/Hebe link it from their dependency-change records. The team may formally designate another single location, but must not create three competing definitions of the latest compatible combination.
 
-每条组合包含：Apollo/Diana/Hebe完整SHA，实际使用的子模块及依赖身份，镜像/构建产物digest，验证日期、命令和结果，已知限制，维护人，状态（候选/已验证/失效）。若消费者使用嵌套子模块，必须注明真实运行用的是哪一个checkout；不能只列三个仓库顶端SHA而忽略嵌套pin。
+Each entry records full Apollo/Diana/Hebe SHAs, actual submodule and dependency identities, image/build-artifact digests, validation date, commands and results, known limits, maintainer, and status (candidate/validated/invalidated). If a consumer uses nested submodules, identify the actual checkout loaded during execution; three top-level SHAs do not replace the nested pins.
 
-记录本身落地到Apollo时，不要求引用包含该记录的未来自身SHA：记录的是实际验证过的代码SHA，记录提交可以更晚，避免自引用。正式实验使用已验证代码组合，结果和记录可以在后续提交中追加。
+When adding the record to Apollo, it need not name a future SHA containing that record. It identifies the code actually tested; the recording commit can come later, avoiding self-reference. Formal experiments use validated code combinations; results and records may be added in later commits.
 
-### 9.2 提供方先行迁移
+### 9.2 Migrate the provider first
 
-1. 提供方增加兼容能力，保留仍在使用的旧契约；需要破坏性迁移时先写明共同切换计划。
-2. 提供方完成适用验证并发布可访问的确切提交。
-3. 消费方更新调用与固定pin，经B类审查，执行消费者契约和必要真实运行检查。
-4. 验证整个组合，新增一条已验证记录；旧组合继续保留供复现和回退。
-5. 所有需要支持的消费者迁移后，再移除旧接口。实验性未发布模块无需增加无实际消费者的永久兼容层。
+1. The provider adds compatible capabilities and preserves contracts still in use. For a breaking migration, first document the coordinated switching plan.
+2. The provider completes applicable verification and publishes an accessible exact commit.
+3. Consumers update calls and fixed pins, receive class B review, and run consumer-contract and necessary real-execution checks.
+4. Verify the complete combination and add a validated entry. Retain old combinations for reproduction and rollback.
+5. Remove old interfaces only after all supported consumers have migrated. Unpublished experimental modules do not need permanent compatibility layers without actual consumers.
 
-三个main无法原子更新，不能将“各自最新”直接当作“组合已验证”。组合失败时恢复上一组已验证依赖和配置；涉及数据迁移时另按相应恢复方案执行。
+The three main branches cannot be updated atomically. Their individual latest revisions do not establish a verified combination. If a combination fails, restore the previous validated dependencies and configuration; data migrations require their applicable recovery procedure.
 
-### 9.3 慢实验与证据
+### 9.3 Long-running experiments and evidence
 
-实验启动前固定代码、模型权重/服务身份、数据manifest与split、配置、seed、预算和评测版本。运行中不追随main，不在正在实验的checkout更新依赖。保留失败、invalid、missing和实际成本。
+Before starting an experiment, fix code, model weights/service identities, data manifest and split, configuration, seeds, budget, and evaluation version. Do not follow main or update dependencies in a running experiment's checkout. Retain failures, invalid and missing results, and actual costs.
 
-原始大产物存入适当的实验存储，仓库保留manifest、摘要、可访问位置及必要digest；不得把秘密信息或无关大快照塞入Git。探索性配置可以A类提交，但更改正式预算上限、评分或可比性定义仍为B类；提交配置不等于获准启动付费/GPU任务。
+Store large raw artifacts in suitable experiment storage. Keep manifests, summaries, accessible locations, and necessary digests in the repository; do not commit secrets or unrelated large snapshots. Exploratory configuration can be class A, but changes to formal budget limits, scoring, or comparability definitions remain class B. Committing a configuration does not authorize starting a paid/GPU task.
 
-## 10 AGENTS与skills的文件职责
+## 10 Responsibilities of AGENTS and skills files
 
-三个仓库采用时使用相同开发流程，保留各自实际命令和领域契约：
+Adopting repositories use the same development workflows while retaining their own commands and domain contracts:
 
 ```text
-AGENTS.md                              简短、自动加载的规则与路由
-SKILLS.md                              使用场景与七个入口的选择指南
-DEVELOPMENT.md                         本规范的同版本正文
-docs/development/validation.md         本仓命令与验证范围
-docs/development/rollout.md            采用与旧分支处理说明
-docs/development/compatibility.md      Apollo维护的公共组合记录，其他仓库链接
-.agents/skills/{0..6}-*/SKILL.md       七个按场景选择的工作流程
-.agents/skills/_shared/*.md            被流程按需读取的共享资料
+AGENTS.md                              Brief, automatically loaded rules and routing
+SKILLS.md                              Usage scenarios and selection of the seven workflows
+DEVELOPMENT.md                         The same version of this policy
+docs/development/validation.md        Local commands and validation scope
+docs/development/rollout.md           Adoption and old-branch handling
+docs/development/compatibility.md     Shared combination record in Apollo; linked by other repos
+.agents/skills/{0..6}-*/SKILL.md        Seven workflows selected by task
+.agents/skills/_shared/*.md             Shared references loaded as needed
 ```
 
-`SKILLS.md`说明何时使用哪个入口；每项任务选一个主流程，从现有状态继续。数字不是必须执行的流水线，A类小修无需先建Issue或增加review。流程通过Issue、PR、代码SHA、审查和评测产物交接，不互相强制递归调用。`_shared`不放`SKILL.md`，不会成为额外技能入口。多轮强化只在用户明确要求时执行，不是默认合入条件。
+`SKILLS.md` explains when to use each entry. Choose one primary workflow and continue from existing state. Numbers are not mandatory stages; small class A fixes need no preliminary issue or extra review. Workflows hand off issues, PRs, code SHAs, review evidence, and evaluation artifacts rather than recursively invoking one another. `_shared` contains no `SKILL.md` and is not another discoverable skill. Multi-round hardening is used only when explicitly requested, not as the default integration gate.
 
-本规范是分类、验证和授权规则的来源，AGENTS保留必须遵守的简短规则，skills负责操作。规范不能只藏在可能未被选中的skill里；共享资料也不能另设一套门槛。
+This policy is the authority for classification, validation, and authorization rules. AGENTS retains essential short rules, and skills describe execution. Policy must not be hidden solely in a skill that might not be selected; shared references must not impose a competing set of gates.
 
-开发skills位于仓库根`.agents/skills/`。**不要写入 Diana 的 `alphadiana/harness/skills/` 或 Hebe 的 `alphahebe/skills/`，这些属于产品运行时能力。** 安装开发流程不需要初始化科研子模块，也不授权升级运行依赖pin。
+Development skills live in the repository-root `.agents/skills/`. **Do not install them into Diana's `alphadiana/harness/skills/` or Hebe's `alphahebe/skills/`; those are product runtime capabilities.** Installing development workflows does not require scientific submodule initialization or authorize runtime dependency-pin upgrades.
 
-现阶段共享流程以AlphaApollo为维护源，Diana/Hebe各自通过B类采用变更同步固定版本的七个入口、共享资料和本指南，并记录来源提交；不能只复制入口却遗漏引用。后续重构时将共享资料整体迁入AlphaCore，维持名称与使用方式，不另建工具仓库。各仓命令附件保持本地维护，不能为了文本一致使用错误环境；执行读取目标仓库已采用版本，不依赖作者机器绝对路径或浮动网络文档。
+Apollo is the current maintenance source. Diana/Hebe each use a class B adoption change to synchronize pinned versions of the seven entries, shared references, and guide, recording the source commit. Do not copy entry points without their references. During the later refactor, move the shared bundle into AlphaCore with stable names and usage, without a separate tooling repository. Maintain command appendices locally rather than using the wrong environment for textual consistency. Execute the target repository's adopted version, not a machine-specific absolute path or floating online document.
 
-## 11 生效与两周检查
+## 11 Adoption and the two-week check
 
-采用时同步替换冲突的旧规则、确认实际验证命令和当前远端保护要求，并确保agents能发现新skill。按第1节落实审查分流；首次分支清点在采用后一至两个工作日内开展，不能以清理尚未结束为由冻结普通交付。尚未采用本规范的仓库仍执行各自原有要求。
+At adoption, replace conflicting old rules, verify actual validation commands and current remote protection requirements, and confirm that agents can discover the new skills. Establish review routing under section 1. Perform the first branch inventory within one to two working days after adoption; unfinished cleanup must not freeze ordinary delivery. Repositories that have not adopted the policy continue under their existing rules.
 
-采用后两周检查以下指标，并与采用前基线比较：
+Two weeks after adoption, compare these measures with the pre-adoption baseline:
 
-- 从候选具备合入条件到进入main的工作时间，分别统计A/B类。
-- 超过两个工作日且没有明确下一动作的活跃分支数。
-- review首次响应及决定时长。
-- 新增主线故障、恢复时间和回退原因。
-- 跨仓库组合失效次数与科研复现问题。
+- Working time from a merge-ready candidate to integration into main, separately for class A and B.
+- Active branches older than two working days without a clear next action.
+- Time to the first substantive review response and final decision.
+- New main failures, recovery time, and rollback reasons.
+- Cross-repository combination failures and research-reproduction problems.
 
-不以提交数量、PR数量或删掉多少分支作为成功标准。目标是等待减少、集成更频繁，同时主线和研究结果的可靠性不下降。
+Do not measure success by commit count, PR count, or branches deleted. Aim to reduce waiting and integrate more often while preserving main reliability and research validity.
 
-本规范的初次采用、之后的门槛修改和权限策略变更均按B类处理。实际服务器保护优先执行；任何例外必须有具体对象、责任人和结束条件，不能变成永久绕过。
+Initial adoption, later gate changes, and permission-policy changes are class B. Actual server protection takes precedence. Every exception needs a specific subject, owner, and ending condition; it must not become a permanent bypass.

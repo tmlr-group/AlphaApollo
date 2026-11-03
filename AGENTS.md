@@ -25,7 +25,7 @@ This file applies to the whole repository. Prefer the nearest nested `AGENTS.md`
 
 ## Validation
 
-Select validation by impact using [DEVELOPMENT.md](DEVELOPMENT.md#4-验证要求)
+Select validation by impact using [DEVELOPMENT.md](DEVELOPMENT.md#4-validation-requirements)
 and [the local validation matrix](docs/development/validation.md).
 [INSTALL.md](INSTALL.md#cpu-development-and-validation) defines environment
 setup and the full CPU suite on Python 3.10 and 3.13; Learning contracts and real
