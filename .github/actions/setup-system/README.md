@@ -31,3 +31,12 @@ The wheel job retains Apollo target-composition resource checks and additionally
 reads the canonical Core robotics and Hebe training resources. The main CPU,
 OpenPI, robotics-boundary and training contract checks remain enabled. This
 setup change does not claim native GPU, distributed or simulator acceptance.
+
+For local package validation, `scripts/check_wheel.py` requires explicit approved
+`--core-wheel` and `--cli-wheel` files; `--web` additionally requires
+`--gui-wheel`. Verify them against the combination manifest first. The checker
+records their hashes, builds Apollo, installs selected interaction providers and
+tests the relocated commands. A separate environment installs only Core/Apollo
+and verifies the API without CLI, GUI, model SDK, Diana or Hebe. Public entry-point
+origin checks recognize the canonical Core generation owner. No provider wheel
+is silently taken from a public index.

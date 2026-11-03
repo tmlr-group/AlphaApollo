@@ -83,7 +83,10 @@ def main() -> int:
         "alphaapollo.common.generation.local",
     ):
         origin = Path(sys.modules[name].__file__).resolve()
-        expected = Path(report["origins"]["alphaapollo"]).parent
+        package = name.partition(".")[0]
+        if package not in {"alphaapollo", "alphacore"}:
+            raise RuntimeError(f"unexpected public entry point owner: {name}")
+        expected = Path(report["origins"][package]).parent
         if not origin.is_relative_to(expected):
             raise RuntimeError(f"public entry point escaped package: {name}")
         report["origins"][name] = str(origin)

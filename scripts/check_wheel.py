@@ -10,13 +10,33 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
+from email.parser import BytesParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def provider_wheel(path: Path, distribution: str) -> dict[str, str]:
+    """Record an explicit local provider; approval belongs to the combination manifest."""
+    path = path.resolve(strict=True)
+    if path.suffix != ".whl":
+        raise ValueError(f"{distribution} provider must be a wheel")
+    with zipfile.ZipFile(path) as archive:
+        records = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
+        if len(records) != 1:
+            raise ValueError(f"{distribution} wheel must have exactly one metadata record")
+        metadata = BytesParser().parsebytes(archive.read(records[0]))
+        if metadata.get("Name", "").lower().replace("_", "-") != distribution:
+            raise ValueError(f"expected {distribution}, received {metadata['Name']}")
+    return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--core-wheel", type=Path, required=True, help="approved Core wheel")
+    parser.add_argument("--cli-wheel", type=Path, required=True, help="approved CLI wheel")
+    parser.add_argument("--gui-wheel", type=Path, help="approved GUI wheel, required by --web")
     parser.add_argument("--live", action="store_true", help="also use the loopback model server")
     parser.add_argument("--constraints", type=Path, help="optional previously frozen dependencies")
     parser.add_argument("--artifact-path", type=Path)
@@ -27,6 +47,17 @@ def main() -> int:
         help="also validate packaged workbench and a base-only install",
     )
     args = parser.parse_args()
+    if args.web and args.gui_wheel is None:
+        parser.error("--web requires --gui-wheel from the same approved combination")
+    try:
+        providers = {
+            "alphacore": provider_wheel(args.core_wheel, "alphacore"),
+            "alphacore-cli": provider_wheel(args.cli_wheel, "alphacore-cli"),
+        }
+        if args.web:
+            providers["alphacore-gui"] = provider_wheel(args.gui_wheel, "alphacore-gui")
+    except (OSError, ValueError, zipfile.BadZipFile) as error:
+        parser.error(str(error))
     if args.live and any(
         path is None or not path.is_file() for path in (args.artifact_path, args.server_manifest)
     ):
@@ -61,6 +92,7 @@ def main() -> int:
         ).strip(),
         "source_status": subprocess.check_output(["git", "status", "--short"], cwd=ROOT, text=True),
         "live_requested": args.live,
+        "providers": providers,
         "checks_passed": False,
     }
     manifest = directory / "wheel-manifest.json"
@@ -68,37 +100,55 @@ def main() -> int:
     run([sys.executable, "-m", "venv", str(directory / "venv")])
     py = str(directory / "venv" / "bin" / "python")
     constraints = ["-c", str(args.constraints.resolve())] if args.constraints else []
-    extra = "web" if args.web else "api"
-    run([py, "-I", "-m", "pip", "install", *constraints, f"{wheel}[{extra}]"])
+    extra = "api,cli,web" if args.web else "api,cli"
+    run(
+        [
+            py,
+            "-I",
+            "-m",
+            "pip",
+            "install",
+            *constraints,
+            *(item["path"] for item in providers.values()),
+            f"{wheel}[{extra}]",
+        ]
+    )
     run([py, "-I", "-m", "pip", "check"])
     run([py, "-I", "-m", "alphaapollo.workflows.main", "--help"])
     shutil.copy2(ROOT / "scripts/check_package.py", directory / "check_package.py")
     shutil.copy2(ROOT / "examples/local_inference/workflow.yaml", directory / "workflow.yaml")
     run([py, "-I", "check_package.py", "--recipe", "workflow.yaml", "--output", "offline"])
+    run([sys.executable, "-m", "venv", str(directory / "base-venv")])
+    base_py = str(directory / "base-venv" / "bin" / "python")
+    run(
+        [
+            base_py,
+            "-I",
+            "-m",
+            "pip",
+            "install",
+            *constraints,
+            providers["alphacore"]["path"],
+            str(wheel),
+        ]
+    )
+    run([base_py, "-I", "-m", "pip", "check"])
+    run(
+        [
+            base_py,
+            "-I",
+            "-c",
+            "import importlib.util, alphaapollo, alphaapollo.workflows; "
+            "assert all(importlib.util.find_spec(name) is None for name in "
+            "('openai', 'torch', 'alphahebe', 'alphadiana', 'alphacore_cli', 'alphacore_gui')); "
+            "import alphaapollo.execution; "
+            "print('Base API imports passed without SDK, business peers or interaction apps')",
+        ]
+    )
+    record["base_isolation_passed"] = True
     if args.web:
         shutil.copy2(ROOT / "scripts/check_workbench.py", directory / "check_workbench.py")
         run([py, "-I", "check_workbench.py", "--output", "workbench-smoke"])
-        run([sys.executable, "-m", "venv", str(directory / "base-venv")])
-        base_py = str(directory / "base-venv" / "bin" / "python")
-        run([base_py, "-I", "-m", "pip", "install", *constraints, str(wheel)])
-        run([base_py, "-I", "-m", "pip", "check"])
-        run(
-            [
-                base_py,
-                "-I",
-                "-c",
-                "import importlib.util, alphaapollo, alphaapollo.workflows; "
-                "assert importlib.util.find_spec('openai') is None; "
-                "assert importlib.util.find_spec('torch') is None; "
-                "assert importlib.util.find_spec('alphahebe') is None; "
-                "assert importlib.util.find_spec('alphadiana') is None; "
-                "import alphaapollo.execution; "
-                "print('Base-only imports passed without inference/GUI dependencies')",
-            ]
-        )
-        run([base_py, "-I", "-m", "alphaapollo.workflows.main", "--help"])
-        run([base_py, "-I", "-m", "alphaapollo.workbench", "--help"])
-        record["base_isolation_passed"] = True
         record["workbench_smoke_passed"] = True
     if args.live:
         shutil.copy2(args.server_manifest, directory / "server-manifest.json")
