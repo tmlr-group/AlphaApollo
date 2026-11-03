@@ -56,7 +56,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from alphaapollo.common.grader.bio import BioGradingConfig
+    from alphadiana.scorer.bio import BioGradingConfig
 
 from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
 from alphaapollo.workflows.graph import (
@@ -663,7 +663,7 @@ class RunConfig:
         if self.memory is not None and not isinstance(self.memory, MemoryConfig):
             raise ConfigError("run.memory must be a MemoryConfig")
         if self.grading is not None:
-            from alphaapollo.common.grader.bio import BioGradingConfig
+            from alphadiana.scorer.bio import BioGradingConfig
 
             if not isinstance(self.grading, BioGradingConfig):
                 raise ConfigError("run.grading must be a BioGradingConfig")
@@ -1152,7 +1152,7 @@ def _parse_grading(value: Any) -> BioGradingConfig | None:
     if value is None:
         return None
     try:
-        from alphaapollo.common.grader.bio import BioGradingConfig
+        from alphadiana.scorer.bio import BioGradingConfig
 
         return BioGradingConfig.from_mapping(value)
     except ValueError as exc:
@@ -1682,7 +1682,7 @@ def _parse_override_value(encoded: str) -> Any:
 
 def __getattr__(name: str) -> Any:
     if name == "BioGradingConfig":
-        from alphaapollo.common.grader.bio import BioGradingConfig
+        from alphadiana.scorer.bio import BioGradingConfig
 
         return BioGradingConfig
     raise AttributeError(name)

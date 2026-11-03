@@ -1,27 +1,14 @@
-"""Answer extraction, equivalence, and grader dispatch shared by all consumers.
+"""Online answer policies and compatibility access to Diana formal graders.
 
-The split is by domain, not by pipeline stage:
-
-* ``base`` is the contract -- a verdict type and the grader shape.
-* ``registry`` dispatches a prepared task's ``grader_id`` to its grader.
-* ``text`` is domain-free: find the answer marker, strip presentation. Nothing
-  here knows what an answer means.
-* ``declared`` is the consensus layer's extractor, kept separate from the math
-  one on purpose; see its module docstring.
-* ``math/`` owns everything that needs to know an answer is a number or an
-  expression: LaTeX normalization, extraction, equivalence, and the graders.
-* ``bio/`` owns complete-ranking contracts, aggregate metrics, and protected
-  evaluator isolation. It is deliberately not forced through the single-answer
-  ``Grader`` protocol.
-
-A grader owns both halves of its domain, extraction and comparison, so callers
-dispatch on ``grader_id`` instead of encoding one benchmark's rules.
-
-This package carries no product-line dependency, so reasoning verification,
-workflow voting, workflow evaluation, and training reward can all reach it.
+Declared-answer consensus and online Math equality remain Apollo policies.
+Formal grading, protected Bio evaluation and registry ownership belong to
+Diana and are loaded only when requested. Text scanning is shared through Core.
 """
 
-from alphaapollo.common.grader.base import Grader, Verdict
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from alphaapollo.common.grader.base import Grader, Verdict
 from alphaapollo.common.grader.declared import (
     declared_answer_key,
     declared_answers_equivalent,
@@ -58,7 +45,9 @@ def __getattr__(name: str):
     # Formal scoring is optional for ordinary execution and online consensus.
     from importlib import import_module
 
-    if name in {"check_integer_answer", "normalize_integer_answer"}:
+    if name in {"Grader", "Verdict"}:
+        module = "alphaapollo.common.grader.base"
+    elif name in {"check_integer_answer", "normalize_integer_answer"}:
         module = "alphaapollo.common.grader.math.integer"
     elif name == "check_exact_match":
         module = "alphaapollo.common.grader.exact"

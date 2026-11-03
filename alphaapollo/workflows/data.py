@@ -471,8 +471,8 @@ def align_public_inputs_with_private_gold(
     answer key.
     """
 
-    from alphaapollo.common.grader import require_offline_grader
-    from alphaapollo.data_preprocess import read_prepared
+    from alphadiana.data_preprocess.io import read_prepared
+    from alphadiana.scorer.formal.registry import require_offline_grader
 
     prepared = config.scoring
     if prepared is None:

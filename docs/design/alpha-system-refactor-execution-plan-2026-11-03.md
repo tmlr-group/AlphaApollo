@@ -16,10 +16,10 @@ Last updated: 2026-11-04 (Asia/Hong_Kong). **0 of 12 refactor phases accepted. P
 | 4/12 | P3 | Complete AIME evaluation slice moves to Diana | Running: Diana AIME preparation/scorer frozen; Apollo forwarding and real adapter validation |
 | 5/12 | P4 | Single Hebe namespace and source verification | Running: independent Hebe provenance checks passed; Apollo namespace cutover under test |
 | 6/12 | P5 | Hebe evaluators and measurement move to Diana | Running: evaluator ownership migration and regression in Diana |
-| 7/12 | P6 | Shared execution, tools, environments, memory move to Core | Running: Core process and neutral robotics/STATE contracts implemented; Apollo consumer migration pending |
-| 8/12 | P7 | Remaining existing benchmarks and datasets | Running: Diana search/research/math preparation migration; shared robotics dependencies being separated |
-| 9/12 | P8 | Existing CLI and GUI move to Core interaction packages | Running: standalone Core CLI wheel checks passed; real execution and GUI service extraction underway |
-| 10/12 | P9 | Training algorithms and generic runtime separation | Running: Hebe training inventory and remaining HF ownership split; platform checks remain open |
+| 7/12 | P6 | Shared execution, tools, environments, memory move to Core | Running: Core process and neutral robotics/STATE consumers validated; generation/tools/memory extraction remains |
+| 8/12 | P7 | Remaining existing benchmarks and datasets | Running: Diana search/research/math/Bio and secured formal providers consumed; robotics policy cut underway |
+| 9/12 | P8 | Existing CLI and GUI move to Core interaction packages | Running: Core CLI/GUI extraction and real local execution verified in bounded slices; remaining commands underway |
+| 10/12 | P9 | Training algorithms and generic runtime separation | Running: HF ownership frozen; native collector/trainer migration through public execution port underway |
 | 11/12 | P10 | Local improvement, actual loading, failure recovery loop | Pending |
 | 12/12 | P11 | Final combined regression, compatibility record, delivery | Pending |
 

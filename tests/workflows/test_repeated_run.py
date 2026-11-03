@@ -180,7 +180,7 @@ def test_scoring_rejects_unusable_graders_before_execution(
         source_uri="local",
         grader_id=grader_id,
     )
-    monkeypatch.setattr(projection_module, "read_prepared", lambda *_args: [task])
+    monkeypatch.setattr("alphadiana.data_preprocess.io.read_prepared", lambda *_args: [task])
     with pytest.raises(ConfigError, match=message):
         projection_module.align_public_inputs_with_private_gold(
             parse_run_config(raw), [WorkflowInput("p", "problem")]

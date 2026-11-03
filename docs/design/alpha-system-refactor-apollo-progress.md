@@ -228,3 +228,30 @@ The native runtime, failure/cancellation cleanup and injected verl-server
 contracts passed 95 tests (`p9-native-public-api313-rerun`). The new port also
 checks cold import isolation and execution through the public reexports.
 Training migration and native GPU acceptance remain open.
+
+
+## Canonical formal scoring and Bio consumers
+
+The legacy formal base, exact/environment registry and symbolic modules now
+resolve to Diana's exact provider objects. Bio grading and preparation, including
+PerturbHD and protected evaluator construction, use the same canonical owner.
+Package facades retain their legacy module lookup paths so nested imports cannot
+load duplicate classes under a second namespace. Apollo execution and workflow
+consumers import the canonical selected provider; ordinary execution still keeps
+formal grading optional. Online declared-answer and Math consensus policies stay
+in Apollo. Generated schema/resource compatibility snapshots remain checked.
+
+The legacy symbolic entry now executes Diana's versioned safe mathematical AST
+policy (`apollo.math_expression.v2`). Its consumer test proves a programming
+payload cannot create an owned canary file and remains unscoreable, while unknown
+symbolic functions still compare correctly. The canonical image/bundle provider
+measures its own executing files rather than reusing Apollo's transitional pin.
+
+The broad affected run recorded 3,102 passes, 222 explicit external/backend
+skips and four failures (`p7-formal-bio-consumers313`). Three failures were stale
+consumer tests for the earlier lazy prepared-reader and AIME CLI migrations;
+the corrected same-behavior assertions and provider identities passed 14 focused
+cases (`p7-formal-bio-compatibility313`). The remaining VLABench test records the
+known baseline missing `openpi_client` dependency in the Python 3.13 profile; it
+is still a required Python 3.10 optional-profile gate, not an added skip. Lint,
+format and schema snapshots passed (`p7-formal-bio-forward-static313`).
