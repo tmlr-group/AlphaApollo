@@ -1,0 +1,9 @@
+# Run from the repository root. "python" uses the runner's interpreter.
+server:
+  command: python
+  args: [-m, examples.react_mcp.server]
+allowed_tools: [add, multiply]
+max_turns: 8
+max_tool_calls: 6
+tool_timeout_s: 30
+max_tokens: 2048

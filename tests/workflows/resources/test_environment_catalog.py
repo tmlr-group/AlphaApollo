@@ -1,4 +1,4 @@
-"""The public composer preserves the catalogs its Math and robot tools execute."""
+"""The public composer preserves the tool catalogs its Environments execute."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import pytest
 from alphaapollo.common.execution import ExecutionContext
 from alphaapollo.common.execution.tools import ToolSpec
 from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
+from alphaapollo.common.execution.tools.web import WEB_TOOL_SPECS
 from alphaapollo.reasoning.runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
     ENVIRONMENT_SOCKET_NAME,
@@ -23,9 +24,15 @@ from alphaapollo.workflows.config import parse_run_config
 FIXTURE = Path(__file__).parents[1] / "fixtures/main_v4"
 
 
-def _config(tmp_path, domain, agent):
-    raw = json.loads((FIXTURE / f"{domain}-external.json").read_text())
+def _config(tmp_path, domain, agent, monkeypatch):
+    fixture = "python" if domain.startswith("web") else domain
+    raw = json.loads((FIXTURE / f"{fixture}-external.json").read_text())
     options = raw["runtimes"]["solver"]["options"]
+    if domain.startswith("web"):
+        monkeypatch.setenv("ALPHAAPOLLO_WEB_ARTIFACT_DIR", str(tmp_path / "evidence"))
+        options["tools"] = ["web_fetch"]
+        if domain == "web-mixed":
+            options["tools"].append("python_execute")
     if agent == "alphaapollo":
         raw["runtimes"]["solver"] = {
             "type": "alphaapollo",
@@ -39,7 +46,7 @@ def _config(tmp_path, domain, agent):
 def _task(config):
     options = config.runtimes["solver"].options
     return AgentTask(
-        task_id="math-catalog",
+        task_id="tool-catalog",
         system="Solve.",
         prompt="Compute.",
         model=options["model"],
@@ -47,19 +54,17 @@ def _task(config):
     )
 
 
-@pytest.mark.parametrize("domain", ["python", "regina"])
+@pytest.mark.parametrize("domain", ["python", "regina", "web", "web-mixed"])
 @pytest.mark.parametrize("agent", ["alphaapollo", "claude_code", "codex_app_server"])
-def test_main_math_configs_publish_the_executor_catalog_through_composition(
-    tmp_path, domain, agent
-):
-    config = _config(tmp_path, domain, agent)
+def test_composed_environments_publish_the_executor_catalog(tmp_path, domain, agent, monkeypatch):
+    config = _config(tmp_path, domain, agent, monkeypatch)
     task = _task(config)
     with resources.compose_resources(config) as composed:
         environment = composed.environment_factory(task)
         try:
             specs = environment.tool_specs()
             assert {spec.tool_id for spec in specs} == set(task.tools)
-            expected = {spec.tool_id: spec for spec in MATH_TOOL_SPECS}
+            expected = {spec.tool_id: spec for spec in (*MATH_TOOL_SPECS, *WEB_TOOL_SPECS)}
             assert all(spec == expected[spec.tool_id] for spec in specs)
             endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
             owner = RuntimeEnvironmentSocket(environment, endpoint)
@@ -75,10 +80,10 @@ def test_main_math_configs_publish_the_executor_catalog_through_composition(
             environment.close()
 
 
-@pytest.mark.parametrize("domain", ["python", "regina"])
-def test_composed_math_catalog_initializes_mcp_without_static_fallback(tmp_path, domain):
+@pytest.mark.parametrize("domain", ["python", "regina", "web", "web-mixed"])
+def test_composed_catalog_initializes_mcp_without_static_fallback(tmp_path, domain, monkeypatch):
     mcp_server = pytest.importorskip("alphaapollo.reasoning.runtime.external.bridge.mcp_server")
-    config = _config(tmp_path, domain, "claude_code")
+    config = _config(tmp_path, domain, "claude_code", monkeypatch)
     task = _task(config)
     with resources.compose_resources(config) as composed:
         environment = composed.environment_factory(task)
@@ -98,8 +103,8 @@ def test_composed_math_catalog_initializes_mcp_without_static_fallback(tmp_path,
             environment.close()
 
 
-@pytest.mark.parametrize("domain", ["python", "regina"])
-def test_app_server_starts_with_composed_math_dynamic_tools(tmp_path, domain):
+@pytest.mark.parametrize("domain", ["python", "regina", "web", "web-mixed"])
+def test_app_server_starts_with_composed_dynamic_tools(tmp_path, domain, monkeypatch):
     from alphaapollo.reasoning.runtime.external.agents.codex_app_server import CodexAppServerSession
     from tests.reasoning.runtime.test_codex_app_server import ScriptedTransport
 
@@ -109,7 +114,7 @@ def test_app_server_starts_with_composed_math_dynamic_tools(tmp_path, domain):
                 raise RuntimeError("intentional stop after verified startup")
             return super().request(method, params, timeout)
 
-    config = _config(tmp_path, domain, "codex_app_server")
+    config = _config(tmp_path, domain, "codex_app_server", monkeypatch)
     task = _task(config)
     transport = StartupTransport()
     with resources.compose_resources(config) as composed:

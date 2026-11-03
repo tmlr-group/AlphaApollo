@@ -7,12 +7,13 @@
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
 
@@ -145,18 +146,32 @@ class ToolError:
 
 @dataclass(frozen=True, slots=True)
 class ToolResponse:
+    """Atomic result with executor-declared JSON stdout support.
+
+    Text output keeps the bridge's usual truncation. A trusted executor can
+    declare JSON so the bridge preserves the validated document intact or
+    reports a projection error when it exceeds the caller's observation budget.
+    """
+
     call_id: str
     tool_id: str
     stdout: str = ""
     stderr: str = ""
     exit_code: int = 0
     artifacts: tuple[ArtifactRef, ...] = ()
+    stdout_format: Literal["text", "json"] = "text"
 
     def __post_init__(self) -> None:
         if not self.call_id.strip() or not self.tool_id.strip():
             raise ValueError("call_id and tool_id must be non-empty")
         if isinstance(self.exit_code, bool) or not isinstance(self.exit_code, int):
             raise TypeError("exit_code must be an int")
+        if self.stdout_format not in ("text", "json"):
+            raise ValueError("stdout_format must be text or json")
+        if self.stdout_format == "json":
+            if not isinstance(self.stdout, str):
+                raise TypeError("JSON stdout must be a string")
+            require_json_value(json.loads(self.stdout), path="$.stdout")
 
 
 @runtime_checkable

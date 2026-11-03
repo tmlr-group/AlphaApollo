@@ -20,7 +20,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
 from alphaapollo.reasoning.runtime.evidence import (
@@ -39,6 +39,9 @@ from alphaapollo.workflows.config import (
     _non_empty_string,
     _positive_int,
 )
+
+if TYPE_CHECKING:
+    from alphaapollo.common.environment.default import ToolBridge
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,6 +329,7 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         allowed={
             "max_steps",
             "max_tool_calls",
+            "max_observation_stream_bytes",
             "tool_timeout_s",
             "execution_mode",
             "feedback_mode",
@@ -341,6 +345,11 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
     max_tool_calls = options.get("max_tool_calls")
     if max_tool_calls is not None:
         _positive_int(max_tool_calls, "environment.options.max_tool_calls")
+    if "max_observation_stream_bytes" in options:
+        stream_bytes = options["max_observation_stream_bytes"]
+        _positive_int(stream_bytes, "environment.options.max_observation_stream_bytes")
+        if stream_bytes > 2 * 1024 * 1024:
+            raise ConfigError("environment.options.max_observation_stream_bytes must be <= 2097152")
     timeout = options.get("tool_timeout_s")
     if timeout is not None and (
         isinstance(timeout, bool)
@@ -436,6 +445,7 @@ def _build_environment(
             DefaultEnvironment,
             TextOnlyToolBridge,
         )
+        from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
         from alphaapollo.common.execution.tools import INTERNAL_PYTHON_TOOL_ID
 
         allowed_tools = list(getattr(task, "tools", ()) or ())
@@ -452,29 +462,10 @@ def _build_environment(
                 allowed_tool_ids=allowed_tools,
             )
         elif allowed_tools:
-            from alphaapollo.common.environment.default import GatewayToolBridge
-            from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
-            from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
-            from alphaapollo.common.execution.tools.math import (
-                PYTHON_EXECUTE_SPEC,
-                PYTHON_EXECUTE_TOOL_ID,
-                PythonExecuteTool,
-            )
-
-            if PYTHON_EXECUTE_TOOL_ID in allowed_tools:
-                runtime = ExecutionRuntime(
-                    catalog=ToolCatalog(
-                        (*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC)
-                    ),
-                    additional_tools=(PythonExecuteTool(),),
-                )
-            else:
-                runtime = ExecutionRuntime()
-
-            tool_bridge = GatewayToolBridge(
-                ToolGateway(runtime=runtime),
+            tool_bridge = _default_tool_bridge(
+                allowed_tools,
                 max_tool_calls=options.get("max_tool_calls"),
-                allowed_tool_ids=allowed_tools,
+                allow_internal_tools=options.get("enable_python_code", False),
             )
         else:
             tool_bridge = TextOnlyToolBridge()
@@ -494,8 +485,77 @@ def _build_environment(
             tool_timeout_s=options.get("tool_timeout_s"),
             execution_mode=options.get("execution_mode", "default"),
             feedback_mode=options.get("feedback_mode", "differentiated"),
+            max_observation_stream_bytes=options.get(
+                "max_observation_stream_bytes", MAX_OBSERVATION_STREAM_BYTES
+            ),
         )
     return environment
+
+
+def _default_tool_bridge(
+    tool_ids: Sequence[str], *, max_tool_calls: int | None, allow_internal_tools: bool = False
+) -> ToolBridge:
+    """Keep sandbox and network execution separate under one role-owned budget."""
+    from contextlib import ExitStack
+
+    from alphaapollo.common.environment.default import (
+        ExecutorToolBridge,
+        GatewayToolBridge,
+        RoutedToolBridge,
+    )
+    from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
+    from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
+    from alphaapollo.common.execution.tools.math import (
+        PYTHON_EXECUTE_SPEC,
+        PYTHON_EXECUTE_TOOL_ID,
+        PythonExecuteTool,
+    )
+    from alphaapollo.common.execution.tools.web import (
+        WEB_TOOL_IDS,
+        WEB_TOOL_SPECS,
+        WebToolExecutor,
+    )
+
+    web_ids = tuple(tool_id for tool_id in tool_ids if tool_id in WEB_TOOL_IDS)
+    sandbox_ids = tuple(tool_id for tool_id in tool_ids if tool_id not in WEB_TOOL_IDS)
+    with ExitStack() as cleanup:
+        routes: dict[str, ToolBridge] = {}
+        if web_ids:
+            web_bridge = ExecutorToolBridge(
+                WebToolExecutor.from_environment(web_ids), allowed_tool_ids=web_ids
+            )
+            cleanup.callback(web_bridge.close)
+            routes.update({tool_id: web_bridge for tool_id in web_ids})
+        if sandbox_ids:
+            if PYTHON_EXECUTE_TOOL_ID in sandbox_ids:
+                runtime = ExecutionRuntime(
+                    catalog=ToolCatalog(
+                        (*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC)
+                    ),
+                    additional_tools=(PythonExecuteTool(),),
+                )
+            else:
+                runtime = ExecutionRuntime()
+            sandbox_bridge = GatewayToolBridge(
+                ToolGateway(runtime=runtime),
+                max_tool_calls=None if web_ids else max_tool_calls,
+                allowed_tool_ids=sandbox_ids,
+            )
+            cleanup.callback(sandbox_bridge.close)
+            if not web_ids:
+                cleanup.pop_all()
+                return sandbox_bridge
+            routes.update({tool_id: sandbox_bridge for tool_id in sandbox_ids})
+        bridge = RoutedToolBridge(
+            routes,
+            catalog=ToolCatalog(
+                (*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC, *WEB_TOOL_SPECS)
+            ),
+            max_tool_calls=max_tool_calls,
+            allow_internal_tools=allow_internal_tools,
+        )
+        cleanup.pop_all()
+        return bridge
 
 
 def _tool_schemas(

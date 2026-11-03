@@ -54,13 +54,12 @@ import anyio
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from alphaapollo.common.environment.default import ToolBridge
+from alphaapollo.common.environment.default import MAX_OBSERVATION_STREAM_BYTES, ToolBridge
 from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
     TOOL_RESULT_FEEDBACK_MODES,
     ExecutionContext,
     ToolSpec,
-    list_tool_specs,
 )
 from alphaapollo.common.execution.tools.mcp import ResolvedMCPTools, build_resolved_mcp_server
 from alphaapollo.reasoning.runtime.external.bridge.local_tools import (
@@ -121,15 +120,13 @@ def _resolve_tools(
         # The executor's catalog is authoritative, including an empty grant.
         specs = environment_specs
     if specs is None:
-        from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
+        from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+            bridge_tool_catalog,
+        )
 
         # Legacy Environment bridges may serve Bio without publishing a catalog.
         # An advertised catalog, including an empty one, remains authoritative.
-        specs = (*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS)
-        if environment_owned:
-            from alphaapollo.common.execution.tools.bio import BIO_TOOL_SPECS
-
-            specs = (*specs, *BIO_TOOL_SPECS)
+        specs = bridge_tool_catalog(include_bio=environment_owned).list_specs(include_internal=True)
     return ResolvedMCPTools(tool_ids, specs=specs)
 
 
@@ -170,6 +167,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=None,
         help="tool-call budget for this session (default: unbounded)",
     )
+    parser.add_argument(
+        "--max-observation-stream-bytes",
+        type=int,
+        default=None,
+        help=(
+            "per-stream observation limit for direct tools "
+            f"(default: {MAX_OBSERVATION_STREAM_BYTES})"
+        ),
+    )
     endpoints = parser.add_mutually_exclusive_group()
     endpoints.add_argument(
         "--environment-socket",
@@ -182,8 +188,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="forward calls using this Runtime-owned tool endpoint file",
     )
     args = parser.parse_args(argv)
+    if args.max_observation_stream_bytes is not None and args.max_observation_stream_bytes <= 0:
+        parser.error("--max-observation-stream-bytes must be a positive integer")
     endpoint = args.environment_socket or args.tool_socket
-    if endpoint is not None and (args.timeout_s is not None or args.max_tool_calls is not None):
+    if endpoint is not None and (
+        args.timeout_s is not None
+        or args.max_tool_calls is not None
+        or args.max_observation_stream_bytes is not None
+    ):
         parser.error("Runtime-owned limits cannot also be declared on the MCP bridge")
 
     from alphaapollo.common.execution.tools.math import (
@@ -224,6 +236,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             math_tool_failure_guidance(tool_ids) if args.tool_result_feedback == "guided" else None
         ),
         tool_result_feedback=args.tool_result_feedback,
+        max_stream_bytes=(
+            MAX_OBSERVATION_STREAM_BYTES
+            if args.max_observation_stream_bytes is None
+            else args.max_observation_stream_bytes
+        ),
     )
 
     async def serve() -> None:
@@ -237,12 +254,35 @@ def main(argv: Sequence[str] | None = None) -> None:
             await server.run(read_stream, write_stream, server.create_initialization_options())
 
     termination_signals: list[int] = []
+
+    async def serve_until_sigterm() -> None:
+        # Cancel within the event loop: raising KeyboardInterrupt directly from
+        # a signal handler can interrupt task-group cleanup and strand the loop.
+        with anyio.open_signal_receiver(signal.SIGTERM) as signals:
+            async with anyio.create_task_group() as tasks:
+
+                async def watch_signals() -> None:
+                    async for signum in signals:
+                        termination_signals.append(signum)
+                        tasks.cancel_scope.cancel()
+                        return
+
+                tasks.start_soon(watch_signals)
+                try:
+                    await serve()
+                finally:
+                    tasks.cancel_scope.cancel()
+
     try:
-        with _interrupt_on_sigterm() as termination_signals:
-            anyio.run(serve)
-    except KeyboardInterrupt:
-        if not termination_signals:
-            raise
+        if os.name == "posix":
+            anyio.run(serve_until_sigterm)
+        else:
+            with _interrupt_on_sigterm() as termination_signals:
+                try:
+                    anyio.run(serve)
+                except KeyboardInterrupt:
+                    if not termination_signals:
+                        raise
     finally:
         bridge.close()
     if termination_signals:

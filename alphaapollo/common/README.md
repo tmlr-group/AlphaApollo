@@ -83,6 +83,19 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/output.py` owns backend-neutral bounded output capture and rendering.
   Podman runners and shell tools depend on this lower-level primitive instead
   of sandbox backends importing tool builtins.
+- `execution/tools/base.py` owns the runtime `ToolResponse` contract. Producers
+  may explicitly declare `stdout_format="json"`; construction validates finite
+  JSON, and projection preserves it within the caller's output budget. An
+  oversized JSON result becomes an explicit projection error while the original
+  response and audit stay intact. Ordinary text streams keep their existing
+  tail-oriented limits. This opt-in is independent of tool names and does not
+  change persistent audit schemas or bypass operator limits.
+- `execution/tools/web/` owns search-provider adapters, public HTTP destination
+  validation, deadline-bounded page/PDF reading and evidence artifacts. Native
+  Workflow and external MCP composition reuse its canonical specs, executor
+  and selected-provider environment validation.
+  Source artifact flags also follow direct tool-response and observation
+  captures, so clean trajectory export and replay exclude both copies.
 - `execution/robotics/` owns only policy-free robot contracts and Backend
   capabilities. `schemas.py` owns action layouts, capabilities, requirements,
   and match results; `protocol.py` owns the optional capability interface,

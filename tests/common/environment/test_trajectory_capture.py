@@ -5,12 +5,14 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.common.artifacts.schemas import ProvenanceRef
 from alphaapollo.common.environment import (
     DefaultEnvironment,
     EnvironmentCapture,
     EnvironmentCaptureKind,
     EnvironmentContext,
     EnvironmentTrajectoryReader,
+    ExecutorToolBridge,
     RecordingEnvironmentEventSink,
     SensitiveEnvironmentInputError,
     TextOnlyToolBridge,
@@ -134,6 +136,104 @@ def test_full_interaction_capture_is_resolvable_and_replayable(tmp_path: Path) -
     exported[0]["content"]["episode_context"]["workflow"] = "mutated"
     assert view.records[0].content["episode_context"]["workflow"] == "vanilla"
     store.close()
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+@pytest.mark.parametrize("stderr", ["", "api_key=private-fixture"])
+def test_tool_artifact_flags_follow_direct_response_and_observation_captures(
+    tmp_path: Path, exit_code: int, stderr: str
+) -> None:
+    marker = "arbitrary-tool-source-content"
+    evidence = ArtifactStore(tmp_path / "source")
+    refs = tuple(
+        evidence.ref(
+            evidence.put(
+                content,
+                type_="text/plain",
+                created_by="lookup_fixture",
+                provenance=ProvenanceRef(id="fixture-source", version="1"),
+                contamination_flags=flags,
+            )
+        )
+        for content, flags in (
+            (b"first source", ["fixture_source", "fixture_review"]),
+            (b"second source", ["fixture_review"]),
+        )
+    )
+    original_refs = [ref.model_dump(mode="json") for ref in refs]
+    canonical = ToolResponse(
+        "capture-call",
+        "lookup_fixture",
+        stdout=marker,
+        stderr=stderr,
+        exit_code=exit_code,
+        artifacts=refs,
+    )
+
+    class Executor:
+        def execute(self, request, context):
+            assert request.call_id == canonical.call_id
+            assert request.tool_id == canonical.tool_id
+            return canonical
+
+    store = _store(tmp_path)
+    env = DefaultEnvironment(
+        tool_bridge=ExecutorToolBridge(Executor(), allowed_tool_ids=[canonical.tool_id]),
+        event_sink=TrajectoryEnvironmentEventSink(store),
+    )
+    expected = ["fixture_review", "fixture_source"]
+    if stderr:
+        expected.insert(0, "credential")
+    direct_kinds = {
+        EnvironmentCaptureKind.TOOL_RESPONSE,
+        EnvironmentCaptureKind.ENVIRONMENT_OBSERVATION,
+    }
+    try:
+        env.init(session_id="artifact-flags", actor="solver")
+        transition = env.step(
+            {"id": canonical.call_id, "function": {"name": canonical.tool_id, "arguments": {}}}
+        )
+        assert marker in transition["observations"]
+        assert transition["metadata"]["observation"]["contamination_flags"] == expected
+        assert transition["metadata"]["tool_response"]["stderr"] == stderr
+        assert transition["metadata"]["tool_record"]["artifacts"] == original_refs
+        assert canonical.stdout == marker and canonical.stderr == stderr
+        assert [ref.model_dump(mode="json") for ref in canonical.artifacts] == original_refs
+
+        reader = EnvironmentTrajectoryReader(store)
+        view = reader.read_session("artifact-flags")
+        direct = [record for record in view.records if record.kind in direct_kinds]
+        assert len(direct) == 2
+        assert all(marker in json.dumps(record.content) for record in direct)
+        assert all(list(record.contamination_flags) == expected for record in direct)
+        response = view.records_of(EnvironmentCaptureKind.TOOL_RESPONSE)[0]
+        assert response.content["stdout"] == marker
+        assert response.content["artifacts"] == original_refs
+        assert response.content["record"]["artifacts"] == original_refs
+        if stderr:
+            assert response.content["stderr"] == "[REDACTED]"
+            assert all("private-fixture" not in json.dumps(record.content) for record in direct)
+
+        events = store.export()
+        source_events = [
+            event
+            for event in events
+            if event.payload.get("capture_kind") in {kind.value for kind in direct_kinds}
+        ]
+        assert len(source_events) == 2
+        assert all(event.payload["contamination_flags"] == expected for event in source_events)
+        assert all(
+            event.payload["capture_ref"]["contamination_flags"] == expected
+            for event in source_events
+        )
+        clean = store.export(TrajectoryQuery(exclude_contaminated=True))
+        assert not any(event in clean for event in source_events)
+        clean_view = reader.read_session("artifact-flags", exclude_contaminated=True)
+        assert all(record.kind not in direct_kinds for record in clean_view.records)
+        assert all(marker not in json.dumps(record.content) for record in clean_view.records)
+    finally:
+        env.close()
+        store.close()
 
 
 def test_sensitive_initial_input_fails_before_model_loop(tmp_path: Path) -> None:

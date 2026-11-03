@@ -379,6 +379,7 @@ def _validate_external_runtime_resource(
             "tools",
             "reuse_session",
             "tool_result_feedback",
+            "max_observation_stream_bytes",
             "environment_mode",
         },
         required={"agent", "model"},
@@ -400,6 +401,11 @@ def _validate_external_runtime_resource(
             f"{where} final_response_with_tools currently supports {_MATH_TOOL_AGENTS}"
         )
     _positive_int(options.get("concurrency", 1), f"{where}.options.concurrency")
+    if "max_observation_stream_bytes" in options:
+        _positive_int(
+            options["max_observation_stream_bytes"],
+            f"{where}.options.max_observation_stream_bytes",
+        )
     workspace_root = options.get("workspace_root")
     if workspace_root is not None:
         _non_empty_string(workspace_root, f"{where}.options.workspace_root")
@@ -514,6 +520,20 @@ def _external_session_options(
         )
     tool_result_feedback = options.get("tool_result_feedback", "guided")
     mode = options.get("environment_mode", "tool_loop")
+    if "max_observation_stream_bytes" in options:
+        _positive_int(
+            options["max_observation_stream_bytes"],
+            f"{where}.options.max_observation_stream_bytes",
+        )
+        if environment_backed or mode == "final_response_with_tools":
+            raise ConfigError(
+                f"{where}.options.max_observation_stream_bytes requires a direct MCP bridge; "
+                "Runtime-owned projections must configure their owning Environment or tool socket"
+            )
+        if not tool_ids:
+            raise ConfigError(
+                f"{where}.options.max_observation_stream_bytes requires AlphaApollo tool grants"
+            )
     if options.get("reuse_session", False):
         if options["agent"] != "codex":
             raise ConfigError(
@@ -531,17 +551,24 @@ def _external_session_options(
                 f"{where} final_response mode keeps native tools; AlphaApollo tools are unsupported"
             )
         if mode == "final_response_with_tools":
-            from alphaapollo.common.execution.tools.base import PUBLIC_TOOL_IDS
-            from alphaapollo.common.execution.tools.math import MATH_TOOL_IDS
+            from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+                resolve_bridge_tool_specs,
+            )
 
             if agent not in _MATH_TOOL_AGENTS:
                 raise ConfigError(
                     f"{where} final_response_with_tools currently supports {_MATH_TOOL_AGENTS}"
                 )
-            if not tool_ids or set(tool_ids) - set((*PUBLIC_TOOL_IDS, *MATH_TOOL_IDS)):
+            if not tool_ids:
                 raise ConfigError(
                     f"{where} final_response_with_tools requires explicit public Apollo tools"
                 )
+            try:
+                resolve_bridge_tool_specs(tool_ids)
+            except KeyError as exc:
+                raise ConfigError(
+                    f"{where} final_response_with_tools requires explicit public Apollo tools"
+                ) from exc
         if session.get("extra_args"):
             raise ConfigError(
                 f"{where} final_response mode does not support session.extra_args; "
@@ -699,6 +726,7 @@ def _external_session_options(
         )
     else:
         from alphaapollo.common.execution.tools.math import math_bridge_limits
+        from alphaapollo.common.execution.tools.web import web_environment
 
         timeout_s, max_tool_calls = math_bridge_limits(tool_ids)
         bridge = alphaapollo_bridge(
@@ -706,11 +734,16 @@ def _external_session_options(
             timeout_s=timeout_s,
             max_tool_calls=max_tool_calls,
             tool_result_feedback=tool_result_feedback,
+            max_observation_stream_bytes=options.get("max_observation_stream_bytes"),
         )
         bridge["env"] = _merge_bridge_environment(
             bridge["env"],
             _math_bridge_environment(tool_ids),
         )
+        try:
+            bridge["env"] = _merge_bridge_environment(bridge["env"], web_environment(tool_ids))
+        except ValueError as exc:
+            raise ConfigError(f"{where} web tools: {exc}") from exc
         declared[BRIDGE_SERVER_NAME] = bridge
     if options["agent"] == "codex" or (
         options["agent"] == "claude_code" and mode == "final_response_with_tools"
