@@ -29,6 +29,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - uses: ./.github/actions/setup-system
+        with:
+          read-token: ${{ secrets.ALPHA_SYSTEMS_READ_TOKEN }}
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -70,6 +73,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: ./.github/actions/setup-system
+        with:
+          read-token: ${{ secrets.ALPHA_SYSTEMS_READ_TOKEN }}
       - run: python -m pip install --upgrade pip
       - name: Install CPU torch and contract test dependencies
         run: |
@@ -101,6 +107,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - uses: ./.github/actions/setup-system
+        with:
+          read-token: ${{ secrets.ALPHA_SYSTEMS_READ_TOKEN }}
       - run: python -m pip install -e ".[dev,data-parquet]"
       - name: Confirm harness-only simulator boundary
         run: |
@@ -122,6 +131,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.10"
+      - uses: ./.github/actions/setup-system
+        with:
+          read-token: ${{ secrets.ALPHA_SYSTEMS_READ_TOKEN }}
       - run: python -m pip install --upgrade build
       - run: python -m build --wheel
       - name: Verify packaged schemas
@@ -156,6 +168,13 @@ jobs:
                   f"missing={sorted(expected - packaged)}, "
                   f"unexpected={sorted(packaged - expected)}"
               )
+          # Canonical resources move with their owners. Apollo target recipes
+          # below remain packaged compatibility/composition inputs.
+          assert files("alphacore.environments.robotics").joinpath("versions.json").is_file()
+          assert files("alphahebe.integrations.verl.configs").joinpath("sft.yaml").is_file()
+          assert files("alphahebe.integrations.apollo.on_policy.configs").joinpath(
+              "native_on_policy.yaml"
+          ).is_file()
           assert files("alphaapollo.learning.on_policy").joinpath(
               "configs/alphaapollo_on_policy.yaml"
           ).is_file()
