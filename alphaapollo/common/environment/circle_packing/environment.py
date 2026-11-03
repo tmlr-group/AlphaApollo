@@ -59,6 +59,7 @@ class CirclePackingEnvironment(BaseEnvironment[str, str]):
         runner: CandidateRunner | None = None,
         sandbox_image: str = DEFAULT_CIRCLE_PACKING_IMAGE,
         timeout_s: float = DEFAULT_TIMEOUT_SECONDS,
+        execution_control=None,
     ) -> None:
         if (
             isinstance(timeout_s, bool)
@@ -76,6 +77,7 @@ class CirclePackingEnvironment(BaseEnvironment[str, str]):
             )
         )
         self._timeout_s = float(timeout_s)
+        self._execution_control = execution_control
         self._context: EnvironmentContext | None = None
         self._active = False
         self._closed = False
@@ -121,16 +123,23 @@ class CirclePackingEnvironment(BaseEnvironment[str, str]):
                 "workspace_snapshot_ref metadata must be a string",
                 response_format_valid=True,
             )
+        timeout_s = self._timeout_s
+        if self._execution_control is not None:
+            remaining = self._execution_control.remaining_seconds()
+            if remaining is not None:
+                timeout_s = min(timeout_s, remaining)
         execution_context = ExecutionContext(
             session_id=self._context.session_id,
             branch_id=self._context.branch_id,
             workspace_snapshot_ref=workspace_snapshot_ref,
             actor=self._context.actor,
             mode=str(self._context.environment_config.get("execution_mode", "isolated")),
-            timeout_s=self._timeout_s,
+            timeout_s=timeout_s,
         )
         started = time.perf_counter()
         run = self._runner.run(program, execution_context)
+        if self._execution_control is not None:
+            self._execution_control.check()
         elapsed = time.perf_counter() - started
         if not run.succeeded:
             reason = "candidate_timeout" if run.failure_code == "timeout" else "candidate_error"

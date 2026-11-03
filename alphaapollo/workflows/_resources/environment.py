@@ -122,9 +122,13 @@ class _OwnedEnvironment:
         return describe() if callable(describe) else None
 
     def init(self, context: object) -> object:
+        if self._execution_control is not None:
+            self._execution_control.check()
         return self._environment.init(context)  # type: ignore[attr-defined, no-any-return]
 
     def step(self, action: object) -> object:
+        if self._execution_control is not None:
+            self._execution_control.check()
         return self._environment.step(action)  # type: ignore[attr-defined, no-any-return]
 
     def project_response(self, response: object) -> object:
@@ -439,7 +443,7 @@ def _build_environment(
     elif environment_type == "circle_packing":
         from alphaapollo.workflows._math.resources import build_circle_packing
 
-        environment = build_circle_packing(options)
+        environment = build_circle_packing(options, execution_control=execution_control)
     else:
         from alphaapollo.common.environment.default import (
             DefaultEnvironment,

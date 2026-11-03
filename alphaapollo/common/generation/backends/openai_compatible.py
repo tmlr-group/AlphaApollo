@@ -179,6 +179,7 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             timeout=timeout,
             **client_options,
         )
+        self._closed = False
         self._return_token_ids = return_token_ids
         self._tokenizer_id = tokenizer_id
         self._weights_version = weights_version
@@ -222,6 +223,15 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             max_concurrency=self._max_concurrency,
         )
 
+    def close(self) -> None:
+        """Release the HTTP pool owned by this backend exactly once."""
+        if self._closed:
+            return
+        self._closed = True
+        close = getattr(self._client, "close", None)
+        if callable(close):
+            close()
+
     @property
     def run_identity(self) -> dict[str, Any]:
         """Return non-secret endpoint and retry identity for resumable runs."""
@@ -229,6 +239,8 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         return copy.deepcopy(self._run_identity)
 
     def _generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
+        if self._closed:
+            raise GenerationError("generation backend is closed")
         requests = list(requests)
         if not requests:
             return []
@@ -362,11 +374,19 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             kwargs["extra_body"] = extra_body
 
         budget = self._fit_context(kwargs) if self._context_limit is not None else {}
+        client = self._client
+        if self._execution_control is not None:
+            remaining = self._execution_control.remaining_seconds()
+            if remaining is not None:
+                # Each dispatch uses the remaining run budget, with no hidden SDK retries.
+                # The shared underlying client remains owned by this backend's close().
+                client = self._client.with_options(max_retries=0)
+                kwargs["timeout"] = min(kwargs.get("timeout", self._stream_timeout), remaining)
         if self._stream:
             from ._chat_stream import receive_stream
 
             raw = receive_stream(
-                self._client,
+                client,
                 kwargs,
                 request,
                 self._event_observer,
@@ -376,7 +396,9 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         else:
             if self._execution_control is not None:
                 self._execution_control.check()
-            raw = self._client.chat.completions.create(**kwargs)
+            raw = client.chat.completions.create(**kwargs)
+        if self._execution_control is not None:
+            self._execution_control.check()
         if budget:
             usage = _object_mapping(getattr(raw, "usage", None))
             if usage.get("prompt_tokens") != budget["prompt_tokens"]:
@@ -494,7 +516,15 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             documents=body.get("documents"), reasoning_effort=body.get("reasoning_effort")
         )
         payload["chat_template_kwargs"] = template
-        counted = self._client.post(self._tokenize_url, cast_to=dict[str, Any], body=payload)
+        client, options = self._client, {}
+        if self._execution_control is not None:
+            remaining = self._execution_control.remaining_seconds()
+            if remaining is not None:
+                client = self._client.with_options(max_retries=0)
+                options["timeout"] = min(self._stream_timeout, remaining)
+        counted = client.post(self._tokenize_url, cast_to=dict[str, Any], body=payload, **options)
+        if self._execution_control is not None:
+            self._execution_control.check()
         count = counted.get("count")
         server_limit = counted.get("max_model_len")
         if type(count) is not int or count < 1:

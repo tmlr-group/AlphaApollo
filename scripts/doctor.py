@@ -65,7 +65,8 @@ def module_record(name: str, owners: dict[str, list[str]], expected: Path | None
         record["origin"] = getattr(module, "__file__", None)
     except Exception as exc:
         record["issues"].append(f"import failed: {type(exc).__name__}")
-    names = owners.get(name, [])
+    # Metadata discovery may see the same distribution through multiple sys.path entries.
+    names = list(dict.fromkeys(owners.get(name, [])))
     record["owners"] = [distribution_record(owner) for owner in names]
     if len(names) != 1:
         record["issues"].append(f"ambiguous distribution ownership: {len(names)} owners")

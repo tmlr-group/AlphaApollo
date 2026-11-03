@@ -86,6 +86,18 @@ def test_constructor_preserves_a_falsy_injected_runner() -> None:
     assert len(runner.calls) == 1
 
 
+def test_run_deadline_bounds_owned_candidate_execution() -> None:
+    from alphaapollo.common.execution.control import RunControl
+
+    control = RunControl(timeout_s=1)
+    runner = _FakeRunner(CandidateRun(payload=_valid_payload()))
+    environment = CirclePackingEnvironment(runner=runner, timeout_s=600, execution_control=control)
+    environment.init(_context())
+    environment.step("<program>def run_packing(): return [], [], 0</program>")
+    assert 0 < runner.calls[0][1].timeout_s <= 1
+    environment.close()
+
+
 @pytest.mark.parametrize("timeout_s", [None, 30, 2.5])
 def test_init_describes_complete_upstream_contract_and_context_instruction(
     timeout_s: float | None,

@@ -42,7 +42,8 @@ def check_origins(expected_source: Path | None) -> dict:
             allowed = Path(owner.locate_file("")).resolve() / name
         if not origin.is_relative_to(allowed):
             raise RuntimeError(f"{name}: unexpected import origin {origin}")
-        if owners.get(name) != [name]:
+        # Editable metadata and a checkout egg-info may report the same owner twice.
+        if set(owners.get(name, ())) != {name}:
             raise RuntimeError(f"{name}: ambiguous distribution ownership {owners.get(name)}")
         origins[name] = str(origin)
     return {

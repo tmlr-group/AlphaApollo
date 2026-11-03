@@ -25,6 +25,7 @@ from alphahebe.search.prompt.sampling import TaskSample, TaskSampler
 from alphahebe.search.prompt.scoring import PromptScorer
 from alphahebe.search.sampling import MessageLLM
 
+from alphaapollo.applications.optimization.adapters.workflow.deadline import trial_control
 from alphaapollo.applications.optimization.adapters.workflow.runtime import (
     _CANDIDATE_ID,
     WorkflowArtifactAdapter,
@@ -219,6 +220,15 @@ class WorkflowPromptSampler:
         return self._score
 
     def sample(self, system_prompt: str, problem: str) -> TaskSample:
+        return self._sample(system_prompt, problem, timeout_s=None)
+
+    def sample_with_timeout(
+        self, system_prompt: str, problem: str, *, timeout_s: float
+    ) -> TaskSample:
+        """Use the remaining search budget for native generation and owned tools."""
+        return self._sample(system_prompt, problem, timeout_s=timeout_s)
+
+    def _sample(self, system_prompt: str, problem: str, *, timeout_s: float | None) -> TaskSample:
         try:
             workflow_input = self._inputs[problem]
         except KeyError as exc:
@@ -232,8 +242,15 @@ class WorkflowPromptSampler:
         trial_id = f"search-{trial_index:06d}-{prompt_digest}"
         config = self._materializer.materialize(system_prompt, trial_id)
         validate_composition_config(config)
+        control = trial_control(config, timeout_s)
         started = time.monotonic()
-        results = run_workflow(config, inputs=[workflow_input])
+        results = run_workflow(
+            config,
+            inputs=[workflow_input],
+            **({"execution_control": control} if control is not None else {}),
+        )
+        if control is not None:
+            control.check()
         wall_seconds = time.monotonic() - started
         if len(results) != 1:
             raise ValueError("one PromptSearch task must produce exactly one Workflow result")
@@ -245,6 +262,8 @@ class WorkflowPromptSampler:
             raise ValueError("PromptSearch Workflow trial produced no agent output")
 
         score, feedback = self._score_result(result)
+        if control is not None:
+            control.check()
         cost = _execution_cost(results, wall_seconds=wall_seconds)
         with self._score_lock:
             self._pending_scores[get_ident()] = (problem, agent.final_text, score, feedback)

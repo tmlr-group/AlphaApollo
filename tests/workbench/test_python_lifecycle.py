@@ -51,7 +51,7 @@ def test_container_ownership_deadlines_and_cleanup(tmp_path, monkeypatch, case):
     error = {
         "pre_stop": StopRequested,
         "after_create_stop": StopRequested,
-        "deadline": ValueError,
+        "deadline": TimeoutError,
         "rm_error": OSError,
         "rm_nonzero": RuntimeError,
     }.get(case)

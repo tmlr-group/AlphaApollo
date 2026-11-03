@@ -19,6 +19,7 @@ from alphahebe.control import (
     text_digest,
 )
 
+from alphaapollo.applications.optimization.adapters.workflow.deadline import trial_control
 from alphaapollo.applications.optimization.adapters.workflow.mutation import (
     WorkflowMutationPolicy,
     validate_workflow_candidate,
@@ -262,6 +263,8 @@ class WorkflowEvidenceCollector:
         self,
         version: ArtifactVersion,
         candidate_id: str,
+        *,
+        timeout_s: float | None = None,
     ) -> ExecutionEvidence:
         if not _CANDIDATE_ID.fullmatch(candidate_id):
             raise ValueError("candidate_id must be a safe path component")
@@ -269,8 +272,15 @@ class WorkflowEvidenceCollector:
         bound = replace(self._run_config, workflow=artifact.workflow)
         config = _with_output(bound, self._output_root, candidate_id)
         validate_composition_config(config)
+        control = trial_control(config, timeout_s)
         started = time.monotonic()
-        results = run_workflow(config, inputs=self._inputs)
+        results = run_workflow(
+            config,
+            inputs=self._inputs,
+            **({"execution_control": control} if control is not None else {}),
+        )
+        if control is not None:
+            control.check()
         wall_seconds = time.monotonic() - started
         evidence = self._evidence_builder(
             candidate_id,
@@ -282,6 +292,8 @@ class WorkflowEvidenceCollector:
         )
         if evidence.artifact_digest != version.artifact_digest:
             raise ValueError("executed Workflow does not match the requested artifact version")
+        if control is not None:
+            control.check()
         return evidence
 
 

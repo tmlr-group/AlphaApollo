@@ -107,3 +107,38 @@ submodules or optional openpyxl. These remain open checks. Lint, formatting
 (1,048 files) and diff checks passed (`p3-p4-p8-static313-rerun`). The first static
 invocation lacked the environment's Ruff executable on PATH; the recorded rerun
 uses the selected Python module explicitly. No gate was relaxed.
+
+## Real optimization and trial deadlines
+
+The real TextGrad 0.1.8 path now traverses the standalone Hebe registry, search
+runner, optimizer and promotion controller, Apollo's native Workflow sampler and
+evidence collector, and Diana's integer scorer. Only model responses are replaced.
+The test observes three search executions, two promotion executions, all five
+canonical trajectories, a changed prompt and strict score improvement before
+candidate selection. Provider records and usage remain part of the result.
+
+`sample_with_timeout` and collector `timeout_s` use an absolute `RunControl`
+deadline. OpenAI chat/tokenization dispatch receives the remaining budget with
+SDK retries disabled; owned circle-packing execution receives the same remaining
+budget. Transport pools and existing Workflow resources close on failure.
+Unsupported backends/environments are rejected before dispatch. Local-profile
+identity admission is temporarily excluded until its hashing, server probes and
+local evidence subprocesses share the deadline. These checks do not claim hard
+interruption of arbitrary Python callbacks, blocked filesystem reads or remote
+server computation; cleanup may require its existing bounded grace period.
+
+Actual loopback tests stall the model endpoint and verify one physical request,
+deadline failure and a closed HTTP pool for both sampler and collector. The
+affected regression recorded 929 passes and seven explicit skips, with one
+deadline exception expectation changed from `ValueError` to the now explicit
+`TimeoutError` raised before tool dispatch. The focused rerun passed 18 tests,
+retaining every container ownership/removal/cleanup assertion. Another 72 tests
+passed for remaining-budget propagation and installation checks, together with
+lint/format/diff checks. Evidence: `p4-real-optimizer-deadline313-rerun`,
+`p4-deadline-fix313`, `p4-deadline-static-owned313`. TextGrad's exact dependency
+installation changed the development environment's OpenAI version from 3.42.1
+to 2.54.0; the recorded regression uses that actual environment.
+
+Distribution checks distinguish repeated metadata discovery for the same owner
+(checkout egg-info plus editable dist-info) from two distinct namespace owners.
+The latter still fails, and resolved import origins remain mandatory.

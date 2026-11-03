@@ -248,7 +248,7 @@ def validate_circle_packing(resource: ResourceConfig) -> None:
     return
 
 
-def build_circle_packing(options: Mapping[str, Any]) -> object:
+def build_circle_packing(options: Mapping[str, Any], *, execution_control=None) -> object:
     """Construct the evaluator; its caller retains cleanup ownership."""
     from alphaapollo.common.environment.circle_packing import (
         DEFAULT_TIMEOUT_SECONDS,
@@ -258,6 +258,7 @@ def build_circle_packing(options: Mapping[str, Any]) -> object:
     return CirclePackingEnvironment(
         sandbox_image=options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
         timeout_s=options.get("timeout_s", DEFAULT_TIMEOUT_SECONDS),
+        execution_control=execution_control,
     )
 
 
