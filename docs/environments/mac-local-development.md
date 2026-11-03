@@ -169,11 +169,13 @@ with this server active. Record `doctor.json`, `git status --short`, the source
 revision, model checksum, server arguments/version/log, constraints, CLI exit
 status and wall time alongside the normal results and trajectories.
 
-Wheel validation is one explicit command; model access is opt-in:
+Wheel validation takes explicit Core and CLI artifacts from the validated
+combination manifest; verify their SHA256 values first. Model access is opt-in:
 
 ```bash
-python scripts/check_wheel.py                  # isolated wheel + offline fake smoke
+python scripts/check_wheel.py --core-wheel "$CORE_WHEEL" --cli-wheel "$CLI_WHEEL"
 python scripts/check_wheel.py --live \
+  --core-wheel "$CORE_WHEEL" --cli-wheel "$CLI_WHEEL" \
   --constraints "$EVIDENCE/dependencies.txt" \
   --artifact-path "$MODEL" --server-manifest "$EVIDENCE/server.json"
 ```

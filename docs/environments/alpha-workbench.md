@@ -262,10 +262,12 @@ never invokes Node.
 
 ```bash
 python scripts/check_wheel.py --web --live \
+  --core-wheel "$CORE_WHEEL" --cli-wheel "$CLI_WHEEL" --gui-wheel "$GUI_WHEEL" \
   --artifact-path "$APOLLO_MODEL" --server-manifest "$APOLLO_MANIFEST"
 ```
 
-This prints a disposable directory outside all checkouts, records the wheel
+Use the three wheel artifacts and SHA256 values from the validated combination
+manifest. This prints a disposable directory outside all checkouts, records the wheel
 checksum, checks fake and real CLI workflows, starts/authenticates the installed
 workbench, verifies packaged assets/origins, and tests a separate base-only
 environment without OpenAI/training dependencies. Optional `--constraints`

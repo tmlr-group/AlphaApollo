@@ -86,13 +86,31 @@ commands, results, and skipped/unavailable checks in one task, PR, or commit
 record. Missing necessary proof still blocks landing. A disabled workflow or
 an edited workflow file is not evidence of a successful CI run.
 
+## Isolated wheel validation
+
+Use explicit locally approved artifacts from the canonical compatibility manifest,
+checking each SHA256 before execution. The checker builds Apollo, installs its
+inference/interaction profile, runs an actual offline Workflow, and separately
+proves base API imports without CLI, GUI, OpenAI, Diana or Hebe:
+
+```bash
+python scripts/check_wheel.py \
+  --core-wheel "$CORE_WHEEL" --cli-wheel "$CLI_WHEEL"
+# Add --web --gui-wheel "$GUI_WHEEL" for installed workbench validation.
+```
+
+The optional `--live` mode also requires explicit model and server-manifest paths;
+see the Mac and workbench guides. An unexecuted or failed checker is not an
+installed-package acceptance result.
+
 ## Learning
 
 For CPU Learning checks, use the `torch-contract` installation and test commands
 in [the workflow](.github/workflows/ci.yml) in a separate Python 3.12 Linux
 environment. This selects all of `tests/learning` plus Generation bridge tests.
-Initialize verl's nested `recipe` submodule as well: the DPO parity tests import
-the pinned SPIN implementation. FastAPI/cachetools support the real trainer
+The current pinned verl no longer contains `recipe.spin`; DPO parity uses
+the retained official SPIN float64 loss/gradient vectors and their source
+revision/hash, rather than importing an absent nested recipe. FastAPI/cachetools support the real trainer
 imports, and Megatron Core/Triton support the pretraining registry imports;
 these are separate from the base and general CPU-development environment.
 These checks do not exercise GPU kernels, distributed training, or checkpoints.
