@@ -14,7 +14,7 @@ def main_entry():
             raise ValueError(
                 f"{argument.split('=', 1)[0]} is not supported by the training entry: "
                 "the old --converter option never performed export and --load-hf "
-                "was blocked by the Megatron bridge API. Use alpha-checkpoint-mapping "
+                "was blocked by the Megatron bridge API. Use alpha-checkpoint-map "
                 "for explicit checkpoint conversion."
             )
     return import_module("alphacore_cli.pretraining").main_entry()
