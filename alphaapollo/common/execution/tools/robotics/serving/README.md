@@ -8,7 +8,13 @@ robot actions or depend on Workflow.
 
 ## Install and start
 
+Select the approved Core and Core CLI wheels from the
+[installation guide](../../../../../../INSTALL.md) and verify their SHA256
+values before installing this profile. The service operation remains in Apollo;
+its command parser is supplied by the independent Core CLI distribution.
+
 ```bash
+python -m pip install --force-reinstall --no-deps "$CORE_WHEEL" "$CLI_WHEEL"
 python -m pip install 'alphaapollo[robotics-services]'
 alphaapollo-sam3 \
   --host 127.0.0.1 --port 8003 \

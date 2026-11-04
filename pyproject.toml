@@ -164,6 +164,7 @@ search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
 # Model and MCP dependencies load only when the service/provider is started.
 # SAM3 requires a transformers release that ships Sam3Model/Sam3Processor.
 robotics-services = [
+    "alphacore-cli>=0.1.0,<0.2",
     "mcp>=1.27,<2",
     "anyio>=4.7,<5",
     "torch>=2.1",
