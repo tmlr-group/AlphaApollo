@@ -2,7 +2,7 @@
 
 import json
 
-from alphaapollo.evolving.memory.interface import (
+from alphacore.memory.interface import (
     MemoryEntry,
     MemoryKind,
     MemoryLifetime,

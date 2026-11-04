@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
+from alphacore.memory.grep_stm import GrepError, TranscriptSource, grep
+
 from alphaapollo.common.execution.tools import (
     ExecutionContext,
     ToolRequest,
     ToolResponse,
 )
-
-from .grep_stm import GrepError, TranscriptSource, grep
-from .scratchpad import (
+from alphaapollo.workflows.memory.scratchpad import (
     bounded_scratchpad,
     read_scratchpad,
     update_scratchpad,
