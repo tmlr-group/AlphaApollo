@@ -99,7 +99,7 @@ and the canonical [pre-server validation record](https://github.com/tmlr-group/A
 The common manifest uses a `packages` mapping. The container reader deliberately
 uses a smaller `components` selection. Export that selection with the approved
 Core tool; do not pass the common manifest directly or hand-copy old example
-hashes. For the selected [pre-server combination](https://github.com/tmlr-group/AlphaCore/blob/main/combinations/626-pre-server.json), set `ALPHA_MANIFEST`,
+hashes. For the selected [training-cleanup combination](https://github.com/tmlr-group/AlphaCore/blob/main/combinations/626-training-cleanup.json), set `ALPHA_MANIFEST`,
 `ALPHA_WHEELHOUSE`, and `CORE_CHECKOUT` to the approved local artifacts, then:
 
 ```bash
