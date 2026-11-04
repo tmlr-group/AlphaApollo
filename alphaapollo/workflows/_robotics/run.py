@@ -46,6 +46,7 @@ from alphaapollo.reasoning.robotics.planning import (
     PreparedRobotRowError,
     build_episode_plan,
 )
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.workflows._robotics.config import RoboticsRunConfig, evaluation_profile_digest
 from alphaapollo.workflows._robotics.records import (
     RoboticsRecord,
@@ -61,7 +62,6 @@ from alphaapollo.workflows.data import (
     load_prepared_inputs,
 )
 from alphaapollo.workflows.data import validate_inputs as _validate_injected_inputs
-from alphaapollo.workflows.records import WorkflowInput
 
 
 def build_robotics_episode_plan(

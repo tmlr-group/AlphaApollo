@@ -34,6 +34,7 @@ from alphaapollo.reasoning.robotics.methods.agentic import (
     PERCEPTION_TOOL_IDS,
     validate_evaluation_tool_ids,
 )
+from alphaapollo.records.workflow import Workflow
 from alphaapollo.workflows._robotics import providers
 from alphaapollo.workflows._robotics import verification as robotics_verification
 from alphaapollo.workflows._robotics.config import RoboticsRunConfig
@@ -53,7 +54,6 @@ from alphaapollo.workflows.config import (
     _positive_int,
     _thaw_json,
 )
-from alphaapollo.workflows.records import Workflow
 from alphaapollo.workflows.setup import runtime as runtime_resources
 from alphaapollo.workflows.setup import verifier as verifier_resources
 

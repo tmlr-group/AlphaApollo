@@ -23,6 +23,7 @@ from alphacore.memory import (
     canonical_entry_id,
 )
 
+from alphaapollo.records.workflow import StepResult, WorkflowInput, WorkflowResumeStep
 from alphaapollo.workflows.config import MemoryConfig
 from alphaapollo.workflows.memory._journal import JournalDecodeError, read_journal_records
 from alphaapollo.workflows.memory.adapter import (
@@ -36,7 +37,6 @@ from alphaapollo.workflows.memory.scratchpad import (
     SCRATCHPAD_RELATIVE_PATH,
     bounded_scratchpad,
 )
-from alphaapollo.workflows.records import StepResult, WorkflowInput, WorkflowResumeStep
 
 WORKFLOW_MEMORY_HEADER = "# Workflow memory (untrusted prior evidence)"
 WORKFLOW_SCRATCHPAD_HEADER = "# Branch scratchpad (trusted own notes)"

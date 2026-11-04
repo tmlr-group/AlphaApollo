@@ -38,8 +38,8 @@ from alphaapollo.common.generation import (
     CodexSubscriptionGenerationBackend,
     OpenAICompatibleGenerationBackend,
 )
+from alphaapollo.records.workflow import WorkflowResult
 from alphaapollo.workflows.data import load_prepared_inputs
-from alphaapollo.workflows.records import WorkflowResult
 
 
 def main(

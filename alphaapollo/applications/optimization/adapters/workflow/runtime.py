@@ -34,8 +34,8 @@ from alphaapollo.applications.optimization.adapters.workflow.serialization impor
 from alphaapollo.common.environment import EnvironmentTransition
 from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.records.workflow import WorkflowInput, WorkflowResult
 from alphaapollo.workflows.config import OutputConfig, RunConfig, config_digest
-from alphaapollo.workflows.records import WorkflowInput, WorkflowResult
 from alphaapollo.workflows.run import run_workflow
 from alphaapollo.workflows.setup.composition import validate_composition_config
 

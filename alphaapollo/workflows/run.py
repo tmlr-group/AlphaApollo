@@ -24,6 +24,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from alphaapollo.records.workflow import (
+    RunRecord,
+    ScoredTask,
+    WorkflowInput,
+    WorkflowResult,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
@@ -47,12 +53,6 @@ from alphaapollo.workflows.data import (
 from alphaapollo.workflows.data import validate_inputs as _validate_injected_inputs
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.memory import WorkflowMemorySession
-from alphaapollo.workflows.records import (
-    RunRecord,
-    ScoredTask,
-    WorkflowInput,
-    WorkflowResult,
-)
 from alphaapollo.workflows.report import (
     build_report,
     decoding_summary,

@@ -44,15 +44,25 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.grader import get_grader
-from alphaapollo.common.trajectory.metrics import (
+from alphaapollo.reasoning.agents import AgentResult
+from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
     TrajectoryEvidenceError,
     reduce_trajectory_evidence,
 )
-from alphaapollo.reasoning.agents import AgentResult
-from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.records.workflow import (
+    RunRecord,
+    StepResult,
+    WorkflowInput,
+    WorkflowResult,
+    _failure_record,
+    _load_record,
+    _problem_fingerprint,
+    _write_result,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
@@ -64,16 +74,6 @@ from alphaapollo.workflows.data import (
     Cell,
     write_checkpoint_trajectory_projection,
     write_trajectory_projection,
-)
-from alphaapollo.workflows.records import (
-    RunRecord,
-    StepResult,
-    WorkflowInput,
-    WorkflowResult,
-    _failure_record,
-    _load_record,
-    _problem_fingerprint,
-    _write_result,
 )
 from alphaapollo.workflows.run import run_workflow
 from alphaapollo.workflows.selection import (

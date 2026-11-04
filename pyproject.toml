@@ -201,6 +201,7 @@ include-package-data = true
 "alphaapollo.common.execution.tools" = ["json/*.json"]
 "alphaapollo.common.execution.bio" = ["json/*.json"]
 "alphaapollo.common.trajectory" = ["json/*.json"]
+"alphaapollo.records.trajectory" = ["json/*.json"]
 "alphaapollo.common.prompts" = ["README.md"]
 "alphaapollo.common.prompts.resources.roles" = ["*.yaml"]
 "alphaapollo.common.prompts.resources.environments" = ["*.yaml"]

@@ -7,7 +7,7 @@ from typing import Protocol, runtime_checkable
 
 from alphacore.memory import MemoryEntry, MemoryScope
 
-from alphaapollo.workflows.records import WorkflowInput
+from alphaapollo.records.workflow import WorkflowInput
 
 
 @dataclass(frozen=True, slots=True)

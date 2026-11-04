@@ -21,7 +21,7 @@ from alphaapollo.common.environment.base import EnvironmentSession
 from alphaapollo.common.environment.default.bridge import ToolBridgeResult
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.common.execution.robotics import PublicRobotObservation
-from alphaapollo.common.trajectory.recorder import (
+from alphaapollo.records.trajectory.recorder import (
     EnvironmentCapture,
     EnvironmentCaptureKind,
     EnvironmentEventKind,

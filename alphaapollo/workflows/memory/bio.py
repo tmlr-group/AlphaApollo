@@ -28,12 +28,12 @@ from alphacore.memory import (
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from alphaapollo.common.execution.bio.evolution import EvolutionResult, ProposalContext
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.workflows.config import MemoryConfig
 from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
 from alphaapollo.workflows.memory.profiles import NAMED_PROFILES, MemoryProfile
 from alphaapollo.workflows.memory.scratchpad import SCRATCHPAD_FILE_CAP, bounded_scratchpad
-from alphaapollo.workflows.records import WorkflowInput
 
 _FROZEN = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 

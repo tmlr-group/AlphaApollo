@@ -13,6 +13,7 @@ import pytest
     [
         ("alphaapollo.evolving.memory_profile", "alphaapollo.workflows.memory.profiles"),
         ("alphaapollo.evolving.memory.scratchpad", "alphaapollo.workflows.memory.scratchpad"),
+        ("alphaapollo.evolving.memory.tool_adapters", "alphaapollo.workflows.memory.tool_adapters"),
     ],
 )
 def test_legacy_policy_module_is_canonical(legacy, canonical):
