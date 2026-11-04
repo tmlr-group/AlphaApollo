@@ -11,6 +11,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
+from alphacore.environments.tools import ToolEnvironment
+
 from alphaapollo.common.environment.default.projection import (
     FEEDBACK_MODES,
     MAX_OBSERVATION_STREAM_BYTES,
@@ -449,6 +451,7 @@ class ExecutorToolBridge:
         if isinstance(allowed_tool_ids, (str, bytes)):
             raise TypeError("allowed_tool_ids must be an iterable of tool ids")
         self._executor = executor
+        self._environment = ToolEnvironment(executor)
         self._max_tool_calls = max_tool_calls
         self._allowed_tool_ids = None if allowed_tool_ids is None else frozenset(allowed_tool_ids)
         if self._allowed_tool_ids is not None and any(
@@ -493,34 +496,17 @@ class ExecutorToolBridge:
                     tool_id=parsed.tool_id,
                 )
             )
-        preflight = getattr(self._executor, "preflight", None)
-        if callable(preflight):
-            error = preflight(parsed, context)
-            if error is not None:
-                if not isinstance(error, ToolError):
-                    raise TypeError("executor preflight must return ToolError or None")
-                return ToolBridgeResult(request=parsed, error=error)
-        response = self._executor.execute(parsed, context)
-        if not isinstance(response, ToolResponse):
-            raise TypeError("ToolExecutor must return ToolResponse")
-        if response.call_id != parsed.call_id or response.tool_id != parsed.tool_id:
-            raise ValueError("ToolExecutor response identity must match its request")
-        record = ToolCallRecord(
-            tool_id=response.tool_id,
-            args=parsed.arguments,
-            stdout=response.stdout,
-            stderr=response.stderr,
-            exit_code=response.exit_code,
-            artifacts=list(response.artifacts),
+        invocation = self._environment.invoke(parsed, context)
+        if isinstance(invocation.outcome, ToolError):
+            return ToolBridgeResult(request=parsed, error=invocation.outcome)
+        return ToolBridgeResult(
+            request=parsed, response=invocation.outcome, record=invocation.record
         )
-        return ToolBridgeResult(request=parsed, response=response, record=record)
 
     def close(self) -> None:
         if self._closed:
             return
-        close = getattr(self._executor, "close", None)
-        if callable(close):
-            close()
+        self._environment.close()
         self._closed = True
 
 
