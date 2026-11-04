@@ -1,5 +1,5 @@
 {
-  "scope": "Three previously published provider mains and final Apollo review corrections in progress; not a complete four-main or M3 acceptance record.",
+  "scope": "Historical provider-main delivery plus locally validated corrected V3 candidate; corrected-main/post-main gates remain pending, M3 incomplete.",
   "date": "2026-11-04",
   "timezone": "Asia/Hong_Kong",
   "providers": [
@@ -78,11 +78,12 @@
   ],
   "apollo": {
     "main": "a7697092b32cbdef519597c76f1edda128c7b99e",
-    "tested_runtime": "708854d7a25a8f9eee02d1e84e3db0be8b7ea7bf",
+    "tested_runtime": "055ceab8594e7f474c895ec1d60296c1f2e925c8",
     "delivery_branch": "refactor/626-continuous",
-    "status": "Final skill review corrections in progress under the task-specific human-review exception; new artifact identities and validation are required before normal main integration."
+    "status": "Draft PR exists, all six review findings repaired, corrected full CPU/installed/P10 checks passed; actual main integration/post-main pending.",
+    "pr": "https://github.com/tmlr-group/AlphaApollo/pull/648"
   },
-  "hosted_ci": "Not verified; private connector returns 404 and Chrome page APIs fail after successful unlocked tab enumeration.",
+  "hosted_ci": "No action runs, check runs or commit statuses reported for Apollo055 as of 2026-11-04T01:57Z; no hosted pass claimed",
   "evidence_location": "Paths are relative to the shared four-repository workspace. Original raw receipts contain exact commands and machine paths; hashes bind those retained local files.",
   "local_main_evidence": [
     {
@@ -120,10 +121,60 @@
   ],
   "review_authorization": "On 2026-11-04 the user explicitly waived independent human review for this task and requested skill-based review, fixes until passing, and normal main integration. No general policy or server protection is changed.",
   "review_corrections": {
-    "legacy_exports": "d4317cdd1fc0d17faec172adc03517dfb5b38ef5",
-    "sam3_command_extra": "d6799264",
-    "state_image_operation": "5dc84b4a",
-    "robotics_provider_image": "in progress",
-    "hebe_direct_dpo_configuration": "in progress; previously delivered Hebe narrow post-main checks missed this path"
-  }
+    "Legacy Learning wildcard exports and import-order child routing": "d4317cdd1fc0d17faec172adc03517dfb5b38ef5",
+    "SAM3 robotics-services profile omitted the Core CLI": "d67992643e17100f9c88b1c699a1792f225a3f03",
+    "Standalone copied STATE image commands required uninstalled presentation packages": "5dc84b4a55e3e3a4d760e237fc7479cde2aeed2f",
+    "Robotics simulator images omitted Core, CLI and Diana providers": "33fae0d544f4d23637f216035e38072cf06e7bb1",
+    "Direct legacy DPO entries ignored objective/reference-policy namespace": "4bb560cc07e318f790034c8418fee1a348d71ca7",
+    "Legacy relative interpolation changed lookup context during normalization": "9a4b6e47f616461f4d5f6ff048a8dbc2333ddcac"
+  },
+  "external_observation": {
+    "apollo_pr": "https://github.com/tmlr-group/AlphaApollo/pull/648",
+    "state": "draft; not merged at this snapshot",
+    "connector": "User-installed GitHub App now authorizes all four repositories",
+    "hosted_ci": "No action runs, check runs or commit statuses reported for Apollo055 as of 2026-11-04T01:57Z; no hosted pass claimed",
+    "rules": "Branch API reported Apollo/Hebe protected=false and no required contexts; rulesets endpoint returned 403. No settings or protections changed.",
+    "overlap": "Other open draft PR628 covers separate robotics issue616 scope and is not included or merged."
+  },
+  "current_candidate": {
+    "components": {
+      "core": {
+        "wheel_filename": "alphacore-0.1.0-py3-none-any.whl",
+        "revision": "5017f632da3a11f83ef65b4330500c98278b0898",
+        "sha256": "930e57d3d3b7a23bec2875fec373310e4080df49192998688793c8efbb312e70"
+      },
+      "cli": {
+        "wheel_filename": "alphacore_cli-0.1.0-py3-none-any.whl",
+        "revision": "6597211f5c9c43479ebf019d0ec80e943fa6b5eb",
+        "sha256": "753d693a0f17c704f81c4b93a79c0dba06c2c7a493b9bd73694f700322084bbf"
+      },
+      "gui": {
+        "wheel_filename": "alphacore_gui-0.1.0-py3-none-any.whl",
+        "revision": "678b8894eebe2d3df1118b8e6b5bbce5528b1835",
+        "sha256": "327651e21d0c020236f91c627efdd5dcf2e3be47db68a41b0c505b297cc0afcb"
+      },
+      "diana": {
+        "wheel_filename": "alphadiana-0.1.0-py3-none-any.whl",
+        "revision": "2d41e330c6772e9abf3cf2eb3992562435f968ea",
+        "sha256": "13e3bae491c3462a4fcf04e7828ca0c99e29ebefdbcda37211448a0c270848d6"
+      },
+      "hebe": {
+        "wheel_filename": "alphahebe-0.1.0-py3-none-any.whl",
+        "revision": "9a4b6e47f616461f4d5f6ff048a8dbc2333ddcac",
+        "sha256": "25f2de6c76e7e8604b855f00d2311d210ebdc8dec38e1eb78293f2fbaafd39ae"
+      },
+      "apollo": {
+        "wheel_filename": "alphaapollo-3.1.0.dev0-py3-none-any.whl",
+        "revision": "055ceab8594e7f474c895ec1d60296c1f2e925c8",
+        "sha256": "3c81712f1a03d9098abc28c4e7d35d5d7886e812fe38ebaf0b8a0880ce9daaff"
+      }
+    },
+    "status": "local-engineering-validated-delivery-pending",
+    "evidence_index": "refactor-626-review/evidence-index.json",
+    "pending_acceptance": [
+      "Corrected provider/Apollo PR integration and actual post-main verification",
+      "M3 native-platform and scientific acceptance"
+    ]
+  },
+  "historical_provider_receipt_scope": "The provider main values and original post-main results below predate the six review corrections. They do not establish the corrected Hebe9a/Apollo055 combination or native M3 acceptance."
 }

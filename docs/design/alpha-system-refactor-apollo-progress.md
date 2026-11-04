@@ -8,7 +8,7 @@ Coordination: [#626](https://github.com/tmlr-group/AlphaApollo/issues/626),
 - Baseline: `a7697092b32cbdef519597c76f1edda128c7b99e`.
 - Working branch: `refactor/626-continuous`; an isolated checkout preserves the original checkout.
 - Authorized work: the four-repository migration, applicable tests, and focused commits. Cross-repository dependencies and final publication are coordinated centrally.
-- Classification: the complete migration is Class B because it changes public contracts, dependency ownership, execution identity and installation behavior. Local implementation does not constitute independent human approval for integration.
+- Classification: the complete migration is Class B because it changes public contracts, dependency ownership, execution identity and installation behavior. The user explicitly waived an independent human reviewer for this task and authorized skill-based review and correction; server requirements remain unchanged.
 - Current phases: the supported M2 ownership and engineering gates are recorded in the [final phase audit](alpha-system-refactor-apollo-final-phase-audit.md). The shared plan distinguishes those results from P11 delivery/review and incomplete M3 native platform acceptance.
 
 ## P0: initial merged baseline (historical)
@@ -26,6 +26,8 @@ Coordination: [#626](https://github.com/tmlr-group/AlphaApollo/issues/626),
 All substantial checks use the shared local serialization/evidence runner. Its external records retain the command, candidate SHA and diff digest, environment and exit status. No unexecuted or skipped check is recorded as passing.
 
 ## Current integration work
+
+The corrected runtime is `055ceab8594e7f474c895ec1d60296c1f2e925c8`, paired with Hebe `9a4b6e47f616461f4d5f6ff048a8dbc2333ddcac`. The [V3 review and evidence record](refactor-626-review/README.md) contains all six closed compatibility findings, the full Apollo matrices (7,546/95 on 3.10 and 7,536/105 on 3.13), installed Learning 359/1 plus direct DPO 55/0, 51 installation commands/12 adapters and eight protected cases. Both Hebe full matrices now pass. V3 P10 passed 17 fault/durability cases and the actual model run/resume. Draft PR #648 exists; actual corrected-main delivery remains pending.
 
 The inventoried ownership cuts, six service command forwards and canonical provider consumers are complete. The final candidate and actual combined checks are summarized in the [final phase audit](alpha-system-refactor-apollo-final-phase-audit.md); review, main integration and post-merge verification are separate delivery gates. The entries below preserve the chronological evidence, including historical candidate identities, failed checks and earlier pending states. Those historical states are not current installation instructions.
 
@@ -572,7 +574,7 @@ Python 3.10 and 3.13, with source fingerprints unchanged. Evidence labels:
 CPU matrices will be repeated against the frozen corrected candidate before
 claiming their final acceptance.
 
-## Final corrected candidate and phase audit
+## Historical V2 corrected candidate and phase audit
 
 The frozen runtime `708854d7a25a8f9eee02d1e84e3db0be8b7ea7bf` passed the
 complete non-Learning CPU suites: Python 3.10 **7,520 passed / 95 skipped**;
@@ -584,3 +586,31 @@ checks, corrected failures and remaining platform boundaries. The current plan
 accepts 11 of 12 engineering phases within local M2; P11 delivery remains open
 and M3 native/quality acceptance remains incomplete. These documentation-only
 updates do not alter the frozen runtime wheel.
+
+## Review-corrected V3 candidate
+
+The six substantive review findings, exact corrections and independent repair
+reviews are now preserved in [the consolidated review](refactor-626-review/final-skill-review.md).
+Apollo `055ceab8` and Hebe `9a4b6e47` replace the V2 artifacts for current candidate acceptance;
+Core `5017f632`, CLI `6597211f`, GUI `678b8894` and Diana `2d41e330` remain exact. The [portable index](refactor-626-review/evidence-index.json)
+records all six wheel hashes and original evidence hashes.
+
+Both complete Apollo non-Learning matrices passed with unchanged clean source:
+3.10 **7,546 passed / 95 skipped**, and 3.13 **7,536 passed / 105 skipped**.
+The extra 3.13 skip is the new actual-Torch STATE case in a profile without Torch;
+its separate real-Torch copied-context witness passed. Exact installed Learning
+and Generation passed **359 / 1**, and direct DPO separately passed **55 / 0**.
+Six-package audits passed all **51 commands / 12 adapter cases**, and the isolated
+protected profile passed **eight cases** with Apollo and Torch absent. The actual
+small robotics image restored all 988 provider wheel members after corruption,
+then passed imports, PNG, dependency and six legacy-help checks. These do not
+claim official simulator or scientific-image qualification.
+
+Hebe's complete source suites at `9a4b6e47` passed **3,070 / 78** on 3.10 and
+**2,972 / 94** on 3.13, with frozen installed V3 peers. V3 P10 passed 17 fault/durability cases and a real Qwen3-4B run/resume
+(11 initial dispatches, zero on resume; zero-score tie, no quality improvement).
+Ordinary corrected-main/post-main delivery remains pending. The GitHub App now
+authorizes all four repositories and [draft PR #648](https://github.com/tmlr-group/AlphaApollo/pull/648)
+exists. The task-specific human-review waiver is recorded; no server protection
+or required check is bypassed. Earlier provider-main and V2 receipts remain
+historical evidence rather than proof of the new corrected pair.

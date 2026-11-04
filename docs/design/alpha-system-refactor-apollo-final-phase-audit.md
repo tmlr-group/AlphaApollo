@@ -1,19 +1,30 @@
 # Issue 626 Apollo final phase audit
 
 This is the Apollo owner's bounded engineering assessment. AlphaCore maintains
-the canonical [four-repository compatibility register](https://github.com/tmlr-group/AlphaCore/blob/main/docs/development/compatibility.md#626-mac-runtime-20261104) and overall release decision.
+the canonical [four-repository compatibility register](https://github.com/tmlr-group/AlphaCore/blob/main/docs/development/compatibility.md#626-mac-review-corrections-20261104) and overall release decision.
 M2 covers existing ownership migration and the supported local engineering paths;
 M3 covers the required native platforms, models and scientific assets. CPU passes,
 explicit platform refusal and Docker alternatives do not establish M3 acceptance.
-Review, main integration and post-merge checks remain separate delivery gates.
+The six substantive review findings are repaired and independently re-reviewed. V3 local engineering checks passed; main integration and post-merge checks remain separate delivery gates.
 
-The runtime candidate is `708854d7a25a8f9eee02d1e84e3db0be8b7ea7bf`. Its wheel
-SHA256 is `89403f14ec1871dabcc170fd73b32a747f8c0e6910d4a1f204024a640730e5bb`;
-all 706 packaged files match the clean Git archive. The tested combination uses
-Core `5017f632`, CLI `6597211f`, GUI `678b8894`, Diana `2d41e330` and Hebe
-`e727c2f1`. Later documentation-only delivery commits do not change these runtime
-identities. The chronological [implementation record](alpha-system-refactor-apollo-progress.md)
-retains previous candidates, failed checks and corrections.
+The current reviewed runtime is `055ceab8594e7f474c895ec1d60296c1f2e925c8`;
+its wheel SHA256 is `3c81712f1a03d9098abc28c4e7d35d5d7886e812fe38ebaf0b8a0880ce9daaff`.
+It pairs with Hebe `9a4b6e47f616461f4d5f6ff048a8dbc2333ddcac`, Core `5017f632`,
+CLI `6597211f`, GUI `678b8894` and Diana `2d41e330`. The [V3 review record](refactor-626-review/README.md)
+and [artifact/evidence index](refactor-626-review/evidence-index.json) bind the
+six exact artifacts, closed review findings and current checks. V2 results below
+remain historical; documentation-only commits do not change runtime identities.
+
+Both corrected Apollo matrices passed: **7,546/95** on Python 3.10 and
+**7,536/105** on 3.13 (passed/skipped, zero failures). Installed Learning/Generation
+passed **359/1**, direct DPO **55/0**, the six-wheel audit **51 commands/12 adapter
+cases**, and the protected profile **8/0**. The new 3.13 STATE skip is an absent
+Torch prerequisite; a separate actual CPU Torch copied-context witness passed.
+Both Hebe full source matrices passed at `9a4b6e47`: **3,070/78** and **2,972/94**.
+V3 P10 passed 17 fault/durability cases and the actual model run/resume
+(11 initial dispatches, zero on resume; zero-score tie, no quality improvement).
+Corrected-main/post-main acceptance remains pending. Draft PR #648 exists;
+the explicit task waiver removes the human-review wait, not server requirements.
 
 ## Phase recommendation
 
@@ -27,7 +38,7 @@ retains previous candidates, failed checks and corrections.
 | P7 | Accept the existing dataset and formal-provider consumer cuts | Diana owns preparation/formal/Bio/robotics providers and resources. Online declared/equivalence policy remains Apollo. Secured formal symbolic parsing belongs to Diana. |
 | P8 | Accept inventoried user command/browser ownership and supported legacy calls | Core apps own parsers, HTTP/static serving and browser assets. Actual installed CLI/browser/model lifecycle/control/conversation checks passed; private workers/developer entries remain explicit exceptions. |
 | P9 | Accept existing training ownership and tested CPU contracts | Hebe owns native rollout/collectors/trainers, HF adapters, DPO/SFT and Megatron providers; Core owns generic mechanisms/launchers. CUDA/distributed/native Megatron execution remains M3. |
-| P10 | Accept durable improvement, explicit loading and recovery | Real four-package promotion, local-model tie retention, fresh-process resume and fault handling passed. This is execution/retention acceptance, not quality improvement. |
+| P10 | Accept durable improvement and explicit loading/recovery on V3 | V3 installed 17 fault/durability cases and actual local-model tie retention/fresh-process resume passed. This is execution/retention acceptance, not quality improvement. |
 
 P1's initial limited dual-consumer acceptance, P5's formal-provider ownership,
 and P11's shared governance/delivery decisions have their canonical owner records.
@@ -66,7 +77,10 @@ The following remain intentional Apollo application responsibilities:
   child-process protocols. `_schema_export.py` is a development artifact tool.
   These are not public presentation parsers awaiting migration.
 
-## Final local and installed validation
+## Historical V2 local and installed validation
+
+The following table records Apollo `708854d7` / Hebe `e727c2f1`. It is preserved unchanged as
+historical validation and does not claim execution on the corrected V3 pair.
 
 | Check | Observed result | Retained evidence under `.refactor/evidence/` |
 | --- | --- | --- |
