@@ -15,7 +15,7 @@
 """Prepared inputs, scoring-data alignment, and compatibility projections.
 
 The public input boundary stays next to the private-gold alignment rules, while
-durable writes are owned by :mod:`alphaapollo.workflows.persistence`. The old
+durable writes are owned by :mod:`alphaapollo.records.persistence`. The old
 persistence names remain here as facades so existing callers keep their import
 paths. ``_PUBLIC_TASK_METADATA_KEYS`` and ``ScoredTask.public_view`` are only
 legible next to the loader that produced the row they narrow. Read it by
@@ -37,11 +37,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.trajectory.metrics import TrajectoryEvidenceError
-from alphaapollo.common.trajectory.schemas import (
-    TRAJECTORY_SCHEMA_VERSION,
-    TrajectoryEventType,
-)
 from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.agents.evidence import (
     environment_transition_record as _runtime_environment_transition_record,
@@ -51,29 +46,34 @@ from alphaapollo.reasoning.agents.evidence import (
 )
 from alphaapollo.reasoning.agents.evidence import wire_generation_tool_call
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.workflows.config import ConfigError, RunConfig
-from alphaapollo.workflows.persistence import (
+from alphaapollo.records.persistence import (
     INCREMENTAL_STEP_SCHEMA_VERSION as _INCREMENTAL_STEP_SCHEMA_VERSION,
 )
-from alphaapollo.workflows.persistence import (
+from alphaapollo.records.persistence import (
     IncrementalWorkflowRecorder,
     agent_trajectory_record,
 )
-from alphaapollo.workflows.persistence import (
+from alphaapollo.records.persistence import (
     _agent_trajectory_record as _persistence_agent_trajectory_record,
 )
-from alphaapollo.workflows.persistence import (
+from alphaapollo.records.persistence import (
     _step_result_record as _persistence_step_result_record,
 )
-from alphaapollo.workflows.persistence import (
+from alphaapollo.records.persistence import (
     _workflow_output_record as _persistence_workflow_output_record,
 )
-from alphaapollo.workflows.persistence import persist_results as _persist_results
-from alphaapollo.workflows.records import (
+from alphaapollo.records.persistence import persist_results as _persist_results
+from alphaapollo.records.trajectory.metrics import TrajectoryEvidenceError
+from alphaapollo.records.trajectory.schemas import (
+    TRAJECTORY_SCHEMA_VERSION,
+    TrajectoryEventType,
+)
+from alphaapollo.records.workflow import (
     ScoredTask,
     WorkflowInput,
     WorkflowResult,
 )
+from alphaapollo.workflows.config import ConfigError, RunConfig
 
 __all__ = [
     "Cell",
@@ -381,7 +381,7 @@ def persist_results(config: RunConfig, results: Sequence[WorkflowResult]) -> Non
 
 
 def _workflow_result_record(result: WorkflowResult) -> dict[str, Any]:
-    from alphaapollo.workflows.persistence import workflow_result_record
+    from alphaapollo.records.persistence import workflow_result_record
 
     return workflow_result_record(result)
 

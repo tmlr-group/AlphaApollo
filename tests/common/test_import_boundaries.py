@@ -8,7 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tests.common._hebe_compatibility import shape_matches
+import pytest
+
+from tests.common._hebe_compatibility import DIRECT, normalized_ast, shape_matches
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE_ROOT = _PROJECT_ROOT / "alphaapollo"
@@ -19,6 +21,11 @@ _WORKFLOWS_ROOT = _PACKAGE_ROOT / "workflows"
 _PRODUCTS = ("reasoning", "learning", "evolving")
 _PRODUCT_PREFIXES = {f"alphaapollo.{name}" for name in _PRODUCTS}
 _COMMON_FORBIDDEN = _PRODUCT_PREFIXES | {"alphaapollo.workflows"}
+_WORKFLOW_POLICY_ALIASES = {
+    "evolving/memory_profile.py": "alphaapollo.workflows.memory.profiles",
+    "evolving/memory/scratchpad.py": "alphaapollo.workflows.memory.scratchpad",
+    "evolving/memory/tool_adapters.py": "alphaapollo.workflows.memory.tool_adapters",
+}
 # The #186 layout contract, minus the four `environment/<task>/prompts.py`
 # modules. Prompt centralization (b53dee3c) moved every environment prompt into
 # `common/prompts/resources/environments/*.yaml`, reached through
@@ -151,9 +158,17 @@ def _find_violations(
     forbidden: set[str],
     *,
     package_root: Path = _PACKAGE_ROOT,
+    allow_workflow_policy_aliases: bool = False,
 ) -> list[str]:
     violations: list[str] = []
     for path in root.rglob("*.py"):
+        relative = path.relative_to(package_root).as_posix()
+        if allow_workflow_policy_aliases and relative in _WORKFLOW_POLICY_ALIASES:
+            # The retired location may only point at its one reviewed owner.
+            # New imports or executable policy invalidate the exception.
+            expected = DIRECT.format(target=_WORKFLOW_POLICY_ALIASES[relative])
+            assert normalized_ast(path.read_text()) == normalized_ast(expected), relative
+            continue
         for name in _imports(path, package_root=package_root):
             if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden):
                 violations.append(f"{path.relative_to(package_root)}: {name}")
@@ -323,7 +338,9 @@ def test_product_lines_do_not_import_sibling_policy_or_workflows() -> None:
         # including the Robotics evaluation code under Reasoning: the
         # evaluation runner in the Workflows layer composes them instead.
         forbidden.add("alphaapollo.workflows")
-        violations = _find_violations(_PACKAGE_ROOT / product, forbidden)
+        violations = _find_violations(
+            _PACKAGE_ROOT / product, forbidden, allow_workflow_policy_aliases=True
+        )
         if product == "learning":
             # #201 defines one explicit composition seam: Learning owns the
             # training rollout pipeline and may consume Reasoning's *public*
@@ -349,11 +366,58 @@ def test_lower_layers_do_not_import_workflows() -> None:
     for root in (
         _COMMON_ROOT,
         _REASONING_ROOT / "runtime",
+        _REASONING_ROOT / "agents",
         _REASONING_ROOT / "verification",
+        _PACKAGE_ROOT / "records" / "trajectory",
         _PACKAGE_ROOT / "learning",
         _PACKAGE_ROOT / "evolving",
     ):
-        assert _find_violations(root, {"alphaapollo.workflows"}) == []
+        assert (
+            _find_violations(root, {"alphaapollo.workflows"}, allow_workflow_policy_aliases=True)
+            == []
+        )
+
+
+@pytest.mark.parametrize("added", ["import alphaapollo.workflows.run", "run_policy()"])
+def test_policy_alias_exception_rejects_added_import_or_execution(tmp_path, added):
+    package = tmp_path / "alphaapollo"
+    source = package / "evolving/memory_profile.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(DIRECT.format(target=_WORKFLOW_POLICY_ALIASES["evolving/memory_profile.py"]))
+    assert (
+        _find_violations(
+            package,
+            {"alphaapollo.workflows"},
+            package_root=package,
+            allow_workflow_policy_aliases=True,
+        )
+        == []
+    )
+    source.write_text(source.read_text() + "\n" + added + "\n")
+    with pytest.raises(AssertionError, match="memory_profile.py"):
+        _find_violations(
+            package,
+            {"alphaapollo.workflows"},
+            package_root=package,
+            allow_workflow_policy_aliases=True,
+        )
+
+
+def test_records_never_import_optional_policy_providers():
+    assert (
+        _find_violations(
+            _PACKAGE_ROOT / "records",
+            {
+                "alphahebe",
+                "alphadiana",
+                "alphaapollo.evolving",
+                "alphaapollo.learning",
+                "alphaapollo.applications",
+                "alphaapollo.task_service",
+            },
+        )
+        == []
+    )
 
 
 def test_reasoning_and_workflows_have_no_training_or_gpu_imports() -> None:

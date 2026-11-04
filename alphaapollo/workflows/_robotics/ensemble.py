@@ -15,12 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.grader.declared import declared_answer_key, extract_declared_answer
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.workflows._robotics.config import RoboticsRunConfig
 from alphaapollo.workflows._robotics.config import robotics_config_digest as config_digest
 from alphaapollo.workflows._robotics.records import load_run_record
 from alphaapollo.workflows._robotics.report import format_report_markdown
 from alphaapollo.workflows.config import ConfigError, _thaw_json
-from alphaapollo.workflows.records import WorkflowInput
 from alphaapollo.workflows.selection import majority_vote
 
 

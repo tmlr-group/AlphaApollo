@@ -61,7 +61,6 @@ from alphaapollo.common.generation.base import (
     SamplingOptions,
     ToolCall,
 )
-from alphaapollo.common.trajectory.recorder import ensure_safe_environment_input
 from alphaapollo.reasoning.agents.agent_runtime import (
     AgentResult,
     AgentRuntime,
@@ -76,6 +75,7 @@ from alphaapollo.reasoning.agents.environment_lifecycle import (
     EnvironmentInitialization,
     initialize_environment,
 )
+from alphaapollo.records.trajectory.recorder import ensure_safe_environment_input
 
 __all__ = [
     "EVENT_KINDS",

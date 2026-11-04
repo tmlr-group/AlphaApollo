@@ -38,7 +38,7 @@ from alphaapollo.common.environment.default.projection import (
 )
 from alphaapollo.common.execution import ToolError
 from alphaapollo.common.execution.workspace import WorkspaceLease, WorkspaceProvider
-from alphaapollo.common.trajectory.recorder import (
+from alphaapollo.records.trajectory.recorder import (
     EnvironmentCapture,
     EnvironmentCaptureKind,
     EnvironmentEventKind,

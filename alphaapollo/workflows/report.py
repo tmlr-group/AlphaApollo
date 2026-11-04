@@ -28,12 +28,12 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from alphaapollo.common.trajectory.metrics import (
+from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
 )
-from alphaapollo.workflows.records import (
+from alphaapollo.records.workflow import (
     RunRecord,
 )
 

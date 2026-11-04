@@ -30,11 +30,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from alphaapollo.common.trajectory.episode import (
+from alphaapollo.reasoning._immutable import _freeze_json_mapping
+from alphaapollo.records.trajectory.episode import (
     EpisodeTurn,
     validate_ordered_episode_turns,
 )
-from alphaapollo.reasoning._immutable import _freeze_json_mapping
 
 __all__ = [
     "AgentResult",

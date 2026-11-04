@@ -6,7 +6,7 @@ import json
 import math
 from pathlib import Path
 
-from alphaapollo.common.trajectory.recorder import sanitize_capture_value
+from alphaapollo.records.trajectory.recorder import sanitize_capture_value
 
 from .storage import read_json, read_records
 

@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.workflows._robotics import run as run_module
 from alphaapollo.workflows._robotics.config import (
     RoboticsRunConfig,
@@ -34,7 +35,6 @@ from alphaapollo.workflows._robotics.resources import (
 from alphaapollo.workflows._robotics.run import (
     build_robotics_episode_plan as build_robotics_episode_plan,
 )
-from alphaapollo.workflows.records import WorkflowInput
 
 __all__ = [
     "RoboticsRunConfig",

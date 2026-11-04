@@ -21,8 +21,8 @@ from alphaapollo.common.environment.default import (
     ToolBridgeResult,
 )
 from alphaapollo.domains._workflow import require_single_task
+from alphaapollo.records.workflow import WorkflowResult
 from alphaapollo.workflows import WorkflowEnvironmentBinding, WorkflowInput, run_workflow
-from alphaapollo.workflows.records import WorkflowResult
 
 CONTROL = ToolSpec(
     "mujoco_control",

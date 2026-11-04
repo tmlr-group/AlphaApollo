@@ -79,7 +79,7 @@ from alphaapollo.common.execution.tools.robotics import (
     ROBOTICS_EXECUTABLE_SPECS,
 )
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
-from alphaapollo.common.trajectory.recorder import (
+from alphaapollo.records.trajectory.recorder import (
     EnvironmentEventKind,
     EnvironmentEventSink,
     NullEnvironmentEventSink,

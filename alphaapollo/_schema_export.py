@@ -15,9 +15,9 @@ from alphaapollo.common.execution.bio.state_eligibility import (
     SCHEMA_MODELS as STATE_ELIGIBILITY_MODELS,
 )
 from alphaapollo.common.execution.tools.schemas import SCHEMA_MODELS as TOOL_MODELS
-from alphaapollo.common.trajectory.schemas import SCHEMA_MODELS as TRAJECTORY_MODELS
 from alphaapollo.data_preprocess.bio.perturbhd import SCHEMA_MODELS as PERTURBHD_MODELS
 from alphaapollo.learning.adapters.schemas import SCHEMA_MODELS as LEARNING_ADAPTER_MODELS
+from alphaapollo.records.trajectory.schemas import SCHEMA_MODELS as TRAJECTORY_MODELS
 
 
 @dataclass(frozen=True, slots=True)

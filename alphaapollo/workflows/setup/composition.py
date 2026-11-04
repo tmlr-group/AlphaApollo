@@ -28,6 +28,7 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     FINAL_RESPONSE_MODES,
     ExternalAgentRuntime,
 )
+from alphaapollo.records.workflow import Workflow
 from alphaapollo.workflows._math import resources as math_resources
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -39,7 +40,6 @@ from alphaapollo.workflows.environment_binding import (
     WorkflowEnvironmentBinding,
     validate_environment_binding,
 )
-from alphaapollo.workflows.records import Workflow
 from alphaapollo.workflows.setup import environment as environment_resources
 from alphaapollo.workflows.setup import lifecycle as lifecycle_resources
 from alphaapollo.workflows.setup import runtime as runtime_resources

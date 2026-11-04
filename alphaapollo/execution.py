@@ -16,9 +16,9 @@ from pathlib import Path
 from alphaapollo.common.execution.control import RunControl
 from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.records.persistence import workflow_result_record
+from alphaapollo.records.workflow import WorkflowInput, WorkflowResult
 from alphaapollo.workflows.config import ConfigError, RunConfig, load_run_config
-from alphaapollo.workflows.persistence import workflow_result_record
-from alphaapollo.workflows.records import WorkflowInput, WorkflowResult
 from alphaapollo.workflows.run import run_workflow
 
 EXECUTION_API_VERSION = 1

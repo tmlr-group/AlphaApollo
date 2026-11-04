@@ -8,9 +8,9 @@ from threading import Lock
 
 from alphacore.execution.workspace import WorkspaceSnapshotter
 
+from alphaapollo.records.workflow import WorkflowResult
 from alphaapollo.workflows import WorkflowInput, WorkflowWorkspaceBinding, run_workflow
 from alphaapollo.workflows.config import ConfigError, RunConfig
-from alphaapollo.workflows.records import WorkflowResult
 
 
 @dataclass(frozen=True, slots=True)
