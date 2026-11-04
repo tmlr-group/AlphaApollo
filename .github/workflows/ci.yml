@@ -51,7 +51,7 @@ jobs:
       - run: ruff check alphaapollo requirements tests
       - run: ruff format --check alphaapollo requirements tests
       - run: python -m pytest -q -ra --ignore=tests/learning tests
-      - run: python -m alphaapollo._schema_export
+      - run: python -m alphaapollo._schema_export --integration diana --integration hebe
       - run: python -m compileall -q alphaapollo requirements tests
       - name: Verify the pinned lightweight OpenPI client after the common suite
         if: matrix.python-version == '3.10'
@@ -144,7 +144,7 @@ jobs:
           python - <<'PY'
           from importlib.resources import files
 
-          from alphaapollo._schema_export import SCHEMA_OWNERS
+          from alphaapollo._schema_export import schema_owners, schema_resource_directory
           from alphaapollo.common.execution.robotics.backends.libero.runtime import (
               LIBERO_SUITES,
               LIBEROPRO_SUITES,
@@ -157,11 +157,11 @@ jobs:
           assert sum(len(libero_rows(suite)[0]) for suite in LIBERO_SUITES) == 130
           assert sum(len(liberopro_task_names(suite)[0]) for suite in LIBEROPRO_SUITES) == 160
 
-          for owner in SCHEMA_OWNERS:
+          for owner in schema_owners(integrations=("diana", "hebe")):
               expected = {f"{name}.json" for name in owner.models}
               packaged = {
                   item.name
-                  for item in files(owner.package).joinpath("json").iterdir()
+                  for item in schema_resource_directory(owner).iterdir()
                   if item.name.endswith(".json")
               }
               assert packaged == expected, (
