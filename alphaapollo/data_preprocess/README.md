@@ -2,8 +2,8 @@
 
 Canonical benchmark preparation, dataset I/O and formal data contracts now live
 in `alphadiana.data_preprocess`. The matching Apollo modules are compatibility
-forwards. Training preference rows and frozen-reference caches remain training
-interfaces until their explicit Hebe transfer. The descriptions below document
+forwards. Training preference rows and frozen-reference caches are owned by Hebe, with
+matching Apollo compatibility entries. The descriptions below document
 the retained behavior, not ownership of duplicate implementations.
 
 Robot preparation uses `ALPHACORE_ROBOTICS_SOURCES`, falling back to the retained

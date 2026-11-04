@@ -39,7 +39,8 @@ from alphaapollo.common.execution.workspace import (
     WorkspaceSnapshotter,
 )
 
-_COMMON_ROOT = Path(__file__).resolve().parents[2] / "alphaapollo" / "common"
+_PACKAGE_ROOT = Path(__file__).resolve().parents[2] / "alphaapollo"
+_COMMON_ROOT = _PACKAGE_ROOT / "common"
 
 
 _README = _COMMON_ROOT / "README.md"
@@ -53,15 +54,27 @@ _FACADES = (
     "trajectory/recorder.py",
 )
 
+# The recorder's implementation facade moved intact; its old path is now an
+# exact module alias. Keep every structural guard on the canonical facade.
+_RELOCATED_FACADES = {
+    "trajectory/recorder.py": "alphaapollo.records.trajectory.recorder",
+}
+
 
 def _module_name(relative: str) -> str:
-    return "alphaapollo.common." + relative.removesuffix(".py").replace("/", ".")
+    return _RELOCATED_FACADES.get(
+        relative, "alphaapollo.common." + relative.removesuffix(".py").replace("/", ".")
+    )
+
+
+def _facade_path(relative: str) -> Path:
+    return _PACKAGE_ROOT.parent / (_module_name(relative).replace(".", "/") + ".py")
 
 
 def _facade_body(relative: str) -> tuple[list[ast.stmt], list[str]]:
     """Return the statements that are not re-exports, and the exported names."""
 
-    tree = ast.parse((_COMMON_ROOT / relative).read_text(encoding="utf-8"))
+    tree = ast.parse(_facade_path(relative).read_text(encoding="utf-8"))
     other: list[ast.stmt] = []
     exported: list[str] = []
     for index, node in enumerate(tree.body):
@@ -87,7 +100,7 @@ def test_facade_contains_only_reexports(relative: str) -> None:
 
 @pytest.mark.parametrize("relative", _FACADES)
 def test_facade_exports_exactly_what_it_imports(relative: str) -> None:
-    tree = ast.parse((_COMMON_ROOT / relative).read_text(encoding="utf-8"))
+    tree = ast.parse(_facade_path(relative).read_text(encoding="utf-8"))
     imported = sorted(
         alias.asname or alias.name
         for node in tree.body
@@ -117,6 +130,39 @@ def test_facade_implementations_live_in_a_private_sibling_package(relative: str)
 @pytest.mark.parametrize("relative", _FACADES)
 def test_facade_is_recorded_in_the_common_module_map(relative: str) -> None:
     assert relative in _README.read_text(encoding="utf-8")
+
+
+def _is_recorder_alias(source: str) -> bool:
+    tree = ast.parse(source)
+    body = tree.body[1:] if ast.get_docstring(tree) is not None else tree.body
+    expected = ast.parse(
+        "import sys as _sys\n"
+        "from importlib import import_module as _import_module\n"
+        '_sys.modules[__name__] = _import_module("alphaapollo.records.trajectory.recorder")\n'
+    )
+    return ast.dump(ast.Module(body=body, type_ignores=[])) == ast.dump(expected)
+
+
+def test_relocated_recorder_keeps_exact_legacy_module_alias() -> None:
+    assert _is_recorder_alias((_COMMON_ROOT / "trajectory/recorder.py").read_text())
+    old = importlib.import_module("alphaapollo.common.trajectory.recorder")
+    canonical = importlib.import_module("alphaapollo.records.trajectory.recorder")
+    assert old is canonical
+    assert old.__all__
+    for name in old.__all__:
+        assert getattr(old, name) is getattr(canonical, name)
+
+
+@pytest.mark.parametrize("mutation", ["wrong_owner", "added_behavior"])
+def test_relocated_recorder_guard_rejects_wrong_owner_or_behavior(mutation: str) -> None:
+    source = (_COMMON_ROOT / "trajectory/recorder.py").read_text()
+    if mutation == "wrong_owner":
+        source = source.replace(
+            "alphaapollo.records.trajectory.recorder", "alphaapollo.records.workflow"
+        )
+    else:
+        source += "\ndef record_again():\n    return None\n"
+    assert not _is_recorder_alias(source)
 
 
 def test_star_import_preserves_all_public_object_identities(tmp_path: Path) -> None:

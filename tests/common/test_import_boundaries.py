@@ -239,7 +239,7 @@ def test_hebe_imports_are_composition_or_exact_reviewed_forwards() -> None:
             for name in _imports(source)
             if name == "alphahebe" or name.startswith("alphahebe.")
         }
-        if not imports or relative.startswith("applications/optimization/"):
+        if not imports or relative.startswith("integrations/hebe/"):
             continue
         assert relative in manifest, (relative, imports)
         targets = manifest[relative]
