@@ -6,10 +6,14 @@ Diana/Hebe providers or the Core CLI/GUI applications. Six distributions are
 maintained in four repositories, with one reviewed first-party combination
 manifest in Core.
 
-The common [Core combination tool](https://github.com/tmlr-group/AlphaCore/blob/62fb0892531f0380717c5b8d1e62a04908c9b6d8/docs/package-combinations.md)
+The common [Core combination tool](https://github.com/tmlr-group/AlphaCore/blob/main/docs/package-combinations.md)
 validates the selected wheel hashes, metadata and RECORD and exports local
 constraints. Obtain its checkout and manifest at approved immutable revisions,
 plus the corresponding wheel files. The tool does not download artifacts.
+For the active pre-server candidate and selected platform prerequisites, consult the
+canonical [pre-server validation record](https://github.com/tmlr-group/AlphaCore/blob/main/docs/refactor/pre-server-validation.md). This follow-up uses
+`combinations/626-pre-server.json`; select it only when the record approves its
+exact scope. A candidate status is not release approval.
 Consult the [canonical compatibility register](https://github.com/tmlr-group/AlphaCore/blob/main/docs/development/compatibility.md)
 for measured combinations and their limits. A historical manifest is for
 reproduction, not automatic approval of a newer environment.

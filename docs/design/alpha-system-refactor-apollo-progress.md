@@ -3,13 +3,13 @@
 Coordination: [#626](https://github.com/tmlr-group/AlphaApollo/issues/626),
 [execution plan](alpha-system-refactor-execution-plan-2026-11-03.md).
 
-## Scope and candidate
+## Historical migration scope and candidate
 
 - Baseline: `a7697092b32cbdef519597c76f1edda128c7b99e`.
-- Working branch: `refactor/626-continuous`; an isolated checkout preserves the original checkout.
+- Historical migration branch: `refactor/626-continuous`; the work was subsequently merged. The current follow-up uses a separate candidate.
 - Authorized work: the four-repository migration, applicable tests, and focused commits. Cross-repository dependencies and final publication are coordinated centrally.
 - Classification: the complete migration is Class B because it changes public contracts, dependency ownership, execution identity and installation behavior. The user explicitly waived an independent human reviewer for this task and authorized skill-based review and correction; server requirements remain unchanged.
-- Current phases: the supported M2 ownership and engineering gates are recorded in the [final phase audit](alpha-system-refactor-apollo-final-phase-audit.md). The shared plan distinguishes those results from P11 delivery/review and incomplete M3 native platform acceptance.
+- Current authority: the [delivery record](alpha-system-refactor-delivery.md) records completed M2/package delivery; Core's [pre-server validation record](https://github.com/tmlr-group/AlphaCore/blob/main/docs/refactor/pre-server-validation.md) selects current artifacts and separates remaining preparation from incomplete M3 acceptance. The [phase audit](alpha-system-refactor-apollo-final-phase-audit.md) preserves the historical checks.
 
 ## P0: initial merged baseline (historical)
 
@@ -25,9 +25,9 @@ Coordination: [#626](https://github.com/tmlr-group/AlphaApollo/issues/626),
 
 All substantial checks use the shared local serialization/evidence runner. Its external records retain the command, candidate SHA and diff digest, environment and exit status. No unexecuted or skipped check is recorded as passing.
 
-## Current integration work
+## Historical V3 integration work
 
-The corrected runtime is `055ceab8594e7f474c895ec1d60296c1f2e925c8`, paired with Hebe `9a4b6e47f616461f4d5f6ff048a8dbc2333ddcac`. The [V3 review and evidence record](refactor-626-review/README.md) contains all six closed compatibility findings, the full Apollo matrices (7,546/95 on 3.10 and 7,536/105 on 3.13), installed Learning 359/1 plus direct DPO 55/0, 51 installation commands/12 adapters and eight protected cases. Both Hebe full matrices now pass. V3 P10 passed 17 fault/durability cases and the actual model run/resume. Draft PR #648 exists; actual corrected-main delivery remains pending.
+At this pre-merge snapshot, the corrected runtime was `055ceab8594e7f474c895ec1d60296c1f2e925c8`, paired with Hebe `9a4b6e47f616461f4d5f6ff048a8dbc2333ddcac`. The [V3 review and evidence record](refactor-626-review/README.md) contains all six closed compatibility findings, the full Apollo matrices (7,546/95 on 3.10 and 7,536/105 on 3.13), installed Learning 359/1 plus direct DPO 55/0, 51 installation commands/12 adapters and eight protected cases. Both Hebe full matrices now pass. V3 P10 passed 17 fault/durability cases and the actual model run/resume. PR #648 was then a draft and corrected-main delivery was pending; both were subsequently completed as recorded in the current delivery navigation.
 
 The inventoried ownership cuts, six service command forwards and canonical provider consumers are complete. The final candidate and actual combined checks are summarized in the [final phase audit](alpha-system-refactor-apollo-final-phase-audit.md); review, main integration and post-merge verification are separate delivery gates. The entries below preserve the chronological evidence, including historical candidate identities, failed checks and earlier pending states. Those historical states are not current installation instructions.
 
@@ -582,16 +582,16 @@ Python 3.13 **7,511 passed / 104 skipped**, with zero failures and unchanged
 source fingerprints. Exact V2 installed Learning separately passed **356 / 1**.
 The final [phase audit](alpha-system-refactor-apollo-final-phase-audit.md) records
 the exact artifacts, installed six-package proof, real model/browser/control
-checks, corrected failures and remaining platform boundaries. The current plan
-accepts 11 of 12 engineering phases within local M2; P11 delivery remains open
-and M3 native/quality acceptance remains incomplete. These documentation-only
+checks, corrected failures and remaining platform boundaries. At that historical checkpoint the plan
+accepted 11 of 12 engineering phases within local M2 and P11 delivery was open.
+M3 native/quality acceptance remains separate and incomplete. These documentation-only
 updates do not alter the frozen runtime wheel.
 
-## Review-corrected V3 candidate
+## Historical review-corrected V3 candidate
 
 The six substantive review findings, exact corrections and independent repair
 reviews are now preserved in [the consolidated review](refactor-626-review/final-skill-review.md).
-Apollo `055ceab8` and Hebe `9a4b6e47` replace the V2 artifacts for current candidate acceptance;
+Apollo `055ceab8` and Hebe `9a4b6e47` replaced the V2 artifacts for that candidate acceptance;
 Core `5017f632`, CLI `6597211f`, GUI `678b8894` and Diana `2d41e330` remain exact. The [portable index](refactor-626-review/evidence-index.json)
 records all six wheel hashes and original evidence hashes.
 
@@ -609,8 +609,8 @@ claim official simulator or scientific-image qualification.
 Hebe's complete source suites at `9a4b6e47` passed **3,070 / 78** on 3.10 and
 **2,972 / 94** on 3.13, with frozen installed V3 peers. V3 P10 passed 17 fault/durability cases and a real Qwen3-4B run/resume
 (11 initial dispatches, zero on resume; zero-score tie, no quality improvement).
-Ordinary corrected-main/post-main delivery remains pending. The GitHub App now
-authorizes all four repositories and [draft PR #648](https://github.com/tmlr-group/AlphaApollo/pull/648)
-exists. The task-specific human-review waiver is recorded; no server protection
+At that snapshot, ordinary corrected-main/post-main delivery was pending. The GitHub App
+authorized all four repositories and [then-draft PR #648](https://github.com/tmlr-group/AlphaApollo/pull/648)
+existed. The task-specific human-review waiver is recorded; no server protection
 or required check is bypassed. Earlier provider-main and V2 receipts remain
 historical evidence rather than proof of the new corrected pair.

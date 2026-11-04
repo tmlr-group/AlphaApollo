@@ -90,50 +90,40 @@ and installation checks read that same manifest. Simulator packages stay
 inside each image; the host's existing robotics environments are unchanged.
 
 The host bootstrap needs the approved Core CLI wheel installed in the selected
-Python environment (see [installation](../../INSTALL.md)). The simulator image
-also needs the independent Core, Core CLI and Diana providers: mounting the
-Apollo source alone does not supply them. Set
-`ALPHAAPOLLO_ROBOTICS_PROVIDER_MANIFEST` before any build. The manifest uses the
-same `components` entries as the approved system wheel manifest; extra entries
-such as Apollo, Hebe and GUI are ignored by this image builder.
+Python environment (see [installation](../../INSTALL.md)). Simulator images also
+need the independent Core, Core CLI and Diana providers; mounting Apollo source
+alone does not supply them. Obtain the approved Core tool, combination manifest
+and wheels using the [package-combination procedure](package-combinations.md)
+and the canonical [pre-server validation record](https://github.com/tmlr-group/AlphaCore/blob/main/docs/refactor/pre-server-validation.md).
 
-Obtain the release manifest and wheels from the approved artifact source, verify
-the manifest against that source, and retain its published SHA256 values. Do not
-replace a published digest with a digest computed from an untrusted download.
-For example, the frozen combination documented in the system delivery uses:
+The common manifest uses a `packages` mapping. The container reader deliberately
+uses a smaller `components` selection. Export that selection with the approved
+Core tool; do not pass the common manifest directly or hand-copy old example
+hashes. For the selected [pre-server combination](https://github.com/tmlr-group/AlphaCore/blob/main/combinations/626-pre-server.json), set `ALPHA_MANIFEST`,
+`ALPHA_WHEELHOUSE`, and `CORE_CHECKOUT` to the approved local artifacts, then:
 
-```json
-{
-  "components": {
-    "core": {
-      "wheel": "wheelhouse/alphacore-0.1.0-py3-none-any.whl",
-      "revision": "5017f632da3a11f83ef65b4330500c98278b0898",
-      "sha256": "930e57d3d3b7a23bec2875fec373310e4080df49192998688793c8efbb312e70"
-    },
-    "cli": {
-      "wheel": "wheelhouse/alphacore_cli-0.1.0-py3-none-any.whl",
-      "revision": "6597211f5c9c43479ebf019d0ec80e943fa6b5eb",
-      "sha256": "753d693a0f17c704f81c4b93a79c0dba06c2c7a493b9bd73694f700322084bbf"
-    },
-    "diana": {
-      "wheel": "wheelhouse/alphadiana-0.1.0-py3-none-any.whl",
-      "revision": "2d41e330c6772e9abf3cf2eb3992562435f968ea",
-      "sha256": "13e3bae491c3462a4fcf04e7828ca0c99e29ebefdbcda37211448a0c270848d6"
-    }
-  }
-}
+```bash
+python "$CORE_CHECKOUT/scripts/package_combination.py" export "$ALPHA_MANIFEST" \
+  --wheelhouse "$ALPHA_WHEELHOUSE" --format robotics \
+  --output robotics-providers.json --report robotics-providers-validation.json
+export ALPHAAPOLLO_ROBOTICS_PROVIDER_MANIFEST="$PWD/robotics-providers.json"
 ```
 
-Save this approved selection as `robotics-providers.json` beside `wheelhouse/`,
-or use the full approved system manifest directly. Relative wheel paths resolve
-against the manifest directory. The builder verifies wheel bytes and distribution metadata, and requires full
-source revisions from the manifest before invoking Docker or Podman; copying a
-manifest does not itself establish approval. All three local wheel paths go into
-one dependency resolution, with the simulator's existing NumPy pin retained.
-The three Alpha packages are reinstalled from those wheels even if the base image
-already contains packages with the same versions.
-Ordinary dependencies may use the configured Python index; the selected Alpha
-packages are explicit local artifacts and cannot fall back to index resolution.
+The exporter selects exactly Core, Core CLI and Diana and verifies their approved
+wheel bytes, metadata and RECORD using the common validator. It retains the
+manifest's full source revisions and hashes, plus the source-manifest identity.
+The exported local wheel paths are absolute: regenerate the selection after
+moving the wheelhouse, and use new output filenames to preserve earlier receipts.
+The separate runtime image receipt still identifies the installed providers.
+
+The container builder rechecks wheel SHA256, distribution metadata and source
+revisions before invoking Docker or Podman. Its existing `components` input
+format remains supported for independently approved historical selections.
+Copying or exporting a manifest does not itself establish approval. The three
+Alpha packages are installed in one resolution with the simulator's NumPy pin,
+and reinstalled even if the base image has packages with the same versions.
+Ordinary dependencies may use the configured index; selected Alpha providers
+are explicit local artifacts and cannot fall back to index resolution.
 
 From the repository root, choose a persistent disk directory for container
 storage, build files, temporary files, datasets and outputs:

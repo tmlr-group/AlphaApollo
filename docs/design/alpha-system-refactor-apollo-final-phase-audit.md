@@ -1,18 +1,21 @@
 # Issue 626 Apollo final phase audit
 
-This is the Apollo owner's bounded engineering assessment. AlphaCore maintains
+This preserves the Apollo owner's V3 engineering assessment. For current artifact
+selection and completed delivery, use the [delivery record](alpha-system-refactor-delivery.md)
+and Core's [pre-server validation record](https://github.com/tmlr-group/AlphaCore/blob/main/docs/refactor/pre-server-validation.md). Historical pending states below
+are not current installation instructions. AlphaCore maintains
 the canonical [four-repository compatibility register](https://github.com/tmlr-group/AlphaCore/blob/main/docs/development/compatibility.md#626-mac-review-corrections-20261104) and overall release decision.
 M2 covers existing ownership migration and the supported local engineering paths;
 M3 covers the required native platforms, models and scientific assets. CPU passes,
 explicit platform refusal and Docker alternatives do not establish M3 acceptance.
-The six substantive review findings are repaired and independently re-reviewed. V3 local engineering checks passed; main integration and post-merge checks remain separate delivery gates.
+The six substantive review findings are repaired and independently re-reviewed. V3 local engineering checks passed; their later integration is recorded by the current delivery page.
 
-The current reviewed runtime is `055ceab8594e7f474c895ec1d60296c1f2e925c8`;
+The reviewed V3 runtime was `055ceab8594e7f474c895ec1d60296c1f2e925c8`;
 its wheel SHA256 is `3c81712f1a03d9098abc28c4e7d35d5d7886e812fe38ebaf0b8a0880ce9daaff`.
 It pairs with Hebe `9a4b6e47f616461f4d5f6ff048a8dbc2333ddcac`, Core `5017f632`,
 CLI `6597211f`, GUI `678b8894` and Diana `2d41e330`. The [V3 review record](refactor-626-review/README.md)
 and [artifact/evidence index](refactor-626-review/evidence-index.json) bind the
-six exact artifacts, closed review findings and current checks. V2 results below
+six exact V3 artifacts, closed review findings and their checks. V2 results below
 remain historical; documentation-only commits do not change runtime identities.
 
 Both corrected Apollo matrices passed: **7,546/95** on Python 3.10 and
@@ -23,10 +26,10 @@ Torch prerequisite; a separate actual CPU Torch copied-context witness passed.
 Both Hebe full source matrices passed at `9a4b6e47`: **3,070/78** and **2,972/94**.
 V3 P10 passed 17 fault/durability cases and the actual model run/resume
 (11 initial dispatches, zero on resume; zero-score tie, no quality improvement).
-Corrected-main/post-main acceptance remains pending. Draft PR #648 exists;
+At that V3 snapshot, corrected-main/post-main acceptance was pending and PR #648 was a draft;
 the explicit task waiver removes the human-review wait, not server requirements.
 
-## Phase recommendation
+## Historical V3 phase recommendation
 
 | Phase | Apollo M2 recommendation | Boundary of the evidence |
 | --- | --- | --- |

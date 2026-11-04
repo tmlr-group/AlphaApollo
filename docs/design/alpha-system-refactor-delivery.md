@@ -1,6 +1,34 @@
 # Issue 626 delivery record
 
-Date: 2026-11-04, Asia/Hong_Kong. The current corrected runtime is Apollo
+The ownership migration and subsequent package-boundary changes have merged.
+The current selected profile, artifact manifest, readiness decision and remaining
+Linux/NVIDIA acceptance are maintained in Core's [pre-server validation record](https://github.com/tmlr-group/AlphaCore/blob/main/docs/refactor/pre-server-validation.md).
+Use the [selected combination](https://github.com/tmlr-group/AlphaCore/blob/main/combinations/626-pre-server.json) and [package installation guide](../environments/package-combinations.md)
+when its scope is approved; the historical V3 artifacts below are for reproducing their
+recorded checks.
+
+| Completed package-boundary delivery | Verified merge |
+| --- | --- |
+| Core [PR #3](https://github.com/tmlr-group/AlphaCore/pull/3) | `5a6725ac3e3cd7a520da7f08ba02ea7c68ae3884` |
+| Diana [PR #136](https://github.com/tmlr-group/AlphaDiana/pull/136) | `3bc3e6f5bfdace0d4f626e634103a6775fb9be22` |
+| Hebe [PR #65](https://github.com/tmlr-group/AlphaHebe/pull/65) | `d83f4bc69df92bf17fcac7ab72ba065b9eae5692` |
+| Apollo [PR #649](https://github.com/tmlr-group/AlphaApollo/pull/649) | `7894124942d77a95288338e1657c890560b475a3` |
+
+The bounded actual-main package checks passed 110 cases with zero skips. The
+package-boundary Core hosted run passed 17 jobs; Hebe's six hosted jobs stopped
+before tests because private Core read credentials were unavailable. No exact-main
+Apollo or Diana hosted run was observed in that delivery snapshot. These are
+specific observations, not a claim that every later hosted run is green.
+
+The historical records below preserve their then-current pending states. They
+are superseded for delivery/navigation, not relabeled as executions on newer
+artifacts. M3 and issue #626 remain open; no scientific or P10 quality improvement
+is claimed. New preparation fixes have their own acceptance in the canonical
+Core record.
+
+## Historical V3 candidate snapshot
+
+Date: 2026-11-04, Asia/Hong_Kong. This historical V3 candidate used Apollo
 `055ceab8594e7f474c895ec1d60296c1f2e925c8` with Hebe
 `9a4b6e47f616461f4d5f6ff048a8dbc2333ddcac`. The complete six-artifact identities
 and measured results are in the [V3 review record](refactor-626-review/README.md)
@@ -11,7 +39,7 @@ The user explicitly waived a human reviewer for this task and authorized skill
 review, corrections and ordinary integration. This does not change general policy,
 server requirements or permission to force-push. No human-review wait remains.
 
-## Actual main and current candidate
+## Historical V3 pre-merge main and candidate
 
 | Repository | Last verified remote main | Current delivery scope |
 | --- | --- | --- |
@@ -27,7 +55,7 @@ the rulesets endpoint returned 403. No setting was changed or bypassed. The othe
 open draft PR #628 covers separate robotics issue #616 scope and is not included.
 External observations and hashes are retained in the evidence index.
 
-## Completed corrected-candidate validation
+## Historical corrected-candidate validation
 
 - Full Apollo source matrices: Python 3.10 **7,546 passed / 95 skipped**;
   Python 3.13 **7,536 passed / 105 skipped**, zero failures and unchanged clean `055ceab8`.

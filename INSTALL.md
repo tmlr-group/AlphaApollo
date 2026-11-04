@@ -10,6 +10,9 @@ for installed wheels or an explicit editable Apollo candidate. The common Core
 tool validates selected local wheels and exports constraints for all first-party
 names; unselected providers fail locally rather than falling back to an index.
 Third-party dependencies and optional runtime profiles remain separate.
+For the selected Linux/NVIDIA handoff and additional Mac optional checks, see
+[pre-server preparation](docs/environments/pre-server-validation.md). Its canonical
+Core record distinguishes local preparation, delivery and actual native acceptance.
 
 For source development, first create `ALPHA_PROVIDER_CONSTRAINTS` using that
 procedure in a fresh environment. Keep only the explicit local Apollo checkout
