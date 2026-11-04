@@ -1,3 +1,3 @@
-"""Optional local browser application; importing Apollo does not start a service."""
+"""Compatibility package for Apollo task service and the independent Core GUI."""
 
-API_VERSION = 1
+from alphaapollo.task_service import API_VERSION as API_VERSION
