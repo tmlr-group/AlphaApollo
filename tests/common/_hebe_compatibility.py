@@ -37,6 +37,28 @@ def __getattr__(name):
     return getattr(_owner, name)
 __all__ = getattr(_owner, "__all__", [])
 """
+PRETRAIN_PACKAGE = """from importlib import import_module
+_owner = import_module("alphahebe.integrations.megatron")
+def __getattr__(name):
+    if name in {"archs", "main_pretrain"}:
+        return import_module(f"{__name__}.{name}")
+    if name == "ARCH_REGISTRY" and hasattr(_owner, "ARCHS"):
+        return _owner.ARCHS
+    return getattr(_owner, name)
+__all__ = getattr(_owner, "__all__", [])
+"""
+ARCHITECTURE_PACKAGE = """from importlib import import_module
+_owner = import_module("alphahebe.integrations.megatron.archs")
+def __getattr__(name):
+    if name == "causal_mlp":
+        return import_module(f"{__name__}.causal_mlp")
+    if name == "ARCH_REGISTRY" and hasattr(_owner, "ARCHS"):
+        return _owner.ARCHS
+    return getattr(_owner, name)
+__all__ = list(getattr(_owner, "__all__", []))
+if "ARCH_REGISTRY" not in __all__:
+    __all__.append("ARCH_REGISTRY")
+"""
 COMMAND = """import importlib
 import sys
 if __name__ == "__main__":
@@ -47,6 +69,7 @@ else:
 CAUSAL = """from importlib import import_module
 from alphahebe.integrations.megatron.archs.causal_mlp import CausalMLPArch as CausalMLPArch
 _MODEL_TYPES = {"CausalDepthwiseConv", "GLUMLP", "CausalMLPLayer", "CausalMLPModel"}
+__all__ = ["CausalMLPArch", *sorted(_MODEL_TYPES)]
 def __getattr__(name):
     if name in _MODEL_TYPES:
         return getattr(
@@ -73,7 +96,11 @@ if __name__ == "__main__":
 
 
 def shape_matches(path, source, targets):
-    if path == "learning/off_policy/pretrain/archs/causal_mlp.py":
+    if path == "learning/off_policy/pretrain/__init__.py":
+        expected = [PRETRAIN_PACKAGE]
+    elif path == "learning/off_policy/pretrain/archs/__init__.py":
+        expected = [ARCHITECTURE_PACKAGE]
+    elif path == "learning/off_policy/pretrain/archs/causal_mlp.py":
         expected = [CAUSAL]
     elif path == "learning/off_policy/pretrain/checkpoint_bridge.py":
         expected = [CHECKPOINT]

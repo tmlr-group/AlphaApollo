@@ -5,6 +5,7 @@ from importlib import import_module
 from alphahebe.integrations.megatron.archs.causal_mlp import CausalMLPArch as CausalMLPArch
 
 _MODEL_TYPES = {"CausalDepthwiseConv", "GLUMLP", "CausalMLPLayer", "CausalMLPModel"}
+__all__ = ["CausalMLPArch", *sorted(_MODEL_TYPES)]
 
 
 def __getattr__(name):
