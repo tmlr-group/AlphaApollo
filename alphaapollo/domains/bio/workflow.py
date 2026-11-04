@@ -66,7 +66,16 @@ class _ChemistryExecutor:
         del context
         if request.tool_id == "compound_profile":
             parsed = CompoundProfileInput.model_validate(dict(request.arguments))
-            result = self.chemistry.profile(parsed.candidate_ids)
+            profile = self.chemistry.profile(parsed.candidate_ids)
+            # Ordinary tool observations contain descriptors, not a rendered
+            # structure document. The full catalog API retains the SVG.
+            result = {
+                **profile,
+                "rows": [
+                    {key: value for key, value in row.items() if key != "structure_svg"}
+                    for row in profile["rows"]
+                ],
+            }
         elif request.tool_id == "compound_similarity":
             parsed = CompoundSimilarityInput.model_validate(dict(request.arguments))
             result = self.chemistry.similarity(

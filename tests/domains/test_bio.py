@@ -38,7 +38,10 @@ def test_ordinary_tool_call_and_observed_result_reach_existing_workflow(tmp_path
 
     def profile(self, ids):
         seen.append((self.to_payload(), ids))
-        return {"catalog_revision": self.revision, "observed": "bounded public fixture"}
+        return {
+            "catalog_revision": self.revision,
+            "rows": [{"observed": "bounded public fixture", "structure_svg": "<svg/>"}],
+        }
 
     monkeypatch.setattr(ChemistryCatalog, "profile", profile)
     data = catalog()
@@ -91,3 +94,13 @@ def test_real_rdkit_public_profile_retains_missing_structure(tmp_path, monkeypat
     row = data.profile(["caffeine"])["rows"][0]
     assert row["molecular_weight"] == pytest.approx(194.194, rel=1e-4)
     assert backend.closed == 1
+    assert row["structure_svg"].startswith("<?xml")
+    observed = [m["content"] for m in backend.requests[1].messages if m.get("tool_call_id")]
+    assert len(observed) == 1 and "C8H10N4O2" in observed[0]
+    assert "missing_structure" in observed[0]
+    assert "observation_too_large" not in observed[0]
+    assert "structure_svg" not in observed[0]
+    from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
+
+    record = trajectory["turns"][0]["environment_transition"]["metadata"]["tool_record"]
+    assert len(record["stdout"].encode()) <= MAX_OBSERVATION_STREAM_BYTES
