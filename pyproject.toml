@@ -112,6 +112,9 @@ environments = ["omegaconf>=2.3", "requests>=2.31", "pillow>=10"]
 # expression matrices that preparation/calibration read and STATE writes;
 # scanpy joins at S2 for the mini-subset preparation scripts.
 bio = ["anndata>=0.10", "scanpy>=1.10"]
+# Standalone ordinary chemistry and numeric scenes do not need evaluation stacks.
+chemistry = ["rdkit==2025.9.6"]
+robotics-mujoco = ["alphacore[robotics-mujoco]>=0.1.0,<0.2"]
 # Optional deterministic persistent reasoning memory. The adapter always uses
 # infer=False and accepts a caller-owned Memory.from_config document, so model
 # and vector-store choices do not leak into the base runtime.
