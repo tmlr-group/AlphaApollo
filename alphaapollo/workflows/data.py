@@ -42,14 +42,14 @@ from alphaapollo.common.trajectory.schemas import (
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEventType,
 )
-from alphaapollo.reasoning.runtime import AgentResult
-from alphaapollo.reasoning.runtime.evidence import (
+from alphaapollo.reasoning.agents import AgentResult
+from alphaapollo.reasoning.agents.evidence import (
     environment_transition_record as _runtime_environment_transition_record,
 )
-from alphaapollo.reasoning.runtime.evidence import (
+from alphaapollo.reasoning.agents.evidence import (
     generation_response_record as _runtime_generation_response_record,
 )
-from alphaapollo.reasoning.runtime.evidence import wire_generation_tool_call
+from alphaapollo.reasoning.agents.evidence import wire_generation_tool_call
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import ConfigError, RunConfig
 from alphaapollo.workflows.persistence import (

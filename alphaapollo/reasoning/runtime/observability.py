@@ -1,5 +1,8 @@
-"""Compatibility exports for the shared runtime observation contract."""
+"""Compatibility alias for :mod:`alphaapollo.reasoning.agents.observability`."""
 
-from alphaapollo.common.runtime_events import RuntimeObserver, RuntimeStage, RuntimeStageEvent
+import sys as _sys
+from importlib import import_module as _import_module
 
-__all__ = ["RuntimeObserver", "RuntimeStage", "RuntimeStageEvent"]
+_owner = _import_module("alphaapollo.reasoning.agents.observability")
+
+_sys.modules[__name__] = _owner

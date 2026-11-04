@@ -24,7 +24,7 @@ from alphaapollo.common.grader import (
     extract_declared_answer,
 )
 from alphaapollo.common.grader.declared import declared_answer_key
-from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 
 __all__ = [

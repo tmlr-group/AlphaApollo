@@ -45,9 +45,9 @@ from alphaapollo.domains.math.search import (
 from alphaapollo.domains.math.search import (
     circle_packing_prompt_builder as _load_skydiscover_prompt_builder,
 )
-from alphaapollo.reasoning.runtime import AgentResult, AgentTask, AgentTurn
-from alphaapollo.reasoning.runtime.environment_lifecycle import invoke_environment_init
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAuxiliaryError
+from alphaapollo.reasoning.agents import AgentResult, AgentTask, AgentTurn
+from alphaapollo.reasoning.agents.environment_lifecycle import invoke_environment_init
+from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAuxiliaryError
 from alphaapollo.reasoning.search.population import (
     _GLOBAL_RANDOM_LOCK,
     SKYDISCOVER_COMMIT,

@@ -1,7 +1,11 @@
-"""Compatibility import for the runtime-owned public observation history."""
+"""Compatibility entry for the canonical agents implementation.
 
-from alphaapollo.reasoning.runtime.observation_history import (
-    ObservationHistory as CodexObservationHistory,
-)
+Canonical module: alphaapollo.reasoning.agents.external.agents._codex_observations
+"""
 
-__all__ = ["CodexObservationHistory"]
+import sys as _sys
+from importlib import import_module as _import_module
+
+_owner = _import_module("alphaapollo.reasoning.agents.external.agents._codex_observations")
+
+_sys.modules[__name__] = _owner

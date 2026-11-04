@@ -23,13 +23,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
-from alphaapollo.reasoning.runtime.evidence import (
+from alphaapollo.reasoning.agents.evidence import (
     generation_provenance_record as _generation_provenance_record,
 )
-from alphaapollo.reasoning.runtime.evidence import (
+from alphaapollo.reasoning.agents.evidence import (
     json_value as _json_value,
 )
-from alphaapollo.reasoning.runtime.evidence import (
+from alphaapollo.reasoning.agents.evidence import (
     wire_generation_tool_call as _wire_generation_tool_call,
 )
 from alphaapollo.workflows.config import (

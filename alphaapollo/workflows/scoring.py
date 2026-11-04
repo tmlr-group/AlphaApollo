@@ -51,7 +51,7 @@ from alphaapollo.common.trajectory.metrics import (
     TrajectoryEvidenceError,
     reduce_trajectory_evidence,
 )
-from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import (
     ConfigError,

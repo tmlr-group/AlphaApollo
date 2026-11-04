@@ -27,8 +27,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.reasoning.runtime import AlphaApolloAgentRuntime
-from alphaapollo.reasoning.runtime.external_agent_runtime import (
+from alphaapollo.reasoning.agents import AlphaApolloAgentRuntime
+from alphaapollo.reasoning.agents.external_agent_runtime import (
     ENVIRONMENT_MODES,
     FINAL_RESPONSE_MODES,
 )
@@ -463,7 +463,7 @@ def _validate_external_runtime_resource(
 
 
 def _external_agents() -> tuple[str, ...]:
-    from alphaapollo.reasoning.runtime.external import available_agents
+    from alphaapollo.reasoning.agents.external import available_agents
 
     return available_agents()
 
@@ -480,7 +480,7 @@ def _uses_pi_configured_default(options: Mapping[str, Any]) -> bool:
 
 
 def _probe_external_session(agent: str, options: Mapping[str, Any], *, where: str) -> None:
-    from alphaapollo.reasoning.runtime.external import session_factory
+    from alphaapollo.reasoning.agents.external import session_factory
 
     try:
         session = session_factory(agent, _thaw_json(options))()
@@ -504,8 +504,8 @@ def _external_session_options(
     and the bridge wiring is not something a recipe has to spell out.
     """
 
-    from alphaapollo.reasoning.runtime.external import session_defaults
-    from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+    from alphaapollo.reasoning.agents.external import session_defaults
+    from alphaapollo.reasoning.agents.external.bridge.mcp_config import (
         BRIDGE_SERVER_NAME,
         alphaapollo_bridge,
     )
@@ -552,7 +552,7 @@ def _external_session_options(
                 f"{where} final_response mode keeps native tools; AlphaApollo tools are unsupported"
             )
         if mode == "final_response_with_tools":
-            from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+            from alphaapollo.reasoning.agents.external.bridge.mcp_config import (
                 resolve_bridge_tool_specs,
             )
 
@@ -708,7 +708,7 @@ def _external_session_options(
             f"{BRIDGE_SERVER_NAME!r} MCP server; declare one or the other"
         )
     if mode == "final_response_with_tools":
-        from alphaapollo.reasoning.runtime.external.bridge.tool_socket import TOOL_SOCKET_NAME
+        from alphaapollo.reasoning.agents.external.bridge.tool_socket import TOOL_SOCKET_NAME
 
         declared[BRIDGE_SERVER_NAME] = alphaapollo_bridge(
             tool_ids=tool_ids,
@@ -716,7 +716,7 @@ def _external_session_options(
             tool_result_feedback=tool_result_feedback,
         )
     elif environment_backed:
-        from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+        from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
             ENVIRONMENT_SOCKET_NAME,
         )
 
@@ -1087,9 +1087,9 @@ def _build_external_runtime(
     *,
     environment_factory: Any = None,
 ) -> object:
-    from alphaapollo.reasoning.runtime.external import session_factory
-    from alphaapollo.reasoning.runtime.external.bridge.tool_socket import open_runtime_tool_socket
-    from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+    from alphaapollo.reasoning.agents.external import session_factory
+    from alphaapollo.reasoning.agents.external.bridge.tool_socket import open_runtime_tool_socket
+    from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentRuntime
 
     options = spec.options
     assert spec.session_options is not None

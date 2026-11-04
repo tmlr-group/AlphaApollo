@@ -553,7 +553,7 @@ def _probe_agent_runtime(spec: _AgentMethodSpec | None) -> tuple[bool, str | Non
     pi_configured_default = False
     pi_runner_version: str | None = None
     if spec is not None and spec.pi_configured_default:
-        from alphaapollo.reasoning.runtime.external.agents.pi import (
+        from alphaapollo.reasoning.agents.external.agents.pi import (
             probe_pi_cli_version,
             probe_pi_configured_default,
         )

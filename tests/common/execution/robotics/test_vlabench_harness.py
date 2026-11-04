@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import random
 import sys
 import threading
@@ -99,7 +100,11 @@ class Environment:
 
 
 @pytest.fixture
-def backend(tmp_path):
+def backend(tmp_path, monkeypatch):
+    # The pinned Linux benchmark sets this default at import. This fixture uses
+    # constructed physics: preserve its effective setting but restore the caller's
+    # environment before unrelated native MuJoCo profiles run in this interpreter.
+    monkeypatch.setenv("MUJOCO_GL", os.environ.get("MUJOCO_GL", "egl"))
     pytest.importorskip("vla_eval")
     from alphaapollo.common.execution.robotics.backends.vlabench.protocol import Benchmark
 
