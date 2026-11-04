@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, fields
 
 from alphaapollo.workflows.config import RoleConfig, RunConfig, WorkflowConfig
-from alphaapollo.workflows.resources import validate_composition_config
+from alphaapollo.workflows.setup.composition import validate_composition_config
 
 _WORKFLOW_FIELD_PATHS = frozenset(
     f"workflow.{item.name}" for item in fields(WorkflowConfig) if item.name != "roles"

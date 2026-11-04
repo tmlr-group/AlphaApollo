@@ -18,11 +18,11 @@ from alphaapollo.common.environment.base import BaseEnvironment, EnvironmentInit
 from alphaapollo.common.execution.tools.base import ToolError, ToolRequest, ToolSpec
 from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.workflows._resources.environment import (
+from alphaapollo.workflows.config import ConfigError, RunConfig, _freeze_json_mapping, _thaw_json
+from alphaapollo.workflows.setup.environment import (
     _generation_response_message,
     _OwnedEnvironment,
 )
-from alphaapollo.workflows.config import ConfigError, RunConfig, _freeze_json_mapping, _thaw_json
 
 
 @dataclass(frozen=True, slots=True)

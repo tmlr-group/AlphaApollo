@@ -195,3 +195,35 @@ def test_workflow_grants_package_read_and_all_jobs_use_builtin_token():
     ]
     assert len(uses) == 4
     assert all(step["with"] == {"registry-token": "${{ github.token }}"} for step in uses)
+
+
+def test_registry_side_effects_require_explicit_manual_selection():
+    import yaml
+
+    workflow = yaml.safe_load((SOURCE / ".github/workflows/publish-artifacts.yml").read_text())
+    events = workflow.get("on", workflow.get(True))
+    choice = events["workflow_dispatch"]["inputs"]["publish_registry"]
+    assert choice["type"] == "boolean" and choice["default"] is False
+    assert events["push"]["branches"] == ["main"]
+    steps = workflow["jobs"]["publish"]["steps"]
+    guarded = [
+        step
+        for step in steps
+        if any(
+            command in step.get("run", "")
+            for command in ("docker build", "docker login", "docker push")
+        )
+    ]
+    assert len(guarded) == 3
+    assert all(
+        step["if"] == "github.event_name == 'workflow_dispatch' && inputs.publish_registry"
+        for step in guarded
+    )
+    verification = next(
+        step for step in steps if "scripts/publish_artifacts.py" in step.get("run", "")
+    )
+    assert "if" not in verification
+    evidence = next(
+        step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")
+    )
+    assert evidence["if"] == "always()"

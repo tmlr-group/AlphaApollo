@@ -8,8 +8,8 @@ import copy
 import json
 from types import SimpleNamespace
 
-from alphaapollo.workflows._resources.environment import _generation_response_message
 from alphaapollo.workflows.config import config_digest, parse_run_config
+from alphaapollo.workflows.setup.environment import _generation_response_message
 
 from .context import DEFAULTS, settings, snapshot
 from .notes import ProjectNotes

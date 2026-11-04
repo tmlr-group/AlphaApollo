@@ -16,7 +16,7 @@ from alphaapollo.workflows.config import (
     WorkflowConfig,
     parse_workflow_config,
 )
-from alphaapollo.workflows.resources import validate_composition_config
+from alphaapollo.workflows.setup.composition import validate_composition_config
 
 _ROLE_PROMPT_FIELDS = ("system_prompt",)
 _ROLE_FIXED_FIELDS = tuple(

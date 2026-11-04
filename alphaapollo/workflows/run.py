@@ -61,7 +61,7 @@ from alphaapollo.workflows.report import (
     model_label,
     resource_summary,
 )
-from alphaapollo.workflows.resources import (
+from alphaapollo.workflows.setup.composition import (
     WorkflowEnvironmentBinding,
     WorkflowWorkspaceBinding,
     compose_resources,
