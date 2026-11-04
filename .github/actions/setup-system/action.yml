@@ -36,7 +36,7 @@ runs:
       uses: actions/checkout@v4
       with:
         repository: tmlr-group/AlphaHebe
-        ref: e727c2f1d916c0b0500b838f4b8a29ba0dc524a6
+        ref: 9a4b6e47f616461f4d5f6ff048a8dbc2333ddcac
         path: .ci-dependencies/alphahebe
         token: ${{ inputs.read-token }}
         persist-credentials: false
