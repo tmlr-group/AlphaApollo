@@ -170,7 +170,11 @@ tensors (Hebe performs this at its export boundary).
 ## Robotics
 
 The Robotics evaluator uses a separate harness image because its simulator
-stack is not compatible with every AlphaApollo domain runtime:
+stack is not compatible with every AlphaApollo domain runtime. First install the
+approved host Core CLI and export the approved provider selection using
+[the shared image prerequisites](docs/environments/robotics-harness.md#sources-and-installation).
+Keep `ALPHAAPOLLO_ROBOTICS_PROVIDER_MANIFEST` set to that generated selection in
+the shell running these commands:
 
 ```bash
 git submodule update --init --depth 1 third_party/vla-evaluation-harness
