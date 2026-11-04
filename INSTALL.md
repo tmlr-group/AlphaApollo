@@ -6,16 +6,15 @@ dependencies are AlphaCore, Hydra, NumPy, OmegaConf, Pydantic v2, and PyYAML;
 Installing the base package does not install Torch or a simulator.
 
 Use the [approved package-combination procedure](docs/environments/package-combinations.md)
-for installed wheels or an explicit editable Apollo candidate. The common Core
-tool validates selected local wheels and exports constraints for all first-party
-names; unselected providers fail locally rather than falling back to an index.
+for installed wheels or an explicit editable Apollo candidate. The shared fetcher retrieves approved GHCR or offline-bundle artifacts and
+uses the hash-bound Core tool to export constraints for all first-party names; unselected providers fail locally rather than falling back to an index.
 Third-party dependencies and optional runtime profiles remain separate.
 For the selected Linux/NVIDIA handoff and additional Mac optional checks, see
 [pre-server preparation](docs/environments/pre-server-validation.md). Its canonical
 Core record distinguishes local preparation, delivery and actual native acceptance.
 
-For source development, first create `ALPHA_PROVIDER_CONSTRAINTS` using that
-procedure in a fresh environment. Keep only the explicit local Apollo checkout
+For source development, first create `ALPHA_PROVIDER_CONSTRAINTS` and export
+`PIP_CONSTRAINT` using that procedure in a fresh environment. Keep only the explicit local Apollo checkout
 outside the approved wheel constraints, then select the capability you need:
 
 ```bash
@@ -93,6 +92,7 @@ the corresponding optional dependencies.
 `installation.sh` currently verifies with unqualified `pytest -q`; its default
 `dev` extra does not satisfy that whole-suite command. For CPU development use
 the explicit setup above, or pass `--alpha-wheelhouse "$ALPHA_WHEELHOUSE"`
+from the verified fetch output, keeping `PIP_CONSTRAINT` exported,
 with `--extras dev,bio --skip-verify` to create the environment, then install
 the harness and run the listed checks.
 

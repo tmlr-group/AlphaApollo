@@ -6,29 +6,31 @@ Diana/Hebe providers or the Core CLI/GUI applications. Six distributions are
 maintained in four repositories, with one reviewed first-party combination
 manifest in Core.
 
-The common [Core combination tool](https://github.com/tmlr-group/AlphaCore/blob/main/docs/package-combinations.md)
-validates the selected wheel hashes, metadata and RECORD and exports local
-constraints. Obtain its checkout and manifest at approved immutable revisions,
-plus the corresponding wheel files. The tool does not download artifacts.
-For current provisioning and selected platform prerequisites, consult the
-canonical [pre-server validation record](https://github.com/tmlr-group/AlphaCore/blob/main/docs/refactor/pre-server-validation.md).
-The current selection is `combinations/626-training-cleanup.json`; use it only
-when the record approves its exact scope. Keep `626-pre-server.json` and earlier
-manifests for their recorded historical checks. A candidate status is not release
-approval.
-Consult the [canonical compatibility register](https://github.com/tmlr-group/AlphaCore/blob/main/docs/development/compatibility.md)
-for measured combinations and their limits. A historical manifest is for
-reproduction, not automatic approval of a newer environment.
+The checked-in `artifacts/combination.json` and `artifacts/registry.json` bind
+one approved combination and the canonical Core validator. The shared
+`scripts/fetch_artifacts.py` retrieves inert OCI payloads from GHCR or reads an
+offline bundle, then verifies manifest, validator, wheel hashes, metadata and
+RECORD before publishing a new output directory. It installs nothing and never
+runs a container image. No private source checkout is required to fetch artifacts.
 
-Set these paths to the artifacts you actually obtained. Keep the manifest's full
-commits and wheel hashes; do not replace them with whatever each repository's
-main currently contains:
+Use Python 3.10+. Registry retrieval also requires Docker. For private GHCR
+packages, authenticate with an account or workflow token granted package read
+access; public packages can omit authentication. Private repository visibility
+does not itself grant another repository's Actions token access to its package.
+The [CI action](../../.github/actions/setup-system/README.md) uses the built-in
+`GITHUB_TOKEN` with `packages: read` and an ephemeral Docker credential directory.
+No package visibility change is implied by these instructions.
 
-```bash
-export CORE_CHECKOUT=/absolute/path/to/approved/AlphaCore
-export ALPHA_MANIFEST=/absolute/path/to/approved-combination.json
-export ALPHA_WHEELHOUSE=/absolute/path/to/approved/wheels
-```
+For offline use, obtain the approved directory containing `manifest.json`,
+`package_combination.py` and `wheels/`, and add `--bundle /absolute/path/to/bundle`
+to the fetch commands below. Offline fetching needs no Docker or registry login.
+A previous fetch output can also be used as a bundle for the packages it contains.
+The committed manifest must match exactly; do not substitute latest wheels or
+manually remove constraints. Consult the
+[compatibility register](https://github.com/tmlr-group/AlphaCore/blob/main/docs/development/compatibility.md)
+and [pre-server record](https://github.com/tmlr-group/AlphaCore/blob/main/docs/refactor/pre-server-validation.md)
+for measured scope and platform prerequisites. Downloading artifacts is not a
+new platform acceptance result.
 
 ## Installed Apollo profiles
 
@@ -40,15 +42,17 @@ first-party artifacts:
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python "$CORE_CHECKOUT/scripts/package_combination.py" export "$ALPHA_MANIFEST" \
-  --wheelhouse "$ALPHA_WHEELHOUSE" --packages alphacore,alphaapollo \
-  --output apollo-first-party.txt
-python -m pip install -c apollo-first-party.txt alphaapollo
+mkdir -p .alpha-artifacts
+python scripts/fetch_artifacts.py \
+  --manifest artifacts/combination.json --registry artifacts/registry.json \
+  --packages alphacore,alphaapollo --output .alpha-artifacts/base
+export PIP_CONSTRAINT="$PWD/.alpha-artifacts/base/constraints.txt"
+python -m pip install -c "$PIP_CONSTRAINT" alphaapollo
 python -m pip check
 ```
 
-Choose a new constraints filename when selecting another profile. The exporter
-refuses to overwrite evidence. Use the following exact closures with `--packages`
+Choose a new output directory when selecting another profile. The fetcher
+refuses to overwrite existing output. Use the following exact closures with `--packages`
 and the corresponding pip requirement:
 
 | Capability | Selected first-party packages | Pip requirement |
@@ -84,31 +88,34 @@ constraints. Select only `alphacore` for base source work, or the five providers
 shown below for the full CPU development profile:
 
 ```bash
-export ALPHA_PACKAGES=alphacore,alphacore-cli,alphacore-gui,alphadiana,alphahebe
-ALPHA_CONSTRAINTS_DIR="$(mktemp -d)"
-python "$CORE_CHECKOUT/scripts/package_combination.py" export "$ALPHA_MANIFEST" \
-  --wheelhouse "$ALPHA_WHEELHOUSE" --packages "$ALPHA_PACKAGES" \
-  --output "$ALPHA_CONSTRAINTS_DIR/first-party.txt"
-export ALPHA_PROVIDER_CONSTRAINTS="$ALPHA_CONSTRAINTS_DIR/providers.txt"
-python - "$ALPHA_CONSTRAINTS_DIR/first-party.txt" "$ALPHA_PROVIDER_CONSTRAINTS" <<'PY'
-from pathlib import Path
-import sys
-source, target = map(Path, sys.argv[1:])
-lines = source.read_text().splitlines(keepends=True)
-assert sum(line.startswith("alphaapollo @ ") for line in lines) == 1
-with target.open("x") as output:
-    output.writelines(line for line in lines if not line.startswith("alphaapollo @ "))
-PY
-python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[dev,bio]"
+mkdir -p .alpha-artifacts
+python scripts/fetch_artifacts.py \
+  --manifest artifacts/combination.json --registry artifacts/registry.json \
+  --packages alphacore,alphacore-cli,alphacore-gui,alphadiana,alphahebe \
+  --candidate alphaapollo --output .alpha-artifacts/development
+export ALPHA_PROVIDER_CONSTRAINTS="$PWD/.alpha-artifacts/development/constraints.txt"
+export PIP_CONSTRAINT="$ALPHA_PROVIDER_CONSTRAINTS"
+export ALPHA_WHEELHOUSE="$PWD/.alpha-artifacts/development/wheels"
+python -m pip install -c "$PIP_CONSTRAINT" \
+  alphacore alphacore-cli alphacore-gui alphadiana alphahebe
+python -m pip install -c "$PIP_CONSTRAINT" -e ".[dev,bio]"
 python -m pip check
 ```
 
-Removing only the Apollo constraint is necessary because `-e .` explicitly names
-the source candidate; retaining a wheel URL constraint for Apollo would conflict
-with it. No other Alpha constraint is removed. To develop the base API instead,
-set `ALPHA_PACKAGES=alphacore` before exporting and install `-e .` without the
-extra. Follow [INSTALL.md](../../INSTALL.md#cpu-development-and-validation) for the
-pinned harness, exact test commands and separate Learning/Robotics environments.
+`--candidate alphaapollo` removes only Apollo's constraint because `-e .`
+explicitly selects this source candidate. No other Alpha name is unconstrained.
+For base source work, select only `alphacore` and install `-e .` without extras.
+Follow [INSTALL.md](../../INSTALL.md#cpu-development-and-validation) for the
+pinned harness, exact tests and separate Learning/Robotics environments.
+
+The convenience `installation.sh --alpha-wheelhouse "$ALPHA_WHEELHOUSE"` can use
+this verified selection in an explicitly selected environment. Keep
+`PIP_CONSTRAINT` exported through that command and subsequent pip installs;
+its filename selection is not a substitute for the fetcher's integrity checks.
+The CI action exports the same constraint automatically. For local consumer
+integration tests, set `ALPHA_ARTIFACT_TEST_BUNDLE` to the verified fetch output;
+these tests use its hash-bound validator and synthetic wheels, without contacting
+a model or registry.
 
 Do not use an editable Diana main as a substitute for Hebe's independently
 approved Diana artifact. Hebe still verifies its own evaluator trust anchor.
@@ -117,9 +124,11 @@ The common manifest neither changes that approval nor grants resume compatibilit
 ## Full combination verification and recovery
 
 A full six-wheel gate uses the common tool's `install` command and requires all
-six artifacts. Provision the ordinary base dependencies in a fresh environment
-using a full export and `pip install -r first-party.txt`; then run the common
-installer. It checks active dependency references and the no-index resolver plan
+six artifacts. Fetch all six packages into a new directory without `--candidate`, then
+provision ordinary base dependencies in a fresh environment with
+`pip install -r OUTPUT/constraints.txt`. Run the fetched
+`package_combination.py install OUTPUT/manifest.json --wheelhouse OUTPUT/wheels
+--python /absolute/path/to/venv/bin/python` using that environment's Python. It checks active dependency references and the no-index resolver plan
 before changing first-party packages, then verifies installed bytes, archive
 identity and RECORD. This gate must not overwrite an editable development
 checkout's selected runtime.

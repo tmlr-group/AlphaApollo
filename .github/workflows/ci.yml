@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   test:
@@ -31,7 +32,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - uses: ./.github/actions/setup-system
         with:
-          read-token: ${{ secrets.ALPHA_SYSTEMS_READ_TOKEN }}
+          registry-token: ${{ github.token }}
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -75,7 +76,7 @@ jobs:
           python-version: "3.12"
       - uses: ./.github/actions/setup-system
         with:
-          read-token: ${{ secrets.ALPHA_SYSTEMS_READ_TOKEN }}
+          registry-token: ${{ github.token }}
       - run: python -m pip install --upgrade pip
       - name: Install CPU torch and contract test dependencies
         run: |
@@ -109,7 +110,7 @@ jobs:
           python-version: "3.11"
       - uses: ./.github/actions/setup-system
         with:
-          read-token: ${{ secrets.ALPHA_SYSTEMS_READ_TOKEN }}
+          registry-token: ${{ github.token }}
       - run: python -m pip install -e ".[dev,data-parquet]"
       - name: Confirm harness-only simulator boundary
         run: |
@@ -133,7 +134,7 @@ jobs:
           python-version: "3.10"
       - uses: ./.github/actions/setup-system
         with:
-          read-token: ${{ secrets.ALPHA_SYSTEMS_READ_TOKEN }}
+          registry-token: ${{ github.token }}
       - run: python -m pip install --upgrade build
       - run: python -m build --wheel
       - name: Verify packaged schemas
