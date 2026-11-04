@@ -5,32 +5,28 @@ dependencies are AlphaCore, Hydra, NumPy, OmegaConf, Pydantic v2, and PyYAML;
 [`pyproject.toml`](pyproject.toml) is the authority for version bounds.
 Installing the base package does not install Torch or a simulator.
 
-First select the immutable, jointly validated artifacts from the canonical
-[Core compatibility register](https://github.com/tmlr-group/AlphaCore/blob/main/docs/development/compatibility.md)
-and verify their recorded SHA256 values. Set `CORE_WHEEL`, `CLI_WHEEL`, `GUI_WHEEL`,
-`DIANA_WHEEL`, and `HEBE_WHEEL` to those absolute wheel paths as required by the
-chosen profile. Private Alpha packages must be provisioned from those approved
-artifacts or the exact source references in the register; do not rely on public
-package-index resolution for them. The explicit wheel installation below uses
-`--force-reinstall --no-deps` so a different same-version wheel cannot be retained;
-the subsequent editable installation resolves ordinary dependencies. The base
-profile needs only Core:
+Use the [approved package-combination procedure](docs/environments/package-combinations.md)
+for installed wheels or an explicit editable Apollo candidate. The common Core
+tool validates selected local wheels and exports constraints for all first-party
+names; unselected providers fail locally rather than falling back to an index.
+Third-party dependencies and optional runtime profiles remain separate.
+
+For source development, first create `ALPHA_PROVIDER_CONSTRAINTS` using that
+procedure in a fresh environment. Keep only the explicit local Apollo checkout
+outside the approved wheel constraints, then select the capability you need:
 
 ```bash
-python -m pip install --force-reinstall --no-deps "$CORE_WHEEL"
-python -m pip install -e .
+python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e .
+python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[api]"
+python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[cli]"
+python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[test]"
+python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[dev]"
 ```
 
-Install the corresponding approved provider wheels before selecting a capability
-(`CLI_WHEEL` for `cli`; all five private providers for `test` or `dev`), then install
-only the capability you are working on:
-
-```bash
-python -m pip install -e ".[api]"   # OpenAI-compatible API transport
-python -m pip install -e ".[cli]"   # Independent Core command application
-python -m pip install -e ".[test]"  # Shared test tools; domain extras remain separate
-python -m pip install -e ".[dev]"   # API + shared test tools + Ruff
-```
+The exported provider subset must include the chosen extra's dependencies;
+`dev` and `test` require all five provider distributions. A failed missing-provider
+constraint is an instruction to select its approved wheel, not to remove the
+constraint or install an arbitrary index package.
 
 For a small local inference environment and fast offline feedback, use
 `.[dev-light]` and the [Mac/local development guide](docs/environments/mac-local-development.md).
@@ -41,8 +37,8 @@ full CPU, Learning, Robotics, or Bio installation below.
 ## CPU development and validation
 
 The optional [local Alpha workbench](docs/environments/alpha-workbench.md) uses
-`pip install '.[web]'`, which installs the independent `alphacore-gui` application
-and packaged browser assets. End users need no Node build. Frontend development
+the `web` extra with the approved provider constraints. It installs the
+independent `alphacore-gui` application and packaged browser assets. End users need no Node build. Frontend development
 dependencies and their lockfile now live in `AlphaCore/apps/gui/frontend`;
 the [compatibility guide](frontend/README.md) preserves existing Mac driver calls.
 The canonical launcher is `alpha-workbench`; `python -m alphaapollo.workbench`
@@ -54,14 +50,15 @@ CLI entry points forward to `alphacore-cli`, installed by `.[cli]` or the develo
 extras; commands do not start or require the workbench service.
 
 The CPU CI job targets Python **3.10 and 3.13**. Use a fresh environment
-for each version, then run the following commands from the repository root:
+for each version, create the five-provider constraints using the
+[source-development procedure](docs/environments/package-combinations.md#explicit-source-development),
+then run the following commands from the repository root:
 
 ```bash
 python -m venv .venv-dev
 source .venv-dev/bin/activate
 python -m pip install --upgrade pip
-python -m pip install --force-reinstall --no-deps "$CORE_WHEEL" "$CLI_WHEEL" "$GUI_WHEEL" "$DIANA_WHEEL" "$HEBE_WHEEL"
-python -m pip install -e ".[dev,bio]"
+python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[dev,bio]"
 git submodule update --init --depth 1 third_party/vla-evaluation-harness
 python -m pip install -e third_party/vla-evaluation-harness
 python -m pip check
@@ -107,7 +104,8 @@ an edited workflow file is not evidence of a successful CI run.
 ## Isolated wheel validation
 
 Use explicit locally approved artifacts from the canonical compatibility manifest,
-checking each SHA256 before execution. The checker builds Apollo, installs its
+checking each SHA256 before execution. Set `CORE_WHEEL`, `CLI_WHEEL` and, for
+`--web`, `GUI_WHEEL` to those exact local wheel paths. The checker builds Apollo, installs its
 inference/interaction profile, runs an actual offline Workflow, and separately
 proves base API imports without CLI, GUI, OpenAI, Diana or Hebe:
 
@@ -142,7 +140,7 @@ Use a separate Python 3.12 training environment and keep this pin unchanged:
 git submodule update --init third_party/verl
 test "$(git -C third_party/verl rev-parse HEAD)" = \
   "1876b06d0a3e4e71e06230be10af14492ca8a75b"
-python -m pip install -e ".[learning]"
+python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[learning]"
 python -m pip install -e third_party/verl
 ```
 
