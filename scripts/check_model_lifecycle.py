@@ -16,9 +16,9 @@ import uuid
 from pathlib import Path
 
 import alphaapollo
-from alphaapollo.workbench.models import port_open
-from alphaapollo.workbench.service import RequestError, TaskService
-from alphaapollo.workbench.storage import atomic_json, read_json
+from alphaapollo.task_service.model_binding import port_open
+from alphaapollo.task_service.service import RequestError, TaskService
+from alphaapollo.task_service.storage import atomic_json, read_json
 
 
 def wait_for(observe, predicate, timeout, description):
