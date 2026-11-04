@@ -1,52 +1,58 @@
-name: Install immutable Alpha system dependencies
-description: Build the selected private providers before resolving Apollo extras
+name: Install verified Alpha system artifacts
+description: Fetch the approved provider wheels before resolving Apollo extras
 inputs:
-  read-token:
-    description: Read-only token with access to AlphaCore, AlphaDiana-dev and AlphaHebe-dev
-    required: true
+  registry-token:
+    description: GitHub token with read access to the selected GHCR packages; empty for public artifacts
+    required: false
+    default: ""
+  registry-user:
+    description: GitHub actor used for GHCR authentication
+    required: false
+    default: ${{ github.actor }}
+  bundle:
+    description: Optional verified offline bundle directory; skips registry authentication
+    required: false
+    default: ""
+outputs:
+  constraints:
+    description: Exact provider constraints retained for subsequent pip commands
+    value: ${{ steps.providers.outputs.constraints }}
+  artifacts:
+    description: Verified provider wheels, manifest and fetch receipt
+    value: ${{ steps.providers.outputs.artifacts }}
 runs:
   using: composite
   steps:
-    - name: Require private dependency access
+    - name: Fetch and install approved provider artifacts
+      id: providers
       shell: bash
       env:
-        ALPHA_DEPENDENCY_TOKEN: ${{ inputs.read-token }}
+        ALPHA_REGISTRY_TOKEN: ${{ inputs.registry-token }}
+        ALPHA_REGISTRY_USER: ${{ inputs.registry-user }}
+        ALPHA_ARTIFACT_BUNDLE: ${{ inputs.bundle }}
       run: |
-        if [ -z "$ALPHA_DEPENDENCY_TOKEN" ]; then
-          echo '::error::Configure ALPHA_SYSTEMS_READ_TOKEN with read access to the three pinned provider repositories.'
-          exit 1
+        set -euo pipefail
+        work="$(mktemp -d "${RUNNER_TEMP}/alpha-system.XXXXXX")"
+        export DOCKER_CONFIG="${work}/docker-config"
+        mkdir -m 700 "$DOCKER_CONFIG"
+        trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+        fetch_args=(python scripts/fetch_artifacts.py
+          --manifest artifacts/combination.json
+          --registry artifacts/registry.json
+          --output "${work}/providers"
+          --packages alphacore,alphacore-cli,alphacore-gui,alphadiana,alphahebe
+          --candidate alphaapollo)
+        if [ -n "$ALPHA_ARTIFACT_BUNDLE" ]; then
+          fetch_args+=(--bundle "$ALPHA_ARTIFACT_BUNDLE")
+        elif [ -n "$ALPHA_REGISTRY_TOKEN" ]; then
+          printf '%s' "$ALPHA_REGISTRY_TOKEN" |
+            docker login ghcr.io --username "$ALPHA_REGISTRY_USER" --password-stdin
         fi
-    - name: Check out Core foundation and interaction packages
-      uses: actions/checkout@v4
-      with:
-        repository: tmlr-group/AlphaCore
-        ref: 5017f632da3a11f83ef65b4330500c98278b0898
-        path: .ci-dependencies/alphacore
-        token: ${{ inputs.read-token }}
-        persist-credentials: false
-    - name: Check out canonical evaluation provider
-      uses: actions/checkout@v4
-      with:
-        repository: tmlr-group/AlphaDiana
-        ref: 2d41e330c6772e9abf3cf2eb3992562435f968ea
-        path: .ci-dependencies/alphadiana
-        token: ${{ inputs.read-token }}
-        persist-credentials: false
-    - name: Check out the unique optimization and training provider
-      uses: actions/checkout@v4
-      with:
-        repository: tmlr-group/AlphaHebe
-        ref: 9a4b6e47f616461f4d5f6ff048a8dbc2333ddcac
-        path: .ci-dependencies/alphahebe
-        token: ${{ inputs.read-token }}
-        persist-credentials: false
-    - name: Install exact provider sources together
-      shell: bash
-      run: |
-        python -m pip install \
-          ./.ci-dependencies/alphacore \
-          ./.ci-dependencies/alphacore/apps/cli \
-          ./.ci-dependencies/alphacore/apps/gui \
-          ./.ci-dependencies/alphadiana \
-          ./.ci-dependencies/alphahebe
+        "${fetch_args[@]}"
+        constraints="${work}/providers/constraints.txt"
+        python -m pip install --constraint "$constraints" \
+          alphacore alphacore-cli alphacore-gui alphadiana alphahebe
         python -m pip check
+        printf 'PIP_CONSTRAINT=%s\nALPHA_ARTIFACT_TEST_BUNDLE=%s\n' \
+          "$constraints" "${work}/providers" >> "$GITHUB_ENV"
+        printf 'constraints=%s\nartifacts=%s\n' "$constraints" "${work}/providers" >> "$GITHUB_OUTPUT"

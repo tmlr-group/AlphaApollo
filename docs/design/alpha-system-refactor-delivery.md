@@ -3,7 +3,7 @@
 The ownership migration and subsequent package-boundary changes have merged.
 The current selected profile, artifact manifest, readiness decision and remaining
 Linux/NVIDIA acceptance are maintained in Core's [pre-server validation record](https://github.com/tmlr-group/AlphaCore/blob/main/docs/refactor/pre-server-validation.md).
-Use the [selected combination](https://github.com/tmlr-group/AlphaCore/blob/main/combinations/626-pre-server.json) and [package installation guide](../environments/package-combinations.md)
+Use the [selected combination](https://github.com/tmlr-group/AlphaCore/blob/main/combinations/626-training-cleanup.json) and [package installation guide](../environments/package-combinations.md)
 when its scope is approved; the historical V3 artifacts below are for reproducing their
 recorded checks.
 
