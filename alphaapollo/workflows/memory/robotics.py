@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 
-from alphaapollo.evolving.memory import (
+from alphacore.memory import (
     MemoryEntry,
     MemoryKind,
     MemoryLifetime,
     MemoryProvenance,
     MemoryScope,
 )
+
 from alphaapollo.reasoning.robotics.controller import (
     EpisodeOutcome,
     EpisodeResult,

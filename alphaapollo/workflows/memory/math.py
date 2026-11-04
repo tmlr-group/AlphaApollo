@@ -21,6 +21,14 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from alphacore.memory import (
+    MemoryEntry,
+    MemoryKind,
+    MemoryLifetime,
+    MemoryProvenance,
+    MemoryScope,
+)
+
 from alphaapollo.common.environment.base import EnvironmentTransition
 from alphaapollo.common.environment.circle_packing import DEFAULT_TIMEOUT_SECONDS
 from alphaapollo.common.generation import (
@@ -29,13 +37,6 @@ from alphaapollo.common.generation import (
     Provenance,
     SamplingOptions,
     ToolCall,
-)
-from alphaapollo.evolving.memory import (
-    MemoryEntry,
-    MemoryKind,
-    MemoryLifetime,
-    MemoryProvenance,
-    MemoryScope,
 )
 from alphaapollo.reasoning.runtime import AgentResult, AgentTask, AgentTurn
 from alphaapollo.reasoning.runtime.environment_lifecycle import invoke_environment_init

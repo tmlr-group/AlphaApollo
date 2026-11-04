@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from alphaapollo.evolving.memory import MemoryEntry, MemoryScope
+from alphacore.memory import MemoryEntry, MemoryScope
+
 from alphaapollo.workflows.records import WorkflowInput
 
 

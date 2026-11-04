@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from alphaapollo.evolving.memory import MemoryEntry, MemoryScope
+from alphacore.memory import MemoryEntry, MemoryScope
+
 from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
 from alphaapollo.workflows.memory.bio import BioMemoryAdapter
 from alphaapollo.workflows.memory.robotics import RoboticsMemoryAdapter
