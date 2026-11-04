@@ -2,10 +2,13 @@
 
 Core's [pre-server validation record](https://github.com/tmlr-group/AlphaCore/blob/main/docs/refactor/pre-server-validation.md)
 is the current authority for the selected combination, remaining preparation,
-review and delivery status. This follow-up uses `626-pre-server.json`; select it
-only after its exact scope is approved, rather than treating candidate status as
-release approval. Do not infer current readiness from a historical V3 or V5
-phase count. The
+review and delivery status. Current provisioning selects the approved
+`626-training-cleanup.json` combination, which supersedes `626-pre-server.json`.
+Use it only after its exact scope is approved; candidate status is not release
+approval. The checks recorded below retain their original `626-pre-server` and
+earlier artifact identities. They are historical evidence, not new runs against
+the replacement combination. Do not infer current readiness from a historical
+V3 or V5 phase count. The
 [package procedure](package-combinations.md) keeps first-party wheels independent
 from ordinary platform dependencies. M3 remains incomplete until the selected
 native workloads actually run on the corresponding host.

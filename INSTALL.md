@@ -190,6 +190,16 @@ process- and environment-separated. See
 [`docs/environments/robotics.md`](docs/environments/robotics.md) for system
 prerequisites, verification, and environment ownership.
 
+For the managed LIBERO OpenPI server, the separate model interpreter must also
+contain the approved Core CLI parser. The installed evaluator's CLI extra does
+not provide packages to that interpreter. Follow the packaged
+[OpenPI installation and launch instructions](alphaapollo/common/generation/vla/serving/openpi/README.md#installation-and-launch)
+to export only the approved Core/CLI selection and install it offline into the
+model environment after its frozen OpenPI setup. The command uses `uv pip`, so
+the model environment need not contain pip, and `--no-deps` leaves the pinned
+OpenPI/JAX/CUDA stack unchanged. Keep those approved wheel constraints when
+repeating the step after an upstream environment sync.
+
 RoboCasa365 uses a separate container-backed harness installation; follow
 [`docs/environments/robotics-harness.md`](docs/environments/robotics-harness.md).
 VLABench Track 1 uses `requirements/install.sh robotics --env vlabench` and an

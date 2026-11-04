@@ -25,15 +25,45 @@ AlphaApollo evaluator. With a source checkout, the existing
 `uv sync --frozen --no-dev`.
 
 For an installed AlphaApollo wheel, provide an existing clean checkout of the
-same OpenPI revision and its matching virtual environment:
+same OpenPI revision and its matching virtual environment. The standalone server
+also needs the approved Core CLI parser **inside that model interpreter**;
+installing it only beside the Apollo evaluator is insufficient. Complete the
+frozen OpenPI setup first, then add the approved Core and Core CLI wheels using
+the [shared package-combination procedure](https://github.com/tmlr-group/AlphaCore/blob/main/docs/package-combinations.md).
+Set these paths to the approved local checkout, manifest and wheelhouse:
 
 ```bash
 export ALPHAAPOLLO_OPENPI_SOURCE=/path/to/pinned-openpi
 export ALPHAAPOLLO_OPENPI_VENV=/path/to/openpi-venv
+export CORE_CHECKOUT=/path/to/approved-immutable-AlphaCore-checkout
+export ALPHA_MANIFEST=/path/to/approved-combination.json
+export ALPHA_WHEELHOUSE=/path/to/approved-wheels
+python "$CORE_CHECKOUT/scripts/package_combination.py" export "$ALPHA_MANIFEST" \
+  --wheelhouse "$ALPHA_WHEELHOUSE" --packages alphacore,alphacore-cli \
+  --output openpi-first-party.txt
+uv pip install --python "$ALPHAAPOLLO_OPENPI_VENV/bin/python" \
+  --no-index --no-deps --reinstall-package alphacore --reinstall-package alphacore-cli \
+  -c openpi-first-party.txt alphacore alphacore-cli
+"$ALPHAAPOLLO_OPENPI_VENV/bin/python" -I -c \
+  'from alphacore_cli.openpi_server import parse_args; parse_args(["--help"])'
 alphaapollo-openpi-libero \
   --checkpoint /path/to/checkpoint \
   --checkpoint-identity public-checkpoint-label
 ```
+
+The exporter verifies the selected wheel hashes, metadata and RECORD and keeps
+all other Alpha names constrained to absent local sentinels. The `uv pip` command
+works even when the upstream environment contains no pip; it changes only the
+two named first-party packages. It performs no index resolution and does not
+upgrade or replace OpenPI, JAX, CUDA or their locked dependencies. If the upstream
+`uv sync --frozen --no-dev` is repeated, repeat this explicit two-wheel step
+because synchronization may remove packages outside the upstream lock. Use a
+new constraints filename for each export and regenerate it after moving the
+wheelhouse. Parser help establishes only this prerequisite, not GPU readiness.
+
+The source-checkout setup script accepts `ALPHAAPOLLO_CORE_CLI_WHEEL` and checks
+the same parser contract. Its existing upstream lock and source pin remain the
+authority for the model stack.
 
 `python -m alphaapollo.common.generation.vla.serving.openpi` exposes the same launcher. Both
 entry points can show `--help` without Workflow, OpenPI, or model dependencies.
