@@ -13,12 +13,12 @@ from alphacore.memory import (
     MemoryScope,
 )
 
+from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.robotics.controller import (
     EpisodeOutcome,
     EpisodeResult,
     EpisodeValidity,
 )
-from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
 
 

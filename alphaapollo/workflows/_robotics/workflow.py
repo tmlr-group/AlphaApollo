@@ -14,6 +14,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from alphaapollo.reasoning.agents import AgentResult, AgentRuntime, AgentTask, AgentTurn
+from alphaapollo.reasoning.agents.evidence import agent_trajectory_record, json_value
 from alphaapollo.reasoning.robotics.controller import EpisodeResult
 from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 from alphaapollo.reasoning.robotics.methods.agentic import (
@@ -21,8 +23,6 @@ from alphaapollo.reasoning.robotics.methods.agentic import (
     AgenticRunFailure,
     AgenticRunOutcome,
 )
-from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask, AgentTurn
-from alphaapollo.reasoning.runtime.evidence import agent_trajectory_record, json_value
 from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
 from alphaapollo.reasoning.verification.base import _validate_result_batch
 from alphaapollo.workflows.data import _step_result_record, _workflow_output_record

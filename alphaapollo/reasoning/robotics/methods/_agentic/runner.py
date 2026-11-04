@@ -80,7 +80,7 @@ class RuntimeAgentEpisodeRunner(AgentEpisodeSession):
     _runtime: object | None = None
 
     def bind_runtime(self, runtime: object) -> None:
-        from alphaapollo.reasoning.runtime import AgentRuntime
+        from alphaapollo.reasoning.agents import AgentRuntime
 
         if not isinstance(runtime, AgentRuntime):
             raise TypeError("runtime must be an AgentRuntime")
@@ -89,7 +89,7 @@ class RuntimeAgentEpisodeRunner(AgentEpisodeSession):
         self._runtime = runtime
 
     def __call__(self, interaction: EpisodeInteraction) -> AgenticRunOutcome:
-        from alphaapollo.reasoning.runtime import AgentRuntime
+        from alphaapollo.reasoning.agents import AgentRuntime
 
         if not isinstance(interaction, EpisodeInteraction):
             raise TypeError("interaction must be an EpisodeInteraction")

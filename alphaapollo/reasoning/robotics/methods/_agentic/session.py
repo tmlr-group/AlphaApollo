@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from alphaapollo.common.execution.tools.robotics.perception import PerceptionProvider
     from alphaapollo.reasoning.robotics.controller import EpisodeResult
     from alphaapollo.reasoning.robotics.verification import StopReviewState
+from alphaapollo.reasoning.agents import AgentResult, AgentTask
 from alphaapollo.reasoning.robotics.methods._agentic.finish_environment import (
     _EvaluationFinishEnvironment,
 )
@@ -42,7 +43,6 @@ from alphaapollo.reasoning.robotics.methods._agentic.outcome import (
 from alphaapollo.reasoning.robotics.methods._agentic.vla_provider import (
     AgenticVLAProvider,
 )
-from alphaapollo.reasoning.runtime import AgentResult, AgentTask
 
 
 class _DetachedPerceptionProvider:
@@ -530,7 +530,7 @@ class AgentEpisode:
         return environment
 
     def completed_evidence(self) -> dict[str, Any]:
-        from alphaapollo.reasoning.runtime.evidence import agent_trajectory_record
+        from alphaapollo.reasoning.agents.evidence import agent_trajectory_record
 
         evidence: dict[str, Any] = {
             "vla_inferences": (list(self._provider.evidence) if self._provider is not None else [])

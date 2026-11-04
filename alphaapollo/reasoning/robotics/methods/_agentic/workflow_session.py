@@ -23,6 +23,7 @@ from alphaapollo.common.environment import (
 )
 from alphaapollo.common.environment.robotics import RobotEnvironment
 from alphaapollo.common.environment.robotics.projection import project_model_action
+from alphaapollo.reasoning.agents import AgentResult, AgentTask
 from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 from alphaapollo.reasoning.robotics.methods._agentic.finish_environment import (
     _accepted_finish_request,
@@ -36,7 +37,6 @@ from alphaapollo.reasoning.robotics.methods._agentic.session import (
     AgentEpisodeSession,
 )
 from alphaapollo.reasoning.robotics.methods._agentic.workflow_history import WorkflowHistory
-from alphaapollo.reasoning.runtime import AgentResult, AgentTask
 
 
 class WorkflowEpisodeSession(AgentEpisodeSession):

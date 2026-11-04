@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from alphaapollo.common.execution.control import RunControl
-from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import ConfigError, RunConfig, load_run_config
 from alphaapollo.workflows.persistence import workflow_result_record

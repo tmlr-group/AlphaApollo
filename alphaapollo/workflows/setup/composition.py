@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from alphaapollo.reasoning.runtime.external_agent_runtime import (
+from alphaapollo.reasoning.agents.external_agent_runtime import (
     FINAL_RESPONSE_MODES,
     ExternalAgentRuntime,
 )
@@ -87,7 +87,7 @@ def _resolve_external_runtime_config(
     if selected and not environment_backed:
         raise ConfigError("standalone tool grants require an Environment factory")
     if selected:
-        from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+        from alphaapollo.reasoning.agents.external.bridge.mcp_config import (
             resolve_bridge_tool_specs,
         )
 

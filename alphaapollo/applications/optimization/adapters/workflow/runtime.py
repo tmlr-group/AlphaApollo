@@ -32,7 +32,7 @@ from alphaapollo.applications.optimization.adapters.workflow.serialization impor
     workflow_to_json,
 )
 from alphaapollo.common.environment import EnvironmentTransition
-from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import OutputConfig, RunConfig, config_digest
 from alphaapollo.workflows.records import WorkflowInput, WorkflowResult

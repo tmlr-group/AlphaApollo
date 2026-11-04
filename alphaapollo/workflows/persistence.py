@@ -31,12 +31,12 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.reasoning.runtime import AgentResult
-from alphaapollo.reasoning.runtime.evidence import (
+from alphaapollo.reasoning.agents import AgentResult
+from alphaapollo.reasoning.agents.evidence import (
     agent_trajectory_record as _runtime_agent_trajectory_record,
 )
-from alphaapollo.reasoning.runtime.evidence import json_mapping as _json_mapping
-from alphaapollo.reasoning.runtime.evidence import json_value as _json_value
+from alphaapollo.reasoning.agents.evidence import json_mapping as _json_mapping
+from alphaapollo.reasoning.agents.evidence import json_value as _json_value
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import ConfigError, RunConfig
 from alphaapollo.workflows.records import StepResult, WorkflowResult

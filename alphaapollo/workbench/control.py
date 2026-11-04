@@ -62,7 +62,7 @@ class TaskControl(RunControl):
             or not (self.folder / "pause-read.json").exists()
         ):
             return
-        from alphaapollo.reasoning.runtime.evidence import _agent_turn_record, json_value
+        from alphaapollo.reasoning.agents.evidence import _agent_turn_record, json_value
 
         from .recovery import digest
 

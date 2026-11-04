@@ -40,7 +40,7 @@ from alphaapollo.common.trajectory.metrics import (
     reduce_trajectory_evidence,
     refresh_trajectory_metrics,
 )
-from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import _freeze_json_mapping
 from alphaapollo.workflows.plans import WorkflowPlan

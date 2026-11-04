@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
+from alphaapollo.reasoning.agents import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification import (
     VerificationContractError,
     VerificationRequest,
