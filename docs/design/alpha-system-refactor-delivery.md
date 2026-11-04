@@ -13,7 +13,7 @@ M3 native-platform and scientific acceptance remains incomplete.
 | AlphaCore-dev | `bd7cd59e770381d6cf0a1f57648327bfaad4b8dc` | Published normally; post-main checks passed |
 | AlphaDiana-dev | `47f4485cbef6ab2b4582393932a3b51ea976f76f` | Published normally; post-main checks passed |
 | AlphaHebe-dev | `f9bcc6e1815e958c7e07c8b6869233bf13b85c52` | Published normally; post-main checks passed |
-| AlphaApollo-v3-dev | `a7697092b32cbdef519597c76f1edda128c7b99e` | Main unchanged; the current `refactor/626-continuous` delivery branch is pending one independent human review |
+| AlphaApollo-v3-dev | `a7697092b32cbdef519597c76f1edda128c7b99e` | Main unchanged; final skill review found corrections that must pass validation before integration |
 
 GitHub redirected the former AlphaCore repository URL to `AlphaCore-dev`.
 The normal push and subsequent remote read confirmed the new canonical target
@@ -75,15 +75,16 @@ were preserved. No functional assertion was changed to turn a failure into a pas
 Apollo's complete pending range is Class B under its adopted
 [development policy](../../DEVELOPMENT.md#3-class-b-changes-require-one-human-review):
 public/provider contracts, execution lifecycle, identities and dependencies
-changed. One independent human approval is still required. AI review, prior
-permission to merge and reviewer silence are not that approval. The policy's
-four-working-hour response/eight-working-hour decision deadlines begin with an
-actual request; no reviewer assignment or approval is claimed here.
+changed. On 2026-11-04 the user explicitly waived independent human review for
+this task and requested skill-based review, correction until checks pass, and
+normal main integration. This scoped instruction supersedes the earlier pending
+human-review handoff. It is not a human approval and changes no general
+repository policy, server protection or validation requirement.
 
-Private GitHub API access currently returns 404, and the Chrome session is
-unavailable while the Mac is locked. The candidate and English PR description
-are ready locally; PR creation, current server-side overlap search, review and
-hosted CI inspection need restored authenticated GitHub access. Local Git SSH
+Private GitHub API access still returns 404. After the user unlocked the Mac,
+Chrome tab enumeration succeeded but the documented browser/native page APIs
+failed. PR creation, current server-side overlap search and hosted CI inspection
+remain unverified. The English PR description is retained locally. Local Git SSH
 publication succeeded for the provider repositories. A fresh read of server
 protection settings was unavailable; normal writes honored the server's actual
 response without administrative bypass. Hosted CI success is not claimed.
@@ -100,3 +101,35 @@ base/CPU support does not qualify the pinned verl trainer. Public projection is
 not strong filesystem isolation. Real local-model control flow passed, but the
 AIME observations and improvement tie do not demonstrate quality improvement.
 Issue 626 is not closed by this record.
+
+## Final review corrections in progress
+
+The pinned Core `3-review-pr` skill is applied to the complete target-main range,
+with separate composition, provider, interaction/training and installation
+reviews. Review found concrete defects missed by the earlier broad acceptance:
+
+- Legacy training package exports and special child imports could bypass their
+  compatibility wrappers. Commit `d4317cdd` preserves `ARCH_REGISTRY`, lazy model
+  exports and old command children. Its complete Learning selection passed 262
+  cases with one explicit absent Megatron bridge skip; this count is distinct
+  from the earlier 356-case Learning-plus-generation selection.
+- The advertised SAM3 service extra omitted its relocated CLI dependency.
+  The dependency and approved-wheel instructions are corrected in `d6799264`;
+  all 15 service/command contracts passed. Final installed metadata is still to
+  be verified on the frozen corrected wheel.
+- Copied STATE image verification unexpectedly required the complete CLI
+  package. The four private image operations now call the same domain verifier
+  directly in `5dc84b4a`, preserving all identity and runtime-version checks.
+  Actual copied-context and real CPU Torch serialization checks passed; official
+  scientific images/assets were not downloaded or qualified by those fixtures.
+- Robotics harness images still need explicit Core/CLI/Diana provisioning after
+  migration. A corrected recipe, bound receipt and isolated import validation
+  are in progress.
+- Direct Hebe DPO construction can ignore legacy `alphaapollo.dpo` parameters.
+  The previously published Hebe main's narrow post-main checks missed this path.
+  A canonical provider repair and new package/consumer validation are required
+  before Apollo delivery.
+
+The original V2 artifacts and sealed receipts remain historical evidence. The
+corrected runtime requires new wheel identities, affected checks and an updated
+canonical combination; old passes are not relabeled as tests of the new code.

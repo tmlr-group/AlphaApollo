@@ -1,5 +1,5 @@
 {
-  "scope": "Three published provider mains and the Apollo candidate pending independent human review; not a complete four-main or M3 acceptance record.",
+  "scope": "Three previously published provider mains and final Apollo review corrections in progress; not a complete four-main or M3 acceptance record.",
   "date": "2026-11-04",
   "timezone": "Asia/Hong_Kong",
   "providers": [
@@ -80,9 +80,9 @@
     "main": "a7697092b32cbdef519597c76f1edda128c7b99e",
     "tested_runtime": "708854d7a25a8f9eee02d1e84e3db0be8b7ea7bf",
     "delivery_branch": "refactor/626-continuous",
-    "status": "Complete local candidate awaiting independent human approval and normal main integration; the containing documentation commit does not alter runtime bytes."
+    "status": "Final skill review corrections in progress under the task-specific human-review exception; new artifact identities and validation are required before normal main integration."
   },
-  "hosted_ci": "Not verified; private GitHub API access unavailable and Chrome session locked.",
+  "hosted_ci": "Not verified; private connector returns 404 and Chrome page APIs fail after successful unlocked tab enumeration.",
   "evidence_location": "Paths are relative to the shared four-repository workspace. Original raw receipts contain exact commands and machine paths; hashes bind those retained local files.",
   "local_main_evidence": [
     {
@@ -117,5 +117,13 @@
       "path": ".refactor/evidence/delivery/diana-preflight-style-attempt.json",
       "sha256": "d0884748f75551742a4b5d65f88920d53bff6c968fe8b4d4b068281f34bbc6d5"
     }
-  ]
+  ],
+  "review_authorization": "On 2026-11-04 the user explicitly waived independent human review for this task and requested skill-based review, fixes until passing, and normal main integration. No general policy or server protection is changed.",
+  "review_corrections": {
+    "legacy_exports": "d4317cdd1fc0d17faec172adc03517dfb5b38ef5",
+    "sam3_command_extra": "d6799264",
+    "state_image_operation": "5dc84b4a",
+    "robotics_provider_image": "in progress",
+    "hebe_direct_dpo_configuration": "in progress; previously delivered Hebe narrow post-main checks missed this path"
+  }
 }
