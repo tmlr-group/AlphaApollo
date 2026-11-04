@@ -27,6 +27,7 @@ from alphaapollo.workflows.executor import WorkflowExecutionError, WorkflowExecu
 from alphaapollo.workflows.plans import WorkflowPlan
 from alphaapollo.workflows.records import StepResult, Workflow, WorkflowInput, WorkflowResult
 from alphaapollo.workflows.run import run_workflow
+from alphaapollo.workflows.workspace_binding import WorkflowWorkspaceBinding
 
 __all__ = [
     "CONFIG_VERSION",
@@ -44,6 +45,7 @@ __all__ = [
     "TransitionConfig",
     "Workflow",
     "WorkflowEnvironmentBinding",
+    "WorkflowWorkspaceBinding",
     "WorkflowConfig",
     "WorkflowPlan",
     "WorkflowExecutionError",

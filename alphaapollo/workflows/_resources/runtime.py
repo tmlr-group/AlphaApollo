@@ -371,6 +371,7 @@ def _validate_external_runtime_resource(
             "model",
             "concurrency",
             "workspace_root",
+            "workspace_binding_identity",
             "keep_workspaces",
             "candidate_file",
             "reuse_workspace",

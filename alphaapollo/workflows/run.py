@@ -63,6 +63,7 @@ from alphaapollo.workflows.report import (
 )
 from alphaapollo.workflows.resources import (
     WorkflowEnvironmentBinding,
+    WorkflowWorkspaceBinding,
     compose_resources,
     validate_composition_config,
 )
@@ -178,6 +179,7 @@ def run_workflow(
     event_observer=None,
     execution_control=None,
     environment_binding: WorkflowEnvironmentBinding | None = None,
+    workspace_binding: WorkflowWorkspaceBinding | None = None,
 ) -> list[WorkflowResult]:
     """Compose, execute, persist, and clean up one validated Workflow run."""
 
@@ -186,16 +188,22 @@ def run_workflow(
     binding_options = (
         {} if environment_binding is None else {"environment_binding": environment_binding}
     )
+    if workspace_binding is not None:
+        binding_options["workspace_binding"] = workspace_binding
+    materialized_inputs = None
+    if environment_binding is not None or workspace_binding is not None:
+        if inputs is None:
+            raise ConfigError("supplied bindings require explicit ordinary WorkflowInput records")
+        materialized_inputs = _validate_injected_inputs(inputs)
+        if any(item.task_payload for item in materialized_inputs):
+            raise ConfigError("supplied bindings refuse private task_payload inputs")
     validate_composition_config(config, **binding_options)
-    if environment_binding is not None and inputs is None:
-        raise ConfigError("provided environments require explicit ordinary WorkflowInput records")
     if memory_adapter is not None and config.memory is None:
         raise ValueError("memory_adapter requires config.memory to be enabled")
-    materialized_inputs = (
-        load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
-    )
-    if environment_binding is not None and any(item.task_payload for item in materialized_inputs):
-        raise ConfigError("provided environments refuse private task_payload inputs")
+    if materialized_inputs is None:
+        materialized_inputs = (
+            load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
+        )
     from alphaapollo.workflows.local import local_run_evidence, validate_local_workflow
 
     validate_local_workflow(config, len(materialized_inputs))
