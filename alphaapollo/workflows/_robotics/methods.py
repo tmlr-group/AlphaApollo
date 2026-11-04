@@ -34,8 +34,6 @@ from alphaapollo.reasoning.robotics.methods.agentic import (
     PERCEPTION_TOOL_IDS,
     validate_evaluation_tool_ids,
 )
-from alphaapollo.workflows._resources import runtime as runtime_resources
-from alphaapollo.workflows._resources import verifier as verifier_resources
 from alphaapollo.workflows._robotics import providers
 from alphaapollo.workflows._robotics import verification as robotics_verification
 from alphaapollo.workflows._robotics.config import RoboticsRunConfig
@@ -56,6 +54,8 @@ from alphaapollo.workflows.config import (
     _thaw_json,
 )
 from alphaapollo.workflows.records import Workflow
+from alphaapollo.workflows.setup import runtime as runtime_resources
+from alphaapollo.workflows.setup import verifier as verifier_resources
 
 _PI_CONFIGURED_DEFAULT_LABEL = "pi-configured-default"
 _PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")

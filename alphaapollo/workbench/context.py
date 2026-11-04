@@ -11,7 +11,7 @@ import urllib.request
 from types import SimpleNamespace
 
 from alphaapollo.common.generation.local import validate_transport
-from alphaapollo.workflows._resources.environment import (
+from alphaapollo.workflows.setup.environment import (
     _default_continuation_messages,
     _generation_response_message,
 )

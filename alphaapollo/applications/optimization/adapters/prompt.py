@@ -40,8 +40,8 @@ from alphaapollo.applications.optimization.adapters.workflow.runtime import (
 )
 from alphaapollo.workflows.config import RunConfig
 from alphaapollo.workflows.records import WorkflowInput, WorkflowResult
-from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run_workflow
+from alphaapollo.workflows.setup.composition import validate_composition_config
 
 
 class PromptArtifactAdapter:

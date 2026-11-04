@@ -10,9 +10,9 @@ ordinary verifier meanings (for example plan approval) remain untouched.
 
 from dataclasses import replace
 
-from alphaapollo.workflows._resources import runtime as runtime_resources
-from alphaapollo.workflows._resources import verifier as verifier_resources
 from alphaapollo.workflows.config import ConfigError, ResourceConfig
+from alphaapollo.workflows.setup import runtime as runtime_resources
+from alphaapollo.workflows.setup import verifier as verifier_resources
 
 
 def agent_resource(resource: ResourceConfig) -> ResourceConfig:

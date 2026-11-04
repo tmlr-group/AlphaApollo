@@ -36,8 +36,8 @@ from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import OutputConfig, RunConfig, config_digest
 from alphaapollo.workflows.records import WorkflowInput, WorkflowResult
-from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run_workflow
+from alphaapollo.workflows.setup.composition import validate_composition_config
 
 _CANDIDATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 

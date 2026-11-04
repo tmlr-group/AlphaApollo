@@ -20,7 +20,7 @@ from pathlib import Path
 from alphaapollo.common.execution.process_group import signal_process_group
 from alphaapollo.workflows.config import compose_config_mapping, config_digest, parse_run_config
 from alphaapollo.workflows.local import validate_local_workflow
-from alphaapollo.workflows.resources import validate_composition_config
+from alphaapollo.workflows.setup.composition import validate_composition_config
 
 from .control import operation_views
 from .migrate import MARKER, PENDING, storage_description
