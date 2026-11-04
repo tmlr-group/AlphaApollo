@@ -1,14 +1,14 @@
 # Four-repository continuous refactor and Mac mini validation plan
 
-Prepared: 2026-11-03 (Asia/Hong_Kong). Status: M2 ownership migration and supported local engineering validation complete; final reviewed delivery and M3 platform acceptance remain separate gates.
+Prepared: 2026-11-03 (Asia/Hong_Kong). Status: the M2 ownership migration and package-boundary delivery are complete; pre-server follow-up checks and native M3 acceptance are tracked separately.
 
 Sources: [coordination issue #626](https://github.com/tmlr-group/AlphaApollo/issues/626), [merged RFC #627](https://github.com/tmlr-group/AlphaApollo/pull/627), [local boundary RFC](alpha-system-boundaries.md), and the current source, tests, package metadata, and recent merges of the three populated repositories. This document adds execution order and acceptance methods. It does not replace the RFC or interpret merging a Proposed document as approval for every breaking interface change.
 
 ## Current progress
 
-Provider delivery update: the earlier Core, Diana and Hebe mains and their bounded post-integration checks remain recorded. Review identified six compatibility defects and produced current Apollo `055ceab8`/Hebe `9a4b6e47` corrections. Their full CPU, installed combination and V3 P10 checks now pass; corrected-main integration/post-main checks remain pending. [Draft PR #648](https://github.com/tmlr-group/AlphaApollo/pull/648) exists, and the GitHub connector now accesses all four repositories. See the [actual delivery record](alpha-system-refactor-delivery.md) and [V3 review evidence](refactor-626-review/README.md).
+The reviewed Apollo corrections merged in [PR #648](https://github.com/tmlr-group/AlphaApollo/pull/648), followed by package-boundary guidance in [PR #649](https://github.com/tmlr-group/AlphaApollo/pull/649). Core, Diana and Hebe package delivery and bounded actual-main checks also completed. See the [delivery record](alpha-system-refactor-delivery.md) for those exact observations, and the canonical Core [pre-server validation record](https://github.com/tmlr-group/AlphaCore/blob/main/docs/refactor/pre-server-validation.md) for the current selected combination and remaining preparation/native gates. Historical V3 wheel identities are not the current installation instructions.
 
-Last updated: 2026-11-04 (Asia/Hong_Kong). **11 of 12 phase engineering gates are accepted within the stated local M2 scope (P0–P10); the current phase is 12/12 (P11), whose corrected V3 installed combination and full CPU matrices passed while main integration and post-merge delivery remain open. All six skill-review findings are corrected; the user explicitly waived a human reviewer for this task, without changing server requirements.** This is not a 12/12 full-platform completion claim. M3 Linux/CUDA/distributed/scientific/simulator gates that were not executed remain incomplete. The [Apollo final phase audit](alpha-system-refactor-apollo-final-phase-audit.md), [implementation evidence](alpha-system-refactor-apollo-progress.md), provider audits and canonical Core compatibility record distinguish actual passes, corrected failures and explicit gaps.
+Last updated: 2026-11-04 (Asia/Hong_Kong). **All 12 M2 ownership/engineering delivery phases have recorded acceptance within their stated local scope. M3 Linux/CUDA/distributed/scientific/simulator acceptance remains incomplete.** A subsequent pre-server audit identified bounded preparation corrections; do not infer readiness for a selected server profile from this phase count. Those corrections and their checks are recorded separately without rewriting the earlier results. The task-specific human-review waiver remains limited to this task and does not change server requirements.
 
 | Number | Phase | Work | Current status |
 | --- | --- | --- | --- |
@@ -23,9 +23,9 @@ Last updated: 2026-11-04 (Asia/Hong_Kong). **11 of 12 phase engineering gates ar
 | 9/12 | P8 | Existing CLI and GUI move to Core interaction packages | M2 accepted: all inventoried user presentation moved, legacy forwards preserve supported behavior, installed browser/command checks executed; private worker/developer exceptions documented |
 | 10/12 | P9 | Training algorithms and generic runtime separation | M2 accepted: native/HF, DPO/SFT and Megatron owners migrated; actual CPU contracts pass; CUDA/distributed/native Megatron execution remains M3 |
 | 11/12 | P10 | Local improvement, actual loading, failure recovery loop | M2 accepted on V3: 17 installed fault/durability cases; actual model 11 initial dispatches/0 resume, zero-score tie retained incumbent; no quality-improvement claim |
-| 12/12 | P11 | Final combined regression, compatibility record, delivery | Current V3: Apollo310 7,546/95; Apollo313 7,536/105; installed Learning 359/1 and DPO 55/0; 51 installation commands/12 adapters; protected 8/0; both Hebe matrices passed. Skill review corrections and V3 P10 passed, draft PR #648 exists; corrected-main/post-main gates remain |
+| 12/12 | P11 | Final combined regression, compatibility record, delivery | M2 delivered: corrected-runtime and package-boundary merges, bounded actual-main checks, exact independent wheels and installation orders recorded. Later pre-server corrections have a separate current record; native M3 remains incomplete. |
 
-These statuses describe the stated M2 engineering scope, not universal backend support. Phase count is not an equal-weight estimate of time. M3 omissions are never converted into passed checks. P8a/P8b remain subtasks of P8. Update P11 only after the applicable delivery gates actually complete.
+These statuses describe the stated M2 engineering scope, not universal backend support. Phase count is not an equal-weight estimate of time. M3 omissions are never converted into passed checks. P8a/P8b remain subtasks of P8. Further follow-up acceptance names its own candidate, environment and evidence; it does not relabel historical tests.
 
 This table is maintained during execution; it does not imply a background job or automatic monitor has been started.
 
@@ -320,11 +320,31 @@ Parallel old/new implementations are temporary fixed-evidence comparison aids. N
 
 At C0, freeze model, inputs, context, concurrency, tool budgets, warmup, and repeats for performance checks. Record cold/warm startup, task success/failure, latency, resource peaks, residue after cleanup, and full costs. Repeat several short tasks. A 10%–15% regression may be an investigation trigger, but acceptance depends on variance and explicit budgets, not an invented existing standard. Never reduce horizons, discard failures, or reduce validation coverage to manufacture speedups.
 
-## 8. Existing command appendix
+## 8. Current validation entry points
 
-Run from the respective repository root after installing that environment. Listed commands are not claims they have been executed. Update paths and owners after migration; tests must not cover only obsolete implementations.
+Use the owning repository's current instructions with the approved combination
+and a fresh selected environment. The common manifest constrains first-party
+artifacts; ordinary/native dependencies remain explicit profile prerequisites.
+The canonical [pre-server validation record](https://github.com/tmlr-group/AlphaCore/blob/main/docs/refactor/pre-server-validation.md)
+records the selected candidate and remaining platform gates.
 
-### Apollo: merge intersections, then full CPU regression
+| Scope | Current instructions |
+| --- | --- |
+| Apollo CPU, installed package and separate Learning/Robotics profiles | [INSTALL.md](../../INSTALL.md), [local validation matrix](../development/validation.md), [optional Mac follow-up](../environments/pre-server-validation.md) |
+| Diana evaluation/scientific dependencies and native runner | [Diana README](https://github.com/tmlr-group/AlphaDiana/blob/main/README.md) and its linked profile guides |
+| Hebe independent base, optional Diana/Pi/optimizer and training profiles | [Hebe README](https://github.com/tmlr-group/AlphaHebe/blob/main/README.md) and its linked installation/native training guides |
+| Core foundation, CLI and both GUI frontends | [Core README](https://github.com/tmlr-group/AlphaCore/blob/main/README.md); frontend sources belong to Core `apps/gui`, not the former Apollo/Diana locations |
+
+The original planning commands below are historical. They refer to pre-extraction
+owners and then-available extras, including moved frontend paths and old wheel
+checker arguments. **Do not copy them as the current installation recipe.**
+Phrases such as "currently" and "remain work to implement" in that appendix
+refer to the original planning snapshot. Its validation intent remains relevant;
+actual current commands come from the owner instructions above.
+
+### Historical planning command appendix
+
+#### Apollo: merge intersections, then full CPU regression
 
 ```bash
 python -m pip check
@@ -361,7 +381,7 @@ python scripts/check_model_lifecycle.py --registry "$REGISTRY" --output "$EVIDEN
 
 Cover load/infer/sleep/wake, busy-unload rejection, manifest/PID changes after configuration, and port release. GUI additionally validates real stream/stop/approval/reconnect/chat continuation/old-state migration. Rehearse daily-state migration only on copied fixtures.
 
-### Diana: local, native, and interface acceptance separately
+#### Diana: local, native, and interface acceptance separately
 
 ```bash
 python -m pip check
@@ -389,7 +409,7 @@ Diana currently has no unified dev extra. Start with `python -m pip install -e '
 
 Execute a real Seatbelt native preflight. Science-venv site-packages/native-library permissions retain existing contracts; do not broaden host file access to pass tests. Enable Linux integration environment variables only on a real Linux profile.
 
-### Hebe: core, Pi, Diana, and training contracts separately
+#### Hebe: core, Pi, Diana, and training contracts separately
 
 ```bash
 python -m pip check
@@ -405,13 +425,13 @@ python -m pytest tests -q -rs
 python -m build
 ```
 
-Initialize Diana at the current pin first; install actual required extras such as `dev,diana,evox-native`. AFlow/GEPA follow exact sources/dependencies from original CI. Dependency importorskip does not mean full validation. Existing provenance requires clean pinned source; migrate through P4 explicit modes.
+Install the approved Diana wheel only for a profile that selects Hebe's `diana` extra, using the [package-combination procedure](../environments/package-combinations.md). The Diana submodule is removed; base Hebe does not require Diana. Verified source mode remains an explicit separate clean checkout at Hebe's trusted source pin, not an arbitrary editable main. Select actual extras such as `dev,diana,evox-native` only when needed. AFlow/GEPA retain their exact source/dependency contracts. Dependency importorskip does not mean full validation.
 
 Set `ALPHA_NODE` beforehand to a verified absolute executable, using the same Node in task PATH. Check executability/version and actual Pi SDK `package.json` with version `0.85.1`. Real SDK transport tests must not skip because Node/SDK is missing. An empty variable or a `node` unavailable on PATH is not valid acceptance.
 
 Training checks include existing `test_sft_dataset`, `test_offline_dpo_core`, `test_offline_dpo_pair_batching`, `test_grpo_rows`, `test_rollout_tensors`, `test_mock_job_lifecycle`, and `test_mock_pretrain_runtime`. First check whether dependencies install independently on Mac. Mock lifecycle proves lifecycle, not optimizer/CUDA behavior.
 
-### Core and cross-repository checks: implement before running
+#### Core and cross-repository checks: implement before running
 
 Minimum new tests include base-import forbidden dependencies, hashing/atomic IO, owned-process cleanup, source/wheel identity, historical wire round trips, resources; independent fake-provider CLI/GUI; Apollo/Diana dual consumers; unique Hebe namespace; public-input leakage; registry ownership; old chat/results/history; selected→loaded; failure/cancel/restart.
 

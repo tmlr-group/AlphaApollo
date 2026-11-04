@@ -30,7 +30,10 @@ projects own the `libero` Python namespace.
 
 ## Build an image
 
-Initialize only the harness source and choose a persistent data-disk root:
+First install the approved host Core CLI and export the Core/CLI/Diana wheel
+selection using [the shared image prerequisites](robotics-harness.md#sources-and-installation).
+Keep `ALPHAAPOLLO_ROBOTICS_PROVIDER_MANIFEST` set to that exported file in this
+shell. Then initialize the harness source and choose a persistent data-disk root:
 
 ```bash
 git submodule update --init --depth 1 third_party/vla-evaluation-harness

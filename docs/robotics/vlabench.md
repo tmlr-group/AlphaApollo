@@ -106,6 +106,11 @@ Build through the existing container entry point. The image is derived from the
 pinned harness Dockerfile, retains source Git identities, and fails if the asset
 download fails. It does not install a simulator in the host environment.
 
+Before these commands, install the approved host Core CLI and export the approved
+Core/CLI/Diana selection using [the shared image prerequisites](../environments/robotics-harness.md#sources-and-installation).
+Keep `ALPHAAPOLLO_ROBOTICS_PROVIDER_MANIFEST` set to that generated file in the
+same shell; the common `packages` manifest cannot be passed directly.
+
 The pinned OpenPI fork references a LIBERO submodule commit that its remote no
 longer serves. Client installation skips the unused ALOHA/LIBERO submodules using
 Git configuration scoped to that command. The OpenPI commit remains pinned, and
