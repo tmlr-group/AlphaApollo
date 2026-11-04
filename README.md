@@ -146,6 +146,14 @@ proxies when the endpoint is loopback, and leaves them intact when
 `ALPHAAPOLLO_BASE_URL` names a remote service — so the SOCKS extra matters
 exactly in the remote-endpoint case.
 
+## Ordinary standalone tasks
+
+The [four installed recipes](examples/standalone_domains/README.md) exercise Math,
+public chemistry, a caller-owned MuJoCo scene and executable software repair with
+Apollo and Core only. They use explicit ordinary inputs, not benchmark datasets.
+Their versioned measured scope and remaining final/server gates are recorded in
+[the implementation ledger](docs/refactor/652/README.md).
+
 ## Quickstart
 
 Build the prepared AIME 2026 dataset, then run the no-tool baseline over one
@@ -202,32 +210,37 @@ any extra arguments through, so `--set ...` works on the wrapper too.
                                         (lower layer)
 ```
 
-Top layer is `alphaapollo/workflows/`; the `AgentRuntime` ABC and both
-implementations are `alphaapollo/reasoning/runtime/`, with one module per vendor
-under `runtime/external/agents/` and the tool-serving bridge under
-`runtime/external/bridge/`. The Environment contract and the executor and
-sandbox backends at the bottom are `alphaapollo/common/environment/` and
-`alphaapollo/common/execution/`.
+Task and conversation state is owned by `alphaapollo/task_service/`; Workflow
+orchestration and resource composition live in `workflows/` and `workflows/setup/`.
+The `AgentRuntime` ABC and implementations are in `reasoning/agents/`, with native
+vendor adapters and executable bridges under `agents/external/`. Apollo retains
+model projection, tool policy and domain composition. Core owns shared lifecycle,
+atomic tool dispatch, sandbox/workspace, generation and storage mechanisms.
+Historical Apollo imports forward to those owners. See the
+[current ownership and compatibility map](docs/refactor/652/architecture.md).
 
 ## Package layout
 
 ```text
 alphaapollo/
-├── common/          # shared primitives: generation, environment, execution, grader, prompts, trajectory, artifacts
-├── reasoning/       # runtime/ (batched model-to-Environment loop) and verification/
-├── workflows/       # the run entry point: config, data, executor, scoring, report
-├── data_preprocess/ # core.py, io.py, prepare_aime.py, prepare_custom_data.py, robotics/
-├── learning/        # optional verl-facing training runtime (see status below)
-└── configs/         # packaged Hydra config groups
+├── task_service/    # tasks, conversations, approvals, progress and recovery
+├── workflows/       # graph execution, setup/, and application memory policy
+├── reasoning/       # agents/, robotics evaluation policy and verification/
+├── domains/         # ordinary Math, Bio, robotics and executable software repair
+├── records/         # trajectory, Workflow results and checkpoint persistence
+├── integrations/    # explicit optional Diana/Hebe composition and schemas
+├── common/          # retained application adapters and Core compatibility imports
+├── data_preprocess/ # optional Diana/Hebe compatibility imports and resources
+├── learning/        # optional Hebe compatibility imports and resources
+└── configs/         # packaged Hydra composition groups
 ```
 
-Each of these has its own `README.md`, and they are current — read them rather
-than this file for detail:
+The component guides describe current owners and retained compatibility contracts:
 
 | Package | Covers |
 | --- | --- |
 | [`alphaapollo/common/README.md`](alphaapollo/common/README.md) | ownership boundaries and the module map, including which files are stable import facades |
-| [`alphaapollo/reasoning/README.md`](alphaapollo/reasoning/README.md) | the runtime/verification split and the external-agent vendor registry |
+| [`alphaapollo/reasoning/README.md`](alphaapollo/reasoning/README.md) | the agents/verification split and the external-agent vendor registry |
 | [`alphaapollo/workflows/README.md`](alphaapollo/workflows/README.md) | the run pipeline, reserved config fields, and the example invocations |
 | [`alphaapollo/data_preprocess/README.md`](alphaapollo/data_preprocess/README.md) | both preparers, every flag, the output layout, and refused flag combinations |
 | [`alphaapollo/learning/README.md`](alphaapollo/learning/README.md) | the training runtime's scope and provenance |
@@ -376,14 +389,12 @@ that reporting gap first.
 
 ## Learning
 
-`alphaapollo/learning/` is **partially built and not part of the quickstart.**
-It contains a migrated verl-facing training runtime — adapters, on-policy
-rollout and reward attribution, an off-policy SFT entry, environment managers,
-and text-optimization scaffolding — but algorithm implementations are
-deliberately excluded from this base and land in separate PRs
-(`off_policy/algorithms/template.py` is a template, not an algorithm). Treat it
-as a seam under construction; see
-[`alphaapollo/learning/README.md`](alphaapollo/learning/README.md) for scope.
+Learning algorithms and trainer lifecycle belong to AlphaHebe. The optional
+`alphaapollo/learning/` tree retains compatible imports and packaged recipe paths;
+it does not define a second training runtime. Apollo's `native_runtime` API stays
+version 1, and `integrations/hebe` owns only Apollo artifact/Workflow composition.
+See [the compatibility guide](alphaapollo/learning/README.md). Native GPU training
+and scientific outcomes remain separate from CPU and standalone inference checks.
 
 ## Tests
 

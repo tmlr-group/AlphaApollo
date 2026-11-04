@@ -1,11 +1,16 @@
 # AlphaApollo Common
 
-`alphaapollo.common` contains policy-free infrastructure shared by Reasoning,
-Learning, and Evolving.
+`alphaapollo.common` retains shared Apollo adapters and supported compatibility
+imports. Reusable generation, artifact/memory storage, workspace/tool dispatch,
+robot contracts and lifecycle mechanisms are owned by Core. Apollo retains
+model projection, grants, grading hooks, task event binding and domain adapters.
+The module map below describes supported imports and behavior; forwarded Core
+mechanisms are not second implementations. See the
+[current ownership map](../../docs/refactor/652/architecture.md).
 
 ## Ownership
 
-- `artifacts/`: serializable artifact references and array descriptors.
+- `artifacts/`: exact aliases for Core artifact references and array descriptors.
 - `generation/`: model-generation transports: the text contract/backends
   from Issue #185 and the provider-neutral VLA subpackage from #294, including optional inference servers.
 - `environment/`: task action projection and Environment transitions.
@@ -13,7 +18,7 @@ Learning, and Evolving.
 - `grader/`: policy-free answer grading plus protected domain ranking graders.
 - `prompts/`: canonical prompt resources and policy-free rendering shared by
   Learning and Reasoning.
-- `trajectory/`: complete episode capture, read-back, and persistence.
+- `trajectory/`: compatibility aliases for `alphaapollo.records.trajectory`.
 
 ## Module map
 
@@ -26,7 +31,7 @@ primitive. Their filenames are kept stable for import compatibility:
   describes route defaults and the distinction between operator declarations
   and verified service identity.
 
-- `generation/base.py` and `generation/backends/` own text generation.
+- `generation/base.py` and `generation/backends/` forward to Core text generation.
   `generation/vla/` is a parallel VLA inference package: `base.py` owns
   `VLAPolicy` for encoded inputs/raw outputs and `PublicVLAAdapter` for public
   observations/validated action chunks. Direct and Agent evaluation consume the
