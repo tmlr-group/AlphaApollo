@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from alphaapollo.common.grader.bio.models import EvaluationKey, RankingRow, RankingSubmission
+from alphadiana.scorer.bio.models import EvaluationKey, RankingRow, RankingSubmission
 
 VC_BASELINE_REVISION = "apollo-bio-vc-ridge-v1"
 

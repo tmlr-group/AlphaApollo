@@ -32,6 +32,8 @@ COPY bio_tool/ /opt/alphaapollo-bio/
 COPY identity/ /opt/alphaapollo-bio/
 COPY arc_state_patch/state/ /opt/arc-state/lib/python3.12/site-packages/state/
 
+# This fixed image operation calls the copied domain verifier directly;
+# the public command parser lives in Core and is not installed in this image.
 # The staged uv tool uses its host interpreter through an absolute symlink.
 # Bind it to the pinned base image's Python while retaining the tool packages.
 RUN rm -f /opt/arc-state/bin/python /opt/arc-state/bin/python3 /opt/arc-state/bin/python3.12 \
@@ -41,7 +43,7 @@ RUN rm -f /opt/arc-state/bin/python /opt/arc-state/bin/python3 /opt/arc-state/bi
     && sed -i '1c #!/opt/arc-state/bin/python' /opt/arc-state/bin/state \
     && test "$(python -c 'import importlib.metadata as m; print(m.version("arc-state"))')" = "${STATE_VERSION}" \
     && echo "${STATE_CHECKPOINT_SHA256}  /models/state-model/checkpoints/best.ckpt" | sha256sum -c - \
-    && python /opt/alphaapollo-bio/state_image_identity.py --identity /opt/alphaapollo-bio/state-model-identity.json --mapping /opt/alphaapollo-bio/state-public-mapping.json \
+    && python -c 'import runpy; runpy.run_path("/opt/alphaapollo-bio/state_image_identity.py")["verify_state_image_identity"](identity_path="/opt/alphaapollo-bio/state-model-identity.json", mapping_path="/opt/alphaapollo-bio/state-public-mapping.json", model_dir="/models/state-model")' \
     && state --help >/dev/null \
     && python -m py_compile \
         /opt/alphaapollo-bio/*.py \

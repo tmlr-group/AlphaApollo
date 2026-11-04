@@ -618,11 +618,19 @@ more than 8 GB of GPU memory for inference. Then run the one-time setup from the
 AlphaApollo repository root:
 
 ```bash
-./examples/robotics/services/setup_openpi_server.sh
+ALPHAAPOLLO_CORE_CLI_WHEEL=/absolute/path/to/validated/alphacore_cli-0.1.0-py3-none-any.whl \
+  ./examples/robotics/services/setup_openpi_server.sh
 ```
 
 The setup command initializes only the pinned top-level OpenPI submodule and
-runs its locked `uv sync --frozen --no-dev`. It does not install OpenPI into
+runs its locked `uv sync --frozen --no-dev`. It then installs only the explicitly
+supplied local Core CLI wheel, without dependencies or an index fallback, and
+checks the parser contract in that environment. Verify the wheel's SHA256
+against the validated combination manifest before setup: the version alone does
+not identify a compatible artifact. An already installed, compatible Core CLI
+may be retained by omitting `ALPHAAPOLLO_CORE_CLI_WHEEL`; this still requires the
+same artifact verification. A missing or incompatible parser fails setup with
+an explicit installation instruction. It does not install OpenPI into
 AlphaApollo's environment and does not initialize OpenPI's nested ALOHA or
 LIBERO evaluator submodules. Set `ALPHAAPOLLO_OPENPI_VENV` to an absolute path
 before setup and launch if the default `third_party/openpi/.venv` is unsuitable.

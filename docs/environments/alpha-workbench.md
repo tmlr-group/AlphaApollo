@@ -1,5 +1,16 @@
 # Alpha local workbench
 
+> Current refactor setup: this guide retains earlier measurements and command
+> records. Use the approved private wheels and profiles in [INSTALL.md](../../INSTALL.md)
+> for the current version. The installer now requires `--alpha-wheelhouse
+> "$ALPHA_WHEELHOUSE"` (or explicit `--alpha-wheel` inputs). Frontend commands
+> target `"$ALPHA_CORE_GUI_SOURCE/frontend"`, where `ALPHA_CORE_GUI_SOURCE` is the
+> reviewed `AlphaCore/apps/gui` checkout; see [frontend ownership](../../frontend/README.md).
+> Every current `check_wheel.py` invocation requires `--core-wheel "$CORE_WHEEL"
+> --cli-wheel "$CLI_WHEEL"`; `--web` also requires `--gui-wheel "$GUI_WHEEL"`.
+> Historical command tables below are preserved as evidence, not current
+> installation instructions.
+
 For current model load/unload controls, automatic sleep and durable chat storage,
 see [Local model management](mac-model-management.md).
 
@@ -237,7 +248,8 @@ No upstream code, assets, agent loop or plugin ecosystem was copied.
 ```bash
 python scripts/check_dev.py
 python -m pytest -q tests/workbench
-cd frontend
+# Set this to the independent Core checkout's GUI source directory.
+cd "$ALPHA_CORE_GUI_SOURCE/frontend"
 pnpm install --frozen-lockfile
 pnpm run check
 pnpm run build
@@ -245,6 +257,11 @@ pnpm test
 # Explicit live browser acceptance; existing model and workbench must be running.
 node live.mjs http://127.0.0.1:8787 "$APOLLO_WORKBENCH_HOME/browser-evidence" real
 ```
+
+The GUI source and lockfile are owned by `AlphaCore/apps/gui`. Install
+`alphaapollo[web]` for the packaged application and use `alpha-workbench`.
+The old Python launcher forwards unchanged arguments; existing
+`node frontend/live.mjs ...` calls use the [compatibility driver](../../frontend/README.md).
 
 Frontend development uses Node 24, pnpm 11.25.0 and separately locked Playwright/
 Prettier. Tests launch installed Chrome in an isolated profile. Browser fixture
@@ -256,10 +273,12 @@ never invokes Node.
 
 ```bash
 python scripts/check_wheel.py --web --live \
+  --core-wheel "$CORE_WHEEL" --cli-wheel "$CLI_WHEEL" --gui-wheel "$GUI_WHEEL" \
   --artifact-path "$APOLLO_MODEL" --server-manifest "$APOLLO_MANIFEST"
 ```
 
-This prints a disposable directory outside all checkouts, records the wheel
+Use the three wheel artifacts and SHA256 values from the validated combination
+manifest. This prints a disposable directory outside all checkouts, records the wheel
 checksum, checks fake and real CLI workflows, starts/authenticates the installed
 workbench, verifies packaged assets/origins, and tests a separate base-only
 environment without OpenAI/training dependencies. Optional `--constraints`

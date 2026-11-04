@@ -38,11 +38,6 @@ from alphaapollo.common.environment.default.projection import (
 )
 from alphaapollo.common.execution import ToolError
 from alphaapollo.common.execution.workspace import WorkspaceLease, WorkspaceProvider
-from alphaapollo.common.grader import (
-    extract_final_answer,
-    grade,
-    require_offline_grader,
-)
 from alphaapollo.common.trajectory.recorder import (
     EnvironmentCapture,
     EnvironmentCaptureKind,
@@ -107,6 +102,8 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
                 f"unknown feedback_mode {feedback_mode!r}; expected one of {sorted(FEEDBACK_MODES)}"
             )
         if grader_id is not None:
+            from alphaapollo.common.grader import require_offline_grader
+
             # Resolve now: a matrix must not run for an hour and then discover at
             # its first terminal step that the grader does not exist, or that it
             # is environment-graded and has no offline verdict to give.
@@ -627,6 +624,8 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
 
         if not done or self._grader_id is None or self._gold is None:
             return 0.0
+        from alphaapollo.common.grader import extract_final_answer, grade
+
         verdict = grade(
             extract_final_answer(observation.content),
             self._gold,

@@ -34,9 +34,11 @@ COPY identity/ /opt/alphaapollo-bio/
 
 COPY arc_state_patch/state/ /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state/
 
+# This fixed image operation calls the copied domain verifier directly;
+# the public command parser lives in Core and is not installed in this image.
 RUN chmod -R a+rX /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state \
     && /root/.local/share/uv/tools/arc-state/bin/python -m py_compile /opt/alphaapollo-bio/*.py \
-    && /opt/arc-state/bin/python /opt/alphaapollo-bio/state_image_identity.py --identity /opt/alphaapollo-bio/state-model-identity.json --mapping /opt/alphaapollo-bio/state-public-mapping.json \
+    && /opt/arc-state/bin/python -c 'import runpy; runpy.run_path("/opt/alphaapollo-bio/state_image_identity.py")["verify_state_image_identity"](identity_path="/opt/alphaapollo-bio/state-model-identity.json", mapping_path="/opt/alphaapollo-bio/state-public-mapping.json", model_dir="/models/state-model")' \
     && /root/.local/share/uv/tools/arc-state/bin/python -m py_compile \
         /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state/_cli/_tx/_predict.py \
         /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state/_cli/_tx/_infer.py \

@@ -7,11 +7,15 @@ calls. It does not restore provider state or broaden the original turn budget.
 import copy
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+
+from alphacore.hashing import file_sha256
+from alphacore.identity import component_identity, measure_package
 
 import alphaapollo
 from alphaapollo.common.execution.tools.readonly import ReadOnlyWorkspaceExecutor
@@ -76,11 +80,7 @@ def binding(recipe, prompt):
             app.update(str(path.relative_to(package)).encode())
             app.update(path.read_bytes())
     artifact = Path(local["artifact_path"])
-    checksum = hashlib.sha256()
-    with artifact.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            checksum.update(chunk)
-    model_hash = checksum.hexdigest()
+    model_hash = file_sha256(artifact)
     if model_hash != local["artifact"]["sha256"]:
         raise ValueError("Model artifact changed; continuation refused.")
     return {
@@ -88,6 +88,7 @@ def binding(recipe, prompt):
         "effective_recipe_sha256": digest(raw),
         "prompt_sha256": digest(prompt),
         "application_sha256": app.hexdigest(),
+        "components": {"alphacore": component_identity(), "alphacore_gui": _gui_identity()},
         "python": [sys.executable, sys.version],
         "package_origin": str(package.resolve()),
         "workspace": {"device": root.st_dev, "inode": root.st_ino, "files": options["files"]},
@@ -96,6 +97,14 @@ def binding(recipe, prompt):
             Path(local["server_manifest"]).read_bytes()
         ).hexdigest(),
     }
+
+
+def _gui_identity():
+    if importlib.util.find_spec("alphacore_gui") is None:
+        return None
+    import alphacore_gui
+
+    return measure_package(alphacore_gui, "alphacore-gui")
 
 
 def read_checkpoint(folder):

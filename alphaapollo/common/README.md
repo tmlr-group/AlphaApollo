@@ -241,9 +241,10 @@ owns its task/action catalog; `robodojo_protocol.py` only preserves old imports.
 `robotics/services.py` owns bounded process-group cleanup; policy serving lives
 in `generation/vla/serving/robodojo.py`, independently of evaluation methods.
 
-`robotics/sources.py` reads the shared `robotics/versions.json` manifest and
-locates sources when requested; benchmark-specific validation belongs in
-`runtime.py`. `robotics/containers.py` owns the supported MuJoCo images;
+`robotics/sources.py` delegates to the canonical Core manifest and source locator,
+preserving the Apollo checkout fallback. Benchmark-specific validation belongs in
+`runtime.py`. The stdlib-only `robotics/containers.py` bootstrap retains a checked
+metadata snapshot while it owns the supported MuJoCo image commands;
 RoboDojo uses the operator's existing Isaac and policy environments.
 See [harness installation](../../docs/environments/robotics-harness.md) and
 [RoboDojo setup and scope](../../examples/robotics/ROBODOJO.md).

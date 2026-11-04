@@ -5,6 +5,7 @@ This is policy around the existing adapter, not a serving engine or memory sandb
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -15,7 +16,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from alphaapollo.common.generation.base import GenerationError
+from alphacore.hashing import file_sha256 as file_sha256
+
+from alphaapollo.common.generation.base import GenerationError, with_backend_metadata
 
 LIMIT_CEILINGS = {
     "concurrency": 4,
@@ -186,14 +189,6 @@ def stable_profile(profile: Mapping) -> dict:
     return {k: plain(v) for k, v in profile.items() if k not in _EPHEMERAL}
 
 
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def server_properties(base_url: str, timeout: float = 2) -> dict:
     """Optional llama.cpp evidence; no model-list API is required for generation."""
 
@@ -227,16 +222,24 @@ def server_properties(base_url: str, timeout: float = 2) -> dict:
         return {"status": "unavailable"}
 
 
-def local_identity(profile: Mapping, base_url: str) -> dict:
+def local_identity(profile: Mapping, base_url: str, *, execution_control=None) -> dict:
     """Keep declared, filesystem-verified and server-reported claims distinct."""
     verified = {"artifact_sha256": None, "artifact_bytes": None}
+    checks = {"check": execution_control.check} if execution_control is not None else {}
     path = profile.get("artifact_path")
     if path:
-        digest = file_sha256(Path(path))
+        digest = file_sha256(Path(path), **checks)
         if digest != profile["artifact"]["sha256"]:
             raise ValueError("local artifact checksum mismatch; generation refused")
         verified.update(artifact_sha256=digest, artifact_bytes=Path(path).stat().st_size)
-    reported = server_properties(base_url)
+    timeout = 2
+    if execution_control is not None:
+        remaining = execution_control.remaining_seconds()
+        if remaining is not None:
+            timeout = min(timeout, remaining)
+    reported = server_properties(base_url, timeout)
+    if execution_control is not None:
+        execution_control.check()
     if (
         reported.get("context_tokens") is not None
         and reported["context_tokens"] != profile["context_tokens"]
@@ -253,7 +256,7 @@ def local_identity(profile: Mapping, base_url: str) -> dict:
         raw = json.loads(manifest_path.read_text())
         # A retained manifest is a local observation, not server authentication.
         manifest = {
-            "sha256": file_sha256(manifest_path),
+            "sha256": file_sha256(manifest_path, **checks),
             "backend_version": raw.get("backend_version"),
             "pid": raw.get("pid"),
             "serving": raw.get("serving"),
@@ -323,3 +326,24 @@ def diagnose_exception(exc: Exception) -> dict:
         ),
     )
     return {"status": "failed", "category": category, "exception_type": name, "message": message}
+
+
+def validate_response(profile, response, identity):
+    """Apply Apollo's local answer/tool admission after shared transport decoding."""
+    if not response.content.strip() and not (
+        profile.get("mode") in {"read_only_tools", "scoped_tools", "approved_python"}
+        and response.tool_calls
+    ):
+        raise GenerationError("local model returned no usable text")
+    if not response.backend_metadata.get("model"):
+        raise LocalModelUnknown("local model identity unavailable")
+    if response.backend_metadata.get("model") != profile["served_model"]:
+        raise LocalModelMismatch("response model does not match the local profile")
+    return with_backend_metadata(response, {"local_identity": copy.deepcopy(identity)})
+
+
+def request_options(profile, request):
+    """The selected Apollo runtime admits one scoped/approved tool per turn."""
+    if profile.get("mode") in {"scoped_tools", "approved_python"} and request.tools:
+        return {"parallel_tool_calls": False}
+    return {}

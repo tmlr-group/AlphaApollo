@@ -1,1 +1,1 @@
-"""Official Math benchmark adapters."""
+"""Compatibility namespace for canonical AlphaDiana dataset adapters."""

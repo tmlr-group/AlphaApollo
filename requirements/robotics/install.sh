@@ -37,6 +37,8 @@ Options:
   --assets PATH    Required verified LIBERO-Pro asset snapshot
   -h, --help       Show this help
 
+Set ALPHAAPOLLO_ROBOTICS_PROVIDER_MANIFEST to an approved Core/CLI/Diana wheel manifest.
+See docs/environments/robotics-harness.md for the schema and digest checks.
 The host installs no LIBERO, LIBERO-Pro, MuJoCo, Robosuite or Torch runtime.
 Simulator sources and dependencies stay inside the benchmark-specific image.
 EOF

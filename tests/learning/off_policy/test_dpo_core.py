@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -72,43 +75,47 @@ def test_sequence_logps_preserve_gradient_through_jagged_values():
 @pytest.mark.parametrize("reference_free", [False, True])
 @pytest.mark.parametrize("smoothing", [0.0, 0.1])
 def test_sigmoid_dpo_matches_spin_oracle_before_reduction(smoothing, reference_free):
-    """Parity against the REAL SPIN implementation, not a restatement of our formula.
+    """Compare captured official SPIN outputs and derivatives without a live dependency.
 
-    SPIN reduces to a scalar mean (recipe/spin/core_algos.py:158), so the contract is
-    ``our_pair_losses.mean() == compute_online_dpo_loss(...)``. Re-deriving the formula
-    inside the test would be a tautology: a shared misreading would still pass.
+    The fixture records the exact upstream source revision/hash and capture
+    precision. Only reward expectations are analytical; upstream returns loss.
     """
-    from recipe.spin.core_algos import compute_online_dpo_loss
-
-    policy_chosen = torch.tensor([-2.0, -1.0, -0.5])
-    policy_rejected = torch.tensor([-3.0, -1.5, -0.9])
-    ref_chosen = torch.tensor([-2.2, -1.2, -0.4])
-    ref_rejected = torch.tensor([-2.8, -1.4, -1.1])
-    beta = 0.2
+    fixture = json.loads((Path(__file__).parent / "fixtures/spin_dpo_vectors.json").read_text())
+    expected = next(
+        case
+        for case in fixture["cases"]
+        if case["label_smoothing"] == smoothing and case["reference_free"] == reference_free
+    )
+    inputs = fixture["inputs"]
+    policy_chosen = torch.tensor(inputs["policy_chosen"], dtype=torch.float64, requires_grad=True)
+    policy_rejected = torch.tensor(
+        inputs["policy_rejected"], dtype=torch.float64, requires_grad=True
+    )
+    ref_chosen = torch.tensor(inputs["reference_chosen"], dtype=torch.float64)
+    ref_rejected = torch.tensor(inputs["reference_rejected"], dtype=torch.float64)
 
     losses, chosen_rewards, rejected_rewards = sigmoid_dpo_losses(
         policy_chosen,
         policy_rejected,
         ref_chosen,
         ref_rejected,
-        beta=beta,
+        beta=expected["beta"],
         label_smoothing=smoothing,
         reference_free=reference_free,
     )
-    spin_loss = compute_online_dpo_loss(
-        policy_chosen,
-        policy_rejected,
-        ref_chosen,
-        ref_rejected,
-        beta=beta,
-        label_smoothing=smoothing,
-        loss_type="sigmoid",
-        reference_free=reference_free,
-    )
-
-    torch.testing.assert_close(losses.mean(), spin_loss)
-    torch.testing.assert_close(chosen_rewards, beta * (policy_chosen - ref_chosen))
-    torch.testing.assert_close(rejected_rewards, beta * (policy_rejected - ref_rejected))
+    mean_loss = losses.mean()
+    mean_loss.backward()
+    for actual, key in (
+        (mean_loss, "loss"),
+        (policy_chosen.grad, "policy_chosen_gradient"),
+        (policy_rejected.grad, "policy_rejected_gradient"),
+        (chosen_rewards, "chosen_rewards"),
+        (rejected_rewards, "rejected_rewards"),
+    ):
+        torch.testing.assert_close(
+            actual, torch.tensor(expected[key], dtype=torch.float64), rtol=1e-12, atol=1e-12
+        )
+    assert not chosen_rewards.requires_grad and not rejected_rewards.requires_grad
 
 
 def test_sequence_logps_matches_independent_padded_forward_under_verl_convention():

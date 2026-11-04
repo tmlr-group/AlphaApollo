@@ -1,83 +1,17 @@
-"""Public preparation contracts for Apollo-Bio benchmark tasks."""
+"""Compatibility entry for the canonical Diana __init__ provider."""
 
-from .build_evidence_snapshot import (
-    SNAPSHOT_PROVIDER,
-    SNAPSHOT_REVISION,
-    SnapshotRequest,
-    build_snapshot,
-)
-from .perturbhd import (
-    PerturbHDCandidateIndex,
-    PerturbHDEvaluatorBinding,
-    PerturbHDSplitManifest,
-    PerturbHDTaskBinding,
-    PerturbHDTaskContract,
-    resolve_task,
-)
-from .prepare_drug_perturbation import (
-    STATE_TAHOE_REVISION,
-    TAHOE_METADATA_SOURCE,
-    DrugCandidate,
-    DrugPerturbationLabels,
-    DrugPerturbationTask,
-    StateDrugEvidence,
-    prepare_drug_perturbation_task,
-)
-from .prepare_gene_discovery import (
-    CONTROL,
-    DATASET_ID,
-    DEFAULT_STATE_MODEL_BINDING,
-    PERTURBHD_REVISION,
-    PHENOTYPE,
-    GeneDiscoveryInputs,
-    PreparedGeneDiscovery,
-    PreparedGeneDiscoveryInputs,
-    load_gene_discovery_evidence,
-    prepare_gene_discovery_inputs,
-    validate_gene_discovery_binding,
-    validate_gene_discovery_dataset,
-)
-from .task_package import (
-    TASK_PACKAGE_SCHEMA_VERSION,
-    CandidateKey,
-    StateCompatibilityReport,
-    TaskPackage,
-    check_state_compatibility,
-)
+import importlib
 
-__all__ = [
-    "CONTROL",
-    "CandidateKey",
-    "DATASET_ID",
-    "DEFAULT_STATE_MODEL_BINDING",
-    "DrugCandidate",
-    "DrugPerturbationLabels",
-    "DrugPerturbationTask",
-    "GeneDiscoveryInputs",
-    "PERTURBHD_REVISION",
-    "PHENOTYPE",
-    "PerturbHDCandidateIndex",
-    "PerturbHDEvaluatorBinding",
-    "PerturbHDSplitManifest",
-    "PerturbHDTaskBinding",
-    "PerturbHDTaskContract",
-    "PreparedGeneDiscovery",
-    "PreparedGeneDiscoveryInputs",
-    "SNAPSHOT_PROVIDER",
-    "SNAPSHOT_REVISION",
-    "STATE_TAHOE_REVISION",
-    "SnapshotRequest",
-    "StateDrugEvidence",
-    "StateCompatibilityReport",
-    "TASK_PACKAGE_SCHEMA_VERSION",
-    "TAHOE_METADATA_SOURCE",
-    "TaskPackage",
-    "build_snapshot",
-    "check_state_compatibility",
-    "load_gene_discovery_evidence",
-    "prepare_gene_discovery_inputs",
-    "validate_gene_discovery_binding",
-    "validate_gene_discovery_dataset",
-    "prepare_drug_perturbation_task",
-    "resolve_task",
-]
+try:
+    _owner = importlib.import_module("alphadiana.data_preprocess.bio")
+except ImportError as exc:
+    raise ImportError(
+        "This entry requires AlphaDiana; install alphaapollo[evaluation,data]."
+    ) from exc
+
+
+def __getattr__(name):
+    return getattr(_owner, name)
+
+
+__all__ = getattr(_owner, "__all__", [])

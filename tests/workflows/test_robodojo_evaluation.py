@@ -351,17 +351,17 @@ def test_task_stream_rejects_skipped_layouts_before_start(prepared, peers, rollo
 
 
 def test_diagnostic_resume_plan_keeps_nonzero_slots(prepared):
-    prepared.raw['execution']['scope'] = 'diagnostic'
-    prepared.raw['execution']['coverage']['rollouts'] = [1, 2]
-    command = prepared.raw['environment']['options']['backend']['options']['worker_command']
-    command.extend(['--resume-layout-cursor', '1'])
+    prepared.raw["execution"]["scope"] = "diagnostic"
+    prepared.raw["execution"]["coverage"]["rollouts"] = [1, 2]
+    command = prepared.raw["environment"]["options"]["backend"]["options"]["worker_command"]
+    command.extend(["--resume-layout-cursor", "1"])
     config = parse_run_config(prepared.raw)
-    plan = build_robotics_episode_plan(config, load_prepared_inputs(config), driver_identity='test')
+    plan = build_robotics_episode_plan(config, load_prepared_inputs(config), driver_identity="test")
     assert [episode.rollout_index for episode in plan] == [1, 2]
-    prepared.raw['execution']['coverage']['rollouts'] = [1, 3]
+    prepared.raw["execution"]["coverage"]["rollouts"] = [1, 3]
     config = parse_run_config(prepared.raw)
-    with pytest.raises(ValueError, match='contiguous layouts'):
-        build_robotics_episode_plan(config, load_prepared_inputs(config), driver_identity='test')
+    with pytest.raises(ValueError, match="contiguous layouts"):
+        build_robotics_episode_plan(config, load_prepared_inputs(config), driver_identity="test")
 
 
 def test_dead_task_worker_is_not_silently_recreated(prepared, peers):

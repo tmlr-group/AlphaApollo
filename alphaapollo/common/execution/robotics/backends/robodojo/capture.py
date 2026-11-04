@@ -16,13 +16,11 @@ def install_capture_reset(capture_type):
         if not self.tiled_cameras:
             original(self)
             self._apollo_capture_geometry = tuple(
-                tuple((c.prim_path, tuple(c._resolution)) for c in row)
-                for row in self.cameras
+                tuple((c.prim_path, tuple(c._resolution)) for c in row) for row in self.cameras
             )
             return
         geometry = tuple(
-            tuple((c.prim_path, tuple(c._resolution)) for c in row)
-            for row in self.cameras
+            tuple((c.prim_path, tuple(c._resolution)) for c in row) for row in self.cameras
         )
         if (
             geometry != getattr(self, "_apollo_capture_geometry", None)

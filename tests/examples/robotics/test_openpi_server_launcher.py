@@ -8,11 +8,15 @@ starts a websocket server.
 
 from __future__ import annotations
 
+import importlib.metadata
 import os
 import re
+import shutil
 import stat
 import subprocess
+import sys
 import venv
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -57,8 +61,8 @@ def _run_serve(*arguments: str, environment: dict[str, str] | None = None):
     )
 
 
-def _create_offline_venv(root: Path) -> Path:
-    venv.EnvBuilder(with_pip=False).create(root)
+def _create_offline_venv(root: Path, *, with_cli: bool = True) -> Path:
+    venv.EnvBuilder(with_pip=False, symlinks=True).create(root)
     python = root / "bin" / "python"
     purelib = subprocess.run(
         [
@@ -71,6 +75,13 @@ def _create_offline_venv(root: Path) -> Path:
         text=True,
         check=True,
     ).stdout.strip()
+    if with_cli:
+        distribution = importlib.metadata.distribution("alphacore-cli")
+        for entry in distribution.files or ():
+            if entry.parts[0] == "alphacore_cli" or entry.parts[0].startswith("alphacore_cli-"):
+                destination = Path(purelib) / entry
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(distribution.locate_file(entry), destination)
     return Path(purelib)
 
 
@@ -411,3 +422,123 @@ def test_serve_reports_missing_virtual_environment(tmp_path: Path) -> None:
         # A source-less checkout cannot reach the venv check, but it must still
         # fail locally and explain the absent pinned source without a download.
         assert "submodule" in combined_output or "openpi" in combined_output
+
+
+def _setup_with_existing_environment(tmp_path: Path, venv_root: Path, **extra):
+    fake_bin = tmp_path / "bin"
+    log = tmp_path / "uv-log"
+    _write_executable(
+        fake_bin / "uv",
+        '#!/usr/bin/env bash\nset -eu\nprintf "%s\\0" "$@" >> "$FAKE_UV_LOG"\n',
+    )
+    environment = _launcher_environment(
+        PATH=f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
+        ALPHAAPOLLO_OPENPI_VENV=str(venv_root),
+        FAKE_UV_LOG=str(log),
+        **{"ALPHAAPOLLO_CORE_CLI_WHEEL": "", **extra},
+    )
+    result = subprocess.run(
+        [str(SETUP_LAUNCHER)],
+        cwd=REPOSITORY_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result, log
+
+
+def test_setup_requires_the_cli_in_the_selected_environment(tmp_path: Path) -> None:
+    _require_openpi_source()
+    environment = tmp_path / "isolated"
+    _create_offline_venv(environment, with_cli=False)
+    result, log = _setup_with_existing_environment(tmp_path, environment)
+    assert result.returncode != 0
+    assert "set ALPHAAPOLLO_CORE_CLI_WHEEL" in result.stderr
+    assert log.read_bytes().split(b"\0") == [b"sync", b"--frozen", b"--no-dev", b""]
+
+
+@pytest.mark.parametrize(("name", "version"), [("unrelated", "0.1.0"), ("alphacore-cli", "9.0")])
+def test_setup_rejects_a_wrong_local_distribution_before_install(
+    tmp_path: Path,
+    name: str,
+    version: str,
+) -> None:
+    _require_openpi_source()
+    environment = tmp_path / "isolated"
+    _create_offline_venv(environment)
+    wheel = tmp_path / "invalid.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("candidate.dist-info/METADATA", f"Name: {name}\nVersion: {version}\n")
+    result, log = _setup_with_existing_environment(
+        tmp_path,
+        environment,
+        ALPHAAPOLLO_CORE_CLI_WHEEL=str(wheel),
+    )
+    assert result.returncode != 0
+    assert "Expected" in result.stderr
+    assert log.read_bytes().split(b"\0") == [b"sync", b"--frozen", b"--no-dev", b""]
+
+
+def test_setup_checks_the_installed_parser_contract(tmp_path: Path) -> None:
+    _require_openpi_source()
+    environment = tmp_path / "isolated"
+    site_packages = _create_offline_venv(environment)
+    (site_packages / "alphacore_cli/openpi_server.py").write_text(
+        "def parse_args(argv): return None\n",
+        encoding="utf-8",
+    )
+    result, _ = _setup_with_existing_environment(tmp_path, environment)
+    assert result.returncode != 0
+    assert "set ALPHAAPOLLO_CORE_CLI_WHEEL" in result.stderr
+
+
+def test_setup_accepts_a_preinstalled_compatible_parser(tmp_path: Path) -> None:
+    _require_openpi_source()
+    environment = tmp_path / "isolated"
+    _create_offline_venv(environment)
+    result, log = _setup_with_existing_environment(tmp_path, environment)
+    assert result.returncode == 0, result.stderr
+    assert log.read_bytes().split(b"\0") == [b"sync", b"--frozen", b"--no-dev", b""]
+
+
+def test_setup_installs_only_the_explicit_local_cli_wheel(tmp_path: Path) -> None:
+    _require_openpi_source()
+    environment = tmp_path / "isolated"
+    _create_offline_venv(environment)
+    distribution = importlib.metadata.distribution("alphacore-cli")
+    wheel = tmp_path / "alphacore_cli-0.1.0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for entry in distribution.files or ():
+            if entry.parts[0] == "alphacore_cli" or entry.parts[0].startswith("alphacore_cli-"):
+                archive.write(distribution.locate_file(entry), str(entry))
+    result, log = _setup_with_existing_environment(
+        tmp_path, environment, ALPHAAPOLLO_CORE_CLI_WHEEL=str(wheel)
+    )
+    assert result.returncode == 0, result.stderr
+    assert log.read_bytes().split(b"\0") == [
+        b"sync",
+        b"--frozen",
+        b"--no-dev",
+        b"pip",
+        b"install",
+        b"--python",
+        str(environment / "bin/python").encode(),
+        b"--no-deps",
+        b"--reinstall",
+        str(wheel).encode(),
+        b"",
+    ]
+
+
+def test_openpi_parser_bootstraps_installed_cli_without_site(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(SERVER_ENTRYPOINT), "--help"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--checkpoint-identity" in result.stdout

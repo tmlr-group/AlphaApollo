@@ -144,6 +144,15 @@ def test_owned_runner_revision_matches_packaged_code_bundle() -> None:
     assert _runner_revision() == SPLIT_RUNNER_REVISION
 
 
+def test_owned_runner_binds_executed_sdk_bytes(monkeypatch, tmp_path: Path) -> None:
+    from alphaapollo.data_preprocess import io as sdk
+
+    altered = tmp_path / "io.py"
+    altered.write_bytes(Path(sdk.__file__).read_bytes() + b"\n# changed SDK\n")
+    monkeypatch.setattr(sdk, "__file__", str(altered))
+    assert _runner_revision() != SPLIT_RUNNER_REVISION
+
+
 def test_owned_runner_keeps_unverified_sources_inconclusive(tmp_path: Path) -> None:
     registry = load_source_registry()
     source_report = PerturbHDSourceVerificationReport(
@@ -187,7 +196,7 @@ def test_owned_runner_keeps_unverified_sources_inconclusive(tmp_path: Path) -> N
 def test_owned_split_cli_has_no_provenance_override(tmp_path: Path) -> None:
     report = SimpleNamespace(status="passed", manifests=tuple(range(12)))
     with patch(
-        "alphaapollo.data_preprocess.bio.perturbhd.cli.generate_owned_split_manifests",
+        "alphadiana.data_preprocess.bio.command_api.generate_owned_split_manifests",
         return_value=report,
     ) as generate:
         exit_code = perturbhd_main(

@@ -13,14 +13,16 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
-from alphaapollo.data_preprocess.math.task import metadata_record
+from alphadiana.data_preprocess.math.task import metadata_record
+
 from alphaapollo.reasoning.verification.base import VerificationResult, Verifier
 from alphaapollo.reasoning.verification.math.ale_bench import CandidateSourceError
 
 
 class PreparedMathVerifier(Verifier):
     def __init__(self, benchmark, options):
-        from alphaapollo.data_preprocess.math.prepare import load_catalog
+        from alphadiana.data_preprocess.math.prepare import load_catalog
+
         from alphaapollo.reasoning.verification.math import ale_bench, algotune, horizon_math
 
         self._benchmark = benchmark

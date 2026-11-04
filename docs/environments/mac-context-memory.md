@@ -1,5 +1,16 @@
 # Bounded conversation context and explicit project notes
 
+> Current refactor setup: this guide retains earlier measurements and command
+> records. Use the approved private wheels and profiles in [INSTALL.md](../../INSTALL.md)
+> for the current version. The installer now requires `--alpha-wheelhouse
+> "$ALPHA_WHEELHOUSE"` (or explicit `--alpha-wheel` inputs). Frontend commands
+> target `"$ALPHA_CORE_GUI_SOURCE/frontend"`, where `ALPHA_CORE_GUI_SOURCE` is the
+> reviewed `AlphaCore/apps/gui` checkout; see [frontend ownership](../../frontend/README.md).
+> Every current `check_wheel.py` invocation requires `--core-wheel "$CORE_WHEEL"
+> --cli-wheel "$CLI_WHEEL"`; `--web` also requires `--gui-wheel "$GUI_WHEEL"`.
+> Historical command tables below are preserved as evidence, not current
+> installation instructions.
+
 Task 25 builds on `codex/mac-conversations` at `adc0cb145113d5e29e45843cad3ac7eaaa5a094e`.
 That predecessor is pushed but its Draft PR could not be created with the available
 GitHub credentials. This change targets that branch; retarget to main only after

@@ -1,5 +1,16 @@
 # Local recovery and explicit read continuation (bundle 3)
 
+> Current refactor setup: this guide retains earlier measurements and command
+> records. Use the approved private wheels and profiles in [INSTALL.md](../../INSTALL.md)
+> for the current version. The installer now requires `--alpha-wheelhouse
+> "$ALPHA_WHEELHOUSE"` (or explicit `--alpha-wheel` inputs). Frontend commands
+> target `"$ALPHA_CORE_GUI_SOURCE/frontend"`, where `ALPHA_CORE_GUI_SOURCE` is the
+> reviewed `AlphaCore/apps/gui` checkout; see [frontend ownership](../../frontend/README.md).
+> Every current `check_wheel.py` invocation requires `--core-wheel "$CORE_WHEEL"
+> --cli-wheel "$CLI_WHEEL"`; `--web` also requires `--gui-wheel "$GUI_WHEEL"`.
+> Historical command tables below are preserved as evidence, not current
+> installation instructions.
+
 This phase branches from `codex/mac-stop-permissions` at
 `27c4bd9e1264d3c8ce7f4d66bb3508b803b278d6`. That branch is pushed but its Draft PR
 was unavailable at handoff (GitHub connector access failed). The immediate

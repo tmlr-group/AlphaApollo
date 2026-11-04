@@ -74,6 +74,9 @@ def test_scoped_profile_requests_single_tool_without_changing_other_profiles(mod
     from dataclasses import replace
 
     backend, request, stream = run([chunk("done", finish="stop")], [])
+    from alphaapollo.common.generation import local
+
+    backend._profile_policy = local
     backend._local_profile = {"mode": mode} if mode else None
     captured = {}
 
@@ -109,6 +112,9 @@ def test_local_tool_only_response_is_usable_only_in_an_opted_in_tool_mode(mode):
         ],
         [],
     )
+    from alphaapollo.common.generation import local
+
+    backend._profile_policy = local
     backend._local_profile = {"mode": mode, "served_model": "test"}
     if mode is None:
         with pytest.raises(GenerationError, match="no usable text"):

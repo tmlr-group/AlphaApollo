@@ -1,5 +1,16 @@
 # Daily local workbench acceptance
 
+> Current refactor setup: this guide retains earlier measurements and command
+> records. Use the approved private wheels and profiles in [INSTALL.md](../../INSTALL.md)
+> for the current version. The installer now requires `--alpha-wheelhouse
+> "$ALPHA_WHEELHOUSE"` (or explicit `--alpha-wheel` inputs). Frontend commands
+> target `"$ALPHA_CORE_GUI_SOURCE/frontend"`, where `ALPHA_CORE_GUI_SOURCE` is the
+> reviewed `AlphaCore/apps/gui` checkout; see [frontend ownership](../../frontend/README.md).
+> Every current `check_wheel.py` invocation requires `--core-wheel "$CORE_WHEEL"
+> --cli-wheel "$CLI_WHEEL"`; `--web` also requires `--gui-wheel "$GUI_WHEEL"`.
+> Historical command tables below are preserved as evidence, not current
+> installation instructions.
+
 **Partial bundle:** supported streaming, Stop, recovery, conversations and bounded
 context paths pass. Task 24's search/read chain, filtered aggregate, approved
 edit/test and actual denial gates remain incomplete with this 0.5B model.

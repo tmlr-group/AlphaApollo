@@ -147,6 +147,24 @@ def test_wheel_origin_check_refuses_source_access():
         check_package.check_origins(None)
 
 
+def test_source_check_accepts_repeated_metadata_for_the_same_owner():
+    result = check_package.check_origins(ROOT)
+    assert Path(result["origins"]["alphaapollo"]).is_relative_to(ROOT)
+
+
+def test_source_check_rejects_a_second_distribution_owner(monkeypatch):
+    import pytest
+
+    original = check_package.metadata.packages_distributions()
+    monkeypatch.setattr(
+        check_package.metadata,
+        "packages_distributions",
+        lambda: {**original, "alphahebe": ["alphahebe", "alphaapollo"]},
+    )
+    with pytest.raises(RuntimeError, match="ambiguous distribution ownership"):
+        check_package.check_origins(ROOT)
+
+
 def test_local_recipe_is_small_and_uses_production_adapter():
     from alphaapollo.workflows import load_run_config
 

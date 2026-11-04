@@ -87,7 +87,7 @@ def validate_local_workflow(config, input_count=None):
             raise ConfigError(str(exc)) from exc
 
 
-def local_run_record(config):
+def local_run_record(config, *, execution_control=None):
     """Reuse the existing config digest; effective snapshot also shows concurrency."""
     raw = _jsonable(config)
     # Configuration identity covers the full recipe; inspectable settings do
@@ -112,13 +112,26 @@ def local_run_record(config):
         backend["local_profile"] = stable_profile(backend["local_profile"])
     origin = Path(alphaapollo.__file__).resolve()
 
+    def timeout(limit):
+        if execution_control is not None:
+            remaining = execution_control.remaining_seconds()
+            if remaining is not None:
+                return min(limit, remaining)
+        return limit
+
     def git(*args):
         try:
             result = subprocess.run(
-                ["git", "-C", str(origin.parent), *args], capture_output=True, text=True, timeout=5
+                ["git", "-C", str(origin.parent), *args],
+                capture_output=True,
+                text=True,
+                timeout=timeout(5),
             )
         except (OSError, subprocess.TimeoutExpired):
             return None
+        finally:
+            if execution_control is not None:
+                execution_control.check()
         return result.stdout.strip() if result.returncode == 0 else None
 
     top = git("rev-parse", "--show-toplevel")
@@ -133,10 +146,13 @@ def local_run_record(config):
     def sysctl(name):
         try:
             return subprocess.check_output(
-                ["sysctl", "-n", name], text=True, stderr=subprocess.DEVNULL, timeout=2
+                ["sysctl", "-n", name], text=True, stderr=subprocess.DEVNULL, timeout=timeout(2)
             ).strip()
         except (OSError, subprocess.SubprocessError):
             return None
+        finally:
+            if execution_control is not None:
+                execution_control.check()
 
     return {
         "config_digest": config_digest(config),
@@ -174,13 +190,13 @@ def persist_local_record(config, record, error=None):
 
 
 @contextmanager
-def local_run_evidence(config):
+def local_run_evidence(config, *, execution_control=None):
     if local_options(config) is None:
         yield
         return
     if config.output.directory.exists() and any(config.output.directory.iterdir()):
         raise ValueError("local output directory must be empty; preserve previous evidence")
-    record = local_run_record(config)
+    record = local_run_record(config, execution_control=execution_control)
     try:
         yield
     except Exception as exc:

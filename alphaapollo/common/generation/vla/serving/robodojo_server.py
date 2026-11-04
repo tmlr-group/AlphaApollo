@@ -4,7 +4,6 @@ Model loading, normalization, image conversion and the single warmup belong to
 RoboDojoPi05ModelServer. This wrapper adds checkpoint evidence and request IDs.
 """
 
-import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -54,19 +53,22 @@ class CountedPolicy:
         return result
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", required=True)
-    parser.add_argument("--identity-output", required=True, type=Path)
-    parser.add_argument("--host", default="127.0.0.1", choices=["127.0.0.1"])
-    parser.add_argument("--port", type=int, default=18830)
-    args = parser.parse_args()
-    if args.identity_output.exists():
+SERVING_API_VERSION = 1
+
+
+def serve(
+    *, checkpoint: str, identity_output: Path, host: str = "127.0.0.1", port: int = 18830
+) -> None:
+    """Serve one pinned policy with the original checkpoint and loopback restrictions."""
+    if host != "127.0.0.1":
+        raise ValueError("RoboDojo policy serving requires host 127.0.0.1")
+    identity_output = Path(identity_output)
+    if identity_output.exists():
         raise ValueError("Policy identity output already exists")
-    identity = checkpoint_identity(args.checkpoint)
+    identity = checkpoint_identity(checkpoint)
     model_type = harness.resolve("vla_eval.model_servers.robodojo_pi05", "RoboDojoPi05ModelServer")
-    model = model_type(checkpoint=args.checkpoint)
-    if identity != checkpoint_identity(args.checkpoint):
+    model = model_type(checkpoint=checkpoint)
+    if identity != checkpoint_identity(checkpoint):
         raise ValueError("Checkpoint changed during model loading")
     metadata = dict(
         identity,
@@ -76,12 +78,19 @@ def main():
         harness_revision=harness.REVISION,
         implementation="native_harness",
     )
-    args.identity_output.write_text(json.dumps(metadata, indent=2) + "\n")
+    identity_output.write_text(json.dumps(metadata, indent=2) + "\n")
     from openpi.serving.websocket_policy_server import WebsocketPolicyServer
 
     WebsocketPolicyServer(
-        CountedPolicy(model, metadata), host=args.host, port=args.port, metadata=metadata
+        CountedPolicy(model, metadata), host=host, port=port, metadata=metadata
     ).serve_forever()
+
+
+def main(argv=None):
+    """Forward the historical command to its independent Core presentation owner."""
+    from alphacore_cli.robodojo_server import main as command
+
+    return command(argv)
 
 
 if __name__ == "__main__":

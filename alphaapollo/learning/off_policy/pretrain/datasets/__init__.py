@@ -1,18 +1,14 @@
-"""Dataset-provider components for pretrain (registry + selection)."""
+"""Legacy package facade for the canonical Hebe provider."""
 
-from __future__ import annotations
+from importlib import import_module
 
-from alphaapollo.learning.off_policy.pretrain.base import BaseDatasetProvider, Registry
-
-DATASETS = Registry("dataset")
+_owner = import_module("alphahebe.integrations.megatron.datasets")
 
 
-def get_dataset_provider(name: str) -> BaseDatasetProvider:
-    """Resolve ``--dataset`` to a ``BaseDatasetProvider`` (name or ``custom:<mod>:<Cls>``)."""
-    return DATASETS.get_or_custom(name)
+def __getattr__(name):
+    if name == "ARCH_REGISTRY" and hasattr(_owner, "ARCHS"):
+        return _owner.ARCHS
+    return getattr(_owner, name)
 
 
-# Side-effect registration — MUST follow the DATASETS definition above.
-from alphaapollo.learning.off_policy.pretrain.datasets import gpt_mmap, mock  # noqa: E402,F401
-
-__all__ = ["DATASETS", "get_dataset_provider"]
+__all__ = getattr(_owner, "__all__", [])

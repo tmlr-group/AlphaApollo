@@ -6,6 +6,7 @@ model dependencies, network, or GPU. They do not validate an upstream policy.
 
 from __future__ import annotations
 
+import importlib.metadata
 import os
 import shutil
 import subprocess
@@ -236,6 +237,14 @@ def test_isolated_interpreter_checks_import_origin_before_gpu_or_policy_loading(
             timeout=10,
         ).stdout.strip()
     )
+    # Install the actual independent parser into the isolated runtime. The copied
+    # service folder intentionally has no Apollo bootstrap or source tree.
+    distribution = importlib.metadata.distribution("alphacore-cli")
+    for entry in distribution.files or ():
+        if entry.parts[0] == "alphacore_cli" or entry.parts[0].startswith("alphacore_cli-"):
+            destination = site_packages / entry
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(distribution.locate_file(entry), destination)
     if correct_import_origin:
         (site_packages / "pinned-openpi.pth").write_text(
             str(service.source / "src") + "\n", encoding="utf-8"

@@ -11,6 +11,21 @@ from pathlib import Path
 from threading import Lock, get_ident
 from typing import Any
 
+from alphahebe.control import (
+    ArtifactVersion,
+    ExecutionCost,
+    PromptCandidateProposal,
+    PromptPatch,
+    RolePromptTarget,
+    text_digest,
+)
+from alphahebe.methods.registry import OptimizerRegistry, builtin_optimizer_specs
+from alphahebe.search.prompt.runner import run_prompt_search
+from alphahebe.search.prompt.sampling import TaskSample, TaskSampler
+from alphahebe.search.prompt.scoring import PromptScorer
+from alphahebe.search.sampling import MessageLLM
+
+from alphaapollo.applications.optimization.adapters.workflow.deadline import trial_control
 from alphaapollo.applications.optimization.adapters.workflow.runtime import (
     _CANDIDATE_ID,
     WorkflowArtifactAdapter,
@@ -27,18 +42,6 @@ from alphaapollo.workflows.config import RunConfig
 from alphaapollo.workflows.records import WorkflowInput, WorkflowResult
 from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run_workflow
-from alphahebe.control import (
-    ArtifactVersion,
-    ExecutionCost,
-    PromptCandidateProposal,
-    PromptPatch,
-    RolePromptTarget,
-    text_digest,
-)
-from alphahebe.search.prompt.runner import run_prompt_search
-from alphahebe.search.prompt.sampling import TaskSample, TaskSampler
-from alphahebe.search.prompt.scoring import PromptScorer
-from alphahebe.search.sampling import MessageLLM
 
 
 class PromptArtifactAdapter:
@@ -101,12 +104,16 @@ class ConfiguredPromptSearchMethod:
         configured_seed = _configured_seed_text(self._config_path)
         if configured_seed != incumbent_text:
             raise ValueError("PromptSearch seed_text does not match the incumbent role prompt")
+        registry = OptimizerRegistry(builtin_optimizer_specs())
         result = run_prompt_search(
             self._config_path,
             task_llm=self._task_llm,
             reflection_llm=self._reflection_llm,
             score_fn=self._score_fn,
             run_identity=self._run_identity,
+            optimizer_resolver=lambda name: registry.resolve(
+                name, artifact_kind="prompt", media_type="text/plain"
+            ),
         )
         if result.get("seed_text") != incumbent_text:
             raise ValueError("PromptSearch seed_text does not match the incumbent role prompt")
@@ -213,6 +220,15 @@ class WorkflowPromptSampler:
         return self._score
 
     def sample(self, system_prompt: str, problem: str) -> TaskSample:
+        return self._sample(system_prompt, problem, timeout_s=None)
+
+    def sample_with_timeout(
+        self, system_prompt: str, problem: str, *, timeout_s: float
+    ) -> TaskSample:
+        """Use the remaining search budget for native generation and owned tools."""
+        return self._sample(system_prompt, problem, timeout_s=timeout_s)
+
+    def _sample(self, system_prompt: str, problem: str, *, timeout_s: float | None) -> TaskSample:
         try:
             workflow_input = self._inputs[problem]
         except KeyError as exc:
@@ -226,8 +242,15 @@ class WorkflowPromptSampler:
         trial_id = f"search-{trial_index:06d}-{prompt_digest}"
         config = self._materializer.materialize(system_prompt, trial_id)
         validate_composition_config(config)
+        control = trial_control(config, timeout_s)
         started = time.monotonic()
-        results = run_workflow(config, inputs=[workflow_input])
+        results = run_workflow(
+            config,
+            inputs=[workflow_input],
+            **({"execution_control": control} if control is not None else {}),
+        )
+        if control is not None:
+            control.check()
         wall_seconds = time.monotonic() - started
         if len(results) != 1:
             raise ValueError("one PromptSearch task must produce exactly one Workflow result")
@@ -239,6 +262,8 @@ class WorkflowPromptSampler:
             raise ValueError("PromptSearch Workflow trial produced no agent output")
 
         score, feedback = self._score_result(result)
+        if control is not None:
+            control.check()
         cost = _execution_cost(results, wall_seconds=wall_seconds)
         with self._score_lock:
             self._pending_scores[get_ident()] = (problem, agent.final_text, score, feedback)

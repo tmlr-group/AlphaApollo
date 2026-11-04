@@ -1,21 +1,14 @@
-"""Tokenizer components for pretrain (registry + selection)."""
+"""Legacy package facade for the canonical Hebe provider."""
 
-from __future__ import annotations
+from importlib import import_module
 
-from alphaapollo.learning.off_policy.pretrain.base import BaseTokenizer, Registry
-
-TOKENIZERS = Registry("tokenizer")
+_owner = import_module("alphahebe.integrations.megatron.tokenizers")
 
 
-def get_tokenizer(name: str) -> BaseTokenizer:
-    """Resolve ``--tokenizer`` to a ``BaseTokenizer`` (name or ``custom:<mod>:<Cls>``)."""
-    return TOKENIZERS.get_or_custom(name)
+def __getattr__(name):
+    if name == "ARCH_REGISTRY" and hasattr(_owner, "ARCHS"):
+        return _owner.ARCHS
+    return getattr(_owner, name)
 
 
-# Side-effect registration — MUST follow the TOKENIZERS definition above.
-from alphaapollo.learning.off_policy.pretrain.tokenizers import (  # noqa: E402,F401
-    hf_tokenizer,
-    null_tokenizer,
-)
-
-__all__ = ["TOKENIZERS", "get_tokenizer"]
+__all__ = getattr(_owner, "__all__", [])

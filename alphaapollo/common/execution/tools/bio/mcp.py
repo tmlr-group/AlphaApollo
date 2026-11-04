@@ -11,7 +11,6 @@ validation adapters in the MCP process and returns a BioScientificToolExecutor.
 
 from __future__ import annotations
 
-import argparse
 import importlib
 import json
 import sys
@@ -135,36 +134,47 @@ def load_bio_executor(factory: str, config: Path | str) -> BioScientificToolExec
     return executor
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+SERVING_API_VERSION = 1
+
+
+def serve_bio_mcp(
+    *,
+    factory: str,
+    config: Path | str,
+    tool_ids: Sequence[str] | None = None,
+    session_id: str | None = None,
+    timeout_s: float | None = None,
+    max_tool_calls: int | None = None,
+) -> None:
+    """Run one operator-configured stdio bridge and close its owned resources."""
     import anyio
     from mcp.server.stdio import stdio_server
 
-    parser = argparse.ArgumentParser(description="Serve Apollo-Bio tools over MCP stdio")
-    parser.add_argument("--factory", required=True)
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--tools", default=",".join(CORE_BIO_TOOL_IDS))
-    parser.add_argument("--session-id", default=None)
-    parser.add_argument("--timeout-s", type=float, default=None)
-    parser.add_argument("--max-tool-calls", type=int, default=None)
-    args = parser.parse_args(argv)
-    executor = load_bio_executor(args.factory, args.config)
-    selected = _tool_ids(tuple(part.strip() for part in args.tools.split(",") if part.strip()))
+    selected = _tool_ids(CORE_BIO_TOOL_IDS if tool_ids is None else tool_ids)
+    executor = load_bio_executor(factory, config)
     server, bridge = build_bio_mcp_server(
         executor,
         tool_ids=selected,
-        session_id=args.session_id,
-        timeout_s=args.timeout_s,
-        max_tool_calls=args.max_tool_calls,
+        session_id=session_id,
+        timeout_s=timeout_s,
+        max_tool_calls=max_tool_calls,
     )
 
-    async def serve() -> None:
+    async def run_stdio() -> None:
         async with stdio_server() as (read_stream, write_stream):
             await server.run(read_stream, write_stream, server.create_initialization_options())
 
     try:
-        anyio.run(serve)
+        anyio.run(run_stdio)
     finally:
         bridge.close()
+
+
+def main(argv=None):
+    """Forward the historical command to its independent Core presentation owner."""
+    from alphacore_cli.bio_mcp import main as command
+
+    return command(argv)
 
 
 def _factory_parts(value: str) -> tuple[str, str]:
@@ -198,5 +208,7 @@ __all__ = [
     "bio_external_bridge",
     "build_bio_mcp_server",
     "load_bio_executor",
+    "serve_bio_mcp",
+    "SERVING_API_VERSION",
     "main",
 ]

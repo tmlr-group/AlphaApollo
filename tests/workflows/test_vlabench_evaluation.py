@@ -65,6 +65,10 @@ def test_direct_cli_uses_live_instruction_and_harness_through_shared_evaluator(
     config_path, tmp_path, monkeypatch
 ):
     pytest.importorskip("vla_eval")
+    pytest.importorskip(
+        "openpi_client.image_tools",
+        reason="The native OpenPI client requires its supported NumPy<2 environment.",
+    )
     from alphaapollo.common.execution.robotics.backends.vlabench.protocol import Benchmark
 
     policies, environments, applied_seeds = [], [], []

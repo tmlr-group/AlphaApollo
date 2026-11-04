@@ -53,9 +53,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from string import Formatter
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from alphaapollo.common.grader.bio import BioGradingConfig
+if TYPE_CHECKING:
+    from alphadiana.scorer.bio import BioGradingConfig
+
 from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
 from alphaapollo.workflows.graph import (
     MAX_SEMANTIC_ROUTE_STATES,
@@ -660,8 +662,11 @@ class RunConfig:
             raise ConfigError("run.scoring must be a ScoringConfig")
         if self.memory is not None and not isinstance(self.memory, MemoryConfig):
             raise ConfigError("run.memory must be a MemoryConfig")
-        if self.grading is not None and not isinstance(self.grading, BioGradingConfig):
-            raise ConfigError("run.grading must be a BioGradingConfig")
+        if self.grading is not None:
+            from alphadiana.scorer.bio import BioGradingConfig
+
+            if not isinstance(self.grading, BioGradingConfig):
+                raise ConfigError("run.grading must be a BioGradingConfig")
         runtimes = _resource_mapping(self.runtimes, "runtimes")
         verifiers = _resource_mapping(self.verifiers, "verifiers")
         object.__setattr__(self, "runtimes", runtimes)
@@ -1147,6 +1152,8 @@ def _parse_grading(value: Any) -> BioGradingConfig | None:
     if value is None:
         return None
     try:
+        from alphadiana.scorer.bio import BioGradingConfig
+
         return BioGradingConfig.from_mapping(value)
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
@@ -1671,3 +1678,11 @@ def _parse_override_value(encoded: str) -> Any:
         return yaml.safe_load(encoded)
     except Exception as exc:
         raise ConfigError(f"could not parse override value {encoded!r}: {exc}") from exc
+
+
+def __getattr__(name: str) -> Any:
+    if name == "BioGradingConfig":
+        from alphadiana.scorer.bio import BioGradingConfig
+
+        return BioGradingConfig
+    raise AttributeError(name)

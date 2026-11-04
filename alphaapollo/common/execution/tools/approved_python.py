@@ -44,7 +44,7 @@ class ApprovedPythonExecutor(ReadOnlyWorkspaceExecutor):
             raise ValueError(
                 "Python source must contain 1–8192 UTF-8 bytes without NUL characters."
             )
-        command, env = sandbox.runtime(self.image)
+        command, env = sandbox.runtime(self.image, control=self.control)
         return {
             "context": asdict(context),
             "call_id": request.call_id,

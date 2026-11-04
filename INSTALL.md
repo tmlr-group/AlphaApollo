@@ -1,18 +1,33 @@
 # Installation
 
 The base package supports Python 3.10+ and installs on CPU. Its direct
-dependencies are Hydra, NumPy, OmegaConf, Pydantic v2, and PyYAML;
+dependencies are AlphaCore, Hydra, NumPy, OmegaConf, Pydantic v2, and PyYAML;
 [`pyproject.toml`](pyproject.toml) is the authority for version bounds.
 Installing the base package does not install Torch or a simulator.
 
+First select the immutable, jointly validated artifacts from the canonical
+[Core compatibility register](https://github.com/tmlr-group/AlphaCore/blob/main/docs/development/compatibility.md)
+and verify their recorded SHA256 values. Set `CORE_WHEEL`, `CLI_WHEEL`, `GUI_WHEEL`,
+`DIANA_WHEEL`, and `HEBE_WHEEL` to those absolute wheel paths as required by the
+chosen profile. Private Alpha packages must be provisioned from those approved
+artifacts or the exact source references in the register; do not rely on public
+package-index resolution for them. The explicit wheel installation below uses
+`--force-reinstall --no-deps` so a different same-version wheel cannot be retained;
+the subsequent editable installation resolves ordinary dependencies. The base
+profile needs only Core:
+
 ```bash
+python -m pip install --force-reinstall --no-deps "$CORE_WHEEL"
 python -m pip install -e .
 ```
 
-Install only the capability you are working on:
+Install the corresponding approved provider wheels before selecting a capability
+(`CLI_WHEEL` for `cli`; all five private providers for `test` or `dev`), then install
+only the capability you are working on:
 
 ```bash
 python -m pip install -e ".[api]"   # OpenAI-compatible API transport
+python -m pip install -e ".[cli]"   # Independent Core command application
 python -m pip install -e ".[test]"  # Shared test tools; domain extras remain separate
 python -m pip install -e ".[dev]"   # API + shared test tools + Ruff
 ```
@@ -26,9 +41,17 @@ full CPU, Learning, Robotics, or Bio installation below.
 ## CPU development and validation
 
 The optional [local Alpha workbench](docs/environments/alpha-workbench.md) uses
-`pip install '.[web]'` and packaged browser assets. End users need no Node build;
-frontend development dependencies and their lockfile live under `frontend/`.
-Base imports and the existing CLI do not start or require the workbench service.
+`pip install '.[web]'`, which installs the independent `alphacore-gui` application
+and packaged browser assets. End users need no Node build. Frontend development
+dependencies and their lockfile now live in `AlphaCore/apps/gui/frontend`;
+the [compatibility guide](frontend/README.md) preserves existing Mac driver calls.
+The canonical launcher is `alpha-workbench`; `python -m alphaapollo.workbench`
+forwards the same arguments. Dataset and optimization extras install the
+independent Diana and Hebe providers. Provision the approved private wheel set
+before installing these extras, as shown below.
+Base inference imports do not require the command or browser applications. Historical
+CLI entry points forward to `alphacore-cli`, installed by `.[cli]` or the development
+extras; commands do not start or require the workbench service.
 
 The CPU CI job targets Python **3.10 and 3.13**. Use a fresh environment
 for each version, then run the following commands from the repository root:
@@ -37,6 +60,7 @@ for each version, then run the following commands from the repository root:
 python -m venv .venv-dev
 source .venv-dev/bin/activate
 python -m pip install --upgrade pip
+python -m pip install --force-reinstall --no-deps "$CORE_WHEEL" "$CLI_WHEEL" "$GUI_WHEEL" "$DIANA_WHEEL" "$HEBE_WHEEL"
 python -m pip install -e ".[dev,bio]"
 git submodule update --init --depth 1 third_party/vla-evaluation-harness
 python -m pip install -e third_party/vla-evaluation-harness
@@ -49,7 +73,9 @@ python -m compileall -q alphaapollo requirements tests
 git diff --check
 ```
 
-The Bio extra supplies the matrix/data dependencies used by the CPU tests. The
+The `dev` and `test` extras pin TextGrad 0.1.8 because the CPU suite executes the
+actual improvement provider and durable selection loop. The Bio extra supplies
+the matrix/data dependencies used by the CPU tests. The
 pinned evaluation harness supplies RoboCasa adapter contracts without installing
 a simulator. Node.js 24 is also needed for browser and external-agent bridge tests.
 `.[dev]` alone is sufficient only for tests whose optional dependencies are
@@ -66,8 +92,9 @@ the corresponding optional dependencies.
 
 `installation.sh` currently verifies with unqualified `pytest -q`; its default
 `dev` extra does not satisfy that whole-suite command. For CPU development use
-the explicit setup above, or use `--extras dev,bio --skip-verify` to create the
-environment and then install the harness and run the listed checks.
+the explicit setup above, or pass `--alpha-wheelhouse "$ALPHA_WHEELHOUSE"`
+with `--extras dev,bio --skip-verify` to create the environment, then install
+the harness and run the listed checks.
 
 The workflow definition is [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 If Actions is disabled or unavailable, execute the checks selected by the
@@ -77,13 +104,31 @@ commands, results, and skipped/unavailable checks in one task, PR, or commit
 record. Missing necessary proof still blocks landing. A disabled workflow or
 an edited workflow file is not evidence of a successful CI run.
 
+## Isolated wheel validation
+
+Use explicit locally approved artifacts from the canonical compatibility manifest,
+checking each SHA256 before execution. The checker builds Apollo, installs its
+inference/interaction profile, runs an actual offline Workflow, and separately
+proves base API imports without CLI, GUI, OpenAI, Diana or Hebe:
+
+```bash
+python scripts/check_wheel.py \
+  --core-wheel "$CORE_WHEEL" --cli-wheel "$CLI_WHEEL"
+# Add --web --gui-wheel "$GUI_WHEEL" for installed workbench validation.
+```
+
+The optional `--live` mode also requires explicit model and server-manifest paths;
+see the Mac and workbench guides. An unexecuted or failed checker is not an
+installed-package acceptance result.
+
 ## Learning
 
 For CPU Learning checks, use the `torch-contract` installation and test commands
 in [the workflow](.github/workflows/ci.yml) in a separate Python 3.12 Linux
 environment. This selects all of `tests/learning` plus Generation bridge tests.
-Initialize verl's nested `recipe` submodule as well: the DPO parity tests import
-the pinned SPIN implementation. FastAPI/cachetools support the real trainer
+The current pinned verl no longer contains `recipe.spin`; DPO parity uses
+the retained official SPIN float64 loss/gradient vectors and their source
+revision/hash, rather than importing an absent nested recipe. FastAPI/cachetools support the real trainer
 imports, and Megatron Core/Triton support the pretraining registry imports;
 these are separate from the base and general CPU-development environment.
 These checks do not exercise GPU kernels, distributed training, or checkpoints.

@@ -104,8 +104,7 @@ if [[ ! "${image_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   echo "cannot resolve immutable digest for ${image_tag}" >&2
   exit 2
 fi
+# Use the same copied domain operation as the image build, without a host CLI dependency.
 "${podman[@]}" run --rm --network=none --user 65532 "${image_tag}" \
-  /opt/arc-state/bin/python /opt/alphaapollo-bio/state_image_identity.py \
-  --identity /opt/alphaapollo-bio/state-model-identity.json \
-  --mapping /opt/alphaapollo-bio/state-public-mapping.json >/dev/null
+  /opt/arc-state/bin/python -c 'import runpy; runpy.run_path("/opt/alphaapollo-bio/state_image_identity.py")["verify_state_image_identity"](identity_path="/opt/alphaapollo-bio/state-model-identity.json", mapping_path="/opt/alphaapollo-bio/state-public-mapping.json", model_dir="/models/state-model")' >/dev/null
 printf 'release=%s\nimage=%s\nreference=%s@%s\n' "${state_release}" "${image_tag}" "${image_tag%:*}" "${image_digest}"

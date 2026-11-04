@@ -13,53 +13,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""AlphaApollo PPO training entry point.
+"""Legacy launcher for the independent Core training command."""
 
-Hydra @main entry that invokes verl's run_ppo with an injected AlphaApolloTaskRunner.
-Heavy imports (ray, run_ppo, AlphaApolloTaskRunner) live INSIDE main_entry() to keep
-the module import-safe for --cfg job introspection and unit tests.
+from importlib import import_module
+from pathlib import Path
 
-Usage:
-    python -m alphaapollo.learning.on_policy.main_on_policy
-    python -m alphaapollo.learning.on_policy.main_on_policy --cfg job
-    AA_MODEL_PATH=x AA_TRAIN_FILES=/tmp/x.parquet AA_VAL_FILES=/tmp/y.parquet \\
-        python -m alphaapollo.learning.on_policy.main_on_policy --cfg job
-"""
-
-from __future__ import annotations
-
-import hydra
+from alphaapollo.learning._cli_compat import invoke_hydra
 
 
 def main_entry(config):
-    """Hydra entry point for AlphaApollo PPO training.
-
-    Wires run_ppo(config, task_runner_class=ray.remote(AlphaApolloTaskRunner)).
-    All heavy imports are inside this function so the module stays import-safe.
-
-    Args:
-        config: Hydra config loaded from the Learning-owned on-policy config package.
-    """
-    import ray
-    from verl.experimental.reward_loop import migrate_legacy_reward_impl
-    from verl.trainer.main_ppo import run_ppo
-    from verl.utils.device import auto_set_device
-
-    from alphaapollo.learning.on_policy.task_runner import AlphaApolloTaskRunner
-
-    # Mirrors verl's parent main(): device migration + reward-config migration must
-    # run before run_ppo (see third_party/verl/verl/trainer/main_ppo.py:46-47).
-    auto_set_device(config)
-    config = migrate_legacy_reward_impl(config)
-
-    runner_cls = ray.remote(num_cpus=1)(AlphaApolloTaskRunner)
-    run_ppo(config, task_runner_class=runner_cls)
+    return import_module("alphacore_cli.native_training").main_entry(config)
 
 
-@hydra.main(config_path="configs", config_name="ppo_trainer_sokoban", version_base=None)
-def main(config):
-    main_entry(config)
+def main(config=None):
+    if config is not None:
+        return main_entry(config)
+    command = import_module("alphacore_cli.native_training").main
+    return invoke_hydra(command, Path(__file__).parent)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -23,10 +23,12 @@ TESTS = [
     "tests/workflows/resources/test_composition_contract.py",
     "tests/workflows/core/test_config.py",
     "tests/workflows/test_run_end_to_end.py",
+    "tests/workflows/test_public_execution.py",
     "tests/workflows/test_main.py::test_injected_fake_run_preserves_order_persists_and_cleans_up",
 ]
 LINT_PATHS = [
     "alphaapollo/workbench",
+    "alphaapollo/execution.py",
     "tests/workbench",
     "scripts/doctor.py",
     "scripts/check_dev.py",

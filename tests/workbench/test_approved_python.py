@@ -46,7 +46,7 @@ def python_executor(tmp_path, monkeypatch):
     control = TaskControl(folder, time.monotonic() + 5)
     calls = []
     monkeypatch.setattr(
-        sandbox, "runtime", lambda image: (["docker", "--host", "unix:///fixture.sock"], {})
+        sandbox, "runtime", lambda image, **_: (["docker", "--host", "unix:///fixture.sock"], {})
     )
 
     def execute(code, image, command, env, cancellation, timeout, name):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
 from pathlib import Path
 
@@ -11,13 +12,15 @@ def test_application_advertises_only_complete_artifact_adapters() -> None:
     assert importlib.util.find_spec("alphaapollo.applications.optimization.adapters.tool") is None
 
 
-def test_alphahebe_and_alphaapollo_core_have_no_cross_imports() -> None:
-    for source in Path("alphahebe").rglob("*.py"):
-        assert "alphaapollo" not in source.read_text(encoding="utf-8"), source
-
-    application = Path("alphaapollo/applications/optimization")
-    for source in Path("alphaapollo").rglob("*.py"):
-        if source.is_relative_to(application):
-            continue
-        text = source.read_text(encoding="utf-8")
-        assert "from alphahebe" not in text and "import alphahebe" not in text, source
+def test_apollo_does_not_bundle_or_own_the_hebe_namespace() -> None:
+    root = Path(__file__).resolve().parents[3]
+    assert not (root / "alphahebe").exists()
+    spec = importlib.util.find_spec("alphahebe")
+    assert spec is not None and spec.origin is not None
+    assert not Path(spec.origin).resolve().is_relative_to(root)
+    owners = set(importlib.metadata.packages_distributions().get("alphahebe", ()))
+    assert owners == {"alphahebe"}
+    assert all(
+        not str(entry).startswith("alphahebe/")
+        for entry in importlib.metadata.files("alphaapollo") or ()
+    )

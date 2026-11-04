@@ -19,6 +19,8 @@ Usage: bash requirements/robotics-robocasa/install.sh --root PATH [options]
   --mirror PATH     Podman build-only Git mirrors under ROOT/builds/mirrors
   --assets PATH     Podman build-only RoboCasa asset cache
   --help            Show this help
+Set ALPHAAPOLLO_ROBOTICS_PROVIDER_MANIFEST to an approved Core/CLI/Diana wheel manifest.
+See docs/environments/robotics-harness.md for the schema and digest checks.
 A successful build records image provenance; it does not certify scene execution.
 Use containers.py exec to run the source verifier or a simulator command.
 EOF

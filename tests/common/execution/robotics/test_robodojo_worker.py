@@ -108,24 +108,24 @@ def active(worker, op, **args):
 
 
 def test_resume_starts_at_recorded_cursor_without_replaying_completed_layouts(worker, tmp_path):
-    case = worker.panel['cases'][2]
-    case_file = tmp_path / 'resume.json'
+    case = worker.panel["cases"][2]
+    case_file = tmp_path / "resume.json"
     case_file.write_text(json.dumps(dict(case=case, identity=case_identity(worker.panel, case))))
-    resumed = NativeWorker(worker.benchmark, worker.panel, case_file, tmp_path / 'resumed', 3)
-    reply = resumed.dispatch('reset', {'seed': 2})
-    assert reply['metadata']['layout_id'] == 3
-    assert [event for event in worker.test_events if event[0] == 'reset'] == [('reset', 3)]
-    assert resumed.metadata['policy_stream_restarted'] is True
+    resumed = NativeWorker(worker.benchmark, worker.panel, case_file, tmp_path / "resumed", 3)
+    reply = resumed.dispatch("reset", {"seed": 2})
+    assert reply["metadata"]["layout_id"] == 3
+    assert [event for event in worker.test_events if event[0] == "reset"] == [("reset", 3)]
+    assert resumed.metadata["policy_stream_restarted"] is True
 
 
-@pytest.mark.parametrize('cursor', [None, -1, 1, 4])
+@pytest.mark.parametrize("cursor", [None, -1, 1, 4])
 def test_resume_rejects_missing_or_out_of_reserve_cursor(worker, tmp_path, cursor):
-    case = worker.panel['cases'][2]
-    case_file = tmp_path / 'invalid-resume.json'
+    case = worker.panel["cases"][2]
+    case_file = tmp_path / "invalid-resume.json"
     case_file.write_text(json.dumps(dict(case=case, identity=case_identity(worker.panel, case))))
-    with pytest.raises(ValueError, match='layout zero|remaining native layout reserve'):
-        NativeWorker(worker.benchmark, worker.panel, case_file, tmp_path / 'invalid', cursor)
-    assert not (tmp_path / 'invalid').exists()
+    with pytest.raises(ValueError, match="layout zero|remaining native layout reserve"):
+        NativeWorker(worker.benchmark, worker.panel, case_file, tmp_path / "invalid", cursor)
+    assert not (tmp_path / "invalid").exists()
 
 
 def test_reset_delegates_skip_reward_registration_and_observation(worker):

@@ -6,6 +6,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import zipfile
 from argparse import Namespace
 from pathlib import Path
 
@@ -14,6 +15,27 @@ import pytest
 from alphaapollo.common.execution.robotics import containers as container
 
 IDENTITY = "sha256:" + "a" * 64
+
+
+@pytest.fixture(autouse=True)
+def approved_providers(tmp_path, monkeypatch):
+    components = {}
+    for component, name in container.PROVIDER_DISTRIBUTIONS.items():
+        wheel = tmp_path / f"{name.replace('-', '_')}-0.1.0-py3-none-any.whl"
+        with zipfile.ZipFile(wheel, "w") as archive:
+            archive.writestr(
+                f"{name.replace('-', '_')}-0.1.0.dist-info/METADATA",
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: 0.1.0\n",
+            )
+        components[component] = {
+            "wheel": str(wheel),
+            "revision": "b" * 40,
+            "sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+        }
+    manifest = tmp_path / "approved.json"
+    manifest.write_text(json.dumps({"components": components}))
+    monkeypatch.setenv(container.PROVIDER_MANIFEST_ENV, str(manifest))
+    return manifest
 
 
 def test_container_cli_bootstraps_without_installed_alphaapollo(tmp_path):
@@ -94,6 +116,10 @@ def inputs(tmp_path, monkeypatch):
     # Podman's runroot limit is host-wide, independent of pytest's long node names.
     monkeypatch.setattr(container, "root", lambda value: Path(value))
     monkeypatch.setattr(container, "inspect", lambda *args: IDENTITY)
+    providers, _ = container._provider_wheels()
+    monkeypatch.setattr(
+        container, "_image_provider_identity", lambda *args: container._provider_identity(providers)
+    )
     args = Namespace(
         command="exec",
         env="robocasa",
@@ -108,6 +134,9 @@ def inputs(tmp_path, monkeypatch):
         container.project() / "third_party/vla-evaluation-harness", "robocasa"
     )
     proof = {
+        "version": 2,
+        "providers": providers,
+        "providers_sha256": container._provider_identity(providers),
         "status": "BUILT",
         "environment": "robocasa",
         "engine": "podman",
@@ -207,6 +236,15 @@ def test_build_binds_resolved_base_id_and_records_uncertified_image(inputs, monk
     proof = json.loads((Path(args.root) / "robocasa.json").read_text())
     assert proof["base_image_id"] == proof["image_id"] == IDENTITY
     assert proof["runtime_verified"] is False
+    assert proof["version"] == 2
+    assert proof["providers_sha256"] == container._provider_identity(proof["providers"])
+    staged = Path(commands[0][-1]) / container.PROVIDER_DIRECTORY
+    for record in proof["providers"]:
+        assert (
+            hashlib.sha256((staged / record["filename"]).read_bytes()).hexdigest()
+            == record["sha256"]
+        )
+    assert json.loads((staged / "providers.json").read_text()) == proof["providers"]
     assert f"BASE_IMAGE={IDENTITY}" in commands[0]
     assert "BASE_IMAGE=explicit-base:tag" not in commands[0]
     if engine == "podman":
@@ -839,3 +877,121 @@ def test_host_network_is_explicit_for_loopback_model_services(inputs):
     command, _, _ = container.plan(args)
     assert command[command.index("--network") + 1] == "host"
     assert "-p" not in command
+
+
+def test_container_direct_file_reaches_own_validation_without_apollo_import(tmp_path):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            container.__file__,
+            "exec",
+            "--env",
+            "libero",
+            "--root",
+            str(tmp_path),
+            "--runtime",
+            "invalid-without-gpu",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "--runtime requires an explicit --gpu" in result.stderr
+    assert "ModuleNotFoundError" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "name,numpy",
+    [("libero", "1.26.4"), ("liberopro", "1.26.4"), ("vlabench", "1.25.0"), ("robocasa", "2.2.5")],
+)
+def test_render_installs_only_explicit_providers_with_existing_numpy(name, numpy):
+    providers, _ = container._provider_wheels()
+    recipe, _ = container.render(container.project() / "third_party/vla-evaluation-harness", name)
+    install = next(line for line in recipe.splitlines() if "sha256sum --check" in line)
+    for record in providers:
+        assert record["sha256"] in install
+        assert "--reinstall-package " + record["distribution"] in install
+        assert f"/opt/alphaapollo/provider-wheels/{record['filename']}" in install
+    assert f"numpy=={numpy}" in install
+    assert install.count("uv pip install") == 1
+    assert f'{container.PROVIDER_LABEL}="{container._provider_identity(providers)}"' in recipe
+    assert "rm -rf /workspace/.alpha-provider-wheels && git" in recipe
+
+
+@pytest.mark.parametrize("failure", ["absent", "missing", "digest", "metadata", "revision"])
+def test_provider_rejection_precedes_build_side_effects(
+    inputs, approved_providers, monkeypatch, failure
+):
+    args, proof = inputs
+    args.command = "build"
+    manifest = json.loads(approved_providers.read_text())
+    if failure == "absent":
+        monkeypatch.delenv(container.PROVIDER_MANIFEST_ENV)
+    elif failure == "missing":
+        del manifest["components"]["diana"]
+    elif failure == "digest":
+        Path(manifest["components"]["core"]["wheel"]).write_bytes(b"changed")
+    elif failure == "metadata":
+        manifest["components"]["core"] = manifest["components"]["diana"]
+    else:
+        manifest["components"]["core"]["revision"] = "main"
+    approved_providers.write_text(json.dumps(manifest))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("invalid providers must not invoke any subprocess")
+
+    monkeypatch.setattr(container.subprocess, "run", unexpected)
+    monkeypatch.setattr(container.subprocess, "check_output", unexpected)
+    with pytest.raises(ValueError):
+        container.build(args)
+    assert not (Path(args.root) / "builds").exists()
+    assert json.loads((Path(args.root) / "robocasa.json").read_text()) == proof
+
+
+def test_legacy_image_receipt_requires_provider_rebuild(inputs, monkeypatch):
+    args, proof = inputs
+    del proof["providers"]
+    (Path(args.root) / "robocasa.json").write_text(json.dumps(proof))
+    monkeypatch.setattr(container, "inspect", lambda *args: pytest.fail("must not inspect image"))
+    with pytest.raises(ValueError, match="approved provider wheels; rebuild"):
+        container.plan(args)
+
+
+def test_provider_receipt_and_image_label_must_agree(inputs, monkeypatch):
+    args, proof = inputs
+    monkeypatch.setattr(container, "_image_provider_identity", lambda *args: "f" * 64)
+    with pytest.raises(ValueError, match="image provider identity does not match"):
+        container.plan(args)
+    proof["providers"][0]["sha256"] = "c" * 64
+    (Path(args.root) / "robocasa.json").write_text(json.dumps(proof))
+    with pytest.raises(ValueError, match="receipt does not match"):
+        container.plan(args)
+
+
+def test_exec_uses_image_providers_without_original_host_wheels(
+    inputs, approved_providers, monkeypatch
+):
+    args, _ = inputs
+    for entry in json.loads(approved_providers.read_text())["components"].values():
+        Path(entry["wheel"]).unlink()
+    monkeypatch.delenv(container.PROVIDER_MANIFEST_ENV)
+    command, _, _ = container.plan(args)
+    assert IDENTITY in command
+
+
+def test_provider_bytes_changed_during_staging_never_reach_engine(inputs, monkeypatch):
+    args, _ = inputs
+    args.command = "build"
+    actual = container.shutil.copyfile
+
+    def corrupt(source, destination):
+        actual(source, destination)
+        Path(destination).write_bytes(b"modified after approval")
+
+    monkeypatch.setattr(container.shutil, "copyfile", corrupt)
+    monkeypatch.setattr(container, "engine", lambda *args: pytest.fail("must not invoke engine"))
+    with pytest.raises(ValueError, match="changed during staging"):
+        container.build(args)

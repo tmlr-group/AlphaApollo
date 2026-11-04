@@ -40,7 +40,7 @@ The execution entry point is `python -m alphaapollo.workflows.main`.
 ALE-Bench and HorizonMath have single-submission and iterative recipes;
 AlgoTune provides a single-submission recipe.
 Benchmark example folders contain YAML, documentation, and ignored official
-inputs. Reusable loaders are in `alphaapollo/data_preprocess/math/`;
+inputs. Reusable loaders are in `AlphaDiana-dev/alphadiana/data_preprocess/math/`;
 official verifiers are in `alphaapollo/reasoning/verification/math/`.
 
 All three results expose validity, benchmark success, raw metrics, a

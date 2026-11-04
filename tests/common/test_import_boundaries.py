@@ -3,13 +3,15 @@ from __future__ import annotations
 import ast
 import importlib
 import importlib.util
+import json
 import subprocess
 import sys
 from pathlib import Path
 
+from tests.common._hebe_compatibility import shape_matches
+
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE_ROOT = _PROJECT_ROOT / "alphaapollo"
-_ALPHAHEBE_ROOT = _PROJECT_ROOT / "alphahebe"
 _COMMON_ROOT = _PACKAGE_ROOT / "common"
 _DATA_PREPROCESS_ROOT = _PACKAGE_ROOT / "data_preprocess"
 _REASONING_ROOT = _PACKAGE_ROOT / "reasoning"
@@ -94,6 +96,12 @@ def _module_package(path: Path, package_root: Path) -> str:
 def _imports(path: Path, *, package_root: Path = _PACKAGE_ROOT) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     names: list[str] = []
+    function_aliases = {"__import__"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "importlib":
+            function_aliases.update(
+                alias.asname or alias.name for alias in node.names if alias.name == "import_module"
+            )
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.extend(alias.name for alias in node.names)
@@ -114,7 +122,7 @@ def _imports(path: Path, *, package_root: Path = _PACKAGE_ROOT) -> list[str]:
             function = node.func
             is_dynamic_import = (
                 isinstance(function, ast.Name)
-                and function.id == "__import__"
+                and function.id in function_aliases
                 or isinstance(function, ast.Attribute)
                 and function.attr == "import_module"
             )
@@ -199,36 +207,52 @@ def test_vla_generation_does_not_import_execution_tools() -> None:
     )
 
 
-def test_alphahebe_has_no_alphaapollo_imports() -> None:
-    assert (
-        _find_violations(
-            _ALPHAHEBE_ROOT,
-            {"alphaapollo"},
-            package_root=_ALPHAHEBE_ROOT,
-        )
-        == []
+def test_apollo_does_not_ship_the_alphahebe_namespace() -> None:
+    assert not (_PROJECT_ROOT / "alphahebe").exists()
+    import importlib.metadata
+
+    assert importlib.metadata.packages_distributions().get("alphahebe") == ["alphahebe"]
+
+
+def test_hebe_imports_are_composition_or_exact_reviewed_forwards() -> None:
+    manifest = json.loads((Path(__file__).parent / "fixtures/hebe_compatibility.json").read_text())
+    observed = set()
+    for source in _PACKAGE_ROOT.rglob("*.py"):
+        relative = source.relative_to(_PACKAGE_ROOT).as_posix()
+        imports = {
+            name
+            for name in _imports(source)
+            if name == "alphahebe" or name.startswith("alphahebe.")
+        }
+        if not imports or relative.startswith("applications/optimization/"):
+            continue
+        assert relative in manifest, (relative, imports)
+        targets = manifest[relative]
+        assert all(
+            any(name == target or name.startswith(target + ".") for target in targets)
+            for name in imports
+        ), (relative, imports)
+        assert shape_matches(relative, source.read_text(), targets), relative
+        observed.add(relative)
+    assert observed == set(manifest)
+    assert all(
+        path.startswith("learning/")
+        or path
+        in {
+            "data_preprocess/preference_dataset.py",
+            "data_preprocess/prepare_dpo_reference.py",
+        }
+        for path in manifest
     )
 
 
-def test_artifact_neutral_search_has_no_prompt_runtime_imports() -> None:
-    generic_modules = (_ALPHAHEBE_ROOT / "search").glob("*.py")
-    violations = [
-        f"{path.name}: {name}"
-        for path in generic_modules
-        for name in _imports(path, package_root=_ALPHAHEBE_ROOT)
-        if name == "alphahebe.search.prompt" or name.startswith("alphahebe.search.prompt.")
-    ]
-    assert violations == []
-
-
-def test_only_optimization_application_imports_alphahebe() -> None:
-    violations = _find_violations(_PACKAGE_ROOT, {"alphahebe"})
-    outside_application = [
-        violation
-        for violation in violations
-        if not violation.startswith("applications/optimization/")
-    ]
-    assert outside_application == []
+def test_reviewed_forward_rejects_added_imports_or_policy() -> None:
+    path = "learning/rollout_contract.py"
+    targets = ["alphahebe.integrations.apollo.rollout_contract"]
+    source = (_PACKAGE_ROOT / path).read_text()
+    assert shape_matches(path, source, targets)
+    assert not shape_matches(path, source + "\nimport alphahebe.control\n", targets)
+    assert not shape_matches(path, source + "\n_owner.execute()\n", targets)
 
 
 def test_alphahebe_imports_without_alphaapollo() -> None:
@@ -266,6 +290,8 @@ def test_boundary_parser_catches_alias_relative_and_dynamic_imports(
                 "from .. import evolving",
                 "from ..reasoning import obsolete_component",
                 "import importlib",
+                "from importlib import import_module as load",
+                'load("alphahebe.control")',
                 'importlib.import_module("alphaapollo.learning.adapters")',
                 'importlib.import_module(".adapters", package="alphaapollo.learning")',
                 '__import__("alphaapollo.evolving.memory")',
@@ -282,6 +308,7 @@ def test_boundary_parser_catches_alias_relative_and_dynamic_imports(
     assert "alphaapollo.reasoning.obsolete_component" in imports
     assert "alphaapollo.learning.adapters" in imports
     assert "alphaapollo.evolving.memory" in imports
+    assert "alphahebe.control" in imports
 
 
 def test_global_schema_package_is_removed() -> None:

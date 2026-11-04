@@ -181,11 +181,11 @@ An archive record includes at least the original branch, original head, author/o
 
 ### 9.1 Fixed identities and one shared record
 
-Consumers retain their actual dependency SHAs/pins. Maintain one shared compatibility record for the three repositories at Apollo's [docs/development/compatibility.md](docs/development/compatibility.md); Diana/Hebe link it from their dependency-change records. The team may formally designate another single location, but must not create three competing definitions of the latest compatible combination.
+Consumers retain their actual dependency SHAs/pins. Maintain one shared compatibility record for the four repositories at AlphaCore's `docs/development/compatibility.md`, reached through the pinned [Apollo redirect](docs/development/compatibility.md). Apollo, Diana and Hebe link that canonical record from their dependency-change records. Historical Apollo entries remain readable; do not create competing definitions of the latest compatible combination.
 
-Each entry records full Apollo/Diana/Hebe SHAs, actual submodule and dependency identities, image/build-artifact digests, validation date, commands and results, known limits, maintainer, and status (candidate/validated/invalidated). If a consumer uses nested submodules, identify the actual checkout loaded during execution; three top-level SHAs do not replace the nested pins.
+Each entry records full Core/Apollo/Diana/Hebe SHAs, actual submodule and dependency identities, image/build-artifact digests, validation date, commands and results, known limits, maintainer, and status (candidate/validated/invalidated). If a consumer uses nested submodules, identify the actual checkout loaded during execution; top-level SHAs do not replace the nested pins.
 
-When adding the record to Apollo, it need not name a future SHA containing that record. It identifies the code actually tested; the recording commit can come later, avoiding self-reference. Formal experiments use validated code combinations; results and records may be added in later commits.
+When adding the record to Core, it need not name a future SHA containing that record. It identifies the code actually tested; the recording commit can come later, avoiding self-reference. Formal experiments use validated code combinations; results and records may be added in later commits.
 
 ### 9.2 Migrate the provider first
 
@@ -195,7 +195,7 @@ When adding the record to Apollo, it need not name a future SHA containing that 
 4. Verify the complete combination and add a validated entry. Retain old combinations for reproduction and rollback.
 5. Remove old interfaces only after all supported consumers have migrated. Unpublished experimental modules do not need permanent compatibility layers without actual consumers.
 
-The three main branches cannot be updated atomically. Their individual latest revisions do not establish a verified combination. If a combination fails, restore the previous validated dependencies and configuration; data migrations require their applicable recovery procedure.
+The four main branches cannot be updated atomically. Their individual latest revisions do not establish a verified combination. If a combination fails, restore the previous validated dependencies and configuration; data migrations require their applicable recovery procedure.
 
 ### 9.3 Long-running experiments and evidence
 
@@ -213,7 +213,7 @@ SKILLS.md                              Usage scenarios and selection of the seve
 DEVELOPMENT.md                         The same version of this policy
 docs/development/validation.md        Local commands and validation scope
 docs/development/rollout.md           Adoption and old-branch handling
-docs/development/compatibility.md     Shared combination record in Apollo; linked by other repos
+docs/development/compatibility.md     Canonical record in Core; historical Apollo redirect
 .agents/skills/{0..6}-*/SKILL.md        Seven workflows selected by task
 .agents/skills/_shared/*.md             Shared references loaded as needed
 ```

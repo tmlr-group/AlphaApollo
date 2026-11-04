@@ -67,7 +67,7 @@ def _write_reference_metadata(
     parquet,
     tokenizer,
     *,
-    reference_model_revision=None,
+    reference_model_revision="a" * 40,
     max_length=128,
     apply_chat_template_kwargs=None,
 ):
@@ -111,6 +111,14 @@ def test_tokenizer_fingerprint_ignores_load_path_but_tracks_semantics():
     assert tokenizer_fingerprint(relocated) == tokenizer_fingerprint(tokenizer)
     assert tokenizer_fingerprint(changed_template) != tokenizer_fingerprint(tokenizer)
     assert tokenizer_fingerprint(changed_vocab) != tokenizer_fingerprint(tokenizer)
+
+
+@pytest.mark.parametrize("revision", [None, "main", "rev-a"])
+def test_mutable_remote_reference_identity_is_rejected(tmp_path, revision):
+    parquet = tmp_path / "preferences.parquet"
+    _write_preferences(parquet)
+    with pytest.raises(ValueError, match="immutable 40-hex commit"):
+        _write_reference_metadata(parquet, FakeChatTokenizer(), reference_model_revision=revision)
 
 
 def test_preference_dataset_and_collator_preserve_adjacent_pairs(tmp_path):
@@ -168,6 +176,7 @@ def test_reference_metadata_mismatch_fails_loud(tmp_path):
                 "require_reference_logps": True,
                 "validate_reference_metadata": True,
                 "reference_model_path": "fake-model",
+                "reference_model_revision": "a" * 40,
             },
         )
 
@@ -176,7 +185,7 @@ def test_matching_reference_metadata_is_accepted(tmp_path):
     parquet = tmp_path / "preferences.parquet"
     _write_preferences(parquet)
     tokenizer = FakeChatTokenizer()
-    _write_reference_metadata(parquet, tokenizer, reference_model_revision="rev-a")
+    _write_reference_metadata(parquet, tokenizer, reference_model_revision="a" * 40)
 
     dataset = PairedPreferenceDataset(
         parquet_files=str(parquet),
@@ -188,7 +197,7 @@ def test_matching_reference_metadata_is_accepted(tmp_path):
             "require_reference_logps": True,
             "validate_reference_metadata": True,
             "reference_model_path": "fake-model",
-            "reference_model_revision": "rev-a",
+            "reference_model_revision": "a" * 40,
         },
     )
 
@@ -216,6 +225,7 @@ def test_stale_reference_metadata_schema_is_rejected(tmp_path):
                 "require_reference_logps": True,
                 "validate_reference_metadata": True,
                 "reference_model_path": "fake-model",
+                "reference_model_revision": "a" * 40,
             },
         )
 
@@ -251,6 +261,7 @@ def test_reference_metadata_rejects_changed_cache_content(
                 "require_reference_logps": True,
                 "validate_reference_metadata": True,
                 "reference_model_path": "fake-model",
+                "reference_model_revision": "a" * 40,
             },
         )
 
@@ -258,7 +269,7 @@ def test_reference_metadata_rejects_changed_cache_content(
 @pytest.mark.parametrize(
     ("config_override", "error_key"),
     [
-        ({"reference_model_revision": "rev-b"}, "reference_model_revision"),
+        ({"reference_model_revision": "b" * 40}, "reference_model_revision"),
         ({"apply_chat_template_kwargs": {"enable_thinking": False}}, "apply_chat_template_kwargs"),
     ],
 )
@@ -270,7 +281,7 @@ def test_reference_metadata_rejects_changed_preprocessing_contract(
     parquet = tmp_path / "preferences.parquet"
     _write_preferences(parquet)
     tokenizer = FakeChatTokenizer()
-    _write_reference_metadata(parquet, tokenizer, reference_model_revision="rev-a")
+    _write_reference_metadata(parquet, tokenizer, reference_model_revision="a" * 40)
     config = {
         "pad_mode": "no_padding",
         "max_length": 128,
@@ -278,7 +289,7 @@ def test_reference_metadata_rejects_changed_preprocessing_contract(
         "require_reference_logps": True,
         "validate_reference_metadata": True,
         "reference_model_path": "fake-model",
-        "reference_model_revision": "rev-a",
+        "reference_model_revision": "a" * 40,
     }
     config.update(config_override)
 

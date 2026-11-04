@@ -10,16 +10,20 @@ It does not start a policy server or change controller/tool semantics.
 
 from __future__ import annotations
 
-import argparse
 import hashlib
+import io
 import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
 import uuid
+import zipfile
+from dataclasses import dataclass
+from email.parser import BytesParser
 from pathlib import Path
 
 VERSIONS = json.loads(Path(__file__).with_name("versions.json").read_text(encoding="utf-8"))
@@ -85,6 +89,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 source = Path(sys.argv[1])
@@ -148,6 +153,7 @@ import hashlib
 import json
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 source = Path(sys.argv[1])
@@ -282,6 +288,137 @@ def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+PROVIDER_MANIFEST_ENV = "ALPHAAPOLLO_ROBOTICS_PROVIDER_MANIFEST"
+PROVIDER_LABEL = "org.alphaapollo.providers.sha256"
+PROVIDER_DIRECTORY = ".alpha-provider-wheels"
+PROVIDER_DISTRIBUTIONS = {"core": "alphacore", "cli": "alphacore-cli", "diana": "alphadiana"}
+
+
+def _validate_provider_records(records: object) -> list[dict[str, str]]:
+    if not isinstance(records, list) or len(records) != len(PROVIDER_DISTRIBUTIONS):
+        raise ValueError(
+            "container receipt has no approved provider wheels; rebuild with "
+            + PROVIDER_MANIFEST_ENV
+        )
+    for record, (component, distribution) in zip(
+        records, PROVIDER_DISTRIBUTIONS.items(), strict=True
+    ):
+        if (
+            not isinstance(record, dict)
+            or record.get("component") != component
+            or record.get("distribution") != distribution
+            or not re.fullmatch(r"[0-9a-f]{64}", str(record.get("sha256", "")))
+            or not re.fullmatch(r"[0-9a-f]{40}", str(record.get("revision", "")))
+            or not re.fullmatch(r"[A-Za-z0-9_.!+-]+", str(record.get("version", "")))
+            or record.get("filename")
+            != (
+                distribution.replace("-", "_")
+                + "-"
+                + str(record.get("version"))
+                + "-py3-none-any.whl"
+            )
+        ):
+            raise ValueError("container provider receipt is invalid; rebuild from approved wheels")
+    return records
+
+
+def _provider_wheels() -> tuple[list[dict[str, str]], list[Path]]:
+    """Read caller-approved artifacts; never resolve an Alpha distribution by name."""
+    value = os.environ.get(PROVIDER_MANIFEST_ENV)
+    if not value:
+        raise ValueError(f"set {PROVIDER_MANIFEST_ENV} to an approved wheel manifest before build")
+    manifest_path = Path(value).expanduser().resolve()
+    manifest = json.loads(manifest_path.read_text())
+    components = manifest.get("components") if isinstance(manifest, dict) else None
+    if not isinstance(components, dict):
+        raise ValueError("provider manifest requires a components mapping")
+    records, paths = [], []
+    for component, distribution in PROVIDER_DISTRIBUTIONS.items():
+        entry = components.get(component)
+        if not isinstance(entry, dict) or not isinstance(entry.get("wheel"), str):
+            raise ValueError(f"provider manifest requires the approved {component} wheel")
+        path = Path(entry["wheel"]).expanduser()
+        if not path.is_absolute():
+            path = manifest_path.parent / path
+        path = path.resolve()
+        content = path.read_bytes()
+        if hashlib.sha256(content).hexdigest() != entry.get("sha256"):
+            raise ValueError(f"approved {component} wheel SHA256 mismatch: {path}")
+        try:
+            with zipfile.ZipFile(io.BytesIO(content)) as archive:
+                metadata_paths = [
+                    name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
+                ]
+                if len(metadata_paths) != 1:
+                    raise ValueError(f"{component} wheel must contain one METADATA file")
+                metadata = BytesParser().parsebytes(archive.read(metadata_paths[0]))
+        except zipfile.BadZipFile as exc:
+            raise ValueError(f"invalid {component} wheel: {path}") from exc
+        name = re.sub(r"[-_.]+", "-", metadata.get("Name", "")).lower()
+        if name != distribution:
+            raise ValueError(f"{component} wheel declares {name!r}, expected {distribution!r}")
+        records.append(
+            {
+                "component": component,
+                "distribution": distribution,
+                "version": metadata.get("Version", ""),
+                "revision": entry.get("revision"),
+                "sha256": entry["sha256"],
+                "filename": path.name,
+            }
+        )
+        paths.append(path)
+    return _validate_provider_records(records), paths
+
+
+def _provider_identity(records: list[dict[str, str]]) -> str:
+    return digest(json.dumps(records, sort_keys=True, separators=(",", ":")))
+
+
+def _provider_recipe(records: list[dict[str, str]], environment: str) -> str:
+    _validate_provider_records(records)
+    wheels = [f"/opt/alphaapollo/provider-wheels/{record['filename']}" for record in records]
+    # Resolve ordinary dependencies together with the exact local Alpha artifacts.
+    # Retain the simulator's existing NumPy ABI rather than upgrading it for datasets.
+    numpy = {"libero": "1.26.4", "liberopro": "1.26.4", "vlabench": "1.25.0", "robocasa": "2.2.5"}[
+        environment
+    ]
+    requirements = [
+        wheels[0] + "[robotics,robotics-media]",
+        wheels[1],
+        wheels[2] + "[robotics]",
+        "numpy==" + numpy,
+    ]
+    reinstall = " ".join("--reinstall-package " + name for name in PROVIDER_DISTRIBUTIONS.values())
+    checks = " && ".join(
+        "printf '%s\\n' " + shlex.quote(record["sha256"] + "  " + wheel) + " | sha256sum --check -"
+        for record, wheel in zip(records, wheels, strict=True)
+    )
+    return (
+        "# Approved provider records: " + json.dumps(records, sort_keys=True) + "\n"
+        f"COPY {PROVIDER_DIRECTORY}/ /opt/alphaapollo/provider-wheels/\n"
+        f"RUN {checks} && uv pip install --no-cache-dir {reinstall} "
+        + " ".join(shlex.quote(value) for value in requirements)
+        + "\n"
+        + f'LABEL {PROVIDER_LABEL}="{_provider_identity(records)}"\n'
+    )
+
+
+def _image_provider_identity(command: list[str], image: str, env: dict[str, str]) -> str:
+    return subprocess.check_output(
+        [
+            *command,
+            "image",
+            "inspect",
+            "--format",
+            '{{ index .Config.Labels "' + PROVIDER_LABEL + '" }}',
+            image,
+        ],
+        text=True,
+        env=env,
+    ).strip()
+
+
 def check(checkout: Path) -> None:
     """Reject wrong, dirty, or incomplete upstream source before side effects."""
     actual = subprocess.check_output(
@@ -300,8 +437,13 @@ def replace(text: str, old: str, new: str, *, count: int = 1) -> str:
     return text.replace(old, new)
 
 
-def render(checkout: Path, environment: str) -> tuple[str, list[str]]:
+def render(
+    checkout: Path, environment: str, providers: list[dict[str, str]] | None = None
+) -> tuple[str, list[str]]:
     """Derive a recipe from upstream; exact edits fail closed when it changes."""
+    if providers is None:
+        providers, _ = _provider_wheels()
+    provider_recipe = _provider_recipe(providers, environment)
     spec = CATALOG[environment]
     source = (checkout / f"docker/Dockerfile.{spec['recipe']}").read_text()
     recipe, changes = source, []
@@ -417,22 +559,22 @@ def render(checkout: Path, environment: str) -> tuple[str, list[str]]:
     recipe += (
         "\n# Thin AlphaApollo compatibility layer; upstream owns simulator dependencies.\n"
         "COPY . /workspace/\n"
-        "RUN git -C /workspace restore .dockerignore && "
+        f"RUN rm -rf /workspace/{PROVIDER_DIRECTORY} && "
+        "git -C /workspace restore .dockerignore && "
         'test -z "$(git -C /workspace status --porcelain --untracked-files=normal)"\n'
         'RUN uv pip install --no-cache-dir "pydantic>=2.7,<3" '
         '"hydra-core>=1.3,<2" "omegaconf>=2.3,<3" "pyyaml>=6,<7" "pillow>=10,<12" '
         '"openai>=1.23.6,<3"\n'
         'RUN uv pip install --no-cache-dir "pyarrow>=15,<26"\n'
         + openpi_client
+        + provider_recipe
         + f"RUN mkdir -p {SOURCES} && {links}\n"
         f"ENV ALPHAAPOLLO_ROBOTICS_SOURCES={SOURCES} PYTHONPATH=/opt/alphaapollo "
         "PYTHONDONTWRITEBYTECODE=1\n"
         f"ENV LD_LIBRARY_PATH=/opt/conda/envs/{spec['conda']}/lib:${{LD_LIBRARY_PATH}}\n"
         f'ENTRYPOINT ["/opt/conda/envs/{spec["conda"]}/bin/python"]\n'
     )
-    changes.append(
-        "Add only AlphaApollo runtime dependencies, source aliases and Python entrypoint"
-    )
+    changes.append("Add approved Core/CLI/Diana wheels, runtime dependencies and source aliases")
     changes.append("Prefer the conda runtime libraries while preserving base library paths")
     return recipe, changes
 
@@ -486,7 +628,7 @@ def environment(directory: Path) -> dict[str, str]:
     return values
 
 
-def write(path: Path, value: dict) -> None:
+def write(path: Path, value: dict | list) -> None:
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(value, indent=2) + "\n")
     temporary.replace(path)
@@ -622,7 +764,7 @@ def gitconfig(
     return path
 
 
-def build(args: argparse.Namespace) -> None:
+def build(args: ContainerInvocation) -> None:
     directory = root(args.root)
     mirror = getattr(args, "mirror", None)
     if mirror and args.engine != "podman":
@@ -632,11 +774,12 @@ def build(args: argparse.Namespace) -> None:
         raise ValueError("--assets is supported only by RoboCasa/LIBERO-Pro Podman builds")
     if args.env == "liberopro" and cache is None:
         raise ValueError("LIBERO-Pro builds require --assets with a prepared pinned snapshot")
+    providers, provider_paths = _provider_wheels()
     asset_record = assets(cache, args.env) if cache is not None else None
     mirror_path, mirror_records = mirrors(mirror, directory, args.env) if mirror else (None, [])
     checkout = project() / "third_party/vla-evaluation-harness"
     check(checkout)
-    recipe, changes = render(checkout, args.env)
+    recipe, changes = render(checkout, args.env, providers)
     env = environment(directory)
     receipt = directory / f"{args.env}.json"
     receipt.unlink(missing_ok=True)
@@ -654,6 +797,14 @@ def build(args: argparse.Namespace) -> None:
     # The upstream whitelist excludes Git. Copy the actual checkout once; the
     # final image restores this one local context edit before source validation.
     (context / ".dockerignore").write_text("")
+    provider_directory = context / PROVIDER_DIRECTORY
+    provider_directory.mkdir()
+    for record, path in zip(providers, provider_paths, strict=True):
+        target = provider_directory / record["filename"]
+        shutil.copyfile(path, target)
+        if hashlib.sha256(target.read_bytes()).hexdigest() != record["sha256"]:
+            raise ValueError(f"approved provider wheel changed during staging: {path}")
+    write(provider_directory / "providers.json", providers)
     dockerfile = staging / "Dockerfile"
     dockerfile.write_text(recipe)
     command = engine(args.engine, directory)
@@ -696,10 +847,14 @@ def build(args: argparse.Namespace) -> None:
     invocation.append(str(context))
     subprocess.run(invocation, check=True, env=env)
     identity = inspect(command, tag, env)
+    if _image_provider_identity(command, identity, env) != _provider_identity(providers):
+        raise ValueError("built image does not declare the approved provider identity")
     write(
         receipt,
         {
-            "version": 1,
+            "version": 2,
+            "providers": providers,
+            "providers_sha256": _provider_identity(providers),
             "status": "BUILT",
             "environment": args.env,
             "engine": args.engine,
@@ -721,7 +876,7 @@ def build(args: argparse.Namespace) -> None:
     print(json.dumps({"receipt": str(receipt), "image_id": identity, "runtime_verified": False}))
 
 
-def plan(args: argparse.Namespace) -> tuple[list[str], dict[str, str], str]:
+def plan(args: ContainerInvocation) -> tuple[list[str], dict[str, str], str]:
     directory = root(args.root)
     spec = CATALOG[args.env]
     if args.gpu is not None and not re.fullmatch(r"[0-9]+", str(args.gpu)):
@@ -732,9 +887,12 @@ def plan(args: argparse.Namespace) -> tuple[list[str], dict[str, str], str]:
         raise ValueError("exec requires a command after --")
     check(project() / "third_party/vla-evaluation-harness")
     receipt = json.loads((directory / f"{args.env}.json").read_text())
-    recipe, _ = render(project() / "third_party/vla-evaluation-harness", args.env)
+    providers = _validate_provider_records(receipt.get("providers"))
+    recipe, _ = render(project() / "third_party/vla-evaluation-harness", args.env, providers)
     if (
-        receipt.get("status") != "BUILT"
+        receipt.get("version") != 2
+        or receipt.get("providers_sha256") != _provider_identity(providers)
+        or receipt.get("status") != "BUILT"
         or receipt.get("environment") != args.env
         or receipt.get("engine") != args.engine
         or receipt.get("harness_revision") != REVISION
@@ -750,6 +908,8 @@ def plan(args: argparse.Namespace) -> tuple[list[str], dict[str, str], str]:
         or inspect(base, identity, env) != identity
     ):
         raise ValueError("recorded immutable image is unavailable")
+    if _image_provider_identity(base, identity, env) != receipt["providers_sha256"]:
+        raise ValueError("image provider identity does not match its receipt; rebuild")
     package = project() / "alphaapollo"
     if not (package / "__init__.py").is_file():
         raise ValueError("AlphaApollo package source is incomplete")
@@ -832,7 +992,7 @@ def plan(args: argparse.Namespace) -> tuple[list[str], dict[str, str], str]:
     return command, env, name
 
 
-def run(args: argparse.Namespace) -> int:
+def run(args: ContainerInvocation) -> int:
     command, env, name = plan(args)
     base = engine(args.engine, root(args.root))
     child = subprocess.Popen(command, env=env)
@@ -866,43 +1026,72 @@ def run(args: argparse.Namespace) -> int:
                 signal.signal(sig, handler)
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("build", "exec"))
-    parser.add_argument("--env", choices=tuple(CATALOG), required=True)
-    parser.add_argument("--engine", choices=("podman", "docker"), default="podman")
-    parser.add_argument("--root", required=True)
-    parser.add_argument("--gpu")
-    parser.add_argument("--network", choices=("host",), help="Reach host-loopback model services")
-    parser.add_argument("--runtime", help="Explicit OCI runtime for legacy Podman GPU integration")
-    parser.add_argument("--base-image", help="Explicit harness base image for builds")
-    parser.add_argument(
-        "--mirror", help="Podman build-only bare Git mirrors under ROOT/builds/mirrors"
-    )
-    parser.add_argument("--assets", help="RoboCasa/LIBERO-Pro Podman build-only asset snapshot")
-    values = list(sys.argv[1:] if argv is None else argv)
-    separator = values.index("--") if "--" in values else len(values)
-    args = parser.parse_args(values[:separator])
-    args.remainder = values[separator + 1 :]
+SERVING_API_VERSION = 1
+
+
+@dataclass(frozen=True)
+class ContainerInvocation:
+    """Explicit input to the existing environment image and container operations."""
+
+    command: str
+    env: str
+    root: str
+    engine: str = "podman"
+    gpu: str | None = None
+    network: str | None = None
+    runtime: str | None = None
+    base_image: str | None = None
+    mirror: str | None = None
+    assets: str | None = None
+    remainder: tuple[str, ...] = ()
+
+
+def environment_names() -> tuple[str, ...]:
+    """Return the application-owned environment catalog names."""
+    return tuple(CATALOG)
+
+
+def validate_invocation(request: ContainerInvocation) -> None:
+    """Reject unsupported combinations before acquiring container resources."""
+    if request.command not in {"build", "exec"}:
+        raise ValueError("command must be build or exec")
+    if request.env not in CATALOG:
+        raise ValueError(f"unknown robotics environment: {request.env}")
+    if request.engine not in {"podman", "docker"}:
+        raise ValueError("engine must be podman or docker")
+    if request.network not in {None, "host"}:
+        raise ValueError("network must be host or None")
     allowed = {
         "build": {"base_image", "mirror", "assets"},
         "exec": {"gpu", "runtime", "network"},
-    }[args.command]
+    }[request.command]
     for field in {"gpu", "runtime", "network", "base_image", "mirror", "assets"} - allowed:
-        if getattr(args, field) is not None:
-            parser.error(f"{args.command} does not accept --{field.replace('_', '-')}")
-    if args.runtime is not None and args.gpu is None:
-        parser.error("--runtime requires an explicit --gpu")
-    if args.command != "exec" and args.remainder:
-        parser.error("only exec accepts a command after --")
-    try:
-        if args.command == "build":
-            build(args)
-            return 0
-        return run(args)
-    except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        print(f"containers: {exc}", file=sys.stderr)
-        return 1
+        if getattr(request, field) is not None:
+            raise ValueError(f"{request.command} does not accept --{field.replace('_', '-')}")
+    if request.runtime is not None and request.gpu is None:
+        raise ValueError("--runtime requires an explicit --gpu")
+    if request.command != "exec" and request.remainder:
+        raise ValueError("only exec accepts a command after --")
+
+
+def execute_invocation(request: ContainerInvocation) -> int:
+    """Execute the validated existing operation; preserve failures for presentation."""
+    validate_invocation(request)
+    if request.command == "build":
+        build(request)
+        return 0
+    return run(request)
+
+
+def main(argv=None):
+    """Forward the historical command to its independent Core presentation owner."""
+    import runpy
+
+    bootstrap_path = Path(__file__).resolve().parents[3] / "_installed_bootstrap.py"
+    runpy.run_path(str(bootstrap_path))["installed_package"]("alphacore_cli")
+    from alphacore_cli.robotics_containers import main as command
+
+    return command(argv, operation=sys.modules[__name__])
 
 
 if __name__ == "__main__":

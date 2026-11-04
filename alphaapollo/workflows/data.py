@@ -37,13 +37,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.grader import require_offline_grader
 from alphaapollo.common.trajectory.metrics import TrajectoryEvidenceError
 from alphaapollo.common.trajectory.schemas import (
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEventType,
 )
-from alphaapollo.data_preprocess import read_prepared
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.runtime.evidence import (
     environment_transition_record as _runtime_environment_transition_record,
@@ -472,6 +470,9 @@ def align_public_inputs_with_private_gold(
     checked so a changed public file can never be scored against an unrelated
     answer key.
     """
+
+    from alphadiana.data_preprocess.io import read_prepared
+    from alphadiana.scorer.formal.registry import require_offline_grader
 
     prepared = config.scoring
     if prepared is None:

@@ -1,5 +1,8 @@
 """Cooperative dispatch control, separate from observational progress callbacks."""
 
+import math
+import time
+
 from .sandbox.base import CancellationToken
 
 
@@ -8,14 +11,29 @@ class StopRequested(RuntimeError):
 
 
 class RunControl(CancellationToken):
-    def __init__(self):
+    def __init__(self, *, timeout_s=None):
         super().__init__()
+        if timeout_s is not None and (
+            isinstance(timeout_s, bool)
+            or not isinstance(timeout_s, (int, float))
+            or not math.isfinite(timeout_s)
+            or timeout_s <= 0
+        ):
+            raise ValueError("timeout_s must be finite and positive")
+        self.deadline = None if timeout_s is None else time.monotonic() + timeout_s
         self.cleanup_errors = []
         self.cleanup_unknown = []
 
     def check(self):
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise TimeoutError("Workflow deadline expired; further dispatch disabled.")
         if self.cancelled:
             raise StopRequested("Stop requested; further generation and tool dispatch disabled.")
+
+    def remaining_seconds(self):
+        """Bound the next owned operation by the same absolute run deadline."""
+        self.check()
+        return None if self.deadline is None else max(0.0, self.deadline - time.monotonic())
 
     def continuation_messages(self):
         """Trusted application continuation; None preserves ordinary execution."""

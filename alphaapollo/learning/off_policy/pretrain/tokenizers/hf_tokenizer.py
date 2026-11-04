@@ -1,19 +1,8 @@
-"""HuggingFace tokenizer component (wraps Megatron's ``HuggingFaceTokenizer``)."""
+"""Exact compatibility alias for the canonical Hebe provider."""
 
-from __future__ import annotations
+import importlib
+import sys
 
-from alphaapollo.learning.off_policy.pretrain.base import BaseTokenizer
-from alphaapollo.learning.off_policy.pretrain.tokenizers import TOKENIZERS
-
-
-@TOKENIZERS.register("HuggingFaceTokenizer")
-@TOKENIZERS.register("huggingface")
-class HuggingFaceTokenizer(BaseTokenizer):
-    """Configures Megatron to build a HuggingFace tokenizer from ``--tokenizer-model``."""
-
-    name = "huggingface"
-
-    def apply(self, args) -> None:
-        args.tokenizer_type = "HuggingFaceTokenizer"
-        if getattr(args, "tokenizer_model", None) in (None, "None"):
-            raise ValueError("HuggingFaceTokenizer requires --tokenizer-model <HF tokenizer dir>.")
+sys.modules[__name__] = importlib.import_module(
+    "alphahebe.integrations.megatron.tokenizers.hf_tokenizer"
+)

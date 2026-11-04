@@ -10,6 +10,18 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Protocol, cast
 
+from alphahebe.artifacts import ArtifactPayload
+from alphahebe.control import (
+    ArtifactVersion,
+    ExecutionCost,
+    ExecutionEvidence,
+    PromptPatch,
+    RolePromptTarget,
+    text_digest,
+)
+from alphahebe.runs import RunRepository
+
+from alphaapollo.applications.optimization.adapters.workflow.deadline import trial_control
 from alphaapollo.applications.optimization.adapters.workflow.mutation import (
     WorkflowMutationPolicy,
     validate_workflow_candidate,
@@ -26,14 +38,6 @@ from alphaapollo.workflows.config import OutputConfig, RunConfig, config_digest
 from alphaapollo.workflows.records import WorkflowInput, WorkflowResult
 from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run_workflow
-from alphahebe.control import (
-    ArtifactVersion,
-    ExecutionCost,
-    ExecutionEvidence,
-    PromptPatch,
-    RolePromptTarget,
-    text_digest,
-)
 
 _CANDIDATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -54,9 +58,30 @@ class WorkflowEvidenceBuilder(Protocol):
 
 
 class WorkflowArtifactAdapter:
-    """Own AlphaApollo Workflow identity, validation, and materialization only."""
+    """Own Apollo Workflow identity, validation and materialization.
 
-    def __init__(self, base_config: RunConfig) -> None:
+    Optional repository binding stores Workflow bytes in Hebe's existing CAS.
+    Callers freeze the separate execution binding in the run manifest and must
+    explicitly read a selected version; constructing this adapter never adopts
+    a candidate. Reopening uses the supplied binding and the stored Workflow.
+    """
+
+    def __init__(
+        self,
+        base_config: RunConfig,
+        *,
+        repository: RunRepository | None = None,
+        run_id: str | None = None,
+    ) -> None:
+        if (repository is None) != (run_id is None):
+            raise ValueError("repository and run_id must be configured together")
+        if repository is not None:
+            if not isinstance(repository, RunRepository):
+                raise TypeError("repository must be a RunRepository")
+            repository.get_run(run_id)
+            self.validate_artifact(base_config)
+        self._repository = repository
+        self._run_id = run_id
         self._base_config = base_config
         digest = self.candidate_digest(base_config)
         self.seed_version = ArtifactVersion(
@@ -66,6 +91,7 @@ class WorkflowArtifactAdapter:
             artifact_digest=digest,
         )
         self._configs = {self.seed_version.artifact_ref: base_config}
+        self.seed_version = self._persist(self.seed_version, base_config, None, "baseline")
 
     @property
     def artifact_name(self) -> str:
@@ -186,8 +212,7 @@ class WorkflowArtifactAdapter:
             artifact_ref=f"alphaapollo://workflow/{version_id}",
             artifact_digest=digest,
         )
-        self._configs[version.artifact_ref] = candidate_config
-        return version
+        return self._persist(version, candidate_config, parent, candidate_id)
 
     def materialize_workflow(
         self,
@@ -214,10 +239,70 @@ class WorkflowArtifactAdapter:
             artifact_ref=f"alphaapollo://workflow/{version_id}",
             artifact_digest=digest,
         )
-        self._configs[version.artifact_ref] = candidate
-        return version
+        return self._persist(version, candidate, parent, candidate_id)
+
+    def _persist(
+        self,
+        version: ArtifactVersion,
+        config: RunConfig,
+        parent: ArtifactVersion | None,
+        label: str,
+    ) -> ArtifactVersion:
+        if self._repository is None:
+            self._configs[version.artifact_ref] = config
+            return version
+        parents = (parent.version_id,) if parent is not None else ()
+        attempt = self._repository.record_attempt(
+            run_id=self._run_id,
+            method_id="apollo-workflow" if parent is not None else "baseline",
+            status="proposed",
+            parent_version_ids=parents,
+            proposal={"artifact_digest": version.artifact_digest},
+            method_candidate_id=label,
+            idempotency_key=f"apollo-workflow:{label}:attempt",
+        )
+        return self._repository.commit_artifact(
+            run_id=self._run_id,
+            attempt_id=attempt.attempt_id,
+            payload=ArtifactPayload(
+                self.serialize_artifact(config).encode("utf-8"),
+                "workflow",
+                "alphaapollo",
+                "application/json",
+                "alphaapollo.workflow.v1",
+                "alphaapollo.workflow",
+                "1",
+            ),
+            parent_version_ids=parents,
+            idempotency_key=f"apollo-workflow:{label}:version",
+        )
 
     def _resolve(self, version: ArtifactVersion) -> RunConfig:
+        if self._repository is not None:
+            stored = self._repository.get_version(version.version_id)
+            if stored != version or stored.run_id != self._run_id:
+                raise ValueError("Workflow artifact version does not belong to this run")
+            payload = self._repository.load_payload(version.version_id)
+            if (
+                payload.artifact_kind,
+                payload.provider,
+                payload.media_type,
+                payload.schema_version,
+                payload.codec,
+                payload.codec_version,
+            ) != (
+                "workflow",
+                "alphaapollo",
+                "application/json",
+                "alphaapollo.workflow.v1",
+                "alphaapollo.workflow",
+                "1",
+            ):
+                raise ValueError("Unsupported Apollo Workflow artifact codec")
+            config = self.deserialize_artifact(payload.content.decode("utf-8"))
+            if self.candidate_digest(config) != version.artifact_digest:
+                raise ValueError("Workflow artifact digest does not match its version")
+            return config
         try:
             config = self._configs[version.artifact_ref]
         except KeyError as exc:
@@ -261,6 +346,8 @@ class WorkflowEvidenceCollector:
         self,
         version: ArtifactVersion,
         candidate_id: str,
+        *,
+        timeout_s: float | None = None,
     ) -> ExecutionEvidence:
         if not _CANDIDATE_ID.fullmatch(candidate_id):
             raise ValueError("candidate_id must be a safe path component")
@@ -268,8 +355,15 @@ class WorkflowEvidenceCollector:
         bound = replace(self._run_config, workflow=artifact.workflow)
         config = _with_output(bound, self._output_root, candidate_id)
         validate_composition_config(config)
+        control = trial_control(config, timeout_s)
         started = time.monotonic()
-        results = run_workflow(config, inputs=self._inputs)
+        results = run_workflow(
+            config,
+            inputs=self._inputs,
+            **({"execution_control": control} if control is not None else {}),
+        )
+        if control is not None:
+            control.check()
         wall_seconds = time.monotonic() - started
         evidence = self._evidence_builder(
             candidate_id,
@@ -281,6 +375,8 @@ class WorkflowEvidenceCollector:
         )
         if evidence.artifact_digest != version.artifact_digest:
             raise ValueError("executed Workflow does not match the requested artifact version")
+        if control is not None:
+            control.check()
         return evidence
 
 

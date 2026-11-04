@@ -7,14 +7,6 @@ import types
 from pathlib import Path
 
 import pytest
-
-from alphaapollo.applications.optimization.adapters.workflow import WorkflowArtifactAdapter
-from alphaapollo.applications.optimization.adapters.workflow.mutation import (
-    WorkflowMutationPolicy,
-    validate_workflow_candidate,
-)
-from alphaapollo.applications.optimization.adapters.workflow.serialization import workflow_to_json
-from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphahebe.control import (
     ArtifactVersion,
     ExecutionEvidence,
@@ -33,6 +25,14 @@ from alphahebe.methods.aflow.upstream import (
     run_official_optimizer,
 )
 from alphahebe.search.sampling import MessageLLM
+
+from alphaapollo.applications.optimization.adapters.workflow import WorkflowArtifactAdapter
+from alphaapollo.applications.optimization.adapters.workflow.mutation import (
+    WorkflowMutationPolicy,
+    validate_workflow_candidate,
+)
+from alphaapollo.applications.optimization.adapters.workflow.serialization import workflow_to_json
+from alphaapollo.workflows.config import ConfigError, parse_run_config
 
 _OFFICIAL_AFLOW_SOURCE_DIGEST = "bf95dcefdd443de53313b7a13986d330a9647cbc22333853b7f183ad37d57009"
 

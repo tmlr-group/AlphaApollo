@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+from alphadiana.data_preprocess.bio.perturbhd import CELL_LINES, DATASET_IDS, PerturbHDTask
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from alphaapollo.common.execution.bio.state_model import (
@@ -24,7 +25,6 @@ from alphaapollo.common.execution.bio.state_model import (
     load_state_model_binding,
     load_state_public_mapping,
 )
-from alphaapollo.data_preprocess.bio.perturbhd import CELL_LINES, DATASET_IDS, PerturbHDTask
 
 SCHEMA_VERSION = 1
 ELIGIBILITY_USE_CASE = "non-commercial-research-evaluation"

@@ -53,11 +53,21 @@ def test_main_entry_dispatches_dpo(monkeypatch):
 
     called = {}
     monkeypatch.setattr(dpo, "run_dpo", lambda config: called.setdefault("dpo", config))
-    config = OmegaConf.create({"alphaapollo": {"off_policy_algo": "dpo"}})
+    config = OmegaConf.create(
+        {
+            "alphaapollo": {"off_policy_algo": "dpo"},
+            "model": {"path": "fixture-model"},
+            "data": {"train_files": ["fixture.parquet"]},
+        }
+    )
 
     main_off_policy.main_entry(config)
 
-    assert called["dpo"] is config
+    assert called["dpo"].alphahebe.off_policy_algo == "dpo"
+    assert called["dpo"].alphaapollo.off_policy_algo == "dpo"
+    assert "alphahebe" not in config
+    assert called["dpo"].model == config.model
+    assert called["dpo"].data == config.data
 
 
 def test_main_entry_defaults_to_verl_native_sft(monkeypatch):
@@ -65,7 +75,13 @@ def test_main_entry_defaults_to_verl_native_sft(monkeypatch):
 
     called = {}
     monkeypatch.setattr(sft_trainer, "run_sft", lambda config: called.setdefault("sft", config))
-    config = OmegaConf.create({"alphaapollo": {}})  # no off_policy_algo → SFT passthrough
+    config = OmegaConf.create(
+        {
+            "alphaapollo": {},
+            "model": {"path": "fixture-model"},
+            "data": {"train_files": ["fixture.parquet"]},
+        }
+    )  # no off_policy_algo → SFT passthrough
 
     main_off_policy.main_entry(config)
 
@@ -76,4 +92,21 @@ def test_main_entry_rejects_unknown_algorithm():
     config = OmegaConf.create({"alphaapollo": {"off_policy_algo": "kto"}})
 
     with pytest.raises(ValueError, match="Unsupported off-policy algorithm"):
+        main_off_policy.main_entry(config)
+
+
+def test_missing_model_is_rejected_before_training():
+    config = OmegaConf.create({"alphaapollo": {"off_policy_algo": "dpo"}})
+    with pytest.raises(ValueError, match="model.path requires an explicit"):
+        main_off_policy.main_entry(config)
+
+
+def test_conflicting_training_namespaces_are_rejected():
+    config = OmegaConf.create(
+        {
+            "alphaapollo": {"off_policy_algo": "dpo"},
+            "alphahebe": {"off_policy_algo": "sft"},
+        }
+    )
+    with pytest.raises(ValueError, match="conflicting"):
         main_off_policy.main_entry(config)

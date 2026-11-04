@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.common.execution.control import StopRequested
+from alphaapollo.common.execution.control import RunControl, StopRequested
 from alphaapollo.common.execution.sandbox import approved_python as sandbox
 from alphaapollo.common.execution.sandbox._podman.runner import PodmanResult
 from alphaapollo.common.execution.sandbox.approved_python import runtime as inspect_runtime
@@ -51,7 +51,7 @@ def test_container_ownership_deadlines_and_cleanup(tmp_path, monkeypatch, case):
     error = {
         "pre_stop": StopRequested,
         "after_create_stop": StopRequested,
-        "deadline": ValueError,
+        "deadline": TimeoutError,
         "rm_error": OSError,
         "rm_nonzero": RuntimeError,
     }.get(case)
@@ -95,6 +95,23 @@ def test_inspection_timeout_after_approval_invalidates_grant(python_executor, mo
     assert error.code == "python_unavailable" and "five seconds" in error.message
     assert not executor.grants and not calls
     assert operation_views(control.folder)[0]["state"] == "stale"
+
+
+def test_runtime_inspection_uses_remaining_deadline(monkeypatch):
+    monkeypatch.setattr(sandbox.shutil, "which", lambda _: "/fixture/docker")
+    original_run = subprocess.run
+    calls = []
+
+    def stalled_inspection(argv, **kwargs):
+        calls.append(kwargs["timeout"])
+        return original_run([sys.executable, "-c", "import time; time.sleep(2)"], **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", stalled_inspection)
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="deadline expired"):
+        inspect_runtime(IMAGE, control=RunControl(timeout_s=0.15))
+    assert time.monotonic() - started < 1
+    assert len(calls) == 1 and 0 < calls[0] <= 0.15
 
 
 def test_worker_does_not_certify_cleanup_when_cancelled_removal_fails(tmp_path, monkeypatch):
