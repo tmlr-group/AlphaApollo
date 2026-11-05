@@ -537,7 +537,9 @@ def _process_exists(pid: int) -> bool:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="process-group cleanup is a POSIX contract")
-def test_process_timeout_kills_and_reaps_the_worker_subtree(tmp_path: Path) -> None:
+def test_process_timeout_kills_and_reaps_the_worker_subtree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     pid_path = tmp_path / "grandchild.pid"
     wrapper = tmp_path / "regina-python-wrapper"
     wrapper.write_text(
@@ -554,6 +556,33 @@ def test_process_timeout_kills_and_reaps_the_worker_subtree(tmp_path: Path) -> N
     )
     wrapper.chmod(0o755)
     grandchild_pid: int | None = None
+    real_popen = subprocess.Popen
+
+    def start_ready_worker(argv, *args, **kwargs):
+        nonlocal grandchild_pid
+        process = real_popen(argv, *args, **kwargs)
+        if argv[0] != str(wrapper):
+            return process
+        try:
+            # Establish the live subtree before communicate starts its unchanged
+            # timeout. Cold interpreter startup is fixture setup, not the oracle.
+            deadline = time.monotonic() + 2
+            while not pid_path.is_file() and process.poll() is None:
+                assert time.monotonic() < deadline, "wrapper child did not become ready"
+                time.sleep(0.01)
+            assert pid_path.is_file(), "wrapper exited without spawning its child"
+            grandchild_pid = int(pid_path.read_text(encoding="utf-8"))
+            assert _process_exists(grandchild_pid)
+            return process
+        except BaseException:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate(timeout=2)
+            raise
+
+    monkeypatch.setattr(regina_module.subprocess, "Popen", start_ready_worker)
     try:
         with pytest.raises(ReginaProcessError, match="timed out") as error:
             ReginaProcessClient(python_executable=str(wrapper)).invoke(
