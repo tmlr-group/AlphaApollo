@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import dataclasses
 
-import alphacore.execution.sandbox.docker as sandbox_manager
 import pytest
 
+import alphaapollo.tool_execution.sandbox.manager as sandbox_manager
 from alphaapollo.tool_execution.sandbox.base import (
     PODMAN_DEFAULT,
     SandboxProfileError,

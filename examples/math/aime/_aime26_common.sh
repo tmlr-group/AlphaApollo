@@ -22,7 +22,7 @@ esac
 # which AIME build the three aime26 configs expect. `--output-root data` is
 # relative to the repository root selected above, which is where the configs'
 # `../../../../data/...` paths resolve to.
-python -m alphadiana.data_preprocess.prepare_aime \
+python -m alphacore_cli.evaluation.data_prepare_aime \
   --data-source MathArena/aime_2026 \
   --dataset-name aime2026_30 \
   --output-root data

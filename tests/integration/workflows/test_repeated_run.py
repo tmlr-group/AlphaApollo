@@ -11,6 +11,7 @@ import pytest
 from alphadiana.data_preprocess import read_records
 from alphadiana.data_preprocess.prepare_aime import prepare as prepare_aime
 
+import alphaapollo.records.workflow as records_module
 import alphaapollo.workflows.data as projection_module
 import alphaapollo.workflows.scoring as cell_module
 import alphaapollo.workflows.setup.composition as workflow_resources
@@ -54,9 +55,13 @@ def test_repeated_run_modules_do_not_import_the_legacy_stack() -> None:
         for name in ("workflows", "runtimes", "loop", "session", "solver", "verifier")
     )
     violations: list[str] = []
-    modules = ("config.py", "data.py", "main.py", "records.py", "run.py", "scoring.py")
-    for name in modules:
-        tree = ast.parse((package / name).read_text(encoding="utf-8"))
+    modules = [
+        package / name for name in ("config.py", "data.py", "main.py", "run.py", "scoring.py")
+    ]
+    modules.append(Path(records_module.__file__))
+    for path in modules:
+        name = path.name
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         imports = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
         imports.extend(
             alias.name

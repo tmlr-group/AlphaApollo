@@ -7,5 +7,5 @@ if [[ $# -ne 2 ]]; then
   exit 2
 fi
 # PYTHON 可以设为真实 STATE 环境中的解释器；路径可含空格。
-exec "${PYTHON:-python}" -m alphadiana.data_preprocess.bio.perturbhd build splits \
+exec "${PYTHON:-python}" -m alphacore_cli.evaluation.bio_perturbhd build splits \
   --archive "$1" --output-root "$2"

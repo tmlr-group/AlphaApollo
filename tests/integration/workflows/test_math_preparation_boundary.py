@@ -20,7 +20,7 @@ def test_old_recipe_entry_point_explains_migration_without_creating_output(tmp_p
         [
             sys.executable,
             "-m",
-            "alphadiana.data_preprocess.math.prepare",
+            "alphacore_cli.evaluation.data_math_legacy",
             "--config",
             str(tmp_path / "absent.yaml"),
             "--output",

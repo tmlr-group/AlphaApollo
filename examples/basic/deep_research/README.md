@@ -198,7 +198,7 @@ Source: [official repository](https://github.com/Ayanami0730/deep_research_bench
 This is the original benchmark, not DeepResearch Bench II.
 
 ```bash
-python -m alphadiana.data_preprocess.prepare_deep_research_datasets \
+python -m alphacore_cli.evaluation.data_prepare_deep_research_datasets \
   --benchmark deepresearch-bench \
   --input-path /path/to/deep_research_bench/data/prompt_data/query.jsonl \
   --reference-path /path/to/deep_research_bench/data/test_data/raw_data/reference.jsonl \
@@ -218,7 +218,7 @@ Its research queries are based on Researchy Questions; the separate agentic sear
 logs dataset is not a substitute for these tasks.
 
 ```bash
-python -m alphadiana.data_preprocess.prepare_deep_research_datasets \
+python -m alphacore_cli.evaluation.data_prepare_deep_research_datasets \
   --benchmark deepresearchgym \
   --input-path /path/to/deepresearch_benchmarking/queries/researchy_queries_sample_doc_click.jsonl \
   --reference-path /path/to/deepresearch_benchmarking/key_point \
@@ -248,7 +248,7 @@ Retrieve the actual CSV contents with Git LFS when needed; pointer files are
 rejected with an explicit error.
 
 ```bash
-python -m alphadiana.data_preprocess.prepare_deep_research_datasets \
+python -m alphacore_cli.evaluation.data_prepare_deep_research_datasets \
   --benchmark deepconsult \
   --input-path /path/to/ydc-deep-research-evals/datasets/DeepConsult/queries.csv \
   --reference-path /path/to/ydc-deep-research-evals/datasets/DeepConsult/responses_OpenAI-DeepResearch_vs_ARI_2025-05-15.csv \

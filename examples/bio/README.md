@@ -515,7 +515,7 @@ bash examples/bio/build_retrieval_image.sh
 The result is `localhost/alphaapollo-bio-retrieval:v1`; set `BIO_RETRIEVAL_IMAGE_TAG`
 to change it. Pass the printed `name@sha256:<digest>` reference to
 `create_retrieval_sandbox`, which rejects mutable tags. Prepare the snapshot it reads
-with `python -m alphadiana.data_preprocess.bio.build_evidence_snapshot`; that step
+with `python -m alphacore_cli.evaluation.bio_snapshot`; that step
 reaches the network once during preparation and never at Agent time.
 
 The snapshot format requires at least one record. If acquisition returns zero records,

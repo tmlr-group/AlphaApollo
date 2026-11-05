@@ -231,7 +231,7 @@ def test_tool_launchers_use_the_canonical_workflow_entrypoint() -> None:
     """
 
     prelude = _ROOT / "examples" / "math" / "aime" / "_aime26_common.sh"
-    assert "python -m alphadiana.data_preprocess.prepare_aime" in prelude.read_text(
+    assert "python -m alphacore_cli.evaluation.data_prepare_aime" in prelude.read_text(
         encoding="utf-8"
     )
     for name in (

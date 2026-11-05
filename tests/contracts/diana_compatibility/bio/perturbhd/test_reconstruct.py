@@ -126,14 +126,13 @@ def test_source_registry_pins_observed_raw_bytes(
 
 
 def test_source_registry_rejects_duplicate_json_keys() -> None:
+    from importlib.resources import files
+
     payload = (
-        Path(__file__).parents[5]
-        / "alphaapollo"
-        / "data_preprocess"
-        / "bio"
-        / "perturbhd"
-        / "source_registry_v1.json"
-    ).read_bytes()
+        files("alphadiana.data_preprocess.bio.perturbhd")
+        .joinpath("source_registry_v1.json")
+        .read_bytes()
+    )
     duplicated = payload.replace(
         b'"schema_version": 1,',
         b'"schema_version": 1, "schema_version": 1,',

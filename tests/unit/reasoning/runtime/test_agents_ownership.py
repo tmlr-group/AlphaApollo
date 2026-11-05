@@ -1,4 +1,4 @@
-"""Canonical agent ownership keeps historical imports, launchers and resources usable."""
+"""Canonical agent contracts, shared records, launchers and packaged resources."""
 
 import importlib
 import importlib.resources
@@ -51,7 +51,20 @@ def test_canonical_contract_pickle_has_one_class_owner():
 def test_agent_package_exports_resolve_owned_objects(suffix):
     module = importlib.import_module(f"alphaapollo.reasoning.agents{suffix}")
     for name in module.__all__:
-        assert getattr(module, name).__module__.startswith("alphaapollo.reasoning.agents.")
+        value = getattr(module, name)
+        if name in {"RuntimeObserver", "RuntimeStage", "RuntimeStageEvent"}:
+            owner = importlib.import_module("alphaapollo.records.runtime_events")
+            assert value is getattr(owner, name)
+        elif name in {"BRIDGE_MODULE", "BRIDGE_SERVER_NAME"}:
+            owner = importlib.import_module(
+                "alphaapollo.reasoning.agents.external.bridge.mcp_config"
+            )
+            assert value is getattr(owner, name)
+            assert isinstance(value, str) and value
+            if name == "BRIDGE_MODULE":
+                assert value == "alphaapollo.reasoning.agents.external.bridge.mcp_server"
+        else:
+            assert value.__module__.startswith("alphaapollo.reasoning.agents.")
 
 
 @pytest.mark.parametrize(

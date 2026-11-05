@@ -112,7 +112,7 @@ pinned RoboDojo OpenPI dependencies. No GPT-as-Policy checkout is needed.
 
 ```bash
 export APOLLO_ROBODOJO_CHECKOUT=/path/to/pinned/RoboDojo
-python -m alphadiana.data_preprocess.robotics.prepare_robodojo \
+python -m alphacore_cli.evaluation.data_robotics_prepare_robodojo \
   --native-checkout "$APOLLO_ROBODOJO_CHECKOUT" \
   --eval-seed 0 --output-root /path/to/prepared
 # Add --memory for the four-task comparison.

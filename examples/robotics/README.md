@@ -188,7 +188,7 @@ build, verification and execution commands.
 Prepare one integrity-checked suite build first. The default Parquet build is:
 
 ```bash
-python -m alphadiana.data_preprocess.robotics.prepare_libero \
+python -m alphacore_cli.evaluation.data_robotics_prepare_libero \
   --suite libero_spatial \
   --output-root /absolute/path/to/prepared-data
 ```
@@ -197,7 +197,7 @@ The normal AlphaApollo data environment includes `pyarrow`. For a preparation
 environment without it, choose a JSONL build instead:
 
 ```bash
-python -m alphadiana.data_preprocess.robotics.prepare_libero \
+python -m alphacore_cli.evaluation.data_robotics_prepare_libero \
   --suite libero_spatial \
   --format jsonl \
   --output-root /absolute/path/to/prepared-data
@@ -834,7 +834,7 @@ Formal runs do not fall back to a separately pip-installed LIBERO. If a prepared
 row predates the `source_revision` field, rebuild it from the packaged catalog:
 
 ```bash
-python -m alphadiana.data_preprocess.robotics.prepare_libero \
+python -m alphacore_cli.evaluation.data_robotics_prepare_libero \
   --suite libero_spatial \
   --output-root ./data
 ```

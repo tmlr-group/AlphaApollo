@@ -103,7 +103,7 @@ class RefuseOptional(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in forbidden:
             raise AssertionError('unexpected optional import: ' + fullname)
 sys.meta_path.insert(0, RefuseOptional())
-from alphaapollo.domains.software import repair_workspace
+from alphaapollo.workflows.setup.domains.software import repair_workspace
 assert callable(repair_workspace)
 assert not forbidden.intersection(sys.modules)
 """

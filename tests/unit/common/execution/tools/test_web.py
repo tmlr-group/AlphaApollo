@@ -35,6 +35,15 @@ CONTEXT = ExecutionContext(session_id="web-test", timeout_s=2)
 SOURCE_MARKER = "UNTRUSTED_WEB_FIXTURE_CONTENT"
 
 
+def test_network_worker_runs_from_installed_core_and_rejects_unsafe_url(tmp_path):
+    executor = WebToolExecutor(artifact_dir=tmp_path)
+    # Exercise the real isolated child without making a network request.
+    try:
+        assert executor._request({"url": "file:///etc/passwd"}, 10) == {"error": "invalid_url"}
+    finally:
+        executor.close()
+
+
 def action(tool, arguments):
     return {"id": "call", "function": {"name": tool, "arguments": arguments}}
 
@@ -491,7 +500,13 @@ def test_total_deadline_kills_and_reaps_worker(tmp_path, monkeypatch):
         f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
         "time.sleep(30)\n"
     )
-    monkeypatch.setattr(module, "__file__", str(tmp_path / "executor.py"))
+    run = subprocess.run
+
+    def stalled_worker(argv, **kwargs):
+        assert argv == [sys.executable, "-I", "-m", "alphacore.execution.tools.web._http"]
+        return run([sys.executable, "-I", str(tmp_path / "_http.py")], **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", stalled_worker)
     executor = WebToolExecutor(artifact_dir=tmp_path)
     response = executor.execute(
         ToolRequest("f", "web_fetch", {"url": "https://example.org/"}),

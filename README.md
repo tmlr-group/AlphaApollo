@@ -161,7 +161,7 @@ problem against an OpenAI-compatible server.
 
 ```bash
 # 1. Prepare data. Writes data/aime2026_30/v1/{public,private}/ + manifest.json
-python -m alphadiana.data_preprocess.prepare_aime \
+python -m alphacore_cli.evaluation.data_prepare_aime \
   --data-source MathArena/aime_2026 \
   --dataset-name aime2026_30 \
   --output-root data
@@ -307,10 +307,10 @@ Codex, and a fake stand-in).
 The preparers share one build pipeline in `data_preprocess/core.py` and produce
 the same layout:
 
-- `python -m alphadiana.data_preprocess.prepare_aime` — AIME row conventions
+- `python -m alphacore_cli.evaluation.data_prepare_aime` — AIME row conventions
   compiled in. Enforces an integer answer in `[0, 999]`, sets
   `answer_type="integer"` and `grader_id="integer_answer"`.
-- `python -m alphadiana.data_preprocess.prepare_custom_data` — knows nothing
+- `python -m alphacore_cli.evaluation.data_prepare_custom_data` — knows nothing
   about your data. You state `--question-key`, `--answer-key`, `--id-key`,
   `--metadata-keys`, and `--grader-id`.
 

@@ -1,4 +1,4 @@
-"""Optional composition has one owner and keeps supported legacy objects."""
+"""Optional composition exports canonical contracts and rejects retired paths."""
 
 import importlib
 import pickle
@@ -31,7 +31,14 @@ def test_integration_package_exports_owned_public_objects(suffix):
     assert module.__all__
     for name in module.__all__:
         value = getattr(module, name)
-        assert value.__module__.startswith("alphaapollo.integrations.hebe.")
+        if name == "AVAILABLE_ARTIFACT_ADAPTER_KINDS":
+            from alphaapollo.integrations.hebe.adapters import AVAILABLE_ARTIFACT_ADAPTER_KINDS
+
+            assert value is AVAILABLE_ARTIFACT_ADAPTER_KINDS
+            assert type(value) is frozenset
+            assert value == {"prompt", "workflow"}
+        else:
+            assert value.__module__.startswith("alphaapollo.integrations.hebe.")
 
 
 def test_historical_configuration_pickle_requires_old_environment():

@@ -13,7 +13,7 @@ from alphacore.environments.robotics.schemas import (
     RobotEpisodeStatus,
 )
 
-import alphaapollo.domains.robotics.numeric as workflow
+import alphaapollo.workflows.setup.domains.robotics as composition
 from alphaapollo.domains.robotics import mujoco_identity
 from alphaapollo.workflows.setup.domains.robotics import run_mujoco
 
@@ -62,7 +62,7 @@ class Episode:
 def test_typed_action_public_observation_and_no_post_terminal_execution(tmp_path, monkeypatch):
     selected = scene()
     episode = Episode()
-    monkeypatch.setattr(workflow, "MujocoEpisode", lambda s: episode)
+    monkeypatch.setattr(composition, "MujocoEpisode", lambda s: episode)
     backend = use_backend(monkeypatch, [("mujoco_control", {"controls": [0.25]})] * 2)
     result = run_mujoco(
         recipe(tmp_path, mujoco_identity(selected), ("mujoco_control",), turns=4),
@@ -85,7 +85,7 @@ def test_typed_action_public_observation_and_no_post_terminal_execution(tmp_path
 def test_partial_reset_failure_closes_owned_episode(tmp_path, monkeypatch, failure):
     selected = scene()
     episode = Episode(failure=failure)
-    monkeypatch.setattr(workflow, "MujocoEpisode", lambda s: episode)
+    monkeypatch.setattr(composition, "MujocoEpisode", lambda s: episode)
     use_backend(monkeypatch, [])
     with pytest.raises(type(failure)):
         run_mujoco(
@@ -100,7 +100,7 @@ def test_partial_reset_failure_closes_owned_episode(tmp_path, monkeypatch, failu
 def test_inconsistent_cumulative_steps_fail_and_close(tmp_path, monkeypatch):
     selected = scene()
     episode = Episode(wrong_count=True)
-    monkeypatch.setattr(workflow, "MujocoEpisode", lambda s: episode)
+    monkeypatch.setattr(composition, "MujocoEpisode", lambda s: episode)
     use_backend(monkeypatch, [("mujoco_control", {"controls": [0.25]})])
     result = run_mujoco(
         recipe(tmp_path, mujoco_identity(selected), ("mujoco_control",)),

@@ -176,9 +176,9 @@ def test_optimizer_extras_are_separate_from_model_learning() -> None:
     metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     extras = metadata["project"]["optional-dependencies"]
 
-    assert extras["optimization"] == ["alphahebe>=0.1.0,<0.2"]
+    assert extras["optimization"] == ["alphahebe>=0.2.0,<0.3"]
     for name in ("textgrad", "gepa", "optimize-anything", "skillopt"):
-        assert extras[f"alphahebe-{name}"] == [f"alphahebe[{name}]>=0.1.0,<0.2"]
+        assert extras[f"alphahebe-{name}"] == [f"alphahebe[{name}]>=0.2.0,<0.3"]
     assert all(
         not requirement.startswith(("textgrad", "gepa", "skillopt"))
         for requirement in extras["learning"]

@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -447,7 +448,7 @@ def test_core_identity_is_bound_and_changed_provider_refuses_resume(
     folder, raw, checkpoint, observed = boundary
     core = checkpoint["binding"]["components"][provider]
     assert core["component"] == provider
-    assert core["version"] == "0.1.0"
+    assert core["version"] == version(provider.replace("_", "-"))
     assert core["package_origin"] and len(core["package_sha256"]) == 64
     monkeypatch.setattr(
         recovery,

@@ -66,7 +66,7 @@ alphahebe:
     # Paths resolve relative to this config file. Gold is no longer bundled with
     # the package; build the dataset first and point these at its public
     # projection, e.g.
-    #   python -m alphadiana.data_preprocess.prepare_aime \
+    #   python -m alphacore_cli.evaluation.data_prepare_aime \
     #     --data-source <local-or-hub-source> --dataset-name aime2024_30 \
     #     --format jsonl --output-root data
     data:
