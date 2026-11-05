@@ -15,10 +15,10 @@ from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
 
-from alphaapollo.common.environment.default import RoutedToolBridge, ToolBridge
-from alphaapollo.common.execution.sandbox.base import CancellationToken
-from alphaapollo.common.execution.tools.base import PUBLIC_TOOL_IDS, ToolSpec
-from alphaapollo.common.execution.tools.registry import ToolCatalog
+from alphaapollo.tool_execution.environments.default import RoutedToolBridge, ToolBridge
+from alphaapollo.tool_execution.sandbox.base import CancellationToken
+from alphaapollo.tool_execution.tools.base import PUBLIC_TOOL_IDS, ToolSpec
+from alphaapollo.tool_execution.tools.registry import ToolCatalog
 
 
 def build_tool_bridge(
@@ -31,28 +31,28 @@ def build_tool_bridge(
 ) -> RoutedToolBridge:
     """Compose selected local tools without flattening their execution semantics."""
 
-    from alphaapollo.common.environment.default import (
-        ExecutorToolBridge,
-        GatewayToolBridge,
-    )
-    from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
-    from alphaapollo.common.execution.tools.cgal import (
-        CGAL_SURFACE_REMESH_TOOL_ID,
-        CgalSurfaceRemeshTool,
-    )
-    from alphaapollo.common.execution.tools.math import (
+    from alphaapollo.domains.math.tools import (
         PYTHON_EXECUTE_TOOL_ID,
         REGINA_INSPECT_TOOL_ID,
         REGINA_PROPOSE_OR_APPLY_TOOL_ID,
         PythonExecuteTool,
         ReginaToolExecutor,
     )
-    from alphaapollo.common.execution.tools.matlab import (
+    from alphaapollo.domains.math.tools.cgal import (
+        CGAL_SURFACE_REMESH_TOOL_ID,
+        CgalSurfaceRemeshTool,
+    )
+    from alphaapollo.domains.math.tools.matlab import (
         MATLAB_EXECUTE_TOOL_ID,
         MatlabExecuteTool,
     )
-    from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_TOOL_ID, SageExecuteTool
-    from alphaapollo.common.execution.tools.web import WEB_TOOL_IDS, WebToolExecutor
+    from alphaapollo.domains.math.tools.sage import SAGE_EXECUTE_TOOL_ID, SageExecuteTool
+    from alphaapollo.tool_execution import ExecutionRuntime, ToolGateway
+    from alphaapollo.tool_execution.environments.default import (
+        ExecutorToolBridge,
+        GatewayToolBridge,
+    )
+    from alphaapollo.tool_execution.tools.web import WEB_TOOL_IDS, WebToolExecutor
 
     workspace = Path.cwd() if workspace is None else workspace
     with ExitStack() as cleanup:

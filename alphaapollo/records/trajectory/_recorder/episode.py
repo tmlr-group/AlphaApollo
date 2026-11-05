@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from alphaapollo.records.trajectory.episode import EpisodeResult, EpisodeTurn
 
 if TYPE_CHECKING:
-    from alphaapollo.common.environment.base import EnvironmentTransition
+    from alphaapollo.tool_execution.environments.base import EnvironmentTransition
 
 
 class EpisodeRecorder:

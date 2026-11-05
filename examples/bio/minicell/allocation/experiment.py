@@ -13,9 +13,9 @@ from pathlib import Path
 
 import numpy as np
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef
-from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
-from alphaapollo.common.execution.tools.bio.research_protocol import ResearchJournal, RoundBinding
+from alphaapollo.domains.bio.tools.research_protocol import ResearchJournal, RoundBinding
+from alphaapollo.records.artifacts.schemas import ArtifactRef
+from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 from examples.bio.adaptive_vc import AdaptiveVCBudget, AdaptiveVCBudgetLedger
 from examples.bio.minicell.assets import require, sha
 

@@ -1,5 +1,20 @@
 """Batch-first agent and deterministic verification interfaces."""
 
+from alphaapollo.domains.math.verification.lean4 import (
+    Lean4InputError,
+    Lean4ProofError,
+    Lean4Runner,
+    Lean4RunResult,
+    Lean4Source,
+    Lean4SourceBuilder,
+    Lean4TemplateError,
+    Lean4Verifier,
+    SandboxLean4Runner,
+    TemplateLean4SourceBuilder,
+    assert_safe_lean4_proof,
+    build_lean4_command,
+    extract_lean4_proof,
+)
 from alphaapollo.reasoning.verification.agent import (
     AgentVerifier,
     AgentVerifierConfig,
@@ -16,21 +31,6 @@ from alphaapollo.reasoning.verification.deterministic import (
     DeterministicVerificationError,
     DeterministicVerifier,
     PersistedDeterministicChecker,
-)
-from alphaapollo.reasoning.verification.lean4 import (
-    Lean4InputError,
-    Lean4ProofError,
-    Lean4Runner,
-    Lean4RunResult,
-    Lean4Source,
-    Lean4SourceBuilder,
-    Lean4TemplateError,
-    Lean4Verifier,
-    SandboxLean4Runner,
-    TemplateLean4SourceBuilder,
-    assert_safe_lean4_proof,
-    build_lean4_command,
-    extract_lean4_proof,
 )
 from alphaapollo.reasoning.verification.registry import (
     CustomVerifierFactory,

@@ -14,19 +14,19 @@ from pathlib import Path
 
 import numpy as np
 
-from alphaapollo.common.environment.robotics.projection import direct_pose_proprioception
-from alphaapollo.common.execution.robotics import BackendRobotEpisode
-from alphaapollo.common.execution.robotics.backends.robocasa import RoboCasaBackend
-from alphaapollo.common.execution.robotics.schemas import (
+from alphaapollo.domains.robotics.environment.projection import direct_pose_proprioception
+from alphaapollo.domains.robotics.runtime import BackendRobotEpisode
+from alphaapollo.domains.robotics.runtime.backends.robocasa import RoboCasaBackend
+from alphaapollo.domains.robotics.runtime.schemas import (
     EpisodeResetContext,
     RobotAction,
     RobotTask,
 )
-from alphaapollo.common.execution.robotics.sources import VERSIONS
-from alphaapollo.common.execution.tools import ExecutionContext, ToolRequest
-from alphaapollo.common.execution.tools.robotics.control_arm import DirectPoseTool
-from alphaapollo.common.execution.tools.robotics.control_body import DirectBodyTool
-from alphaapollo.common.execution.workspace import ArtifactStore
+from alphaapollo.domains.robotics.runtime.sources import VERSIONS
+from alphaapollo.domains.robotics.tools.control_arm import DirectPoseTool
+from alphaapollo.domains.robotics.tools.control_body import DirectBodyTool
+from alphaapollo.tool_execution.tools import ExecutionContext, ToolRequest
+from alphaapollo.tool_execution.workspace import ArtifactStore
 
 
 def task() -> RobotTask:
@@ -128,13 +128,13 @@ def deterministic(output: Path) -> None:
 
 
 def model_smoke(output: Path, model: str, base_url: str) -> None:
-    from alphaapollo.common.generation.backends.openai_compatible import (
-        OpenAICompatibleGenerationBackend,
-    )
-    from alphaapollo.reasoning.robotics.controller import EpisodeSpec, run_robot_episode
-    from alphaapollo.reasoning.robotics.methods.agentic import (
+    from alphaapollo.domains.robotics.planning.controller import EpisodeSpec, run_robot_episode
+    from alphaapollo.domains.robotics.planning.methods.agentic import (
         AgenticEvaluationMethod,
         RuntimeAgentEpisodeRunner,
+    )
+    from alphaapollo.reasoning.agents.model.backends.openai_compatible import (
+        OpenAICompatibleGenerationBackend,
     )
     from alphaapollo.reasoning.runtime.alphaapollo_agent_runtime import AlphaApolloAgentRuntime
 

@@ -6,7 +6,7 @@ They use only `vla_act` and explicit extended budgets; existing recipes retain
 their defaults.
 
 The installed LIBERO model-service command is `alphaapollo-openpi-libero`.
-See the [service support and deployment matrix](../../alphaapollo/common/generation/vla/serving/openpi/README.md)
+See the [service support and deployment matrix](../../alphaapollo/domains/robotics/policy/serving/openpi/README.md)
 for source-checkout versus wheel usage, separate simulator/model environments,
 pin ownership, and the external-only RoboCasa boundary.
 
@@ -35,7 +35,7 @@ all-tools recipes remain available for perception and geometry experiments.
 See [configuration and launch instructions](AGENT_ALL_TOOLS.md).
 
 For diagnostic VLABench Track 1 through the pinned harness, see
-[VLABench integration](../../docs/robotics/vlabench.md) and
+[VLABench integration](../../docs/guides/robotics/vlabench.md) and
 `configs/runs/vlabench_openpi_pi0_direct.yaml`. The guide records the external
 OpenPI contract, protocol differences and current validation limits.
 
@@ -175,14 +175,14 @@ Build the standard LIBERO image:
 ```bash
 git submodule update --init --depth 1 third_party/vla-evaluation-harness
 export ROBOTICS_ROOT=/absolute/path/to/robotics-runtime
-bash requirements/install.sh robotics --env libero --root "$ROBOTICS_ROOT"
+bash install/install.sh robotics --env libero --root "$ROBOTICS_ROOT"
 ```
 
 The build derives from the pinned harness Dockerfile and installs only standard
 LIBERO plus the matching lightweight OpenPI client in that image. LIBERO-Pro
 uses a different image and a verified asset snapshot. The host has neither
 simulator checkout nor simulator virtual environment. See
-[`docs/environments/robotics.md`](../../docs/environments/robotics.md) for the
+[`docs/guides/environments/robotics.md`](../../docs/guides/environments/robotics.md) for the
 build, verification and execution commands.
 
 Prepare one integrity-checked suite build first. The default Parquet build is:
@@ -708,7 +708,7 @@ private network.
 
 Provider bindings can declare text/point and camera support through
 `options.capabilities`. See the
-[perception capability contract](../../docs/design/robotics-perception-capabilities.md)
+[perception capability contract](../../docs/archive/design/robotics-perception-capabilities.md)
 for configuration, compatibility defaults, and enforcement. The bundled real
 SAM3 service is text-only; a point-capable service can opt in explicitly.
 
@@ -765,7 +765,7 @@ The module command
 original `python examples/robotics/services/sam3_hf_server.py` command accept
 the same arguments. The example is a thin compatibility entry point; the
 protocol-only `sam3_server.py` fixture remains in examples. Neither service is
-started or stopped by Workflow. See the [serving package documentation](../../alphaapollo/common/execution/tools/robotics/serving/README.md).
+started or stopped by Workflow. See the [serving package documentation](../../alphaapollo/domains/robotics/tools/serving/README.md).
 
 Two flags must mirror the config that selects the provider:
 
@@ -856,7 +856,7 @@ JSON file, then run:
 
 ```bash
 ALPHAAPOLLO_ROBOTICS_LIVE_CONFIG=/path/to/local-runtime-options.json \
-  python -m pytest -q tests/reasoning/robotics/methods/test_agentic.py::test_live_external_agent_calls_apollo_tools
+  python -m pytest -q tests/unit/reasoning/robotics/methods/test_agentic.py::test_live_external_agent_calls_apollo_tools
 ```
 
 The real CLI/model must call Apollo `vla_act` once and then `finish`. Robot
@@ -868,7 +868,7 @@ settings, if required, belong to the invoking process; keep localhost in
 ## RoboCasa harness integration
 
 RoboCasa Direct and Agent evaluation use the official task reset stream through
-its harness-backed backend. See [setup and migration](../../docs/environments/robotics-harness.md).
+its harness-backed backend. See [setup and migration](../../docs/guides/environments/robotics-harness.md).
 Use the `robocasa365_openpi_pi05_direct.yaml` or
 `robocasa365_openpi_pi05_agentic.yaml` run leaf. Existing fixed-scene prepared
 datasets must be rebuilt. Evaluation is serial; begin at rollout zero and do

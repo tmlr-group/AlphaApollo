@@ -327,7 +327,7 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> _Resolved
     if profile is not None:
         from types import SimpleNamespace
 
-        from alphaapollo.common.generation.local import bounded, validate_request
+        from alphaapollo.reasoning.agents.model.local import bounded, validate_request
 
         try:
             if provider_options or tool_choice is not None:
@@ -440,7 +440,7 @@ def _validate_external_runtime_resource(
         )
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
-    from alphaapollo.common.execution.tools.base import TOOL_RESULT_FEEDBACK_MODES
+    from alphaapollo.tool_execution.tools.base import TOOL_RESULT_FEEDBACK_MODES
 
     tool_result_feedback = options.get("tool_result_feedback", "guided")
     if tool_result_feedback not in TOOL_RESULT_FEEDBACK_MODES:
@@ -726,8 +726,8 @@ def _external_session_options(
             tool_result_feedback=tool_result_feedback,
         )
     else:
-        from alphaapollo.common.execution.tools.math import math_bridge_limits
-        from alphaapollo.common.execution.tools.web import web_environment
+        from alphaapollo.domains.math.tools import math_bridge_limits
+        from alphaapollo.tool_execution.tools.web import web_environment
 
         timeout_s, max_tool_calls = math_bridge_limits(tool_ids)
         bridge = alphaapollo_bridge(
@@ -776,7 +776,7 @@ def _external_session_options(
 def _math_bridge_environment(tool_ids: Sequence[str]) -> dict[str, str]:
     """Forward only deployment settings needed by optional host math tools."""
 
-    from alphaapollo.common.execution.tools.math import math_bridge_environment_names
+    from alphaapollo.domains.math.tools import math_bridge_environment_names
 
     names = math_bridge_environment_names(tool_ids)
     return {name: os.environ[name] for name in names if os.environ.get(name)}
@@ -930,7 +930,7 @@ def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
         max_concurrency=max_concurrency,
     )
     if "local_profile" in options:
-        from alphaapollo.common.generation.local import validate_transport
+        from alphaapollo.reasoning.agents.model.local import validate_transport
 
         try:
             validate_transport(options["local_profile"], options)
@@ -1000,7 +1000,7 @@ def _configured_runtime_tools(
 def _expand_tool_ids(tool_ids: Sequence[str], *, where: str) -> tuple[str, ...]:
     """Resolve Math preset names before any schema, routing, or prompt consumer."""
 
-    from alphaapollo.common.execution.tools.math import expand_math_tool_ids
+    from alphaapollo.domains.math.tools import expand_math_tool_ids
 
     try:
         return expand_math_tool_ids(tool_ids)
@@ -1136,7 +1136,7 @@ def _build_backend(
             feedback=options["feedback"],
         )
     if backend_type == "codex_subscription":
-        from alphaapollo.common.generation import CodexSubscriptionGenerationBackend
+        from alphaapollo.reasoning.agents.model import CodexSubscriptionGenerationBackend
 
         return _OwnedGenerationBackend(
             CodexSubscriptionGenerationBackend(
@@ -1169,7 +1169,7 @@ def _build_backend(
 
 
 def _canonical_openai_backend_type() -> Any:
-    from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
+    from alphaapollo.reasoning.agents.model import OpenAICompatibleGenerationBackend
 
     return OpenAICompatibleGenerationBackend
 

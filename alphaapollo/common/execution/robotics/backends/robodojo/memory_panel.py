@@ -1,13 +1,10 @@
-"""Compatibility entry for the canonical Diana memory_panel provider."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.domains.robotics.runtime.backends.robodojo.memory_panel``.
+"""
+
 import sys
+from importlib import import_module
 
-try:
-    _owner = importlib.import_module(
-        "alphadiana.data_preprocess.robotics.protocols.robodojo_memory"
-    )
-except ImportError as exc:
-    raise ImportError("This entry requires AlphaDiana; install alphaapollo[data].") from exc
-
+_owner = import_module("alphaapollo.domains.robotics.runtime.backends.robodojo.memory_panel")
 sys.modules[__name__] = _owner

@@ -1,13 +1,10 @@
-"""Compatibility entry for the canonical Diana exact provider."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.integrations.diana.grading.exact``.
+"""
+
 import sys
+from importlib import import_module
 
-try:
-    _owner = importlib.import_module("alphadiana.scorer.formal.exact")
-except ImportError as exc:
-    raise ImportError(
-        "This entry requires AlphaDiana; install alphaapollo[evaluation,data]."
-    ) from exc
-
+_owner = import_module("alphaapollo.integrations.diana.grading.exact")
 sys.modules[__name__] = _owner

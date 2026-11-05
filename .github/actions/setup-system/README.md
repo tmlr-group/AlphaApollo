@@ -39,5 +39,5 @@ and `receipt.json`; those files identify the artifacts actually selected.
 The CPU, OpenPI, robotics, learning and wheel-resource checks remain enabled.
 This setup does not change native framework pins or claim GPU/simulator
 acceptance. See [the installation guide](../../../INSTALL.md) and
-[package combinations](../../../docs/environments/package-combinations.md) for
+[package combinations](../../../docs/guides/environments/package-combinations.md) for
 local installed and explicit source-candidate profiles.

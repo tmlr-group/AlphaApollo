@@ -1,0 +1,122 @@
+"""Dual-arm action validation and acknowledged native control."""
+
+from collections.abc import Mapping
+
+import numpy as np
+
+from alphaapollo.domains.robotics.runtime.backends.robodojo.contracts import ACTION_LAYOUT
+from alphaapollo.domains.robotics.runtime.pose import quaternion
+from alphaapollo.domains.robotics.runtime.protocol import EEF_POSE_NAMED_ARMS_ACTION
+from alphaapollo.domains.robotics.runtime.schemas import (
+    RobotAction,
+    RobotActionCapabilities,
+    RobotEpisodeStatus,
+    RobotTransition,
+)
+
+
+def _array(value, shape, name):
+    array = np.asarray(value)
+    if array.dtype.kind not in "fiu" or array.shape != shape or not np.isfinite(array).all():
+        raise ValueError(f"RoboDojo {name} must be finite with shape {shape}")
+    return array.astype(float)
+
+
+class Control:
+    def action_capabilities(self):
+        self.observe()
+        return RobotActionCapabilities(ACTION_LAYOUT, frozenset({EEF_POSE_NAMED_ARMS_ACTION}))
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        self.observe()
+        if self._status.done:
+            raise RuntimeError("RoboDojo episode is terminal")
+        if action.kind == "eef_pose":
+            targets = action.arguments.get("targets")
+            if not isinstance(targets, Mapping) or set(targets) != {"left", "right"}:
+                raise ValueError("RoboDojo eef_pose requires explicit left/right targets")
+            converted = {}
+            for name, target in targets.items():
+                if set(target) != {"position", "quaternion_xyzw", "gripper_closed"}:
+                    raise ValueError("Invalid RoboDojo EEF target fields")
+                q = quaternion(target["quaternion_xyzw"])
+                p = _array(target["position"], (3,), "EEF position")
+                if type(target["gripper_closed"]) is not bool:
+                    raise ValueError("RoboDojo requires unit quaternion and boolean gripper")
+                converted[name] = dict(
+                    position=p.tolist(),
+                    quaternion_wxyz=q[[3, 0, 1, 2]].tolist(),
+                    gripper_closed=target["gripper_closed"],
+                )
+        elif action.kind == "joint_position":
+            if set(action.arguments) != {"values"}:
+                raise ValueError("RoboDojo joint_position expects values only")
+            values = self._validate_action(action.arguments["values"])
+        else:
+            raise ValueError(f"Unsupported RoboDojo action: {action.kind}")
+        try:
+            if action.kind == "eef_pose":
+                ik = self._active_request("eef_joint_target", targets=converted)
+                if ik.get("physical_steps") != 0:
+                    raise ValueError("RoboDojo IK unexpectedly advanced the simulator")
+                values = self._validate_action(ik["action"])
+            reply = self._active_request("chunk_step", actions=[values])
+            next_step = self.steps_used + 1
+            rows = reply["steps"]
+            if (
+                reply["episode_id"] != self._episode_id
+                or reply["step_id"] != next_step
+                or len(rows) != 1
+                or rows[0]["step_id"] != next_step
+                or rows[0].get("valid") is not True
+            ):
+                raise ValueError("RoboDojo motion ACK mismatch; never retry")
+            row = rows[0]
+            if not np.array_equal(
+                _array(row["executed_action"], (14,), "executed action"),
+                np.asarray(values, dtype=np.float32).astype(float),
+            ):
+                raise ValueError("RoboDojo ACK reports a different action; never retry")
+            terminated, truncated = row["terminated"], row["truncated"]
+            if type(row["success"]) is not bool:
+                raise ValueError("Invalid RoboDojo success flag")
+            done = terminated or truncated
+            if row["success"] and not done:
+                raise ValueError("RoboDojo success without terminal ACK")
+            reason = (
+                (
+                    "task_success"
+                    if row["success"]
+                    else "native_step_limit"
+                    if truncated
+                    else "native_terminal"
+                )
+                if done
+                else None
+            )
+            self._status = RobotEpisodeStatus(
+                terminated, truncated, row["success"] if done else None, reason, next_step
+            )
+            self._observation = self._convert_observation(
+                self._active_request("teacher_observation")
+            )
+            return RobotTransition(
+                self._observation,
+                next_step,
+                terminated,
+                truncated,
+                self.success,
+                reason,
+                info={"control_source": action.kind, "native_score": row.get("score")},
+            )
+        except BaseException:
+            self._poisoned = True
+            self._client.close()
+            raise
+
+    @staticmethod
+    def _validate_action(value):
+        values = _array(value, (14,), "action")
+        if np.any(values[[6, 13]] < 0) or np.any(values[[6, 13]] > 1):
+            raise ValueError("RoboDojo gripper openings must be in [0,1]")
+        return values.tolist()

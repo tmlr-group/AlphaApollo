@@ -45,5 +45,7 @@ def forward_package(legacy_name: str, canonical_name: str) -> None:
     legacy = sys.modules[legacy_name]
     owner = import_module(canonical_name)
     legacy.__canonical_owner__ = owner
-    legacy.__all__ = owner.__all__
+    legacy.__all__ = getattr(
+        owner, "__all__", [name for name in vars(owner) if not name.startswith("_")]
+    )
     legacy.__class__ = _PackageFacade

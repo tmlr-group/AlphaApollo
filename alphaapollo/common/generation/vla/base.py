@@ -1,10 +1,10 @@
-"""Compatibility alias for the canonical Core VLA base provider."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.domains.robotics.policy.base``.
+"""
+
 import sys
+from importlib import import_module
 
-from alphaapollo._installed_bootstrap import installed_package
-
-installed_package("alphacore")
-_owner = importlib.import_module("alphacore.generation.vla.base")
+_owner = import_module("alphaapollo.domains.robotics.policy.base")
 sys.modules[__name__] = _owner

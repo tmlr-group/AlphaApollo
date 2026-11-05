@@ -41,7 +41,7 @@ ALE-Bench and HorizonMath have single-submission and iterative recipes;
 AlgoTune provides a single-submission recipe.
 Benchmark example folders contain YAML, documentation, and ignored official
 inputs. Reusable loaders are in `AlphaDiana-dev/alphadiana/data_preprocess/math/`;
-official verifiers are in `alphaapollo/reasoning/verification/math/`.
+official verifiers are in `alphaapollo/domains/math/verification/`.
 
 All three results expose validity, benchmark success, raw metrics, a
 higher-is-better task score, evaluator settings, and provenance. Evaluator
@@ -93,7 +93,7 @@ python -m examples.math.main steiner
 ```
 
 Pass `--model MODEL` to select a model explicitly. By default, a successful run
-also replaces that task's replay data under `demo/bundles/math/`. Use
+also replaces that task's replay data under `examples/basic/replay/bundles/math/`. Use
 `--no-publish` to preserve the checked-in demo, or `--publish PATH` to write a
 different replay bundle.
 
@@ -115,7 +115,7 @@ AlphaApollo core provides only two generic additions used here:
 
 Problem generation, baselines, metrics, held-out suites, best-so-far logic,
 source snapshots, and replay conversion remain under `examples/math/`. The
-animation and charts remain under `demo/`. The iterative entry point registers
+animation and charts remain under `examples/basic/replay/`. The iterative entry point registers
 the runnable Math Verifiers, binds a unique run directory, and calls the native
 `alphaapollo.workflows.run.run(config)` path for execution and persistence.
 External benchmark packages reuse the same records and Verifier registry

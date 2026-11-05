@@ -1,7 +1,10 @@
-"""Compatibility module for the canonical Core generation mechanism."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.reasoning.agents.model.base``.
+"""
+
 import sys
+from importlib import import_module
 
-_owner = importlib.import_module("alphacore.generation.base")
+_owner = import_module("alphaapollo.reasoning.agents.model.base")
 sys.modules[__name__] = _owner

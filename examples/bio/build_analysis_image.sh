@@ -10,10 +10,10 @@ context="$(mktemp -d "${BUILD_TMP_ROOT:-${TMPDIR:-/tmp}}/apollo-bio-analysis.XXX
 trap 'rm -rf "${context}"' EXIT
 mkdir -p "${context}/bio_tool"
 cp -a \
-  "${repo_root}/alphaapollo/common/execution/tools/bio/analysis.py" \
-  "${repo_root}/alphaapollo/common/execution/tools/bio/analysis_operation.py" \
-  "${repo_root}/alphaapollo/common/execution/tools/bio/response_matrix.py" \
-  "${repo_root}/alphaapollo/common/execution/tools/bio/container_entrypoint.py" \
+  "${repo_root}/alphaapollo/domains/bio/tools/analysis.py" \
+  "${repo_root}/alphaapollo/domains/bio/tools/analysis_operation.py" \
+  "${repo_root}/alphaapollo/domains/bio/tools/response_matrix.py" \
+  "${repo_root}/alphaapollo/domains/bio/tools/container_entrypoint.py" \
   "${context}/bio_tool/"
 "${podman_bin}" build --network "${BIO_ANALYSIS_BUILD_NETWORK:-host}" \
   --file "${repo_root}/examples/bio/Containerfile.analysis" --tag "${image_tag}" "${context}"

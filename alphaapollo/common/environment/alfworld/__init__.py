@@ -1,17 +1,8 @@
-"""ALFWorld Environment."""
+"""Compatibility import.
 
-from alphaapollo.common.environment.alfworld.environment import (
-    AlfWorldEnvironment,
-    AlfWorldVectorEnv,
-    AlfWorldWorker,
-    build_alfworld_envs,
-)
-from alphaapollo.common.environment.alfworld.projection import alfworld_projection
+Canonical owner: ``alphaapollo.tool_execution.environments.alfworld``.
+"""
 
-__all__ = [
-    "AlfWorldEnvironment",
-    "AlfWorldVectorEnv",
-    "AlfWorldWorker",
-    "alfworld_projection",
-    "build_alfworld_envs",
-]
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.tool_execution.environments.alfworld")

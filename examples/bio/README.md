@@ -1,7 +1,7 @@
 # Apollo-Bio example
 
 This directory is reserved for local inputs and outputs used by the current
-STATE-backed gene-discovery demo. Generated data and model artifacts must stay
+STATE-backed gene-discovery examples.basic.replay. Generated data and model artifacts must stay
 out of Git.
 
 For API-backed Agent versus Agent+STATE experiments on complete official tasks,
@@ -296,7 +296,7 @@ five named placeholders in the packaged template; invalid templates or unknown
 keys fail during config loading. Resolved prompt text is included in the Gene
 run's configuration digest, so editing instructions changes the run identity.
 Tool descriptions and argument schemas currently remain in
-`alphaapollo/common/execution/tools/bio/scientific.py`: `_TOOL_DEFINITIONS` owns
+`alphaapollo/domains/bio/tools/scientific.py`: `_TOOL_DEFINITIONS` owns
 descriptions and the Pydantic input models generate `BIO_TOOL_SPECS`. YAML selects
 registered tools and their bindings; it cannot redefine executable argument types.
 Tool argument validation, candidate coverage, output parsing, and protected
@@ -381,13 +381,13 @@ python examples/bio/run_ui.py --runs runs/bio
 The canonical launcher uses the self-contained checked-in bundles:
 
 ```bash
-python demo/serve.py
+python examples/basic/replay/serve.py
 ```
 
 To substitute a local BIO run while retaining the bundled VLA and MATH replays:
 
 ```bash
-python demo/serve.py --bio-runs runs/bio
+python examples/basic/replay/serve.py --bio-runs runs/bio
 ```
 
 The compatibility launcher can also receive explicit cross-domain recordings:
@@ -399,8 +399,8 @@ python examples/bio/run_ui.py \
   --math-data /path/to/alphaapollo-math/scale-run-data.js
 ```
 
-`demo/` is the only UI owner: `demo/adapters/` validates recorded domain data,
-and `demo/ui/` owns rendering, static assets, and HTTP serving. This directory
+`examples/basic/replay/` is the only UI owner: `examples/basic/replay/adapters/` validates recorded domain data,
+and `examples/basic/replay/ui/` owns rendering, static assets, and HTTP serving. This directory
 only produces Apollo-Bio runs and retains `run_ui.py` as a thin compatibility
 entry point. The shared Workbench shell provides separate BIO, VLA, and MATH pages. BIO shows
 the task, scientific workflow, and accepted-head loop summary. VLA reads the
@@ -456,7 +456,7 @@ acceptance trace.
 `drug_perturbation_smoke.py` prepares a real Tahoe compound-dose verification
 task from released `ST-HVG-Tahoe` outputs, then runs `compound_profile` and
 `compound_similarity` through the canonical Bio sandbox. See
-`docs/apollo-bio/drug-perturbation.md` for the task, label boundary, and exact
+`docs/guides/bio/drug-perturbation.md` for the task, label boundary, and exact
 inputs.
 
 For a bounded hardware acceptance check, `run_tahoe_gpu_smoke.py` runs the full
@@ -501,7 +501,7 @@ rollback, provenance, and UI compose. It does not prove an observation-driven lo
 new perturbation and reruns VC each round, and it is not a PerturbHD leaderboard result. Formal G1
 claims require the frozen official task units, checkpoint-leakage audit, pinned
 evaluator reproduction, and registered baselines documented in
-`docs/apollo-bio/plan.md`.
+`docs/guides/bio/plan.md`.
 
 `bio_retrieve` reads a staged JSONL snapshot rather than a predicted matrix, so it
 ships in its own slim image instead of the STATE-derived one. That image needs no
@@ -526,7 +526,7 @@ Malformed identifiers, failed summaries, and invalid snapshot field types are er
 not evidence. The broader six-tool integration is tracked separately in #507.
 
 For real-image acceptance, set `BIO_RETRIEVAL_IMAGE` to the built digest reference
-and run `python -m pytest -q tests/common/execution/tools/bio/test_retrieval.py`.
+and run `python -m pytest -q tests/unit/common/execution/tools/bio/test_retrieval.py`.
 This includes two native-content comparisons and three corrupt-capture cases.
 
 On the tested Ubuntu 22.04 rootless deployment, system Podman 3.4.4 lacks the
@@ -571,7 +571,7 @@ are not real-model acceptance evidence. Six-tool socket tests cover the chained
 DE-to-enrichment call, foreign DE refusal, forged endpoint credentials, and
 post-termination refusal before another backend call. Constructed-input native,
 actual-image, replay and registered DeepSeek/Pi checks are recorded in
-[the review validation record](../../docs/apollo-bio/tool-bundle-review-validation.md).
+[the review validation record](../../docs/guides/bio/tool-bundle-review-validation.md).
 Captured-task admission remains pending.
 Retrieval reuses the source commits from #320; neither PR is merged by this integration.
 
@@ -610,7 +610,7 @@ by the verified parent's scientific digest, never in the original evidence.
 Malformed input, backend failure or changed science exits 2; an existing output
 directory is not reused. This mode reports `model_acceptance: not_run`.
 
-The opt-in `tests/examples/bio/test_tool_bundle_real.py` also compares results with
+The opt-in `tests/integration/examples/bio/test_tool_bundle_real.py` also compares results with
 direct NumPy/Scanpy/SciPy calculations, using `rtol=1e-6` and `atol=1e-8` for numeric
 values. Set `BIO_BUNDLE_ANALYSIS_IMAGE` and `BIO_BUNDLE_RETRIEVAL_IMAGE` to digest
 references. It uses constructed inputs by default. Set `BIO_TOOL_BUNDLE_CONFIG`

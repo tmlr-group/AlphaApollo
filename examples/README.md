@@ -18,7 +18,7 @@ exercise and the one to start from.
 
 ```bash
 python -m pip install -e ".[data]"
-bash examples/aime/run_aime26_vanilla.sh
+bash examples/math/aime/run_aime26_vanilla.sh
 ```
 
 Each `run_aime26_*.sh` sources `aime/_aime26_common.sh`, which is the single
@@ -45,7 +45,7 @@ runtimes (Claude Code, Codex, and a fake stand-in). They reuse one AIME problem
 from `data/aime2024_smoke1/` as their fixture, which is why they live here.
 `external_codex_terra_memory_smoke.yaml` additionally enables verifier-aware
 working memory and records exact writes and recalls in `workflow-memory.jsonl`;
-see `docs/design/reasoning-memory.md`.
+see `docs/archive/design/reasoning-memory.md`.
 
 ## `robotics/`
 
@@ -76,7 +76,7 @@ Four iterative algorithm-design Workflows run Codex against stateful,
 programmatic Verifiers: 3D Steiner tree, robot routing, non-obtuse mesh repair,
 and flexible job-shop scheduling. Each recipe uses the native Workflow runner,
 retains the same per-input workspace across rounds, saves standard trajectories,
-and can publish replay data to the unified demo.
+and can publish replay data to the unified examples.basic.replay.
 
 The same directory also contains lazy, single-submission adapters for all 136
 HorizonMath tasks, 40 ALE-Bench tasks, and 154 AlgoTune tasks. They load tasks
@@ -120,7 +120,7 @@ AA_VAL_BATCH_SIZE=1 \
 AA_GROUP_SIZE=1 \
 AA_N_GPUS_PER_NODE=1 \
 AA_TOTAL_TRAINING_STEPS=2 \
-bash examples/webshop/run_webshop.sh \
+bash examples/software/webshop/run_webshop.sh \
   actor_rollout_ref.rollout.gpu_memory_utilization=0.4
 ```
 
@@ -138,10 +138,10 @@ scientific-code Environment rather than a legacy vector training backend. See
 The four entrypoints are:
 
 ```bash
-bash examples/alfworld/run_alfworld.sh
-bash examples/search/run_search.sh
-bash examples/sokoban/run_sokoban.sh
-bash examples/webshop/run_webshop.sh
+bash examples/software/alfworld/run_alfworld.sh
+bash examples/basic/search/run_search.sh
+bash examples/software/sokoban/run_sokoban.sh
+bash examples/software/webshop/run_webshop.sh
 ```
 
 ### `alfworld/`
@@ -149,7 +149,7 @@ bash examples/webshop/run_webshop.sh
 `configs/alfworld.yaml` is the AlphaApollo environment fragment;
 `configs/alfworld_textworld.yaml` configures the underlying `AlfredTWEnv` and
 uses `$ALFWORLD_DATA` for portable dataset and logic paths. See
-`docs/environments/alfworld.md` for installation and a one-step smoke test.
+`docs/guides/environments/alfworld.md` for installation and a one-step smoke test.
 
 ### `search/`
 
@@ -164,15 +164,15 @@ The Search-R1 task keeps its complete external-service recipe together:
 
 The retriever uses optional dependencies from `.[search-retriever]` and large
 external data, so its live download/GPU path is not part of the default test
-suite. See `docs/environments/search.md` for the complete procedure.
+suite. See `docs/guides/environments/search.md` for the complete procedure.
 
 ### `sokoban/`
 
 `configs/sokoban.yaml` is the compact 6x6 text-grid environment fragment. See
-`docs/environments/sokoban.md` for the optional dependency and rollout setup.
+`docs/guides/environments/sokoban.md` for the optional dependency and rollout setup.
 
 ### `webshop/`
 
 `configs/webshop_local.yaml` selects the vendored local WebShop backend and its
-small validated dataset mode. See `docs/environments/webshop.md` for asset and
+small validated dataset mode. See `docs/guides/environments/webshop.md` for asset and
 index preparation.

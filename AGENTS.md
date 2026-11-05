@@ -56,7 +56,7 @@ Component schema changes must include regenerated adjacent JSON Schema artifacts
 
 ## Development skills
 
-Choose one main entry from [SKILLS.md](SKILLS.md): `0-propose-action` for contribution proposals, `1-raise-issue` for requirements/issues, `2-implement-and-deliver` for implementation and delivery, `3-review-pr` for a specific diff, `4-check-code-quality` for source/architecture quality, `5-clean-up-backlog` for unfinished work, and `6-run-evaluation` for system verification or research experiments. Numbers are navigation, not mandatory stages.
+Choose one main entry from [SKILLS.md](SKILLS.md): `0-propose-action` for contribution proposals, `1-raise-issue` for install/issues, `2-implement-and-deliver` for implementation and delivery, `3-review-pr` for a specific diff, `4-check-code-quality` for source/architecture quality, `5-clean-up-backlog` for unfinished work, and `6-run-evaluation` for system verification or research experiments. Numbers are navigation, not mandatory stages.
 
 - Skill 0 presents proposals and waits for the developer's selection before turning one into an action, issue, or evaluation. Silence is not selection; an existing explicit choice can be reused. Continue within the selected task's existing authority without repeated confirmation.
 - Skill 4 examines code; skill 5 examines queue state and blockers. Neither implies permission to publish findings, reassign work, delete branches, or merge.

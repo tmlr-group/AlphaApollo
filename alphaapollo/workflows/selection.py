@@ -19,13 +19,13 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import TypeVar
 
-from alphaapollo.common.grader import (
+from alphaapollo.reasoning.agents import AgentResult
+from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.reasoning.verification.answers import (
     declared_answers_equivalent,
     extract_declared_answer,
 )
-from alphaapollo.common.grader.declared import declared_answer_key
-from alphaapollo.reasoning.agents import AgentResult
-from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.reasoning.verification.answers.declared import declared_answer_key
 
 __all__ = [
     "declared_answers_equivalent",

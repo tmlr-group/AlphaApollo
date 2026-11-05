@@ -58,7 +58,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from alphadiana.scorer.bio import BioGradingConfig
 
-from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
+from alphaapollo.prompts import PromptConfigError, resolve_prompt
 from alphaapollo.workflows.graph import (
     MAX_SEMANTIC_ROUTE_STATES,
     TRANSITION_CONDITIONS,
@@ -1612,7 +1612,7 @@ def execution_label(run: RunConfig) -> str:
 
     if run.workflow is None:
         raise ConfigError("execution_label is defined only for Workflow runs")
-    from alphaapollo.common.execution.tools.math import expand_math_tool_ids
+    from alphaapollo.domains.math.tools import expand_math_tool_ids
 
     python_enabled = bool(run.environment.options.get("enable_python_code", False))
     declared = [str(tool_id) for role in run.workflow.roles for tool_id in role.tools]

@@ -141,14 +141,14 @@ preparation needs a mirror endpoint:
 export HF_ENDPOINT=https://hf-mirror.com
 ```
 
-Note that `examples/aime/_aime26_common.sh` deliberately *unsets* inherited
+Note that `examples/math/aime/_aime26_common.sh` deliberately *unsets* inherited
 proxies when the endpoint is loopback, and leaves them intact when
 `ALPHAAPOLLO_BASE_URL` names a remote service — so the SOCKS extra matters
 exactly in the remote-endpoint case.
 
 ## Ordinary standalone tasks
 
-The [four installed recipes](examples/standalone_domains/README.md) exercise Math,
+The [four installed recipes](examples/basic/standalone_domains/README.md) exercise Math,
 public chemistry, a caller-owned MuJoCo scene and executable software repair with
 Apollo and Core only. They use explicit ordinary inputs, not benchmark datasets.
 Their versioned measured scope and remaining final/server gates are recorded in
@@ -171,7 +171,7 @@ ALPHAAPOLLO_BASE_URL=http://127.0.0.1:8001/v1 \
 ALPHAAPOLLO_MODEL=your-served-model \
 OPENAI_API_KEY=EMPTY \
 python -m alphaapollo.workflows.main \
-  --config examples/aime/configs/aime26_vanilla.yaml \
+  --config examples/math/aime/configs/aime26_vanilla.yaml \
   --set execution.limit=1
 ```
 
@@ -181,7 +181,7 @@ OpenAI-compatible endpoint — local or remote — without editing YAML. Set the
 whatever serves your model; the values above assume a server on loopback port
 8001. Drop `--set execution.limit=1` to run the full 30-problem set.
 
-`bash examples/aime/run_aime26_vanilla.sh` is a convenience wrapper that does
+`bash examples/math/aime/run_aime26_vanilla.sh` is a convenience wrapper that does
 both steps: it pins the repository root, handles the loopback-endpoint proxy
 case, builds the dataset, and then invokes exactly the command above. It forwards
 any extra arguments through, so `--set ...` works on the wrapper too.
@@ -286,19 +286,19 @@ budget the runtime allocates.
 
 ### Runnable recipes
 
-`examples/aime/` holds the recipes the repository's own tests exercise. The
+`examples/math/aime/` holds the recipes the repository's own tests exercise. The
 three AIME 2026 configs differ only in what the solver may use, and in the
 solver role prompts that say so — a tool grant alone does not reach the model's
 instructions:
 
 | Config | Tools |
 | --- | --- |
-| `examples/aime/configs/aime26_vanilla.yaml` | none |
-| `examples/aime/configs/aime26_tool.yaml` | internal `<python_code>` text protocol |
-| `examples/aime/configs/aime26_cli.yaml` | `bash`, via standard OpenAI tool calls |
+| `examples/math/aime/configs/aime26_vanilla.yaml` | none |
+| `examples/math/aime/configs/aime26_tool.yaml` | internal `<python_code>` text protocol |
+| `examples/math/aime/configs/aime26_cli.yaml` | `bash`, via standard OpenAI tool calls |
 
 The `cli` variant requires an endpoint that exposes OpenAI-compatible tool calls
-with the model's matching tool-call parser. `examples/aime/configs/external_*.yaml`
+with the model's matching tool-call parser. `examples/math/aime/configs/external_*.yaml`
 are single-problem smoke recipes for the external agent runtimes (Claude Code,
 Codex, and a fake stand-in).
 

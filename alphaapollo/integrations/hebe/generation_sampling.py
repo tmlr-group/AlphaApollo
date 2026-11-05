@@ -12,7 +12,7 @@ from typing import Any
 
 from alphahebe.search.sampling import MessageLLMError, MessageLLMResult
 
-from alphaapollo.common.generation import (
+from alphaapollo.reasoning.agents.model import (
     GenerationBackend,
     GenerationRequest,
     SamplingOptions,

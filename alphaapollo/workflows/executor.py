@@ -322,7 +322,7 @@ class WorkflowExecutor:
                 metadata["agent_memory_context"] = memory_context
                 rendered_prompt = f"{rendered_prompt}\n\n{memory_context}"
         if role.prompt_ref is not None:
-            from alphaapollo.common.prompts import prompt_digest, resolve_prompt
+            from alphaapollo.prompts import prompt_digest, resolve_prompt
 
             prompt = resolve_prompt(role.prompt_ref)
             metadata.update(

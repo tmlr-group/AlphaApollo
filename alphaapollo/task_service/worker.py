@@ -7,8 +7,8 @@ import threading
 import time
 from pathlib import Path
 
-from alphaapollo.common.execution.control import StopRequested
-from alphaapollo.common.generation.local import diagnose_exception
+from alphaapollo.reasoning.agents.model.local import diagnose_exception
+from alphaapollo.tool_execution.control import StopRequested
 from alphaapollo.workflows import WorkflowInput, run_workflow
 from alphaapollo.workflows.config import parse_run_config
 

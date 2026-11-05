@@ -1,19 +1,8 @@
-"""Official OpenPI RoboCasa execution and task validation."""
+"""Compatibility import.
 
-from alphaapollo.common.execution.robotics.backends.robocasa.adapter import (
-    ACTION_FORMAT,
-    PROTOCOL,
-    RoboCasaBackend,
-    load,
-    validate,
-    validate_robocasa_task,
-)
+Canonical owner: ``alphaapollo.domains.robotics.runtime.backends.robocasa``.
+"""
 
-__all__ = [
-    "ACTION_FORMAT",
-    "PROTOCOL",
-    "RoboCasaBackend",
-    "load",
-    "validate",
-    "validate_robocasa_task",
-]
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.domains.robotics.runtime.backends.robocasa")

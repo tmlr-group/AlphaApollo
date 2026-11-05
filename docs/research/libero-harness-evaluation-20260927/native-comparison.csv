@@ -1,9 +1,0 @@
-﻿suite,denominator,native_issue463_success,harness_success,community_success,official_rate_percent,delta_vs_native_pp
-libero_spatial_task,500,265,259,259,1.0,-1.2
-libero_spatial_swap,500,256,258,249,20.0,0.4
-libero_object_task,500,51,52,52,1.0,0.2
-libero_object_swap,500,88,95,89,17.0,1.4
-libero_goal_task,500,102,103,95,0.0,0.2
-libero_goal_swap,500,166,174,176,38.0,1.6
-libero_10_task,500,86,76,80,1.0,-2.0
-libero_10_swap,500,37,38,48,8.0,0.2

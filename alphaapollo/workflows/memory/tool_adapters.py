@@ -6,7 +6,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from alphacore.memory.grep_stm import GrepError, TranscriptSource, grep
 
-from alphaapollo.common.execution.tools import (
+from alphaapollo.tool_execution.tools import (
     ExecutionContext,
     ToolRequest,
     ToolResponse,

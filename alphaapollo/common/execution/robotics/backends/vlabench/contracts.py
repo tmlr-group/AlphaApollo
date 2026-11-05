@@ -1,13 +1,10 @@
-"""Compatibility entry for the canonical Diana contracts provider."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.domains.robotics.runtime.backends.vlabench.contracts``.
+"""
+
 import sys
+from importlib import import_module
 
-try:
-    _owner = importlib.import_module(
-        "alphadiana.data_preprocess.robotics.protocols.vlabench_contracts"
-    )
-except ImportError as exc:
-    raise ImportError("This entry requires AlphaDiana; install alphaapollo[data].") from exc
-
+_owner = import_module("alphaapollo.domains.robotics.runtime.backends.vlabench.contracts")
 sys.modules[__name__] = _owner

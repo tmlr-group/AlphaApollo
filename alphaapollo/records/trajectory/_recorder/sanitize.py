@@ -13,11 +13,11 @@ import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from alphaapollo.common.artifacts.schemas import ProvenanceRef, require_json_value
+from alphaapollo.records.artifacts.schemas import ProvenanceRef, require_json_value
 
 if TYPE_CHECKING:
-    from alphaapollo.common.environment.base import EnvironmentSession
     from alphaapollo.records.trajectory._recorder.contracts import EnvironmentCapture
+    from alphaapollo.tool_execution.environments.base import EnvironmentSession
 
 
 class SensitiveEnvironmentInputError(ValueError):

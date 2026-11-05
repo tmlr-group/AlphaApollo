@@ -1,53 +1,8 @@
-"""Default tool-capable Environment and model-action projection."""
+"""Compatibility import.
 
-from alphaapollo.common.environment.default.environment import (
-    Cleanup,
-    DefaultEnvironment,
-    ExecutorToolBridge,
-    FakeToolBridge,
-    GatewayToolBridge,
-    RoutedToolBridge,
-    TextOnlyToolBridge,
-    ToolBridge,
-    ToolBridgeResult,
-)
-from alphaapollo.common.environment.default.projection import (
-    FEEDBACK_MODES,
-    MAX_OBSERVATION_STREAM_BYTES,
-    FeedbackMode,
-    ToolNormalizationResult,
-    ToolPreflightResult,
-    bound_observation_stream,
-    execution_failure,
-    format_tool_response,
-    format_tool_response_payload,
-    normalize,
-    normalize_tool_input,
-    prepare_tool_request,
-    tool_response_payload,
-)
+Canonical owner: ``alphaapollo.tool_execution.environments.default``.
+"""
 
-__all__ = [
-    "Cleanup",
-    "DefaultEnvironment",
-    "ExecutorToolBridge",
-    "FEEDBACK_MODES",
-    "FakeToolBridge",
-    "FeedbackMode",
-    "GatewayToolBridge",
-    "MAX_OBSERVATION_STREAM_BYTES",
-    "RoutedToolBridge",
-    "TextOnlyToolBridge",
-    "ToolBridge",
-    "ToolBridgeResult",
-    "ToolNormalizationResult",
-    "ToolPreflightResult",
-    "bound_observation_stream",
-    "execution_failure",
-    "format_tool_response",
-    "format_tool_response_payload",
-    "normalize",
-    "normalize_tool_input",
-    "prepare_tool_request",
-    "tool_response_payload",
-]
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.tool_execution.environments.default")

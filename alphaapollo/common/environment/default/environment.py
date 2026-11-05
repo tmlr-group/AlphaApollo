@@ -1,29 +1,10 @@
-# Copyright 2026 TMLR Group
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+"""Compatibility import.
 
-"""Stable imports for the default tool-capable Environment."""
+Canonical owner: ``alphaapollo.tool_execution.environments.default.environment``.
+"""
 
-from alphaapollo.common.environment.default._environment import Cleanup, DefaultEnvironment
-from alphaapollo.common.environment.default.bridge import (
-    ExecutorToolBridge,
-    FakeToolBridge,
-    GatewayToolBridge,
-    RoutedToolBridge,
-    TextOnlyToolBridge,
-    ToolBridge,
-    ToolBridgeResult,
-)
+import sys
+from importlib import import_module
 
-__all__ = [
-    "Cleanup",
-    "DefaultEnvironment",
-    "ExecutorToolBridge",
-    "FakeToolBridge",
-    "GatewayToolBridge",
-    "RoutedToolBridge",
-    "TextOnlyToolBridge",
-    "ToolBridge",
-    "ToolBridgeResult",
-]
+_owner = import_module("alphaapollo.tool_execution.environments.default.environment")
+sys.modules[__name__] = _owner

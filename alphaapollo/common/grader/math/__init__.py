@@ -1,38 +1,8 @@
-"""Graders for mathematical answers.
+"""Compatibility import.
 
-``MathExpressionGrader`` is intentionally absent from these re-exports: importing
-it pulls in the optional ``sympy`` dependency, which an integer-answer benchmark
-should never have to install. Reach it through the registry (``get_grader
-("math_expression")``) or import ``.symbolic`` directly.
+Canonical owner: ``alphaapollo.domains.math.answers``.
 """
 
-from alphaapollo.common.grader.math.equivalence import (
-    answers_equivalent,
-    normalize_final_answer,
-    numerically_equal,
-    parse_number,
-)
-from alphaapollo.common.grader.math.extract import extract_boxed_answer, extract_final_answer
-from alphaapollo.common.grader.math.latex import normalize_latex, strip_string
+from alphaapollo._compatibility import forward_package as _forward_package
 
-__all__ = [
-    "IntegerAnswerGrader",
-    "answers_equivalent",
-    "check_integer_answer",
-    "extract_boxed_answer",
-    "extract_final_answer",
-    "normalize_final_answer",
-    "normalize_integer_answer",
-    "normalize_latex",
-    "numerically_equal",
-    "parse_number",
-    "strip_string",
-]
-
-
-def __getattr__(name: str):
-    if name in {"IntegerAnswerGrader", "check_integer_answer", "normalize_integer_answer"}:
-        from alphaapollo.common.grader.math import integer
-
-        return getattr(integer, name)
-    raise AttributeError(name)
+_forward_package(__name__, "alphaapollo.domains.math.answers")

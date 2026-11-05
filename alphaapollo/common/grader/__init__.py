@@ -1,64 +1,8 @@
-"""Online answer policies and compatibility access to Diana formal graders.
+"""Compatibility import.
 
-Declared-answer consensus and online Math equality remain Apollo policies.
-Formal grading, protected Bio evaluation and registry ownership belong to
-Diana and are loaded only when requested. Text scanning is shared through Core.
+Canonical owner: ``alphaapollo.reasoning.verification.answers``.
 """
 
-from typing import TYPE_CHECKING
+from alphaapollo._compatibility import forward_package as _forward_package
 
-if TYPE_CHECKING:
-    from alphaapollo.common.grader.base import Grader, Verdict
-from alphaapollo.common.grader.declared import (
-    declared_answer_key,
-    declared_answers_equivalent,
-    extract_declared_answer,
-)
-from alphaapollo.common.grader.math.equivalence import answers_equivalent, normalize_final_answer
-from alphaapollo.common.grader.math.extract import extract_boxed_answer, extract_final_answer
-from alphaapollo.common.grader.text import scan_boxed, strip_presentation
-
-__all__ = [
-    "Grader",
-    "Verdict",
-    "answers_equivalent",
-    "available_graders",
-    "check_integer_answer",
-    "check_exact_match",
-    "declared_answer_key",
-    "declared_answers_equivalent",
-    "extract_boxed_answer",
-    "extract_declared_answer",
-    "extract_final_answer",
-    "get_grader",
-    "grade",
-    "normalize_final_answer",
-    "normalize_integer_answer",
-    "register_grader",
-    "require_offline_grader",
-    "scan_boxed",
-    "strip_presentation",
-]
-
-
-def __getattr__(name: str):
-    # Formal scoring is optional for ordinary execution and online consensus.
-    from importlib import import_module
-
-    if name in {"Grader", "Verdict"}:
-        module = "alphaapollo.common.grader.base"
-    elif name in {"check_integer_answer", "normalize_integer_answer"}:
-        module = "alphaapollo.common.grader.math.integer"
-    elif name == "check_exact_match":
-        module = "alphaapollo.common.grader.exact"
-    elif name in {
-        "available_graders",
-        "get_grader",
-        "grade",
-        "register_grader",
-        "require_offline_grader",
-    }:
-        module = "alphaapollo.common.grader.registry"
-    else:
-        raise AttributeError(name)
-    return getattr(import_module(module), name)
+_forward_package(__name__, "alphaapollo.reasoning.verification.answers")

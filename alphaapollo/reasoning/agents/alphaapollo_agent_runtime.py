@@ -39,7 +39,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, is_dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from alphaapollo.common.generation.base import GenerationRequest, SamplingOptions
 from alphaapollo.reasoning._immutable import _freeze_json_mapping
 from alphaapollo.reasoning.agents.agent_runtime import (
     AgentResult,
@@ -53,6 +52,7 @@ from alphaapollo.reasoning.agents.environment_lifecycle import (
     invoke_environment_init,
     normalize_environment_init,
 )
+from alphaapollo.reasoning.agents.model.base import GenerationRequest, SamplingOptions
 from alphaapollo.reasoning.agents.observability import (
     RuntimeObserver,
     RuntimeStage,
@@ -1163,6 +1163,6 @@ def _termination_reason(transition: Any) -> str:
 
 
 def _is_cancellation(exc: BaseException) -> bool:
-    from alphaapollo.common.execution.control import StopRequested
+    from alphaapollo.tool_execution.control import StopRequested
 
     return isinstance(exc, (KeyboardInterrupt, asyncio.CancelledError, StopRequested))

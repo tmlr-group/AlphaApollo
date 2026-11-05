@@ -25,7 +25,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
 from alphaapollo.reasoning.agents.external_agent_runtime import (
     TERMINATION_REASONS,
@@ -33,6 +32,7 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalRunOutcome,
     encode_arguments,
 )
+from alphaapollo.reasoning.agents.model.base import ToolCall
 
 __all__ = ["FakeExternalSession"]
 

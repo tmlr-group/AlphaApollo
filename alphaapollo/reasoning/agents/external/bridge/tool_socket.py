@@ -17,10 +17,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.environment.default.bridge import ToolBridge
-from alphaapollo.common.execution import ExecutionContext
-from alphaapollo.common.execution.sandbox.base import CancellationToken
 from alphaapollo.reasoning.agents.external.bridge._action_socket import ActionSocket
+from alphaapollo.tool_execution import ExecutionContext
+from alphaapollo.tool_execution.environments.default.bridge import ToolBridge
+from alphaapollo.tool_execution.sandbox.base import CancellationToken
 
 TOOL_SOCKET_NAME = ".alphaapollo-tools.json"
 
@@ -86,7 +86,7 @@ class RuntimeToolSocket(ActionSocket):
 
 
 def open_runtime_tool_socket(tool_ids: Sequence[str], workspace: Path) -> RuntimeToolSocket:
-    from alphaapollo.common.execution.tools.math import math_bridge_limits
+    from alphaapollo.domains.math.tools import math_bridge_limits
     from alphaapollo.reasoning.agents.external.bridge.local_tools import (
         build_tool_bridge,
         tool_specs,

@@ -251,7 +251,7 @@ changing the downloaded cell set.
 For offline workers, transfer the entire asset directory, including `.cache/`.
 The image builder checks each asset against the pinned tree and copies the tree
 cache into the image. Build the Pro image as described in the
-[environment guide](../../docs/environments/robotics.md), then prepare one cell
+[environment guide](../../docs/guides/environments/robotics.md), then prepare one cell
 inside it so Torch and the verified assets stay in the simulator environment:
 
 ```bash

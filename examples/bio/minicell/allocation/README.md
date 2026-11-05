@@ -228,7 +228,7 @@ dataset/context units still need eligible model/input manifests, budget policy,
 baseline registration, licenses, source availability and an independent evaluation
 contract. Mini_Cell defaults must not fill those gaps.
 
-Run focused tests with `python -m pytest tests/examples/bio/test_minicell_allocation.py -q`.
+Run focused tests with `python -m pytest tests/integration/examples/bio/test_minicell_allocation.py -q`.
 See `VALIDATION.md` for observed checks and remaining limits.
 
 The [review response](REVIEW_RESPONSE.md) maps all nine integration TODOs to their
@@ -265,7 +265,7 @@ It uses the same Study parser/schema; only `planner.max_total_tokens` differs fr
 `study.yaml`. Use a new run root and `--stage pilot`. The recipe has not been run;
 it does not authorize main/ablation or guarantee a provider-side billing ceiling.
 All three runtime YAML files use environment placeholders. The four non-executable
-research specifications remain under `docs/apollo-bio/allocation-design/`.
+research specifications remain under `docs/guides/bio/allocation-design/`.
 
 `runtime.py` fingerprints the actual source at preparation and checks it on reuse.
 `audit.py` verifies purchased STATE and analysis blobs on resume, collection and

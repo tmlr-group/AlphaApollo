@@ -5,12 +5,12 @@ dependencies are AlphaCore, Hydra, NumPy, OmegaConf, Pydantic v2, and PyYAML;
 [`pyproject.toml`](pyproject.toml) is the authority for version bounds.
 Installing the base package does not install Torch or a simulator.
 
-Use the [approved package-combination procedure](docs/environments/package-combinations.md)
+Use the [approved package-combination procedure](docs/guides/environments/package-combinations.md)
 for installed wheels or an explicit editable Apollo candidate. The shared fetcher retrieves approved GHCR or offline-bundle artifacts and
 uses the hash-bound Core tool to export constraints for all first-party names; unselected providers fail locally rather than falling back to an index.
 Third-party dependencies and optional runtime profiles remain separate.
 For the selected Linux/NVIDIA handoff and additional Mac optional checks, see
-[pre-server preparation](docs/environments/pre-server-validation.md). Its canonical
+[pre-server preparation](docs/guides/environments/pre-server-validation.md). Its canonical
 Core record distinguishes local preparation, delivery and actual native acceptance.
 
 For source development, first create `ALPHA_PROVIDER_CONSTRAINTS` and export
@@ -31,14 +31,14 @@ constraint is an instruction to select its approved wheel, not to remove the
 constraint or install an arbitrary index package.
 
 For a small local inference environment and fast offline feedback, use
-`.[dev-light]` and the [Mac/local development guide](docs/environments/mac-local-development.md).
+`.[dev-light]` and the [Mac/local development guide](docs/guides/environments/mac-local-development.md).
 It includes machine/import diagnostics, a repeatable installer, a bounded
 Qwen 0.5B example, and independent wheel validation. It does not replace the
 full CPU, Learning, Robotics, or Bio installation below.
 
 ## CPU development and validation
 
-The optional [local Alpha workbench](docs/environments/alpha-workbench.md) uses
+The optional [local Alpha workbench](docs/guides/environments/alpha-workbench.md) uses
 the `web` extra with the approved provider constraints. It installs the
 independent `alphacore-gui` application and packaged browser assets. End users need no Node build. Frontend development
 dependencies and their lockfile now live in `AlphaCore/apps/gui/frontend`;
@@ -53,7 +53,7 @@ extras; commands do not start or require the workbench service.
 
 The CPU CI job targets Python **3.10 and 3.13**. Use a fresh environment
 for each version, create the five-provider constraints using the
-[source-development procedure](docs/environments/package-combinations.md#explicit-source-development),
+[source-development procedure](docs/guides/environments/package-combinations.md#explicit-source-development),
 then run the following commands from the repository root:
 
 ```bash
@@ -64,11 +64,11 @@ python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[dev,bio]"
 git submodule update --init --depth 1 third_party/vla-evaluation-harness
 python -m pip install -e third_party/vla-evaluation-harness
 python -m pip check
-ruff check alphaapollo requirements tests
-ruff format --check alphaapollo requirements tests
-python -m pytest -q -ra --ignore=tests/learning tests
+ruff check alphaapollo install tests
+ruff format --check alphaapollo install tests
+python -m pytest -q -ra --ignore=tests/contracts/hebe_compatibility tests
 python -m alphaapollo._schema_export
-python -m compileall -q alphaapollo requirements tests
+python -m compileall -q alphaapollo install tests
 git diff --check
 ```
 
@@ -80,7 +80,7 @@ a simulator. Node.js 24 is also needed for browser and external-agent bridge tes
 `.[dev]` alone is sufficient only for tests whose optional dependencies are
 already satisfied; it does not provide a whole-repository test environment.
 
-The command above covers non-Learning tests. The `tests/learning` directory
+The command above covers non-Learning tests. The `tests/contracts/hebe_compatibility` directory
 runs separately on Python 3.12 in CI's `torch-contract` job. The
 `robotics-boundary` job checks harness recipes, preparation and installation
 contracts on Python 3.11. Real simulator, live model, GPU training and container
@@ -126,7 +126,7 @@ installed-package acceptance result.
 
 For CPU Learning checks, use the `torch-contract` installation and test commands
 in [the workflow](.github/workflows/ci.yml) in a separate Python 3.12 Linux
-environment. This selects all of `tests/learning` plus Generation bridge tests.
+environment. This selects all of `tests/contracts/hebe_compatibility` plus Generation bridge tests.
 The current pinned verl no longer contains `recipe.spin`; DPO parity uses
 the retained official SPIN float64 loss/gradient vectors and their source
 revision/hash, rather than importing an absent nested recipe. FastAPI/cachetools support the real trainer
@@ -172,13 +172,13 @@ tensors (Hebe performs this at its export boundary).
 The Robotics evaluator uses a separate harness image because its simulator
 stack is not compatible with every AlphaApollo domain runtime. First install the
 approved host Core CLI and export the approved provider selection using
-[the shared image prerequisites](docs/environments/robotics-harness.md#sources-and-installation).
+[the shared image prerequisites](docs/guides/environments/robotics-harness.md#sources-and-installation).
 Keep `ALPHAAPOLLO_ROBOTICS_PROVIDER_MANIFEST` set to that generated selection in
 the shell running these commands:
 
 ```bash
 git submodule update --init --depth 1 third_party/vla-evaluation-harness
-bash requirements/install.sh robotics \
+bash install/install.sh robotics \
   --env libero \
   --root /absolute/path/to/robotics-runtime
 ```
@@ -187,7 +187,7 @@ This puts LIBERO and the lightweight OpenPI client inside the image; it does not
 install either on the host. LIBERO-Pro uses its own image because the two
 simulators share a Python namespace. The OpenPI JAX/CUDA server remains
 process- and environment-separated. See
-[`docs/environments/robotics.md`](docs/environments/robotics.md) for system
+[`docs/guides/environments/robotics.md`](docs/guides/environments/robotics.md) for system
 prerequisites, verification, and environment ownership.
 
 For the managed LIBERO OpenPI server, the separate model interpreter must also
@@ -201,9 +201,9 @@ OpenPI/JAX/CUDA stack unchanged. Keep those approved wheel constraints when
 repeating the step after an upstream environment sync.
 
 RoboCasa365 uses a separate container-backed harness installation; follow
-[`docs/environments/robotics-harness.md`](docs/environments/robotics-harness.md).
-VLABench Track 1 uses `requirements/install.sh robotics --env vlabench` and an
+[`docs/guides/environments/robotics-harness.md`](docs/guides/environments/robotics-harness.md).
+VLABench Track 1 uses `install/install.sh robotics --env vlabench` and an
 external π0 server with its own pinned OpenPI environment. See
-[`docs/robotics/vlabench.md`](docs/robotics/vlabench.md) for the harness contract,
+[`docs/guides/robotics/vlabench.md`](docs/guides/robotics/vlabench.md) for the harness contract,
 server commands, diagnostic scope and measured results.
 These Robotics installations are not part of the base or development extras.

@@ -1,7 +1,10 @@
-"""Compatibility alias for the canonical Core robotics recording mechanism."""
+"""Compatibility import.
+
+Canonical owner: ``alphaapollo.domains.robotics.runtime.backends.recording``.
+"""
 
 import sys
+from importlib import import_module
 
-from alphacore.environments.robotics import recording as _provider
-
-sys.modules[__name__] = _provider
+_owner = import_module("alphaapollo.domains.robotics.runtime.backends.recording")
+sys.modules[__name__] = _owner

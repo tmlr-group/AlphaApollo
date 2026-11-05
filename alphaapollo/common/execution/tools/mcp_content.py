@@ -1,6 +1,10 @@
-"""Exact compatibility alias for the canonical Core mechanism."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.tool_execution.tools.mcp_content``.
+"""
+
 import sys
+from importlib import import_module
 
-sys.modules[__name__] = importlib.import_module("alphacore.execution.tools.mcp_content")
+_owner = import_module("alphaapollo.tool_execution.tools.mcp_content")
+sys.modules[__name__] = _owner

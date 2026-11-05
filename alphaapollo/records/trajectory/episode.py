@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from alphaapollo.records.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
 
 if TYPE_CHECKING:
-    from alphaapollo.common.environment.base import EnvironmentTransition
+    from alphaapollo.tool_execution.environments.base import EnvironmentTransition
 
 
 @dataclass(frozen=True, slots=True)

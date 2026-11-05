@@ -11,6 +11,10 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Protocol
 
+from alphaapollo.domains.math.verification.support import (
+    FeedbackVerifierConfig,
+    candidate_runtime_seconds,
+)
 from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
 from examples.math.matlab_topology.engine import MATLAB_RESOURCE_ROOT, MatlabTopologyEvaluator
 from examples.math.matlab_topology.problem import (
@@ -22,7 +26,6 @@ from examples.math.matlab_topology.problem import (
     public_problem,
     validate_candidate_state,
 )
-from alphaapollo.reasoning.verification.math.support import FeedbackVerifierConfig, candidate_runtime_seconds
 
 STRATEGY_FILENAME = "strategy.json"
 CANDIDATE_FILENAME = "candidate.json"

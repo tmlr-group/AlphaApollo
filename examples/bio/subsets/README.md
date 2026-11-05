@@ -74,7 +74,7 @@ python -m examples.bio.prepare_test_subset prepare \
 python -m examples.bio.prepare_test_subset export \
   --manifest "$BIO_SUBSET_ROOT/manifest.json" --cell k562 \
   --source "$BIO_K562_EFFECTS" --output "$BIO_SUBSET_ROOT/k562"
-python -m pytest -q tests/examples/bio/test_test_subset.py
+python -m pytest -q tests/integration/examples/bio/test_test_subset.py
 ```
 
 For four contexts, prepare with `test-subset.yaml` instead. Export each context

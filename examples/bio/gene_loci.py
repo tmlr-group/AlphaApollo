@@ -1,4 +1,4 @@
-"""Fetch and project Ensembl gene-locus annotations for the BIO demo."""
+"""Fetch and project Ensembl gene-locus annotations for the BIO examples.basic.replay."""
 
 from __future__ import annotations
 

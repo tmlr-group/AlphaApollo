@@ -18,7 +18,7 @@ from alphacore.hashing import file_sha256
 from alphacore.identity import component_identity, measure_package
 
 import alphaapollo
-from alphaapollo.common.execution.tools.readonly import ReadOnlyWorkspaceExecutor
+from alphaapollo.tool_execution.tools.readonly import ReadOnlyWorkspaceExecutor
 from alphaapollo.workflows.config import config_digest, parse_run_config
 from alphaapollo.workflows.setup.environment import _default_continuation_messages
 

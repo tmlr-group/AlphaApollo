@@ -1,6 +1,10 @@
-"""Compatibility alias for the canonical Core execution mechanism."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.tool_execution.sandbox.local``.
+"""
+
 import sys
+from importlib import import_module
 
-sys.modules[__name__] = importlib.import_module("alphacore.execution.sandbox.local")
+_owner = import_module("alphaapollo.tool_execution.sandbox.local")
+sys.modules[__name__] = _owner

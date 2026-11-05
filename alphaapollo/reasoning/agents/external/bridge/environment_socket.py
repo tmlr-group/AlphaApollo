@@ -25,12 +25,12 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.environment.base import EnvironmentTransition
-from alphaapollo.common.execution.tools.mcp_content import (
+from alphaapollo.reasoning.agents.model.base import GenerationResponse, ToolCall
+from alphaapollo.tool_execution.environments.base import EnvironmentTransition
+from alphaapollo.tool_execution.tools.mcp_content import (
     mcp_content_block,
     mcp_content_blocks,
 )
-from alphaapollo.common.generation.base import GenerationResponse, ToolCall
 
 __all__ = [
     "ENVIRONMENT_SOCKET_NAME",
@@ -410,7 +410,7 @@ class EnvironmentSocketToolBridge:
         return response
 
     def tool_specs(self) -> tuple[Any, ...] | None:
-        from alphaapollo.common.execution.tools.base import ToolSpec
+        from alphaapollo.tool_execution.tools.base import ToolSpec
 
         response = self._request({"method": "list_tools"})
         if "error" in response:

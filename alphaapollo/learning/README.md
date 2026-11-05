@@ -21,7 +21,7 @@ Hebe owners, rather than duplicate Apollo implementation ownership.
   `on_policy/` also carries the HF-generate rollout path: `hf_rollout_worker.py`
   (standalone `HFServerActor` generation server + chunked CUDA-IPC weight push),
   `hf_task_runner.py`, `main_on_policy_hf.py`, and the `configs/ppo_trainer_hf.yaml`
-  overlay. Runbook: `docs/runbooks/pretrain-usage.md`.
+  overlay. Runbook: `docs/guides/runbooks/pretrain-usage.md`.
 - `off_policy/` contains the verl SFT/DPO entry and preference-optimization extension
   seam. `off_policy/algorithms/dpo.py` owns offline DPO loss and trainer wiring; its
   paired dataset and frozen-reference cache live in `data_preprocess/`. The Megatron
@@ -51,9 +51,9 @@ wires the registries). `checkpoint_bridge.py` is the documented runbook shim.
   repo-checkout reference templates and do not ship.
 
 Adding an architecture is one module under `archs/` (or `custom:<module>:<Class>`) plus,
-for HF export, a converter and an HF modeling file — see `docs/runbooks/pretrain-usage.md`
+for HF export, a converter and an HF modeling file — see `docs/guides/runbooks/pretrain-usage.md`
 scenario C. The packaged registry surface is pinned by
-`tests/learning/off_policy/test_registry_completeness.py`.
+`tests/contracts/hebe_compatibility/off_policy/test_registry_completeness.py`.
 
 The migrated runtime comes from `branch/learning/file_example` at
 `1eaa9d1fdd38bc0edba40673bff5b2fa33ebc92f`; the rollout and episode reward source

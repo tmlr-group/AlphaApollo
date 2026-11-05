@@ -1,5 +1,8 @@
-"""Apollo-Bio environment composition."""
+"""Compatibility import.
 
-from .environment import build_bio_environment, build_bio_tool_bridge
+Canonical owner: ``alphaapollo.domains.bio.environment``.
+"""
 
-__all__ = ["build_bio_environment", "build_bio_tool_bridge"]
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.domains.bio.environment")

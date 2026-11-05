@@ -1,13 +1,10 @@
-"""Compatibility entry for the canonical Diana symbolic provider."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.integrations.diana.grading.math.symbolic``.
+"""
+
 import sys
+from importlib import import_module
 
-try:
-    _owner = importlib.import_module("alphadiana.scorer.math.symbolic")
-except ImportError as exc:
-    raise ImportError(
-        "This entry requires AlphaDiana; install alphaapollo[evaluation,data]."
-    ) from exc
-
+_owner = import_module("alphaapollo.integrations.diana.grading.math.symbolic")
 sys.modules[__name__] = _owner

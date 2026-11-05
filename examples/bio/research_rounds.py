@@ -8,9 +8,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.bio.evolution import ProposalContext, RankingStrategy
-from alphaapollo.common.execution.tools.bio.mcp import bio_external_bridge
-from alphaapollo.common.execution.tools.bio.research_protocol import (
+from alphaapollo.domains.bio.runtime.evolution import ProposalContext, RankingStrategy
+from alphaapollo.domains.bio.tools.mcp import bio_external_bridge
+from alphaapollo.domains.bio.tools.research_protocol import (
     ResearchJournal,
     ResearchProtocolConfig,
 )

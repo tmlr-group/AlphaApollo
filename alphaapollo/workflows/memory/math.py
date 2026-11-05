@@ -27,15 +27,7 @@ from alphacore.memory import (
     MemoryScope,
 )
 
-from alphaapollo.common.environment.base import EnvironmentTransition
-from alphaapollo.common.environment.circle_packing import DEFAULT_TIMEOUT_SECONDS
-from alphaapollo.common.generation import (
-    GenerationRequest,
-    GenerationResponse,
-    Provenance,
-    SamplingOptions,
-    ToolCall,
-)
+from alphaapollo.domains.math.circle_packing import DEFAULT_TIMEOUT_SECONDS
 from alphaapollo.domains.math.search import (
     CIRCLE_PACKING_SYSTEM_PROMPT as _CIRCLE_PACKING_SYSTEM_PROMPT,
 )
@@ -48,6 +40,13 @@ from alphaapollo.domains.math.search import (
 from alphaapollo.reasoning.agents import AgentResult, AgentTask, AgentTurn
 from alphaapollo.reasoning.agents.environment_lifecycle import invoke_environment_init
 from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAuxiliaryError
+from alphaapollo.reasoning.agents.model import (
+    GenerationRequest,
+    GenerationResponse,
+    Provenance,
+    SamplingOptions,
+    ToolCall,
+)
 from alphaapollo.reasoning.search.population import (
     _GLOBAL_RANDOM_LOCK,
     SKYDISCOVER_COMMIT,
@@ -65,6 +64,7 @@ from alphaapollo.reasoning.search.population import (
     SampledContext as _SampledContext,
 )
 from alphaapollo.records.workflow import StepResult, WorkflowInput, WorkflowResumeStep
+from alphaapollo.tool_execution.environments.base import EnvironmentTransition
 from alphaapollo.workflows.config import MemoryConfig, WorkflowConfig, _thaw_json
 from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.memory._journal import JournalDecodeError, read_journal_records

@@ -11,9 +11,9 @@ context="$(mktemp -d "${build_tmp_root%/}/apollo-bio-retrieval-build.XXXXXX")"
 trap 'rm -rf "${context}"' EXIT
 mkdir -p "${context}/bio_tool"
 cp -a \
-  "${repo_root}/alphaapollo/common/execution/tools/bio/container_entrypoint.py" \
-  "${repo_root}/alphaapollo/common/execution/tools/bio/retrieval.py" \
-  "${repo_root}/alphaapollo/common/execution/tools/bio/retrieval_operation.py" \
+  "${repo_root}/alphaapollo/domains/bio/tools/container_entrypoint.py" \
+  "${repo_root}/alphaapollo/domains/bio/tools/retrieval.py" \
+  "${repo_root}/alphaapollo/domains/bio/tools/retrieval_operation.py" \
   "${context}/bio_tool/"
 
 "${podman_bin}" build \

@@ -11,14 +11,6 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from alphaapollo.common.execution.bio import (
-    STATE_INFERENCE_SEED,
-    load_state_model_binding,
-    rank_vc_effects,
-    run_state_inference,
-    state_inference_output_is_reusable,
-)
-from alphaapollo.common.grader.bio import AggregateRunner, ValidationBudget, evaluate_validation
 from alphaapollo.data_preprocess.bio import (
     CONTROL,
     PERTURBHD_REVISION,
@@ -27,6 +19,18 @@ from alphaapollo.data_preprocess.bio import (
     PreparedGeneDiscovery,
     load_gene_discovery_evidence,
     prepare_gene_discovery_inputs,
+)
+from alphaapollo.domains.bio.runtime import (
+    STATE_INFERENCE_SEED,
+    load_state_model_binding,
+    rank_vc_effects,
+    run_state_inference,
+    state_inference_output_is_reusable,
+)
+from alphaapollo.integrations.diana.grading.bio import (
+    AggregateRunner,
+    ValidationBudget,
+    evaluate_validation,
 )
 
 from .gene_discovery import DEFAULT_BUDGET, DEFAULT_FDR, build_evaluator_image

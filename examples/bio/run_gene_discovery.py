@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the real five-round STATE-only Apollo-Bio gene-discovery demo."""
+"""Run the real five-round STATE-only Apollo-Bio gene-discovery examples.basic.replay."""
 
 from __future__ import annotations
 

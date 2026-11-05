@@ -72,7 +72,7 @@ python -m alphaapollo.workflows.main --config runs/ale_bench-prepared/run.yaml \
 
 The example recipe uses paths relative to this directory.
 Reusable implementation: `AlphaDiana-dev/alphadiana/data_preprocess/math/` and
-`alphaapollo/reasoning/verification/math/`. Official scores and diagnostics
+`alphaapollo/domains/math/verification/`. Official scores and diagnostics
 are preserved in native result records and reports. The example directory
 contains no execution entry point or benchmark implementation.
 

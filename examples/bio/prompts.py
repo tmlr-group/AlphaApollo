@@ -9,7 +9,7 @@ from typing import Any
 
 import yaml
 
-from alphaapollo.common.prompts import PromptSpec
+from alphaapollo.prompts import PromptSpec
 
 
 @dataclass(frozen=True)

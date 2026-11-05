@@ -1,6 +1,10 @@
-"""Compatibility alias for the canonical Core execution mechanism."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.tool_execution.process_group``.
+"""
+
 import sys
+from importlib import import_module
 
-sys.modules[__name__] = importlib.import_module("alphacore.execution.process_group")
+_owner = import_module("alphaapollo.tool_execution.process_group")
+sys.modules[__name__] = _owner

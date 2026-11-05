@@ -13,7 +13,7 @@ The minimal Environment lifecycle contract came through the prior AlphaApollo
 v2 SkyRL-style environment interface. No verl implementation is vendored in
 this clean foundation. The OpenAI-compatible transport consolidates API client
 behavior previously implemented in AlphaApollo v3. Source refs and migration
-provenance are documented under docs/design/refactor/.
+provenance are documented under docs/archive/design/refactor/.
 
 The coding-agent tool output truncation and streaming accumulation behavior in
 alphaapollo/common/execution/tools/truncate.py and

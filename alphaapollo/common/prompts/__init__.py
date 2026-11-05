@@ -1,6 +1,8 @@
-"""Canonical model-facing prompts shared by Learning and Reasoning."""
+"""Compatibility import.
 
-from alphaapollo.common.prompts.config import PromptConfigError, PromptSpec, prompt_digest
-from alphaapollo.common.prompts.resolver import resolve_prompt
+Canonical owner: ``alphaapollo.prompts``.
+"""
 
-__all__ = ["PromptConfigError", "PromptSpec", "prompt_digest", "resolve_prompt"]
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.prompts")

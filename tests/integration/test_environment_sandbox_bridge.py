@@ -6,15 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.common.environment import (
+from alphaapollo.common.trajectory import TrajectoryStore
+from alphaapollo.tool_execution import ArtifactStore, ExecutionRuntime, ToolGateway
+from alphaapollo.tool_execution.environments import (
     DefaultEnvironment,
     EnvironmentCaptureKind,
     EnvironmentTrajectoryReader,
     GatewayToolBridge,
     TrajectoryEnvironmentEventSink,
 )
-from alphaapollo.common.execution import ArtifactStore, ExecutionRuntime, ToolGateway
-from alphaapollo.common.trajectory import TrajectoryStore
 
 
 def _apollo_containers() -> set[str]:

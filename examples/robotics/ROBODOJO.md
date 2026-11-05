@@ -84,7 +84,7 @@ model inputs.
 
 ## Sources and recipes
 
-Pins are centralized in `alphaapollo/common/execution/robotics/versions.json`:
+Pins are centralized in `alphaapollo/domains/robotics/runtime/versions.json`:
 
 - Harness: `5cf77e86884d3efa2a398c55343338dd6701c748`.
 - RoboDojo: `ee67a1468510da7624a089164402359f2afc72c8`.

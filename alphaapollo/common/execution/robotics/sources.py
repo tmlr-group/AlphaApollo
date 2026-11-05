@@ -1,13 +1,10 @@
-"""Core source discovery with the historical Apollo checkout fallback."""
+"""Compatibility import.
 
-from pathlib import Path
+Canonical owner: ``alphaapollo.domains.robotics.runtime.sources``.
+"""
 
-from alphacore.environments.robotics.sources import VERSIONS, git_output
-from alphacore.environments.robotics.sources import source as _source
+import sys
+from importlib import import_module
 
-
-def source(name: str) -> Path:
-    return _source(name, default_root=Path(__file__).resolve().parents[4] / "third_party")
-
-
-__all__ = ["VERSIONS", "git_output", "source"]
+_owner = import_module("alphaapollo.domains.robotics.runtime.sources")
+sys.modules[__name__] = _owner

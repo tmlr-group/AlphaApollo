@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from alphaapollo.common.execution.tools.math import KnotState
-from alphaapollo.common.execution.tools.math.regina import validate_move
+from alphaapollo.domains.math.tools import KnotState
+from alphaapollo.domains.math.tools.regina import validate_move
 
 SCHEMA_VERSION = 1
 MAX_SUBMISSION_BYTES = 512 * 1024

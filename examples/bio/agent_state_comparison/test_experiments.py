@@ -152,7 +152,7 @@ class ExperimentContracts(unittest.TestCase):
         self.assertEqual((code, budget.used), (2, 1))
 
     def test_malformed_candidate_ids_return_counted_errors_before_backend(self):
-        from alphaapollo.common.execution import ToolRequest
+        from alphaapollo.tool_execution import ToolRequest
 
         def never(*args):
             raise AssertionError("malformed candidate IDs must not reach a backend")
@@ -184,14 +184,14 @@ class ExperimentContracts(unittest.TestCase):
         import yaml
         from experiment_config import sha
 
-        from alphaapollo.common.execution.tools.bio.database_retrieval import (
-            DatabaseRetrievalConfig,
-        )
-        from alphaapollo.common.grader.bio import load_packaged_bio_grading_config
         from alphaapollo.data_preprocess.bio.perturbhd.contracts import PerturbHDEvaluatorBinding
         from alphaapollo.data_preprocess.bio.perturbhd.evaluator import build_final_evaluator
+        from alphaapollo.domains.bio.tools.database_retrieval import (
+            DatabaseRetrievalConfig,
+        )
+        from alphaapollo.integrations.diana.grading.bio import load_packaged_bio_grading_config
 
-        fixture_path = ROOT.parents[2] / "tests/data_preprocess/bio/perturbhd/test_runtime.py"
+        fixture_path = ROOT.parents[2] / "tests/contracts/diana_compatibility/bio/perturbhd/test_runtime.py"
         spec = importlib.util.spec_from_file_location("paired_native_task_fixture", fixture_path)
         native = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(native)
@@ -280,13 +280,13 @@ class ExperimentContracts(unittest.TestCase):
                         return_value=(task,),
                     ),
                     patch(
-                        "alphaapollo.common.execution.bio.state_eligibility.load_reviewed_state_models",
+                        "alphaapollo.domains.bio.runtime.state_eligibility.load_reviewed_state_models",
                         return_value=(
                             SimpleNamespace(model_spec=SimpleNamespace(id="constructed-state")),
                         ),
                     ),
                     patch(
-                        "alphaapollo.common.execution.bio.state_eligibility.assess_state_eligibility",
+                        "alphaapollo.domains.bio.runtime.state_eligibility.assess_state_eligibility",
                         return_value=SimpleNamespace(status="eligible", reason="constructed"),
                     ),
                     patch("run_experiment.urlopen") as api,
@@ -305,9 +305,9 @@ class ExperimentContracts(unittest.TestCase):
                     self.assertEqual(len(list((base / "ledger").glob("*.consumed.json"))), 1)
 
     def test_declared_recipe_limits_reject_invalid_calls_before_backend(self):
-        from alphaapollo.common.execution import ToolRequest
-        from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
-        from alphaapollo.common.execution.tools.bio.scientific import BIO_TOOL_SPECS
+        from alphaapollo.domains.bio.tools.scientific import BIO_TOOL_SPECS
+        from alphaapollo.tool_execution import ToolRequest
+        from alphaapollo.tool_execution.tools import ToolCatalog, ToolSpec
 
         allowed = self.recipe.tools.common + self.recipe.tools.state_extra
         canonical = ToolCatalog(s for s in BIO_TOOL_SPECS if s.tool_id in allowed)
@@ -443,8 +443,8 @@ class ExperimentContracts(unittest.TestCase):
         self.assertEqual(projected["response_manifest_artifact_id"], "manifest")
 
     def test_complete_episode_persists_finite_scores_without_state(self):
-        from alphaapollo.common.execution.tools import ToolCatalog
-        from alphaapollo.common.execution.tools.bio.scientific import BIO_TOOL_SPECS
+        from alphaapollo.domains.bio.tools.scientific import BIO_TOOL_SPECS
+        from alphaapollo.tool_execution.tools import ToolCatalog
 
         catalog = ToolCatalog(s for s in BIO_TOOL_SPECS if s.tool_id == "bio_database_retrieve")
         executor = SimpleNamespace(catalog=catalog)
@@ -547,8 +547,8 @@ class ExperimentContracts(unittest.TestCase):
             )
 
     def test_episode_accepts_model_chosen_tool_order(self):
-        from alphaapollo.common.execution.tools import ToolCatalog
-        from alphaapollo.common.execution.tools.bio.scientific import BIO_TOOL_SPECS
+        from alphaapollo.domains.bio.tools.scientific import BIO_TOOL_SPECS
+        from alphaapollo.tool_execution.tools import ToolCatalog
 
         selected = ["artifact_get", "bio_database_retrieve"]
         catalog = ToolCatalog(s for s in BIO_TOOL_SPECS if s.tool_id in selected)
@@ -681,8 +681,8 @@ class ExperimentContracts(unittest.TestCase):
                 self.assertEqual([m["role"] for m in sent[1]["messages"][-2:]], ["tool", "tool"])
 
     def test_malformed_candidates_allow_model_to_recover_and_finish(self):
-        from alphaapollo.common.execution.tools import ToolCatalog
-        from alphaapollo.common.execution.tools.bio.scientific import BIO_TOOL_SPECS
+        from alphaapollo.domains.bio.tools.scientific import BIO_TOOL_SPECS
+        from alphaapollo.tool_execution.tools import ToolCatalog
 
         catalog = ToolCatalog(s for s in BIO_TOOL_SPECS if s.tool_id == "bio_database_retrieve")
         unit = {
@@ -771,8 +771,8 @@ class ExperimentContracts(unittest.TestCase):
                 self.assertEqual(trace["api_observation"], json.loads(message["content"]))
 
     def test_failed_api_preserves_requests_reasoning_and_rejected_tool(self):
-        from alphaapollo.common.execution.tools import ToolCatalog
-        from alphaapollo.common.execution.tools.bio.scientific import BIO_TOOL_SPECS
+        from alphaapollo.domains.bio.tools.scientific import BIO_TOOL_SPECS
+        from alphaapollo.tool_execution.tools import ToolCatalog
 
         catalog = ToolCatalog(s for s in BIO_TOOL_SPECS if s.tool_id == "artifact_get")
         executor = SimpleNamespace(catalog=catalog)
@@ -857,7 +857,7 @@ class ExperimentContracts(unittest.TestCase):
             )
 
     def test_invalid_provider_json_preserves_raw_response(self):
-        from alphaapollo.common.execution.tools import ToolCatalog
+        from alphaapollo.tool_execution.tools import ToolCatalog
 
         unit = {
             "unit_id": "constructed",
@@ -898,7 +898,7 @@ class ExperimentContracts(unittest.TestCase):
         from experiment_config import digest, save, sha
         from grade_experiment import main as grade_main
 
-        from alphaapollo.common.grader.bio import CandidateKey
+        from alphaapollo.integrations.diana.grading.bio import CandidateKey
 
         hallmarks = [f"H{i}" for i in range(50)]
         unit = {
@@ -1074,7 +1074,7 @@ class ExperimentContracts(unittest.TestCase):
                     return_value=({"state_execution": {"mode": "resident"}}, units, None, {}),
                 ),
                 patch(
-                    "alphaapollo.common.execution.tools.bio.state_runtime.ResidentStateRuntime"
+                    "alphaapollo.domains.bio.tools.state_runtime.ResidentStateRuntime"
                 ) as factory,
                 patch("run_experiment.urlopen") as api,
             ):
@@ -1129,7 +1129,7 @@ class ExperimentContracts(unittest.TestCase):
                     ),
                 ),
                 patch(
-                    "alphaapollo.common.execution.tools.bio.state_runtime.ResidentStateRuntime"
+                    "alphaapollo.domains.bio.tools.state_runtime.ResidentStateRuntime"
                 ) as factory,
                 patch("run_experiment.urlopen") as api,
             ):
@@ -1184,7 +1184,7 @@ class ExperimentContracts(unittest.TestCase):
                         return_value=({"state_execution": {"mode": "resident"}}, units, None, {}),
                     ),
                     patch(
-                        "alphaapollo.common.execution.tools.bio.state_runtime.ResidentStateRuntime",
+                        "alphaapollo.domains.bio.tools.state_runtime.ResidentStateRuntime",
                         side_effect=contexts,
                     ) as factory,
                     patch("run_experiment.urlopen") as api,

@@ -92,7 +92,7 @@ python -m examples.bio.minicell replay --bundle "$BUNDLE" --output "$REPLAY_REPO
 python -m examples.bio.minicell grade --bundle "$BUNDLE" \
   --evaluator "$EVALUATOR" --truth "$SOURCE" --output "$GRADES"
 
-python -m pytest -q tests/examples/bio/test_minicell.py
+python -m pytest -q tests/integration/examples/bio/test_minicell.py
 ```
 
 The prompt template comes from

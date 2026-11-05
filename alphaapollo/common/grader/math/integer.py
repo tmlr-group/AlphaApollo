@@ -1,20 +1,10 @@
-"""Compatibility exports for AlphaDiana's formal integer-answer protocol.
+"""Compatibility import.
 
-Install ``alphaapollo[evaluation]`` for this legacy scoring path. Online
-consensus and ordinary problem execution do not load this module.
+Canonical owner: ``alphaapollo.integrations.diana.grading.math.integer``.
 """
 
-try:
-    from alphadiana.scorer.integer import (
-        IntegerAnswerGrader,
-        check_integer_answer,
-        normalize_integer_answer,
-    )
-except ModuleNotFoundError as exc:
-    if exc.name == "alphadiana" or (exc.name or "").startswith("alphadiana."):
-        raise ModuleNotFoundError(
-            "Formal integer scoring moved to AlphaDiana; install alphaapollo[evaluation]."
-        ) from exc
-    raise
+import sys
+from importlib import import_module
 
-__all__ = ["IntegerAnswerGrader", "check_integer_answer", "normalize_integer_answer"]
+_owner = import_module("alphaapollo.integrations.diana.grading.math.integer")
+sys.modules[__name__] = _owner

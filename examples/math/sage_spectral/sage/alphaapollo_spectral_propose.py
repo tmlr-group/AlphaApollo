@@ -1,4 +1,4 @@
-"""Task-local SageMath candidate generator for the spectral-graph demo."""
+"""Task-local SageMath candidate generator for the spectral-graph examples.basic.replay."""
 
 import itertools
 import json

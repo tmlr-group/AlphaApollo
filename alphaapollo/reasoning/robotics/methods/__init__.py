@@ -1,27 +1,8 @@
-"""Evaluation methods available to the robotics controller."""
+"""Compatibility import.
 
-from alphaapollo.reasoning.robotics.methods.agentic import (
-    EVALUATION_TOOL_IDS,
-    AgentEpisodeRunner,
-    AgenticEvaluationMethod,
-    AgenticRunFailure,
-    AgenticRunOutcome,
-    AgenticVLAProvider,
-    RuntimeAgentEpisodeRunner,
-    WorkflowEpisodeSession,
-    validate_evaluation_tool_ids,
-)
-from alphaapollo.reasoning.robotics.methods.direct import DirectEvaluationMethod
+Canonical owner: ``alphaapollo.domains.robotics.planning.methods``.
+"""
 
-__all__ = [
-    "EVALUATION_TOOL_IDS",
-    "AgentEpisodeRunner",
-    "AgenticEvaluationMethod",
-    "AgenticRunFailure",
-    "AgenticRunOutcome",
-    "AgenticVLAProvider",
-    "DirectEvaluationMethod",
-    "RuntimeAgentEpisodeRunner",
-    "WorkflowEpisodeSession",
-    "validate_evaluation_tool_ids",
-]
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.domains.robotics.planning.methods")

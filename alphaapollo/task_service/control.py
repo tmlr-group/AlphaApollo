@@ -8,7 +8,7 @@ import hashlib
 import json
 import time
 
-from alphaapollo.common.execution.control import RunControl
+from alphaapollo.tool_execution.control import RunControl
 
 from .storage import atomic_json, read_json
 
@@ -49,7 +49,7 @@ class TaskControl(RunControl):
     def validate_action(self, action):
         super().validate_action(action)
         if self.resume or self.answer_from_history:
-            from alphaapollo.common.environment.default.projection import normalize
+            from alphaapollo.tool_execution.environments.default.projection import normalize
 
             if normalize(action) is not None:
                 raise ValueError("Answer continuation permits no new tool action; nothing executed")

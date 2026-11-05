@@ -59,7 +59,7 @@ the paired examples use a total Environment-turn limit of 200 so stalled runs
 reach an auditable method budget before the graph fallback. A method limit is
 not physical budget exhaustion or benchmark success.
 
-See [the recovery experiment protocol](../../../docs/design/robotics-verifier-recovery-experiment.md)
+See [the recovery experiment protocol](../../../docs/archive/design/robotics-verifier-recovery-experiment.md)
 for paired configuration, physical budgets, prompt-policy limits, and evidence
 requirements. The concrete examples are
 [`libero_openpi_pi05_workflow.yaml`](../../../examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml)

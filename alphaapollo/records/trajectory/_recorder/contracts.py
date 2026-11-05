@@ -11,13 +11,13 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef
+from alphaapollo.records.artifacts.schemas import ArtifactRef, ProvenanceRef
 from alphaapollo.records.trajectory._recorder.sanitize import _bounded_capture_copy
 from alphaapollo.records.trajectory.episode import TrajectoryQuery
 from alphaapollo.records.trajectory.schemas import TrajectoryEvent
 
 if TYPE_CHECKING:
-    from alphaapollo.common.environment.base import EnvironmentSession
+    from alphaapollo.tool_execution.environments.base import EnvironmentSession
 
 
 class EnvironmentEventKind(str, Enum):

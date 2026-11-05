@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from alphaapollo.common.artifacts.schemas import (
+from alphaapollo.records.artifacts.schemas import (
     ArtifactRef,
     ProvenanceRef,
     Ref,

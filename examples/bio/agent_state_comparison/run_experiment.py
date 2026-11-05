@@ -126,18 +126,18 @@ def state_observation(stdout, *, scout=False):
 def make_executor(
     recipe, unit, hallmark, method, episode, run, gpu_lock, db_config, state_runtime=None
 ):
-    from alphaapollo.common.execution import ArtifactStore
-    from alphaapollo.common.execution.tools.bio import (
+    from alphaapollo.domains.bio.tools import (
         create_analysis_sandbox_suite,
         create_response_matrix_sandbox,
     )
-    from alphaapollo.common.execution.tools.bio.analysis import PathwayEnrichmentProfile
-    from alphaapollo.common.execution.tools.bio.database_retrieval import (
+    from alphaapollo.domains.bio.tools.analysis import PathwayEnrichmentProfile
+    from alphaapollo.domains.bio.tools.database_retrieval import (
         DatabaseRetriever,
     )
-    from alphaapollo.common.execution.tools.bio.scientific import (
+    from alphaapollo.domains.bio.tools.scientific import (
         BioScientificToolExecutor,
     )
+    from alphaapollo.tool_execution import ArtifactStore
     from examples.bio.adaptive_vc import (
         AdaptiveVCBudget,
         AdaptiveVCBudgetLedger,
@@ -243,7 +243,7 @@ def denied_state(**kwargs):
 
 
 def run_episode(recipe, runtime, unit, hallmark, method, root, gpu_lock, llm_slots, api_key):
-    from alphaapollo.common.execution import ExecutionContext, ToolRequest
+    from alphaapollo.tool_execution import ExecutionContext, ToolRequest
 
     episode = [unit["unit_id"], hallmark, method, recipe.dataset.repeat_seed]
     run = root / "episodes" / digest(episode)
@@ -567,11 +567,11 @@ def main():
     }
     results = []
     with ExitStack() as stack:
-        from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE
-        from alphaapollo.common.execution.tools.bio.state_runtime import (
+        from alphaapollo.domains.bio.tools.state_runtime import (
             ResidentStateRuntime,
             StateExecutionSettings,
         )
+        from alphaapollo.tool_execution.sandbox.base import VC_SANDBOX_PROFILE
 
         settings = StateExecutionSettings.model_validate(runtime.get("state_execution", {}))
         state_runtimes = {}

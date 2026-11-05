@@ -10,15 +10,15 @@ from experiment_config import CELLS, load_recipe, require, save, sha
 
 
 def main():
-    from alphaapollo.common.execution.tools.bio.database_retrieval import (
+    from alphaapollo.data_preprocess.bio.perturbhd.dataloader import (
+        PerturbHDDatasetConfig,
+        load_perturbhd_tasks,
+    )
+    from alphaapollo.domains.bio.tools.database_retrieval import (
         DatabaseRetrievalConfig,
         DatabaseRetrieveInput,
         DatabaseRetriever,
         preflight_databases,
-    )
-    from alphaapollo.data_preprocess.bio.perturbhd.dataloader import (
-        PerturbHDDatasetConfig,
-        load_perturbhd_tasks,
     )
 
     parser = argparse.ArgumentParser(description=__doc__)

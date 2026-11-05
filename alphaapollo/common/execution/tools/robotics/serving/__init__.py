@@ -1,1 +1,8 @@
-"""Optional, externally operated servers for Robotics tools."""
+"""Compatibility import.
+
+Canonical owner: ``alphaapollo.domains.robotics.tools.serving``.
+"""
+
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.domains.robotics.tools.serving")

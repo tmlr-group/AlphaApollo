@@ -1,36 +1,8 @@
-# Copyright 2026 TMLR Group
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+"""Compatibility import.
 
-"""Robot environment: the agent-facing boundary for one manipulation episode."""
+Canonical owner: ``alphaapollo.domains.robotics.environment``.
+"""
 
-from alphaapollo.common.environment.robotics.environment import RobotEnvironment
-from alphaapollo.common.environment.robotics.projection import (
-    agent_observation_payload,
-    agent_tool_response_payload,
-    format_observation,
-    observation_payload,
-    observation_to_payload,
-    project_model_action,
-    robot_continuation_messages,
-)
-from alphaapollo.common.execution.robotics import (
-    RobotBackend,
-    RobotObservation,
-    RobotTask,
-)
+from alphaapollo._compatibility import forward_package as _forward_package
 
-__all__ = [
-    "RobotBackend",
-    "RobotEnvironment",
-    "RobotObservation",
-    "RobotTask",
-    "agent_observation_payload",
-    "agent_tool_response_payload",
-    "format_observation",
-    "observation_payload",
-    "observation_to_payload",
-    "project_model_action",
-    "robot_continuation_messages",
-]
+_forward_package(__name__, "alphaapollo.domains.robotics.environment")

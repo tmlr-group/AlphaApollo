@@ -11,8 +11,8 @@ import anndata as ad
 import numpy as np
 from scipy import sparse
 
-from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
-from alphaapollo.common.execution.tools.bio import create_response_matrix_sandbox
+from alphaapollo.domains.bio.tools import create_response_matrix_sandbox
+from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 
 _MEDIA_TYPE = "application/x-anndata+h5ad"
 

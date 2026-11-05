@@ -2,7 +2,7 @@
 
 The latest main runtime gives an external agent ownership of its multi-turn
 reasoning loop.  Scientific tools are supplied through the MCP declaration
-created by :mod:`alphaapollo.common.execution.tools.bio.mcp`; the final answer is
+created by :mod:`alphaapollo.domains.bio.tools.mcp`; the final answer is
 parsed into a coordinator-owned immutable strategy revision.
 """
 
@@ -17,9 +17,9 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
-from alphaapollo.common.execution.bio.evolution import ProposalContext, RankingStrategy
-from alphaapollo.common.execution.tools.bio import BIO_TOOL_IDS, CORE_BIO_TOOL_IDS
-from alphaapollo.common.execution.tools.bio.mcp import BIO_BRIDGE_SERVER_NAME
+from alphaapollo.domains.bio.runtime.evolution import ProposalContext, RankingStrategy
+from alphaapollo.domains.bio.tools import BIO_TOOL_IDS, CORE_BIO_TOOL_IDS
+from alphaapollo.domains.bio.tools.mcp import BIO_BRIDGE_SERVER_NAME
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.runtime.external import session_factory as registered_session_factory
 from alphaapollo.reasoning.runtime.external_agent_runtime import (

@@ -57,7 +57,7 @@ class MathTask:
 
     @property
     def publish_path(self) -> Path:
-        return REPOSITORY_ROOT / "demo" / "bundles" / "math" / self.bundle / "run-data.js"
+        return REPOSITORY_ROOT / "examples" / "basic" / "replay" / "bundles" / "math" / self.bundle / "run-data.js"
 
 
 TASKS = {
@@ -316,7 +316,7 @@ def _validate_knot_result(payload: dict[str, Any], retained: tuple[Any, ...]) ->
 
 
 def _validate_knot_publication(payload: dict[str, Any], retained: tuple[Any, ...]) -> None:
-    """Refuse to label a deterministic or partial trace as the model demo."""
+    """Refuse to label a deterministic or partial trace as the model examples.basic.replay."""
 
     _validate_knot_result(payload, retained)
     round_budget = payload["run"]["round_budget"]

@@ -1,0 +1,1033 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""Agent-visible robotics projection and multimodal view assembly.
+
+Backend observations and robotics tool responses are rich internal records. This
+module owns the narrower, fail-closed projection sent to a planner: resolved RGB
+content, public view labels, normalized tool outcomes, authoritative episode
+truth, and budget counters. Backend state and provenance remain available to the
+execution and trajectory layers without becoming model-visible by default.
+Initial and continuation messages are assembled here from already-loaded image
+blocks; episode state and artifact-loading failure timing remain with the caller.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+import re
+from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
+from typing import Any
+
+from alphaapollo.domains.robotics.runtime import (
+    PlannerImageTransform,
+    PublicRobotObservation,
+    RobotImageOrientation,
+    planner_image_transform,
+)
+from alphaapollo.records.artifacts import ArtifactRef
+from alphaapollo.tool_execution import ToolError, ToolRequest, ToolResponse
+from alphaapollo.tool_execution.environments.default.projection import (
+    MAX_OBSERVATION_STREAM_BYTES,
+    FeedbackMode,
+    bound_observation_stream,
+    normalize,
+    tool_response_payload,
+)
+from alphaapollo.tool_execution.environments.model_content import (
+    MAX_MODEL_CONTENT_BLOCKS,
+    MAX_MODEL_INLINE_IMAGE_DATA_CHARS,
+    MAX_MODEL_PROJECTED_CONTENT_CHARS,
+)
+
+__all__ = [
+    "agent_observation_payload",
+    "agent_tool_response_payload",
+    "continuation_from_response",
+    "format_observation",
+    "initial_model_content",
+    "is_review_proposal",
+    "load_observation_image_blocks",
+    "observation_payload",
+    "observation_to_payload",
+    "perception_overlay",
+    "project_model_action",
+    "project_model_response",
+    "robot_continuation_messages",
+    "tool_call_payload",
+]
+
+
+# Model actions and messages.
+
+
+def project_model_action(action: Any) -> ToolRequest | ToolError | None:
+    """Return one structured robotics call without interpreting prose as code."""
+
+    if isinstance(action, str):
+        return None
+    return normalize(_without_text_tool_syntax(action))
+
+
+def initial_model_content(
+    *,
+    instruction: str,
+    observation_text: str,
+    image_blocks: tuple[Mapping[str, Any], ...],
+) -> str | list[dict[str, Any]]:
+    """Combine the public instruction, observation text and already-loaded images."""
+
+    if not image_blocks:
+        return f"{instruction}\n\n{observation_text}"
+    return [
+        {"type": "text", "text": instruction},
+        {"type": "text", "text": observation_text},
+        *[dict(block) for block in image_blocks],
+    ]
+
+
+def project_model_response(response: object) -> Any:
+    """Project a generation into the message shape ``normalize`` accepts."""
+
+    tool_calls = getattr(response, "tool_calls", ())
+    if tool_calls:
+        projected: dict[str, Any] = {
+            "content": getattr(response, "content", "") or "",
+            "tool_calls": [tool_call_payload(call) for call in tool_calls],
+        }
+        reasoning = getattr(response, "reasoning_content", None)
+        if isinstance(reasoning, str):
+            projected["reasoning_content"] = reasoning
+        return projected
+    return getattr(response, "content", "") or ""
+
+
+def continuation_from_response(
+    response: object,
+    *,
+    observation_text: str,
+    image_blocks: Sequence[Mapping[str, Any]] = (),
+    call_id: str | None = None,
+) -> tuple[Mapping[str, Any], ...]:
+    """Pair a planner response with feedback using its single matching tool call."""
+
+    assistant: dict[str, Any] = {
+        "role": "assistant",
+        "content": getattr(response, "content", "") or "",
+    }
+    reasoning = getattr(response, "reasoning_content", None)
+    if isinstance(reasoning, str):
+        assistant["reasoning_content"] = reasoning
+    raw_calls = getattr(response, "tool_calls", ())
+    tool_calls = [tool_call_payload(call) for call in raw_calls] if raw_calls else []
+    matching_calls = [call for call in tool_calls if call.get("id") == call_id]
+    call_id = call_id if len(matching_calls) == 1 else None
+    if call_id is not None:
+        assistant["tool_calls"] = matching_calls
+    return robot_continuation_messages(
+        assistant_message=assistant,
+        observation_text=observation_text,
+        image_blocks=image_blocks,
+        call_id=call_id,
+    )
+
+
+def robot_continuation_messages(
+    *,
+    assistant_message: Mapping[str, Any],
+    observation_text: str,
+    image_blocks: Sequence[Mapping[str, Any]] = (),
+    call_id: str | None = None,
+) -> tuple[Mapping[str, Any], ...]:
+    """Return the assistant turn, tool result, and preloaded scene images."""
+
+    if not isinstance(observation_text, str):
+        raise TypeError("observation_text must be a string")
+    tool_message: dict[str, Any] = (
+        {"role": "tool", "tool_call_id": call_id, "content": observation_text}
+        if call_id
+        else {"role": "user", "content": observation_text}
+    )
+    messages: list[Mapping[str, Any]] = [dict(assistant_message), tool_message]
+    if image_blocks:
+        messages.append({"role": "user", "content": [dict(block) for block in image_blocks]})
+    return tuple(messages)
+
+
+def _without_text_tool_syntax(action: Any) -> Any:
+    """Keep structured calls while preventing coding-only tags from becoming tools."""
+
+    raw: Any = action
+    if not isinstance(raw, Mapping):
+        model_dump = getattr(action, "model_dump", None)
+        if not callable(model_dump):
+            return action
+        try:
+            raw = model_dump()
+        except (TypeError, ValueError):
+            return action
+    if not isinstance(raw, Mapping):
+        return action
+
+    payload = dict(raw)
+    choices = payload.get("choices")
+    if (
+        isinstance(choices, Sequence)
+        and not isinstance(choices, (str, bytes, bytearray))
+        and len(choices) == 1
+        and isinstance(choices[0], Mapping)
+    ):
+        choice = dict(choices[0])
+        message = choice.get("message")
+        if isinstance(message, Mapping):
+            choice["message"] = {**dict(message), "content": ""}
+            payload["choices"] = [choice]
+        return payload
+    message = payload.get("message")
+    if isinstance(message, Mapping):
+        payload["message"] = {**dict(message), "content": ""}
+    else:
+        payload["content"] = ""
+    return payload
+
+
+def tool_call_payload(call: object) -> dict[str, Any]:
+    """Project one generation tool call into the shape ``normalize`` accepts."""
+
+    return {
+        "id": getattr(call, "id", ""),
+        "type": "function",
+        "function": {
+            "name": getattr(call, "name", ""),
+            "arguments": getattr(call, "arguments", ""),
+        },
+    }
+
+
+# Planner feedback. Raw observations and tool output cross an explicit allowlist.
+
+
+def agent_observation_payload(observation: PublicRobotObservation) -> dict[str, Any]:
+    """Return the complete allowlist for an implicitly model-visible observation.
+
+    Image bytes are attached as separate content blocks. The JSON record names
+    those blocks without exposing artifact identifiers or any generic Backend
+    state, timestamp, or metadata.
+    """
+
+    if not isinstance(observation, PublicRobotObservation):
+        raise TypeError("observation must be a PublicRobotObservation")
+    return {"visible_views": [view.name for view in observation.rgb_views]}
+
+
+def observation_to_payload(observation: PublicRobotObservation) -> dict[str, Any]:
+    """Compatibility name for the Agent-visible observation projection."""
+
+    return agent_observation_payload(observation)
+
+
+def direct_pose_proprioception(observation: PublicRobotObservation) -> dict[str, Any]:
+    """Expose only the robot measurements needed to choose an absolute EEF target."""
+
+    if observation.arms:
+        return {
+            "arms": {
+                name: {
+                    "joint_positions_rad": list(arm.joint_positions_rad),
+                    "end_effector_position_m": list(arm.end_effector_position_m),
+                    "end_effector_quaternion_xyzw": list(arm.end_effector_quaternion_xyzw),
+                    "end_effector_frame": arm.end_effector_frame,
+                    "gripper_opening": arm.gripper_opening,
+                }
+                for name, arm in observation.arms.items()
+            }
+        }
+    proprio = observation.proprioception
+    if (
+        proprio is None
+        or proprio.end_effector_position_m is None
+        or proprio.end_effector_quaternion_xyzw is None
+    ):
+        raise ValueError("control_arm requires measured EEF position and orientation in feedback")
+    result = {
+        "end_effector_position_m": list(proprio.end_effector_position_m),
+        "end_effector_quaternion_xyzw": list(proprio.end_effector_quaternion_xyzw),
+        "end_effector_frame": proprio.end_effector_frame,
+        "gripper_joint_positions_m": (
+            None
+            if proprio.gripper_joint_positions_m is None
+            else list(proprio.gripper_joint_positions_m)
+        ),
+    }
+    for name in (
+        "base_position_m",
+        "base_quaternion_xyzw",
+        "torso_joint_positions_m",
+        "torso_joint_limits_m",
+    ):
+        value = getattr(proprio, name)
+        if value is not None:
+            result[name] = list(value)
+    if proprio.gripper_closed is not None:
+        result["gripper_closed"] = proprio.gripper_closed
+    return result
+
+
+def agent_tool_response_payload(
+    result: ToolResponse | ToolError,
+    *,
+    request: ToolRequest | None = None,
+    feedback_mode: FeedbackMode = "differentiated",
+) -> dict[str, Any]:
+    """Project a raw robotics result into the planner's explicit allowlist.
+
+    Successful results expose only tool-specific public fields.  Failures use
+    the RPent-style debugging payload produced by the robotics handlers: the
+    exception text and traceback are intentionally model-visible, but raw
+    observations, artifacts, provider responses, and successful stdout remain
+    outside the planner boundary.
+    """
+
+    raw = tool_response_payload(result, request=request, feedback_mode=feedback_mode)
+    payload = {
+        key: deepcopy(raw[key])
+        for key in ("ok", "call_id", "tool_id", "status", "exit_code", "attempted")
+        if key in raw
+    }
+    if isinstance(result, ToolResponse):
+        # Parse the output once. Missing structured output stays distinct from
+        # an empty object: a successful perception call must not invent results.
+        try:
+            decoded = json.loads(result.stdout)
+        except (ValueError, TypeError):
+            # Includes CPython's integer string conversion limit.
+            decoded = None
+        output: Mapping[str, Any] | None = decoded if isinstance(decoded, Mapping) else None
+        if result.exit_code == 0:
+            public_result = _project_tool_result(result.tool_id, output)
+            if public_result:
+                payload["result"] = public_result
+        else:
+            payload.update(_project_tool_failure(output))
+            payload["isError"] = True
+        return _bound_agent_payload(payload)
+
+    error = raw.get("error")
+    message = error.get("message") if isinstance(error, Mapping) else result.message
+    if result.code == "invalid_arguments" and request is not None:
+        payload["error"] = f"bad arguments for {request.tool_id}: {message}"
+        payload["got"] = deepcopy(request.arguments)
+    else:
+        payload["error"] = message
+    payload["isError"] = True
+    return _bound_agent_payload(payload)
+
+
+def observation_payload(
+    result: ToolResponse | ToolError | None,
+    *,
+    request: ToolRequest | None = None,
+    observation: PublicRobotObservation | None = None,
+    environment_terminated: bool,
+    environment_success: bool | None,
+    next_action_required: bool,
+    feedback_mode: FeedbackMode = "differentiated",
+) -> dict[str, Any]:
+    """Build the JSON-safe observation recorded after one planner action.
+
+    ``result`` is None for initial observations, planner text and advisory calls.
+    With a request but no result, the tool is recorded as advisory (``finish``).
+    The environment fields describe the episode; ``tool`` describes only the
+    current operation.
+    """
+
+    payload: dict[str, Any] = {
+        "environment_terminated": bool(environment_terminated),
+        "environment_success": (None if environment_success is None else bool(environment_success)),
+        "next_action_required": bool(next_action_required),
+    }
+    if result is not None:
+        payload["tool"] = agent_tool_response_payload(
+            result,
+            request=request,
+            feedback_mode=feedback_mode,
+        )
+    elif request is not None:
+        payload["tool"] = {
+            "ok": True,
+            "call_id": request.call_id,
+            "tool_id": request.tool_id,
+            "advisory": True,
+        }
+    if observation is not None:
+        payload["observation"] = agent_observation_payload(observation)
+    return payload
+
+
+def format_observation(payload: Mapping[str, Any]) -> str:
+    """Encode one observation payload for the next planner turn."""
+
+    if not isinstance(payload, Mapping):
+        raise TypeError("observation payload must be a mapping")
+    return json.dumps(dict(payload), sort_keys=True)
+
+
+# Public fields are defined beside the tool-specific projections that use them.
+_VLA_TOOL_ID = "vla_act"
+_PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
+# Ten fully grounded SAM3 instances from the captured RoboCasa probe require
+# about 6 KiB. Keep their per-instance contract intact within a bounded 8 KiB
+# result. Camera calibration and proposal review have separate budgets below;
+# errors and ordinary tool results retain the shared 1 KiB stream limit.
+MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
+# Three full-precision camera calibrations need about 2 KiB. Keep their matrices
+# structured within 8 KiB; a single back-projected point fits the shared 1 KiB.
+MAX_CAMERA_META_RESULT_BYTES = 8 * 1024
+MAX_REVIEW_RESULT_BYTES = 64 * 1024
+_PRIMITIVE_TOOL_IDS = frozenset({"set_gripper", "retreat", "move_to", "rotate_wrist"})
+
+_PUBLIC_PROPRIO_FIELDS = frozenset(
+    {
+        "joint_positions_rad",
+        "gripper_joint_positions_m",
+        "gripper_closed",
+        "end_effector_position_m",
+        "end_effector_quaternion_xyzw",
+        "end_effector_frame",
+        "base_position_m",
+        "base_quaternion_xyzw",
+        "torso_joint_positions_m",
+        "torso_joint_limits_m",
+        "end_effector_position_in_base_m",
+        "end_effector_quaternion_in_base_xyzw",
+    }
+)
+_PERCEPTION_ITEM_FIELDS = frozenset(
+    {
+        "instance_id",
+        "label",
+        "score",
+        "box",
+        "bbox",
+        "camera",
+        "centroid",
+        "centroid_pixel",
+        "mask_area_fraction",
+        "world_xyz",
+        "depth_m",
+        "grounding_valid",
+        "grounding_episode_steps_used",
+        "grounding_observation_timestamp",
+        "grounding_method",
+        "grounding_sample_count",
+        "grounding_valid_count",
+        "grounding_error",
+    }
+)
+_CAMERA_FIELDS = frozenset({"width", "height", "intrinsics", "extrinsics"})
+_PRIMITIVE_RESULT_FIELDS = frozenset(
+    {
+        "stop_reason",
+        "episode_steps_used",
+        "error_unit",
+        "position_error_m",
+        "orientation_error_rad",
+        "position_hold_satisfied",
+        "max_position_drift_m",
+        "primitive",
+        "reached",
+        "error",
+        "simulator_steps_executed",
+        "gripper",
+        "target",
+        "final_eef_pos",
+        "final_yaw_rad",
+    }
+)
+_BACK_PROJECT_FIELDS = frozenset(
+    {
+        "camera",
+        "pixel",
+        "image_size",
+        "depth_m",
+        "world_xyz",
+        "frame",
+        "episode_steps_used",
+    }
+)
+
+
+def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Select each tool's public fields; absent output exposes no result."""
+
+    if output is None:
+        return {}
+
+    if tool_id in {_VLA_TOOL_ID, "control_arm", "control_body"}:
+        if output.get("review_protocol") == "gpt6_vla_review_v1":
+            return _project_review_result(output)
+        if tool_id in {"control_arm", "control_body"}:
+            return _copy_fields(
+                output,
+                {
+                    "simulator_steps_executed",
+                    "episode_steps_used",
+                    "stop_reason",
+                    "command_completed",
+                },
+            )
+        return _copy_fields(
+            output,
+            {"actions_executed", "simulator_steps_executed", "episode_steps_used", "stop_reason"},
+        )
+    if tool_id in {"inspect_image", "review_history"}:
+        return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
+    if tool_id in _PERCEPTION_TOOL_IDS:
+        items = output.get("items")
+        public_items = (
+            [
+                _copy_fields(item, _PERCEPTION_ITEM_FIELDS)
+                for item in items
+                if isinstance(item, Mapping)
+            ]
+            if isinstance(items, list)
+            else []
+        )
+        result = {
+            "operation": tool_id,
+            "query": deepcopy(output.get("query")),
+            "items": public_items,
+            "count": len(public_items),
+        }
+        if "overlay" in output:
+            result["overlay"] = _copy_fields(output["overlay"], {"camera"})
+            result["instances_omitted"] = output.get("instances_omitted", 0)
+        return _bound_perception_items(result)
+    if tool_id == "navigate_to":
+        return _copy_fields(
+            output,
+            {
+                "reached",
+                "stop_reason",
+                "position_error_m",
+                "final_base_xy_m",
+                "simulator_steps_executed",
+                "episode_steps_used",
+            },
+        )
+    if tool_id in _PRIMITIVE_TOOL_IDS:
+        return _copy_fields(output, _PRIMITIVE_RESULT_FIELDS)
+    if tool_id == "view_env_state":
+        proprio = output.get("proprio")
+        return {
+            "proprio": (
+                _copy_fields(proprio, _PUBLIC_PROPRIO_FIELDS)
+                if isinstance(proprio, Mapping)
+                else {}
+            ),
+            **_copy_fields(output, {"episode_steps_used"}),
+        }
+    if tool_id == "view_camera_meta":
+        cameras = output.get("cameras")
+        return {"cameras": _agent_camera_views(cameras) if isinstance(cameras, Mapping) else []}
+    if tool_id == "back_project":
+        return _copy_fields(output, _BACK_PROJECT_FIELDS)
+    return {}
+
+
+def _project_tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Select the error envelope, using a generic error when output is absent."""
+
+    raw = output if output is not None else {}
+    failure = {
+        key: deepcopy(raw[key])
+        for key in ("error", "got", "traceback", "state_capture_error")
+        if key in raw
+    }
+    progress_uncertain = raw.get("progress_uncertain") is True
+    if progress_uncertain:
+        # An in-flight Backend action may have moved before its response was
+        # lost. Exact execution counters and uncertainty are mutually exclusive.
+        failure["progress_uncertain"] = True
+    else:
+        # Stdout is tool-controlled data, so only non-boolean, non-negative
+        # integers may cross the projection boundary as exact counters.
+        for key in _EXECUTION_COUNTER_KEYS:
+            value = raw.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                failure[key] = value
+    if "error" not in failure:
+        # Arbitrary stdout/stderr are logs, not an Agent-facing contract. Only
+        # the structured RPent envelope above may cross the projection boundary.
+        failure["error"] = "robotics tool failed"
+    return failure
+
+
+_PUBLIC_CAMERA_NAME = re.compile(
+    r"^(?:fixed_camera|(?:left_|right_)?wrist_camera|camera_view_\d+)$"
+)
+_EXECUTION_COUNTER_KEYS = ("actions_executed", "simulator_steps_executed")
+_BOUNDED_PAYLOAD_KEYS = (
+    "result",
+    "error",
+    "got",
+    "traceback",
+    "state_capture_error",
+    # Validated integer counters are tiny, but an adversarial arbitrary-
+    # precision int would still serialize large; the shared budget backstops
+    # everything the failure envelope retains.
+    *_EXECUTION_COUNTER_KEYS,
+)
+
+
+def _bound_perception_items(result: dict[str, Any]) -> dict[str, Any]:
+    """Trim trailing perception items in place and return the same result dict.
+
+    ``count`` keeps the full provider item count and ``items_truncated`` names
+    how many items were dropped, so a cut result is always visible as such.
+    The largest fitting prefix is found by binary search: serialized size is
+    monotone in the kept-item count, and re-serializing a provider-sized
+    result once per dropped item would be quadratic.
+    """
+
+    def _size(value: Mapping[str, Any]) -> int:
+        return len(json.dumps(value, sort_keys=True).encode("utf-8"))
+
+    items = result["items"]
+    if _size(result) <= MAX_PERCEPTION_RESULT_BYTES:
+        return result
+    total = len(items)
+    low, high = 0, total
+    while low < high:
+        keep = (low + high + 1) // 2
+        probe = {**result, "items": items[:keep], "items_truncated": total - keep}
+        if _size(probe) <= MAX_PERCEPTION_RESULT_BYTES:
+            low = keep
+        else:
+            high = keep - 1
+    result["items"] = items[:low]
+    result["items_truncated"] = total - low
+    return result
+
+
+def _project_review_result(output: Mapping[str, Any]) -> dict[str, Any]:
+    """Expose candidate control and review evidence, never provider provenance."""
+    result = _copy_fields(
+        output,
+        {
+            "review_protocol",
+            "phase",
+            "proposal_id",
+            "episode_steps_used",
+            "simulator_steps_executed",
+            "mode",
+            "reason",
+            "actions_requested",
+            "actions_executed",
+            "source",
+            "discarded_proposal_steps",
+        },
+    )
+    if "candidate_actions" in output:
+        result["candidate_actions"] = [
+            _copy_fields(action, {"kind", "values"})
+            for action in output["candidate_actions"]
+            if isinstance(action, Mapping)
+        ]
+    preview = output.get("preview")
+    if isinstance(preview, Mapping):
+        result["preview"] = _copy_fields(preview, {"kind", "frame", "limitations"})
+        result["preview"]["steps"] = [
+            _copy_fields(
+                step,
+                {
+                    "position",
+                    "quaternion_xyzw",
+                    "gripper_closed",
+                    "arm_command",
+                    "base_command",
+                    "torso_command",
+                    "base_mode",
+                },
+            )
+            for step in preview.get("steps", ())
+            if isinstance(step, Mapping)
+        ]
+    assessment = output.get("assessment")
+    if isinstance(assessment, Mapping):
+        result["assessment"] = _copy_fields(
+            assessment,
+            {
+                "current_subgoal",
+                "execution_status",
+                "execution_evidence",
+                "expected_next_intent",
+                "predicted_next_intent",
+                "intent_status",
+                "intent_evidence",
+            },
+        )
+        progress = assessment.get("task_progress")
+        if isinstance(progress, Mapping):
+            result["assessment"]["task_progress"] = _copy_fields(
+                progress, {"verified_completed", "currently_attempting", "remaining"}
+            )
+    previous = output.get("previous_result")
+    if isinstance(previous, Mapping):
+        # Only one previous decision is needed; never carry recursively nested history.
+        result["previous_result"] = _project_review_result(
+            {key: value for key, value in previous.items() if key != "previous_result"}
+        )
+    elif "previous_result" in output:
+        result["previous_result"] = None
+    if len(json.dumps(result, sort_keys=True).encode("utf-8")) > MAX_REVIEW_RESULT_BYTES:
+        raise ValueError("GPT-6 review result exceeds the complete proposal feedback budget")
+    return result
+
+
+def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Limit retained feedback fields in place and return the same payload dict.
+
+    The agent projection reparses the tool's raw stdout, so without this bound
+    a large provider result or traceback could grow the retained planner
+    context without limit. Successful perception, camera calibration and proposal
+    review results have bounded allowances; other fields keep the shared 1 KiB.
+    Oversized descriptive fields are replaced by their serialized form truncated
+    with the standard visible marker; execution
+    counters are dropped instead so their integer-only contract stays intact.
+    ``truncate_tail`` keeps the end, where an error or traceback carries its
+    conclusion.
+    """
+
+    for key in _BOUNDED_PAYLOAD_KEYS:
+        if key not in payload:
+            continue
+        value = payload[key]
+        text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
+        limit = MAX_OBSERVATION_STREAM_BYTES
+        if (
+            key == "result"
+            and isinstance(value, Mapping)
+            and value.get("review_protocol") == "gpt6_vla_review_v1"
+            and payload.get("exit_code") == 0
+        ):
+            limit = MAX_REVIEW_RESULT_BYTES
+        if (
+            key == "result"
+            and payload.get("tool_id") in _PERCEPTION_TOOL_IDS
+            and payload.get("exit_code") == 0
+        ):
+            limit = MAX_PERCEPTION_RESULT_BYTES
+        elif (
+            key == "result"
+            and payload.get("tool_id") == "view_camera_meta"
+            and payload.get("exit_code") == 0
+        ):
+            limit = MAX_CAMERA_META_RESULT_BYTES
+        if len(text.encode("utf-8")) <= limit:
+            continue
+        if key in _EXECUTION_COUNTER_KEYS:
+            # Counter fields keep an integer-only contract. Dropping an
+            # implausibly large integer is safer than replacing it with a
+            # truncated string that looks like an exact execution count.
+            del payload[key]
+        else:
+            payload[key] = bound_observation_stream(key, text)
+    return payload
+
+
+def _agent_camera_views(cameras: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Project camera calibration, keeping only public camera names.
+
+    ``InspectionTools`` keys its result by the current observation's public
+    camera map, so public names pass through unchanged and stay valid inputs
+    while that Backend camera set is unchanged. Any other name is a
+    Backend-owned key from a producer that skipped the translation; it is
+    re-aliased defensively so it never reaches the planner.
+    """
+
+    views: list[dict[str, Any]] = []
+    taken = {name for name in cameras if _PUBLIC_CAMERA_NAME.match(str(name))}
+    generic_index = 0
+    for name, value in cameras.items():
+        if not isinstance(value, Mapping):
+            continue
+        if _PUBLIC_CAMERA_NAME.match(str(name)):
+            role = str(name)
+        else:
+            generic_index += 1
+            while f"camera_view_{generic_index}" in taken:
+                generic_index += 1
+            role = f"camera_view_{generic_index}"
+            taken.add(role)
+        views.append({"view": role, **_copy_fields(value, _CAMERA_FIELDS)})
+    return views
+
+
+def _copy_fields(value: Mapping[str, Any], fields: set[str] | frozenset[str]) -> dict[str, Any]:
+    return {key: deepcopy(value[key]) for key in fields if key in value}
+
+
+# Feedback image selection, loading, and orientation correction.
+
+
+def is_review_proposal(outcome: ToolResponse | ToolError | None) -> bool:
+    """Keep the already-supplied observation for a proposal that has not acted."""
+
+    if (
+        not isinstance(outcome, ToolResponse)
+        or outcome.tool_id != "vla_act"
+        or outcome.exit_code != 0
+    ):
+        return False
+    output = json.loads(outcome.stdout)
+    return (
+        output.get("review_protocol") == "gpt6_vla_review_v1"
+        and output.get("phase") == "proposed"
+        and output.get("simulator_steps_executed") == 0
+    )
+
+
+def perception_overlay(outcome: ToolResponse | ToolError | None) -> Mapping[str, Any] | None:
+    """Select only an overlay declared among the successful tool's PNG artifacts."""
+
+    if (
+        not isinstance(outcome, ToolResponse)
+        or outcome.tool_id not in _PERCEPTION_TOOL_IDS
+        or outcome.exit_code != 0
+    ):
+        return None
+    output = json.loads(outcome.stdout)
+    overlay = output.get("overlay")
+    if overlay is not None and not any(
+        ref.id == overlay.get("artifact_id") and ref.type == "image/png"
+        for ref in outcome.artifacts
+    ):
+        raise ValueError("perception overlay is not a declared image artifact")
+    return overlay
+
+
+def load_observation_image_blocks(
+    observation: PublicRobotObservation,
+    load_artifact: Callable[[Any], bytes],
+    *,
+    bbox: list[float] | None = None,
+    overlay: Mapping[str, Any] | None = None,
+    image_frame: str = "upright",
+) -> tuple[Mapping[str, Any], ...]:
+    """Resolve image artifacts while the environment can isolate failures.
+
+    Artifact loading is intentionally separate from continuation assembly. A
+    missing mid-episode frame must fail the owning environment step instead of
+    escaping later from the Runtime's batch-wide transcript projection.
+    Final encoded blocks are checked against the shared model-content budget,
+    including the aggregate across every camera view.
+    """
+
+    if not isinstance(observation, PublicRobotObservation):
+        raise TypeError("observation must be a PublicRobotObservation")
+    if not callable(load_artifact):
+        raise TypeError("load_artifact must be callable")
+    if image_frame not in {"upright", "libero_policy"}:
+        raise ValueError("image_frame must be 'upright' or 'libero_policy'")
+    if image_frame == "libero_policy" and (bbox is not None or overlay is not None):
+        raise ValueError("libero_policy feedback does not support pixel crops or overlays")
+    if overlay is not None and not any(
+        v.name == overlay.get("camera") and v.artifact_ref.id == overlay.get("source_artifact_id")
+        for v in observation.rgb_views
+    ):
+        raise ValueError("perception overlay does not match the current camera frame")
+    block_count = 2 * len(observation.rgb_views)
+    if block_count > MAX_MODEL_CONTENT_BLOCKS:
+        raise ValueError(
+            f"model-visible image content requires {block_count} blocks, over the "
+            f"{MAX_MODEL_CONTENT_BLOCKS} block limit"
+        )
+    blocks: list[dict[str, Any]] = []
+    projected_chars = 0
+    for view in observation.rgb_views:
+        ref = view.artifact_ref
+        role = view.name
+        orientation = view.orientation
+        if overlay is not None and role == overlay["camera"]:
+            ref = ArtifactRef(
+                id=overlay["artifact_id"], hash=overlay["artifact_id"], type="image/png"
+            )
+            orientation = None  # SAM3 already drew on the planner-visible raster.
+            role += " (SEGMENTATION OVERLAY; NUMBERS ARE INSTANCE_ID)"
+        media_type = ref.type or ""
+        data = load_artifact(ref)
+        if not isinstance(data, bytes):
+            raise TypeError(f"image artifact {ref.id!r} loader must return bytes")
+        if not data:
+            raise ValueError(f"image artifact {ref.id!r} is empty")
+        corrected = (
+            _libero_policy_png(data, orientation)
+            if image_frame == "libero_policy"
+            else _upright_png(data, orientation)
+        )
+        if corrected is not None:
+            # The corrected copy is a PNG regardless of what was stored, so the
+            # data URL has to say so rather than repeat the artifact's type.
+            data, media_type = corrected, "image/png"
+        if bbox is not None:
+            data, media_type = _crop_png(data, bbox), "image/png"
+        role_label = role.upper()
+        encoded = base64.b64encode(data).decode("ascii")
+        if len(encoded) > MAX_MODEL_INLINE_IMAGE_DATA_CHARS:
+            raise ValueError(
+                f"model-visible frame {role!r} is {len(encoded)} base64 characters after "
+                "orientation correction, over the inline size limit"
+            )
+        projected_chars += len(role_label) + len(encoded)
+        if projected_chars > MAX_MODEL_PROJECTED_CONTENT_CHARS:
+            raise ValueError(
+                "model-visible image blocks exceed the aggregate size limit after encoding"
+            )
+        blocks.append({"type": "text", "text": role_label})
+        blocks.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{media_type};base64,{encoded}"},
+            }
+        )
+    return tuple(blocks)
+
+
+def _libero_policy_png(data: bytes, orientation: RobotImageOrientation | None) -> bytes:
+    """Match the standalone GPT Direct script: raw[::-1, ::-1] on both cameras.
+
+    This opt-in model feedback frame is distinct from the upright calibration
+    frame used by pixel-based perception tools. Never relabel stored artifacts.
+    """
+    import io
+
+    from PIL import Image
+
+    if orientation != RobotImageOrientation.RAW:
+        raise ValueError("libero_policy feedback requires explicitly raw LIBERO frames")
+    _reject_oversized_frame(data)
+    with Image.open(io.BytesIO(data)) as image:
+        _reject_oversized_frame(data, size=image.size)
+        result = image.transpose(Image.Transpose.ROTATE_180).convert("RGB")
+        buffer = io.BytesIO()
+        result.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _crop_png(data: bytes, bbox: list[float]) -> bytes:
+    """Crop the already upright frame; normalized bounds round outwards."""
+    import io
+
+    from PIL import Image
+
+    from alphaapollo.domains.robotics.tools._shared import ToolArgumentError
+
+    if (
+        not isinstance(bbox, list)
+        or len(bbox) != 4
+        or any(
+            isinstance(v, bool)
+            or not isinstance(v, (int, float))
+            or not math.isfinite(v)
+            or not 0 <= v <= 1
+            for v in bbox
+        )
+        or bbox[0] >= bbox[2]
+        or bbox[1] >= bbox[3]
+    ):
+        raise ToolArgumentError(
+            "bbox must be [left, top, right, bottom] with "
+            "0 <= left < right <= 1 and 0 <= top < bottom <= 1"
+        )
+    _reject_oversized_frame(data)
+    with Image.open(io.BytesIO(data)) as image:
+        _reject_oversized_frame(data, size=image.size)
+        width, height = image.size
+        cropped = image.crop(
+            (
+                math.floor(bbox[0] * width),
+                math.floor(bbox[1] * height),
+                math.ceil(bbox[2] * width),
+                math.ceil(bbox[3] * height),
+            )
+        )
+        scale = 512 / max(cropped.size)
+        cropped = cropped.convert("RGB").resize(
+            tuple(max(1, round(edge * scale)) for edge in cropped.size),
+            Image.Resampling.BICUBIC,
+        )
+        output = io.BytesIO()
+        cropped.save(output, format="PNG")
+    return output.getvalue()
+
+
+#: Bounds on a model-visible frame this projection will decode. A camera frame
+#: is small; these exist because decoding is the one step whose cost is set by
+#: the file's contents rather than its size. A solid 8000x8000 PNG is under
+#: 200 KB encoded and over 350 MB decoded and transposed.
+_MAX_FRAME_BYTES = 32 * 1024 * 1024
+_MAX_FRAME_PIXELS = 8 * 1024 * 1024
+_MAX_FRAME_EDGE = 8192
+
+
+def _reject_oversized_frame(data: bytes, *, size: tuple[int, int] | None = None) -> None:
+    """Bound a frame before it is materialized, by bytes and then by pixels."""
+
+    if size is None:
+        if len(data) > _MAX_FRAME_BYTES:
+            raise ValueError(
+                f"model-visible frame is {len(data)} bytes, over the {_MAX_FRAME_BYTES} byte limit"
+            )
+        return
+    width, height = size
+    if width > _MAX_FRAME_EDGE or height > _MAX_FRAME_EDGE:
+        raise ValueError(
+            f"model-visible frame is {width}x{height}, over the {_MAX_FRAME_EDGE} pixel edge limit"
+        )
+    if width * height > _MAX_FRAME_PIXELS:
+        raise ValueError(
+            f"model-visible frame is {width * height} pixels, over the "
+            f"{_MAX_FRAME_PIXELS} pixel limit"
+        )
+
+
+def _upright_png(
+    data: bytes,
+    orientation: RobotImageOrientation | str | None,
+) -> bytes | None:
+    """Return an upright PNG, or None when the original bytes need no correction.
+
+    OpenGL ``raw`` frames have bottom-up rows: flip vertically, without
+    mirroring left and right. Frames stored as ``rotate_180`` instead need a
+    horizontal flip. ``planner_image_transform`` owns this orientation mapping.
+
+    Keep this separate from the VLA's training-specific image transform: the
+    planner needs the scene's true spatial layout. Re-encode corrections as PNG
+    to avoid introducing lossy defaults from the original codec (such as WebP).
+    """
+
+    transform = planner_image_transform(orientation)
+    if transform is PlannerImageTransform.IDENTITY:
+        return None
+    try:
+        import io
+
+        from PIL import Image
+    except ImportError as exc:  # pragma: no cover - Pillow ships with the image path
+        raise RuntimeError("model-visible image orientation requires Pillow") from exc
+    _reject_oversized_frame(data)
+    with Image.open(io.BytesIO(data)) as image:
+        _reject_oversized_frame(data, size=image.size)
+        if transform is PlannerImageTransform.FLIP_TOP_BOTTOM:
+            corrected = image.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        else:  # FLIP_LEFT_RIGHT
+            corrected = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        buffer = io.BytesIO()
+        corrected.convert("RGB").save(buffer, format="PNG")
+    return buffer.getvalue()
