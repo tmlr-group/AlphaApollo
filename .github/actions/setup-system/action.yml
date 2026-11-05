@@ -1,18 +1,9 @@
 name: Install verified Alpha system artifacts
 description: Fetch the approved provider wheels before resolving Apollo extras
 inputs:
-  registry-token:
-    description: GitHub token with read access to the selected GHCR packages; empty for public artifacts
-    required: false
-    default: ""
-  registry-user:
-    description: GitHub actor used for GHCR authentication
-    required: false
-    default: ${{ github.actor }}
   bundle:
-    description: Optional verified offline bundle directory; skips registry authentication
-    required: false
-    default: ""
+    description: Required pre-provisioned approved offline bundle directory on this runner
+    required: true
 outputs:
   constraints:
     description: Exact provider constraints retained for subsequent pip commands
@@ -27,27 +18,21 @@ runs:
       id: providers
       shell: bash
       env:
-        ALPHA_REGISTRY_TOKEN: ${{ inputs.registry-token }}
-        ALPHA_REGISTRY_USER: ${{ inputs.registry-user }}
         ALPHA_ARTIFACT_BUNDLE: ${{ inputs.bundle }}
       run: |
         set -euo pipefail
+        if [[ "$ALPHA_ARTIFACT_BUNDLE" != /* || ! -d "$ALPHA_ARTIFACT_BUNDLE" ]]; then
+          echo "::error::An approved offline artifact bundle must be pre-provisioned at an absolute directory on this runner. Set artifact_bundle or ALPHAAPOLLO_ARTIFACT_BUNDLE; no registry fallback is allowed."
+          exit 1
+        fi
         work="$(mktemp -d "${RUNNER_TEMP}/alpha-system.XXXXXX")"
-        export DOCKER_CONFIG="${work}/docker-config"
-        mkdir -m 700 "$DOCKER_CONFIG"
-        trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
         fetch_args=(python scripts/fetch_artifacts.py
           --manifest artifacts/combination.json
           --registry artifacts/registry.json
           --output "${work}/providers"
           --packages alphacore,alphacore-cli,alphacore-gui,alphadiana,alphahebe
-          --candidate alphaapollo)
-        if [ -n "$ALPHA_ARTIFACT_BUNDLE" ]; then
-          fetch_args+=(--bundle "$ALPHA_ARTIFACT_BUNDLE")
-        elif [ -n "$ALPHA_REGISTRY_TOKEN" ]; then
-          printf '%s' "$ALPHA_REGISTRY_TOKEN" |
-            docker login ghcr.io --username "$ALPHA_REGISTRY_USER" --password-stdin
-        fi
+          --candidate alphaapollo
+          --bundle "$ALPHA_ARTIFACT_BUNDLE")
         "${fetch_args[@]}"
         constraints="${work}/providers/constraints.txt"
         python -m pip install --constraint "$constraints" \
