@@ -1456,7 +1456,9 @@ def test_checkpoint_projection_matches_successful_token_and_tool_accounting(
 
     config = parse_run_config(_two_step_mapping(tmp_path))
     selected = "pi" if provider == "native_shape" else provider
-    fixture = Path(__file__).parents[2] / f"reasoning/runtime/fixtures/{selected}_bash_stream.jsonl"
+    fixture = (
+        Path(__file__).parents[2] / f"unit/reasoning/runtime/fixtures/{selected}_bash_stream.jsonl"
+    )
     parser = parse_mode_json if selected == "pi" else parse_stream_json
     agent = project_outcome(
         AgentTask(task_id="capture:branch-0:draft:iteration-1", system="system", prompt="problem"),
@@ -1811,7 +1813,7 @@ def test_recorded_external_usage_projects_every_message_and_cached_input(
     from alphaapollo.reasoning.runtime.external.agents.pi import parse_mode_json
     from alphaapollo.reasoning.runtime.external_agent_runtime import project_outcome
 
-    fixture = Path(__file__).parents[2] / "reasoning/runtime/fixtures" / fixture_name
+    fixture = Path(__file__).parents[2] / "unit/reasoning/runtime/fixtures" / fixture_name
     parser = parse_mode_json if provider == "pi" else parse_stream_json
     agent = project_outcome(
         AgentTask(task_id="native-usage", system="system", prompt="problem"),

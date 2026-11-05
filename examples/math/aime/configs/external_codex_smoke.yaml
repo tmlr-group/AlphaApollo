@@ -55,5 +55,5 @@ runtimes:
         timeout_s: 300
 
 output:
-  directory: ../../../runs/external_codex_smoke
+  directory: ../../../../runs/external_codex_smoke
   format: jsonl

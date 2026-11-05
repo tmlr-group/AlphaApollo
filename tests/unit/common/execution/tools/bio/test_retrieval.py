@@ -972,7 +972,7 @@ def test_the_retrieval_image_packages_the_operation_it_dispatches() -> None:
     staged = {
         line.rsplit("/", 1)[1].rstrip('" \\')
         for line in packaged.splitlines()
-        if "tools/bio/" in line
+        if "domains/bio/tools/" in line
     }
 
     assert staged == {"container_entrypoint.py", "retrieval.py", "retrieval_operation.py"}

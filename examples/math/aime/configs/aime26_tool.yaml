@@ -9,7 +9,7 @@ defaults:
   - _self_
 
 dataset:
-  path: ../../../data/aime2026_30/v1/public/train.parquet
+  path: ../../../../data/aime2026_30/v1/public/train.parquet
   format: parquet
   split: train
   input_key: statement
@@ -118,4 +118,4 @@ scoring:
   report_name: report.json
 
 output:
-  directory: ../../../runs/aime26_tool
+  directory: ../../../../runs/aime26_tool

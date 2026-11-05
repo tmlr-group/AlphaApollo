@@ -61,5 +61,5 @@ runtimes:
         max_budget_usd: 1.0
 
 output:
-  directory: ../../../runs/external_claude_bridged_smoke
+  directory: ../../../../runs/external_claude_bridged_smoke
   format: jsonl

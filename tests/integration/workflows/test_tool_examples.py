@@ -20,7 +20,7 @@ _ROOT = Path(__file__).resolve().parents[3]
 
 
 def _example(name: str):
-    return load_run_config(_ROOT / "examples" / "aime" / "configs" / name)
+    return load_run_config(_ROOT / "examples" / "math" / "aime" / "configs" / name)
 
 
 def test_aime26_examples_fit_their_turn_budget_without_a_thinking_trace() -> None:
@@ -44,7 +44,7 @@ def test_aime26_examples_fit_their_turn_budget_without_a_thinking_trace() -> Non
 
     for name in ("vanilla", "tool", "cli"):
         raw = compose_config_mapping(
-            _ROOT / "examples" / "aime" / "configs" / f"aime26_{name}.yaml"
+            _ROOT / "examples" / "math" / "aime" / "configs" / f"aime26_{name}.yaml"
         )
         solver = raw["runtimes"]["solver"]["options"]
         assert solver["sampling"]["max_tokens"] * solver["max_turns"] < 65536
@@ -73,19 +73,21 @@ def test_aime26_examples_name_a_model_instead_of_the_placeholder(
 
     for name in ("vanilla", "tool", "cli"):
         raw = compose_config_mapping(
-            _ROOT / "examples" / "aime" / "configs" / f"aime26_{name}.yaml"
+            _ROOT / "examples" / "math" / "aime" / "configs" / f"aime26_{name}.yaml"
         )
         for runtime in raw["runtimes"].values():
             assert runtime["options"]["model"] == "qwen3.5-27b"
 
     monkeypatch.setenv("ALPHAAPOLLO_MODEL", "other-model")
-    raw = compose_config_mapping(_ROOT / "examples" / "aime" / "configs" / "aime26_vanilla.yaml")
+    raw = compose_config_mapping(
+        _ROOT / "examples" / "math" / "aime" / "configs" / "aime26_vanilla.yaml"
+    )
     assert raw["runtimes"]["solver"]["options"]["model"] == "other-model"
     assert raw["runtimes"]["verifier_runtime"]["options"]["model"] == "other-model"
 
 
 def test_aime26_variants_override_the_general_base_directly() -> None:
-    config_dir = _ROOT / "examples" / "aime" / "configs"
+    config_dir = _ROOT / "examples" / "math" / "aime" / "configs"
     raw = {
         name: read_config_mapping(config_dir / f"aime26_{name}.yaml")
         for name in ("vanilla", "tool", "cli")
@@ -112,7 +114,7 @@ def test_aime26_variants_override_the_general_base_directly() -> None:
 
 
 def test_cli_override_applies_after_hydra_composition() -> None:
-    config_dir = _ROOT / "examples" / "aime" / "configs"
+    config_dir = _ROOT / "examples" / "math" / "aime" / "configs"
     raw = compose_config_mapping(config_dir / "aime26_tool.yaml")
 
     workflow_run._apply_override(raw, "runtimes.solver.options.model=override-model")
@@ -195,7 +197,7 @@ def test_aime26_variants_share_one_topology_and_differ_only_in_tool_prompts() ->
 def test_aime26_run_configs_differ_only_in_tool_settings_prompts_and_output_path() -> None:
     raw_by_name = {
         name: compose_config_mapping(
-            _ROOT / "examples" / "aime" / "configs" / f"aime26_{name}.yaml"
+            _ROOT / "examples" / "math" / "aime" / "configs" / f"aime26_{name}.yaml"
         )
         for name in ("vanilla", "tool", "cli")
     }
@@ -228,7 +230,7 @@ def test_tool_launchers_use_the_canonical_workflow_entrypoint() -> None:
     asserts each launcher reaches them through it.
     """
 
-    prelude = _ROOT / "examples" / "aime" / "_aime26_common.sh"
+    prelude = _ROOT / "examples" / "math" / "aime" / "_aime26_common.sh"
     assert "python -m alphadiana.data_preprocess.prepare_aime" in prelude.read_text(
         encoding="utf-8"
     )
@@ -237,6 +239,6 @@ def test_tool_launchers_use_the_canonical_workflow_entrypoint() -> None:
         "run_aime26_tool.sh",
         "run_aime26_cli.sh",
     ):
-        script = (_ROOT / "examples" / "aime" / name).read_text(encoding="utf-8")
+        script = (_ROOT / "examples" / "math" / "aime" / name).read_text(encoding="utf-8")
         assert "_aime26_common.sh" in script
         assert "python -m alphaapollo.workflows.main" in script

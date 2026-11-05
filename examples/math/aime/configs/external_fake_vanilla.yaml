@@ -42,5 +42,5 @@ runtimes:
         answer: "VERDICT: PASS\nFEEDBACK: Scripted external verifier accepted the candidate."
 
 output:
-  directory: ../../../runs/external_fake_vanilla
+  directory: ../../../../runs/external_fake_vanilla
   format: jsonl

@@ -83,7 +83,7 @@ def _install_fake_gepa(monkeypatch, *, evaluate_twice: bool = True) -> dict:
 
 
 def _install_fake_combee(monkeypatch) -> None:
-    strategy_module = types.ModuleType("alphahebe.methods.gepa.reflection.combee")
+    strategy_module = types.ModuleType("alphahebe.text_opt_methods.gepa.reflection.combee")
 
     class Strategy:
         def __init__(self, lm, **kwargs):  # noqa: ANN001
@@ -98,7 +98,7 @@ def _install_fake_combee(monkeypatch) -> None:
     strategy_module.validate_reflection_templates = lambda *args: None
     monkeypatch.setitem(
         sys.modules,
-        "alphahebe.methods.gepa.reflection.combee",
+        "alphahebe.text_opt_methods.gepa.reflection.combee",
         strategy_module,
     )
 

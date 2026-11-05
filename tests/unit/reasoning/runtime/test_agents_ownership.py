@@ -135,15 +135,8 @@ def test_legacy_pi_resource_forwards_to_packaged_canonical_extension():
     new = importlib.resources.files("alphaapollo.reasoning.agents.external.bridge").joinpath(
         "pi_extension.ts"
     )
-    assert old.read_text() == (
-        "// Legacy resource entry point; keep one canonical extension implementation.\n"
-        'export { default } from "../../../agents/external/bridge/pi_extension.ts";\n'
-    )
-    assert (
-        Path(str(old)).parent.joinpath("../../../agents/external/bridge/pi_extension.ts").resolve()
-        == Path(str(new)).resolve()
-        == EXTENSION_PATH.resolve()
-    )
+    assert old.read_bytes() == new.read_bytes()
+    assert Path(str(old)).resolve() == Path(str(new)).resolve() == EXTENSION_PATH.resolve()
     assert "export default" in new.read_text()
     # Persisted MCP configurations remain a stable public launch contract.
     assert BRIDGE_MODULE == "alphaapollo.reasoning.runtime.external.bridge.mcp_server"

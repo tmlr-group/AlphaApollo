@@ -30,5 +30,5 @@ memory:
     version: v1.1
 
 output:
-  directory: ../../../runs/external_codex_terra_mem0_smoke
+  directory: ../../../../runs/external_codex_terra_mem0_smoke
   format: jsonl

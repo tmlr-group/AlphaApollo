@@ -12,7 +12,7 @@ from alphaapollo.workflows.resources import validate_composition_config
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
 PRESET_ROOT = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset" / "math"
-EXAMPLE_ROOT = REPOSITORY_ROOT / "examples" / "circle_packing" / "configs"
+EXAMPLE_ROOT = REPOSITORY_ROOT / "examples" / "math" / "circle_packing" / "configs"
 METHODS = (
     "topk",
     "best_of_n",
@@ -64,7 +64,9 @@ def test_circle_packing_math_example_uses_official_policy_and_twenty_rounds(
     assert options["retry_times"] == 3
     assert (
         Path(options["initial_program_path"]).resolve()
-        == (REPOSITORY_ROOT / "examples" / "circle_packing" / "initial_program.py").resolve()
+        == (
+            REPOSITORY_ROOT / "examples" / "math" / "circle_packing" / "initial_program.py"
+        ).resolve()
     )
     assert config.execution.samples == 1
     assert config.execution.limit == 1

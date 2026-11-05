@@ -4,7 +4,7 @@ defaults:
   - _self_
 
 version: 1
-workflow: ../../../alphaapollo/configs/preset/math/topk.yaml
+workflow: ../../../../alphaapollo/configs/preset/math/topk.yaml
 
 dataset:
   path: ../instances/tasks.jsonl
@@ -65,5 +65,5 @@ execution:
   resume: false
 
 output:
-  directory: ../../../runs/circle_packing_topk
+  directory: ../../../../runs/circle_packing_topk
   format: jsonl

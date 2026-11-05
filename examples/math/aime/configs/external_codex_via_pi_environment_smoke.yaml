@@ -40,5 +40,5 @@ runtimes:
         timeout_s: 300
 
 output:
-  directory: ../../../runs/external_codex_via_pi_environment_smoke
+  directory: ../../../../runs/external_codex_via_pi_environment_smoke
   format: jsonl

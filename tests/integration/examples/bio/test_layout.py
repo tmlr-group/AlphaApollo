@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -92,8 +93,6 @@ _CURRENT_LAYOUT = {
     "examples/basic/replay/ui/app.py",
     "examples/basic/replay/ui/components.py",
     "examples/basic/replay/ui/state.py",
-    "examples/basic/replay/ui/static/bio_evolution.css",
-    "examples/basic/replay/ui/static/bio_replay.js",
     "examples/bio/run_gene_discovery.py",
     "examples/bio/response_matrix_sandbox_smoke.py",
     "examples/bio/analysis_sandbox_smoke.py",
@@ -133,6 +132,10 @@ def test_current_layout_has_one_owner_per_bio_capability() -> None:
 
     assert missing == []
     assert retained_legacy == []
+    for name in ("bio_evolution.css", "bio_replay.js"):
+        asset = files("alphacore_gui.replay").joinpath("static", name)
+        assert asset.is_file()
+        assert asset.read_bytes()
 
 
 def test_bio_ui_launcher_delegates_to_shared_demo() -> None:

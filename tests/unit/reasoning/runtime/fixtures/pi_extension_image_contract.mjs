@@ -51,10 +51,10 @@ if (process.argv[2] === "--server") {
     process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id, result })}\n`);
   }
 } else {
-  const root = resolve(dirname(contractPath), "../../../..");
+  const root = resolve(dirname(contractPath), "../../../../..");
   const extensionPath = resolve(
     root,
-    "alphaapollo/reasoning/runtime/external/bridge/pi_extension.ts",
+    "alphaapollo/reasoning/agents/external/bridge/pi_extension.ts",
   );
   const { default: loadExtension } = await import(pathToFileURL(extensionPath).href);
 

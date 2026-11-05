@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import loadExtension from "../../../../alphaapollo/reasoning/runtime/external/bridge/pi_extension.ts";
+import loadExtension from "../../../../../alphaapollo/reasoning/agents/external/bridge/pi_extension.ts";
 
 delete process.env.ALPHAAPOLLO_INITIAL_CONTENT_PATH;
 delete process.env.ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES;

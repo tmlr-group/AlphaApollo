@@ -4,7 +4,7 @@ defaults:
   - _self_
 
 version: 1
-workflow: ../../../alphaapollo/configs/preset/math/adaevolve.yaml
+workflow: ../../../../alphaapollo/configs/preset/math/adaevolve.yaml
 dataset: {path: ../instances/tasks.jsonl, format: jsonl, input_key: instruction, id_key: id}
 
 runtimes:
@@ -79,4 +79,4 @@ memory:
       archive_size: 100
 environment: {options: {sandbox_image: alphaapollo-circle-packing:py311, timeout_s: 600}}
 execution: {samples: 1, seed: 0, limit: 1, concurrency: 1, resume: false}
-output: {directory: ../../../runs/circle_packing_adaevolve, format: jsonl}
+output: {directory: ../../../../runs/circle_packing_adaevolve, format: jsonl}

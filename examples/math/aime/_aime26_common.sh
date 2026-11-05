@@ -4,7 +4,7 @@
 # same proxy handling for a local endpoint, and the same prepared build. One
 # file is what keeps them from disagreeing about any of it.
 
-repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$repo_root"
 
 # OpenAI/httpx constructs configured SOCKS transports before applying NO_PROXY.
@@ -21,7 +21,7 @@ esac
 # The dataset identity lives here, not in the preparer: this is what records
 # which AIME build the three aime26 configs expect. `--output-root data` is
 # relative to the repository root selected above, which is where the configs'
-# `../../../data/...` paths resolve to.
+# `../../../../data/...` paths resolve to.
 python -m alphadiana.data_preprocess.prepare_aime \
   --data-source MathArena/aime_2026 \
   --dataset-name aime2026_30 \

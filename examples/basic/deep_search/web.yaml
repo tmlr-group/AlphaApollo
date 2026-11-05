@@ -44,5 +44,5 @@ environment:
     max_observation_stream_bytes: 65536
     tool_timeout_s: 30
 output:
-  directory: ../../runs/deep-search
+  directory: ../../../runs/deep-search
   format: jsonl

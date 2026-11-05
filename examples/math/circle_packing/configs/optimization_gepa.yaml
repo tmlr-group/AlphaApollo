@@ -3,7 +3,7 @@ defaults:
 
 version: 2
 mutable_role: solver
-output_directory: ../../../runs/alphahebe_circle_packing_gepa
+output_directory: ../../../../runs/alphahebe_circle_packing_gepa
 
 search:
   dataset:

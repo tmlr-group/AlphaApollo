@@ -53,5 +53,5 @@ runtimes:
         max_budget_usd: 1.0
 
 output:
-  directory: ../../../runs/external_claude_smoke
+  directory: ../../../../runs/external_claude_smoke
   format: jsonl

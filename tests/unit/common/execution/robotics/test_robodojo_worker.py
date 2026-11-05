@@ -1,7 +1,6 @@
 """Exercise the unmodified harness reset/step with a constructed native environment."""
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -13,8 +12,6 @@ from alphaapollo.domains.robotics.runtime.backends.robodojo.worker import Native
 
 @pytest.fixture
 def worker(tmp_path, monkeypatch):
-    root = Path(__file__).resolve().parents[5]
-    monkeypatch.syspath_prepend(str(root / "third_party/vla-evaluation-harness/src"))
     from vla_eval.benchmarks.robodojo.benchmark import RoboDojoBenchmark
 
     events = []

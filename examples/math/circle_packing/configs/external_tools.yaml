@@ -47,4 +47,4 @@ memory:
     database: {}
 environment: {options: {sandbox_image: alphaapollo-circle-packing:py311, timeout_s: 600}}
 execution: {samples: 1, seed: 0, limit: 1, concurrency: 1, resume: false}
-output: {directory: ../../../runs/circle_packing_external_tools, format: jsonl}
+output: {directory: ../../../../runs/circle_packing_external_tools, format: jsonl}

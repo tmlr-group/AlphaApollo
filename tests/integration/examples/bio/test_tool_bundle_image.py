@@ -13,7 +13,7 @@ def test_analysis_builder_has_no_checkpoint_or_retrieval_dependency():
         "response_matrix.py",
         "container_entrypoint.py",
     ):
-        assert f"tools/bio/{module}" in builder
+        assert f"domains/bio/tools/{module}" in builder
     for unrelated in (
         "state_operation.py",
         "retrieval_operation.py",

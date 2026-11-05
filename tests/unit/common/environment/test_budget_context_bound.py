@@ -24,7 +24,7 @@ from alphaapollo.tool_execution.environments.default import MAX_OBSERVATION_STRE
 from alphaapollo.workflows.config import compose_config_mapping
 
 _ROOT = Path(__file__).resolve().parents[4]
-_EXAMPLES = _ROOT / "examples" / "aime" / "configs"
+_EXAMPLES = _ROOT / "examples" / "math" / "aime" / "configs"
 _ARMS = ("vanilla", "tool", "cli")
 
 # The deployment these presets are written for. `/v1/models` on the AIME server

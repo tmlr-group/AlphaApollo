@@ -71,10 +71,10 @@ alphahebe:
     #     --format jsonl --output-root data
     data:
       train:
-        path: ../../../data/aime2024_30/v1/public/train.jsonl
+        path: ../../../../data/aime2024_30/v1/public/train.jsonl
         start: 0
         stop: 20
       val:
-        path: ../../../data/aime2024_30/v1/public/train.jsonl
+        path: ../../../../data/aime2024_30/v1/public/train.jsonl
         start: 20
         stop: 30
