@@ -119,6 +119,30 @@ def chemistry_mapping(output, runtime, environment):
     return raw
 
 
+def robotics_mapping(output, runtime, environment):
+    """Explain the measured task predicate separately from simulator lifecycle."""
+    raw = mapping(output, runtime, environment, ["mujoco_control"])
+    raw["workflow"]["roles"][0]["system_prompt"] = (
+        "Use the supplied tool evidence. Never invent a tool result. "
+        "A mujoco_control tool message contains a JSON object inside <tool_response>; "
+        "its stdout field is a JSON string containing the numeric observation. "
+        "Read the latest observation's task_goal.within_tolerance before deciding "
+        "whether another control is needed. When it is true, do not call any tool "
+        "again: immediately return the final answer. When it is false, continue "
+        "only within the remaining action and turn budgets. "
+        "The simulator fields terminated, truncated and success describe the episode, "
+        "not this caller's position goal. Do not wait for terminated=true or "
+        "success=true; success=null and terminated=false do not negate "
+        "task_goal.within_tolerance=true. "
+        "Your final answer must be one raw JSON object with exactly the keys "
+        '"x" and "unit": {"x": number, "unit": "m"}. '
+        "Set x to the latest observed position_m[0], not the requested target. "
+        "Do not use position_m as a final key, add keys, or include prose or Markdown. "
+        "Do not claim benchmark success."
+    )
+    return raw
+
+
 def validate_admission(path, expected_digest, endpoint="http://127.0.0.1:19641/v1"):
     """Consume a separately approved host/model receipt, not inferred compatibility."""
     import re
@@ -512,12 +536,10 @@ def main():
         port = int(args.endpoint.split(":")[2].split("/")[0])
         image_id = args.python_image
         if args.profile == "math":
-            import re
+            from alphaapollo.common.execution.sandbox.approved_python import runtime
 
-            assert image_id and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)
-            image = command("sandbox-image", ["podman", "image", "inspect", image_id])
-            assert image.returncode == 0, image.stderr
-            assert json.loads(image.stdout)[0]["Id"].removeprefix("sha256:") == image_id[7:]
+            engine, _ = runtime(image_id, control=RunControl(timeout_s=10))
+            report["python_runtime"] = {"engine": engine, "image_id": image_id}
         max_calls = 4 if args.profile == "robotics" else 3
         report.update(
             admission=admission,
@@ -605,22 +627,13 @@ def main():
 
             scene = MujocoScene(args.scene.read_text(), "slider", (0.0,), 100, 400)
             goal = PositionGoal("x", 0.25, 0.001)
-            raw = mapping(
+            raw = robotics_mapping(
                 output,
                 runtime,
                 {
                     "type": "provided",
                     "options": {"identity": mujoco_identity(scene, goal=goal, max_tool_calls=3)},
                 },
-                ["mujoco_control"],
-            )
-            raw["workflow"]["roles"][0]["system_prompt"] = (
-                "Use the supplied tool evidence. Never invent a tool res"
-                "ult. Your final answer must be one JSON object with exa"
-                'ctly the keys "x" and "unit": {"x": number, "unit": "m"'
-                "}. Set x to the latest observed position_m[0]. Do not u"
-                "se position_m as a final key, add keys, or include pros"
-                "e or Markdown."
             )
             instruction = (
                 "The scene is a bounded position-controlled slider. Move"

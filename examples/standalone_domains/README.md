@@ -139,8 +139,15 @@ idle check required immediately before launching GPU work.
 ```
 
 For Math select `math` and add `--python-image sha256:<admitted-linux-image-id>`;
-the image must already exist locally, and its exact ID is bound to the one
-approved Python operation. For Robotics select `robotics` and add `--scene` with
+the image must already exist in the selected local engine, and its exact ID is
+bound to the one approved Python operation. The preflight and executor use the
+same Docker CLI endpoint. An explicit `DOCKER_HOST=unix:///path/to/owned.sock`
+selects a private local Docker-compatible service without changing the global
+Docker context; when unset, the current context is used. Remote endpoints are
+refused, and changing the endpoint invalidates an existing program grant.
+An API-compatible Podman service still needs actual image, isolation and cleanup
+qualification; socket existence alone is insufficient.
+For Robotics select `robotics` and add `--scene` with
 the unchanged slider XML whose SHA-256 is
 `39ddc5dd8e5bd15bdc76856735c26b60f3ad83893d164aa015903f95a81a804d`.
 Use a new output directory for each single attempt. Keep the previous bundle and

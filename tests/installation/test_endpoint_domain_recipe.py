@@ -431,8 +431,51 @@ def test_bio_prompt_declares_raw_json_contract_without_inventing_tool_values(tmp
     assert "194.194" not in prompt and "C8H10N4O2" not in prompt
 
 
+def test_robotics_prompt_explains_the_captured_goal_and_episode_distinction(tmp_path):
+    fixture = json.loads(
+        Path(__file__)
+        .with_name("fixtures")
+        .joinpath("robotics_endpoint_goal_tool.json")
+        .read_text()
+    )
+    message = fixture["message"]
+    assert message["role"] == "tool"
+    payload = json.loads(
+        message["content"].removeprefix("<tool_response>\n").removesuffix("\n</tool_response>")
+    )
+    assert isinstance(payload["stdout"], str)
+    observation = json.loads(payload["stdout"])
+    # This was already visible to the failed model run. The new profile explains
+    # which field governs this task; it neither edits evidence nor supplies an answer.
+    assert observation["task_goal"]["within_tolerance"] is True
+    assert observation["terminated"] is False and observation["success"] is None
+    assert observation["position_m"][0] != observation["task_goal"]["target_m"]
+
+    runtime = {"type": "fixture", "options": {"max_turns": 4}}
+    environment = {"type": "provided", "options": {"identity": {"max_tool_calls": 3}}}
+    raw = recipe.robotics_mapping(tmp_path, runtime, environment)
+    assert raw["runtimes"]["solver"] is runtime and raw["environment"] is environment
+    role = raw["workflow"]["roles"][0]
+    assert role["tools"] == ["mujoco_control"]
+    prompt = role["system_prompt"]
+    assert "stdout field is a JSON string" in prompt
+    assert "task_goal.within_tolerance" in prompt
+    assert "When it is true, do not call any tool again" in prompt
+    assert "Do not wait for terminated=true or success=true" in prompt
+    assert "latest observed position_m[0], not the requested target" in prompt
+    assert str(observation["position_m"][0]) not in prompt
+    assert "one raw JSON object" in prompt and "Do not claim benchmark success" in prompt
+
+
 @pytest.mark.parametrize("fenced", [False, True])
-def test_real_recipe_final_parser_keeps_strict_json_boundary(fenced):
+@pytest.mark.parametrize(
+    "final",
+    [
+        '{"formula":"C8H10N4O2","molecular_weight":194.194,"unknown_status":"missing_structure"}',
+        '{"x":0.24987515015643164,"unit":"m"}',
+    ],
+)
+def test_real_recipe_final_parser_keeps_strict_json_boundary(fenced, final):
     import ast
 
     # Execute the actual recipe's parse expression without starting its Linux workflow.
@@ -449,9 +492,6 @@ def test_real_recipe_final_parser_keeps_strict_json_boundary(fenced):
     ]
     assert len(assignments) == 1
     expression = ast.Expression(assignments[0].value)
-    final = (
-        '{"formula":"C8H10N4O2","molecular_weight":194.194,"unknown_status":"missing_structure"}'
-    )
     if fenced:
         final = "```json\n" + final + "\n```"
         with pytest.raises(json.JSONDecodeError):
