@@ -261,7 +261,7 @@ def test_causal_mlp_generation_is_padding_independent():
     import torch
 
     fixture_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+        os.path.join(os.path.dirname(__file__), "..", "..", "..", "fixtures", "causal_mlp_hf")
     )
     if fixture_dir not in sys.path:
         sys.path.insert(0, fixture_dir)
@@ -370,7 +370,7 @@ def test_normalization_eps_materially_changes_logits():
     import torch
 
     fixture_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+        os.path.join(os.path.dirname(__file__), "..", "..", "..", "fixtures", "causal_mlp_hf")
     )
     if fixture_dir not in sys.path:
         sys.path.insert(0, fixture_dir)
@@ -419,7 +419,7 @@ def test_causal_mlp_converter_round_trip(tmp_path, monkeypatch):
 
     # Build a real HF fixture model; its state_dict stands in for the (synthetic) torch_dist sd.
     fixture_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+        os.path.join(os.path.dirname(__file__), "..", "..", "..", "fixtures", "causal_mlp_hf")
     )
     if fixture_dir not in sys.path:
         sys.path.insert(0, fixture_dir)
@@ -642,7 +642,7 @@ def test_causal_mlp_export_ships_modeling_file_and_fixture_config_shape(tmp_path
     from alphahebe.backends.megatron.converters import causal_mlp as _cm
 
     fixture_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+        os.path.join(os.path.dirname(__file__), "..", "..", "..", "fixtures", "causal_mlp_hf")
     )
     if fixture_dir not in sys.path:
         sys.path.insert(0, fixture_dir)
@@ -786,7 +786,7 @@ def test_causal_mlp_export_normalizes_string_eos(tmp_path, monkeypatch):
     from alphahebe.backends.megatron.converters import causal_mlp as _cm
 
     fixture_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+        os.path.join(os.path.dirname(__file__), "..", "..", "..", "fixtures", "causal_mlp_hf")
     )
     if fixture_dir not in sys.path:
         sys.path.insert(0, fixture_dir)

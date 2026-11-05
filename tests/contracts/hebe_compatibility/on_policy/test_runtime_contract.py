@@ -168,10 +168,7 @@ def test_sokoban_config_resolves_against_pinned_verl() -> None:
         "AA_TRAIN_FILES": "/tmp/train.parquet",
         "AA_VAL_FILES": "/tmp/val.parquet",
     }
-    verl_path = str(repository / "third_party" / "verl")
-    env["PYTHONPATH"] = os.pathsep.join(
-        value for value in (verl_path, env.get("PYTHONPATH")) if value
-    )
+    env.pop("PYTHONPATH", None)
     result = subprocess.run(
         [
             sys.executable,
@@ -214,17 +211,20 @@ def test_environment_training_recipe_resolves_against_pinned_verl(
         "AA_TRAIN_FILES": "/tmp/train.parquet",
         "AA_VAL_FILES": "/tmp/val.parquet",
     }
-    verl_path = str(repository / "third_party" / "verl")
-    env["PYTHONPATH"] = os.pathsep.join(
-        value for value in (verl_path, env.get("PYTHONPATH")) if value
-    )
+    env.pop("PYTHONPATH", None)
     result = subprocess.run(
         [
             sys.executable,
             "-m",
             "alphacore_cli.native_training",
             "--config-dir",
-            str(repository / "examples" / task / "configs"),
+            str(
+                repository
+                / "examples"
+                / ("basic" if task == "search" else "software")
+                / task
+                / "configs"
+            ),
             "--config-name",
             "train",
             "--cfg",
