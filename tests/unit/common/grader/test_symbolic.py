@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.domains.math.answers import symbolic
+from alphaapollo.integrations.diana.grading.math import symbolic
 
 pytest.importorskip("sympy")
 
