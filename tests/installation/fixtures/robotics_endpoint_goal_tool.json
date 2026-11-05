@@ -1,0 +1,10 @@
+{
+  "description": "Captured tool message already delivered before request three in the failed original-FP8 Robotics attempt02; no model-success claim.",
+  "source_report_sha256": "2a8c92b1c2f73a1df3d856d412c7d3fd72452af0182f9a8d2b2ece2d2f811ced",
+  "request_index": 2,
+  "message": {
+    "role": "tool",
+    "tool_call_id": "chatcmpl-tool-a0dcb2507fc42a3e",
+    "content": "<tool_response>\n{\"artifacts\": [], \"call_id\": \"chatcmpl-tool-a0dcb2507fc42a3e\", \"exit_code\": 0, \"ok\": true, \"stderr\": \"\", \"stdout\": \"{\\\"position_m\\\": [0.24987515015643164, 0.0, 0.0], \\\"timestamp\\\": \\\"1.0000000000000007\\\", \\\"simulator_steps_executed\\\": 100, \\\"episode_steps_used\\\": 200, \\\"terminated\\\": false, \\\"truncated\\\": false, \\\"success\\\": null, \\\"termination_reason\\\": null, \\\"task_goal\\\": {\\\"axis\\\": \\\"x\\\", \\\"target_m\\\": 0.25, \\\"tolerance_m\\\": 0.001, \\\"observed_m\\\": 0.24987515015643164, \\\"residual_m\\\": -0.00012484984356836426, \\\"within_tolerance\\\": true}}\", \"tool_id\": \"mujoco_control\"}\n</tool_response>"
+  }
+}
