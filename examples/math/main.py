@@ -316,7 +316,7 @@ def _validate_knot_result(payload: dict[str, Any], retained: tuple[Any, ...]) ->
 
 
 def _validate_knot_publication(payload: dict[str, Any], retained: tuple[Any, ...]) -> None:
-    """Refuse to label a deterministic or partial trace as the model examples.basic.replay."""
+    """Refuse to label a deterministic or partial trace as the model demo."""
 
     _validate_knot_result(payload, retained)
     round_budget = payload["run"]["round_budget"]

@@ -1,4 +1,4 @@
-"""Discover and project recorded Apollo-Bio runs for the examples.basic.replay."""
+"""Discover and project recorded Apollo-Bio runs for the demo."""
 
 from __future__ import annotations
 

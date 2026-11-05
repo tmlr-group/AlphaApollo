@@ -16,7 +16,7 @@ _SURFACE_SAMPLE_SIZE = 5_000
 
 
 class MeshPreviewError(ValueError):
-    """A CGAL snapshot cannot be represented faithfully in the examples.basic.replay."""
+    """A CGAL snapshot cannot be represented faithfully in the demo."""
 
 
 @dataclass(frozen=True, slots=True)

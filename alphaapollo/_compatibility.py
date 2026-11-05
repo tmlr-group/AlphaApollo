@@ -35,6 +35,22 @@ class _PackageFacade(ModuleType):
         return sorted(set(super().__dir__()) | set(dir(self.__canonical_owner__)))
 
 
+class _FacadeLoader:
+    """Keep old child imports while resolving resources from the canonical owner."""
+
+    def __init__(self, loader, owner):
+        self.loader = loader
+        self.owner = owner
+
+    def __getattr__(self, name):
+        return getattr(self.loader, name)
+
+    def get_resource_reader(self, fullname):
+        spec = self.owner.__spec__
+        reader = getattr(spec.loader, "get_resource_reader", None) if spec else None
+        return reader(self.owner.__name__) if reader is not None else None
+
+
 def forward_package(legacy_name: str, canonical_name: str) -> None:
     """Keep legacy __path__ while public reads/writes reach the canonical owner.
 
@@ -48,4 +64,6 @@ def forward_package(legacy_name: str, canonical_name: str) -> None:
     legacy.__all__ = getattr(
         owner, "__all__", [name for name in vars(owner) if not name.startswith("_")]
     )
+    if legacy.__spec__ is not None:
+        legacy.__spec__.loader = _FacadeLoader(legacy.__spec__.loader, owner)
     legacy.__class__ = _PackageFacade

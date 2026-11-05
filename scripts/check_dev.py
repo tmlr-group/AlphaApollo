@@ -27,7 +27,7 @@ TESTS = [
     "tests/integration/workflows/test_main.py::test_injected_fake_run_preserves_order_persists_and_cleans_up",
 ]
 LINT_PATHS = [
-    "alphaapollo/workbench",
+    "alphaapollo/task_service",
     "alphaapollo/execution.py",
     "tests/integration/task_service",
     "scripts/doctor.py",
@@ -48,7 +48,7 @@ LINT_PATHS = [
     "alphaapollo/tool_execution/sandbox/_podman/runner.py",
     "alphaapollo/tool_execution/environments/default/bridge.py",
     "alphaapollo/tool_execution/environments/default/_environment.py",
-    "alphaapollo/reasoning/runtime/alphaapollo_agent_runtime.py",
+    "alphaapollo/reasoning/agents/alphaapollo_agent_runtime.py",
     "alphaapollo/prompts",
     "alphaapollo/workflows",
     *[path.split("::")[0] for path in TESTS[1:]],

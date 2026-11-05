@@ -151,7 +151,7 @@ def _robotics_episode_fingerprint(spec: EpisodeSpec) -> str:
 def _robotics_source_digest() -> str | None:
     """Digest the installed AlphaApollo source that can implement evaluation."""
 
-    package_root = Path(__file__).resolve().parents[2]
+    package_root = Path(__file__).resolve().parents[3]
     digest = hashlib.sha256()
     try:
         sources = sorted(
@@ -180,7 +180,7 @@ def _robotics_evaluator_identity() -> str:
     if source_digest is None:
         return f"unavailable:{uuid.uuid4().hex}"
 
-    repository = Path(__file__).resolve().parents[3]
+    repository = Path(__file__).resolve().parents[4]
     try:
         revision = subprocess.run(
             ["git", "rev-parse", "HEAD"],

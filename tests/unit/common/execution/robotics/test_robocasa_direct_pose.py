@@ -231,14 +231,14 @@ def test_native_capabilities_match_robocasa_adapter_but_refuse_libero_primitives
     from alphaapollo.domains.robotics.policy.adapters.robocasa_openpi import RoboCasaOpenPIAdapter
     from alphaapollo.domains.robotics.runtime.protocol import (
         match_action_capabilities,
-        vla_action_install,
+        vla_action_requirements,
     )
     from alphaapollo.domains.robotics.tools import PRIMITIVE_ACTION_REQUIREMENTS
 
     env, backend, episode = mobile_episode
     capabilities = backend.action_capabilities()
     assert match_action_capabilities(
-        vla_action_install(RoboCasaOpenPIAdapter), capabilities
+        vla_action_requirements(RoboCasaOpenPIAdapter), capabilities
     ).compatible
     assert not match_action_capabilities(PRIMITIVE_ACTION_REQUIREMENTS, capabilities).compatible
     assert episode.action_capabilities() == capabilities

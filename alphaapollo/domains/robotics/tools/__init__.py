@@ -6,7 +6,7 @@ from alphaapollo.domains.robotics.runtime.protocol import (
     ActionCapabilityError,
     match_action_capabilities,
     require_action_capabilities,
-    vla_action_install,
+    vla_action_requirements,
 )
 from alphaapollo.domains.robotics.runtime.schemas import (
     ActionCapabilityMatch,
@@ -29,7 +29,7 @@ from alphaapollo.domains.robotics.tools.executor import (
     build_robotics_tool_executors,
 )
 from alphaapollo.domains.robotics.tools.executor import (
-    _merge_action_install as merge_action_install,
+    _merge_action_requirements as merge_action_requirements,
 )
 from alphaapollo.domains.robotics.tools.inspection import (
     BACK_PROJECT_SPEC,
@@ -127,7 +127,7 @@ __all__ = [
     "VLA_ACT_SPEC",
     "build_robotics_tool_executors",
     "match_action_capabilities",
-    "merge_action_install",
+    "merge_action_requirements",
     "require_action_capabilities",
-    "vla_action_install",
+    "vla_action_requirements",
 ]

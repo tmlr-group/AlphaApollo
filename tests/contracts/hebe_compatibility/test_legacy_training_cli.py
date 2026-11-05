@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.learning._cli_compat import (
+from alphaapollo.integrations.hebe.legacy_cli import (
     invoke_hydra,
     legacy_config_paths,
     legacy_off_policy_overrides,

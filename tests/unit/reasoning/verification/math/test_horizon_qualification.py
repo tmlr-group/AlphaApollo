@@ -148,7 +148,7 @@ def test_math_status_preserves_source_audit_exceptions(
     assert rows[10]["math_status"] == "unclear"
 
 
-def test_returned_dependencies_include_cli_startup_and_task_install(
+def test_returned_dependencies_include_cli_startup_and_task_requirements(
     rows: tuple[dict[str, object], ...],
 ) -> None:
     assert set(COMMON_DEPENDENCIES).issubset(rows[0]["dependencies"])

@@ -126,7 +126,7 @@ def test_legacy_adapter_remains_structurally_valid_but_cannot_pass_preflight() -
     method = DirectEvaluationMethod(LegacyAdapter())
 
     assert len(method.decide(_request()).actions) == 2
-    with pytest.raises(ActionCapabilityError, match="action_install_unavailable"):
+    with pytest.raises(ActionCapabilityError, match="action_requirements_unavailable"):
         method.validate_action_capabilities(
             RobotActionCapabilities(native_layout=PRIMITIVE_ACTION_LAYOUT)
         )

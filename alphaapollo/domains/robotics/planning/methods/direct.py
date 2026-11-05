@@ -15,7 +15,7 @@ from alphaapollo.domains.robotics.policy.base import PublicVLAAdapter
 from alphaapollo.domains.robotics.runtime import RobotActionCapabilities
 from alphaapollo.domains.robotics.runtime.protocol import (
     require_action_capabilities,
-    vla_action_install,
+    vla_action_requirements,
 )
 from alphaapollo.domains.robotics.runtime.schemas import RobotActionRequirements
 
@@ -34,14 +34,14 @@ class DirectEvaluationMethod:
         if not isinstance(adapter, PublicVLAAdapter):
             raise TypeError("adapter must expose infer(observation=..., prompt=...)")
         self._adapter = adapter
-        self._action_install = vla_action_install(
+        self._action_requirements = vla_action_requirements(
             adapter,
             source="Direct VLA adapter",
         )
 
     @property
-    def action_install(self) -> RobotActionRequirements:
-        return self._action_install
+    def action_requirements(self) -> RobotActionRequirements:
+        return self._action_requirements
 
     def validate_action_capabilities(
         self,
@@ -49,7 +49,7 @@ class DirectEvaluationMethod:
     ) -> None:
         """Use the same matcher as tool execution before Direct requests inference."""
 
-        require_action_capabilities(self._action_install, capabilities)
+        require_action_capabilities(self._action_requirements, capabilities)
 
     def decide(self, request: DriverRequest) -> DriverDecision:
         from alphaapollo.domains.robotics.tools.vla import VLAResult

@@ -4,9 +4,12 @@ This file applies to the whole repository. Prefer the nearest nested `AGENTS.md`
 
 ## Project map
 
-- `alphaapollo/common/`: shared runtime primitives and cross-cutting infrastructure.
-- `alphaapollo/reasoning/`: reasoning agents, verifiers, environments, and execution logic.
-- `alphaapollo/learning/`: training integrations and on/off-policy learning workflows.
+- `alphaapollo/domains/`: Math, Bio, Robotics and Software semantic capabilities.
+- `alphaapollo/tool_execution/`: Apollo grants and task/session bindings to Core mechanisms.
+- `alphaapollo/records/`: durable Apollo evidence and record semantics.
+- `alphaapollo/reasoning/`: shared agent loops, search, online verification and selection.
+- `alphaapollo/integrations/`: optional Diana evaluation and Hebe improvement adaptation.
+- `alphaapollo/task_service/`: task, conversation, approval and recovery operations.
 - `alphaapollo/workflows/`: user-facing workflow composition and presets.
 - `tests/`: unit, contract, and integration coverage organized by the same domains.
 - `docs/`, `examples/`, and `config/`: user guidance and runnable configuration examples.

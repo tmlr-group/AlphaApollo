@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from alphacore_gui.replay.app import _parse_byte_range
 
 from alphaapollo.data_preprocess.bio import (
     PHENOTYPE,
@@ -23,7 +24,7 @@ from examples.basic.replay.adapters.bio import build_view, find_runs
 from examples.basic.replay.adapters.math_view import build_math_view
 from examples.basic.replay.adapters.vla_view import build_vla_view, resolve_vla_video
 from examples.basic.replay.ui import components
-from examples.basic.replay.ui.app import _parse_byte_range, render
+from examples.basic.replay.ui.app import render
 from examples.bio.gene_discovery import (
     _load_precomputed_state_evidence,
     _memory_task_id,

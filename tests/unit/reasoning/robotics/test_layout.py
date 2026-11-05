@@ -9,11 +9,11 @@ from alphaapollo.domains.robotics import planning as robotics
 from alphaapollo.domains.robotics.planning.methods import agentic
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[4]
-_COMMON = _PROJECT_ROOT / "alphaapollo" / "common" / "execution" / "robotics"
-_REASONING = _PROJECT_ROOT / "alphaapollo" / "reasoning" / "robotics"
+_COMMON = _PROJECT_ROOT / "alphaapollo" / "domains" / "robotics" / "runtime"
+_REASONING = _PROJECT_ROOT / "alphaapollo" / "domains" / "robotics" / "planning"
 
 
-def test_robotics_evaluation_modules_have_one_reasoning_owner() -> None:
+def test_robotics_planning_modules_have_one_domain_owner() -> None:
     expected = {
         "controller.py",
         "evaluator.py",

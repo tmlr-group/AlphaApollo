@@ -14,7 +14,7 @@ from alphaapollo.domains.robotics.runtime import (
 from alphaapollo.domains.robotics.runtime.protocol import (
     ActionCapabilityError,
     require_action_capabilities,
-    vla_action_install,
+    vla_action_requirements,
 )
 from alphaapollo.domains.robotics.runtime.schemas import (
     ActionCapabilityMatch,
@@ -57,7 +57,7 @@ from alphaapollo.tool_execution.tools.base import (
 )
 
 
-def _merge_action_install(
+def _merge_action_requirements(
     first: RobotActionRequirements,
     second: RobotActionRequirements,
     *,
@@ -93,11 +93,11 @@ class _RoboticsToolBindings(Mapping[str, ToolExecutor]):
         executors: Mapping[str, ToolExecutor],
         *,
         episode: RobotEpisode,
-        action_install: Mapping[str, RobotActionRequirements],
+        action_requirements: Mapping[str, RobotActionRequirements],
     ) -> None:
         self._executors = MappingProxyType(dict(executors))
         self.episode = episode
-        self.action_install = MappingProxyType(dict(action_install))
+        self.action_requirements = MappingProxyType(dict(action_requirements))
 
     def __getitem__(self, key: str) -> ToolExecutor:
         return self._executors[key]
@@ -145,10 +145,10 @@ class RoboticsToolExecutor:
         self._episode = (
             None if bindings is None or not enforce_action_capabilities else bindings.episode
         )
-        self._action_install = MappingProxyType(
+        self._action_requirements = MappingProxyType(
             {}
             if bindings is None or not enforce_action_capabilities
-            else dict(bindings.action_install)
+            else dict(bindings.action_requirements)
         )
         self._closed = False
 
@@ -158,7 +158,7 @@ class RoboticsToolExecutor:
         executor = self._executors.get(request.tool_id)
         if executor is None:
             raise ValueError(f"no robotics executor for {request.tool_id!r}")
-        requirements = self._action_install.get(request.tool_id)
+        requirements = self._action_requirements.get(request.tool_id)
         if requirements is CONTROL_ARM_ACTION_REQUIREMENTS and "targets" in request.arguments:
             from alphaapollo.domains.robotics.runtime.protocol import EEF_POSE_NAMED_ARMS_ACTION
 
@@ -177,7 +177,7 @@ class RoboticsToolExecutor:
                 try:
                     capabilities = read_robot_action_capabilities(self._episode)
                     if isinstance(executor, PrimitiveTools):
-                        requirements = executor.action_install(capabilities)
+                        requirements = executor.action_requirements(capabilities)
                     require_action_capabilities(requirements, capabilities)
                 except Exception as exc:  # noqa: BLE001 - refusal must not enter a handler
                     error = (
@@ -325,9 +325,9 @@ def build_robotics_tool_executors(
     if "navigate_to" in pending:
         supplied["navigate_to"] = NavigateToTool(episode)
     bound = {tool_id: supplied[tool_id] for tool_id in granted if tool_id in supplied}
-    action_install: dict[str, RobotActionRequirements] = {}
+    action_requirements: dict[str, RobotActionRequirements] = {}
     for tool_id in {"control_body", "navigate_to"} & bound.keys():
-        action_install[tool_id] = CONTROL_BODY_ACTION_REQUIREMENTS
+        action_requirements[tool_id] = CONTROL_BODY_ACTION_REQUIREMENTS
     for tool_id in primitive_ids | (
         set(supplied)
         & {
@@ -338,26 +338,26 @@ def build_robotics_tool_executors(
         }
     ):
         if tool_id in bound:
-            action_install[tool_id] = PRIMITIVE_ACTION_REQUIREMENTS
-    vla_install = None
+            action_requirements[tool_id] = PRIMITIVE_ACTION_REQUIREMENTS
+    vla_requirements = None
     if "vla_act" in bound:
-        vla_install = vla_action_install(vla_provider, source="vla_act")
-        action_install["vla_act"] = vla_install
+        vla_requirements = vla_action_requirements(vla_provider, source="vla_act")
+        action_requirements["vla_act"] = vla_requirements
     if "control_arm" in bound:
         requirements = CONTROL_ARM_ACTION_REQUIREMENTS
         if (
             "vla_act" in bound
             and bound["vla_act"] is bound["control_arm"]
-            and vla_install is not None
+            and vla_requirements is not None
         ):
-            requirements = _merge_action_install(
-                vla_install,
+            requirements = _merge_action_requirements(
+                vla_requirements,
                 requirements,
                 source="reviewed control_arm",
             )
-        action_install["control_arm"] = requirements
+        action_requirements["control_arm"] = requirements
     return _RoboticsToolBindings(
         bound,
         episode=episode,
-        action_install=action_install,
+        action_requirements=action_requirements,
     )

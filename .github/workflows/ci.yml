@@ -9,9 +9,9 @@ on:
         required: false
         default: ""
   push:
-    branches: [main, refactor/architecture-vnext, examples/basic/replay/robotics]
+    branches: [main, refactor/architecture-vnext, demo/robotics]
   pull_request:
-    branches: [main, refactor/architecture-vnext, examples/basic/replay/robotics]
+    branches: [main, refactor/architecture-vnext, demo/robotics]
 
 permissions:
   contents: read
@@ -48,7 +48,7 @@ jobs:
           git submodule update --init --depth 1 third_party/vla-evaluation-harness
           python -m pip install -e third_party/vla-evaluation-harness
           python - <<'PYTHON'
-          from alphaapollo.common.execution.robotics.backends.harness import resolve
+          from alphaapollo.domains.robotics.runtime.backends.harness import resolve
 
           resolve("vla_eval.benchmarks.robocasa365.benchmark", "RoboCasa365Benchmark")
           PYTHON
@@ -150,11 +150,11 @@ jobs:
           from importlib.resources import files
 
           from alphaapollo._schema_export import schema_owners, schema_resource_directory
-          from alphaapollo.common.execution.robotics.backends.libero.runtime import (
+          from alphaapollo.domains.robotics.runtime.backends.libero.runtime import (
               LIBERO_SUITES,
               LIBEROPRO_SUITES,
           )
-          from alphaapollo.data_preprocess.robotics._prepare_libero.catalog import (
+          from alphadiana.data_preprocess.robotics._prepare_libero.catalog import (
               libero_rows,
               liberopro_task_names,
           )

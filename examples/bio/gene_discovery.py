@@ -1027,7 +1027,7 @@ def _load_precomputed_state_evidence(
         raise FileNotFoundError(f"precomputed STATE demo receipt is missing: {demo_path}")
     tool = json.loads(source.read_text(encoding="utf-8"))
     demo = json.loads(demo_path.read_text(encoding="utf-8"))
-    provenance = examples.basic.replay.get("provenance")
+    provenance = demo.get("provenance")
     if not isinstance(tool, Mapping) or not isinstance(provenance, Mapping):
         raise ValueError("precomputed STATE evidence has an invalid schema")
     candidates = tuple(str(item) for item in tool.get("candidates", ()))

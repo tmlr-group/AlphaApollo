@@ -1,0 +1,13 @@
+# Test taxonomy
+
+- `unit/` exercises local mechanisms and domain policy. Inner historical names keep
+  the existing test identities recognizable; imports target canonical owners.
+- `contracts/` covers public APIs, schemas, optional provider compatibility and
+  installation/resource boundaries.
+- `integration/` exercises workflows, task service, replay and runnable examples.
+- `fixtures/` contains shared immutable test inputs.
+
+Run tests using the selected documented dependency profile. Optional native stacks,
+model credentials and GPU/container profiles must be reported as selected, skipped
+or deferred; fixture success is not real-provider acceptance. Installed-wheel
+qualification runs outside this checkout without editable sibling packages.

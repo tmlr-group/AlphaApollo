@@ -269,7 +269,7 @@ class PrimitiveTools:
             raise TypeError("episode must implement RobotEpisode")
 
     @staticmethod
-    def action_install(
+    def action_requirements(
         capabilities: RobotActionCapabilities | None,
     ) -> RobotActionRequirements:
         if capabilities is not None and EEF_POSE_WORLD_ACTION in capabilities.semantic_actions:
@@ -613,7 +613,7 @@ class PrimitiveTools:
             if initial_status.done:
                 raise PrimitiveFault("the episode is already terminal")
             self._semantic_pose = (
-                self.action_install(read_robot_action_capabilities(self.episode))
+                self.action_requirements(read_robot_action_capabilities(self.episode))
                 is CONTROL_ARM_ACTION_REQUIREMENTS
             )
             # One deadline spans the whole primitive, servo loop included. It is

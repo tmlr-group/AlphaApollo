@@ -98,9 +98,7 @@ def test_bio_replay_matches_the_shared_live_console_contract() -> None:
     assert "Recall @ FDR" in page
     assert "STATE TOOL CALL" in page
 
-    script = (
-        files("alphacore_gui.replay") / "static" / "bio_replay.js"
-    ).read_text()
+    script = (files("alphacore_gui.replay") / "static" / "bio_replay.js").read_text()
     assert "ensureLocusExonSlots" in script
     assert "locusExons.innerHTML" not in script
     assert "void stage.offsetWidth" in script
@@ -297,9 +295,7 @@ def test_real_drug_evolution_renders_strict_lift_and_rdkit_structure() -> None:
     assert "--score:" not in page
     assert "NOT RUN" not in page
     assert "<img class=drug-molecule" in page
-    script = (
-        files("alphacore_gui.replay") / "static" / "bio_drug_replay.js"
-    ).read_text()
+    script = (files("alphacore_gui.replay") / "static" / "bio_drug_replay.js").read_text()
     assert ".innerHTML" not in script
     assert "data:image/svg+xml" in script
 
@@ -491,9 +487,9 @@ def test_knot_replay_projects_trusted_gauss_evidence_into_the_math_contract(
 
 
 def test_knot_renderer_distinguishes_missing_gauss_data_from_zero_crossings() -> None:
-    script = (
-        files("alphacore_gui.replay") / "static" / "math_replay.js"
-    ).read_text(encoding="utf-8")
+    script = (files("alphacore_gui.replay") / "static" / "math_replay.js").read_text(
+        encoding="utf-8"
+    )
 
     assert (
         "const tokens = completeGaussTokens(solution.oriented_gauss, solution.crossing_count);"
@@ -510,9 +506,9 @@ def test_knot_gauss_helper_rejects_semantically_malformed_codes() -> None:
     if node is None:
         pytest.skip("Node.js is required to execute the browser's Gauss validator")
 
-    source = (
-        files("alphacore_gui.replay") / "static" / "math_replay.js"
-    ).read_text(encoding="utf-8")
+    source = (files("alphacore_gui.replay") / "static" / "math_replay.js").read_text(
+        encoding="utf-8"
+    )
     helper_source = source[
         source.index("  function parseGaussToken") : source.index("\n  function drawKnot")
     ]

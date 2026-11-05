@@ -1,7 +1,8 @@
 # AlphaApollo environment installation
 
 `install/` is the repository-level namespace for domain-owned runtime
-environments. The root installer only selects a domain. Robotics follows the
+environments. `setup.sh` owns the developer-environment installer (the historical root
+`installation.sh` delegates to it). `install.sh` selects a native domain. Robotics follows the
 evaluation-harness boundary: its installer builds a benchmark-specific image
 and does not install simulator dependencies on the host.
 

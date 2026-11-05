@@ -3,7 +3,7 @@
 from importlib import import_module
 from pathlib import Path
 
-from alphaapollo.learning._cli_compat import invoke_hydra
+from alphaapollo.integrations.hebe.legacy_cli import invoke_hydra
 
 
 def main_entry(config):
