@@ -167,3 +167,12 @@ an actual isolated Pi process, immutable five-check fixture and sibling-write
 denial, plus 12-request/32-tool/1024-token/600-second limits. Host Pi alone is not
 filesystem isolation. Do not relabel the Mac Codex result or these three rows as
 completion of all four Linux domains.
+
+HTTP discovery runs in an owned, reaped subprocess with a ten-second absolute
+deadline, direct loopback transport, no proxy/redirect following and a one-MiB
+response limit. Each recording-proxy connection has an absolute thirty-second
+lifetime starting before header parsing, clipped to the same 180-second workflow
+deadline. Cancellation interrupts only that proxy's accepted/upstream sockets
+before server shutdown, so an idle header or trickled response cannot keep the
+owned listener alive indefinitely. These limits include the HTTP operation,
+not merely inactivity between bytes.

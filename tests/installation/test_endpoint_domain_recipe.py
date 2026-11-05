@@ -173,3 +173,204 @@ def test_endpoint_recipe_requires_explicit_admitted_alternate_port(tmp_path):
     assert recipe.validate_admission(path, recipe.digest(path), endpoint) == payload
     with pytest.raises(AssertionError):
         recipe.validate_admission(path, recipe.digest(path), "http://127.0.0.1:19643/v1")
+
+
+def test_proxy_absolute_deadline_closes_partial_headers_without_client_cooperation(tmp_path):
+    import socket
+    import time
+
+    report = {"requests": []}
+    accepted = threading.Event()
+    gate = recipe.build_gate(
+        report, tmp_path, "admitted-qwen", 2, lambda: None, 1, request_seconds=0.2
+    )
+
+    class Observed(gate):
+        def setup(self):
+            super().setup()
+            accepted.set()
+
+    with (
+        server(Observed) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.server_port)) as client,
+    ):
+        client.sendall(b"POST /v1/chat/completions HTTP/1.1\r\n")
+        assert accepted.wait(2)
+        started = time.monotonic()
+        stopped = threading.Event()
+        shutdown = threading.Thread(target=lambda: (proxy.shutdown(), stopped.set()))
+        shutdown.start()
+        try:
+            assert stopped.wait(2), "shutdown blocked on a client that never completed headers"
+            assert time.monotonic() - started < 2
+            client.settimeout(1)
+            assert client.recv(1) == b""
+        finally:
+            gate.cancel()
+            shutdown.join(2)
+            assert not shutdown.is_alive()
+    assert report["requests"] == []
+
+
+@pytest.mark.parametrize("termination", ["cancel", "deadline"])
+def test_proxy_cancel_interrupts_trickled_upstream_and_preserves_external_server(
+    tmp_path, termination
+):
+    import time
+
+    started = threading.Event()
+    stopped = threading.Event()
+    forwarded = []
+
+    class Endpoint(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            forwarded.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200)
+            self.send_header("Content-Length", "10000")
+            self.end_headers()
+            started.set()
+            try:
+                while not stopped.wait(0.01):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    report = {"requests": []}
+    payload = {
+        "model": "admitted-qwen",
+        "max_tokens": 256,
+        "temperature": 0,
+        "top_p": 1,
+        "seed": 0,
+        "messages": [],
+    }
+    with server(Endpoint) as endpoint:
+        gate = recipe.build_gate(
+            report,
+            tmp_path,
+            "admitted-qwen",
+            2,
+            lambda: None,
+            endpoint.server_port,
+            request_seconds=0.3 if termination == "deadline" else 30,
+        )
+        with server(gate) as proxy:
+            errors = []
+
+            def call():
+                try:
+                    request(proxy.server_port, payload)
+                except (OSError, http.client.HTTPException) as error:
+                    errors.append(type(error).__name__)
+
+            client = threading.Thread(target=call)
+            client.start()
+            assert started.wait(2)
+            before = time.monotonic()
+            try:
+                if termination == "cancel":
+                    gate.cancel()
+                client.join(2)
+                assert not client.is_alive(), "absolute deadline did not interrupt trickled body"
+                proxy.shutdown()
+                assert not client.is_alive()
+                assert time.monotonic() - before < 2
+                assert errors, "cancelled transport unexpectedly completed"
+            finally:
+                stopped.set()
+                gate.cancel()
+                client.join(2)
+        # Discovery is not implemented by this fixture, but the external server
+        # still accepts and responds; the recipe did not stop its listener.
+        connection = http.client.HTTPConnection("127.0.0.1", endpoint.server_port, timeout=2)
+        try:
+            connection.request("GET", "/")
+            response = connection.getresponse()
+            response.read()
+            assert response.status == 501
+        finally:
+            connection.close()
+    assert len(forwarded) == 1
+
+
+def test_proxy_workflow_deadline_overrides_longer_request_timeout(tmp_path):
+    import socket
+    import time
+
+    report = {"requests": []}
+    gate = recipe.build_gate(
+        report,
+        tmp_path,
+        "admitted-qwen",
+        2,
+        lambda: None,
+        1,
+        request_seconds=30,
+        deadline=time.monotonic() + 0.2,
+    )
+    with (
+        server(gate) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.server_port)) as client,
+    ):
+        client.sendall(b"POST /v1/chat/completions HTTP/1.1\r\n")
+        client.settimeout(2)
+        assert client.recv(1) == b""
+    assert report["requests"] == []
+
+
+@pytest.mark.parametrize("mode", ["redirect", "trickle", "oversize", "success"])
+def test_discovery_worker_is_bounded_and_refuses_redirects(tmp_path, mode):
+    import subprocess
+    import time
+
+    stop = threading.Event()
+    calls = []
+
+    class Endpoint(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            calls.append(self.path)
+            if mode == "redirect":
+                self.send_response(302)
+                self.send_header("Location", "/different-endpoint")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.end_headers()
+            try:
+                if mode == "trickle":
+                    while not stop.wait(0.01):
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                elif mode == "oversize":
+                    self.wfile.write(b" " * (1024 * 1024 + 1))
+                else:
+                    self.wfile.write(b'{"data":[{"id":"admitted-qwen"}]}')
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    with server(Endpoint) as endpoint:
+        before = time.monotonic()
+        try:
+            if mode == "success":
+                assert recipe.probe_endpoint(endpoint.server_port, tmp_path, timeout=2) == {
+                    "data": [{"id": "admitted-qwen"}]
+                }
+            else:
+                expected = (
+                    subprocess.TimeoutExpired
+                    if mode == "trickle"
+                    else subprocess.CalledProcessError
+                )
+                with pytest.raises(expected):
+                    recipe.probe_endpoint(endpoint.server_port, tmp_path, timeout=0.5)
+                assert time.monotonic() - before < 2
+        finally:
+            stop.set()
+    assert calls == ["/v1/models"], "discovery followed a redirect or retried"

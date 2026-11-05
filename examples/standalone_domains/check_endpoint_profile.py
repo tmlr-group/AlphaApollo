@@ -13,8 +13,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import asdict
 from pathlib import Path
 
@@ -115,15 +113,80 @@ def validate_request(request, alias):
     return request
 
 
-def build_gate(report, output, alias, max_calls, save, port):
+def build_gate(report, output, alias, max_calls, save, port, *, request_seconds=30, deadline=None):
     """Bound and retain actual requests without owning the external model server."""
 
+    active = set()
+    lock = threading.Lock()
+    cancelled = threading.Event()
+
+    def disconnect(sock):
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
     class Gate(http.server.BaseHTTPRequestHandler):
+        @classmethod
+        def cancel(cls):
+            # Shutdown only sockets admitted by this proxy. New accepted sockets
+            # fail closed even if they arrive between cancellation and shutdown.
+            with lock:
+                cancelled.set()
+                sockets = tuple(active)
+            for sock in sockets:
+                disconnect(sock)
+
+        def register(self, sock):
+            with lock:
+                if cancelled.is_set() or self.expired.is_set():
+                    disconnect(sock)
+                    raise TimeoutError("owned proxy request was cancelled")
+                active.add(sock)
+                self.owned_sockets.add(sock)
+
+        def setup(self):
+            super().setup()
+            self.expired = threading.Event()
+            self.owned_sockets = set()
+            self.register(self.connection)
+            remaining = request_seconds
+            if deadline is not None:
+                remaining = min(remaining, deadline - time.monotonic())
+            self.connection.settimeout(max(0.001, remaining))
+            self.timer = threading.Timer(max(0, remaining), self.expire)
+            self.timer.start()
+
+        def expire(self):
+            with lock:
+                self.expired.set()
+                report.setdefault("gate_errors", []).append("absolute request deadline exceeded")
+                sockets = tuple(self.owned_sockets)
+            for sock in sockets:
+                disconnect(sock)
+
+        def handle(self):
+            try:
+                super().handle()
+            except (OSError, ValueError):
+                # The caller observes transport failure; the ledger must retain it
+                # even if its generation adapter handles that failure internally.
+                report.setdefault("gate_errors", []).append("owned proxy transport interrupted")
+
+        def finish(self):
+            self.timer.cancel()
+            self.timer.join(1)
+            try:
+                super().finish()
+            finally:
+                with lock:
+                    for sock in self.owned_sockets:
+                        active.discard(sock)
+
         def log_message(self, *values):
             pass
 
         def do_POST(self):
-            self.connection.settimeout(30)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
@@ -149,8 +212,12 @@ def build_gate(report, output, alias, max_calls, save, port):
             index = len(report["requests"])
             report["requests"].append(request)
             save()
-            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=request_seconds)
+            upstream = None
             try:
+                connection.connect()
+                upstream = connection.sock
+                self.register(upstream)
                 connection.request("POST", self.path, body, {"Content-Type": "application/json"})
                 response = connection.getresponse()
                 content = response.read(4 * 1024 * 1024 + 1)
@@ -162,9 +229,51 @@ def build_gate(report, output, alias, max_calls, save, port):
                 self.end_headers()
                 self.wfile.write(content)
             finally:
+                if upstream is not None:
+                    with lock:
+                        active.discard(upstream)
+                        self.owned_sockets.discard(upstream)
                 connection.close()
 
     return Gate
+
+
+def http_probe_worker(port, output):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.request("GET", "/v1/models")
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError("Model discovery must return HTTP 200 without redirects")
+        raw = response.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            raise ValueError("Model discovery exceeds the one-MiB response limit")
+        json.loads(raw)
+        output.write_bytes(raw)
+    finally:
+        connection.close()
+
+
+def probe_endpoint(port, output, timeout=10):
+    """Reap a stdlib-only discovery child on an absolute wall deadline."""
+    response = output / "models.json"
+    with (output / "model-discovery.log").open("wb") as log:
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(Path(__file__).resolve()),
+                "--http-probe-worker",
+                str(port),
+                str(response),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            timeout=timeout,
+            check=True,
+        )
+    return json.loads(response.read_text())
 
 
 def main():
@@ -293,11 +402,11 @@ def main():
             endpoint=args.endpoint,
             max_attempts=1,
         )
-        with urllib.request.urlopen(args.endpoint + "/models", timeout=10) as response:
-            models = json.load(response)
+        models = probe_endpoint(port, output)
         assert alias in {row["id"] for row in models["data"]}, "admitted model alias absent"
 
-        Gate = build_gate(report, output, alias, max_calls, save, port)
+        workflow_deadline = time.monotonic() + 180
+        Gate = build_gate(report, output, alias, max_calls, save, port, deadline=workflow_deadline)
         proxy = http.server.HTTPServer(("127.0.0.1", 0), Gate)
         proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
         proxy_thread.start()
@@ -320,7 +429,7 @@ def main():
                 "max_turns": max_calls,
             },
         }
-        control = RunControl(timeout_s=180)
+        control = RunControl(timeout_s=max(0.001, workflow_deadline - time.monotonic()))
         if args.profile == "bio":
             from alphaapollo.domains.bio import (
                 ChemistryCatalog,
@@ -422,7 +531,7 @@ def main():
             (fixture / "problem.txt").write_bytes(content)
             task = output / "task"
             task.mkdir()
-            control = TaskControl(task, time.monotonic() + 180)
+            control = TaskControl(task, workflow_deadline)
             raw = mapping(
                 output,
                 runtime,
@@ -604,6 +713,7 @@ def main():
             if decision_thread.is_alive():
                 cleanup_errors.append({"stage": "decision", "error": "thread alive"})
         if proxy is not None:
+            clean("proxy cancel sockets", Gate.cancel)
             clean("proxy shutdown", proxy.shutdown)
             clean("proxy close", proxy.server_close)
         if proxy_thread is not None:
@@ -628,6 +738,8 @@ def main():
             clean("installed identity", verify_after)
         if cleanup_errors:
             report.update(status="failed", cleanup_errors=cleanup_errors)
+        if report.get("gate_errors"):
+            report["status"] = "failed"
         report["decision_errors"] = decision_errors
         report["helper_sha256"] = digest(__file__)
         save()
@@ -639,4 +751,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 4 and sys.argv[1] == "--http-probe-worker":
+        http_probe_worker(int(sys.argv[2]), Path(sys.argv[3]))
+    else:
+        main()
