@@ -50,6 +50,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from alphacore.execution.tools.mcp_content import mcp_content_blocks
+from alphacore.generation.base import ToolCall
+
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
 from alphaapollo.reasoning.agents.external.bridge.mcp_config import normalize_mcp_servers
 from alphaapollo.reasoning.agents.external.cli import CliSettings, finalize_outcome, run_cli
@@ -59,8 +62,6 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     encode_arguments,
     flatten_content_blocks,
 )
-from alphaapollo.reasoning.agents.model.base import ToolCall
-from alphaapollo.tool_execution.tools.mcp_content import mcp_content_blocks
 
 __all__ = [
     "EXTENSION_PATH",

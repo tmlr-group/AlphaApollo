@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from alphaapollo.records.artifacts.schemas import require_json_value
+from alphacore.artifacts.schemas import require_json_value
 
 if TYPE_CHECKING:
     pass

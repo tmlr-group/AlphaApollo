@@ -59,6 +59,11 @@ if TYPE_CHECKING:
     from alphadiana.scorer.bio import BioGradingConfig
 
 from alphaapollo.prompts import PromptConfigError, resolve_prompt
+from alphaapollo.records.values import (
+    ConfigError,
+    _freeze_json_mapping,
+    _thaw_json,
+)
 from alphaapollo.workflows.graph import (
     MAX_SEMANTIC_ROUTE_STATES,
     TRANSITION_CONDITIONS,
@@ -130,10 +135,6 @@ _TEMPLATE_FIELDS = frozenset(
 
 
 # ---- 1. Configuration records ---------------------------------------------
-
-
-class ConfigError(ValueError):
-    """A Workflow or run configuration is malformed or unsupported."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1239,67 +1240,6 @@ def _resource_mapping(value: Any, where: str) -> Mapping[str, ResourceConfig]:
             raise ConfigError(f"{where}.{name} must be a ResourceConfig")
         resources[name] = resource
     return MappingProxyType(resources)
-
-
-class _FrozenJsonDict(dict[str, Any]):
-    """A recursively frozen mapping that remains JSON/deepcopy compatible."""
-
-    @staticmethod
-    def _immutable(*_args: object, **_kwargs: object) -> None:
-        raise TypeError("frozen JSON mappings do not support mutation")
-
-    __delitem__ = _immutable
-    __ior__ = _immutable
-    __setitem__ = _immutable
-    clear = _immutable
-    pop = _immutable
-    popitem = _immutable
-    setdefault = _immutable
-    update = _immutable
-
-    def __copy__(self) -> _FrozenJsonDict:
-        return self
-
-    def __deepcopy__(self, _memo: dict[int, Any]) -> _FrozenJsonDict:
-        return self
-
-
-def _freeze_json_mapping(value: Mapping[str, Any], where: str) -> Mapping[str, Any]:
-    frozen: dict[str, Any] = {}
-    for key, item in value.items():
-        if not isinstance(key, str):
-            raise ConfigError(f"{where} keys must be strings")
-        frozen[key] = _freeze_value(item, f"{where}.{key}")
-    return _FrozenJsonDict(frozen)
-
-
-def _freeze_value(value: Any, where: str) -> Any:
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ConfigError(f"{where} must not contain NaN or infinity")
-        return value
-    if isinstance(value, Mapping):
-        return _freeze_json_mapping(value, where)
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-        return tuple(_freeze_value(item, f"{where}[]") for item in value)
-    raise ConfigError(f"{where} must contain only JSON-compatible values")
-
-
-def _thaw_json(value: Any) -> Any:
-    """Return mutable plain JSON containers at a Config-to-runtime boundary.
-
-    Config records keep recursively immutable JSON values.  Consumers that hand
-    options to mutable third-party SDKs should explicitly thaw them instead of
-    relying on ``deepcopy`` implementation details.
-    """
-
-    if isinstance(value, Mapping):
-        return {key: _thaw_json(item) for key, item in value.items()}
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-        return [_thaw_json(item) for item in value]
-    return value
 
 
 def _resolve_path(value: Any, base_dir: Path, where: str) -> Path:

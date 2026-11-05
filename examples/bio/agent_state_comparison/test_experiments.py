@@ -182,14 +182,14 @@ class ExperimentContracts(unittest.TestCase):
         from dataclasses import replace
 
         import yaml
+        from alphadiana.data_preprocess.bio.perturbhd.contracts import PerturbHDEvaluatorBinding
+        from alphadiana.data_preprocess.bio.perturbhd.evaluator import build_final_evaluator
+        from alphadiana.scorer.bio import load_packaged_bio_grading_config
         from experiment_config import sha
 
-        from alphaapollo.data_preprocess.bio.perturbhd.contracts import PerturbHDEvaluatorBinding
-        from alphaapollo.data_preprocess.bio.perturbhd.evaluator import build_final_evaluator
         from alphaapollo.domains.bio.tools.database_retrieval import (
             DatabaseRetrievalConfig,
         )
-        from alphaapollo.integrations.diana.grading.bio import load_packaged_bio_grading_config
 
         fixture_path = ROOT.parents[2] / "tests/contracts/diana_compatibility/bio/perturbhd/test_runtime.py"
         spec = importlib.util.spec_from_file_location("paired_native_task_fixture", fixture_path)
@@ -276,7 +276,7 @@ class ExperimentContracts(unittest.TestCase):
                     self.subTest(stage=stage),
                     patch.object(sys, "argv", argv),
                     patch(
-                        "alphaapollo.data_preprocess.bio.perturbhd.dataloader.load_perturbhd_tasks",
+                        "alphadiana.data_preprocess.bio.perturbhd.dataloader.load_perturbhd_tasks",
                         return_value=(task,),
                     ),
                     patch(
@@ -895,10 +895,9 @@ class ExperimentContracts(unittest.TestCase):
     def test_missing_candidate_blocks_every_test_invocation(self):
         import sys
 
+        from alphadiana.scorer.bio import CandidateKey
         from experiment_config import digest, save, sha
         from grade_experiment import main as grade_main
-
-        from alphaapollo.integrations.diana.grading.bio import CandidateKey
 
         hallmarks = [f"H{i}" for i in range(50)]
         unit = {
@@ -995,7 +994,7 @@ class ExperimentContracts(unittest.TestCase):
                     return_value=({}, [unit], None, current),
                 ),
                 patch(
-                    "alphaapollo.data_preprocess.bio.perturbhd.evaluator.build_final_evaluator"
+                    "alphadiana.data_preprocess.bio.perturbhd.evaluator.build_final_evaluator"
                 ) as evaluator,
             ):
                 with self.assertRaisesRegex(ValueError, "cover all candidates"):
@@ -1034,7 +1033,7 @@ class ExperimentContracts(unittest.TestCase):
                 patch.object(sys, "argv", argv),
                 patch("grade_experiment.load_assets", return_value=({}, [], None, {})),
                 patch(
-                    "alphaapollo.data_preprocess.bio.perturbhd.evaluator.build_final_evaluator"
+                    "alphadiana.data_preprocess.bio.perturbhd.evaluator.build_final_evaluator"
                 ) as evaluator,
             ):
                 with self.assertRaisesRegex(

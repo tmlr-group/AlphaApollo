@@ -14,7 +14,7 @@ shift 2
 output_path=${AA_DPO_CACHE_PATH:-${input_path%.parquet}.with_ref.parquet}
 nproc_per_node=${AA_DPO_GPUS:-2}
 
-python -m alphaapollo.data_preprocess.prepare_dpo_reference \
+python -m alphahebe.backends.verl.prepare_dpo_reference \
   --input "$input_path" \
   --output "$output_path" \
   --model "$model_path" \
@@ -22,7 +22,7 @@ python -m alphaapollo.data_preprocess.prepare_dpo_reference \
   --truncation right
 
 torchrun --standalone --nnodes=1 --nproc-per-node="$nproc_per_node" \
-  -m alphaapollo.learning.off_policy.main_off_policy \
+  -m alphacore_cli.off_policy \
   --config-name dpo_trainer_informal_math \
   "data.train_files=$output_path" \
   "model.path=$model_path" \

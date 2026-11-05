@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from alphacore.artifacts.schemas import ArtifactRef
 
 from alphaapollo.domains.robotics.runtime import (
     EpisodeResetContext,
@@ -13,7 +14,6 @@ from alphaapollo.domains.robotics.runtime import (
     RobotTransition,
 )
 from alphaapollo.domains.robotics.runtime.backends import FakeBackend
-from alphaapollo.records.artifacts.schemas import ArtifactRef
 
 
 def _observation(frame: int) -> RobotObservation:

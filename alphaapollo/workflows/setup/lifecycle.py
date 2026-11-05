@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from alphaapollo.records.workflow import Workflow
+from alphaapollo.workflows.plans import WorkflowPlan as Workflow
 
 
 def _shutdown_resources(resources: Sequence[object]) -> BaseException | None:

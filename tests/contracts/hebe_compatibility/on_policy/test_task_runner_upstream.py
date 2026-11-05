@@ -10,9 +10,8 @@ pytest.importorskip("torch")
 
 
 def test_apollo_task_runner_uses_official_registration_boundary():
+    from alphahebe.integrations.apollo.on_policy.task_runner import AlphaApolloTaskRunner
     from verl.trainer.main_ppo_v0 import BaseTaskRunner
-
-    from alphaapollo.learning.on_policy.task_runner import AlphaApolloTaskRunner
 
     runner = AlphaApolloTaskRunner()
     assert isinstance(runner, BaseTaskRunner)
@@ -21,11 +20,10 @@ def test_apollo_task_runner_uses_official_registration_boundary():
 
 
 def test_hf_runner_delegates_datasets_and_updates_to_native_trainer(monkeypatch):
+    from alphahebe.backends.verl.hf_task_runner import AlphaApolloHFTaskRunner
     from omegaconf import OmegaConf
     from verl.trainer.ppo import ray_trainer, utils
     from verl.utils import config as config_utils
-
-    from alphaapollo.learning.on_policy.hf_task_runner import AlphaApolloHFTaskRunner
 
     config = OmegaConf.create(
         {

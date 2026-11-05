@@ -92,10 +92,7 @@ def _osc_parameters(
 
 def osc_action_layout(controller: Any, *, goal_update_mode: str | None = None):
     """Describe the live OSC channel semantics after validating the native controller."""
-    from alphaapollo.domains.robotics.runtime.schemas import (
-        RobotActionComponent,
-        RobotActionLayout,
-    )
+    from alphacore.environments.robotics.schemas import RobotActionComponent, RobotActionLayout
 
     _osc_parameters(controller, goal_update_mode=goal_update_mode)
     if controller.control_dim != 6:

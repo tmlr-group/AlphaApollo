@@ -7,8 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-
-from alphaapollo.data_preprocess.bio.perturbhd import (
+from alphadiana.data_preprocess.bio.perturbhd import (
     ANALYSIS_ARCHIVE_DIGEST,
     DATASET_IDS,
     GATE_B_SOURCE_IDS,
@@ -26,7 +25,7 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     load_source_registry,
     unit_id,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.reconstruction import (
+from alphadiana.data_preprocess.bio.perturbhd.reconstruction import (
     EFFECT_TOLERANCE,
     REPRESENTATIVE_UNIT,
     _candidate_index,
@@ -37,7 +36,7 @@ from alphaapollo.data_preprocess.bio.perturbhd.reconstruction import (
     run_all_unit_reconstruction,
     run_representative_reconstruction,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.source_and_splits import write_json_atomic
+from alphadiana.data_preprocess.bio.perturbhd.source_and_splits import write_json_atomic
 
 
 def test_missing_raw_evidence_publishes_inconclusive_report_and_no_unit(tmp_path: Path) -> None:
@@ -53,7 +52,7 @@ def test_missing_raw_evidence_publishes_inconclusive_report_and_no_unit(tmp_path
     )
 
     with patch(
-        "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.load_conformance_report",
+        "alphadiana.data_preprocess.bio.perturbhd.reconstruction.load_conformance_report",
         return_value=gate_a,
     ):
         report = run_representative_reconstruction(
@@ -82,7 +81,7 @@ def test_invalid_gate_a_publishes_failed_report(tmp_path: Path) -> None:
     split_build = _provisional_split_build(tmp_path)
 
     with patch(
-        "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.load_conformance_report",
+        "alphadiana.data_preprocess.bio.perturbhd.reconstruction.load_conformance_report",
         side_effect=ValueError("malformed protected path that must not be copied"),
     ):
         report = run_representative_reconstruction(
@@ -156,19 +155,19 @@ def test_raw_failure_redacts_protected_exception_message(tmp_path: Path) -> None
 
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.verify_sources",
+            "alphadiana.data_preprocess.bio.perturbhd.reconstruction.verify_sources",
             return_value=source_report,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.load_contract",
+            "alphadiana.data_preprocess.bio.perturbhd.reconstruction.load_contract",
             return_value=split_report,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.load_conformance_report",
+            "alphadiana.data_preprocess.bio.perturbhd.reconstruction.load_conformance_report",
             return_value=gate_a,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruction._run_raw_gate",
+            "alphadiana.data_preprocess.bio.perturbhd.reconstruction._run_raw_gate",
             side_effect=RuntimeError(protected),
         ),
     ):
@@ -191,7 +190,7 @@ def test_source_verification_failure_publishes_redacted_failed_report(tmp_path: 
     protected = "SECRET_PATH/private/source.h5ad"
 
     with patch(
-        "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.verify_sources",
+        "alphadiana.data_preprocess.bio.perturbhd.reconstruction.verify_sources",
         side_effect=PermissionError(protected),
     ):
         report = run_representative_reconstruction(
@@ -219,7 +218,7 @@ def test_all_unit_build_with_missing_raw_evidence_is_report_only(tmp_path: Path)
     )
 
     with patch(
-        "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.load_conformance_report",
+        "alphadiana.data_preprocess.bio.perturbhd.reconstruction.load_conformance_report",
         return_value=gate_a,
     ):
         report = run_all_unit_reconstruction(
@@ -292,19 +291,19 @@ def test_all_unit_build_cleans_staging_after_interrupted_unit_write(tmp_path: Pa
 
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.verify_sources",
+            "alphadiana.data_preprocess.bio.perturbhd.reconstruction.verify_sources",
             return_value=source_report,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.load_contract",
+            "alphadiana.data_preprocess.bio.perturbhd.reconstruction.load_contract",
             return_value=split_report,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.load_conformance_report",
+            "alphadiana.data_preprocess.bio.perturbhd.reconstruction.load_conformance_report",
             return_value=gate_a,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruction._run_raw_gate",
+            "alphadiana.data_preprocess.bio.perturbhd.reconstruction._run_raw_gate",
             side_effect=interrupt_after_protected_write,
         ),
         pytest.raises(KeyboardInterrupt),

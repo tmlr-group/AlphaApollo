@@ -8,8 +8,10 @@ import sys
 
 import pytest
 
-from alphaapollo.reasoning.runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.bridge.mcp_config import alphaapollo_bridge
+import alphaapollo.workflows.setup.environment as environment_resources
+import alphaapollo.workflows.setup.runtime as runtime_resources
+from alphaapollo.reasoning.agents import AgentTask
+from alphaapollo.reasoning.agents.external.bridge.mcp_config import alphaapollo_bridge
 from alphaapollo.tool_execution import ExecutionContext, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.environments.default import (
     MAX_OBSERVATION_STREAM_BYTES,
@@ -18,8 +20,6 @@ from alphaapollo.tool_execution.environments.default import (
 )
 from alphaapollo.tool_execution.tools import ToolCallRecord, ToolSpec
 from alphaapollo.workflows.config import ConfigError, ResourceConfig
-from alphaapollo.workflows.setup.resources import environment as environment_resources
-from alphaapollo.workflows.setup.resources import runtime as runtime_resources
 
 JSON_TEXT = json.dumps({"value": "界" * 800}, ensure_ascii=False)
 SPEC = ToolSpec("structured_fixture", "Constructed structured output fixture", {"type": "object"})
@@ -176,7 +176,7 @@ def test_real_stdio_cli_uses_operator_projection_budget(budget):
 import json
 from alphaapollo.tool_execution.environments.default import ExecutorToolBridge
 from alphaapollo.tool_execution import ToolResponse
-from alphaapollo.reasoning.runtime.external.bridge import mcp_server
+from alphaapollo.reasoning.agents.external.bridge import mcp_server
 class Executor:
     def execute(self, request, context):
         return ToolResponse(request.call_id, request.tool_id,
@@ -214,7 +214,7 @@ mcp_server.main()
     ],
 )
 def test_invalid_cli_budget_is_rejected_before_tool_acquisition(monkeypatch, arguments):
-    mcp_server = pytest.importorskip("alphaapollo.reasoning.runtime.external.bridge.mcp_server")
+    mcp_server = pytest.importorskip("alphaapollo.reasoning.agents.external.bridge.mcp_server")
 
     def forbidden(*args, **kwargs):
         raise AssertionError("invalid CLI settings must not acquire or discover tools")

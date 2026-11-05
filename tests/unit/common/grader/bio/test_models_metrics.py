@@ -3,14 +3,14 @@ from __future__ import annotations
 import math
 
 import pytest
-
-from alphaapollo.domains.bio.runtime import CandidateKey
-from alphaapollo.integrations.diana.grading.bio import (
+from alphadiana.scorer.bio import (
     EvaluationKey,
     RankingSubmission,
     evaluate_perturb_hd,
     evaluate_perturb_hd_details,
 )
+
+from alphaapollo.domains.bio.runtime import CandidateKey
 
 
 def test_evaluation_key_is_the_task_package_candidate_key() -> None:

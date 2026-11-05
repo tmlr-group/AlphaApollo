@@ -534,3 +534,21 @@ def test_canonical_train_preserves_only_exact_tie_permutations(tmp_path, monkeyp
     with pytest.raises(ValueError, match="TRAIN export differs"):
         audit.canonical_train(train, tmp_path / "assets")
     assert prompt.read_text() == original
+
+
+def test_runtime_identity_covers_canonical_apollo_owners():
+    from pathlib import Path
+
+    from examples.bio.minicell.allocation.runtime import source_identity
+
+    checkout = Path(__file__).resolve().parents[4]
+    identity = source_identity(checkout)
+    for path in (
+        "alphaapollo/domains/bio/chemistry.py",
+        "alphaapollo/tool_execution/session.py",
+        "alphaapollo/records/workflow.py",
+        "alphaapollo/workflows/setup/composition.py",
+    ):
+        assert path in identity
+        assert len(identity[path]) == 64
+    assert not any(path.startswith("alphaapollo/common/") for path in identity)

@@ -3,12 +3,13 @@
 import socket
 from pathlib import Path
 
+from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import ACTION_LAYOUT
+
 from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import (
     RoboDojoOpenPIAdapter,
     connect_robodojo_policy,
 )
 from alphaapollo.domains.robotics.policy.openpi import _call_with_deadline
-from alphaapollo.domains.robotics.runtime.backends.robodojo.contracts import ACTION_LAYOUT
 from alphaapollo.domains.robotics.runtime.services import ManagedProcesses
 
 

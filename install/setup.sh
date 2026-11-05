@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# installation.sh -- create a virtualenv able to run the AlphaApollo v3 test
+# install/setup.sh -- create a virtualenv able to run the AlphaApollo test
 # suite and a workflow.
 #
 # pyproject.toml is the single source of truth for dependencies. This script
@@ -8,9 +8,9 @@
 # must come from explicitly supplied wheels whose hashes you have checked against
 # the approved combination manifest; they are never selected from an index.
 #
-#   ./installation.sh --alpha-wheelhouse /approved/wheels  # dev into ./.venv
-#   ./installation.sh --alpha-wheel /approved/alphacore-0.1.0-py3-none-any.whl --extras api
-#   ./installation.sh --alpha-wheelhouse /approved/wheels --extras test
+#   ./install/setup.sh --alpha-wheelhouse /approved/wheels  # dev into ./.venv
+#   ./install/setup.sh --alpha-wheel /approved/alphacore-0.1.0-py3-none-any.whl --extras api
+#   ./install/setup.sh --alpha-wheelhouse /approved/wheels --extras test
 #   Add --hf-mirror for CN hosts where huggingface.co is unreachable.
 #   Add --skip-verify to install only, or --extras dev-light --verify-fast.
 #   --alpha-wheel FILE may be repeated; --alpha-wheelhouse DIR scans its *.whl.
@@ -286,7 +286,7 @@ fi
 # commands that satisfies both -- the conflict is real, not a resolver artifact.
 #
 # The resolution this project actually uses is to NOT depend on latex2sympy2 at
-# all: alphaapollo/common/grader/math/symbolic.py translates the LaTeX subset
+# all: alphaapollo/integrations/diana/grading/math/symbolic.py translates the LaTeX subset
 # these benchmarks produce locally, and says so in its module docstring. So
 # antlr4 4.9.x arrives purely as hydra-core/omegaconf's own dependency and
 # nothing ever contests it. pyproject.toml correspondingly has no latex2sympy2
@@ -304,7 +304,7 @@ if "${PIP[@]}" show latex2sympy2 >/dev/null 2>&1; then
   die "latex2sympy2 is installed. It pins antlr4-python3-runtime==4.7.2 and breaks
         every Hydra compose with 'ANTLR runtime and generated code versions disagree'.
         This project deliberately does not use it -- see the module docstring in
-        alphaapollo/common/grader/math/symbolic.py. Uninstall it."
+        alphaapollo/integrations/diana/grading/math/symbolic.py. Uninstall it."
 fi
 
 ANTLR_VER="$("$VPY" - <<'PY'

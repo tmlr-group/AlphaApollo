@@ -24,6 +24,9 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from alphacore.generation.vla.base import PublicVLAAdapter, VLAPolicy
+    from alphacore.generation.vla.result import VLAResult
+
     from alphaapollo.domains.robotics.policy.adapters import (
         LIBERO_OPENPI_ADAPTER_IDENTITY,
         ROBOCASA_OPENPI_ADAPTER_IDENTITY,
@@ -42,9 +45,7 @@ if TYPE_CHECKING:
         RoboCasaOpenPIProtocolError,
         VLABenchOpenPIAdapter,
     )
-    from alphaapollo.domains.robotics.policy.base import PublicVLAAdapter, VLAPolicy
     from alphaapollo.domains.robotics.policy.openpi import OpenPIClientPolicy
-    from alphaapollo.domains.robotics.policy.result import VLAResult
 
 __all__ = [
     "VLABENCH_OPENPI_ADAPTER_IDENTITY",
@@ -73,9 +74,9 @@ __all__ = [
 _EXPORT_MODULES = {name: ".adapters" for name in __all__}
 _EXPORT_MODULES.update(
     OpenPIClientPolicy=".openpi",
-    PublicVLAAdapter=".base",
-    VLAPolicy=".base",
-    VLAResult=".result",
+    PublicVLAAdapter="alphacore.generation.vla.base",
+    VLAPolicy="alphacore.generation.vla.base",
+    VLAResult="alphacore.generation.vla.result",
 )
 
 

@@ -10,10 +10,11 @@ from experiment_config import CELLS, load_recipe, require, save, sha
 
 
 def main():
-    from alphaapollo.data_preprocess.bio.perturbhd.dataloader import (
+    from alphadiana.data_preprocess.bio.perturbhd.dataloader import (
         PerturbHDDatasetConfig,
         load_perturbhd_tasks,
     )
+
     from alphaapollo.domains.bio.tools.database_retrieval import (
         DatabaseRetrievalConfig,
         DatabaseRetrieveInput,

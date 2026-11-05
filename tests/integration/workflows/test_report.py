@@ -10,19 +10,19 @@ from pathlib import Path
 
 import pytest
 
-import alphaapollo.workflows.setup.resources.runtime as runtime_resources
-from alphaapollo.common.trajectory.metrics import (
+import alphaapollo.workflows.setup.runtime as runtime_resources
+from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
     METRICS_REDUCER_VERSION,
     trajectory_digest,
 )
-from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
+from alphaapollo.records.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
+from alphaapollo.records.workflow import RunRecord, ScoredTask
 from alphaapollo.workflows import scoring as scoring_module
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.main import main as run_cli
-from alphaapollo.workflows.records import RunRecord, ScoredTask
 from alphaapollo.workflows.report import (
     build_report,
     every_run_failed,

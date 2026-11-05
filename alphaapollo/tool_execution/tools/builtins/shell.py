@@ -5,7 +5,7 @@
 
 """Stable imports for bounded shell and compatibility Python tools."""
 
-from alphaapollo.tool_execution.output import (
+from alphacore.execution.output import (
     DEFAULT_MAX_BYTES,
     DEFAULT_MAX_LINES,
     OutputAccumulator,
@@ -14,7 +14,8 @@ from alphaapollo.tool_execution.output import (
     format_truncated_output,
     truncate_tail,
 )
-from alphaapollo.tool_execution.tools.builtins._shell.bash import BashTool
+from alphacore.execution.tools.builtins._shell.bash import BashTool
+
 from alphaapollo.tool_execution.tools.builtins._shell.python import (
     V2_PRE_IMPORTS,
     PythonCompatibilityTool,

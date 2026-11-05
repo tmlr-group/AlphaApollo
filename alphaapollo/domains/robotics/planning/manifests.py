@@ -20,15 +20,16 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from alphacore.environments.robotics.schemas import (
+    PublicRobotObservation,
+    RobotObservation,
+    to_public_robot_observation,
+)
+
 from alphaapollo.domains.robotics.planning.controller import (
     DriverRequest,
     EpisodeResult,
     EpisodeValidity,
-)
-from alphaapollo.domains.robotics.runtime.schemas import (
-    PublicRobotObservation,
-    RobotObservation,
-    to_public_robot_observation,
 )
 from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
 

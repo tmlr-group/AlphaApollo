@@ -5,16 +5,16 @@ import time
 from pathlib import Path
 
 import pytest
+from alphacore.generation.backends.codex_subscription import (
+    CodexTurnOutcome,
+    serialize_codex_messages,
+)
 
 from alphaapollo.reasoning.agents.model import (
     CodexSubscriptionGenerationBackend,
     GenerationError,
     GenerationRequest,
     SamplingOptions,
-)
-from alphaapollo.reasoning.agents.model.backends.codex_subscription import (
-    CodexTurnOutcome,
-    serialize_codex_messages,
 )
 
 

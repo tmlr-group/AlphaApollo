@@ -19,6 +19,9 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Generic, TypeVar, cast
 
+from alphacore.environments.robotics.protocol import RobotBackend
+from alphacore.environments.robotics.schemas import EpisodeResetContext, RobotResetResult
+
 from alphaapollo.domains.robotics.planning.controller import (
     EpisodeResult,
     EpisodeSpec,
@@ -27,8 +30,6 @@ from alphaapollo.domains.robotics.planning.controller import (
     RoboticsEvaluationMethod,
     run_robot_episode,
 )
-from alphaapollo.domains.robotics.runtime.protocol import RobotBackend
-from alphaapollo.domains.robotics.runtime.schemas import EpisodeResetContext, RobotResetResult
 
 StoredEpisode = TypeVar("StoredEpisode")
 

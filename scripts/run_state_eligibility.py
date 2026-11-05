@@ -7,10 +7,11 @@ import json
 import sys
 from pathlib import Path
 
-from alphaapollo.data_preprocess.bio.perturbhd import (
+from alphadiana.data_preprocess.bio.perturbhd import (
     load_perturbhd_dataset_config,
     load_perturbhd_tasks,
 )
+
 from alphaapollo.domains.bio.runtime.state_eligibility import (
     build_state_eligibility_report,
     load_reviewed_state_models,

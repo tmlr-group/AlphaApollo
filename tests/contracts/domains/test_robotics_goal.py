@@ -5,10 +5,12 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 from alphacore.execution.tools.base import ExecutionContext
+from alphacore.generation.base import GenerationResponse, ToolCall
 
-from alphaapollo.domains.robotics import PositionGoal, mujoco_identity, run_mujoco, workflow
-from alphaapollo.reasoning.agents.model.base import GenerationResponse, ToolCall
+import alphaapollo.domains.robotics.numeric as workflow
+from alphaapollo.domains.robotics import PositionGoal, mujoco_identity
 from alphaapollo.workflows.config import ConfigError
+from alphaapollo.workflows.setup.domains.robotics import run_mujoco
 
 from ._tools import recipe, runtime
 from .test_robotics import Episode, scene

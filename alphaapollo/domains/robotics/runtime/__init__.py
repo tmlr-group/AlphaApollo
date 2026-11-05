@@ -1,12 +1,11 @@
 """Policy-free robot capabilities, data contracts, and Backend primitives."""
 
-from alphaapollo.domains.robotics.runtime.episode import BackendRobotEpisode
-from alphaapollo.domains.robotics.runtime.orientation import (
+from alphacore.environments.robotics.orientation import (
     PlannerImageTransform,
     planner_image_transform,
     transform_stored_visible_pixel,
 )
-from alphaapollo.domains.robotics.runtime.protocol import (
+from alphacore.environments.robotics.protocol import (
     ROBOT_EPISODE_CAPABILITY,
     RobotActionCapabilityProvider,
     RobotBackend,
@@ -19,7 +18,7 @@ from alphaapollo.domains.robotics.runtime.protocol import (
     is_robot_inspection_episode,
     read_robot_action_capabilities,
 )
-from alphaapollo.domains.robotics.runtime.schemas import (
+from alphacore.environments.robotics.schemas import (
     EpisodeResetContext,
     PublicRobotArmState,
     PublicRobotObservation,
@@ -42,6 +41,8 @@ from alphaapollo.domains.robotics.runtime.schemas import (
     public_camera_name_map,
     to_public_robot_observation,
 )
+
+from alphaapollo.domains.robotics.runtime.episode import BackendRobotEpisode
 
 __all__ = [
     "BackendRobotEpisode",

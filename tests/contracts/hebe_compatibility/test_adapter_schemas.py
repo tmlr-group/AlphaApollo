@@ -3,16 +3,15 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pytest
-from pydantic import ValidationError
-
-from alphaapollo.learning.adapters.schemas import (
+from alphacore.artifacts.schemas import ArrayArtifact, ArtifactRef
+from alphahebe.integrations.apollo.adapters.schemas import (
     INFERENCE_SCHEMA_VERSION,
     CaptureDisposition,
     CaptureStatus,
     InferenceCaptureRecord,
     require_supported_inference_schema,
 )
-from alphaapollo.records.artifacts.schemas import ArrayArtifact, ArtifactRef
+from pydantic import ValidationError
 
 
 def test_inference_capture_record_round_trip() -> None:

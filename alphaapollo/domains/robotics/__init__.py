@@ -3,11 +3,9 @@
 from importlib import import_module
 
 _EXPORTS = {
-    "MujocoRunResult": "alphaapollo.domains.robotics.workflow",
-    "PositionGoal": "alphaapollo.domains.robotics.workflow",
-    "PositionGoalCheck": "alphaapollo.domains.robotics.workflow",
-    "mujoco_identity": "alphaapollo.domains.robotics.workflow",
-    "run_mujoco": "alphaapollo.domains.robotics.workflow",
+    "PositionGoal": "alphaapollo.domains.robotics.numeric",
+    "PositionGoalCheck": "alphaapollo.domains.robotics.numeric",
+    "mujoco_identity": "alphaapollo.domains.robotics.numeric",
 }
 __all__ = list(_EXPORTS)
 

@@ -27,9 +27,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from alphacore.execution.process_group import signal_process_group
+
 from alphaapollo.domains.robotics.planning.manifests import validate_location_free_identity
 from alphaapollo.domains.robotics.policy.serving.openpi import SERVICE_ROOT
-from alphaapollo.tool_execution.process_group import signal_process_group
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,

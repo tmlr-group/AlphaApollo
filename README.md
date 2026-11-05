@@ -108,7 +108,7 @@ The core install has no eager torch, Ray, verl, vLLM, or SGLang dependency.
 Other extras declared in `pyproject.toml`: `mcp`, `test`, `learning`, `math`,
 `data-parquet`, `environments`, `search-retriever`, `sokoban`.
 [`INSTALL.md`](INSTALL.md) covers CPU validation, separate domain environments,
-and the pinned verl submodule. For [`installation.sh`](installation.sh), see
+and the pinned verl submodule. For [`install/setup.sh`](install/setup.sh), see
 its current validation boundary in the installation guide.
 
 ### Environment notes
@@ -117,7 +117,7 @@ its current validation boundary in the installation guide.
 `python3` without `ensurepip`, so creating a virtualenv fails until the
 `python3-venv` system package is installed — on Debian and Ubuntu that is
 `apt install python3-venv`, which needs administrator rights.
-`installation.sh` checks for this up front and stops with an actionable message
+`install/setup.sh` checks for this up front and stops with an actionable message
 rather than leaving a half-made virtualenv behind. If you cannot install system
 packages, any self-contained Python >= 3.10 distribution that bundles pip works
 instead.
@@ -161,7 +161,7 @@ problem against an OpenAI-compatible server.
 
 ```bash
 # 1. Prepare data. Writes data/aime2026_30/v1/{public,private}/ + manifest.json
-python -m alphaapollo.data_preprocess.prepare_aime \
+python -m alphadiana.data_preprocess.prepare_aime \
   --data-source MathArena/aime_2026 \
   --dataset-name aime2026_30 \
   --output-root data
@@ -216,8 +216,9 @@ The `AgentRuntime` ABC and implementations are in `reasoning/agents/`, with nati
 vendor adapters and executable bridges under `agents/external/`. Apollo retains
 model projection, tool policy and domain composition. Core owns shared lifecycle,
 atomic tool dispatch, sandbox/workspace, generation and storage mechanisms.
-Historical Apollo imports forward to those owners. See the
-[current ownership and compatibility map](docs/refactor/652/architecture.md).
+Apollo 4.0 removes the historical forwarding namespaces. See the
+[current ownership map](docs/architecture/layout.md) and
+[breaking migration guide](docs/migrations/canonical-only-4.0.md).
 
 ## Package layout
 
@@ -225,25 +226,24 @@ Historical Apollo imports forward to those owners. See the
 alphaapollo/
 ├── task_service/    # tasks, conversations, approvals, progress and recovery
 ├── workflows/       # graph execution, setup/, and application memory policy
-├── reasoning/       # agents/, robotics evaluation policy and verification/
+├── reasoning/       # agents/, generic search, verification and selection
 ├── domains/         # ordinary Math, Bio, robotics and executable software repair
 ├── records/         # trajectory, Workflow results and checkpoint persistence
 ├── integrations/    # explicit optional Diana/Hebe composition and schemas
-├── common/          # retained application adapters and Core compatibility imports
-├── data_preprocess/ # optional Diana/Hebe compatibility imports and resources
-├── learning/        # optional Hebe compatibility imports and resources
+├── tool_execution/  # Apollo tool grants, sessions and environment bindings
+├── prompts/         # packaged role and environment templates
 └── configs/         # packaged Hydra composition groups
 ```
 
-The component guides describe current owners and retained compatibility contracts:
+The component guides describe the current implementation owners:
 
 | Package | Covers |
 | --- | --- |
-| [`alphaapollo/common/README.md`](alphaapollo/common/README.md) | ownership boundaries and the module map, including which files are stable import facades |
+| [Implementation layout](docs/architecture/layout.md) | canonical ownership and removed Python namespaces |
 | [`alphaapollo/reasoning/README.md`](alphaapollo/reasoning/README.md) | the agents/verification split and the external-agent vendor registry |
 | [`alphaapollo/workflows/README.md`](alphaapollo/workflows/README.md) | the run pipeline, reserved config fields, and the example invocations |
-| [`alphaapollo/data_preprocess/README.md`](alphaapollo/data_preprocess/README.md) | both preparers, every flag, the output layout, and refused flag combinations |
-| [`alphaapollo/learning/README.md`](alphaapollo/learning/README.md) | the training runtime's scope and provenance |
+| [Diana dataset preparation](https://github.com/tmlr-group/AlphaDiana/tree/main/alphadiana/data_preprocess) | dataset preparation, flags and output layout |
+| [Hebe](https://github.com/tmlr-group/AlphaHebe) | improvement and training ownership |
 | [`examples/README.md`](examples/README.md) | what each example directory is for |
 
 ## Configuration
@@ -307,17 +307,17 @@ Codex, and a fake stand-in).
 The preparers share one build pipeline in `data_preprocess/core.py` and produce
 the same layout:
 
-- `python -m alphaapollo.data_preprocess.prepare_aime` — AIME row conventions
+- `python -m alphadiana.data_preprocess.prepare_aime` — AIME row conventions
   compiled in. Enforces an integer answer in `[0, 999]`, sets
   `answer_type="integer"` and `grader_id="integer_answer"`.
-- `python -m alphaapollo.data_preprocess.prepare_custom_data` — knows nothing
+- `python -m alphadiana.data_preprocess.prepare_custom_data` — knows nothing
   about your data. You state `--question-key`, `--answer-key`, `--id-key`,
   `--metadata-keys`, and `--grader-id`.
 
 Both take a Hub repo id or a local `.parquet` / `.jsonl` / `.json` path
 via `--data-source`. Output is **Parquet by default**; `--format jsonl` and
 `--format json` are supported. A build lands under `$ALPHAAPOLLO_DATA_DIR` (or
-`~/.alphaapollo/data_preprocess`) unless `--output-root` says otherwise:
+`~/.alphadiana/data_preprocess`) unless `--output-root` says otherwise:
 
 ```text
 aime2026_30/v1/
@@ -339,7 +339,7 @@ directory exists.
 ## Scoring
 
 **Correctness is decided by a deterministic grader, not by the verifier.**
-`alphaapollo/common/grader/` holds policy-free answer normalization and
+`alphaapollo/reasoning/verification/answers/` holds policy-free answer normalization and
 deterministic grading. Every prepared row carries a `grader_id` on its private
 side naming the grader an evaluation run should score it with. Registered ids
 are `exact_match`, `integer_answer`, and `math_expression` — the last is
@@ -389,12 +389,12 @@ that reporting gap first.
 
 ## Learning
 
-Learning algorithms and trainer lifecycle belong to AlphaHebe. The optional
-`alphaapollo/learning/` tree retains compatible imports and packaged recipe paths;
-it does not define a second training runtime. Apollo's `native_runtime` API stays
-version 1, and `integrations/hebe` owns only Apollo artifact/Workflow composition.
-See [the compatibility guide](alphaapollo/learning/README.md). Native GPU training
-and scientific outcomes remain separate from CPU and standalone inference checks.
+Learning algorithms and trainer lifecycle belong to AlphaHebe. Use its canonical
+method/backend packages through the separately installed Core CLI. Apollo's
+`native_runtime` API remains version 1; `integrations/hebe` owns Apollo artifact
+and Workflow composition. The old `alphaapollo.learning` tree is removed.
+See the [breaking migration guide](docs/migrations/canonical-only-4.0.md).
+Native GPU training and scientific outcomes require their separate acceptance.
 
 ## Tests
 

@@ -7,9 +7,9 @@ from importlib.resources import files
 from pathlib import Path
 
 import pytest
+from alphadiana.data_preprocess.bio import CandidateKey as PreparationCandidateKey
+from alphadiana.data_preprocess.bio import prepare_gene_discovery_inputs
 
-from alphaapollo.data_preprocess.bio import CandidateKey as PreparationCandidateKey
-from alphaapollo.data_preprocess.bio import prepare_gene_discovery_inputs
 from alphaapollo.domains.bio import runtime as execution_bio
 from examples.basic.replay.adapters.bio import build_view, find_runs
 from examples.basic.replay.ui.app import serve as shared_demo_serve
@@ -56,23 +56,22 @@ _CURRENT_LAYOUT = {
     "alphaapollo/domains/bio/tools/state_operation.py",
     "alphaapollo/domains/bio/tools/state_image_identity.py",
     "alphaapollo/domains/bio/tools/vc.py",
-    "alphaapollo/data_preprocess/bio/__init__.py",
-    "alphaapollo/data_preprocess/bio/build_evidence_snapshot.py",
-    "alphaapollo/data_preprocess/bio/prepare_gene_discovery.py",
-    "alphaapollo/data_preprocess/bio/prepare_drug_perturbation.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/__init__.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/__main__.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/cli.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/conformance.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/contracts.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/dataloader.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/evaluator.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/evaluator_image.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/freeze.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/reconstruction.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/source_and_splits.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/source_registry_v1.json",
-    "alphaapollo/data_preprocess/bio/task_package.py",
+    "alphadiana/data_preprocess/bio/__init__.py",
+    "alphadiana/data_preprocess/bio/build_evidence_snapshot.py",
+    "alphadiana/data_preprocess/bio/prepare_gene_discovery.py",
+    "alphadiana/data_preprocess/bio/prepare_drug_perturbation.py",
+    "alphadiana/data_preprocess/bio/perturbhd/__init__.py",
+    "alphadiana/data_preprocess/bio/perturbhd/cli.py",
+    "alphadiana/data_preprocess/bio/perturbhd/conformance.py",
+    "alphadiana/data_preprocess/bio/perturbhd/contracts.py",
+    "alphadiana/data_preprocess/bio/perturbhd/dataloader.py",
+    "alphadiana/data_preprocess/bio/perturbhd/evaluator.py",
+    "alphadiana/data_preprocess/bio/perturbhd/evaluator_image.py",
+    "alphadiana/data_preprocess/bio/perturbhd/freeze.py",
+    "alphadiana/data_preprocess/bio/perturbhd/reconstruction.py",
+    "alphadiana/data_preprocess/bio/perturbhd/source_and_splits.py",
+    "alphadiana/data_preprocess/bio/perturbhd/source_registry_v1.json",
+    "alphadiana/data_preprocess/bio/task_package.py",
     "examples/bio/agent.py",
     "examples/bio/config.py",
     "examples/bio/Containerfile.vc",

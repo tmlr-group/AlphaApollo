@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from alphacore.execution.tools.schemas import ToolCallRecord
 
 from alphaapollo.tool_execution import ToolRequest, ToolResponse
 from alphaapollo.tool_execution.environments import (
@@ -12,7 +13,6 @@ from alphaapollo.tool_execution.environments import (
     RuntimeEnvironmentAdapter,
     ToolBridgeResult,
 )
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 
 def _tool_result() -> ToolBridgeResult:

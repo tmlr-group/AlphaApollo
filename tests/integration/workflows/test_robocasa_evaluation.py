@@ -9,6 +9,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from alphacore.environments.robotics.schemas import RobotAction, RobotObservation, RobotTransition
 
 from alphaapollo.domains.robotics.planning.controller import (
     DriverDecision,
@@ -16,11 +17,6 @@ from alphaapollo.domains.robotics.planning.controller import (
     run_robot_episode,
 )
 from alphaapollo.domains.robotics.runtime.backends import FakeBackend
-from alphaapollo.domains.robotics.runtime.schemas import (
-    RobotAction,
-    RobotObservation,
-    RobotTransition,
-)
 from alphaapollo.domains.robotics.runtime.sources import VERSIONS
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.data import InputDataError, WorkflowInput

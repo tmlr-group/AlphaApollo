@@ -11,15 +11,12 @@ from __future__ import annotations
 import pathlib
 import time
 
+import alphacore.execution.sandbox.docker as mgr
 import pytest
+from alphacore.execution.sandbox.docker import DockerBackend, SandboxError
+from alphacore.execution.sandbox.local import LocalSubprocessBackend
 
-from alphaapollo.tool_execution.sandbox import docker as mgr
 from alphaapollo.tool_execution.sandbox.base import SandboxBackend
-from alphaapollo.tool_execution.sandbox.docker import (
-    DockerBackend,
-    LocalSubprocessBackend,
-    SandboxError,
-)
 
 
 # --------------------------------------------------------------------------

@@ -11,13 +11,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from alphacore.environments.robotics.schemas import EpisodeResetContext, RobotTask
 
 from alphaapollo.domains.robotics.runtime.backends import robocasa
 from alphaapollo.domains.robotics.runtime.backends.robocasa import runtime
-from alphaapollo.domains.robotics.runtime.schemas import (
-    EpisodeResetContext,
-    RobotTask,
-)
 from alphaapollo.tool_execution.workspace import ArtifactStore
 
 
@@ -147,8 +144,9 @@ def test_recorder_reset_captures_retry_identity_on_owner_thread(tmp_path):
 
 
 def test_failed_recorder_close_during_reset_invalidates_previous_episode(tmp_path):
+    from alphacore.environments.robotics.protocol import RobotEvidenceError
+
     from alphaapollo.domains.robotics.runtime import RobotAction
-    from alphaapollo.domains.robotics.runtime.protocol import RobotEvidenceError
 
     def fail_close():
         raise RuntimeError("encoder close failed")

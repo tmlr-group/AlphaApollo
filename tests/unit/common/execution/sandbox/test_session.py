@@ -8,9 +8,9 @@ use-after-close guards are all verified with NO Podman.
 from __future__ import annotations
 
 import pytest
+from alphacore.execution.tools.schemas import ToolCallRecord
 
 from alphaapollo.tool_execution.session import SandboxSession, SandboxSessionError
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 
 class _FakeBackend:

@@ -7,18 +7,18 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
-from alphaapollo.domains.robotics.runtime.backends import robocasa
-from alphaapollo.domains.robotics.runtime.backends.robocasa import adapter as implementation
-from alphaapollo.domains.robotics.runtime.backends.robocasa import runtime
-from alphaapollo.domains.robotics.runtime.protocol import RobotEvidenceError, RobotProtocolError
-from alphaapollo.domains.robotics.runtime.schemas import (
+from alphacore.environments.robotics.protocol import RobotEvidenceError, RobotProtocolError
+from alphacore.environments.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
     RobotImageOrientation,
     RobotTask,
     to_public_robot_observation,
 )
+
+from alphaapollo.domains.robotics.runtime.backends import robocasa
+from alphaapollo.domains.robotics.runtime.backends.robocasa import adapter as implementation
+from alphaapollo.domains.robotics.runtime.backends.robocasa import runtime
 from alphaapollo.tool_execution.workspace import ArtifactStore
 
 

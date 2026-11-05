@@ -293,7 +293,7 @@ def _robotics_dataset_identity(
             "real robotics evaluation requires dataset.task_payload_path from the same "
             "prepared dataset build"
         )
-    from alphaapollo.integrations.diana.datasets import open_dataset, read_manifest
+    from alphadiana.data_preprocess import open_dataset, read_manifest
 
     root = _prepared_dataset_root(config)
     try:

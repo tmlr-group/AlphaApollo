@@ -1,5 +1,10 @@
 # Apollo-Bio Self-Evolving Discovery Design
 
+> Historical reference: This design records the pre-#652 Bio layout. Its scientific contracts remain reference material; its directory diagrams are superseded. Commands, paths, environment claims, and test
+> counts below describe that earlier state, not acceptance of the current release.
+> Use [current installation](../../../INSTALL.md) and [canonical ownership](../../architecture/layout.md)
+> for the supported package boundaries.
+
 ## 1. Objective
 
 Apollo-Bio addresses an open-ended, verifiable problem: **an Agent uses STATE, retrieval, analysis,
@@ -554,11 +559,11 @@ Canonical files:
 
 | File | Responsibility |
 | --- | --- |
-| `alphaapollo/common/execution/sandbox/` | add only generally reusable, reviewed copy-in/staging and Podman hardening primitives missing from current main |
-| `alphaapollo/common/execution/tools/bio/sandbox.py` | `BioSandboxToolBinding`, `BioSandboxRequest`, `BioSandboxReceipt`, and the fixed-binding `BioToolSandbox.execute` adapter |
-| `alphaapollo/common/execution/tools/bio/vc.py` | `SandboxedVCPredictor`: adapt the existing `state_predict` contract to sandboxed STATE/VC execution and validate the response manifest |
-| `alphaapollo/common/execution/tools/bio/response_matrix.py` | strict `response_matrix_inspect` request/result models and the matrix-dimension operation |
-| `alphaapollo/common/execution/tools/bio/container_entrypoint.py` | fixed internal operation dispatch used by the digest-pinned image; never accepts arbitrary Python or shell |
+| `alphaapollo/tool_execution/sandbox/` | add only generally reusable, reviewed copy-in/staging and Podman hardening primitives missing from current main |
+| `alphaapollo/domains/bio/tools/sandbox.py` | `BioSandboxToolBinding`, `BioSandboxRequest`, `BioSandboxReceipt`, and the fixed-binding `BioToolSandbox.execute` adapter |
+| `alphaapollo/domains/bio/tools/vc.py` | `SandboxedVCPredictor`: adapt the existing `state_predict` contract to sandboxed STATE/VC execution and validate the response manifest |
+| `alphaapollo/domains/bio/tools/response_matrix.py` | strict `response_matrix_inspect` request/result models and the matrix-dimension operation |
+| `alphaapollo/domains/bio/tools/container_entrypoint.py` | fixed internal operation dispatch used by the digest-pinned image; never accepts arbitrary Python or shell |
 | `tests/unit/common/execution/tools/bio/test_{sandbox,vc,response_matrix}.py` | contracts, refusal paths, captured fixture, Podman smoke, and model round trip |
 
 The model-visible VC request reuses the existing `state_predict` ID:
@@ -863,11 +868,11 @@ from a captured VC response before production acceptance.
 
 | PR / file | Tool and use case | Exact model-visible input | Typed `data` output |
 | --- | --- | --- | --- |
-| `BIO-PR-21` · `alphaapollo/common/execution/tools/bio/analysis.py` | `anndata_qc`: call immediately after VC to decide whether a response is numerically usable before interpreting it | `response_manifest_artifact_id: str` returned by `state_predict` | ordered per-candidate cell counts/dispositions, `gene_count`, finite `missing_fraction`, finite `nonfinite_fraction`, `failed_checks[]`, `warnings[]` |
+| `BIO-PR-21` · `alphaapollo/domains/bio/tools/analysis.py` | `anndata_qc`: call immediately after VC to decide whether a response is numerically usable before interpreting it | `response_manifest_artifact_id: str` returned by `state_predict` | ordered per-candidate cell counts/dispositions, `gene_count`, finite `missing_fraction`, finite `nonfinite_fraction`, `failed_checks[]`, `warnings[]` |
 | same file | `differential_expression`: compare sandboxed VC responses with the task-bound basal/reference population and identify response genes per perturbation | `response_manifest_artifact_id: str` returned by `state_predict`; `top_n: int` in 1–500 | rows of `candidate_id`, `gene_id`, finite `effect_size`, finite `statistic`, nullable finite `adjusted_p_value`, `direction`; bound reference/method revision |
 | same file | `pathway_enrich`: compress DE rows into pathway-level evidence the LLM can use to choose its next perturbation | `differential_expression_artifact_id: str` returned by the DE tool; `top_n: int` in 1–100 | rows of `candidate_id`, `pathway_id`, finite `score`, `direction`, nullable finite `adjusted_p_value`, ordered `leading_edge_gene_ids`; bound gene-set/method revision |
-| `BIO-PR-22` · `alphaapollo/common/execution/tools/bio/retrieval.py` | `bio_retrieve`: obtain bounded, cited public literature/gene/drug/pathway context before choosing or revising perturbations | unique task-visible `candidate_ids: list[str]`; unique `evidence_kinds`; `max_records_per_candidate: int` in 1–20 | deterministically ordered cited records plus `matched|no_match` for every candidate/kind pair, retrieval scores, bound snapshot/query digests |
-| `BIO-PR-23` · `alphaapollo/common/execution/tools/bio/specialist.py` | `specialist_model_run`: request the one task-bound sequence/chemistry/other model when VC and public evidence are insufficient | unique task-visible `candidate_ids: list[str]`; optional `evidence_artifact_ids: list[str]` returned by earlier tools | one `scored|unsupported` disposition per candidate, nullable finite score/uncertainty, reason code, bound operation/checkpoint/model/mapping revisions and digests |
+| `BIO-PR-22` · `alphaapollo/domains/bio/tools/retrieval.py` | `bio_retrieve`: obtain bounded, cited public literature/gene/drug/pathway context before choosing or revising perturbations | unique task-visible `candidate_ids: list[str]`; unique `evidence_kinds`; `max_records_per_candidate: int` in 1–20 | deterministically ordered cited records plus `matched|no_match` for every candidate/kind pair, retrieval scores, bound snapshot/query digests |
+| `BIO-PR-23` · `alphaapollo/domains/bio/tools/specialist.py` | `specialist_model_run`: request the one task-bound sequence/chemistry/other model when VC and public evidence are insufficient | unique task-visible `candidate_ids: list[str]`; optional `evidence_artifact_ids: list[str]` returned by earlier tools | one `scored|unsupported` disposition per candidate, nullable finite score/uncertainty, reason code, bound operation/checkpoint/model/mapping revisions and digests |
 
 Each module also defines strict frozen Pydantic request/result types (`extra="forbid"`) and exports
 only the handler/binding symbols that `scientific.py` consumes. All successful payloads are wrapped

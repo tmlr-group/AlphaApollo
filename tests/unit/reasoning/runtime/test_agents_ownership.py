@@ -16,12 +16,10 @@ LEAVES = (
     "environment_lifecycle",
     "evidence",
     "external_agent_runtime",
-    "observability",
     "observation_history",
     "trajectory_slot",
     "external.cli",
     "external.smoke",
-    "external.agents._codex_observations",
     "external.agents.claude_code",
     "external.agents.codex",
     "external.agents.codex_app_server",
@@ -37,56 +35,36 @@ LEAVES = (
 
 
 @pytest.mark.parametrize("suffix", LEAVES)
-def test_historical_leaf_is_the_same_module_as_canonical_owner(suffix):
-    old = importlib.import_module(f"alphaapollo.reasoning.runtime.{suffix}")
-    new = importlib.import_module(f"alphaapollo.reasoning.agents.{suffix}")
-    assert old is new
+def test_agent_leaf_has_canonical_owner(suffix):
+    module = importlib.import_module(f"alphaapollo.reasoning.agents.{suffix}")
+    assert module.__name__ == f"alphaapollo.reasoning.agents.{suffix}"
 
 
-@pytest.mark.parametrize("first", ["runtime", "agents"])
-def test_cold_import_order_preserves_single_class_owner(first):
-    second = "agents" if first == "runtime" else "runtime"
-    code = f"""
-import importlib, pickle
-first=importlib.import_module('alphaapollo.reasoning.{first}.agent_runtime')
-second=importlib.import_module('alphaapollo.reasoning.{second}.agent_runtime')
-assert first is second
-assert first.AgentTask is second.AgentTask
-assert first.AgentTask.__module__ == 'alphaapollo.reasoning.agents.agent_runtime'
-historical=b'calphaapollo.reasoning.runtime.agent_runtime\\nAgentTask\\n.'
-assert pickle.loads(historical) is first.AgentTask
-assert pickle.loads(b'calphaapollo.reasoning.runtime\\nAgentTask\\n.') is first.AgentTask
-"""
-    result = subprocess.run(
-        [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=20
-    )
-    assert result.returncode == 0, result.stderr
+def test_canonical_contract_pickle_has_one_class_owner():
+    from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+
+    assert AgentTask.__module__ == "alphaapollo.reasoning.agents.agent_runtime"
+    assert pickle.loads(pickle.dumps(AgentTask)) is AgentTask
 
 
 @pytest.mark.parametrize("suffix", ["", ".external", ".external.agents", ".external.bridge"])
-def test_package_facade_retains_legacy_search_path_and_public_objects(suffix):
-    old = importlib.import_module(f"alphaapollo.reasoning.runtime{suffix}")
-    new = importlib.import_module(f"alphaapollo.reasoning.agents{suffix}")
-    assert old.__path__ != new.__path__
-    assert old.__all__ == new.__all__
-    for name in old.__all__:
-        assert getattr(old, name) is getattr(new, name)
+def test_agent_package_exports_resolve_owned_objects(suffix):
+    module = importlib.import_module(f"alphaapollo.reasoning.agents{suffix}")
+    for name in module.__all__:
+        assert getattr(module, name).__module__.startswith("alphaapollo.reasoning.agents.")
 
 
-def test_legacy_leaf_patch_reaches_canonical_callers(monkeypatch):
-    old = importlib.import_module("alphaapollo.reasoning.runtime.external.agents.pi")
-    new = importlib.import_module("alphaapollo.reasoning.agents.external.agents.pi")
-    marker = object()
-    monkeypatch.setattr(old, "EXTENSION_PATH", marker)
-    assert new.EXTENSION_PATH is marker
-
-
-def test_historical_pickle_class_lookup_preserves_public_identity():
-    from alphaapollo.reasoning.agents.agent_runtime import AgentResult
-
-    assert (
-        pickle.loads(b"calphaapollo.reasoning.runtime.agent_runtime\nAgentResult\n.") is AgentResult
-    )
+@pytest.mark.parametrize(
+    "historical",
+    [
+        b"calphaapollo.reasoning.runtime.agent_runtime\nAgentResult\n.",
+        b"calphaapollo.reasoning.runtime.agent_runtime\nAgentTask\n.",
+        b"calphaapollo.reasoning.runtime\nAgentTask\n.",
+    ],
+)
+def test_historical_agent_pickle_requires_preserved_old_environment(historical):
+    with pytest.raises(ModuleNotFoundError):
+        pickle.loads(historical)
 
 
 def test_cold_contract_import_does_not_acquire_external_integrations():
@@ -95,13 +73,12 @@ import importlib.abc,sys
 class Guard(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if fullname.startswith(('alphadiana', 'alphahebe', 'torch', 'transformers',
-            'alphaapollo.reasoning.agents.external', 'alphaapollo.reasoning.runtime.external',
-            'alphaapollo.workflows', 'alphaapollo.workbench')):
+            'alphaapollo.reasoning.agents.external',
+            'alphaapollo.workflows', 'alphaapollo.task_service', 'alphacore_gui')):
             raise AssertionError(fullname)
 sys.meta_path.insert(0, Guard())
 from alphaapollo.reasoning.agents import AgentTask
-from alphaapollo.reasoning.runtime import AgentTask as LegacyTask
-assert AgentTask is LegacyTask
+assert AgentTask.__module__ == "alphaapollo.reasoning.agents.agent_runtime"
 """
     result = subprocess.run(
         [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=20
@@ -110,56 +87,24 @@ assert AgentTask is LegacyTask
 
 
 @pytest.mark.parametrize("suffix", ["external.smoke", "external.bridge.mcp_server"])
-def test_historical_and_canonical_module_launchers_have_same_help(suffix):
-    results = [
-        subprocess.run(
-            [sys.executable, "-I", "-m", f"alphaapollo.reasoning.{owner}.{suffix}", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        for owner in ("runtime", "agents")
-    ]
-    assert all(result.returncode == 0 for result in results), results
-    assert results[0].stdout == results[1].stdout
-    assert "usage:" in results[0].stdout
+def test_canonical_agent_module_launchers_have_help(suffix):
+    result = subprocess.run(
+        [sys.executable, "-I", "-m", f"alphaapollo.reasoning.agents.{suffix}", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "usage:" in result.stdout
 
 
-def test_legacy_pi_resource_forwards_to_packaged_canonical_extension():
+def test_pi_uses_packaged_canonical_extension_and_bridge():
     from alphaapollo.reasoning.agents.external.agents.pi import EXTENSION_PATH
     from alphaapollo.reasoning.agents.external.bridge.mcp_config import BRIDGE_MODULE
 
-    old = importlib.resources.files("alphaapollo.reasoning.runtime.external.bridge").joinpath(
+    resource = importlib.resources.files("alphaapollo.reasoning.agents.external.bridge").joinpath(
         "pi_extension.ts"
     )
-    new = importlib.resources.files("alphaapollo.reasoning.agents.external.bridge").joinpath(
-        "pi_extension.ts"
-    )
-    assert old.read_bytes() == new.read_bytes()
-    assert Path(str(old)).resolve() == Path(str(new)).resolve() == EXTENSION_PATH.resolve()
-    assert "export default" in new.read_text()
-    # Persisted MCP configurations remain a stable public launch contract.
-    assert BRIDGE_MODULE == "alphaapollo.reasoning.runtime.external.bridge.mcp_server"
-
-
-@pytest.mark.parametrize(
-    ("suffix", "name"),
-    [
-        ("", "AgentTask"),
-        (".external", "session_factory"),
-        (".external.agents", "PiSession"),
-        (".external.bridge", "alphaapollo_bridge"),
-    ],
-)
-def test_legacy_package_patch_and_deletion_reach_canonical_consumers(monkeypatch, suffix, name):
-    old = importlib.import_module(f"alphaapollo.reasoning.runtime{suffix}")
-    new = importlib.import_module(f"alphaapollo.reasoning.agents{suffix}")
-    original = getattr(new, name)
-    marker = object()
-    monkeypatch.setattr(old, name, marker)
-    assert getattr(new, name) is marker
-    assert getattr(old, name) is marker
-    monkeypatch.delattr(old, name)
-    assert not hasattr(new, name)
-    monkeypatch.undo()
-    assert getattr(old, name) is getattr(new, name) is original
+    assert Path(str(resource)).resolve() == EXTENSION_PATH.resolve()
+    assert "export default" in resource.read_text()
+    assert BRIDGE_MODULE == "alphaapollo.reasoning.agents.external.bridge.mcp_server"

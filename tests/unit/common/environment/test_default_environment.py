@@ -4,8 +4,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from alphacore.execution.tools.schemas import ToolCallRecord
 
-from alphaapollo.common.trajectory import TrajectoryStore
+from alphaapollo.records.trajectory import TrajectoryStore
 from alphaapollo.tool_execution import (
     ArtifactStore,
     ExecutionContext,
@@ -24,7 +25,6 @@ from alphaapollo.tool_execution.environments import (
     ToolBridgeResult,
     TrajectoryEnvironmentEventSink,
 )
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 from tests.unit.common.environment.fakes import CanonicalTestToolBridge
 
 

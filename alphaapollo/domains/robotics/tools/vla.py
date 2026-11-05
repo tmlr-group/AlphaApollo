@@ -17,7 +17,8 @@ import time
 from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
-from alphaapollo.domains.robotics.policy.result import VLAResult
+from alphacore.generation.vla.result import VLAResult
+
 from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
     PublicRobotTransition,

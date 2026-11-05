@@ -14,8 +14,8 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.reasoning.runtime.external import available_agents
-from alphaapollo.reasoning.runtime.external.cli import CliRun
+from alphaapollo.reasoning.agents.external import available_agents
+from alphaapollo.reasoning.agents.external.cli import CliRun
 from alphaapollo.reasoning.verification import (
     VerificationRequest,
     VerificationResult,
@@ -23,8 +23,8 @@ from alphaapollo.reasoning.verification import (
     register_custom_verifier,
 )
 from alphaapollo.workflows.config import ConfigError, parse_run_config
-from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run
+from alphaapollo.workflows.setup.composition import validate_composition_config
 
 _PRIVATE_ANSWER = "private-answer-42"
 _FEEDBACK = "The arithmetic result is incorrect; recompute the sum."
@@ -172,7 +172,7 @@ def test_registered_external_session_revises_from_independent_verifier_feedback(
         answer = "41" if len(prompts) == 1 else "42"
         return CliRun(_stream(agent, answer), "", 0, timed_out=False)
 
-    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.cli.host_cli_runner", spawn)
+    monkeypatch.setattr("alphaapollo.reasoning.agents.external.cli.host_cli_runner", spawn)
     verifier_name = f"tests.compatibility.{agent}"
     register_custom_verifier(verifier_name, _ExactAnswerVerifier, replace=True)
     config = parse_run_config(_mapping(tmp_path, agent, verifier_name), base_dir=tmp_path)
@@ -212,9 +212,7 @@ def test_unregistered_shortlist_agent_is_rejected_before_process_spawn(
     def must_not_spawn(*_args: object, **_kwargs: object) -> CliRun:
         raise AssertionError("an unregistered agent must be rejected before process spawn")
 
-    monkeypatch.setattr(
-        "alphaapollo.reasoning.runtime.external.cli.host_cli_runner", must_not_spawn
-    )
+    monkeypatch.setattr("alphaapollo.reasoning.agents.external.cli.host_cli_runner", must_not_spawn)
     verifier_name = f"tests.compatibility.unregistered.{agent}"
     register_custom_verifier(verifier_name, _ExactAnswerVerifier, replace=True)
     config = parse_run_config(_mapping(tmp_path, agent, verifier_name), base_dir=tmp_path)

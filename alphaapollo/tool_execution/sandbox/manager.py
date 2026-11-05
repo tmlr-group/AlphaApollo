@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from alphacore.execution.sandbox.local import LocalSubprocessBackend
+
 from alphaapollo.tool_execution.sandbox.base import LEAN_DEFAULT, SandboxBackend, SandboxError
-from alphaapollo.tool_execution.sandbox.local import LocalSubprocessBackend
 
 _LOCAL_KINDS = frozenset({"python"})
 _DOCKER_KINDS = frozenset({"cli", "lean", "swe"})
@@ -70,7 +71,7 @@ class SandboxManager:
                 )
             return LocalSubprocessBackend(**kwargs)
         if kind in _DOCKER_KINDS:
-            from alphaapollo.tool_execution.sandbox.docker import DockerBackend
+            from alphacore.execution.sandbox.docker import DockerBackend
 
             image = kwargs.pop("image", None)
             if image is None:
@@ -98,12 +99,13 @@ class SandboxManager:
                 kwargs.setdefault("network_mode", mode)
             return DockerBackend(image=image, tool_id=kind, **kwargs)
         if kind in _PODMAN_KINDS:
+            from alphacore.execution.sandbox.podman import PodmanBackend
+
             from alphaapollo.tool_execution.sandbox.base import (
                 PODMAN_DEFAULT,
                 SandboxProfile,
                 get_profile,
             )
-            from alphaapollo.tool_execution.sandbox.podman import PodmanBackend
 
             profile = kwargs.pop("profile", None)
             if profile is None:

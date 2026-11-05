@@ -28,7 +28,7 @@ from alphahebe.search.compute import (
 from alphahebe.search.prompt.metering import MeteredLLM, MeteredTaskSampler
 from alphahebe.search.prompt.sampling import TaskSample
 
-from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
+from alphaapollo.integrations.hebe.generation_sampling import GenerationMessageLLM
 
 
 class _EchoLLM:

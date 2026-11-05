@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from alphacore.execution.tools.schemas import ToolCallRecord
+
 from alphaapollo.tool_execution import (
     ExecutionContext,
     ToolError,
@@ -13,7 +15,6 @@ from alphaapollo.tool_execution import (
     ToolResponse,
 )
 from alphaapollo.tool_execution.environments import GatewayToolBridge, ToolBridgeResult
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 
 class _ExecutorRuntime:

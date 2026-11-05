@@ -12,18 +12,18 @@ import threading
 from pathlib import Path
 
 import pytest
+from alphacore.generation.base import ToolCall
 
-from alphaapollo.reasoning.agents.model.base import ToolCall
-from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.environment_episode import (
+from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.reasoning.agents.environment_episode import (
     EnvironmentEpisode,
     EnvironmentEpisodeOptions,
 )
-from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
     ENVIRONMENT_SOCKET_NAME,
     EnvironmentSocketToolBridge,
 )
-from alphaapollo.reasoning.runtime.external_agent_runtime import (
+from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
     ExternalEvent,
     ExternalRunOutcome,

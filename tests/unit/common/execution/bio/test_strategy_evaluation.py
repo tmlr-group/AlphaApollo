@@ -7,6 +7,7 @@ from collections import deque
 from typing import Any
 
 import pytest
+from alphacore.artifacts.schemas import ArtifactRef
 
 from alphaapollo.domains.bio.runtime.evolution import RankingStrategy, StateEvolutionRunner
 from alphaapollo.domains.bio.runtime.strategy_evaluation import (
@@ -18,7 +19,6 @@ from alphaapollo.domains.bio.tools import (
     BioScientificToolExecutor,
     StatePrediction,
 )
-from alphaapollo.records.artifacts.schemas import ArtifactRef
 from alphaapollo.tool_execution import ArtifactStore
 
 

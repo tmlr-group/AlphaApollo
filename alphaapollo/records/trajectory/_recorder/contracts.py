@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from alphaapollo.records.artifacts.schemas import ArtifactRef, ProvenanceRef
+from alphacore.artifacts.schemas import ArtifactRef, ProvenanceRef
+
 from alphaapollo.records.trajectory._recorder.sanitize import _bounded_capture_copy
 from alphaapollo.records.trajectory.episode import TrajectoryQuery
 from alphaapollo.records.trajectory.schemas import TrajectoryEvent

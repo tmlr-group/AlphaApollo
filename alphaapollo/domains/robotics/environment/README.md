@@ -4,7 +4,7 @@
 planner-visible text and upright image loading. `_observation_tools.py` keeps
 bounded public observation references and resolves inspection/history requests;
 it has no backend access. Tool schemas live in
-`common/execution/tools/robotics/observations.py`.
+`alphaapollo/domains/robotics/tools/observations.py`.
 
 ## Module responsibilities
 

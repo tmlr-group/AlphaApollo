@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.tool_execution.control import StopRequested
-from alphaapollo.workbench.context import (
+from alphaapollo.task_service.control import TaskControl
+from alphaapollo.task_service.conversation_context import (
     DEFAULTS,
     ContextGuard,
     packet,
@@ -16,12 +16,12 @@ from alphaapollo.workbench.context import (
     snapshot,
     validate_snapshot,
 )
-from alphaapollo.workbench.control import TaskControl
-from alphaapollo.workbench.notes import ProjectNotes
-from alphaapollo.workbench.projection import context_projection
-from alphaapollo.workbench.recovery import digest
-from alphaapollo.workbench.service import RequestError
-from alphaapollo.workbench.storage import atomic_json, read_json
+from alphaapollo.task_service.display_data import context_projection
+from alphaapollo.task_service.project_notes import ProjectNotes
+from alphaapollo.task_service.recovery import digest
+from alphaapollo.task_service.service import RequestError
+from alphaapollo.task_service.storage import atomic_json, read_json
+from alphaapollo.tool_execution.control import StopRequested
 from alphaapollo.workflows import WorkflowInput, run_workflow
 from alphaapollo.workflows.config import parse_run_config
 
@@ -38,7 +38,7 @@ boundary = boundary_fixture
 def test_context_rejects_changed_previously_pinned_ancestor(
     conversation, monkeypatch, branch, pin_kind, mutation
 ):
-    from alphaapollo.workbench.conversations import completed_history
+    from alphaapollo.task_service.conversations import completed_history
 
     store, raw, _ = conversation
     store.mutate("a", "context", {**DEFAULTS, "enabled": True})

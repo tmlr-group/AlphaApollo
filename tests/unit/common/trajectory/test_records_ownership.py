@@ -1,6 +1,4 @@
-"""Cold imports, durable class identity and packaged-resource ownership."""
-
-from __future__ import annotations
+"""Canonical record identity, historical refusal and packaged resources."""
 
 import importlib
 import importlib.resources
@@ -11,96 +9,73 @@ import sys
 
 import pytest
 
-LEAVES = (
-    "episode",
-    "metrics",
-    "recorder",
-    "schemas",
-    "store",
-    "_recorder.contracts",
-    "_recorder.episode",
-    "_recorder.replay",
-    "_recorder.sanitize",
-    "_recorder.sinks",
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "episode",
+        "metrics",
+        "recorder",
+        "schemas",
+        "store",
+        "_recorder.contracts",
+        "_recorder.episode",
+        "_recorder.replay",
+        "_recorder.sanitize",
+        "_recorder.sinks",
+    ],
 )
-
-
-@pytest.mark.parametrize("suffix", LEAVES)
-def test_trajectory_leaf_has_one_implementation(suffix):
-    old = importlib.import_module("alphaapollo.common.trajectory." + suffix)
-    new = importlib.import_module("alphaapollo.records.trajectory." + suffix)
-    assert old is new
+def test_trajectory_leaf_is_owned_by_records(name):
+    module = importlib.import_module("alphaapollo.records.trajectory." + name)
+    assert module.__name__ == "alphaapollo.records.trajectory." + name
+    assert "/records/trajectory/" in module.__file__
 
 
 @pytest.mark.parametrize(
-    ("old", "new"),
+    "module,symbol",
     [
-        ("alphaapollo.workflows.records", "alphaapollo.records.workflow"),
-        ("alphaapollo.workflows.persistence", "alphaapollo.records.persistence"),
-        ("alphaapollo.reasoning._compatibility", "alphaapollo._compatibility"),
+        ("alphaapollo.common.trajectory.schemas", "TrajectoryEvent"),
+        ("alphaapollo.workflows.records", "WorkflowInput"),
+        ("alphaapollo.workflows.persistence", "IncrementalWorkflowRecorder"),
     ],
 )
-def test_other_record_and_compatibility_owners_are_exact_aliases(old, new):
-    assert importlib.import_module(old) is importlib.import_module(new)
+def test_historical_record_class_paths_are_explicitly_retired(module, symbol):
+    with pytest.raises(ModuleNotFoundError):
+        pickle.loads(("c" + module + "\n" + symbol + "\n.").encode())
 
 
-def test_public_trajectory_package_keeps_exports_and_patch_restoration(monkeypatch):
-    old = importlib.import_module("alphaapollo.common.trajectory")
-    new = importlib.import_module("alphaapollo.records.trajectory")
-    assert old.__all__ == new.__all__
-    for name in new.__all__:
-        assert getattr(old, name) is getattr(new, name)
-    original = new.TrajectoryStore
-    sentinel = object()
-    with monkeypatch.context() as patch:
-        patch.setattr(old, "TrajectoryStore", sentinel)
-        assert new.TrajectoryStore is sentinel
-    assert old.TrajectoryStore is new.TrajectoryStore is original
-
-
-@pytest.mark.parametrize("legacy_first", [False, True])
-def test_cold_record_imports_do_not_construct_optional_consumers(legacy_first):
-    code = f"""
+def test_cold_record_imports_do_not_construct_optional_consumers():
+    code = """
 import importlib, importlib.abc, pickle, sys
 class RejectOptional(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in {{'alphadiana', 'alphahebe', 'torch', 'mujoco', 'rdkit'}}:
+        if fullname.split('.')[0] in {'alphadiana', 'alphahebe', 'torch', 'mujoco', 'rdkit'}:
             raise AssertionError('unexpected optional import: ' + fullname)
 sys.meta_path.insert(0, RejectOptional())
-pairs = [
-    ('alphaapollo.common.trajectory.schemas',
-     'alphaapollo.records.trajectory.schemas', 'TrajectoryEvent'),
-    ('alphaapollo.workflows.records', 'alphaapollo.records.workflow', 'WorkflowInput'),
-    ('alphaapollo.workflows.persistence',
-     'alphaapollo.records.persistence', 'IncrementalWorkflowRecorder'),
-]
-for old, new, symbol in pairs:
-    names = (old, new) if {legacy_first!r} else (new, old)
-    left, right = map(importlib.import_module, names)
-    assert left is right
-    assert pickle.loads(('c' + old + '\\n' + symbol + '\\n.').encode()) is getattr(right, symbol)
-    value = getattr(right, symbol)
-    assert value.__module__ == new
+for name, symbol in [
+    ('alphaapollo.records.trajectory.schemas', 'TrajectoryEvent'),
+    ('alphaapollo.records.workflow', 'WorkflowInput'),
+    ('alphaapollo.records.persistence', 'IncrementalWorkflowRecorder'),
+]:
+    value = getattr(importlib.import_module(name), symbol)
+    assert value.__module__ == name
+    assert pickle.loads(pickle.dumps(value)) is value
 """
     result = subprocess.run(
-        [sys.executable, "-I", "-c", code],
-        text=True,
-        capture_output=True,
-        timeout=20,
-        check=False,
+        [sys.executable, "-I", "-c", code], text=True, capture_output=True, timeout=20, check=False
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_both_packaged_schema_locations_keep_exact_historical_json():
+def test_packaged_schema_matches_record_model():
     from alphaapollo.records.trajectory.schemas import TrajectoryEvent
 
-    snapshots = [
-        importlib.resources.files(package).joinpath("json/trajectory_event.json").read_bytes()
-        for package in ("alphaapollo.common.trajectory", "alphaapollo.records.trajectory")
-    ]
-    assert snapshots[0] == snapshots[1]
-    assert json.loads(snapshots[1]) == TrajectoryEvent.model_json_schema()
+    schema = (
+        importlib.resources.files("alphaapollo.records.trajectory")
+        .joinpath("json/trajectory_event.json")
+        .read_bytes()
+    )
+    assert json.loads(schema) == TrajectoryEvent.model_json_schema()
 
 
 def test_workflow_public_contract_keeps_record_identity():

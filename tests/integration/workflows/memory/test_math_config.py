@@ -9,7 +9,7 @@ import pytest
 from alphaapollo.workflows.config import ConfigError, config_digest, parse_run_config
 from alphaapollo.workflows.memory.adapter import build_workflow_memory_adapter
 from alphaapollo.workflows.memory.math import MathMemoryAdapter, math_search_name
-from alphaapollo.workflows.resources import compose_resources, validate_composition_config
+from alphaapollo.workflows.setup.composition import compose_resources, validate_composition_config
 
 
 def _run_config(memory: dict[str, object]) -> dict[str, object]:
@@ -158,9 +158,7 @@ def test_math_composition_requires_circle_packing_before_resource_creation(
         created = True
         raise AssertionError("runtime must not be created for invalid MathMemory config")
 
-    monkeypatch.setattr(
-        "alphaapollo.workflows.setup.resources.runtime._build_runtime", must_not_create
-    )
+    monkeypatch.setattr("alphaapollo.workflows.setup.runtime._build_runtime", must_not_create)
 
     with pytest.raises(ConfigError, match="environment.type='circle_packing'"):
         compose_resources(config)
@@ -284,9 +282,7 @@ def test_math_cross_run_is_rejected_before_resources_or_search_dependencies(
     def must_not_create(*_args: object, **_kwargs: object) -> object:
         pytest.fail("unsupported cross-run memory must fail before resource construction")
 
-    monkeypatch.setattr(
-        "alphaapollo.workflows.setup.resources.runtime._build_runtime", must_not_create
-    )
+    monkeypatch.setattr("alphaapollo.workflows.setup.runtime._build_runtime", must_not_create)
     monkeypatch.setattr(
         "alphaapollo.workflows.memory.math._load_skydiscover_prompt_builder", must_not_create
     )

@@ -17,8 +17,8 @@ from threading import Lock
 from time import monotonic
 from typing import Any
 
-from alphaapollo.domains.robotics.runtime.schemas import RobotAction
-from alphaapollo.records.artifacts.schemas import require_json_value
+from alphacore.artifacts.schemas import require_json_value
+from alphacore.environments.robotics.schemas import RobotAction
 
 
 class ExecutionJournal:

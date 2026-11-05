@@ -1,8 +1,7 @@
-"""Apollo named sandbox profiles and Core mechanism compatibility exports."""
+"""Apollo named sandbox policies over explicit Core mechanism types."""
 
 from dataclasses import dataclass
 
-from alphacore.execution.sandbox import base as _owner
 from alphacore.execution.sandbox.base import BackendFactory as BackendFactory
 from alphacore.execution.sandbox.base import CancellationToken as CancellationToken
 from alphacore.execution.sandbox.base import OutputChunk as OutputChunk
@@ -151,7 +150,3 @@ class SandboxLifecycleManager(_CoreLifecycleManager):
     """Retain Apollo's historical default while Core requires explicit policy."""
 
     default_profile: SandboxProfile = PYTHON_DEFAULT
-
-
-def __getattr__(name):
-    return getattr(_owner, name)

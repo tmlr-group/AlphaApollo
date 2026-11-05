@@ -4,9 +4,10 @@ import ast
 import inspect
 from pathlib import Path
 
-from alphaapollo.common.trajectory import TrajectoryStore
-from alphaapollo.common.trajectory import recorder as environment_trajectory
-from alphaapollo.records.artifacts.schemas import ArtifactRef
+from alphacore.artifacts.schemas import ArtifactRef
+
+from alphaapollo.records.trajectory import TrajectoryStore
+from alphaapollo.records.trajectory import recorder as environment_trajectory
 from alphaapollo.tool_execution import (
     ArtifactStore,
     ExecutionContext,

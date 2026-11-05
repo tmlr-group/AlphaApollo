@@ -16,9 +16,9 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import requests
+from alphacore.text import answer_block
 from omegaconf import OmegaConf
 
-from alphaapollo.reasoning.verification.answers.text import answer_block
 from alphaapollo.tool_execution.environments.base import (
     BaseEnvironment,
     EnvironmentContext,

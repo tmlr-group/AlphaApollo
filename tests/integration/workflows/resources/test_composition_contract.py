@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.workflows import resources
+import alphaapollo.workflows.setup.composition as resources
+import alphaapollo.workflows.setup.lifecycle as lifecycle
+import alphaapollo.workflows.setup.runtime as runtime_resources
+import alphaapollo.workflows.setup.verifier as verifier_resources
 from alphaapollo.workflows.config import ConfigError, ResourceConfig, RunConfig, parse_run_config
-from alphaapollo.workflows.records import Workflow
-from alphaapollo.workflows.setup.resources import lifecycle
-from alphaapollo.workflows.setup.resources import runtime as runtime_resources
-from alphaapollo.workflows.setup.resources import verifier as verifier_resources
+from alphaapollo.workflows.plans import WorkflowPlan as Workflow
 
 
 @pytest.fixture
@@ -68,7 +68,7 @@ def test_public_resources_use_the_canonical_lifecycle_type(config: RunConfig) ->
 
 @pytest.mark.parametrize("name", ["runtime", "verifier", "environment", "lifecycle"])
 def test_shared_resource_modules_do_not_import_the_public_composer(name: str) -> None:
-    module = importlib.import_module(f"alphaapollo.workflows.setup.resources.{name}")
+    module = importlib.import_module(f"alphaapollo.workflows.setup.{name}")
     tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
     imported: set[str] = set()
     for node in ast.walk(tree):
@@ -80,7 +80,7 @@ def test_shared_resource_modules_do_not_import_the_public_composer(name: str) ->
                 base = importlib.util.resolve_name("." * node.level + base, module.__package__)
             imported.add(base)
             imported.update(f"{base}.{alias.name}" for alias in node.names)
-    assert "alphaapollo.workflows.resources" not in imported
+    assert "alphaapollo.workflows.setup.composition" not in imported
 
 
 @pytest.mark.parametrize("invalid_part", ["runtime", "verifier", "cross_resource"])

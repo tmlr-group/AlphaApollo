@@ -3,12 +3,15 @@
 The refactored stack has one dependency direction:
 
 ```text
-alphaapollo.workflows -> alphaapollo.reasoning -> alphaapollo.common
+alphaapollo.task_service -> alphaapollo.workflows -> alphaapollo.reasoning
+alphaapollo.workflows.setup -> domain implementations and tool bindings
+alphaapollo.tool_execution -> alphacore execution mechanisms
 ```
 
 Reasoning owns complete agent trajectories and semantic verification. Workflows
 owns the strict versioned topology, generic batched executor, resource
-composition, prepared-input loading, and result persistence. New workflow modes
+composition and prepared-input loading. Apollo record schemas and persistence
+live in `alphaapollo.records`. New workflow modes
 are presets interpreted by the generic executor; there is no dedicated
 per-preset Workflow engine.
 
@@ -32,14 +35,15 @@ The Generation-facing seam follows PR #189: one request maps to one response,
 contain nested candidates. The canonical path uses the concrete Generation
 records and backend base now present on `main`.
 
-PR #195 supplies the #186 Common registry, gateway, Environment projection, and
-isolated execution contracts. Per-slot batching and the active-mask scheduler
+The original #186/#195 contracts now have explicit owners: reusable execution
+mechanisms in Core, Apollo grants and message bindings in `tool_execution`, and
+trajectory semantics in `records`. Per-slot batching and the active-mask scheduler
 remain Reasoning-owned; Runtime passes provider tool calls through unchanged,
 and the injected Environment owns normalization, execution, and continuation
 messages.
 
-The application composition root resolves `role.tools` through Common's
-canonical `ToolCatalog`, supplies the corresponding OpenAI-compatible schemas to
+The application composition root resolves `role.tools` through the
+canonical Core `ToolCatalog` with Apollo tool grants, supplies the corresponding OpenAI-compatible schemas to
 the Runtime, and grants each Environment only the current task's tools. Unknown
 or internal-only native tools fail before backend allocation. The compatibility
 `<python_code>` ingress is separately opt-in through
@@ -85,7 +89,7 @@ always reconstructed. The Environment half has two explicit modes:
 Trainability is settled by construction, not convention. External responses
 carry no token ids, no logprobs, and no `Provenance`, so
 `GenerationResponse.is_trainable` is `False`, and every `AgentResult.metadata`
-records `policy_source="external_agent"` with `trainable=False`. A Learning-side
+records `policy_source="external_agent"` with `trainable=False`. A Hebe training
 consumer must reject those records on a PPO/GRPO path rather than silently
 mixing external text into an on-policy batch.
 
@@ -175,12 +179,12 @@ python -m alphaapollo.workflows.main \
   --config examples/math/aime/configs/external_codex_smoke.yaml
 
 # Live comparison: the same task through several agents, side by side.
-python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,codex --out runs/smoke
+python -m alphaapollo.reasoning.agents.external.smoke --agents claude_code,codex --out runs/smoke
 
 # Bridged: the agent solves with AlphaApollo's tools instead of its own.
 python -m alphaapollo.workflows.main \
   --config examples/math/aime/configs/external_claude_bridged_smoke.yaml
-python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,codex,pi --bridged
+python -m alphaapollo.reasoning.agents.external.smoke --agents claude_code,codex,pi --bridged
 ```
 
 ## Workflow metadata and resource ownership
@@ -257,7 +261,7 @@ rather than by rejected scratch work.
 `AgentVerifier` only renders configured input, calls its injected
 `AgentRuntime.run_batch()`, and normalizes configured structured output.
 Shared role and Environment prompt resources resolve through
-`alphaapollo.common.prompts`; Workflow roles select them with `prompt_ref`.
+`alphaapollo.prompts`; Workflow roles select them with `prompt_ref`.
 The reference owns both the system and user template: inline role prompts and
 step-level user-template overrides remain a compatibility path but cannot be
 combined with it. `roles.model_default` deliberately resolves to an empty system
@@ -317,15 +321,16 @@ This refactor removes the old top-level `ReasoningWorkflow` protocol, plural
 the preset-specific Workflow class, the solver/session loop, and their duplicate script
 entrypoints. Internal callers must use `Workflow`, `WorkflowExecutor`, or the
 package entrypoint shown below. Evaluation runs through that configured Workflow
-entrypoint, with out-of-loop scoring owned by `alphaapollo.workflows.evaluation`.
+entrypoint, with out-of-loop scoring owned by `alphaapollo.workflows.scoring`.
 
 The top-level `alphaapollo.reasoning` namespace now exports only the canonical
 singular Runtime and Verification contracts. No solver/session or certification
 compatibility aliases remain. This prevents `AgentVerifier`,
 `Verifier`, and Runtime names from silently resolving to a superseded
 implementation.
-Answer extraction and scoring live under `alphaapollo.workflows.evaluation` rather
-than appearing as core Reasoning contracts.
+Online answer extraction belongs to `alphaapollo.domains.math.answers` and
+`alphaapollo.reasoning.verification.answers`. Workflow scoring invokes the
+Diana-owned formal grader through the configured evaluation boundary.
 
 The remaining sibling-owned persistence seam is explicit: replace bare
 trajectory ids and add a partial-run recorder when the durable Workflow
@@ -335,9 +340,9 @@ trace. Provider-omitted or invalid usage is likewise reported as `partial`; an
 explicit provider-reported zero remains a complete zero.
 
 Runtime, Verification, and Workflow records live only in their semantic
-packages. Persistent Common records are likewise owned by component-level
-`schemas.py` modules under artifacts, execution/tools, and trajectory; Learning
-adapter records live with that adapter. There is no centralized schema package.
+packages. Core artifacts and execution tools own their reusable `schemas.py` contracts;
+Apollo trajectory schemas live under `records.trajectory`. Hebe integration
+records live with the integration. There is no centralized schema package.
 
 ## Running the AIME 2026 examples
 

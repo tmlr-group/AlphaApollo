@@ -6,7 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+import alphaapollo.workflows.setup.runtime as runtime
+from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.tool_execution.control import RunControl, StopRequested
 from alphaapollo.tool_execution.environments.base import (
     BaseEnvironment,
@@ -15,10 +17,8 @@ from alphaapollo.tool_execution.environments.base import (
 )
 from alphaapollo.tool_execution.tools.base import ToolSpec
 from alphaapollo.workflows.config import ConfigError, ResourceConfig, parse_run_config
-from alphaapollo.workflows.records import WorkflowInput
-from alphaapollo.workflows.resources import WorkflowEnvironmentBinding, compose_resources
 from alphaapollo.workflows.run import run_workflow
-from alphaapollo.workflows.setup.resources import runtime
+from alphaapollo.workflows.setup.composition import WorkflowEnvironmentBinding, compose_resources
 
 from .test_main import _run_mapping
 
@@ -230,7 +230,7 @@ def test_supplied_environment_cannot_silently_use_external_native_tools(tmp_path
 
 
 def test_granted_tool_result_reaches_next_model_request(tmp_path, monkeypatch):
-    from alphaapollo.reasoning.agents.model.base import GenerationResponse, ToolCall
+    from alphacore.generation.base import GenerationResponse, ToolCall
 
     class ToolEnvironment(Environment):
         def step(self, action):

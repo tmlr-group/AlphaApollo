@@ -9,8 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-
-from alphaapollo.data_preprocess.bio.perturbhd import (
+from alphacore_cli.evaluation.bio_perturbhd import main as perturbhd_main
+from alphadiana.data_preprocess.bio.perturbhd import (
     ANALYSIS_ARCHIVE_DIGEST,
     DATASET_IDS,
     SPLIT_ENVIRONMENT_DIGEST,
@@ -30,12 +30,11 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     load_source_registry,
     unit_id,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.cli import main as perturbhd_main
-from alphaapollo.data_preprocess.bio.perturbhd.source_and_splits import (
+from alphadiana.data_preprocess.bio.perturbhd.source_and_splits import (
     validate_owned_split_reference,
     write_json_atomic,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.split_generation import (
+from alphadiana.data_preprocess.bio.perturbhd.split_generation import (
     _environment_digest,
     _load_restricted_resource,
     _runner_revision,
@@ -52,35 +51,35 @@ def test_owned_runner_publishes_twelve_receipt_bound_official_splits(tmp_path: P
 
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation.load_source_registry",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation.load_source_registry",
             return_value=registry,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation.verify_sources",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation.verify_sources",
             side_effect=(source_report, source_report),
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation._build_reference",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation._build_reference",
             return_value=(reference, _load_reference_report(reference)),
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation._runner_revision",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation._runner_revision",
             return_value=SPLIT_RUNNER_REVISION,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation._environment_digest",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation._environment_digest",
             return_value=SPLIT_ENVIRONMENT_DIGEST,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation._load_gears_resources",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation._load_gears_resources",
             return_value=({}, ()),
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation._verified_source_snapshot",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation._verified_source_snapshot",
             side_effect=_snapshot,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation._generate_dataset_memberships",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation._generate_dataset_memberships",
             return_value={seed: members for seed in (1, 2, 3)},
         ),
     ):
@@ -119,15 +118,15 @@ def test_owned_runner_rejects_modified_runner_bytes(tmp_path: Path) -> None:
 
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation.load_source_registry",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation.load_source_registry",
             return_value=registry,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation.verify_sources",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation.verify_sources",
             return_value=source_report,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation._runner_revision",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation._runner_revision",
             return_value=f"sha256:{'f' * 64}",
         ),
         pytest.raises(RuntimeError, match="runner bytes"),
@@ -145,7 +144,7 @@ def test_owned_runner_revision_matches_packaged_code_bundle() -> None:
 
 
 def test_owned_runner_binds_executed_sdk_bytes(monkeypatch, tmp_path: Path) -> None:
-    from alphaapollo.data_preprocess import io as sdk
+    from alphadiana.data_preprocess import io as sdk
 
     altered = tmp_path / "io.py"
     altered.write_bytes(Path(sdk.__file__).read_bytes() + b"\n# changed SDK\n")
@@ -173,11 +172,11 @@ def test_owned_runner_keeps_unverified_sources_inconclusive(tmp_path: Path) -> N
     )
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation.load_source_registry",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation.load_source_registry",
             return_value=registry,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation.verify_sources",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation.verify_sources",
             return_value=source_report,
         ),
     ):
@@ -247,11 +246,11 @@ def test_owned_runner_rejects_modified_distribution_tree() -> None:
         patch("platform.machine", return_value="x86_64"),
         patch("platform.python_version", return_value="3.10.12"),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation.distribution",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation.distribution",
             side_effect=lambda name: SimpleNamespace(version=versions[name]),
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation._distribution_tree_digest",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation._distribution_tree_digest",
             return_value="0" * 64,
         ),
         pytest.raises(RuntimeError, match="reviewed identity"),
@@ -272,11 +271,11 @@ def test_owned_runner_rejects_shadow_imported_distribution(tmp_path: Path) -> No
     )
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation.distribution",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation.distribution",
             return_value=installed,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.split_generation.importlib.import_module",
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation.importlib.import_module",
             return_value=SimpleNamespace(__file__=str(shadow)),
         ),
         pytest.raises(RuntimeError, match="outside the reviewed environment"),

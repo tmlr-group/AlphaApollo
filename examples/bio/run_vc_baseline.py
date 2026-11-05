@@ -9,11 +9,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from alphaapollo.data_preprocess.bio import (  # noqa: E402
+from alphadiana.data_preprocess.bio import (  # noqa: E402
     DATASET_ID,
     DEFAULT_STATE_MODEL_BINDING,
     GeneDiscoveryInputs,
 )
+
 from examples.bio.vc_baseline import run_vc_baseline  # noqa: E402
 
 

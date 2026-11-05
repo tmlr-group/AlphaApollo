@@ -15,8 +15,8 @@
 """Immutable Workflow plan definitions.
 
 ``WorkflowPlan`` is the in-memory topology used by the executor.  Execution
-records and durable result schemas live in :mod:`alphaapollo.workflows.records`
-and :mod:`alphaapollo.workflows.persistence`; the historical ``Workflow`` name
+records and durable result schemas live in :mod:`alphaapollo.records.workflow`
+and :mod:`alphaapollo.records.persistence`; the historical ``Workflow`` name
 remains re-exported by ``records`` for callers that already use it.
 """
 

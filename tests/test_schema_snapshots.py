@@ -89,21 +89,15 @@ def test_unknown_profile_is_refused_before_loading_provider():
         export.schema_owners(integrations=("unknown",))
 
 
-def test_core_resource_fallback_requires_absent_canonical_directory(monkeypatch, tmp_path):
+def test_missing_or_invalid_canonical_schema_is_reported(monkeypatch, tmp_path):
     owner = export.SCHEMA_OWNERS[0]
     canonical = tmp_path / "canonical" / "json"
-    legacy = tmp_path / "legacy" / "json"
-    legacy.mkdir(parents=True)
-    expected = export.rendered_schemas()[(owner.package, "artifact.json")]
-    (legacy / "artifact.json").write_text(expected)
-    directories = {owner.package: canonical, owner.legacy_resource_package: legacy}
-    monkeypatch.setattr(export, "_package_schema_directory", directories.__getitem__)
+    monkeypatch.setattr(export, "_package_schema_directory", lambda package: canonical)
     monkeypatch.setattr(export, "SCHEMA_OWNERS", (owner,))
-    assert export.schema_resource_directory(owner) == legacy
-    assert export.check_snapshots() == []
-    canonical.mkdir(parents=True)
     assert export.schema_resource_directory(owner) == canonical
+    expected = export.rendered_schemas()[(owner.package, "artifact.json")]
     assert export.check_snapshots() == ["alphacore.artifacts:artifact.json"]
+    canonical.mkdir(parents=True)
     (canonical / "artifact.json").write_text(json.dumps({"invalid": "schema"}))
     assert export.check_snapshots() == ["alphacore.artifacts:artifact.json"]
     (canonical / "artifact.json").write_text(expected)

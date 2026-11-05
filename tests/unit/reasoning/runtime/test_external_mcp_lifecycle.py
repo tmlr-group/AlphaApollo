@@ -13,7 +13,7 @@ from collections.abc import Iterator
 import anyio
 import pytest
 
-MODULE = "alphaapollo.reasoning.runtime.external.bridge.mcp_server"
+MODULE = "alphaapollo.reasoning.agents.external.bridge.mcp_server"
 INITIALIZE = {
     "jsonrpc": "2.0",
     "id": 1,
@@ -112,7 +112,7 @@ def test_stdio_preserves_split_utf8_and_normal_eof(mcp_process) -> None:
 
 @pytest.mark.skipif(os.name != "posix", reason="pipe readiness is a POSIX contract")
 def test_pipe_lines_preserve_split_utf8_and_unterminated_final_line() -> None:
-    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import _pipe_lines
+    from alphaapollo.reasoning.agents.external.bridge.mcp_server import _pipe_lines
 
     read_fd, write_fd = os.pipe()
 

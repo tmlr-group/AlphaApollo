@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from alphaapollo.applications.optimization.config import load_config, with_output_directory
+from alphaapollo.integrations.hebe.config import load_config, with_output_directory
 
 
 def _write_config(tmp_path: Path, **overrides: object) -> Path:
@@ -134,7 +134,7 @@ def test_circle_packing_recipe_is_an_example_not_an_application_resource(
     assert config.search.run_config.dataset.path.name == "search.jsonl"
     assert config.promotion.run_config.dataset.path.name == "promotion.jsonl"
     assert prompt_search["data"]["train"] == "../data/search.jsonl"
-    assert not list(Path("alphaapollo/applications/optimization/configs").glob("*.yaml"))
+    assert not list(Path("alphaapollo/integrations/hebe/configs").glob("*.yaml"))
 
 
 def test_example_config_declares_disjoint_aime_splits() -> None:

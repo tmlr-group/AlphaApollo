@@ -26,13 +26,13 @@ from typing import Any
 
 from alphaapollo.domains.robotics.runtime import RobotActionComponent, RobotActionLayout
 from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
+from alphaapollo.records.values import _thaw_json
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
     _closed_options,
     _nested_resource,
     _non_empty_string,
-    _thaw_json,
 )
 
 

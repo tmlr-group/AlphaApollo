@@ -21,11 +21,11 @@ agent CLI  ──spawn──▶  bridge process  ──▶ ToolBridge ──▶ 
 |---|---|---|
 | 1 | A run grants tools — `runtime.options.tools` or `role.tools`, exactly as for a native runtime — and the composition root turns the grant into an MCP server declaration. A run that needs a *different* server declares it directly under `session.mcp_servers`. | `workflows/main.py`, `external/bridge/mcp_config.py` |
 | 2 | The session renders it into its CLI's dialect and adds the flags that pin the run to it. | `external/agents/{claude_code,codex,pi}.py` |
-| 3 | The CLI spawns the server: `python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server --tools bash`. For pi the client doing the spawning is ours. | `external/bridge/{mcp_server.py,pi_extension.ts}` |
-| 4 | `tools/list` is answered from the canonical `ToolCatalog`. | `common/execution/tools/registry.py` |
-| 5 | A `tools/call` becomes the same function-call action a model would emit. With `environment.type: none` it goes directly to a `ToolBridge`; with a configured Environment it crosses an authenticated per-task loopback socket back to the Runtime process and calls `Environment.step`. The Runtime also projects any Environment-owned continuation images while it still has access to their artifact bytes. | `common/execution/tools/mcp_content.py`, `external/bridge/{mcp_server.py,environment_socket.py}` |
-| 6 | The selected owner applies allowlists, budgets, timeouts, and sandbox policy. Environment-backed runs retain every returned transition field and mark it as a real Environment step. | `common/environment/default/environment.py`, `external_agent_runtime.py` |
-| 7 | The result becomes the canonical structured observation plus MCP `TextContent` / `ImageContent`. | `common/execution/tools/mcp.py` |
+| 3 | The CLI spawns the server: `python -m alphaapollo.reasoning.agents.external.bridge.mcp_server --tools bash`. For pi the client doing the spawning is ours. | `external/bridge/{mcp_server.py,pi_extension.ts}` |
+| 4 | `tools/list` is answered from the canonical `ToolCatalog`. | `alphaapollo/tool_execution/tools/registry.py` |
+| 5 | A `tools/call` becomes the same function-call action a model would emit. With `environment.type: none` it goes directly to a `ToolBridge`; with a configured Environment it crosses an authenticated per-task loopback socket back to the Runtime process and calls `Environment.step`. The Runtime also projects any Environment-owned continuation images while it still has access to their artifact bytes. | `alphacore.execution.tools.mcp_content`, `external/bridge/{mcp_server.py,environment_socket.py}` |
+| 6 | The selected owner applies allowlists, budgets, timeouts, and sandbox policy. Environment-backed runs retain every returned transition field and mark it as a real Environment step. | `alphaapollo/tool_execution/environments/default/_environment.py`, `external_agent_runtime.py` |
+| 7 | The result becomes the canonical structured observation plus MCP `TextContent` / `ImageContent`. | `alphaapollo/tool_execution/tools/mcp.py` |
 | 8 | The agent's stream reports the call, which the runtime projects into `AgentTurn` records as for any tool call. | `external_agent_runtime.py` |
 
 Step 5 is the design. **The bridge adds no tool semantics** — catalog, policy,
@@ -182,8 +182,8 @@ python -m alphaapollo.workflows.main \
   --config examples/math/aime/configs/external_claude_bridged_smoke.yaml
 
 # The same task through each agent, native then bridged.
-python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,codex,pi
-python -m alphaapollo.reasoning.runtime.external.smoke --agents codex_via_pi --bridged
+python -m alphaapollo.reasoning.agents.external.smoke --agents claude_code,codex,pi
+python -m alphaapollo.reasoning.agents.external.smoke --agents codex_via_pi --bridged
 ```
 
 The YAML part that matters:
@@ -325,7 +325,7 @@ would be describing the same server:
 mcp_servers:
   alphaapollo:
     command: python
-    args: [-m, alphaapollo.reasoning.runtime.external.bridge.mcp_server]
+    args: [-m, alphaapollo.reasoning.agents.external.bridge.mcp_server]
   some_vendor:
     url: https://mcp.example.com/v1
     headers:
@@ -343,7 +343,7 @@ unclear. It speaks MCP on stdin/stdout, so it looks silent until a client
 connects.
 
 ```bash
-python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server --help
+python -m alphaapollo.reasoning.agents.external.bridge.mcp_server --help
 ```
 
 `--tools` sets both what is advertised and what is permitted; `--timeout-s`,

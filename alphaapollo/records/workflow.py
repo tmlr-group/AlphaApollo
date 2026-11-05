@@ -42,8 +42,7 @@ from alphaapollo.records.trajectory.metrics import (
     reduce_trajectory_evidence,
     refresh_trajectory_metrics,
 )
-from alphaapollo.workflows.config import _freeze_json_mapping
-from alphaapollo.workflows.plans import WorkflowPlan
+from alphaapollo.records.values import _freeze_json_mapping
 
 if TYPE_CHECKING:
     from alphaapollo.workflows.data import Cell
@@ -55,16 +54,11 @@ __all__ = [
     "RunRecord",
     "load_run_record",
     "ScoredTask",
-    "Workflow",
-    "WorkflowPlan",
     "WorkflowInput",
     "WorkflowResult",
 ]
 
 WorkflowStepOutput = AgentResult | VerificationResult
-
-
-Workflow = WorkflowPlan
 
 
 @dataclass(frozen=True, slots=True)

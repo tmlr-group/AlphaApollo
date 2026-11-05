@@ -9,15 +9,15 @@ from __future__ import annotations
 
 import dataclasses
 
+import alphacore.execution.sandbox.docker as sandbox_manager
 import pytest
 
-from alphaapollo.tool_execution.sandbox import docker as sandbox_manager
 from alphaapollo.tool_execution.sandbox.base import (
     PODMAN_DEFAULT,
     SandboxProfileError,
     get_profile,
 )
-from alphaapollo.tool_execution.sandbox.docker import SandboxManager
+from alphaapollo.tool_execution.sandbox.manager import SandboxManager
 
 
 class _RecordingPodmanBackend:
@@ -43,9 +43,7 @@ class _RecordingPodmanBackend:
 
 @pytest.fixture
 def patched(monkeypatch):
-    monkeypatch.setattr(
-        "alphaapollo.tool_execution.sandbox.podman.PodmanBackend", _RecordingPodmanBackend
-    )
+    monkeypatch.setattr("alphacore.execution.sandbox.podman.PodmanBackend", _RecordingPodmanBackend)
     _RecordingPodmanBackend.last = {}
     return _RecordingPodmanBackend
 

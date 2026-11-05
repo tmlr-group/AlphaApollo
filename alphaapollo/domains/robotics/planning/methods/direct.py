@@ -7,17 +7,18 @@
 
 from __future__ import annotations
 
+from alphacore.environments.robotics.protocol import (
+    require_action_capabilities,
+    vla_action_requirements,
+)
+from alphacore.environments.robotics.schemas import RobotActionRequirements
+from alphacore.generation.vla.base import PublicVLAAdapter
+
 from alphaapollo.domains.robotics.planning.controller import (
     DriverDecision,
     DriverRequest,
 )
-from alphaapollo.domains.robotics.policy.base import PublicVLAAdapter
 from alphaapollo.domains.robotics.runtime import RobotActionCapabilities
-from alphaapollo.domains.robotics.runtime.protocol import (
-    require_action_capabilities,
-    vla_action_requirements,
-)
-from alphaapollo.domains.robotics.runtime.schemas import RobotActionRequirements
 
 __all__ = ["DirectEvaluationMethod"]
 

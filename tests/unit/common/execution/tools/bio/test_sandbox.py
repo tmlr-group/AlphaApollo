@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+from alphacore.execution.tools.schemas import ToolCallRecord
 from pydantic import BaseModel, ConfigDict
 
 from alphaapollo.domains.bio.tools.sandbox import (
@@ -16,7 +17,6 @@ from alphaapollo.domains.bio.tools.sandbox import (
 )
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.tool_execution.sandbox.base import BIO_TOOL_SANDBOX_PROFILE
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 _DIGEST = "a" * 64
 _IMAGE = f"localhost/alphaapollo-bio-vc@sha256:{_DIGEST}"

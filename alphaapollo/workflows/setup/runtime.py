@@ -32,6 +32,7 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     ENVIRONMENT_MODES,
     FINAL_RESPONSE_MODES,
 )
+from alphaapollo.records.values import _freeze_json_mapping, _thaw_json
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
@@ -39,10 +40,8 @@ from alphaapollo.workflows.config import (
     RunConfig,
     WorkflowConfig,
     _closed_options,
-    _freeze_json_mapping,
     _non_empty_string,
     _positive_int,
-    _thaw_json,
 )
 from alphaapollo.workflows.setup import lifecycle as lifecycle_resources
 from alphaapollo.workflows.setup import verifier as verifier_resources

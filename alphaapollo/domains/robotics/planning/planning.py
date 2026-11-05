@@ -18,13 +18,14 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypeAlias
 
+from alphacore.environments.robotics.schemas import RobotAction, RobotTask
+
 from alphaapollo.domains.robotics.planning.controller import EpisodeSpec
 from alphaapollo.domains.robotics.planning.profile import (
     PROFILE_OWNED_OPTION_KEYS,
     RobotEvaluationProfile,
     evaluation_profile_digest,
 )
-from alphaapollo.domains.robotics.runtime.schemas import RobotAction, RobotTask
 from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
 
 __all__ = [

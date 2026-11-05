@@ -5,9 +5,10 @@ from dataclasses import replace
 import pytest
 from alphacore.execution.workspace import WorkspaceSnapshotter
 
-from alphaapollo.domains.software import repair_workspace, workspace_identity
-from alphaapollo.reasoning.runtime import external
+from alphaapollo.domains.software import workspace_identity
+from alphaapollo.reasoning.agents import external
 from alphaapollo.workflows.config import ResourceConfig
+from alphaapollo.workflows.setup.domains.software import repair_workspace
 from tests.integration.workflows.test_workspace_binding import Session, config
 
 

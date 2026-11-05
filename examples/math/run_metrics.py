@@ -8,9 +8,9 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
-from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.reasoning.agents import AgentResult
+from alphaapollo.records.workflow import WorkflowResult
 from alphaapollo.workflows.config import WorkflowConfig
-from alphaapollo.workflows.records import WorkflowResult
 
 
 def unique_run_id() -> str:

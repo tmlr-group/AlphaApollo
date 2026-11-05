@@ -17,7 +17,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from alphaapollo.tool_execution.process_group import signal_process_group
+from alphacore.execution.process_group import signal_process_group
+
 from alphaapollo.workflows.config import compose_config_mapping, config_digest, parse_run_config
 from alphaapollo.workflows.local import validate_local_workflow
 from alphaapollo.workflows.setup.composition import validate_composition_config
@@ -536,7 +537,7 @@ class TaskService:
                             sys.executable,
                             "-I",
                             "-m",
-                            "alphaapollo.workbench.worker",
+                            "alphaapollo.task_service.worker",
                             str(folder),
                             str(os.getpid()),
                             str(lease.fileno()),

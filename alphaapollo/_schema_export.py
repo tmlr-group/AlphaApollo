@@ -20,14 +20,11 @@ from alphaapollo.records.trajectory.schemas import SCHEMA_MODELS as TRAJECTORY_M
 class SchemaOwner:
     package: str
     models: dict[str, type[BaseModel]]
-    legacy_resource_package: str | None = None
 
 
-# Historical Core wheels predate their canonical packaged schema resources.
-# Retain only these two named compatibility locations during provider rollout.
 SCHEMA_OWNERS = (
-    SchemaOwner("alphacore.artifacts", ARTIFACT_MODELS, "alphaapollo.records.artifacts"),
-    SchemaOwner("alphacore.execution.tools", TOOL_MODELS, "alphaapollo.tool_execution.tools"),
+    SchemaOwner("alphacore.artifacts", ARTIFACT_MODELS),
+    SchemaOwner("alphacore.execution.tools", TOOL_MODELS),
     SchemaOwner("alphaapollo.records.trajectory", TRAJECTORY_MODELS),
 )
 _OPTIONAL_EXTRAS = {"diana": "evaluation", "hebe": "learning"}
@@ -61,16 +58,8 @@ def _package_schema_directory(package: str) -> Path:
 
 
 def schema_resource_directory(owner: SchemaOwner) -> Path:
-    """Prefer canonical resources; only an absent directory permits old Core."""
-    directory = _package_schema_directory(owner.package)
-    if not directory.exists() and owner.legacy_resource_package is not None:
-        return _package_schema_directory(owner.legacy_resource_package)
-    return directory
-
-
-def _snapshot_dir(owner: SchemaOwner) -> Path:
-    """Retain the old private helper for callers during staged migration."""
-    return schema_resource_directory(owner)
+    """Resolve schema resources exclusively from their canonical owner."""
+    return _package_schema_directory(owner.package)
 
 
 def rendered_schemas(*, integrations: Sequence[str] = ()) -> dict[tuple[str, str], str]:

@@ -19,17 +19,18 @@ from experiment_config import (
 def load_assets(recipe, runtime_path, *, check_database=True):
     import anndata as ad
     import numpy as np
-
-    from alphaapollo.data_preprocess.bio.perturbhd.contracts import (
+    from alphadiana.data_preprocess.bio.perturbhd.contracts import (
         PerturbHDSplitManifest,
         PerturbHDTaskBinding,
         load_contract,
     )
-    from alphaapollo.data_preprocess.bio.perturbhd.dataloader import (
+    from alphadiana.data_preprocess.bio.perturbhd.dataloader import (
         PerturbHDDatasetConfig,
         load_perturbhd_tasks,
     )
-    from alphaapollo.data_preprocess.bio.perturbhd.evaluator import build_final_evaluator
+    from alphadiana.data_preprocess.bio.perturbhd.evaluator import build_final_evaluator
+    from alphadiana.scorer.bio import load_packaged_bio_grading_config
+
     from alphaapollo.domains.bio.runtime.state_eligibility import (
         assess_state_eligibility,
         load_reviewed_state_models,
@@ -39,7 +40,6 @@ def load_assets(recipe, runtime_path, *, check_database=True):
         DatabaseRetrieveInput,
         DatabaseRetriever,
     )
-    from alphaapollo.integrations.diana.grading.bio import load_packaged_bio_grading_config
     from examples.bio.tool_config import AnalysisToolConfig
 
     runtime_path = Path(runtime_path).resolve()

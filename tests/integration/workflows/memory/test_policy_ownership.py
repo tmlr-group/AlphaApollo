@@ -9,22 +9,20 @@ import pytest
 
 
 @pytest.mark.parametrize(
-    "legacy,canonical",
-    [
-        ("alphaapollo.evolving.memory_profile", "alphaapollo.workflows.memory.profiles"),
-        ("alphaapollo.evolving.memory.scratchpad", "alphaapollo.workflows.memory.scratchpad"),
-        ("alphaapollo.evolving.memory.tool_adapters", "alphaapollo.workflows.memory.tool_adapters"),
-    ],
+    "module",
+    ["profiles", "scratchpad", "tool_adapters"],
 )
-def test_legacy_policy_module_is_canonical(legacy, canonical):
-    assert importlib.import_module(legacy) is importlib.import_module(canonical)
+def test_workflow_memory_policy_has_one_canonical_module(module):
+    owner = importlib.import_module("alphaapollo.workflows.memory." + module)
+    assert owner.__name__ == "alphaapollo.workflows.memory." + module
 
 
-def test_historical_profile_class_record_resolves_to_canonical_owner():
+def test_historical_python_profile_requires_the_preserved_old_environment():
     from alphaapollo.workflows.memory.profiles import MEMORY_FULL, MemoryProfile
 
-    # Protocol-0 GLOBAL records contain the historic module and class name.
-    assert pickle.loads(b"calphaapollo.evolving.memory_profile\nMemoryProfile\n.") is MemoryProfile
+    # Removed Python module names are not silently rebound to new runtime identities.
+    with pytest.raises(ModuleNotFoundError, match="alphaapollo.evolving"):
+        pickle.loads(b"calphaapollo.evolving.memory_profile\nMemoryProfile\n.")
     restored = pickle.loads(pickle.dumps(MEMORY_FULL))
     assert restored == MEMORY_FULL
     assert type(restored) is MemoryProfile
@@ -44,8 +42,6 @@ from alphaapollo.workflows.memory.profiles import NAMED_PROFILES
 from alphaapollo.workflows.memory.scratchpad import update_scratchpad
 assert NAMED_PROFILES['full'].tier_names == ('semantic', 'lexical')
 assert update_scratchpad('', op='append', content='own note') == 'own note'
-import alphaapollo.evolving.memory_profile as old
-assert old.NAMED_PROFILES is NAMED_PROFILES
 """
     result = subprocess.run(
         [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=20

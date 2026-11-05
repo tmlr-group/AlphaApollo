@@ -16,11 +16,13 @@ import yaml
 torch = pytest.importorskip("torch")
 DataProto = pytest.importorskip("verl").DataProto
 
-collector_module = import_module("alphaapollo.learning.on_policy.rollout.collector")
-episode_module = import_module("alphaapollo.learning.on_policy.reward_manager.episode")
-penalty_module = import_module("alphaapollo.learning.on_policy.reward_manager.penalty")
-provenance_module = import_module("alphaapollo.learning.on_policy.rollout.provenance")
-observability_module = import_module("alphaapollo.learning.on_policy.rollout.observability")
+collector_module = import_module("alphahebe.integrations.apollo.on_policy.rollout.collector")
+episode_module = import_module("alphahebe.integrations.apollo.on_policy.reward_manager.episode")
+penalty_module = import_module("alphahebe.integrations.apollo.on_policy.reward_manager.penalty")
+provenance_module = import_module("alphahebe.integrations.apollo.on_policy.rollout.provenance")
+observability_module = import_module(
+    "alphahebe.integrations.apollo.on_policy.rollout.observability"
+)
 
 TrajectoryCollector = collector_module.TrajectoryCollector
 EpisodeRewardManager = episode_module.EpisodeRewardManager
@@ -174,7 +176,7 @@ def test_sokoban_config_resolves_against_pinned_verl() -> None:
         [
             sys.executable,
             "-m",
-            "alphaapollo.learning.on_policy.main_on_policy",
+            "alphacore_cli.native_training",
             "--cfg",
             "job",
         ],
@@ -220,7 +222,7 @@ def test_environment_training_recipe_resolves_against_pinned_verl(
         [
             sys.executable,
             "-m",
-            "alphaapollo.learning.on_policy.main_on_policy",
+            "alphacore_cli.native_training",
             "--config-dir",
             str(repository / "examples" / task / "configs"),
             "--config-name",

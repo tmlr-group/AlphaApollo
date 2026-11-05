@@ -7,8 +7,7 @@ from collections.abc import Sequence
 from types import SimpleNamespace
 
 import pytest
-
-from alphaapollo.evolving.memory import (
+from alphacore.memory import (
     MemoryBackendRegistry,
     MemoryEntry,
     MemoryKind,
@@ -19,13 +18,14 @@ from alphaapollo.evolving.memory import (
     WorkingMemory,
     canonical_entry_id,
 )
-from alphaapollo.evolving.memory.scratchpad import SCRATCHPAD_FILE_CAP
-from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask, AgentTurn
+
+from alphaapollo.reasoning.agents import AgentResult, AgentRuntime, AgentTask, AgentTurn
 from alphaapollo.reasoning.verification import (
     VerificationRequest,
     VerificationResult,
     Verifier,
 )
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.tool_execution.environments.base import EnvironmentTransition
 from alphaapollo.workflows.config import ConfigError, MemoryConfig, parse_workflow_config
 from alphaapollo.workflows.executor import WorkflowExecutor
@@ -39,7 +39,8 @@ from alphaapollo.workflows.memory.adapter import (
     build_workflow_memory_adapter,
 )
 from alphaapollo.workflows.memory.robotics import RoboticsMemoryAdapter
-from alphaapollo.workflows.records import Workflow, WorkflowInput
+from alphaapollo.workflows.memory.scratchpad import SCRATCHPAD_FILE_CAP
+from alphaapollo.workflows.plans import WorkflowPlan as Workflow
 
 
 class RecordingRuntime(AgentRuntime):

@@ -8,9 +8,9 @@ import subprocess
 import sys
 
 import pytest
+from alphadiana.data_preprocess.math import prepare as math_data
+from alphadiana.data_preprocess.math.task import MathTask
 
-from alphaapollo.data_preprocess.math import prepare as math_data
-from alphaapollo.data_preprocess.math.task import MathTask
 from alphaapollo.workflows import prepare_math
 
 
@@ -20,7 +20,7 @@ def test_old_recipe_entry_point_explains_migration_without_creating_output(tmp_p
         [
             sys.executable,
             "-m",
-            "alphaapollo.data_preprocess.math.prepare",
+            "alphadiana.data_preprocess.math.prepare",
             "--config",
             str(tmp_path / "absent.yaml"),
             "--output",
@@ -41,8 +41,8 @@ def test_old_recipe_entry_point_explains_migration_without_creating_output(tmp_p
 def test_math_data_and_verifiers_import_without_loading_workflows():
     code = """
 import sys
-from alphaapollo.data_preprocess.math import prepare, ale_bench, algotune
-from alphaapollo.data_preprocess.math.horizon_math import problem
+from alphadiana.data_preprocess.math import prepare, ale_bench, algotune
+from alphadiana.data_preprocess.math.horizon_math import problem
 from alphaapollo.domains.math.verification import native
 assert not any(name == 'alphaapollo.workflows' or name.startswith('alphaapollo.workflows.')
                for name in sys.modules)

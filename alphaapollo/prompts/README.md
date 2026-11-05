@@ -1,6 +1,6 @@
 # AlphaApollo prompts
 
-`alphaapollo.common.prompts` is the canonical source for model-facing prompts
+`alphaapollo.prompts` is the canonical source for model-facing prompts
 shared by Learning, Reasoning, Workflow composition, and dataset export.
 
 ## Ownership
@@ -26,7 +26,7 @@ Resource paths define their stable references: for example,
 repeated inside YAML files.
 
 ```python
-from alphaapollo.common.prompts import resolve_prompt
+from alphaapollo.prompts import resolve_prompt
 
 prompt = resolve_prompt("environments.search")
 initial = prompt.render_user(task_description="What is AlphaApollo?")
@@ -47,7 +47,7 @@ An empty `system` means no system message. `roles.model_default` therefore sends
 only its rendered user message. This makes no promise that a provider or model
 will add a semantic default system instruction.
 
-Only resources packaged below `alphaapollo.common.prompts.resources` can be
+Only resources packaged below `alphaapollo.prompts.resources` can be
 resolved by `prompt_ref`. Project-defined prompt text remains supported through
 the inline fields offered by each consumer; arbitrary filesystem paths and
 plugin search paths are intentionally outside the current resolver contract.
@@ -96,7 +96,7 @@ Tool schemas are execution contracts, not duplicated prompt text. Grant tools
 by ID and resolve their schemas from the canonical catalog:
 
 ```python
-from alphaapollo.common.execution.tools import ToolCatalog
+from alphaapollo.tool_execution.tools import ToolCatalog
 
 schema = ToolCatalog().get("bash").to_openai_tool()
 ```

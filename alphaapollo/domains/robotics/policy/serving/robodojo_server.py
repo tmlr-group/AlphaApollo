@@ -8,9 +8,10 @@ import hashlib
 import json
 from pathlib import Path
 
+from alphadiana.data_preprocess.robotics.protocols.robodojo_panel import file_record
+
 from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import ROBODOJO_POLICY_CONFIG
 from alphaapollo.domains.robotics.runtime.backends import harness
-from alphaapollo.domains.robotics.runtime.backends.robodojo.runtime import file_record
 
 
 def checkpoint_identity(path):

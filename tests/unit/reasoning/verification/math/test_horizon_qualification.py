@@ -8,9 +8,8 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
-
-from alphaapollo.data_preprocess.math.horizon_math import qualification as qualification_module
-from alphaapollo.data_preprocess.math.horizon_math.qualification import (
+from alphadiana.data_preprocess.math.horizon_math import qualification as qualification_module
+from alphadiana.data_preprocess.math.horizon_math.qualification import (
     CATALOG_SHA256,
     COMMON_DEPENDENCIES,
     QUALIFICATION_PATH,

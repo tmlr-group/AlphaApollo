@@ -5,8 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-
-from alphaapollo.data_preprocess import (
+from alphadiana.data_preprocess import (
     MANIFEST_SCHEMA_VERSION,
     ROW_SCHEMA_VERSION,
     ExistingPolicy,
@@ -21,14 +20,14 @@ from alphaapollo.data_preprocess import (
     read_records,
     task_uid,
 )
-from alphaapollo.data_preprocess.core import (
+from alphadiana.data_preprocess.core import (
     BuildRequest,
     NormalizeContext,
     PreparedExample,
     prepare_dataset,
 )
-from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
-from alphaapollo.data_preprocess.prepare_custom_data import prepare as prepare_custom_data
+from alphadiana.data_preprocess.prepare_aime import prepare as prepare_aime
+from alphadiana.data_preprocess.prepare_custom_data import prepare as prepare_custom_data
 
 
 def test_commit_directory_treats_backup_cleanup_as_post_commit(tmp_path: Path) -> None:
@@ -366,7 +365,7 @@ def test_a_hub_source_records_the_commit_it_read(
     finished build still names exactly what it read.
     """
 
-    import alphaapollo.data_preprocess.prepare_aime as module
+    import alphadiana.data_preprocess.prepare_aime as module
 
     resolved = "0" * 40
     monkeypatch.setattr(module, "resolve_hub_revision", lambda _source: resolved)
@@ -512,7 +511,7 @@ def test_the_dataset_identity_must_be_stated(tmp_path: Path) -> None:
 
 
 def test_the_cli_refuses_to_guess_the_dataset() -> None:
-    from alphaapollo.data_preprocess.prepare_aime import main
+    from alphadiana.data_preprocess.prepare_aime import main
 
     with pytest.raises(SystemExit) as exit_info:
         main([])
@@ -542,7 +541,7 @@ def test_custom_data_also_requires_the_dataset_identity(tmp_path: Path) -> None:
 def test_the_custom_data_cli_refuses_to_guess_the_dataset(tmp_path: Path) -> None:
     """The refusal lands in argument parsing, before any source is read."""
 
-    from alphaapollo.data_preprocess.prepare_custom_data import main
+    from alphadiana.data_preprocess.prepare_custom_data import main
 
     source = _write_jsonl(tmp_path / "custom.jsonl", [{"q": "Q", "a": "A"}])
     argv = [

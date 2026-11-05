@@ -16,9 +16,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from alphacore.generation.base import GenerationError, with_backend_metadata
 from alphacore.hashing import file_sha256 as file_sha256
-
-from alphaapollo.reasoning.agents.model.base import GenerationError, with_backend_metadata
 
 LIMIT_CEILINGS = {
     "concurrency": 4,

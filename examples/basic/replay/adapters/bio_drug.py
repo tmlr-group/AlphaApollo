@@ -7,7 +7,7 @@ import math
 from collections.abc import Mapping
 from pathlib import Path
 
-from alphaapollo.domains.bio.tools.chemistry import validate_structure_svg
+from alphaapollo.domains.bio.chemistry import validate_structure_svg
 
 KIND = "state_drug_perturbation_gpu_smoke"
 

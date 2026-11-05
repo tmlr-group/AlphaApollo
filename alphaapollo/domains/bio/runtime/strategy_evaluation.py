@@ -8,9 +8,10 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
+from alphacore.artifacts.schemas import ProvenanceRef
+
 from alphaapollo.domains.bio.runtime.evolution import RankingStrategy, RevisionEvaluation
 from alphaapollo.domains.bio.tools import BioScientificToolExecutor
-from alphaapollo.records.artifacts.schemas import ProvenanceRef
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 
 _RANKING_TYPE = "application/vnd.alphaapollo.bio+json"

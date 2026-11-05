@@ -42,14 +42,14 @@ The optional [local Alpha workbench](docs/guides/environments/alpha-workbench.md
 the `web` extra with the approved provider constraints. It installs the
 independent `alphacore-gui` application and packaged browser assets. End users need no Node build. Frontend development
 dependencies and their lockfile now live in `AlphaCore/apps/gui/frontend`;
-the [compatibility guide](frontend/README.md) preserves existing Mac driver calls.
-The canonical launcher is `alpha-workbench`; `python -m alphaapollo.workbench`
+use the Core GUI developer instructions for frontend builds.
+The canonical launcher is `alpha-workbench`; `python -m alphacore_gui`
 forwards the same arguments. Dataset and optimization extras install the
 independent Diana and Hebe providers. Provision the approved private wheel set
 before installing these extras, as shown below.
-Base inference imports do not require the command or browser applications. Historical
-CLI entry points forward to `alphacore-cli`, installed by `.[cli]` or the development
-extras; commands do not start or require the workbench service.
+Base inference imports do not require the command or browser applications.
+Use the separately installed `alphacore-cli` commands provided by `.[cli]` or the
+development extras; retired Apollo CLI module paths are no longer available.
 
 The CPU CI job targets Python **3.10 and 3.13**. Use a fresh environment
 for each version, create the five-provider constraints using the
@@ -89,7 +89,7 @@ record those gaps; a passing CPU suite does not certify those integrations.
 Unqualified `python -m pytest -q` still selects every test and requires all of
 the corresponding optional dependencies.
 
-`installation.sh` currently verifies with unqualified `pytest -q`; its default
+`install/setup.sh` currently verifies with unqualified `pytest -q`; its default
 `dev` extra does not satisfy that whole-suite command. For CPU development use
 the explicit setup above, or pass `--alpha-wheelhouse "$ALPHA_WHEELHOUSE"`
 from the verified fetch output, keeping `PIP_CONSTRAINT` exported,

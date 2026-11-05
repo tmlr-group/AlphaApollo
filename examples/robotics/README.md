@@ -188,7 +188,7 @@ build, verification and execution commands.
 Prepare one integrity-checked suite build first. The default Parquet build is:
 
 ```bash
-python -m alphaapollo.data_preprocess.robotics.prepare_libero \
+python -m alphadiana.data_preprocess.robotics.prepare_libero \
   --suite libero_spatial \
   --output-root /absolute/path/to/prepared-data
 ```
@@ -197,7 +197,7 @@ The normal AlphaApollo data environment includes `pyarrow`. For a preparation
 environment without it, choose a JSONL build instead:
 
 ```bash
-python -m alphaapollo.data_preprocess.robotics.prepare_libero \
+python -m alphadiana.data_preprocess.robotics.prepare_libero \
   --suite libero_spatial \
   --format jsonl \
   --output-root /absolute/path/to/prepared-data
@@ -746,7 +746,7 @@ Which key holds that endpoint depends on the route. A robotics evaluation reads
 ### `alphaapollo-sam3` — real `facebook/sam3` service
 
 The installed service in
-`alphaapollo.common.execution.tools.robotics.serving.sam3` serves the same
+`alphaapollo.domains.robotics.tools.serving.sam3` serves the same
 contract through `transformers`. It requires the heavier extra, a model path,
 and access to the run's artifact store.
 
@@ -761,7 +761,7 @@ alphaapollo-sam3 \
 ```
 
 The module command
-`python -m alphaapollo.common.execution.tools.robotics.serving.sam3` and the
+`python -m alphaapollo.domains.robotics.tools.serving.sam3` and the
 original `python examples/robotics/services/sam3_hf_server.py` command accept
 the same arguments. The example is a thin compatibility entry point; the
 protocol-only `sam3_server.py` fixture remains in examples. Neither service is
@@ -826,7 +826,7 @@ The LIBERO backend drives the pinned official simulator inside the harness
 image through the shared OpenPI harness adapter from the
 prepared task payload (`benchmark`, `environment_version`, `source_revision`,
 and the suite/BDDL task spec produced by
-`alphaapollo.data_preprocess.robotics.prepare_libero`); no environment service
+`alphadiana.data_preprocess.robotics.prepare_libero`); no environment service
 or RPC transport is involved. The host-side preparation reads the packaged
 catalog; image verification validates the simulator checkout and import origin.
 
@@ -834,7 +834,7 @@ Formal runs do not fall back to a separately pip-installed LIBERO. If a prepared
 row predates the `source_revision` field, rebuild it from the packaged catalog:
 
 ```bash
-python -m alphaapollo.data_preprocess.robotics.prepare_libero \
+python -m alphadiana.data_preprocess.robotics.prepare_libero \
   --suite libero_spatial \
   --output-root ./data
 ```

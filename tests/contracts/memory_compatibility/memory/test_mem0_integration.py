@@ -6,6 +6,11 @@ import json
 import os
 
 import pytest
+from alphacore.memory import (
+    DEFAULT_MEMORY_BACKENDS,
+    MemoryMode,
+    MemoryScope,
+)
 
 from alphaapollo.domains.bio.runtime.evolution import (
     AggregateObservation,
@@ -14,11 +19,6 @@ from alphaapollo.domains.bio.runtime.evolution import (
     ProposalContext,
     RankingStrategy,
     RevisionEvaluation,
-)
-from alphaapollo.evolving.memory import (
-    DEFAULT_MEMORY_BACKENDS,
-    MemoryMode,
-    MemoryScope,
 )
 from alphaapollo.workflows.memory.bio import BioMemoryConfig, BioMemorySession
 

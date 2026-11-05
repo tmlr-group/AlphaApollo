@@ -2,9 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import alphadiana.scorer.math.symbolic as symbolic
 import pytest
-
-from alphaapollo.integrations.diana.grading.math import symbolic
 
 pytest.importorskip("sympy")
 

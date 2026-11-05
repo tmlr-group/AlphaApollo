@@ -6,14 +6,14 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
+import alphadiana.data_preprocess.robotics.protocols.robodojo_memory as memory_panel
 import pytest
-
-from alphaapollo.domains.robotics.policy.serving.robodojo import RoboDojoPolicy
-from alphaapollo.domains.robotics.runtime.backends.robodojo import memory_panel
-from alphaapollo.domains.robotics.runtime.backends.robodojo.contracts import (
+from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import (
     ROBODOJO_REVISION,
     validate_robodojo_task,
 )
+
+from alphaapollo.domains.robotics.policy.serving.robodojo import RoboDojoPolicy
 
 
 def task_for(case):

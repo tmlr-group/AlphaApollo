@@ -10,15 +10,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+import alphacore.execution.tools.web._http as _http
 import pytest
 
-from alphaapollo.common.trajectory import TrajectoryQuery, TrajectoryStore
-from alphaapollo.common.trajectory.recorder import (
+from alphaapollo.records.trajectory import TrajectoryQuery, TrajectoryStore
+from alphaapollo.records.trajectory.recorder import (
     EnvironmentCaptureKind,
     EnvironmentTrajectoryReader,
     TrajectoryEnvironmentEventSink,
 )
-from alphaapollo.common.trajectory.schemas import TrajectoryEventType
+from alphaapollo.records.trajectory.schemas import TrajectoryEventType
 from alphaapollo.tool_execution.environments.default import (
     DefaultEnvironment,
     ExecutorToolBridge,
@@ -26,12 +27,7 @@ from alphaapollo.tool_execution.environments.default import (
 )
 from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolError, ToolRequest
 from alphaapollo.tool_execution.tools.registry import ToolCatalog
-from alphaapollo.tool_execution.tools.web import (
-    WEB_TOOL_SPECS,
-    WebToolExecutor,
-    _http,
-    web_environment,
-)
+from alphaapollo.tool_execution.tools.web import WEB_TOOL_SPECS, WebToolExecutor, web_environment
 from alphaapollo.tool_execution.tools.web.web_search import search_results
 from alphaapollo.tool_execution.workspace import ArtifactStore
 

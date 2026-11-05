@@ -33,6 +33,8 @@ from threading import Lock
 from typing import Any
 from uuid import uuid4
 
+from alphacore.execution.tools.schemas import ToolCallRecord
+
 from alphaapollo.domains.robotics.environment._observation_tools import ObservationTools
 from alphaapollo.domains.robotics.environment._recording import (
     RobotEventRecorder,
@@ -84,7 +86,6 @@ from alphaapollo.tool_execution.environments.base import (
 from alphaapollo.tool_execution.environments.default.bridge import ToolBridge, ToolBridgeResult
 from alphaapollo.tool_execution.environments.default.projection import FEEDBACK_MODES, FeedbackMode
 from alphaapollo.tool_execution.tools import ToolCatalog
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 __all__ = ["RobotEnvironment"]
 
@@ -385,10 +386,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             if reset.status.done:
                 raise RuntimeError("robot episode reset returned an already-terminal status")
             if self._body_control:
+                from alphacore.environments.robotics.protocol import require_action_capabilities
+
                 from alphaapollo.domains.robotics.runtime import read_robot_action_capabilities
-                from alphaapollo.domains.robotics.runtime.protocol import (
-                    require_action_capabilities,
-                )
                 from alphaapollo.domains.robotics.tools.control_body import (
                     CONTROL_BODY_ACTION_REQUIREMENTS,
                 )

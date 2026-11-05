@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from alphaapollo.reasoning._immutable import FrozenDict, _thaw_json
-from alphaapollo.reasoning.runtime import AgentResult, AgentTask
+from alphaapollo.reasoning.agents import AgentResult, AgentTask
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
     AgentVerifierConfig,

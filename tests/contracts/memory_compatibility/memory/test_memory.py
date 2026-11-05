@@ -5,9 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
-
-from alphaapollo.evolving.memory import (
+from alphacore.memory import (
     Mem0MemoryAdapter,
     Mem0MemoryError,
     MemoryEntry,
@@ -18,6 +16,7 @@ from alphaapollo.evolving.memory import (
     WorkingMemory,
     canonical_entry_id,
 )
+from pydantic import ValidationError
 
 
 def _entry(

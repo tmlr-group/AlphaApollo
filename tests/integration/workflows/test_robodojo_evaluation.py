@@ -15,19 +15,19 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from alphadiana.data_preprocess import OutputFormat, read_records
+from alphadiana.data_preprocess.robotics import prepare_robodojo
+from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import (
+    GENERALIZATION_TASKS,
+    ROBODOJO_REVISION,
+    TASK_HORIZONS,
+)
 
-from alphaapollo.data_preprocess import OutputFormat, read_records
-from alphaapollo.data_preprocess.robotics import prepare_robodojo
 from alphaapollo.domains.robotics.planning.evaluator import FatalRoboticsEvaluationError
 from alphaapollo.domains.robotics.policy.serving import robodojo as serving
 from alphaapollo.domains.robotics.runtime import services
 from alphaapollo.domains.robotics.runtime.backends.harness import REVISION
 from alphaapollo.domains.robotics.runtime.backends.robodojo import session as robodojo
-from alphaapollo.domains.robotics.runtime.backends.robodojo_protocol import (
-    GENERALIZATION_TASKS,
-    ROBODOJO_REVISION,
-    TASK_HORIZONS,
-)
 from alphaapollo.workflows.config import ConfigError, compose_config_mapping
 from alphaapollo.workflows.data import load_prepared_inputs
 from alphaapollo.workflows.robotics import build_robotics_episode_plan, run_robotics_evaluation
@@ -694,7 +694,7 @@ def test_slow_worker_startup_preserves_the_rpc_budget(prepared, peers, monkeypat
 
 
 def test_agent_composition_reuses_resolved_runtime_and_publishes_both_arms(prepared, monkeypatch):
-    from alphaapollo.workflows.setup.resources import runtime as runtime_resources
+    import alphaapollo.workflows.setup.runtime as runtime_resources
     from alphaapollo.workflows.setup.robotics import methods
     from alphaapollo.workflows.setup.robotics.resources import compose_robotics_evaluation_resources
 
@@ -742,9 +742,9 @@ def test_agent_composition_reuses_resolved_runtime_and_publishes_both_arms(prepa
 
 
 def test_operator_hybrid_recipe_uses_independent_config_and_shared_episode(prepared, monkeypatch):
+    import alphaapollo.workflows.setup.runtime as runtime
     from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import ACTION_LAYOUT
     from alphaapollo.workflows.robotics import compose_robotics_evaluation_resources
-    from alphaapollo.workflows.setup.resources import runtime
     from alphaapollo.workflows.setup.robotics import providers
     from alphaapollo.workflows.setup.robotics.config import RoboticsRunConfig
 

@@ -6,8 +6,8 @@ import hashlib
 import json
 
 import pytest
+from alphadiana.data_preprocess.bio import build_evidence_snapshot as builder
 
-from alphaapollo.data_preprocess.bio import build_evidence_snapshot as builder
 from alphaapollo.domains.bio.tools.retrieval import (
     EvidenceRetriever,
     EvidenceSnapshot,
@@ -116,8 +116,8 @@ def test_legacy_empty_payload_is_still_rejected():
 
 
 def test_preparation_exports_retain_both_snapshot_and_perturbhd_contracts():
-    from alphaapollo.data_preprocess import bio
-    from alphaapollo.data_preprocess.bio import perturbhd
+    from alphadiana.data_preprocess import bio
+    from alphadiana.data_preprocess.bio import perturbhd
 
     assert bio.build_snapshot is builder.build_snapshot
     assert bio.PerturbHDTaskContract is perturbhd.PerturbHDTaskContract

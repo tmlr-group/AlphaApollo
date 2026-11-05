@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.workflows.config import ConfigError, ResourceConfig, RunConfig, load_run_config
-from alphaapollo.workflows.resources import compose_resources, validate_composition_config
-from alphaapollo.workflows.setup.resources.runtime import (
+from alphaapollo.workflows.setup.composition import compose_resources, validate_composition_config
+from alphaapollo.workflows.setup.runtime import (
     _external_session_options,
     _validate_runtime_resource,
 )
@@ -117,9 +117,7 @@ def test_final_response_rejects_non_math_composition_before_resources(
     def must_not_build(*args: object, **kwargs: object) -> None:
         raise AssertionError("invalid composition must not construct a Runtime")
 
-    monkeypatch.setattr(
-        "alphaapollo.workflows.setup.resources.runtime._build_runtime", must_not_build
-    )
+    monkeypatch.setattr("alphaapollo.workflows.setup.runtime._build_runtime", must_not_build)
     with pytest.raises(ConfigError, match="final_response.*MathMemory"):
         compose_resources(config)
 
@@ -308,7 +306,7 @@ def test_registered_session_runs_two_math_candidates_with_canonical_evidence(
     pytest.importorskip("skydiscover")
     from alphaapollo.domains.math import circle_packing
     from alphaapollo.domains.math.circle_packing.projection import project_program
-    from alphaapollo.reasoning.runtime.external.cli import CliRun
+    from alphaapollo.reasoning.agents.external.cli import CliRun
     from alphaapollo.workflows.run import run_workflow
 
     config = _external_math_config(method=method, agent=agent)
@@ -371,7 +369,7 @@ def test_registered_session_runs_two_math_candidates_with_canonical_evidence(
         replies.append(response)
         return CliRun(_native_stream(agent, response), "", 0, timed_out=False)
 
-    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.cli.host_cli_runner", spawn)
+    monkeypatch.setattr("alphaapollo.reasoning.agents.external.cli.host_cli_runner", spawn)
     (result,) = run_workflow(config)
 
     assert len(prompts) == 2

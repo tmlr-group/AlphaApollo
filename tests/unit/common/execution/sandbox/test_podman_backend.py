@@ -16,6 +16,13 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
+from alphacore.execution.sandbox.podman import (
+    PodmanBackend,
+    PodmanBackendError,
+    PodmanCliError,
+    PodmanResult,
+)
+from alphacore.execution.tools.schemas import ToolCallRecord
 
 from alphaapollo.tool_execution.sandbox.base import (
     BIO_TOOL_SANDBOX_PROFILE,
@@ -24,13 +31,6 @@ from alphaapollo.tool_execution.sandbox.base import (
     PYTHON_DEFAULT,
     SandboxProfileError,
 )
-from alphaapollo.tool_execution.sandbox.podman import (
-    PodmanBackend,
-    PodmanBackendError,
-    PodmanCliError,
-    PodmanResult,
-)
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 
 class _ScriptedRunner:
@@ -322,7 +322,7 @@ def test_backend_forwards_profile_cpu_and_nofile_caps_to_run() -> None:
 
 
 def test_exec_argv_with_timeout_uses_the_call_deadline(monkeypatch):
-    from alphaapollo.tool_execution.sandbox._podman import backend as implementation
+    import alphacore.execution.sandbox._podman.backend as implementation
 
     seen = []
 
@@ -339,7 +339,7 @@ def test_exec_argv_with_timeout_uses_the_call_deadline(monkeypatch):
 
 
 def test_file_transfer_timeout_poisons_backend_and_kills_container(monkeypatch):
-    from alphaapollo.tool_execution.sandbox._podman import transfer
+    import alphacore.execution.sandbox._podman.transfer as transfer
 
     runner = _ScriptedRunner()
     backend = PodmanBackend(profile=PODMAN_DEFAULT, instance_id="transfer", runner=runner)

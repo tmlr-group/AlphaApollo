@@ -12,12 +12,13 @@ import json
 from contextlib import ExitStack
 from pathlib import Path
 
+from alphacore.artifacts.schemas import ArtifactRef
+
 from alphaapollo.domains.bio.tools import EvidenceEnvelope
-from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
     EnvironmentSocketToolBridge,
     RuntimeEnvironmentSocket,
 )
-from alphaapollo.records.artifacts.schemas import ArtifactRef
 from alphaapollo.tool_execution import ArtifactStore
 
 from .tool_bundle_config import FIRST_RELEASE_TOOL_IDS

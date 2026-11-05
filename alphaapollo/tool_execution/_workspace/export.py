@@ -16,7 +16,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from alphaapollo.tool_execution._workspace.snapshot import WorkspaceSnapshotter
+from alphacore.execution.workspace.snapshot import WorkspaceSnapshotter
 
 logger = logging.getLogger(__name__)
 

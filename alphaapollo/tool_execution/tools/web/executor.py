@@ -15,6 +15,8 @@ from email.message import Message
 from pathlib import Path
 from typing import Any
 
+from alphacore.execution.tools.web._http import checked_proxy, checked_url
+
 from alphaapollo.tool_execution.tools.base import (
     ExecutionContext,
     ToolError,
@@ -22,7 +24,6 @@ from alphaapollo.tool_execution.tools.base import (
     ToolResponse,
 )
 from alphaapollo.tool_execution.tools.registry import ToolCatalog
-from alphaapollo.tool_execution.tools.web._http import checked_proxy, checked_url
 from alphaapollo.tool_execution.tools.web.web_fetch import WEB_FETCH_SPEC, page_text
 from alphaapollo.tool_execution.tools.web.web_search import (
     API_KEY_NAMES,

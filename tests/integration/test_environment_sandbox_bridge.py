@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.common.trajectory import TrajectoryStore
+from alphaapollo.records.trajectory import TrajectoryStore
 from alphaapollo.tool_execution import ArtifactStore, ExecutionRuntime, ToolGateway
 from alphaapollo.tool_execution.environments import (
     DefaultEnvironment,

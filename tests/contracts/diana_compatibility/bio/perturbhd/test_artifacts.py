@@ -8,13 +8,12 @@ import zipfile
 from pathlib import Path
 
 import pytest
-
-from alphaapollo.data_preprocess.bio.perturbhd import (
+from alphadiana.data_preprocess.bio.perturbhd import (
     ANALYSIS_ARCHIVE_DIGEST,
     run_official_archive_conformance,
 )
-from alphaapollo.data_preprocess.bio.perturbhd import conformance as artifact_module
-from alphaapollo.data_preprocess.bio.perturbhd.conformance import (
+from alphadiana.data_preprocess.bio.perturbhd import conformance as artifact_module
+from alphadiana.data_preprocess.bio.perturbhd.conformance import (
     _aggregate_standard_error,
     _cell,
     _extract_verified,
@@ -25,7 +24,7 @@ from alphaapollo.data_preprocess.bio.perturbhd.conformance import (
     verify_analysis_archive,
     write_conformance_report,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.contracts import (
+from alphadiana.data_preprocess.bio.perturbhd.contracts import (
     CANONICAL_METRIC_IMPLEMENTATION_DIGEST,
     DATASET_IDS,
     DISPLAY_METHODS,

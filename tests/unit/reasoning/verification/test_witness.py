@@ -4,6 +4,7 @@ import hashlib
 import json
 
 import pytest
+from alphacore.artifacts.schemas import ArtifactRef, ProvenanceRef
 
 from alphaapollo.reasoning.verification import (
     DeterministicVerifier,
@@ -13,7 +14,6 @@ from alphaapollo.reasoning.verification import (
     WitnessRecorder,
 )
 from alphaapollo.reasoning.verification.answers import extract_final_answer
-from alphaapollo.records.artifacts.schemas import ArtifactRef, ProvenanceRef
 
 
 class MemoryWitnessStore:

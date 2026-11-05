@@ -9,12 +9,10 @@ import shutil
 from pathlib import Path
 from typing import Any, Literal
 
+from alphacore.environments.bio.state_model import StateModelBinding
+from alphadiana.data_preprocess.bio.state_mapping import load_state_public_mapping
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from alphaapollo.domains.bio.runtime.state_model import (
-    StateModelBinding,
-    load_state_public_mapping,
-)
 from alphaapollo.domains.bio.tools.evidence import BioSandboxReceipt
 from alphaapollo.domains.bio.tools.sandbox import (
     BioSandboxToolBinding,

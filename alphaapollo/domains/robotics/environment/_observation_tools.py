@@ -6,10 +6,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from alphacore.media import MAX_MODEL_PROJECTED_CONTENT_CHARS
+
 from alphaapollo.domains.robotics.environment.projection import load_observation_image_blocks
 from alphaapollo.domains.robotics.runtime import PublicRobotObservation
 from alphaapollo.domains.robotics.tools._shared import ToolArgumentError, runtime_failure
-from alphaapollo.tool_execution.environments.model_content import MAX_MODEL_PROJECTED_CONTENT_CHARS
 from alphaapollo.tool_execution.tools.base import ToolRequest, ToolResponse
 
 

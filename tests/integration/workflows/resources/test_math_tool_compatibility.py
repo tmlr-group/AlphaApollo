@@ -6,15 +6,15 @@ from pathlib import Path
 
 import pytest
 
+import alphaapollo.workflows.setup.composition as resources
+import alphaapollo.workflows.setup.runtime as runtime_resources
 from alphaapollo.domains.math.tools import MATH_TOOL_IDS
-from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
     EnvironmentSocketToolBridge,
 )
-from alphaapollo.reasoning.runtime.external.bridge.mcp_config import alphaapollo_bridge
+from alphaapollo.reasoning.agents.external.bridge.mcp_config import alphaapollo_bridge
 from alphaapollo.tool_execution import ExecutionContext
-from alphaapollo.workflows import resources
 from alphaapollo.workflows.config import ResourceConfig, load_run_config
-from alphaapollo.workflows.setup.resources import runtime as runtime_resources
 
 ROOT = Path(__file__).parents[4]
 MODE = "final_response_with_tools"
@@ -66,7 +66,7 @@ def test_math_tool_grant_uses_tools_endpoint_and_candidate_evaluator(tool_id, tm
 
 @pytest.mark.parametrize("tool_id", MATH_TOOL_IDS)
 def test_parent_tool_endpoint_validates_math_arguments_without_starting_engines(tool_id, tmp_path):
-    from alphaapollo.reasoning.runtime.external.bridge.tool_socket import open_runtime_tool_socket
+    from alphaapollo.reasoning.agents.external.bridge.tool_socket import open_runtime_tool_socket
 
     owner = open_runtime_tool_socket((tool_id,), tmp_path)
     try:
@@ -124,7 +124,7 @@ def test_parent_endpoint_dispatches_selected_math_tool_and_closes_engine(
     from alphaapollo.domains.math.tools.cgal import CgalSurfaceRemeshTool
     from alphaapollo.domains.math.tools.matlab import MatlabExecuteTool
     from alphaapollo.domains.math.tools.sage import SageExecuteTool
-    from alphaapollo.reasoning.runtime.external.bridge.tool_socket import open_runtime_tool_socket
+    from alphaapollo.reasoning.agents.external.bridge.tool_socket import open_runtime_tool_socket
     from alphaapollo.tool_execution import ToolResponse
     from alphaapollo.tool_execution.sandbox.manager import SandboxManager
     from alphaapollo.tool_execution.tools import ToolCallRecord
@@ -218,7 +218,7 @@ def test_new_endpoint_supports_real_mcp_discovery_failure_guidance_and_shared_bu
 
     stdio = pytest.importorskip("mcp.client.stdio")
     session_module = pytest.importorskip("mcp.client.session")
-    from alphaapollo.reasoning.runtime.external.bridge.tool_socket import open_runtime_tool_socket
+    from alphaapollo.reasoning.agents.external.bridge.tool_socket import open_runtime_tool_socket
 
     tools = ("bash", *MATH_TOOL_IDS)
     owner = open_runtime_tool_socket(tools, tmp_path)
@@ -261,7 +261,7 @@ def test_real_mcp_bash_and_python_share_parent_owned_sandbox(tmp_path):
 
     import anyio
 
-    from alphaapollo.reasoning.runtime.external.bridge.tool_socket import open_runtime_tool_socket
+    from alphaapollo.reasoning.agents.external.bridge.tool_socket import open_runtime_tool_socket
 
     stdio = pytest.importorskip("mcp.client.stdio")
     session_module = pytest.importorskip("mcp.client.session")

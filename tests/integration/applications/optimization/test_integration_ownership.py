@@ -20,35 +20,26 @@ LEAVES = (
 
 
 @pytest.mark.parametrize("leaf", LEAVES)
-def test_legacy_integration_module_is_canonical(leaf):
-    assert importlib.import_module(
-        f"alphaapollo.applications.optimization.{leaf}"
-    ) is importlib.import_module(f"alphaapollo.integrations.hebe.{leaf}")
+def test_integration_module_has_canonical_ownership(leaf):
+    module = importlib.import_module(f"alphaapollo.integrations.hebe.{leaf}")
+    assert module.__name__ == f"alphaapollo.integrations.hebe.{leaf}"
 
 
 @pytest.mark.parametrize("suffix", ["", ".adapters", ".adapters.workflow"])
-def test_legacy_package_exports_and_patches_reach_canonical_owner(monkeypatch, suffix):
-    old = importlib.import_module(f"alphaapollo.applications.optimization{suffix}")
-    new = importlib.import_module(f"alphaapollo.integrations.hebe{suffix}")
-    assert old.__all__ == new.__all__
-    for name in old.__all__:
-        assert getattr(old, name) is getattr(new, name)
-    name = old.__all__[0]
-    original = getattr(new, name)
-    marker = object()
-    with monkeypatch.context() as patch:
-        patch.setattr(old, name, marker)
-        assert getattr(new, name) is marker
-    assert getattr(new, name) is original
+def test_integration_package_exports_owned_public_objects(suffix):
+    module = importlib.import_module(f"alphaapollo.integrations.hebe{suffix}")
+    assert module.__all__
+    for name in module.__all__:
+        value = getattr(module, name)
+        assert value.__module__.startswith("alphaapollo.integrations.hebe.")
 
 
-def test_historical_configuration_pickle_class_still_resolves():
+def test_historical_configuration_pickle_requires_old_environment():
     from alphaapollo.integrations.hebe.config import EvidenceBinding
 
-    assert (
+    with pytest.raises(ModuleNotFoundError):
         pickle.loads(b"calphaapollo.applications.optimization.config\nEvidenceBinding\n.")
-        is EvidenceBinding
-    )
+    assert pickle.loads(pickle.dumps(EvidenceBinding)) is EvidenceBinding
 
 
 @pytest.mark.parametrize(
@@ -57,7 +48,7 @@ def test_historical_configuration_pickle_class_still_resolves():
         "alphaapollo.integrations",
         "alphaapollo.integrations.hebe",
         "alphaapollo.integrations.diana",
-        "alphaapollo.applications.optimization",
+        "alphaapollo.integrations.hebe",
     ],
 )
 def test_integration_package_import_is_cold(entry):
@@ -90,16 +81,12 @@ def test_native_runtime_port_keeps_exact_objects_and_version():
     assert native_runtime.ArtifactStore is ArtifactStore
 
 
-def test_legacy_optimization_module_keeps_cli_help():
-    results = [
-        subprocess.run(
-            [sys.executable, "-I", "-m", f"alphaapollo.{owner}.main", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        for owner in ("applications.optimization", "integrations.hebe")
-    ]
-    for result in results:
-        assert result.returncode == 0, result.stderr
-    assert results[0].stdout == results[1].stdout
+def test_canonical_optimization_module_has_cli_help():
+    result = subprocess.run(
+        [sys.executable, "-I", "-m", "alphaapollo.integrations.hebe.main", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "usage:" in result.stdout

@@ -15,7 +15,7 @@ from pathlib import Path
 from alphaapollo.reasoning.agents.model.local import bounded, diagnose_exception
 from alphaapollo.workflows import WorkflowInput, run_workflow
 from alphaapollo.workflows.config import compose_config_mapping, config_digest, parse_run_config
-from alphaapollo.workflows.resources import validate_composition_config
+from alphaapollo.workflows.setup.composition import validate_composition_config
 
 
 def quality(text, fixture):

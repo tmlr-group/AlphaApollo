@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
     EnvironmentSocketToolBridge,
     RuntimeEnvironmentSocket,
 )
@@ -141,11 +141,12 @@ def test_episode_closes_environment_after_runtime_failure(tmp_path, monkeypatch,
 
 
 def test_external_runtime_owns_socket_and_uses_resolved_grants(tmp_path, monkeypatch):
-    from alphaapollo.reasoning.agents.model.base import ToolCall
-    from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+    from alphacore.generation.base import ToolCall
+
+    from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
         ENVIRONMENT_SOCKET_NAME,
     )
-    from alphaapollo.reasoning.runtime.external_agent_runtime import (
+    from alphaapollo.reasoning.agents.external_agent_runtime import (
         ExternalEvent,
         ExternalRunOutcome,
     )
@@ -202,7 +203,7 @@ def test_external_runtime_owns_socket_and_uses_resolved_grants(tmp_path, monkeyp
         def close(self):
             pass
 
-    from alphaapollo.reasoning.runtime import external
+    from alphaapollo.reasoning.agents import external
 
     def factory(agent, options):
         assert agent == "claude_code"

@@ -1,16 +1,12 @@
 from __future__ import annotations
 
+import alphacore.execution.tools.mcp_content as content_module
 import pytest
-
-from alphaapollo.tool_execution.environments.model_content import (
+from alphacore.execution.tools.mcp_content import mcp_content_block, mcp_content_blocks
+from alphacore.media import (
     MAX_MODEL_CONTENT_BLOCKS,
     MAX_MODEL_INLINE_IMAGE_DATA_CHARS,
     MAX_MODEL_PROJECTED_CONTENT_CHARS,
-)
-from alphaapollo.tool_execution.tools import mcp_content as content_module
-from alphaapollo.tool_execution.tools.mcp_content import (
-    mcp_content_block,
-    mcp_content_blocks,
 )
 
 

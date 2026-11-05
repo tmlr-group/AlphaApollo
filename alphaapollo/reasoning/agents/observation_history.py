@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.tool_execution.tools.mcp_content import mcp_content_blocks
+from alphacore.execution.tools.mcp_content import mcp_content_blocks
 
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _IMAGE_SUFFIXES = {

@@ -5,12 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
-from alphaapollo.data_preprocess.bio import (
+from alphacore.environments.bio.state_model import load_state_model_binding
+from alphadiana.data_preprocess.bio import (
     validate_gene_discovery_binding,
     validate_gene_discovery_dataset,
 )
-from alphaapollo.domains.bio.runtime.state_model import load_state_model_binding
+
 from examples.bio.config import (
     BioExperimentConfig,
     GeneDiscoveryRunConfig,

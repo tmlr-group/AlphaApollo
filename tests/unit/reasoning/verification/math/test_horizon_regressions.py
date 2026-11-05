@@ -16,8 +16,8 @@ from itertools import combinations
 from pathlib import Path
 
 import pytest
+from alphadiana.data_preprocess.math.horizon_math.problem import UPSTREAM_REVISION
 
-from alphaapollo.data_preprocess.math.horizon_math.problem import UPSTREAM_REVISION
 from alphaapollo.domains.math.verification.horizon_diagnostics import result_diagnostics
 from alphaapollo.domains.math.verification.horizon_math import _feedback, _project_result
 

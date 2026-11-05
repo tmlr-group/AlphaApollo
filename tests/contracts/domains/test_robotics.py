@@ -13,7 +13,9 @@ from alphacore.environments.robotics.schemas import (
     RobotEpisodeStatus,
 )
 
-from alphaapollo.domains.robotics import mujoco_identity, run_mujoco, workflow
+import alphaapollo.domains.robotics.numeric as workflow
+from alphaapollo.domains.robotics import mujoco_identity
+from alphaapollo.workflows.setup.domains.robotics import run_mujoco
 
 from ._tools import recipe, use_backend
 

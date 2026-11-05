@@ -15,7 +15,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.tool_execution.output import OutputAccumulator, format_truncated_output
+from alphacore.execution.output import OutputAccumulator, format_truncated_output
+
 from alphaapollo.tool_execution.tools.base import (
     ExecutionContext,
     ToolRequest,

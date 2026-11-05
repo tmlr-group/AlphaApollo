@@ -8,15 +8,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from alphaapollo.applications.optimization.adapters.prompt import WorkflowPromptSampler
-from alphaapollo.applications.optimization.adapters.workflow.deadline import trial_control
-from alphaapollo.applications.optimization.adapters.workflow.runtime import (
+from alphaapollo.integrations.hebe.adapters.prompt import WorkflowPromptSampler
+from alphaapollo.integrations.hebe.adapters.workflow.deadline import trial_control
+from alphaapollo.integrations.hebe.adapters.workflow.runtime import (
     WorkflowArtifactAdapter,
     WorkflowEvidenceCollector,
 )
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.tool_execution.control import RunControl
 from alphaapollo.workflows.config import ResourceConfig, parse_run_config
-from alphaapollo.workflows.records import WorkflowInput
 from tests.integration.workflows.test_main import _run_mapping
 
 

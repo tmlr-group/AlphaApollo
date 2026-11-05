@@ -10,8 +10,7 @@ check against a native verl rollout is the server test.
 from __future__ import annotations
 
 import pytest
-
-from alphaapollo.learning.adapters import (
+from alphahebe.integrations.apollo.adapters import (
     ROLLOUT_TENSOR_FIELDS,
     RolloutTensorError,
     build_rollout_row,
@@ -206,7 +205,7 @@ def test_assemble_trajectory_row_validates_segment_logprobs_before_cast() -> Non
     # Multi-turn path: segment logprobs are validated before the float() cast, so a
     # bool or numeric string can't be laundered into a valid logprob (which would
     # bypass build_rollout_row's downstream finiteness check).
-    from alphaapollo.learning.adapters.rollout_tensors import (
+    from alphahebe.integrations.apollo.adapters.rollout_tensors import (
         TurnSegment,
         assemble_trajectory_row,
     )
@@ -238,7 +237,7 @@ def test_build_rollout_row_rejects_reward_on_empty_response() -> None:
 
 
 def test_turn_segment_enforces_bool_trainable_and_no_stray_logprobs() -> None:
-    from alphaapollo.learning.adapters.rollout_tensors import TurnSegment
+    from alphahebe.integrations.apollo.adapters.rollout_tensors import TurnSegment
 
     with pytest.raises(RolloutTensorError, match="must be a bool"):
         TurnSegment(token_ids=[1], trainable="false", logprobs=[-0.1])  # type: ignore[arg-type]

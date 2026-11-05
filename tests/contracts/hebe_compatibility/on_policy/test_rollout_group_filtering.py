@@ -4,8 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
-from alphaapollo.learning.on_policy.rollout.utils import filter_group_data
+from alphahebe.integrations.apollo.on_policy.rollout.utils import filter_group_data
 
 
 @pytest.mark.parametrize("interleaved", [False, True])

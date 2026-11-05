@@ -20,15 +20,16 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from alphaapollo.domains.bio.runtime.evolution import ProposalContext, RankingStrategy
 from alphaapollo.domains.bio.tools import BIO_TOOL_IDS, CORE_BIO_TOOL_IDS
 from alphaapollo.domains.bio.tools.mcp import BIO_BRIDGE_SERVER_NAME
-from alphaapollo.reasoning.runtime import AgentResult
-from alphaapollo.reasoning.runtime.external import session_factory as registered_session_factory
-from alphaapollo.reasoning.runtime.external_agent_runtime import (
+from alphaapollo.reasoning.agents import AgentResult
+from alphaapollo.reasoning.agents.external import session_factory as registered_session_factory
+from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
 )
+from alphaapollo.workflows.plans import WorkflowPlan as Workflow
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.workflows.config import RoleConfig, StepConfig, WorkflowConfig
 from alphaapollo.workflows.data import IncrementalWorkflowRecorder
 from alphaapollo.workflows.executor import WorkflowExecutor
-from alphaapollo.workflows.records import Workflow, WorkflowInput
 
 from .prompts import BioPromptConfig
 

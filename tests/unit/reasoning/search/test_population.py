@@ -41,7 +41,7 @@ import importlib.abc,sys
 class Guard(importlib.abc.MetaPathFinder):
  def find_spec(self, fullname, path=None, target=None):
   if fullname.startswith(('alphaapollo.workflows', 'alphaapollo.domains',
-      'alphaapollo.workbench', 'alphaapollo.evolving', 'alphahebe', 'alphadiana',
+      'alphacore_gui', 'alphaapollo.evolving', 'alphahebe', 'alphadiana',
       'alphacore.memory')):
    raise AssertionError(fullname)
 sys.meta_path.insert(0,Guard())

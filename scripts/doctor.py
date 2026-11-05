@@ -230,7 +230,7 @@ def diagnose_local(recipe: Path, overrides: list[str], output: Path | None) -> d
         parse_run_config,
     )
     from alphaapollo.workflows.local import local_options, local_run_record
-    from alphaapollo.workflows.resources import validate_composition_config
+    from alphaapollo.workflows.setup.composition import validate_composition_config
 
     try:
         raw = compose_config_mapping(recipe)
@@ -257,7 +257,7 @@ def diagnose_local(recipe: Path, overrides: list[str], output: Path | None) -> d
             or not results[0].output
             or not results[0].output.final_text.strip()
         ):
-            from alphaapollo.reasoning.agents.model.base import GenerationError
+            from alphacore.generation.base import GenerationError
 
             raise GenerationError("unusable local probe result")
         trajectories = [

@@ -21,7 +21,7 @@ def bootstrap(checkout):
 def source_identity(checkout):
     checkout = bootstrap(checkout)
     files = set()
-    for relative in ("alphaapollo/common", "examples/bio", "config"):
+    for relative in ("alphaapollo", "examples/bio", "config"):
         for path in (checkout / relative).rglob("*"):
             if (
                 path.is_file()

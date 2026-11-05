@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
+from alphacore.execution.tools.schemas import ToolCallRecord
+
 from alphaapollo.tool_execution._session.runtime import ExecutionRuntime, ToolInvocationResult
 from alphaapollo.tool_execution.sandbox.base import CancellationToken, OutputSink
 from alphaapollo.tool_execution.tools.base import (
@@ -18,7 +20,6 @@ from alphaapollo.tool_execution.tools.base import (
     ToolRequest,
     ToolResponse,
 )
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 
 @runtime_checkable

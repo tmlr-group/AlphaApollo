@@ -9,11 +9,11 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
+from alphadiana.data_preprocess.bio import PreparedGeneDiscovery
+from alphadiana.scorer.bio import load_packaged_bio_grading_config
 
-from alphaapollo.data_preprocess.bio import PreparedGeneDiscovery
 from alphaapollo.domains.bio.runtime.evolution import RankingStrategy, RevisionEvaluation
 from alphaapollo.domains.bio.tools import PREDICTED_CELLS_ARTIFACT_TYPE, StatePrediction
-from alphaapollo.integrations.diana.grading.bio import load_packaged_bio_grading_config
 from alphaapollo.tool_execution import ExecutionContext, ToolRequest
 from examples.bio import adaptive_vc, gene_discovery
 from examples.bio.adaptive_vc import (
@@ -172,7 +172,7 @@ def test_adaptive_executor_charges_the_real_state_predictor_boundary(
     )
     target_mapping = None
     if target_scoring:
-        from alphaapollo.data_preprocess.bio import target_scoring as scoring
+        from alphadiana.data_preprocess.bio import target_scoring as scoring
 
         target_mapping = {
             "phenotype": "target",

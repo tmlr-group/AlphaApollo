@@ -16,8 +16,8 @@ from typing import Any
 
 import pytest
 
-import alphaapollo.workflows.setup.resources.runtime as runtime_resources
-from alphaapollo.workflows import resources as workflow_resources
+import alphaapollo.workflows.setup.composition as workflow_resources
+import alphaapollo.workflows.setup.runtime as runtime_resources
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
@@ -121,7 +121,7 @@ class TestRuntimeResourceValidation:
     def test_removed_launcher_option_is_rejected_before_session_creation(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launcher_type: str
     ) -> None:
-        from alphaapollo.reasoning.runtime import external
+        from alphaapollo.reasoning.agents import external
 
         def unexpected_session(*args: Any, **kwargs: Any) -> None:
             raise AssertionError("removed launcher options must fail before creating a session")
@@ -331,7 +331,7 @@ class TestEnvironmentRequirement:
         assert "alphaapollo" in session_options["mcp_servers"]
 
     def test_codex_runtime_model_reaches_the_provider_command(self, tmp_path: Path) -> None:
-        from alphaapollo.reasoning.runtime.external import session_factory
+        from alphaapollo.reasoning.agents.external import session_factory
 
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["solver"]["options"].update(
@@ -525,7 +525,7 @@ class TestBridgedToolGrants:
         server = session["mcp_servers"]["alphaapollo"]
         assert server["args"][:2] == [
             "-m",
-            "alphaapollo.reasoning.runtime.external.bridge.mcp_server",
+            "alphaapollo.reasoning.agents.external.bridge.mcp_server",
         ]
         assert server["args"][server["args"].index("--tools") + 1] == "bash"
         assert server["args"][server["args"].index("--tool-result-feedback") + 1] == "guided"
@@ -639,7 +639,7 @@ class TestBridgedToolGrants:
             config.runtimes["solver"], ("matlab_execute",), where="runtimes.solver"
         )
 
-        from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+        from alphaapollo.reasoning.agents.external.bridge.mcp_config import (
             alphaapollo_bridge,
         )
 
@@ -664,7 +664,7 @@ class TestBridgedToolGrants:
             config.runtimes["solver"], ("sage_execute",), where="runtimes.solver"
         )
 
-        from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+        from alphaapollo.reasoning.agents.external.bridge.mcp_config import (
             alphaapollo_bridge,
         )
 
@@ -895,7 +895,7 @@ class TestBridgedToolGrants:
 
 def test_file_submission_option_is_composed(tmp_path: Path) -> None:
     from alphaapollo.workflows.config import ResourceConfig
-    from alphaapollo.workflows.resources import compose_external_runtime
+    from alphaapollo.workflows.setup.composition import compose_external_runtime
 
     resource = ResourceConfig(
         type="external",

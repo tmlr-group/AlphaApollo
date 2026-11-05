@@ -8,10 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from alphadiana.data_preprocess.bio import GeneDiscoveryInputs
 
-from alphaapollo.data_preprocess.bio import GeneDiscoveryInputs
-
-prepare_module = importlib.import_module("alphaapollo.data_preprocess.bio.prepare_gene_discovery")
+prepare_module = importlib.import_module("alphadiana.data_preprocess.bio.prepare_gene_discovery")
 
 
 def test_candidates_come_from_the_inference_axis_not_released_predictions(

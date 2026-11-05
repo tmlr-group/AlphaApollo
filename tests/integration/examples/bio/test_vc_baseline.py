@@ -10,8 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from alphadiana.data_preprocess.bio import GeneDiscoveryInputs, PreparedGeneDiscovery
 
-from alphaapollo.data_preprocess.bio import GeneDiscoveryInputs, PreparedGeneDiscovery
 from examples.bio import vc_baseline
 from examples.bio.vc_baseline import write_vc_baseline_result
 

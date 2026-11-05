@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.task_service.progress import ProgressJournal, progress_view
 from alphaapollo.tool_execution.environments.default import ExecutorToolBridge
 from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolError, ToolRequest
 from alphaapollo.tool_execution.tools.readonly import ReadOnlyWorkspaceExecutor
-from alphaapollo.workbench.progress import ProgressJournal, progress_view
 
 
 def test_filtered_fixture_has_independent_oracle_and_registered_hashes(tmp_path):
@@ -170,7 +170,7 @@ def test_context_binding_pagination_and_genuine_tool_failure(workspace):
 
 
 def test_delivery_failure_is_visible_without_changing_canonical_execution(workspace, monkeypatch):
-    from alphaapollo.workbench import progress
+    import alphaapollo.task_service.progress as progress
 
     root, _ = workspace
     journal = ProgressJournal(root)
@@ -188,7 +188,7 @@ def test_delivery_failure_is_visible_without_changing_canonical_execution(worksp
 
 
 def test_tool_projection_does_not_join_mismatched_tools_or_leak_sensitive_fields():
-    from alphaapollo.workbench.projection import tool_arguments, tool_projection
+    from alphaapollo.task_service.display_data import tool_arguments, tool_projection
 
     response = {
         "tool_calls": [
@@ -219,15 +219,16 @@ def test_tool_projection_does_not_join_mismatched_tools_or_leak_sensitive_fields
 def test_fake_model_uses_real_tool_and_canonical_observation(
     workspace, tmp_path, monkeypatch, recipe
 ):
-    from alphaapollo.reasoning.agents.model.base import (
+    from alphacore.generation.base import (
         BackendCapabilities,
         GenerationBackend,
         GenerationResponse,
         ToolCall,
     )
+
+    import alphaapollo.workflows.setup.runtime as runtime
     from alphaapollo.workflows import WorkflowInput, run_workflow
     from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
-    from alphaapollo.workflows.setup.resources import runtime
 
     recipes = Path(__file__).parents[3] / "examples/basic/local_inference"
     grounding = compose_config_mapping(recipes / "readonly_stream.yaml")["workflow"]["roles"][0][

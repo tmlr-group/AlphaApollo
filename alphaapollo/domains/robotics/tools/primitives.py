@@ -24,6 +24,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+from alphacore.environments.robotics.schemas import (
+    RobotActionCapabilities,
+    RobotActionComponent,
+    RobotActionLayout,
+    RobotActionRequirements,
+)
 
 from alphaapollo.domains.robotics.runtime import (
     PublicRobotProprioception,
@@ -35,12 +41,6 @@ from alphaapollo.domains.robotics.runtime import (
 )
 from alphaapollo.domains.robotics.runtime.evidence import record_handler
 from alphaapollo.domains.robotics.runtime.pose import quaternion, rotation_error
-from alphaapollo.domains.robotics.runtime.schemas import (
-    RobotActionCapabilities,
-    RobotActionComponent,
-    RobotActionLayout,
-    RobotActionRequirements,
-)
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
     last_gripper_command,

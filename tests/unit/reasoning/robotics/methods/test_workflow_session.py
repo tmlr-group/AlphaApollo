@@ -28,22 +28,22 @@ from alphaapollo.domains.robotics.runtime import (
 )
 from alphaapollo.domains.robotics.runtime.backends import FakeBackend
 from alphaapollo.domains.robotics.tools import VLAResult
-from alphaapollo.reasoning.agents.model import GenerationRequest, GenerationResponse, ToolCall
-from alphaapollo.reasoning.runtime import (
+from alphaapollo.reasoning.agents import (
     AgentResult,
     AgentRuntime,
     AgentTask,
     AlphaApolloAgentRuntime,
 )
-from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
     ENVIRONMENT_SOCKET_NAME,
     EnvironmentSocketToolBridge,
 )
-from alphaapollo.reasoning.runtime.external_agent_runtime import (
+from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
     ExternalEvent,
     ExternalRunOutcome,
 )
+from alphaapollo.reasoning.agents.model import GenerationRequest, GenerationResponse, ToolCall
 from alphaapollo.tool_execution.environments import EnvironmentContext, EnvironmentLifecycleError
 
 
@@ -513,7 +513,7 @@ def test_failure_preserves_completed_vla_and_workflow_evidence():
 
 @pytest.mark.parametrize("session_type", [AgentEpisodeSession, WorkflowEpisodeSession])
 def test_failure_refreshes_local_vla_evidence_without_replacing_carried_trajectory(session_type):
-    from alphaapollo.reasoning.runtime.evidence import agent_trajectory_record
+    from alphaapollo.reasoning.agents.evidence import agent_trajectory_record
 
     interaction, backend = _interaction()
     session, adapter = _session(session_type=session_type)
@@ -742,7 +742,7 @@ def test_external_catalog_and_dispatch_enforce_each_stage_grant(tmp_path):
 
 
 def test_external_timeout_defers_episode_cleanup_until_pending_call_finishes(tmp_path, monkeypatch):
-    from alphaapollo.reasoning.runtime.external.bridge import environment_socket
+    from alphaapollo.reasoning.agents.external.bridge import environment_socket
 
     entered = threading.Event()
     release = threading.Event()

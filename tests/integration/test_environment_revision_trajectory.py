@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from alphaapollo.common.trajectory import TrajectoryStore
+from alphaapollo.records.trajectory import TrajectoryStore
 from alphaapollo.tool_execution import (
     ArtifactStore,
     ExecutionContext,

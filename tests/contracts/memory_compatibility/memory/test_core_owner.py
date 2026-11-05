@@ -1,4 +1,4 @@
-"""Legacy imports resolve to one canonical entry and memory implementation."""
+"""Core owns memory capabilities used by Apollo."""
 
 import importlib
 
@@ -16,8 +16,7 @@ import pytest
         ("grep_stm", ["FileSource", "TranscriptSource", "grep"]),
     ],
 )
-def test_legacy_memory_is_the_core_implementation(module, symbols):
-    legacy = importlib.import_module("alphaapollo.evolving.memory." + module)
+def test_memory_symbols_belong_to_core(module, symbols):
     canonical = importlib.import_module("alphacore.memory." + module)
     for symbol in symbols:
-        assert getattr(legacy, symbol) is getattr(canonical, symbol)
+        assert getattr(canonical, symbol).__module__.startswith("alphacore.memory")

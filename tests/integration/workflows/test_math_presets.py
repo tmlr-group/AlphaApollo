@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.workflows.config import _thaw_json, load_run_config, load_workflow_config
-from alphaapollo.workflows.resources import validate_composition_config
+from alphaapollo.records.values import _thaw_json
+from alphaapollo.workflows.config import load_run_config, load_workflow_config
+from alphaapollo.workflows.setup.composition import validate_composition_config
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
 PRESET_ROOT = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset" / "math"

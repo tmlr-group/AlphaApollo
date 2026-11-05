@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.reasoning.runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.agents.pi import PiSession
+from alphaapollo.reasoning.agents import AgentTask
+from alphaapollo.reasoning.agents.external.agents.pi import PiSession
 
 
 @pytest.mark.parametrize("summary_failure", [False, True])

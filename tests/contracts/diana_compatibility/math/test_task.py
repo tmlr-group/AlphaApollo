@@ -8,8 +8,7 @@ from dataclasses import FrozenInstanceError, asdict, replace
 from types import SimpleNamespace
 
 import pytest
-
-from alphaapollo.data_preprocess.math.task import MathTask, bind_math_task, metadata_record
+from alphadiana.data_preprocess.math.task import MathTask, bind_math_task, metadata_record
 
 
 def test_task_owns_an_immutable_snapshot_of_nested_metadata() -> None:

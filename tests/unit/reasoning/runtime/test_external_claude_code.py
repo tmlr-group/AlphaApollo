@@ -21,15 +21,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from alphacore.generation.base import SamplingOptions
 
-from alphaapollo.reasoning.agents.model.base import SamplingOptions
-from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.agents.claude_code import (
+from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.reasoning.agents.external.agents.claude_code import (
     ClaudeCodeSession,
     parse_stream_json,
 )
-from alphaapollo.reasoning.runtime.external.cli import CliRun
-from alphaapollo.reasoning.runtime.external_agent_runtime import (
+from alphaapollo.reasoning.agents.external.cli import CliRun
+from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
     project_outcome,
 )

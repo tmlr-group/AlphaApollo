@@ -101,8 +101,9 @@ def test_inference_timeout_still_closes_policy_and_never_retries(monkeypatch):
 
 
 def test_connection_preserves_the_native_chunk_until_episode_exposure(monkeypatch):
+    from alphacore.generation.vla.result import VLAResult
+
     from alphaapollo.domains.robotics.policy.adapters import robodojo_openpi
-    from alphaapollo.domains.robotics.policy.result import VLAResult
     from alphaapollo.domains.robotics.runtime import PublicRobotObservation, RobotAction
     from alphaapollo.workflows.setup.robotics.providers import (
         _robodojo_vla_options,

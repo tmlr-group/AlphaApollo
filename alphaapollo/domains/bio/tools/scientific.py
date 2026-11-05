@@ -14,8 +14,10 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from alphacore.artifacts.schemas import ArtifactRef, ProvenanceRef, require_json_value
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from alphaapollo.domains.bio.chemistry import CompoundProfileInput, CompoundSimilarityInput
 from alphaapollo.domains.bio.tools.analysis import (
     AnndataQcInput,
     DifferentialExpressionInput,
@@ -25,10 +27,6 @@ from alphaapollo.domains.bio.tools.analysis import (
 from alphaapollo.domains.bio.tools.analysis_sandbox import (
     ANALYSIS_TOOL_IDS,
     BioAnalysisSandboxSuite,
-)
-from alphaapollo.domains.bio.tools.chemistry import (
-    CompoundProfileInput,
-    CompoundSimilarityInput,
 )
 from alphaapollo.domains.bio.tools.chemistry_sandbox import (
     CHEMISTRY_TOOL_IDS,
@@ -53,7 +51,6 @@ from alphaapollo.domains.bio.tools.retrieval_sandbox import (
     BioRetrievalSandbox,
 )
 from alphaapollo.domains.bio.tools.sandbox import BioToolSandbox
-from alphaapollo.records.artifacts.schemas import ArtifactRef, ProvenanceRef, require_json_value
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.tools import ToolCatalog, ToolSpec
 

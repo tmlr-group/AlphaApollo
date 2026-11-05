@@ -12,13 +12,13 @@ from alphaapollo.domains.math.verification.support import (
     FeedbackVerifierConfig,
     candidate_process_environment,
 )
-from alphaapollo.reasoning.runtime.external_agent_runtime import workflow_workspace_path
+from alphaapollo.reasoning.agents.external_agent_runtime import workflow_workspace_path
 from alphaapollo.reasoning.verification import (
     Verifier,
     available_custom_verifiers,
     create_custom_verifier,
 )
-from alphaapollo.workflows.resources import validate_composition_config
+from alphaapollo.workflows.setup.composition import validate_composition_config
 from examples.math import MATH_VERIFIERS, register_math_verifiers
 from examples.math.knot_simplification.problem import load_task
 from examples.math.main import (

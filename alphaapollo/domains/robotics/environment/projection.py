@@ -24,13 +24,19 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
+from alphacore.artifacts.schemas import ArtifactRef
+from alphacore.media import (
+    MAX_MODEL_CONTENT_BLOCKS,
+    MAX_MODEL_INLINE_IMAGE_DATA_CHARS,
+    MAX_MODEL_PROJECTED_CONTENT_CHARS,
+)
+
 from alphaapollo.domains.robotics.runtime import (
     PlannerImageTransform,
     PublicRobotObservation,
     RobotImageOrientation,
     planner_image_transform,
 )
-from alphaapollo.records.artifacts import ArtifactRef
 from alphaapollo.tool_execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.environments.default.projection import (
     MAX_OBSERVATION_STREAM_BYTES,
@@ -38,11 +44,6 @@ from alphaapollo.tool_execution.environments.default.projection import (
     bound_observation_stream,
     normalize,
     tool_response_payload,
-)
-from alphaapollo.tool_execution.environments.model_content import (
-    MAX_MODEL_CONTENT_BLOCKS,
-    MAX_MODEL_INLINE_IMAGE_DATA_CHARS,
-    MAX_MODEL_PROJECTED_CONTENT_CHARS,
 )
 
 __all__ = [

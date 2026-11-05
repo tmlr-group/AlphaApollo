@@ -5,14 +5,8 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
+from alphacore.artifacts.schemas import ArtifactRef, ProvenanceRef, Ref, require_json_value
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
-
-from alphaapollo.records.artifacts.schemas import (
-    ArtifactRef,
-    ProvenanceRef,
-    Ref,
-    require_json_value,
-)
 
 # 1.1 dropped the unread ``TrajectoryEvent.cost_delta`` field. A minor bump is
 # enough because the event version is validated by major only

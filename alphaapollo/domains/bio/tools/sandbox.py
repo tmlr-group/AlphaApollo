@@ -20,6 +20,8 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Literal
 
+from alphacore.artifacts.schemas import ArtifactRef, require_json_value
+from alphacore.execution.sandbox.podman import PodmanBackend
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from alphaapollo.domains.bio.tools.evidence import (
@@ -28,11 +30,9 @@ from alphaapollo.domains.bio.tools.evidence import (
     EvidenceEnvelope,
     Provenance,
 )
-from alphaapollo.records.artifacts.schemas import ArtifactRef, require_json_value
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.sandbox.base import SandboxProfile
 from alphaapollo.tool_execution.sandbox.manager import SandboxManager
-from alphaapollo.tool_execution.sandbox.podman import PodmanBackend
 
 _SCHEMA_VERSION = 1
 _WORKSPACE = PurePosixPath("/workspace")

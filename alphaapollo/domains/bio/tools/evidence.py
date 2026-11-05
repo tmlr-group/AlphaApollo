@@ -147,7 +147,7 @@ class EvidenceEnvelope(BaseModel):
 
     @model_validator(mode="after")
     def _validate_data_is_json(self) -> EvidenceEnvelope:
-        from alphaapollo.records.artifacts.schemas import require_json_value
+        from alphacore.artifacts.schemas import require_json_value
 
         require_json_value(self.data, path="$.data")
         return self

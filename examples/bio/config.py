@@ -13,22 +13,19 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-
-from alphaapollo.data_preprocess.bio.perturbhd.contracts import DATASET_IDS
-from alphaapollo.data_preprocess.bio.prepare_gene_discovery import (
+from alphacore.environments.bio.state_model import load_state_model_binding
+from alphacore.memory import MemoryMode
+from alphadiana.data_preprocess.bio.perturbhd.contracts import DATASET_IDS
+from alphadiana.data_preprocess.bio.prepare_gene_discovery import (
     GeneDiscoveryInputs,
     validate_gene_discovery_binding,
     validate_gene_discovery_dataset,
 )
-from alphaapollo.domains.bio.runtime.state_model import load_state_model_binding
+from alphadiana.scorer.bio import BioGradingConfig, load_packaged_bio_grading_config
+
 from alphaapollo.domains.bio.tools.database_retrieval import DatabaseRetrievalConfig
-from alphaapollo.evolving.memory import MemoryMode
-from alphaapollo.evolving.memory_profile import NAMED_PROFILES
-from alphaapollo.integrations.diana.grading.bio import (
-    BioGradingConfig,
-    load_packaged_bio_grading_config,
-)
 from alphaapollo.workflows.config import compose_config_mapping
+from alphaapollo.workflows.memory.profiles import NAMED_PROFILES
 
 from .adaptive_vc import AdaptiveVCBudget
 from .prompts import BioPromptConfig

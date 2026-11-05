@@ -27,10 +27,11 @@ import pytest
         "sandbox._podman.transfer",
     ],
 )
-def test_mechanism_module_has_exact_core_identity(suffix):
-    assert import_module(f"alphaapollo.tool_execution.{suffix}") is import_module(
-        f"alphacore.execution.{suffix}"
-    )
+def test_mechanism_module_has_core_owner_and_no_apollo_forwarder(suffix):
+    module = import_module(f"alphacore.execution.{suffix}")
+    assert module.__name__ == f"alphacore.execution.{suffix}"
+    with pytest.raises(ModuleNotFoundError):
+        import_module(f"alphaapollo.tool_execution.{suffix}")
 
 
 def test_records_and_profiles_preserve_exact_core_types():
@@ -73,9 +74,10 @@ def test_workspace_and_native_facade_share_canonical_artifact_store():
     assert native_runtime.ArtifactStore is ArtifactStore
 
 
-def test_model_media_bounds_have_one_canonical_owner():
+def test_model_media_bounds_are_defined_in_core():
     from alphacore import media
 
-    from alphaapollo.tool_execution.environments import model_content
-
-    assert model_content is media
+    assert media.__name__ == "alphacore.media"
+    assert "/alphacore/media.py" in media.__file__
+    with pytest.raises(ModuleNotFoundError):
+        import_module("alphaapollo.tool_execution.environments.model_content")

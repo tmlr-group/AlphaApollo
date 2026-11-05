@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from alphaapollo.workbench import migrate as migration
-from alphaapollo.workbench.service import TaskService
+from alphaapollo.task_service import migrate as migration
+from alphaapollo.task_service.service import TaskService
 
 
 @pytest.fixture

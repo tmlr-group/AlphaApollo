@@ -9,13 +9,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
-from alphaapollo.learning.on_policy.rollout.compatibility import (
+from alphahebe.integrations.apollo.on_policy.rollout.compatibility import (
     compare_rollout_batches,
     compare_scheduled_rollouts,
     compare_trajectory_batches,
 )
-from alphaapollo.learning.on_policy.rollout.execution import (
+from alphahebe.integrations.apollo.on_policy.rollout.execution import (
     FailureScope,
     GroupDecision,
     OutcomeStatus,
@@ -27,18 +26,18 @@ from alphaapollo.learning.on_policy.rollout.execution import (
     RolloutPolicyIdentity,
     decide_group_eligibility,
 )
-from alphaapollo.learning.on_policy.rollout.observability import (
+from alphahebe.integrations.apollo.on_policy.rollout.observability import (
     JsonlRolloutObserver,
     RolloutEvent,
     RolloutMetricsObserver,
     emit_event,
 )
-from alphaapollo.learning.on_policy.rollout.sequential import (
+from alphahebe.integrations.apollo.on_policy.rollout.sequential import (
     RolloutBatchError,
     RolloutCancelledError,
     SequentialRolloutScheduler,
 )
-from alphaapollo.learning.rollout_contract import (
+from alphahebe.integrations.apollo.rollout_contract import (
     LearningTrajectory,
     LearningTrajectoryBatch,
     LearningTurn,

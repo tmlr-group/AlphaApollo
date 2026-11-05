@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import dataclasses
 
+import alphacore.execution.sandbox.docker as sandbox_manager
 import pytest
 
-from alphaapollo.tool_execution.sandbox import docker as sandbox_manager
 from alphaapollo.tool_execution.sandbox.base import (
     LEAN_DEFAULT,
     PODMAN_DEFAULT,

@@ -19,9 +19,9 @@ This is the live counterpart to the offline example: it drives the real CLIs
 through :class:`ExternalAgentRuntime` and prints what each one actually did, so
 the trajectory contract can be checked against agents that behave differently.
 
-    python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,codex
-    python -m alphaapollo.reasoning.runtime.external.smoke --agents codex --out runs/smoke
-    python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code --bridged
+    python -m alphaapollo.reasoning.agents.external.smoke --agents claude_code,codex
+    python -m alphaapollo.reasoning.agents.external.smoke --agents codex --out runs/smoke
+    python -m alphaapollo.reasoning.agents.external.smoke --agents claude_code --bridged
 
 ``--bridged`` swaps each agent's native shell for AlphaApollo's own tools, which
 additionally needs rootless podman and the ``mcp`` extra. The ``via`` column

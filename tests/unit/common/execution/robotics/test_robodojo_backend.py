@@ -376,7 +376,7 @@ def test_connected_worker_uses_rpc_timeout_for_delayed_responses(
 def test_external_panel_worker_preserves_native_rpc_compatibility(tmp_path):
     from dataclasses import replace
 
-    from alphaapollo.domains.robotics.runtime.backends.robodojo.contracts import PROTOCOL
+    from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import PROTOCOL
 
     class PanelRPC(NativeRPC):
         def request(self, op, **kwargs):

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from alphacore.environments.tools import ToolEnvironment
+from alphacore.execution.tools.schemas import ToolCallRecord
 
 from alphaapollo.tool_execution import (
     ExecutionContext,
@@ -34,7 +35,6 @@ from alphaapollo.tool_execution.environments.default.projection import (
 from alphaapollo.tool_execution.sandbox.base import CancellationToken
 from alphaapollo.tool_execution.tools.base import ToolSpec
 from alphaapollo.tool_execution.tools.registry import ToolCatalog
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 
 @dataclass(frozen=True, slots=True)

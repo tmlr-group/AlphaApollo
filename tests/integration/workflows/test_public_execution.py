@@ -7,10 +7,10 @@ from dataclasses import replace
 
 import pytest
 
+import alphaapollo.workflows.setup.runtime as runtime
 from alphaapollo.execution import EXECUTION_API_VERSION, RunControl, execute_problem
 from alphaapollo.tool_execution.control import StopRequested
 from alphaapollo.workflows.config import ConfigError, ScoringConfig, parse_run_config
-from alphaapollo.workflows.setup.resources import runtime
 
 from .test_main import _run_mapping, _solver_then_verifier
 
@@ -144,9 +144,9 @@ import importlib.abc
 import sys
 from pathlib import Path
 blocked = (
-    "alphaapollo.data_preprocess", "alphaapollo.integrations.diana.grading.registry",
-    "alphaapollo.integrations.diana.grading.bio",
-    "alphaapollo.integrations.diana.grading.math.integer",
+    "alphadiana.data_preprocess", "alphadiana.scorer.formal.registry",
+    "alphadiana.scorer.bio",
+    "alphadiana.scorer.integer",
     "alphadiana", "alphahebe",
 )
 class Forbid(importlib.abc.MetaPathFinder):

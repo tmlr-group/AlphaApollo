@@ -6,13 +6,13 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from alphacore.execution.sandbox._podman.runner import PodmanResult
 
+from alphaapollo.task_service.control import TaskControl, operation_views
+from alphaapollo.task_service.storage import atomic_json
 from alphaapollo.tool_execution.control import RunControl, StopRequested
 from alphaapollo.tool_execution.sandbox import approved_python as sandbox
-from alphaapollo.tool_execution.sandbox._podman.runner import PodmanResult
 from alphaapollo.tool_execution.sandbox.approved_python import runtime as inspect_runtime
-from alphaapollo.workbench.control import TaskControl, operation_views
-from alphaapollo.workbench.storage import atomic_json
 
 from .test_approved_python import IMAGE, python_executor, request  # noqa: F401
 from .test_scoped import CONTEXT, decide
@@ -115,7 +115,7 @@ def test_runtime_inspection_uses_remaining_deadline(monkeypatch):
 
 
 def test_worker_does_not_certify_cleanup_when_cancelled_removal_fails(tmp_path, monkeypatch):
-    from alphaapollo.workbench import worker
+    import alphaapollo.task_service.worker as worker
 
     control = TaskControl(tmp_path, time.monotonic() + 30)
     atomic_json(

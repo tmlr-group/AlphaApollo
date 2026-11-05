@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
-from alphaapollo.learning.adapters import (
+from alphahebe.integrations.apollo.adapters import (
     OUTPUT_TO_INPUT_TENSOR_FIELD,
     DataProtoAdapter,
 )
+
 from alphaapollo.tool_execution import ArtifactStore
 from tests.contracts.hebe_compatibility.capture_fixtures import inference_record
 

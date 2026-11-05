@@ -4,8 +4,8 @@ import hashlib
 from pathlib import Path
 
 import pytest
+from alphacore.artifacts.schemas import ArtifactRef, ProvenanceRef
 
-from alphaapollo.records.artifacts.schemas import ArtifactRef, ProvenanceRef
 from alphaapollo.tool_execution import ArtifactStore, InMemoryArtifactStore
 
 

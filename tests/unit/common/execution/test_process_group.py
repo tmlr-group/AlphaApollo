@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-from alphaapollo.tool_execution.process_group import signal_process_group
+from alphacore.execution.process_group import signal_process_group
 
 # A child that spawns one grandchild in its own group, prints the grandchild pid,
 # then idles. Both processes outlive the test unless they are signalled. The

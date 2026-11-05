@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import pytest
+from alphadiana.scorer.formal.base import Grader
 
-from alphaapollo.integrations.diana.grading.base import Grader
 from alphaapollo.reasoning.verification.answers import (
     available_graders,
     check_exact_match,

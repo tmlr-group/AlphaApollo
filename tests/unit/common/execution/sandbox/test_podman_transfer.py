@@ -3,9 +3,8 @@
 import subprocess
 import sys
 
+import alphacore.execution.sandbox._podman.transfer as transfer
 import pytest
-
-from alphaapollo.tool_execution.sandbox._podman import transfer
 
 
 def test_binary_download_preserves_bytes_larger_than_text_capture_limit(tmp_path, monkeypatch):

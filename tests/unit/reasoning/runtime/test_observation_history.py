@@ -4,14 +4,14 @@ import base64
 import io
 import json
 
+import alphacore.execution.tools.mcp_content as mcp_content
 import pytest
 from PIL import Image
 
-from alphaapollo.reasoning.runtime.external.agents._codex_observations import (
-    CodexObservationHistory,
+from alphaapollo.reasoning.agents.observation_history import ObservationHistory
+from alphaapollo.reasoning.agents.observation_history import (
+    ObservationHistory as CodexObservationHistory,
 )
-from alphaapollo.reasoning.runtime.observation_history import ObservationHistory
-from alphaapollo.tool_execution.tools import mcp_content
 
 
 def test_codex_compatibility_import_is_shared_observation_history():

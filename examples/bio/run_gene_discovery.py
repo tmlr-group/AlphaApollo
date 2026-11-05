@@ -10,13 +10,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from alphaapollo.data_preprocess.bio import (
+from alphacore.memory import MemoryMode
+from alphadiana.data_preprocess.bio import (
     DATASET_ID,
     DEFAULT_STATE_MODEL_BINDING,
     GeneDiscoveryInputs,
 )
-from alphaapollo.evolving.memory import MemoryMode
-from alphaapollo.evolving.memory_profile import NAMED_PROFILES
+
+from alphaapollo.workflows.memory.profiles import NAMED_PROFILES
 from examples.bio.config import load_gene_discovery_run_config
 from examples.bio.gene_discovery import (
     DEFAULT_MODEL,

@@ -3,8 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-
-from alphaapollo.data_preprocess.bio import (
+from alphadiana.data_preprocess.bio import (
     TASK_PACKAGE_SCHEMA_VERSION,
     CandidateKey,
     TaskPackage,

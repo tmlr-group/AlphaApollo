@@ -11,8 +11,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from alphadiana.data_preprocess.bio import prepare_drug_perturbation_task
 
-from alphaapollo.data_preprocess.bio import prepare_drug_perturbation_task
 from alphaapollo.domains.bio.tools import (
     ChemistryCatalog,
     CompoundRecord,

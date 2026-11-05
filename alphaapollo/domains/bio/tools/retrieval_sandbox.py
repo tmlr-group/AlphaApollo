@@ -7,13 +7,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from alphacore.artifacts.schemas import ArtifactRef
+
 from alphaapollo.domains.bio.tools.retrieval import BioRetrieveResult
 from alphaapollo.domains.bio.tools.sandbox import (
     BioSandboxToolBinding,
     BioToolSandbox,
     StagedInput,
 )
-from alphaapollo.records.artifacts.schemas import ArtifactRef
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.sandbox.base import BIO_TOOL_SANDBOX_PROFILE
 from alphaapollo.tool_execution.sandbox.manager import SandboxManager

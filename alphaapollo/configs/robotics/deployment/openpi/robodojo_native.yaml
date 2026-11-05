@@ -1,4 +1,4 @@
-# The launcher ends in python -m alphaapollo.common.generation.vla.serving.robodojo_server "$@".
+# The launcher ends in python -m alphaapollo.domains.robotics.policy.serving.robodojo_server "$@".
 # Checkpoint and endpoint arguments are appended by the episode resource owner.
 type: robodojo_native
 options:

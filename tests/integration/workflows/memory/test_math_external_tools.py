@@ -17,15 +17,15 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
     EnvironmentSocketToolBridge,
 )
 from alphaapollo.tool_execution import ExecutionContext
 from alphaapollo.tool_execution.sandbox.manager import SandboxManager
 from alphaapollo.tool_execution.tools import ToolCallRecord
 from alphaapollo.workflows.config import ConfigError, ResourceConfig, RunConfig, load_run_config
-from alphaapollo.workflows.resources import validate_composition_config
-from alphaapollo.workflows.setup.resources.runtime import _external_session_options
+from alphaapollo.workflows.setup.composition import validate_composition_config
+from alphaapollo.workflows.setup.runtime import _external_session_options
 
 ROOT = Path(__file__).parents[4]
 MODE = "final_response_with_tools"
@@ -124,7 +124,7 @@ def test_math_tools_recipe_reuses_topk_topology(
 
 @pytest.mark.parametrize("missing", ["environment_factory", "tool_bridge_factory"])
 def test_math_tools_runtime_requires_both_owners(missing: str) -> None:
-    from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+    from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentRuntime
 
     factories = {
         "environment_factory": lambda task: object(),
@@ -187,7 +187,7 @@ def test_math_tools_feed_authoritative_results_into_existing_search(
     else:
         _install_search_fixture(monkeypatch)
     from alphaapollo.domains.math import circle_packing
-    from alphaapollo.reasoning.runtime.external.cli import CliRun
+    from alphaapollo.reasoning.agents.external.cli import CliRun
     from alphaapollo.workflows.memory import math as math_memory
     from alphaapollo.workflows.run import run_workflow
 
@@ -364,7 +364,7 @@ def test_math_tools_feed_authoritative_results_into_existing_search(
             ]
         return CliRun("\n".join(json.dumps(row) for row in stream), "", 0, timed_out=False)
 
-    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.cli.host_cli_runner", spawn)
+    monkeypatch.setattr("alphaapollo.reasoning.agents.external.cli.host_cli_runner", spawn)
     (result,) = run_workflow(config)
     assert len(prompts) == 2
     assert prompt_timeouts == [expected_timeout]

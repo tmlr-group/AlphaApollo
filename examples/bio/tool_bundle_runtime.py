@@ -15,14 +15,14 @@ from alphaapollo.domains.bio.tools import (
 )
 from alphaapollo.domains.bio.tools.analysis_sandbox import ANALYSIS_TOOL_IDS
 from alphaapollo.domains.bio.tools.retrieval import EvidenceSnapshot
-from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.bridge.mcp_config import BRIDGE_SERVER_NAME
+from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.reasoning.agents.external.bridge.mcp_config import BRIDGE_SERVER_NAME
+from alphaapollo.records.workflow import StepResult
 from alphaapollo.tool_execution import ArtifactStore
 from alphaapollo.tool_execution.sandbox.manager import SandboxManager
 from alphaapollo.workflows.config import ResourceConfig
 from alphaapollo.workflows.data import IncrementalWorkflowRecorder
-from alphaapollo.workflows.records import StepResult
-from alphaapollo.workflows.resources import (
+from alphaapollo.workflows.setup.composition import (
     compose_external_runtime,
     validate_external_runtime_config,
 )

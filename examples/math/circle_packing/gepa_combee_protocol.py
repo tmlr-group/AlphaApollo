@@ -253,7 +253,7 @@ def run_search(manifest: Path, *, dry_run: bool = False) -> None:
         command = [
             sys.executable,
             "-m",
-            "alphaapollo.applications.optimization.main",
+            "alphaapollo.integrations.hebe.main",
             str(arm.config),
         ]
         if dry_run:
@@ -389,7 +389,7 @@ def _checkpoint_prompts(arm: Arm) -> dict[str, str]:
 
 
 def _load_arm_config(arm: Arm) -> Any:
-    from alphaapollo.applications.optimization.config import load_config
+    from alphaapollo.integrations.hebe.config import load_config
 
     config = load_config(arm.config)
     if not config.search.run_config.dataset.path.is_file():
@@ -415,7 +415,7 @@ def run_reevaluation(manifest: Path, *, dry_run: bool = False) -> Path:
 
     from alphahebe.control import PromptPatch, RolePromptTarget, text_digest
 
-    from alphaapollo.applications.optimization.adapters.workflow import (
+    from alphaapollo.integrations.hebe.adapters.workflow import (
         WorkflowArtifactAdapter,
         WorkflowEvidenceCollector,
     )

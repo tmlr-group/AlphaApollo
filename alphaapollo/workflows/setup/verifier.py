@@ -30,6 +30,7 @@ from alphaapollo.reasoning.verification import (
     create_custom_verifier,
     get_custom_verifier_factory,
 )
+from alphaapollo.records.values import _thaw_json
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
@@ -37,7 +38,6 @@ from alphaapollo.workflows.config import (
     RunConfig,
     _closed_options,
     _non_empty_string,
-    _thaw_json,
 )
 from alphaapollo.workflows.setup import lifecycle as lifecycle_resources
 

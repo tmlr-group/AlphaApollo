@@ -5,11 +5,7 @@ from __future__ import annotations
 import os
 
 import pytest
-
-from alphaapollo.integrations.diana.grading.bio import (
-    BioGradingConfig,
-    load_packaged_bio_grading_config,
-)
+from alphadiana.scorer.bio import BioGradingConfig, load_packaged_bio_grading_config
 
 
 def test_packaged_config_builds_budget_and_digest_pinned_sandbox() -> None:

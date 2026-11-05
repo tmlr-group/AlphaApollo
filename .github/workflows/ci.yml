@@ -96,7 +96,7 @@ jobs:
           python -c "import torch; print(torch.__version__)"
           # Probe the registry in a fresh interpreter: an earlier optional engine
           # import can otherwise leave partially imported Megatron modules cached.
-          python -c "from alphaapollo.learning.off_policy.pretrain.archs import ARCHS; print(tuple(ARCHS.names()))"
+          python -c "from alphahebe.backends.megatron.archs import ARCHS; print(tuple(ARCHS.names()))"
           PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" \
             python -c "from verl.protocol import DataProto; print(DataProto.__name__)"
           PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" python -m pytest -q -ra \
@@ -177,17 +177,14 @@ jobs:
           # Canonical resources move with their owners. Apollo target recipes
           # below remain packaged compatibility/composition inputs.
           assert files("alphacore.environments.robotics").joinpath("versions.json").is_file()
-          assert files("alphahebe.integrations.verl.configs").joinpath("sft.yaml").is_file()
+          assert files("alphahebe.backends.verl.configs").joinpath("sft.yaml").is_file()
           assert files("alphahebe.integrations.apollo.on_policy.configs").joinpath(
               "native_on_policy.yaml"
           ).is_file()
-          assert files("alphaapollo.learning.on_policy").joinpath(
+          assert files("alphahebe.integrations.apollo.on_policy").joinpath(
               "configs/alphaapollo_on_policy.yaml"
           ).is_file()
-          assert files("alphaapollo.learning.on_policy").joinpath(
+          assert files("alphahebe.integrations.apollo.on_policy").joinpath(
               "configs/ppo_trainer_sokoban.yaml"
-          ).is_file()
-          assert files("alphaapollo.learning.off_policy").joinpath(
-              "configs/sft_trainer_informal_math.yaml"
           ).is_file()
           PY

@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 
 import pytest
-
-from alphaapollo.data_preprocess.bio import (
+from alphadiana.data_preprocess.bio import (
     DrugCandidate,
     DrugPerturbationLabels,
     DrugPerturbationTask,
     StateDrugEvidence,
 )
+
 from examples.bio.drug_evolution import _load_bound_base_manifest
 
 _DIGEST = "a" * 64

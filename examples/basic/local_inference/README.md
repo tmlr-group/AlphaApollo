@@ -7,9 +7,9 @@ requirement is disabled. `roles.model_default` comes from the installed prompt
 resources. Expected answers in the synthetic fixtures are only read by the
 inspection script, not supplied to the model.
 
-Follow the [development setup guide](../../docs/guides/environments/mac-local-development.md)
-and [validated profile, server and benchmark guide](../../docs/guides/environments/mac-local-profiles.md).
-An explicitly selected [Qwen3-4B tool profile](../../docs/guides/environments/mac-qwen3-workbench.md)
+Follow the [development setup guide](../../../docs/guides/environments/mac-local-development.md)
+and [validated profile, server and benchmark guide](../../../docs/guides/environments/mac-local-profiles.md).
+An explicitly selected [Qwen3-4B tool profile](../../../docs/guides/environments/mac-qwen3-workbench.md)
 is available for the later workbench acceptance; the 0.5B defaults below remain unchanged.
 With the verified local server listening, run from the checkout:
 

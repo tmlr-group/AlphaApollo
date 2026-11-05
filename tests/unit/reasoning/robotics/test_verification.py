@@ -16,7 +16,7 @@ from alphaapollo.domains.robotics.runtime import (
     RobotTransition,
 )
 from alphaapollo.domains.robotics.runtime.backends import FakeBackend
-from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
     AgentVerifierConfig,

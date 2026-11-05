@@ -21,12 +21,12 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from alphaapollo.records.values import _thaw_json
 from alphaapollo.workflows.config import (
     ConfigError,
     _closed_options,
     _nested_resource,
     _non_empty_string,
-    _thaw_json,
 )
 
 
@@ -222,9 +222,7 @@ def _validate_libero_backend_options(value: object) -> None:
 
 
 def _vlabench_options(value: object) -> dict:
-    from alphaapollo.domains.robotics.runtime.backends.vlabench.contracts import (
-        ENVIRONMENT_VERSION,
-    )
+    from alphadiana.data_preprocess.robotics.protocols.vlabench_contracts import ENVIRONMENT_VERSION
 
     options = dict(
         _closed_options(

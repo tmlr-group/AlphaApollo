@@ -21,7 +21,7 @@ separates inspection from state mutation:
 | Regina | `regina_inspect` | Inspect a complete serialized knot state | Bounded Regina worker subprocess | `math-regina` optional extra |
 | Regina | `regina_propose_or_apply` | Enumerate or apply one explicit Reidemeister move | Bounded Regina worker subprocess | `math-regina` optional extra |
 
-`MATH_TOOL_DESCRIPTORS` in `alphaapollo.common.execution.tools.math` is the one
+`MATH_TOOL_DESCRIPTORS` in `alphaapollo.domains.math.tools` is the one
 ordered registration authority. `MATH_TOOL_SPECS` and `MATH_TOOL_IDS` are
 derived projections used for discovery. Each immutable descriptor couples a
 `ToolSpec` to composition-only metadata: execution kind, the allowlisted
@@ -33,8 +33,8 @@ runtimes and does not start a process.
 
 ## Shared contracts
 
-The unification reuses Common's existing contracts instead of introducing a
-parallel Math protocol:
+Math tools consume Core execution contracts and Apollo grants/message bindings:
+
 
 ```text
 ToolSpec          registration, description, JSON parameter schema
@@ -176,7 +176,7 @@ independently score the output mesh.
 
 The CGAL handoff is now represented by the same shared surface as the other
 tools: its canonical spec/executor is
-`alphaapollo/common/execution/tools/cgal.py`, its Workflow example is
+`alphaapollo/domains/math/tools/cgal.py`, its Workflow example is
 `examples/math/cgal_remeshing/`, and its original implementation and validation
 history remain traceable through [Issue #322](https://github.com/tmlr-group/AlphaApollo/issues/322)
 and [PR #323](https://github.com/tmlr-group/AlphaApollo/pull/323).
@@ -305,10 +305,11 @@ tree.
 
 ## Ownership and handoff
 
-The Common Math tool layer owns registration, invocation, lifecycle, and result
-presentation. Individual examples own task prompts and Verifiers. Harness and
-evolving code should consume `runtime.options.tools` and must not import vendor
+`alphaapollo.domains.math.tools` owns semantic tool specifications and adapters.
+Core owns reusable execution mechanisms; Apollo tool bindings own grants and
+model-facing results. Individual examples own task prompts and Verifiers.
+Diana harness and Hebe integrations should consume `runtime.options.tools` and must not import vendor
 executors or recreate an MCP server.
 
 See `examples/math/TOOLS.md` for runnable configurations, preset selection,
-failure handling, and the handoff contract for harness/evolving validation.
+failure handling, and the handoff contract for harness and optimization validation.

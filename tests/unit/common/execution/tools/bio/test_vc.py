@@ -7,10 +7,10 @@ import io
 from pathlib import Path
 
 import pytest
+from alphacore.artifacts.schemas import ArtifactRef
 
 from alphaapollo.domains.bio.runtime import STATE_CHECKPOINT_SHA256
 from alphaapollo.domains.bio.tools.vc import SandboxedVCPredictor
-from alphaapollo.records.artifacts.schemas import ArtifactRef
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.tool_execution.sandbox.base import VC_SANDBOX_PROFILE
 

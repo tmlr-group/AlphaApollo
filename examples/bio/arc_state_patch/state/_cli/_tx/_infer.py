@@ -1,5 +1,5 @@
 import argparse
-from typing import Dict, List, Optional
+
 import pandas as pd
 
 
@@ -127,7 +127,7 @@ def _load_batch_manifest(path):
     import hashlib
     import json
 
-    with open(path, "r", encoding="utf-8") as handle:
+    with open(path, encoding="utf-8") as handle:
         manifest = json.load(handle)
     if not isinstance(manifest, dict) or manifest.get("schema_version") != 2:
         raise ValueError("batch manifest must be a FrozenStateBatchManifest v2 object")
@@ -229,8 +229,8 @@ def run_tx_infer(args: argparse.Namespace):
     import pickle
     import warnings
 
-    import numpy as np
     import lightning.pytorch as pl
+    import numpy as np
     import scanpy as sc
     import torch
     import yaml
@@ -244,7 +244,7 @@ def run_tx_infer(args: argparse.Namespace):
     def load_config(cfg_path: str) -> dict:
         if not os.path.exists(cfg_path):
             raise FileNotFoundError(f"Could not find config file: {cfg_path}")
-        with open(cfg_path, "r") as f:
+        with open(cfg_path) as f:
             return yaml.safe_load(f)
 
     def to_dense(mat):
@@ -264,13 +264,13 @@ def run_tx_infer(args: argparse.Namespace):
             return
         np.clip(arr, min_value, max_value, out=arr)
 
-    def pick_first_present(d: "sc.AnnData", candidates: List[str]) -> Optional[str]:
+    def pick_first_present(d: "sc.AnnData", candidates: list[str]) -> str | None:
         for c in candidates:
             if c in d.obs:
                 return c
         return None
 
-    def argmax_index_from_any(v, expected_dim: Optional[int]) -> Optional[int]:
+    def argmax_index_from_any(v, expected_dim: int | None) -> int | None:
         """
         Convert a saved mapping value (one-hot tensor, numpy array, or int) to an index.
         """
@@ -321,10 +321,10 @@ def run_tx_infer(args: argparse.Namespace):
     def prepare_batch(
         ctrl_basal_np: np.ndarray,
         pert_onehots: torch.Tensor,
-        batch_indices: Optional[torch.Tensor],
-        pert_names: List[str],
+        batch_indices: torch.Tensor | None,
+        pert_names: list[str],
         device: torch.device,
-    ) -> Dict[str, torch.Tensor | List[str]]:
+    ) -> dict[str, torch.Tensor | list[str]]:
         """
         Construct a model batch with variable-length sentence (B=1, S=T, ...).
         IMPORTANT: All tokens in this batch share the same perturbation.
@@ -524,9 +524,9 @@ def run_tx_infer(args: argparse.Namespace):
     pert_onehot_map_path = os.path.join(args.model_dir, "pert_onehot_map.pt")
     if not os.path.exists(pert_onehot_map_path):
         raise FileNotFoundError(f"Missing pert_onehot_map.pt at {pert_onehot_map_path}")
-    pert_onehot_map: Dict[str, torch.Tensor] = torch.load(pert_onehot_map_path, weights_only=False)
-    pert_name_lookup: Dict[str, object] = {str(k): k for k in pert_onehot_map.keys()}
-    pert_names_in_map: List[str] = list(pert_name_lookup.keys())
+    pert_onehot_map: dict[str, torch.Tensor] = torch.load(pert_onehot_map_path, weights_only=False)
+    pert_name_lookup: dict[str, object] = {str(k): k for k in pert_onehot_map.keys()}
+    pert_names_in_map: list[str] = list(pert_name_lookup.keys())
 
     batch_onehot_map, loaded_batch_onehot_map_path, batch_onehot_map_candidates = load_onehot_map(
         args.model_dir, "batch_onehot_map"
@@ -717,7 +717,7 @@ def run_tx_infer(args: argparse.Namespace):
                             f"{ctrl_template.n_obs} cells per perturbation (requested {args.virtual_cells_per_pert})."
                         )
 
-            virtual_blocks: List["sc.AnnData"] = []
+            virtual_blocks: list[sc.AnnData] = []
             for pert_name in missing_perts:
                 clone = ctrl_template.copy()
                 clone.obs = clone.obs.copy()
@@ -750,7 +750,7 @@ def run_tx_infer(args: argparse.Namespace):
         pad_rng = np.random.RandomState(args.seed)
         ctrl_pool = adata[ctrl_mask_min_cells].copy()
         ctrl_pool.obs = ctrl_pool.obs.copy()
-        virtual_blocks: List["sc.AnnData"] = []
+        virtual_blocks: list[sc.AnnData] = []
 
         pert_counts = adata.obs[args.pert_col].value_counts()
         for pert_name, count in pert_counts.items():
@@ -836,7 +836,7 @@ def run_tx_infer(args: argparse.Namespace):
     pert_names_all = adata.obs[args.pert_col].astype(str).values
 
     # derive batch indices (per-token integers) if needed
-    batch_indices_all: Optional[np.ndarray] = None
+    batch_indices_all: np.ndarray | None = None
     if uses_batch_encoder:
         # locate batch column
         batch_col = args.batch_col
@@ -855,7 +855,7 @@ def run_tx_infer(args: argparse.Namespace):
                 uses_batch_encoder = False
             else:
                 # Convert labels to indices using saved map
-                label_to_idx: Dict[str, int] = {}
+                label_to_idx: dict[str, int] = {}
                 for k, v in batch_onehot_map.items():
                     key = str(k)
                     idx = argmax_index_from_any(v, expected_dim=batch_dim)
@@ -904,9 +904,9 @@ def run_tx_infer(args: argparse.Namespace):
         args.embed_key is not None and output_space == "all"
     )
     counts_expected = store_raw_expression
-    counts_out_target: Optional[str] = None
-    counts_obsm_key: Optional[str] = None
-    sim_counts: Optional[np.ndarray] = None
+    counts_out_target: str | None = None
+    counts_obsm_key: str | None = None
+    sim_counts: np.ndarray | None = None
     counts_written = False
 
     if counts_expected:

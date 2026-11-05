@@ -6,7 +6,7 @@ import pytest
 from alphahebe.artifacts import PromptPatch, RolePromptTarget, text_digest
 from alphahebe.runs import IdempotencyConflict, IntegrityError, RunRepository
 
-from alphaapollo.applications.optimization.adapters.workflow import WorkflowArtifactAdapter
+from alphaapollo.integrations.hebe.adapters.workflow import WorkflowArtifactAdapter
 from alphaapollo.workflows.config import parse_run_config
 from tests.integration.workflows.test_main import _run_mapping
 

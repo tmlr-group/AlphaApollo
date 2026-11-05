@@ -26,7 +26,8 @@ import uuid
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from alphaapollo.tool_execution.process_group import signal_process_group
+from alphacore.execution.process_group import signal_process_group
+
 from alphaapollo.tool_execution.tools.base import (
     ExecutionContext,
     ToolRequest,

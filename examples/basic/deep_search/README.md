@@ -198,7 +198,7 @@ search/visit interface.
 ## Data preparation
 
 The first batch covers BrowseComp, BrowseComp-ZH, GAIA validation, and xbench
-DeepSearch. Preparation reuses `alphaapollo.data_preprocess.core` for validated
+DeepSearch. Preparation reuses `alphadiana.data_preprocess.core` for validated
 rows, stable identifiers, public/private files, fingerprints, manifests, and
 atomic replacement. It does not install official graders or run agents.
 

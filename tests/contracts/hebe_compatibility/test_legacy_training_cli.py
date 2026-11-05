@@ -1,88 +1,62 @@
-"""Compatibility glue retains Hydra's old relative configuration anchor."""
+"""Canonical training CLI recipe contracts after retiring Apollo launch aliases."""
 
+import os
+import subprocess
 import sys
-from pathlib import Path
 
 import pytest
-
-from alphaapollo.integrations.hebe.legacy_cli import (
-    invoke_hydra,
-    legacy_config_paths,
-    legacy_off_policy_overrides,
-)
+from omegaconf import OmegaConf
 
 
-@pytest.mark.parametrize("option", ["--config-path", "-cp"])
-@pytest.mark.parametrize("joined", [False, True])
-def test_legacy_relative_config_path_keeps_original_module_anchor(option, joined, tmp_path):
-    args = ["program", f"{option}=recipes"] if joined else ["program", option, "recipes"]
-    expected = str(tmp_path / "recipes")
-    actual = legacy_config_paths(args, tmp_path)
-    assert actual == (
-        ["program", f"{option}={expected}"] if joined else ["program", option, expected]
+def _inspect(*arguments):
+    env = dict(os.environ, HYDRA_FULL_ERROR="1")
+    result = subprocess.run(
+        [sys.executable, "-m", "alphacore_cli.off_policy", *arguments, "--cfg", "job"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=env,
     )
-    assert args[-1].endswith("recipes")
+    assert result.returncode == 0, result.stderr
+    return OmegaConf.create(result.stdout)
 
 
-@pytest.mark.parametrize("path", ["pkg://recipes", "/tmp/recipes", ""])
-def test_package_absolute_and_empty_paths_remain_exact(path, tmp_path):
-    args = ["program", "--config-path", path]
-    assert legacy_config_paths(args, tmp_path) == args
-
-
-def test_unrelated_overrides_are_not_rewritten(tmp_path):
-    args = ["program", "--config-dir", "relative", "alphaapollo.path=relative", "--cfg", "job"]
-    assert legacy_config_paths(args, tmp_path) == args
-
-
-def test_failed_parser_restores_original_argv(monkeypatch, tmp_path):
-    original = ["program", "--config-path=recipes"]
-    monkeypatch.setattr(sys, "argv", original)
-
-    def fail():
-        assert sys.argv == ["program", f"--config-path={tmp_path / 'recipes'}"]
-        raise ValueError("invalid recipe")
-
-    with pytest.raises(ValueError, match="invalid recipe"):
-        invoke_hydra(fail, Path(tmp_path))
-    assert sys.argv is original
-
-
-def test_old_training_overrides_resolve_in_canonical_packaged_recipe():
-    assert legacy_off_policy_overrides(
-        [
-            "program",
-            "alphaapollo.off_policy_algo=dpo",
-            "+alphaapollo.dpo.beta=0.2",
-            "~alphaapollo.dpo.loss_type",
-            "alphaapollo.run_name=custom",
-        ]
-    ) == [
-        "program",
-        "alphahebe.off_policy_algo=dpo",
-        "+alphahebe.dpo.beta=0.2",
-        "~alphahebe.dpo.loss_type",
-        "alphaapollo.run_name=custom",
-    ]
+def test_packaged_dpo_recipe_uses_canonical_training_namespace():
+    config = _inspect("--config-name", "dpo")
+    assert config.alphahebe.off_policy_algo == "dpo"
+    assert config.alphahebe.dpo.loss_type == "sigmoid"
+    assert config.alphahebe.dpo.beta == pytest.approx(0.1)
+    assert config.model.path is None
+    assert config.data.train_files is None
+    assert "dpo" not in config.data
+    assert config.data.micro_batch_size_per_gpu % 2 == 0
+    assert config.data.use_dynamic_bsz is False
 
 
 @pytest.mark.parametrize("option", ["--config-path", "-cp", "--config-dir", "-cd"])
 @pytest.mark.parametrize("joined", [False, True])
-def test_custom_recipe_keeps_its_original_training_namespace(option, joined):
-    args = ["program", f"{option}=recipes"] if joined else ["program", option, "recipes"]
-    args += ["alphaapollo.off_policy_algo=dpo", "alphaapollo.dpo.beta=0.2"]
-    assert legacy_off_policy_overrides(args) == args
+def test_custom_recipe_and_explicit_values_are_not_rewritten(option, joined, tmp_path):
+    recipe = tmp_path / "custom.yaml"
+    recipe.write_text(
+        "alphahebe:\n  off_policy_algo: dpo\n  dpo:\n    beta: 0.7\n"
+        "alphaapollo:\n  run_name: caller-owned\nmodel:\n  path: explicit-model\n",
+        encoding="utf-8",
+    )
+    location = [f"{option}={tmp_path}"] if joined else [option, str(tmp_path)]
+    config = _inspect(*location, "--config-name", "custom", "alphahebe.dpo.beta=0.2")
+    assert config.alphahebe.off_policy_algo == "dpo"
+    assert config.alphahebe.dpo.beta == pytest.approx(0.2)
+    assert config.alphaapollo.run_name == "caller-owned"
+    assert config.model.path == "explicit-model"
 
 
-@pytest.mark.parametrize("option", ["--converter", "--load-hf"])
-@pytest.mark.parametrize("joined", [False, True])
-def test_obsolete_pretraining_options_fail_before_optional_provider_import(
-    option, joined, monkeypatch
-):
-    from alphaapollo.learning.off_policy.pretrain import main_pretrain
-
-    args = ["program", f"{option}=model"] if joined else ["program", option, "model"]
-    monkeypatch.setattr(sys, "argv", args)
-    monkeypatch.setattr(main_pretrain, "import_module", lambda _: pytest.fail("provider imported"))
-    with pytest.raises(ValueError, match="not supported by the training entry"):
-        main_pretrain.main_entry()
+def test_packaged_recipe_honors_explicit_model_data_and_dpo_options():
+    config = _inspect(
+        "--config-name=dpo",
+        "alphahebe.dpo.beta=0.2",
+        "model.path=explicit-model",
+        "data.train_files=[first.parquet,second.parquet]",
+    )
+    assert config.alphahebe.dpo.beta == pytest.approx(0.2)
+    assert config.model.path == "explicit-model"
+    assert list(config.data.train_files) == ["first.parquet", "second.parquet"]

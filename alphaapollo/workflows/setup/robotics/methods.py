@@ -34,7 +34,7 @@ from alphaapollo.domains.robotics.planning.methods.agentic import (
 )
 from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
 from alphaapollo.domains.robotics.tools.vla import MAX_ACTIONS_LIMIT
-from alphaapollo.records.workflow import Workflow
+from alphaapollo.records.values import _thaw_json
 from alphaapollo.workflows.config import (
     ConfigError,
     MemoryConfig,
@@ -48,8 +48,8 @@ from alphaapollo.workflows.config import (
     _non_empty_string_value,
     _positive_finite_number,
     _positive_int,
-    _thaw_json,
 )
+from alphaapollo.workflows.plans import WorkflowPlan as Workflow
 from alphaapollo.workflows.setup import runtime as runtime_resources
 from alphaapollo.workflows.setup import verifier as verifier_resources
 from alphaapollo.workflows.setup.robotics import providers

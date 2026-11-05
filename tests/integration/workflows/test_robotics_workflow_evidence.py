@@ -8,11 +8,11 @@ from dataclasses import replace
 import pytest
 
 from alphaapollo.domains.robotics.planning import AgenticRunFailure
-from alphaapollo.reasoning.runtime import AgentTask
-from alphaapollo.reasoning.runtime.evidence import json_value
+from alphaapollo.reasoning.agents import AgentTask
+from alphaapollo.reasoning.agents.evidence import json_value
 from alphaapollo.reasoning.verification import AgentVerifier, AgentVerifierConfig
 from alphaapollo.workflows.config import parse_workflow_config
-from alphaapollo.workflows.records import Workflow
+from alphaapollo.workflows.plans import WorkflowPlan as Workflow
 from alphaapollo.workflows.setup.robotics.workflow import RoboticsWorkflowMethod
 from tests.integration.workflows.core.test_executor import (
     FakeRuntime,

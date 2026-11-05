@@ -8,8 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-
-from alphaapollo.data_preprocess.bio.perturbhd import (
+from alphadiana.data_preprocess.bio.perturbhd import (
     PerturbHDCandidateIndex,
     PerturbHDEvaluatorBuildManifest,
     PerturbHDTaskContract,
@@ -17,11 +16,8 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     file_digest,
     load_contract,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.source_and_splits import write_json_atomic
-from alphaapollo.integrations.diana.grading.bio import (
-    EvaluationSandboxUnavailable,
-    load_packaged_bio_grading_config,
-)
+from alphadiana.data_preprocess.bio.perturbhd.source_and_splits import write_json_atomic
+from alphadiana.scorer.bio import EvaluationSandboxUnavailable, load_packaged_bio_grading_config
 
 FIXTURES = Path(__file__).with_name("fixtures")
 
@@ -135,7 +131,7 @@ def test_protected_context_cleanup_failure_blocks_report_publication(tmp_path: P
 
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.evaluator_image._remove_protected_context",
+            "alphadiana.data_preprocess.bio.perturbhd.evaluator_image._remove_protected_context",
             side_effect=RuntimeError("cleanup failed"),
         ),
         pytest.raises(RuntimeError, match="cleanup failed"),
@@ -190,7 +186,7 @@ def test_smoke_runtime_outage_is_inconclusive(tmp_path: Path) -> None:
         unit_root / "private" / "evaluator_build_manifest.json",
         PerturbHDEvaluatorBuildManifest,
     )
-    from alphaapollo.data_preprocess.bio.perturbhd.evaluator_image import (
+    from alphadiana.data_preprocess.bio.perturbhd.evaluator_image import (
         canonical_grader_bundle_digest,
     )
 
@@ -240,7 +236,7 @@ def test_smoke_runtime_outage_is_inconclusive(tmp_path: Path) -> None:
     with (
         patch("subprocess.run", side_effect=podman_run),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.evaluator_image.run_aggregate",
+            "alphadiana.data_preprocess.bio.perturbhd.evaluator_image.run_aggregate",
             side_effect=EvaluationSandboxUnavailable("private runtime detail"),
         ),
     ):

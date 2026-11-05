@@ -8,8 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-
-from alphaapollo.data_preprocess.bio.perturbhd import (
+from alphadiana.data_preprocess.bio.perturbhd import (
     DATASET_IDS,
     FREEZE_SOURCE_IDS,
     GATE_B_SOURCE_IDS,
@@ -39,19 +38,19 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     resolve_ready_task_handoff,
     unit_id,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.conformance import UPSTREAM_REVISION
-from alphaapollo.data_preprocess.bio.perturbhd.evaluator_image import (
+from alphadiana.data_preprocess.bio.perturbhd.conformance import UPSTREAM_REVISION
+from alphadiana.data_preprocess.bio.perturbhd.evaluator_image import (
     canonical_grader_bundle_digest,
     canonical_metrics_digest,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.freeze import _load_freeze_unit, _stage_ready_handoff
-from alphaapollo.data_preprocess.bio.perturbhd.reconstruction import (
+from alphadiana.data_preprocess.bio.perturbhd.freeze import _load_freeze_unit, _stage_ready_handoff
+from alphadiana.data_preprocess.bio.perturbhd.reconstruction import (
     PERTURBHD_EVALUATOR_CONTRACT_DIGEST,
     SOURCE_BY_DATASET,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.source_and_splits import write_json_atomic
-from alphaapollo.data_preprocess.bio.task_package import TaskPackage
-from alphaapollo.integrations.diana.grading.bio import load_packaged_bio_grading_config
+from alphadiana.data_preprocess.bio.perturbhd.source_and_splits import write_json_atomic
+from alphadiana.data_preprocess.bio.task_package import TaskPackage
+from alphadiana.scorer.bio import load_packaged_bio_grading_config
 
 FIXTURES = Path(__file__).with_name("fixtures")
 UNIT_UNDER_TEST = "nadig_hepg2_essential_full-seed1"
@@ -166,11 +165,11 @@ def test_inconclusive_scale_source_evidence_does_not_become_not_ready(
 
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.freeze.load_source_registry",
+            "alphadiana.data_preprocess.bio.perturbhd.freeze.load_source_registry",
             return_value=registry,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.freeze._load_evidence",
+            "alphadiana.data_preprocess.bio.perturbhd.freeze._load_evidence",
             side_effect=load_evidence,
         ),
     ):
@@ -249,11 +248,11 @@ def test_passed_split_build_with_missing_owned_receipt_is_inconclusive(
 
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.freeze.load_source_registry",
+            "alphadiana.data_preprocess.bio.perturbhd.freeze.load_source_registry",
             return_value=registry,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.freeze._load_evidence",
+            "alphadiana.data_preprocess.bio.perturbhd.freeze._load_evidence",
             side_effect=load_evidence,
         ),
     ):
@@ -395,20 +394,20 @@ def test_ready_path_publishes_exact_twelve_unit_handoff(tmp_path: Path) -> None:
 
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.freeze.load_source_registry",
+            "alphadiana.data_preprocess.bio.perturbhd.freeze.load_source_registry",
             return_value=registry,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.freeze._load_evidence",
+            "alphadiana.data_preprocess.bio.perturbhd.freeze._load_evidence",
             side_effect=load_evidence,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.freeze._load_freeze_unit",
+            "alphadiana.data_preprocess.bio.perturbhd.freeze._load_freeze_unit",
             side_effect=units,
         ),
-        patch("alphaapollo.data_preprocess.bio.perturbhd.freeze.validate_owned_split_reference"),
+        patch("alphadiana.data_preprocess.bio.perturbhd.freeze.validate_owned_split_reference"),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.freeze.load_contract",
+            "alphadiana.data_preprocess.bio.perturbhd.freeze.load_contract",
             side_effect=[
                 SimpleNamespace(
                     status="passed",
@@ -432,7 +431,7 @@ def test_ready_path_publishes_exact_twelve_unit_handoff(tmp_path: Path) -> None:
                 for scaled in scale_units
             ],
         ),
-        patch("alphaapollo.data_preprocess.bio.perturbhd.freeze._stage_ready_handoff") as stage,
+        patch("alphadiana.data_preprocess.bio.perturbhd.freeze._stage_ready_handoff") as stage,
     ):
         decision = freeze_perturbhd(
             conformance_report=tmp_path / "gate-a.json",

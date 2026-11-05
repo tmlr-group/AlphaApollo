@@ -20,6 +20,7 @@ from typing import Any, NamedTuple
 
 import anyio
 import pytest
+from alphacore.execution.tools.schemas import ToolCallRecord
 
 from alphaapollo.domains.bio.environment import build_bio_tool_bridge
 from alphaapollo.domains.bio.tools import (
@@ -42,7 +43,6 @@ from alphaapollo.tool_execution import (
     ToolRequest,
     ToolResponse,
 )
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 CAPTURED_SNAPSHOT = Path(__file__).parent / "fixtures" / "pubmed-evidence-snapshot.jsonl"
 # Pins the fixture by content: editing the captured corpus must fail loudly.
@@ -1389,7 +1389,7 @@ def test_the_ingestion_script_is_not_reachable_from_the_tool_surface() -> None:
 
 
 def test_the_ingestion_script_never_runs_at_agent_time() -> None:
-    from alphaapollo.data_preprocess.bio import build_evidence_snapshot
+    from alphadiana.data_preprocess.bio import build_evidence_snapshot
 
     # The package exports `build_snapshot`, so this name must stay the module.
     assert inspect.ismodule(build_evidence_snapshot)

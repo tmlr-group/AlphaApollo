@@ -115,7 +115,7 @@ def test_preflight_verifies_relative_bytes_and_reports_its_limit(tmp_path, capsy
 
 @pytest.mark.parametrize("truncate_first", [False, True])
 def test_parallel_calls_validate_every_model_visible_result(truncate_first):
-    from alphaapollo.reasoning.runtime.external_agent_runtime import (
+    from alphaapollo.reasoning.agents.external_agent_runtime import (
         _aggregate_environment_transitions,
     )
     from alphaapollo.tool_execution.environments.base import EnvironmentTransition

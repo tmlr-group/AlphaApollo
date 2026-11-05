@@ -5,8 +5,9 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from alphacore.artifacts.schemas import ArtifactRef
+from alphacore.execution.tools.schemas import ToolCallRecord
 
-from alphaapollo.records.artifacts.schemas import ArtifactRef
 from alphaapollo.tool_execution import (
     CancellationToken,
     ExecutionContext,
@@ -23,7 +24,6 @@ from alphaapollo.tool_execution.environments.default.projection import (
     normalize,
 )
 from alphaapollo.tool_execution.sandbox.base import OutputChunk
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 
 class RecordingBackend:

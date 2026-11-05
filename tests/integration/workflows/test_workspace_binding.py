@@ -5,12 +5,12 @@ from dataclasses import replace
 
 import pytest
 
-from alphaapollo.reasoning.runtime import external
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalRunOutcome
+from alphaapollo.reasoning.agents import external
+from alphaapollo.reasoning.agents.external_agent_runtime import ExternalRunOutcome
 from alphaapollo.tool_execution.control import RunControl, StopRequested
 from alphaapollo.workflows import WorkflowInput, WorkflowWorkspaceBinding, run_workflow
 from alphaapollo.workflows.config import ConfigError, MemoryConfig, ResourceConfig, parse_run_config
-from alphaapollo.workflows.resources import compose_external_runtime
+from alphaapollo.workflows.setup.composition import compose_external_runtime
 
 from .test_main import _run_mapping
 

@@ -8,17 +8,15 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from alphaapollo.domains.robotics.runtime.backends.harness import REVISION as HARNESS_REVISION
-from alphaapollo.domains.robotics.runtime.backends.robodojo.adapter import RoboDojoBackend
-from alphaapollo.domains.robotics.runtime.backends.robodojo.contracts import (
+from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import (
     ACTION_LAYOUT,
     validate_robodojo_task,
 )
+from alphadiana.data_preprocess.robotics.protocols.robodojo_panel import case_identity, native_panel
+
+from alphaapollo.domains.robotics.runtime.backends.harness import REVISION as HARNESS_REVISION
+from alphaapollo.domains.robotics.runtime.backends.robodojo.adapter import RoboDojoBackend
 from alphaapollo.domains.robotics.runtime.backends.robodojo.rpc import connect_robodojo
-from alphaapollo.domains.robotics.runtime.backends.robodojo.runtime import (
-    case_identity,
-    native_panel,
-)
 from alphaapollo.domains.robotics.runtime.services import ManagedProcesses
 from alphaapollo.tool_execution.workspace import ArtifactStore
 

@@ -10,8 +10,8 @@ import os
 from pathlib import Path
 
 import pytest
+from alphadiana.data_preprocess.math.horizon_math.problem import load_tasks
 
-from alphaapollo.data_preprocess.math.horizon_math.problem import load_tasks
 from alphaapollo.domains.math.verification.horizon_math import HorizonMathVerifier
 from alphaapollo.reasoning.verification import VerificationRequest
 

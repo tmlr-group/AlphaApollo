@@ -46,11 +46,8 @@ def main():
         ),
         "runner implementation changed since predictions locked",
     )
-    from alphaapollo.data_preprocess.bio.perturbhd.evaluator import build_final_evaluator
-    from alphaapollo.integrations.diana.grading.bio import (
-        RankingSubmission,
-        load_packaged_bio_grading_config,
-    )
+    from alphadiana.data_preprocess.bio.perturbhd.evaluator import build_final_evaluator
+    from alphadiana.scorer.bio import RankingSubmission, load_packaged_bio_grading_config
 
     by_id = {unit["unit_id"]: unit for unit in units}
     collected = {ident: {method: [] for method in recipe.methods} for ident in by_id}

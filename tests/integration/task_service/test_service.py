@@ -7,8 +7,8 @@ import time
 import pytest
 import yaml
 
-from alphaapollo.workbench.service import RequestError, TaskService
-from alphaapollo.workbench.storage import atomic_json
+from alphaapollo.task_service.service import RequestError, TaskService
+from alphaapollo.task_service.storage import atomic_json
 
 
 def install_profile(service):
@@ -34,7 +34,7 @@ def test_busy_idempotency_content_conflict_and_child_cleanup(service, monkeypatc
     original = subprocess.Popen
 
     def launch(args, **kwargs):
-        assert args[1:4] == ["-I", "-m", "alphaapollo.workbench.worker"]
+        assert args[1:4] == ["-I", "-m", "alphaapollo.task_service.worker"]
         process = original([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
         launched.append(process)
         return process
@@ -127,7 +127,7 @@ def test_failed_worker_releases_admission(service, monkeypatch):
 
 
 def test_post_launch_persistence_failure_reaps_child(service, monkeypatch):
-    import alphaapollo.workbench.service as module
+    import alphaapollo.task_service.service as module
 
     install_profile(service)
     original_launch, original_write = subprocess.Popen, module.atomic_json
@@ -163,7 +163,7 @@ def test_unknown_saved_state_is_visible_without_breaking_startup(registry, tmp_p
 
 
 def test_terminal_persistence_failure_releases_child_and_stops_admission(service, monkeypatch):
-    import alphaapollo.workbench.service as module
+    import alphaapollo.task_service.service as module
 
     install_profile(service)
     original_launch, original_write = subprocess.Popen, module.atomic_json

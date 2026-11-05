@@ -5,8 +5,7 @@ from importlib import import_module
 _EXPORTS = {
     "ChemistryCatalog": "alphaapollo.domains.bio.chemistry",
     "CompoundRecord": "alphaapollo.domains.bio.chemistry",
-    "chemistry_identity": "alphaapollo.domains.bio.workflow",
-    "run_chemistry": "alphaapollo.domains.bio.workflow",
+    "chemistry_identity": "alphaapollo.domains.bio.execution",
 }
 __all__ = list(_EXPORTS)
 

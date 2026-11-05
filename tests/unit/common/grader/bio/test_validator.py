@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from alphaapollo.integrations.diana.grading.bio import (
+from alphadiana.scorer.bio import (
     EvaluationKey,
     PodmanEvaluationSandbox,
     PodmanRankingValidator,

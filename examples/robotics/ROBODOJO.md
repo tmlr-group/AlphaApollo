@@ -112,7 +112,7 @@ pinned RoboDojo OpenPI dependencies. No GPT-as-Policy checkout is needed.
 
 ```bash
 export APOLLO_ROBODOJO_CHECKOUT=/path/to/pinned/RoboDojo
-python -m alphaapollo.data_preprocess.robotics.prepare_robodojo \
+python -m alphadiana.data_preprocess.robotics.prepare_robodojo \
   --native-checkout "$APOLLO_ROBODOJO_CHECKOUT" \
   --eval-seed 0 --output-root /path/to/prepared
 # Add --memory for the four-task comparison.
@@ -130,8 +130,8 @@ then forward `"$@"` to these modules:
 
 | Launcher | Module | Arguments supplied by Apollo |
 |---|---|---|
-| Worker | `alphaapollo.common.execution.robotics.backends.robodojo.worker` | task, native-checkout, eval-seed, output, port, eval-manifest, case-file |
-| Policy | `alphaapollo.common.generation.vla.serving.robodojo_server` | checkpoint, host, port, identity-output |
+| Worker | `alphaapollo.domains.robotics.runtime.backends.robodojo.worker` | task, native-checkout, eval-seed, output, port, eval-manifest, case-file |
+| Policy | `alphaapollo.domains.robotics.policy.serving.robodojo_server` | checkpoint, host, port, identity-output |
 
 Use `ALPHAAPOLLO_ROBOTICS_SOURCES` for an external source root containing a
 `vla-evaluation-harness` entry. The loader checks its origin, revision and

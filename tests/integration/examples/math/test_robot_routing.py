@@ -8,11 +8,12 @@ import unittest
 from collections import deque
 from pathlib import Path
 
-from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
+from alphaapollo.reasoning.agents import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification import VerificationRequest
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.workflows.config import load_workflow_config
 from alphaapollo.workflows.executor import WorkflowExecutor
-from alphaapollo.workflows.records import Workflow, WorkflowInput
+from alphaapollo.workflows.plans import WorkflowPlan as Workflow
 from examples.math.robot_routing.problem import (
     GENERATOR_VERSION,
     Agent,

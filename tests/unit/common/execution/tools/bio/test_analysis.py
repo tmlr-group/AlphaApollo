@@ -19,6 +19,7 @@ from typing import Any, NamedTuple
 
 import anyio
 import pytest
+from alphacore.execution.tools.schemas import ToolCallRecord
 
 from alphaapollo.domains.bio.environment import build_bio_tool_bridge
 from alphaapollo.domains.bio.tools import (
@@ -54,7 +55,6 @@ from alphaapollo.tool_execution import (
     ToolRequest,
     ToolResponse,
 )
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 GENES = tuple(f"GENE_{letter}" for letter in "ABCDEFGH")
 RAISED_BY_A = frozenset({"GENE_A", "GENE_B", "GENE_C"})

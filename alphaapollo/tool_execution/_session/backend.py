@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from alphacore.execution.tools.schemas import ToolCallRecord
+
 from alphaapollo.tool_execution.sandbox.base import (
     CancellationToken,
     OutputSink,
@@ -17,7 +19,6 @@ from alphaapollo.tool_execution.sandbox.base import (
     StreamingSandboxBackend,
 )
 from alphaapollo.tool_execution.tools.base import ToolRequest
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 from alphaapollo.tool_execution.workspace import ArtifactStore
 
 

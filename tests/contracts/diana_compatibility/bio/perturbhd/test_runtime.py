@@ -7,26 +7,25 @@ from unittest.mock import patch
 
 import pytest
 import yaml
-
-from alphaapollo.data_preprocess.bio.perturbhd.contracts import (
+from alphadiana.data_preprocess.bio.perturbhd.contracts import (
     PerturbHDEvaluatorBinding,
     PerturbHDFreezeUnit,
     PerturbHDTaskBinding,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.dataloader import (
+from alphadiana.data_preprocess.bio.perturbhd.dataloader import (
     PerturbHDDatasetConfig,
     PerturbHDTask,
     load_perturbhd_dataset_config,
     load_perturbhd_tasks,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.evaluator import (
+from alphadiana.data_preprocess.bio.perturbhd.evaluator import (
     build_final_evaluator,
     build_validation_evaluator,
 )
-from alphaapollo.data_preprocess.bio.task_package import TaskPackage
-from alphaapollo.integrations.diana.grading.bio import load_packaged_bio_grading_config
-from alphaapollo.integrations.diana.grading.bio.models import EvaluationKey
-from alphaapollo.integrations.diana.grading.bio.sandbox import PodmanEvaluationSandbox
+from alphadiana.data_preprocess.bio.task_package import TaskPackage
+from alphadiana.scorer.bio import load_packaged_bio_grading_config
+from alphadiana.scorer.bio.models import EvaluationKey
+from alphadiana.scorer.bio.sandbox import PodmanEvaluationSandbox
 
 SHA_A = f"sha256:{'a' * 64}"
 SHA_B = f"sha256:{'b' * 64}"
@@ -100,15 +99,15 @@ def test_dataloader_returns_one_task_per_frozen_unit(tmp_path: Path) -> None:
 
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.dataloader.load_ready_freeze",
+            "alphadiana.data_preprocess.bio.perturbhd.dataloader.load_ready_freeze",
             return_value=manifest,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.dataloader.load_contract",
+            "alphadiana.data_preprocess.bio.perturbhd.dataloader.load_contract",
             return_value=binding,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.dataloader.resolve_ready_task_handoff",
+            "alphadiana.data_preprocess.bio.perturbhd.dataloader.resolve_ready_task_handoff",
             return_value=(package, rows),
         ),
     ):
@@ -123,7 +122,7 @@ def test_dataloader_returns_one_task_per_frozen_unit(tmp_path: Path) -> None:
 
 def test_dataloader_refuses_non_ready_freeze(tmp_path: Path) -> None:
     with patch(
-        "alphaapollo.data_preprocess.bio.perturbhd.dataloader.load_ready_freeze",
+        "alphadiana.data_preprocess.bio.perturbhd.dataloader.load_ready_freeze",
         side_effect=ValueError("PerturbHD freeze decision is not Ready"),
     ):
         with pytest.raises(ValueError, match="not Ready"):

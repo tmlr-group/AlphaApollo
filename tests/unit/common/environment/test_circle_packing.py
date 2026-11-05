@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from alphacore.execution.tools.schemas import ToolCallRecord
 
 from alphaapollo.domains.math.circle_packing import (
     CONSTRAINT_TOLERANCE,
@@ -28,7 +29,6 @@ from alphaapollo.tool_execution.environments import (
     available_environments,
     create_environment,
 )
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 
 def _context(**kwargs: Any) -> EnvironmentContext:

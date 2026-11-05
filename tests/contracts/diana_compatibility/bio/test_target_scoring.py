@@ -2,8 +2,7 @@
 
 import numpy as np
 import pytest
-
-from alphaapollo.data_preprocess.bio.target_scoring import (
+from alphadiana.data_preprocess.bio.target_scoring import (
     fit_train_mapping,
     freeze_mapping,
     score_matrix,

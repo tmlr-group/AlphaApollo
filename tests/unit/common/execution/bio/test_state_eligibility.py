@@ -6,11 +6,22 @@ import json
 from pathlib import Path
 
 import pytest
+from alphacore.environments.bio.state_model import (
+    StateModelBinding,
+    StateModelSpec,
+    StateRuntimeBinding,
+)
+from alphadiana.data_preprocess.bio.perturbhd import PerturbHDFreezeUnit, PerturbHDTask
+from alphadiana.data_preprocess.bio.state_mapping import (
+    StatePublicMapping,
+    StatePublicSource,
+    StateSplitMembership,
+)
+from alphadiana.data_preprocess.bio.task_package import TaskPackage
+from alphadiana.scorer.bio.models import CandidateKey
 from pydantic import ValidationError
 
 import alphaapollo.domains.bio.runtime.state_eligibility as eligibility_module
-from alphaapollo.data_preprocess.bio.perturbhd import PerturbHDFreezeUnit, PerturbHDTask
-from alphaapollo.data_preprocess.bio.task_package import TaskPackage
 from alphaapollo.domains.bio.runtime.state_eligibility import (
     EXPECTED_MODEL_IDS,
     ResolvedStateModelSpec,
@@ -25,15 +36,6 @@ from alphaapollo.domains.bio.runtime.state_eligibility import (
     load_state_eligibility_report,
     write_state_eligibility_report,
 )
-from alphaapollo.domains.bio.runtime.state_model import (
-    StateModelBinding,
-    StateModelSpec,
-    StatePublicMapping,
-    StatePublicSource,
-    StateRuntimeBinding,
-    StateSplitMembership,
-)
-from alphaapollo.integrations.diana.grading.bio.models import CandidateKey
 from scripts import run_state_eligibility
 
 HEX_A = "a" * 64

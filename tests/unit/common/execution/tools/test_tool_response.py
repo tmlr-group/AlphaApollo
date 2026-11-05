@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 
 import pytest
+from alphacore.artifacts.schemas import ArtifactRef
 
-from alphaapollo.records.artifacts.schemas import ArtifactRef
 from alphaapollo.tool_execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.environments.default.projection import (
     MAX_OBSERVATION_STREAM_BYTES,

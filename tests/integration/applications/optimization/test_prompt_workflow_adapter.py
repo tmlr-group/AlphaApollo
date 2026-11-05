@@ -8,20 +8,20 @@ from types import SimpleNamespace
 import pytest
 from alphahebe.control import ExecutionEvidence, PromptPatch, RolePromptTarget, text_digest
 
-from alphaapollo.applications.optimization.adapters.prompt import (
+from alphaapollo.integrations.hebe.adapters.prompt import (
     PromptArtifactAdapter,
     WorkflowPromptMaterializer,
     WorkflowPromptSampler,
 )
-from alphaapollo.applications.optimization.adapters.workflow.runtime import (
+from alphaapollo.integrations.hebe.adapters.workflow.runtime import (
     WorkflowArtifactAdapter,
     WorkflowEvidenceCollector,
     terminal_transition_evidence,
 )
-from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
+from alphaapollo.reasoning.agents import AgentResult, AgentTurn
+from alphaapollo.records.workflow import StepResult, WorkflowInput, WorkflowResult
 from alphaapollo.tool_execution.environments import EnvironmentTransition
 from alphaapollo.workflows.config import ResourceConfig, parse_run_config
-from alphaapollo.workflows.records import StepResult, WorkflowInput, WorkflowResult
 
 
 def _config(tmp_path: Path):  # noqa: ANN202 - test fixture helper
@@ -125,7 +125,7 @@ def test_materializes_a_prompt_patch_as_a_child_module_version(
 ) -> None:
     base = _config(tmp_path)
     monkeypatch.setattr(
-        "alphaapollo.applications.optimization.adapters.workflow.runtime.validate_composition_config",
+        "alphaapollo.integrations.hebe.adapters.workflow.runtime.validate_composition_config",
         lambda _config: None,
     )
     adapter = WorkflowArtifactAdapter(base)
@@ -168,7 +168,7 @@ def test_materializes_a_complete_workflow_as_a_child_module_version(
 ) -> None:
     base = _config(tmp_path)
     monkeypatch.setattr(
-        "alphaapollo.applications.optimization.adapters.workflow.runtime.validate_composition_config",
+        "alphaapollo.integrations.hebe.adapters.workflow.runtime.validate_composition_config",
         lambda _config: None,
     )
     adapter = WorkflowArtifactAdapter(base)
@@ -274,11 +274,11 @@ def test_webshop_can_inject_its_own_promotion_evidence_builder(
         )
 
     monkeypatch.setattr(
-        "alphaapollo.applications.optimization.adapters.workflow.runtime.validate_composition_config",
+        "alphaapollo.integrations.hebe.adapters.workflow.runtime.validate_composition_config",
         lambda _config: None,
     )
     monkeypatch.setattr(
-        "alphaapollo.applications.optimization.adapters.workflow.runtime.run_workflow",
+        "alphaapollo.integrations.hebe.adapters.workflow.runtime.run_workflow",
         lambda _config, *, inputs: [_result(0.1)],
     )
     evaluator = WorkflowEvidenceCollector(
@@ -327,12 +327,10 @@ def test_prompt_search_trial_uses_candidate_local_complete_workflow(
         return [_result(0.9)]
 
     monkeypatch.setattr(
-        "alphaapollo.applications.optimization.adapters.prompt.validate_composition_config",
+        "alphaapollo.integrations.hebe.adapters.prompt.validate_composition_config",
         fake_validate,
     )
-    monkeypatch.setattr(
-        "alphaapollo.applications.optimization.adapters.prompt.run_workflow", fake_run
-    )
+    monkeypatch.setattr("alphaapollo.integrations.hebe.adapters.prompt.run_workflow", fake_run)
     sampler = WorkflowPromptSampler(
         config,
         role_id="solver",
@@ -399,7 +397,7 @@ def test_parallel_identical_completions_keep_their_own_scores(
     from concurrent.futures import ThreadPoolExecutor
 
     monkeypatch.setattr(
-        "alphaapollo.applications.optimization.adapters.prompt.validate_composition_config",
+        "alphaapollo.integrations.hebe.adapters.prompt.validate_composition_config",
         lambda _config: None,
     )
 
@@ -409,7 +407,7 @@ def test_parallel_identical_completions_keep_their_own_scores(
         return [_result(0.1 if prompt == "prompt-a" else 0.9)]
 
     monkeypatch.setattr(
-        "alphaapollo.applications.optimization.adapters.prompt.run_workflow",
+        "alphaapollo.integrations.hebe.adapters.prompt.run_workflow",
         fake_run,
     )
     sampler = WorkflowPromptSampler(
@@ -443,7 +441,7 @@ def test_unscored_trial_cannot_leave_stale_feedback_for_the_next_trial(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "alphaapollo.applications.optimization.adapters.prompt.validate_composition_config",
+        "alphaapollo.integrations.hebe.adapters.prompt.validate_composition_config",
         lambda _config: None,
     )
 
@@ -453,7 +451,7 @@ def test_unscored_trial_cannot_leave_stale_feedback_for_the_next_trial(
         return [_result(0.1 if prompt == "abandoned" else 0.9)]
 
     monkeypatch.setattr(
-        "alphaapollo.applications.optimization.adapters.prompt.run_workflow",
+        "alphaapollo.integrations.hebe.adapters.prompt.run_workflow",
         fake_run,
     )
     sampler = WorkflowPromptSampler(

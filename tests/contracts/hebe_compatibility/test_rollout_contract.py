@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
-from alphaapollo.learning.adapters import RolloutDataProtoAdapter
-from alphaapollo.learning.rollout_contract import (
+from alphahebe.integrations.apollo.adapters import RolloutDataProtoAdapter
+from alphahebe.integrations.apollo.rollout_contract import (
     LearningTrajectory,
     LearningTrajectoryBatch,
     RolloutBatch,

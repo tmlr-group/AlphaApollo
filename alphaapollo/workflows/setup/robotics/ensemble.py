@@ -18,8 +18,9 @@ from alphaapollo.reasoning.verification.answers.declared import (
     declared_answer_key,
     extract_declared_answer,
 )
+from alphaapollo.records.values import _thaw_json
 from alphaapollo.records.workflow import WorkflowInput
-from alphaapollo.workflows.config import ConfigError, _thaw_json
+from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.selection import majority_vote
 from alphaapollo.workflows.setup.robotics.config import RoboticsRunConfig
 from alphaapollo.workflows.setup.robotics.config import robotics_config_digest as config_digest

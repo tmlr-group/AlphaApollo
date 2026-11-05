@@ -6,7 +6,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from alphaapollo.domains.robotics.runtime._libero_initial_states import (
+from alphacore.environments.robotics._libero_initial_states import (
     _initial_state_safe_globals,
     libero_initial_state_load_context,
 )

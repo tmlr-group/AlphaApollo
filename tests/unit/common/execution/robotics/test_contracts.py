@@ -6,6 +6,8 @@ import subprocess
 import sys
 
 import pytest
+from alphacore.environments.robotics.geometry import ground_metric_depth
+from alphacore.environments.robotics.schemas import simulator_json_value
 
 from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
@@ -18,8 +20,6 @@ from alphaapollo.domains.robotics.runtime import (
     public_camera_name_map,
     to_public_robot_observation,
 )
-from alphaapollo.domains.robotics.runtime.geometry import ground_metric_depth
-from alphaapollo.domains.robotics.runtime.schemas import simulator_json_value
 
 
 def test_simulator_values_project_nested_arrays_and_reject_nonfinite_state() -> None:
@@ -39,9 +39,9 @@ def test_action_protocol_loads_without_tool_or_model_dependencies() -> None:
             sys.executable,
             "-c",
             "import sys\n"
-            "from alphaapollo.domains.robotics.runtime.protocol import "
+            "from alphacore.environments.robotics.protocol import "
             "match_action_capabilities\n"
-            "from alphaapollo.domains.robotics.runtime.schemas import "
+            "from alphacore.environments.robotics.schemas import "
             "RobotActionCapabilities, RobotActionRequirements\n"
             "assert match_action_capabilities("
             "RobotActionRequirements(source='fixture'), RobotActionCapabilities()).compatible\n"

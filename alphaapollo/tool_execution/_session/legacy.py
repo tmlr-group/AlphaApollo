@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
+from alphacore.execution.tools.schemas import ToolCallRecord
 
 
 class SandboxSessionError(Exception):

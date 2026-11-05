@@ -18,11 +18,11 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.records.workflow import ScoredTask, WorkflowInput
 from alphaapollo.workflows import data as data_module
 from alphaapollo.workflows import scoring as scoring_module
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.data import align_public_inputs_with_private_gold
-from alphaapollo.workflows.records import ScoredTask, WorkflowInput
 
 _GOLD = "31337"
 
@@ -42,7 +42,7 @@ def _prepared(
 
     import json
 
-    from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
+    from alphadiana.data_preprocess.prepare_aime import prepare as prepare_aime
 
     source = tmp_path / f"{name}.jsonl"
     source.write_text(

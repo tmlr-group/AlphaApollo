@@ -13,6 +13,7 @@ import json
 from typing import Any
 
 import pytest
+from alphacore.artifacts.schemas import ArtifactRef
 from PIL import Image
 
 from alphaapollo.domains.robotics.environment._observation_tools import ObservationTools
@@ -30,7 +31,6 @@ from alphaapollo.domains.robotics.runtime import (
     to_public_robot_observation,
     transform_stored_visible_pixel,
 )
-from alphaapollo.records.artifacts.schemas import ArtifactRef
 from alphaapollo.tool_execution import ToolError, ToolRequest, ToolResponse
 
 
@@ -568,14 +568,15 @@ class TestModelVisibleImageOrientation:
         return Image.open(io.BytesIO(data)).convert("RGB")
 
     def _blocks(self, stored_orientation):
-        from alphaapollo.domains.robotics.environment.projection import (
-            load_observation_image_blocks,
-        )
-        from alphaapollo.domains.robotics.runtime.schemas import (
+        from alphacore.environments.robotics.schemas import (
             ArtifactRef,
             PublicRobotObservation,
             PublicRobotRGBView,
             RobotCameraRole,
+        )
+
+        from alphaapollo.domains.robotics.environment.projection import (
+            load_observation_image_blocks,
         )
 
         # The orientation is read from the view the Backend published, not
@@ -630,13 +631,14 @@ class TestModelVisibleImageOrientation:
 
         import base64
 
-        from alphaapollo.domains.robotics.environment import projection
-        from alphaapollo.domains.robotics.runtime.schemas import (
+        from alphacore.environments.robotics.schemas import (
             ArtifactRef,
             PublicRobotObservation,
             PublicRobotRGBView,
             RobotCameraRole,
         )
+
+        from alphaapollo.domains.robotics.environment import projection
 
         stored = self._high_entropy_jpeg()
         corrected = projection._upright_png(stored, "raw")
@@ -668,13 +670,14 @@ class TestModelVisibleImageOrientation:
     ) -> None:
         import base64
 
-        from alphaapollo.domains.robotics.environment import projection
-        from alphaapollo.domains.robotics.runtime.schemas import (
+        from alphacore.environments.robotics.schemas import (
             ArtifactRef,
             PublicRobotObservation,
             PublicRobotRGBView,
             RobotCameraRole,
         )
+
+        from alphaapollo.domains.robotics.environment import projection
 
         stored = self._high_entropy_jpeg()
         corrected = projection._upright_png(stored, "raw")
@@ -728,14 +731,15 @@ class TestModelVisibleImageOrientation:
         Image.new("RGB", (8192, 8192), (0, 0, 255)).save(buffer, format="PNG")
         oversized = buffer.getvalue()
 
-        from alphaapollo.domains.robotics.environment.projection import (
-            load_observation_image_blocks,
-        )
-        from alphaapollo.domains.robotics.runtime.schemas import (
+        from alphacore.environments.robotics.schemas import (
             ArtifactRef,
             PublicRobotObservation,
             PublicRobotRGBView,
             RobotCameraRole,
+        )
+
+        from alphaapollo.domains.robotics.environment.projection import (
+            load_observation_image_blocks,
         )
 
         view = PublicRobotRGBView(

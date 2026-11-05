@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-from alphaapollo.domains.robotics.runtime.protocol import (
+from alphacore.environments.robotics.protocol import (
     ActionCapabilityError,
     match_action_capabilities,
     require_action_capabilities,
     vla_action_requirements,
 )
-from alphaapollo.domains.robotics.runtime.schemas import (
-    ActionCapabilityMatch,
-    RobotActionRequirements,
-)
+from alphacore.environments.robotics.schemas import ActionCapabilityMatch, RobotActionRequirements
+
 from alphaapollo.domains.robotics.tools.catalog import (
     FINISH_SPEC,
     FINISH_TOOL_SOURCE,

@@ -3,9 +3,8 @@
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import alphacore.execution.tools.web._http as _http
 import pytest
-
-from alphaapollo.tool_execution.tools.web import _http
 
 
 @pytest.mark.parametrize(

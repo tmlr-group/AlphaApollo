@@ -1,15 +1,10 @@
 # Alpha local workbench
 
-> Current refactor setup: this guide retains earlier measurements and command
-> records. Use the approved private wheels and profiles in [INSTALL.md](../../../INSTALL.md)
-> for the current version. The installer now requires `--alpha-wheelhouse
-> "$ALPHA_WHEELHOUSE"` (or explicit `--alpha-wheel` inputs). Frontend commands
-> target `"$ALPHA_CORE_GUI_SOURCE/frontend"`, where `ALPHA_CORE_GUI_SOURCE` is the
-> reviewed `AlphaCore/apps/gui` checkout; see [frontend ownership](../../../frontend/README.md).
-> Every current `check_wheel.py` invocation requires `--core-wheel "$CORE_WHEEL"
-> --cli-wheel "$CLI_WHEEL"`; `--web` also requires `--gui-wheel "$GUI_WHEEL"`.
-> Historical command tables below are preserved as evidence, not current
-> installation instructions.
+> Historical acceptance record: commands and measurements below describe the
+> recorded pre-4.0 baseline. For the current installation and task-service entry
+> points, use [INSTALL](../../../INSTALL.md) and the
+> [canonical-only migration](../../migrations/canonical-only-4.0.md).
+
 
 For current model load/unload controls, automatic sleep and durable chat storage,
 see [Local model management](mac-model-management.md).
@@ -55,7 +50,7 @@ flowchart LR
   Projection --> API
 ```
 
-`alphaapollo/workbench/web` contains browser-native assets; no runtime framework,
+`alphacore_gui/web` contains browser-native assets; no runtime framework,
 CDN or build service is needed. The stdlib HTTP pattern already used by
 `examples/basic/replay/ui/app.py` remains appropriate for this loopback, single-user scope.
 `http.py` owns access checks/routes; `service.py` owns admission and task state;
@@ -126,7 +121,7 @@ if path.exists():
 path.write_text(json.dumps(registry, indent=2))
 path.chmod(0o600)
 PY
-python -m alphaapollo.workbench \
+python -m alphacore_gui \
   --registry "$APOLLO_WORKBENCH_HOME/registry.json" \
   --state "$APOLLO_WORKBENCH_HOME/tasks" --port 8787
 ```
@@ -261,7 +256,7 @@ node live.mjs http://127.0.0.1:8787 "$APOLLO_WORKBENCH_HOME/browser-evidence" re
 The GUI source and lockfile are owned by `AlphaCore/apps/gui`. Install
 `alphaapollo[web]` for the packaged application and use `alpha-workbench`.
 The old Python launcher forwards unchanged arguments; existing
-`node frontend/live.mjs ...` calls use the [compatibility driver](../../../frontend/README.md).
+`node frontend/live.mjs ...` calls use the [compatibility driver](../../architecture/layout.md).
 
 Frontend development uses Node 24, pnpm 11.25.0 and separately locked Playwright/
 Prettier. Tests launch installed Chrome in an isolated profile. Browser fixture
@@ -286,7 +281,7 @@ reuses the previous environment's frozen dependency record.
 
 For installed **GUI** acceptance, copy the registry into that disposable
 directory, point `recipe` at its copied `workflow.yaml`, and use its copied
-server manifest. Start with its `venv/bin/python -I -m alphaapollo.workbench`
+server manifest. Start with its `venv/bin/python -I -m alphacore_gui`
 from outside every checkout, using a fresh state directory and port. Run
 `node frontend/live.mjs http://127.0.0.1:PORT EVIDENCE_DIR wheel` against that URL.
 This submits through real browser controls; a direct server probe or the CLI

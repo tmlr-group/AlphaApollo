@@ -10,8 +10,8 @@ from typing import Any
 
 import pytest
 
+from alphaapollo.reasoning.agents import AgentTask, AlphaApolloAgentRuntime
 from alphaapollo.reasoning.agents.model import GenerationResponse
-from alphaapollo.reasoning.runtime import AgentTask, AlphaApolloAgentRuntime
 from alphaapollo.tool_execution.environments import EnvironmentContext, available_environments
 from alphaapollo.tool_execution.environments.appworld import (
     APPWORLD_VERSION,

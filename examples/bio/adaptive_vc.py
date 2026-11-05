@@ -14,8 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.data_preprocess.bio import PERTURBHD_REVISION
-from alphaapollo.domains.bio.runtime.state_model import load_state_model_binding
+from alphacore.artifacts.schemas import ArtifactRef
+from alphacore.environments.bio.state_model import load_state_model_binding
+from alphadiana.data_preprocess.bio import PERTURBHD_REVISION
+
 from alphaapollo.domains.bio.tools import (
     BioScientificToolExecutor,
     PathwayEnrichmentProfile,
@@ -29,7 +31,6 @@ from alphaapollo.domains.bio.tools.database_retrieval import (
 )
 from alphaapollo.domains.bio.tools.research_protocol import ResearchJournal, RoundBinding
 from alphaapollo.domains.bio.tools.vc import SandboxedVCPredictor
-from alphaapollo.records.artifacts.schemas import ArtifactRef
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.tool_execution.sandbox.base import VC_SANDBOX_PROFILE
 
@@ -389,7 +390,7 @@ class AdaptiveVCPredictor:
             receipt = prediction.sandbox_receipt or {}
             data = dict(prediction.data)
             if self._target_mapping is not None:
-                from alphaapollo.data_preprocess.bio.target_scoring import score_matrix
+                from alphadiana.data_preprocess.bio.target_scoring import score_matrix
 
                 matrix_ref = prediction.predicted_cells
                 if matrix_ref.location is None:

@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from alphaapollo.reasoning.runtime.external import smoke
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalEvent, ExternalRunOutcome
+from alphaapollo.reasoning.agents.external import smoke
+from alphaapollo.reasoning.agents.external_agent_runtime import ExternalEvent, ExternalRunOutcome
 
 
 @pytest.mark.parametrize("fails", [False, True])

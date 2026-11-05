@@ -38,7 +38,7 @@ def __getattr__(name):
 __all__ = getattr(_owner, "__all__", [])
 """
 PRETRAIN_PACKAGE = """from importlib import import_module
-_owner = import_module("alphahebe.integrations.megatron")
+_owner = import_module("alphahebe.backends.megatron")
 def __getattr__(name):
     if name in {"archs", "main_pretrain"}:
         return import_module(f"{__name__}.{name}")
@@ -48,7 +48,7 @@ def __getattr__(name):
 __all__ = getattr(_owner, "__all__", [])
 """
 ARCHITECTURE_PACKAGE = """from importlib import import_module
-_owner = import_module("alphahebe.integrations.megatron.archs")
+_owner = import_module("alphahebe.backends.megatron.archs")
 def __getattr__(name):
     if name == "causal_mlp":
         return import_module(f"{__name__}.causal_mlp")
@@ -67,19 +67,19 @@ else:
     sys.modules[__name__] = importlib.import_module({target!r})
 """
 CAUSAL = """from importlib import import_module
-from alphahebe.integrations.megatron.archs.causal_mlp import CausalMLPArch as CausalMLPArch
+from alphahebe.backends.megatron.archs.causal_mlp import CausalMLPArch as CausalMLPArch
 _MODEL_TYPES = {"CausalDepthwiseConv", "GLUMLP", "CausalMLPLayer", "CausalMLPModel"}
 __all__ = ["CausalMLPArch", *sorted(_MODEL_TYPES)]
 def __getattr__(name):
     if name in _MODEL_TYPES:
         return getattr(
-            import_module("alphahebe.integrations.megatron.archs.causal_mlp_model"), name
+            import_module("alphahebe.backends.megatron.archs.causal_mlp_model"), name
         )
-    return getattr(import_module("alphahebe.integrations.megatron.archs.causal_mlp"), name)
+    return getattr(import_module("alphahebe.backends.megatron.archs.causal_mlp"), name)
 """
 CHECKPOINT = """from __future__ import annotations
 def export_mcore_to_hf(mcore_ckpt_dir, hf_out_dir, **opts):
-    from alphahebe.integrations.megatron.converters import get_converter
+    from alphahebe.backends.megatron.converters import get_converter
     return get_converter("qwen2").export(mcore_ckpt_dir, hf_out_dir, **opts)
 __all__ = ["export_mcore_to_hf"]
 """
@@ -87,7 +87,7 @@ REFERENCE = """from importlib import import_module
 def __getattr__(name):
     if name in {"parse_args", "_json_object"}:
         return getattr(import_module("alphacore_cli.improvement.dpo_reference"), name)
-    return getattr(import_module("alphahebe.integrations.verl.prepare_dpo_reference"), name)
+    return getattr(import_module("alphahebe.backends.verl.prepare_dpo_reference"), name)
 def main(argv=None):
     return import_module("alphacore_cli.improvement.dpo_reference").main(argv)
 if __name__ == "__main__":

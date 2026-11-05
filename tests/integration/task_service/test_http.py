@@ -8,9 +8,9 @@ from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 import pytest
+from alphacore_gui.http import WorkbenchServer
 
-from alphaapollo.workbench.http import WorkbenchServer
-from alphaapollo.workbench.service import TaskService
+from alphaapollo.task_service.service import TaskService
 from alphaapollo.workflows.config import compose_config_mapping
 
 from .conftest import ROOT

@@ -6,12 +6,8 @@ from pathlib import Path
 
 import pytest
 import yaml
-
-from alphaapollo.domains.bio.runtime.state_model import (
-    StateModelSpec,
-    load_state_model_binding,
-    load_state_public_mapping,
-)
+from alphacore.environments.bio.state_model import StateModelSpec, load_state_model_binding
+from alphadiana.data_preprocess.bio.state_mapping import load_state_public_mapping
 
 
 def _model_spec() -> dict[str, object]:

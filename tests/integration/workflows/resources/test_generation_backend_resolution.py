@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from alphaapollo.workflows.setup.resources import runtime as runtime_resources
+import alphaapollo.workflows.setup.runtime as runtime_resources
 
 
 def test_codex_subscription_defaults_are_resolved_before_construction(monkeypatch) -> None:

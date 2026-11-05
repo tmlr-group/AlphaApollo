@@ -975,7 +975,7 @@ def test_back_project_backend_failures_are_opaque(caplog: pytest.LogCaptureFixtu
 
 
 def test_backend_structure_checks_do_not_read_descriptors_before_reset_or_after_close():
-    from alphaapollo.domains.robotics.runtime.protocol import implements_robot_backend
+    from alphacore.environments.robotics.protocol import implements_robot_backend
 
     class GuardedBackend(FakeBackend):
         state_reads = 0
