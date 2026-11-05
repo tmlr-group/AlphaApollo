@@ -401,7 +401,13 @@ class EnvironmentSocketToolBridge:
             try:
                 if self._timeout_s is not None:
                     connection.settimeout(self._timeout_s)
+                with self._connection_lock:
+                    if self._closed:
+                        raise RuntimeError("Environment socket proxy is closed")
                 connection.connect((host, port))
+                with self._connection_lock:
+                    if self._closed:
+                        raise RuntimeError("Environment socket proxy is closed")
                 _send_json(connection, {**request, "token": token})
                 response = _receive_json(connection)
             finally:
@@ -458,7 +464,9 @@ class EnvironmentSocketToolBridge:
                 connection.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-            connection.close()
+            # The request context owns close(). Closing the descriptor here can
+            # strand another thread inside a timed recv even after shutdown on
+            # macOS. Keep it valid until that thread observes EOF and unwinds.
 
 
 class _RemoteToolResult:
