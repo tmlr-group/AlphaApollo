@@ -2,6 +2,14 @@
 
 Grouped by who runs them, not by file type.
 
+## `standalone_domains/`
+
+The four frozen ordinary-task acceptance recipes use installed Apollo/Core only:
+Math, public chemistry, a custom MuJoCo scene and executable software repair.
+[Explicit offline provisioning and copy-outside-checkout instructions](standalone_domains/README.md)
+bind the candidate, model/tools, one-attempt budgets and real outcomes. They are
+separate from the benchmark/evaluation examples below.
+
 ## `aime/`
 
 The AIME reasoning and evaluation path: build a prepared dataset, run a Workflow

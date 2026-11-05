@@ -581,7 +581,7 @@ class MemoryConfig:
                 "memory.mode must be 'working' or 'persistent'; omit memory to disable it"
             )
         _require_int(self.top_k, "memory.top_k", minimum=1, maximum=20)
-        from alphaapollo.evolving.memory_profile import NAMED_PROFILES
+        from alphaapollo.workflows.memory.profiles import NAMED_PROFILES
 
         if self.profile not in NAMED_PROFILES or self.profile == "off":
             raise ConfigError(

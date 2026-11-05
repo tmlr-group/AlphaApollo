@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
+from alphaapollo.reasoning.agents import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification import (
     VerificationContractError,
     VerificationRequest,
@@ -30,6 +30,13 @@ from alphaapollo.reasoning.verification import (
     Verifier,
 )
 from alphaapollo.reasoning.verification.base import _validate_result_batch
+from alphaapollo.records.workflow import (
+    StepResult,
+    WorkflowInput,
+    WorkflowResult,
+    WorkflowResumeStep,
+    WorkflowStepOutput,
+)
 from alphaapollo.workflows.config import _thaw_json
 from alphaapollo.workflows.graph import (
     condition_matches as _graph_condition_matches,
@@ -38,13 +45,6 @@ from alphaapollo.workflows.graph import (
     select_transition as _graph_select_transition,
 )
 from alphaapollo.workflows.plans import WorkflowPlan
-from alphaapollo.workflows.records import (
-    StepResult,
-    WorkflowInput,
-    WorkflowResult,
-    WorkflowResumeStep,
-    WorkflowStepOutput,
-)
 from alphaapollo.workflows.selection import select_result
 
 if TYPE_CHECKING:

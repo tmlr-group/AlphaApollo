@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from alphaapollo.reasoning._immutable import _freeze_json_mapping
-from alphaapollo.reasoning.runtime.agent_runtime import AgentResult
+from alphaapollo.reasoning.agents.agent_runtime import AgentResult
 
 VerificationVerdict = Literal["pass", "fail", "inconclusive"]
 

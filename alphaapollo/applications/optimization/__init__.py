@@ -1,15 +1,5 @@
-"""Compose provider-neutral AlphaHebe with AlphaApollo artifact adapters."""
+"""Compatibility package for the canonical Apollo integration owner."""
 
-from alphaapollo.applications.optimization.adapters import (
-    AVAILABLE_ARTIFACT_ADAPTER_KINDS,
-    PromptArtifactAdapter,
-    WorkflowArtifactAdapter,
-    WorkflowEvidenceCollector,
-)
+from alphaapollo._compatibility import forward_package
 
-__all__ = [
-    "PromptArtifactAdapter",
-    "AVAILABLE_ARTIFACT_ADAPTER_KINDS",
-    "WorkflowArtifactAdapter",
-    "WorkflowEvidenceCollector",
-]
+forward_package(__name__, "alphaapollo.integrations.hebe")

@@ -34,8 +34,7 @@ from alphaapollo.reasoning.robotics.methods.agentic import (
     PERCEPTION_TOOL_IDS,
     validate_evaluation_tool_ids,
 )
-from alphaapollo.workflows._resources import runtime as runtime_resources
-from alphaapollo.workflows._resources import verifier as verifier_resources
+from alphaapollo.records.workflow import Workflow
 from alphaapollo.workflows._robotics import providers
 from alphaapollo.workflows._robotics import verification as robotics_verification
 from alphaapollo.workflows._robotics.config import RoboticsRunConfig
@@ -55,7 +54,8 @@ from alphaapollo.workflows.config import (
     _positive_int,
     _thaw_json,
 )
-from alphaapollo.workflows.records import Workflow
+from alphaapollo.workflows.setup import runtime as runtime_resources
+from alphaapollo.workflows.setup import verifier as verifier_resources
 
 _PI_CONFIGURED_DEFAULT_LABEL = "pi-configured-default"
 _PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
@@ -553,7 +553,7 @@ def _probe_agent_runtime(spec: _AgentMethodSpec | None) -> tuple[bool, str | Non
     pi_configured_default = False
     pi_runner_version: str | None = None
     if spec is not None and spec.pi_configured_default:
-        from alphaapollo.reasoning.runtime.external.agents.pi import (
+        from alphaapollo.reasoning.agents.external.agents.pi import (
             probe_pi_cli_version,
             probe_pi_configured_default,
         )

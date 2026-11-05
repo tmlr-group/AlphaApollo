@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 
-from alphaapollo.evolving.memory import (
+from alphacore.memory import (
     MemoryEntry,
     MemoryKind,
     MemoryLifetime,
     MemoryProvenance,
     MemoryScope,
 )
+
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
 

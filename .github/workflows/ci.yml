@@ -2,6 +2,12 @@ name: Architecture foundation
 
 on:
   workflow_dispatch:
+    inputs:
+      artifact_bundle:
+        description: Absolute approved offline bundle directory already provisioned on each runner
+        type: string
+        required: false
+        default: ""
   push:
     branches: [main, refactor/architecture-vnext, demo/robotics]
   pull_request:
@@ -9,7 +15,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
 
 jobs:
   test:
@@ -32,7 +37,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - uses: ./.github/actions/setup-system
         with:
-          registry-token: ${{ github.token }}
+          bundle: ${{ inputs.artifact_bundle || vars.ALPHAAPOLLO_ARTIFACT_BUNDLE }}
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -51,7 +56,7 @@ jobs:
       - run: ruff check alphaapollo requirements tests
       - run: ruff format --check alphaapollo requirements tests
       - run: python -m pytest -q -ra --ignore=tests/learning tests
-      - run: python -m alphaapollo._schema_export
+      - run: python -m alphaapollo._schema_export --integration diana --integration hebe
       - run: python -m compileall -q alphaapollo requirements tests
       - name: Verify the pinned lightweight OpenPI client after the common suite
         if: matrix.python-version == '3.10'
@@ -76,7 +81,7 @@ jobs:
           python-version: "3.12"
       - uses: ./.github/actions/setup-system
         with:
-          registry-token: ${{ github.token }}
+          bundle: ${{ inputs.artifact_bundle || vars.ALPHAAPOLLO_ARTIFACT_BUNDLE }}
       - run: python -m pip install --upgrade pip
       - name: Install CPU torch and contract test dependencies
         run: |
@@ -110,7 +115,7 @@ jobs:
           python-version: "3.11"
       - uses: ./.github/actions/setup-system
         with:
-          registry-token: ${{ github.token }}
+          bundle: ${{ inputs.artifact_bundle || vars.ALPHAAPOLLO_ARTIFACT_BUNDLE }}
       - run: python -m pip install -e ".[dev,data-parquet]"
       - name: Confirm harness-only simulator boundary
         run: |
@@ -134,7 +139,7 @@ jobs:
           python-version: "3.10"
       - uses: ./.github/actions/setup-system
         with:
-          registry-token: ${{ github.token }}
+          bundle: ${{ inputs.artifact_bundle || vars.ALPHAAPOLLO_ARTIFACT_BUNDLE }}
       - run: python -m pip install --upgrade build
       - run: python -m build --wheel
       - name: Verify packaged schemas
@@ -144,7 +149,7 @@ jobs:
           python - <<'PY'
           from importlib.resources import files
 
-          from alphaapollo._schema_export import SCHEMA_OWNERS
+          from alphaapollo._schema_export import schema_owners, schema_resource_directory
           from alphaapollo.common.execution.robotics.backends.libero.runtime import (
               LIBERO_SUITES,
               LIBEROPRO_SUITES,
@@ -157,11 +162,11 @@ jobs:
           assert sum(len(libero_rows(suite)[0]) for suite in LIBERO_SUITES) == 130
           assert sum(len(liberopro_task_names(suite)[0]) for suite in LIBEROPRO_SUITES) == 160
 
-          for owner in SCHEMA_OWNERS:
+          for owner in schema_owners(integrations=("diana", "hebe")):
               expected = {f"{name}.json" for name in owner.models}
               packaged = {
                   item.name
-                  for item in files(owner.package).joinpath("json").iterdir()
+                  for item in schema_resource_directory(owner).iterdir()
                   if item.name.endswith(".json")
               }
               assert packaged == expected, (

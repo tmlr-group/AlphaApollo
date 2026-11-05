@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from alphaapollo.evolving.memory import MemoryEntry, MemoryScope
-from alphaapollo.workflows.records import WorkflowInput
+from alphacore.memory import MemoryEntry, MemoryScope
+
+from alphaapollo.records.workflow import WorkflowInput
 
 
 @dataclass(frozen=True, slots=True)

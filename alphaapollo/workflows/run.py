@@ -24,6 +24,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from alphaapollo.records.workflow import (
+    RunRecord,
+    ScoredTask,
+    WorkflowInput,
+    WorkflowResult,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
@@ -47,12 +53,6 @@ from alphaapollo.workflows.data import (
 from alphaapollo.workflows.data import validate_inputs as _validate_injected_inputs
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.memory import WorkflowMemorySession
-from alphaapollo.workflows.records import (
-    RunRecord,
-    ScoredTask,
-    WorkflowInput,
-    WorkflowResult,
-)
 from alphaapollo.workflows.report import (
     build_report,
     decoding_summary,
@@ -61,7 +61,9 @@ from alphaapollo.workflows.report import (
     model_label,
     resource_summary,
 )
-from alphaapollo.workflows.resources import (
+from alphaapollo.workflows.setup.composition import (
+    WorkflowEnvironmentBinding,
+    WorkflowWorkspaceBinding,
     compose_resources,
     validate_composition_config,
 )
@@ -176,17 +178,32 @@ def run_workflow(
     memory_adapter: WorkflowMemoryAdapter | None = None,
     event_observer=None,
     execution_control=None,
+    environment_binding: WorkflowEnvironmentBinding | None = None,
+    workspace_binding: WorkflowWorkspaceBinding | None = None,
 ) -> list[WorkflowResult]:
     """Compose, execute, persist, and clean up one validated Workflow run."""
 
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
-    validate_composition_config(config)
+    binding_options = (
+        {} if environment_binding is None else {"environment_binding": environment_binding}
+    )
+    if workspace_binding is not None:
+        binding_options["workspace_binding"] = workspace_binding
+    materialized_inputs = None
+    if environment_binding is not None or workspace_binding is not None:
+        if inputs is None:
+            raise ConfigError("supplied bindings require explicit ordinary WorkflowInput records")
+        materialized_inputs = _validate_injected_inputs(inputs)
+        if any(item.task_payload for item in materialized_inputs):
+            raise ConfigError("supplied bindings refuse private task_payload inputs")
+    validate_composition_config(config, **binding_options)
     if memory_adapter is not None and config.memory is None:
         raise ValueError("memory_adapter requires config.memory to be enabled")
-    materialized_inputs = (
-        load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
-    )
+    if materialized_inputs is None:
+        materialized_inputs = (
+            load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
+        )
     from alphaapollo.workflows.local import local_run_evidence, validate_local_workflow
 
     validate_local_workflow(config, len(materialized_inputs))
@@ -198,6 +215,7 @@ def run_workflow(
         ),
         compose_resources(
             config,
+            **binding_options,
             **({"event_observer": event_observer} if event_observer else {}),
             **({"execution_control": execution_control} if execution_control else {}),
         ) as resources,

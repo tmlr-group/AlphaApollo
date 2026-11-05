@@ -1,31 +1,5 @@
-"""Canonical AlphaApollo Workflow artifact adaptation."""
+"""Compatibility package for the canonical Apollo integration owner."""
 
-from alphaapollo.applications.optimization.adapters.workflow.mutation import (
-    WorkflowMutationPolicy,
-    validate_workflow_candidate,
-)
-from alphaapollo.applications.optimization.adapters.workflow.runtime import (
-    WorkflowArtifactAdapter,
-    WorkflowEvidenceBuilder,
-    WorkflowEvidenceCollector,
-)
-from alphaapollo.applications.optimization.adapters.workflow.serialization import (
-    classify_workflow_change,
-    deserialize_workflow_artifact,
-    parse_workflow_candidate,
-    workflow_to_json,
-    workflow_to_mapping,
-)
+from alphaapollo._compatibility import forward_package
 
-__all__ = [
-    "WorkflowArtifactAdapter",
-    "WorkflowEvidenceBuilder",
-    "WorkflowEvidenceCollector",
-    "WorkflowMutationPolicy",
-    "classify_workflow_change",
-    "deserialize_workflow_artifact",
-    "parse_workflow_candidate",
-    "validate_workflow_candidate",
-    "workflow_to_json",
-    "workflow_to_mapping",
-]
+forward_package(__name__, "alphaapollo.integrations.hebe.adapters.workflow")

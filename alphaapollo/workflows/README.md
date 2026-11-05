@@ -16,10 +16,10 @@ alphaapollo/workflows/
 ├── config.py         # Immutable config models, Hydra composition, and parser facade.
 ├── graph.py          # Shared route conditions, reachability, and graph validation.
 ├── plans.py          # Immutable WorkflowPlan topology and lookup indexes.
-├── resources.py      # General Workflow validation and resource composition.
+├── resources.py      # Compatibility facade for setup/composition.py.
 ├── _math/
 │   └── resources.py  # Math memory validation, Circle Packing construction, mutation adaptation.
-├── _resources/       # Shared resource mechanisms consumed by both execution routes.
+├── setup/            # Canonical shared validation/construction and lifecycle.
 │   ├── runtime.py    # Runtime validation, construction, tool grants, model backends.
 │   ├── verifier.py   # Verifier validation, role bindings, construction.
 │   ├── environment.py # Generic Environment factories and response adaptation.
@@ -39,8 +39,8 @@ alphaapollo/workflows/
 │   ├── verification.py # Validate opt-in Robotics stop reviews before shared verifier composition.
 │   └── ensemble.py   # Independent replicas, output selection, and aggregation.
 ├── data.py           # Public input loading, private-gold alignment, and compatibility facades.
-├── persistence.py    # Durable Workflow result/checkpoint writes and stable wire shapes.
-├── records.py        # Execution records and historical result compatibility.
+├── persistence.py    # Compatibility alias for records/persistence.py.
+├── records.py        # Compatibility alias for records/workflow.py.
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
 ├── memory/           # The memory subsystem behind one package boundary.
 │   ├── __init__.py   # Core working/persistent memory; the public entry point (#311).
@@ -62,19 +62,20 @@ other Hydra config groups, rather than inside the execution package.
 
 `config.py` owns configuration models and parser/binding compatibility. `graph.py`
 owns route semantics consumed by both config validation and the executor.
-`plans.py` owns the immutable execution topology; `records.py` owns execution
-and historical result records, while `persistence.py` owns durable writes.
+`plans.py` owns the immutable execution topology; `alphaapollo.records.workflow`
+owns execution and historical result records, while `records.persistence` owns
+durable writes. The former local modules remain exact compatibility aliases.
 `data.py` keeps the public/private projection beside its input loader and retains
 the old persistence entry points as facades. Each resource family keeps
 its validation beside construction, so an accepted option has one owner.
 
 ### Resource ownership
 
-Import general `ExecutionResources` and `compose_resources` from `resources.py`.
+Import general `ExecutionResources` and `compose_resources` from `setup` (the existing `resources.py` facade remains supported).
 Robotics owns `compose_robotics_evaluation_resources` in `_robotics/resources.py`,
 exposed by the public `robotics` API. It validates and resolves runtime/verifier
 bindings before acquiring policy, method and backend resources. Shared builders
-in `_resources` have no Robotics dependency.
+in `setup` have no Robotics dependency; `_resources` keeps exact legacy aliases.
 
 Math owns memory-composition validation, Circle Packing option validation and
 construction, and SEARCH/REPLACE adaptation under `_math/resources.py`.

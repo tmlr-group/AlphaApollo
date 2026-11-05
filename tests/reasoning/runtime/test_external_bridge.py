@@ -3,6 +3,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -1201,7 +1202,7 @@ def test_sigterm_releases_the_real_python_sandbox() -> None:
     stdio = pytest.importorskip("mcp.client.stdio")
     session = pytest.importorskip("mcp.client.session")
     marker = f"sigterm-cleanup-{time.time_ns()}"
-    before = _apollo_container_names()
+    owned_id: str | None = None
     params = stdio.StdioServerParameters(
         command=sys.executable,
         args=[
@@ -1216,50 +1217,106 @@ def test_sigterm_releases_the_real_python_sandbox() -> None:
         ],
     )
 
-    async def _run() -> set[str]:
+    async def _run() -> None:
+        nonlocal owned_id
         async with stdio.stdio_client(params) as (read_stream, write_stream):
             async with session.ClientSession(read_stream, write_stream) as client:
                 await client.initialize()
-                result = await client.call_tool("python_execute", {"code": "print(42)"})
-                assert result.structuredContent["stdout"] == "42\n"
-            created = _apollo_container_names() - before
-            assert created
+                result = await client.call_tool(
+                    "python_execute",
+                    {"code": "import socket; print(42); print(socket.gethostname())"},
+                )
+                answer, hostname = result.structuredContent["stdout"].splitlines()
+                assert answer == "42"
+                owned_id = _sandbox_container_id(hostname)
             os.kill(_process_with_marker(marker), signal.SIGTERM)
-            return created
 
-    created = anyio.run(_run)
     try:
+        anyio.run(_run)
+        assert owned_id is not None
         for _ in range(50):
-            if not (created & _all_apollo_container_names()):
+            if not _container_exists(owned_id):
                 break
             time.sleep(0.1)
-        assert not (created & _all_apollo_container_names())
+        assert not _container_exists(owned_id)
     finally:
-        for name in created & _all_apollo_container_names():
+        if owned_id is not None and _container_exists(owned_id):
             subprocess.run(
-                ["podman", "rm", "--force", name],
+                ["podman", "rm", "--force", owned_id],
                 check=False,
                 capture_output=True,
                 text=True,
+                timeout=15,
             )
 
 
-def _apollo_container_names() -> set[str]:
-    return _podman_names(("ps",))
-
-
-def _all_apollo_container_names() -> set[str]:
-    return _podman_names(("ps", "--all"))
-
-
-def _podman_names(arguments: tuple[str, ...]) -> set[str]:
+def _sandbox_container_id(hostname: str) -> str:
+    """Resolve the sandbox's own default hostname, never a global name-set delta."""
+    assert re.fullmatch(r"[0-9a-f]{12}", hostname), "unexpected sandbox hostname"
     completed = subprocess.run(
-        ["podman", *arguments, "--format", "{{.Names}}"],
+        ["podman", "inspect", "--type", "container", hostname],
         check=True,
         capture_output=True,
         text=True,
+        timeout=15,
     )
-    return {name for name in completed.stdout.splitlines() if name.startswith("apollo_pod_")}
+    inspected = json.loads(completed.stdout)
+    assert len(inspected) == 1
+    container = inspected[0]
+    container_id = container["Id"]
+    assert re.fullmatch(r"[0-9a-f]{64}", container_id)
+    assert container_id.startswith(hostname)
+    assert container["Config"]["Hostname"] == hostname
+    assert container["Name"].removeprefix("/").startswith("apollo_pod_")
+    return container_id
+
+
+def _container_exists(container_id: str) -> bool:
+    completed = subprocess.run(
+        ["podman", "container", "exists", container_id],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert completed.returncode in (0, 1), completed.stderr
+    return completed.returncode == 0
+
+
+@pytest.mark.parametrize("invalid", [None, "id", "hostname", "name", "multiple"])
+def test_sigterm_cleanup_resolves_only_the_sandbox_container(monkeypatch, invalid):
+    hostname = "123456789abc"
+    container_id = hostname + "0" * 52
+    inspected = {"Id": container_id, "Name": "apollo_pod_owned", "Config": {"Hostname": hostname}}
+    if invalid == "id":
+        inspected["Id"] = "f" * 64
+    elif invalid == "hostname":
+        inspected["Config"]["Hostname"] = "other-task"
+    elif invalid == "name":
+        inspected["Name"] = "other-task"
+    payload = [inspected, inspected] if invalid == "multiple" else [inspected]
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    if invalid is None:
+        assert _sandbox_container_id(hostname) == container_id
+    else:
+        with pytest.raises(AssertionError):
+            _sandbox_container_id(hostname)
+    assert calls == [["podman", "inspect", "--type", "container", hostname]]
+
+
+def test_sigterm_cleanup_rejects_non_container_hostnames_before_effects(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("invalid ownership evidence must not invoke Podman")
+
+    monkeypatch.setattr(subprocess, "run", unexpected)
+    with pytest.raises(AssertionError, match="unexpected sandbox hostname"):
+        _sandbox_container_id("other-user-task")
 
 
 def _process_with_marker(marker: str) -> int:

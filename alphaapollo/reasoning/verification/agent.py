@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from alphaapollo.reasoning._immutable import _thaw_json
-from alphaapollo.reasoning.runtime.agent_runtime import AgentResult, AgentRuntime, AgentTask
+from alphaapollo.reasoning.agents.agent_runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification.base import (
     VerificationContractError,
     VerificationRequest,

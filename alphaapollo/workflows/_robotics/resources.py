@@ -31,8 +31,6 @@ from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
 from alphaapollo.reasoning.robotics.profile import (
     PROFILE_OWNED_OPTION_KEYS as _PROFILE_OWNED_OPTION_KEYS,
 )
-from alphaapollo.workflows._resources import lifecycle as lifecycle_resources
-from alphaapollo.workflows._resources import verifier as verifier_resources
 from alphaapollo.workflows._robotics import backends, methods, providers
 from alphaapollo.workflows._robotics import deployment as deployment_resources
 from alphaapollo.workflows._robotics import verification as robotics_verification
@@ -44,6 +42,8 @@ from alphaapollo.workflows.config import (
     _nested_resource,
     _thaw_json,
 )
+from alphaapollo.workflows.setup import lifecycle as lifecycle_resources
+from alphaapollo.workflows.setup import verifier as verifier_resources
 
 
 def _validate_evaluation_profile_ownership(config: RoboticsRunConfig) -> None:

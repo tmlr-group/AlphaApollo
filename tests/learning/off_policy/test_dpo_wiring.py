@@ -49,10 +49,21 @@ def test_dpo_config_resolves_without_touching_verl_dataclass_namespaces():
 
 
 def test_main_entry_dispatches_dpo(monkeypatch):
+    import verl.trainer.sft_trainer as sft_trainer
+    from alphahebe.backends.verl import provenance
+
     from alphaapollo.learning.off_policy.algorithms import dpo
 
     called = {}
-    monkeypatch.setattr(dpo, "run_dpo", lambda config: called.setdefault("dpo", config))
+    order = []
+    monkeypatch.setattr(provenance, "verify_runtime", lambda: order.append("verified"))
+    monkeypatch.setattr(sft_trainer, "auto_set_device", lambda config: order.append("device"))
+
+    def dispatch(config):
+        order.append("dpo")
+        called["dpo"] = config
+
+    monkeypatch.setattr(dpo, "run_dpo", dispatch)
     config = OmegaConf.create(
         {
             "alphaapollo": {"off_policy_algo": "dpo"},
@@ -63,6 +74,7 @@ def test_main_entry_dispatches_dpo(monkeypatch):
 
     main_off_policy.main_entry(config)
 
+    assert order == ["verified", "device", "dpo"]
     assert called["dpo"].alphahebe.off_policy_algo == "dpo"
     assert called["dpo"].alphaapollo.off_policy_algo == "dpo"
     assert "alphahebe" not in config
@@ -72,9 +84,18 @@ def test_main_entry_dispatches_dpo(monkeypatch):
 
 def test_main_entry_defaults_to_verl_native_sft(monkeypatch):
     import verl.trainer.sft_trainer as sft_trainer
+    from alphahebe.backends.verl import provenance
 
     called = {}
-    monkeypatch.setattr(sft_trainer, "run_sft", lambda config: called.setdefault("sft", config))
+    order = []
+    monkeypatch.setattr(provenance, "verify_runtime", lambda: order.append("verified"))
+    monkeypatch.setattr(sft_trainer, "auto_set_device", lambda config: order.append("device"))
+
+    def dispatch(config):
+        order.append("sft")
+        called["sft"] = config
+
+    monkeypatch.setattr(sft_trainer, "run_sft", dispatch)
     config = OmegaConf.create(
         {
             "alphaapollo": {},
@@ -85,7 +106,41 @@ def test_main_entry_defaults_to_verl_native_sft(monkeypatch):
 
     main_off_policy.main_entry(config)
 
+    assert order == ["verified", "device", "sft"]
     assert called["sft"] is config
+
+
+@pytest.mark.parametrize("algorithm", ["dpo", "sft"])
+def test_refused_runtime_admission_prevents_device_and_training_dispatch(monkeypatch, algorithm):
+    import verl.trainer.sft_trainer as sft_trainer
+    from alphahebe.backends.verl import provenance
+
+    from alphaapollo.learning.off_policy.algorithms import dpo
+
+    failure = RuntimeError("fixture pinned-runtime admission refused")
+    order = []
+
+    def refuse():
+        order.append("verified")
+        raise failure
+
+    monkeypatch.setattr(provenance, "verify_runtime", refuse)
+    monkeypatch.setattr(sft_trainer, "auto_set_device", lambda config: order.append("device"))
+    monkeypatch.setattr(sft_trainer, "run_sft", lambda config: order.append("sft"))
+    monkeypatch.setattr(dpo, "run_dpo", lambda config: order.append("dpo"))
+    config = OmegaConf.create(
+        {
+            "alphaapollo": {"off_policy_algo": algorithm},
+            "model": {"path": "fixture-model"},
+            "data": {"train_files": ["fixture.parquet"]},
+        }
+    )
+
+    with pytest.raises(RuntimeError) as caught:
+        main_off_policy.main_entry(config)
+
+    assert caught.value is failure
+    assert order == ["verified"]
 
 
 def test_main_entry_rejects_unknown_algorithm():

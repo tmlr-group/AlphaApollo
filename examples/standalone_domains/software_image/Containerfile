@@ -1,0 +1,9 @@
+# Supply an already admitted Linux/amd64 image ID; no package download or upgrade.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+USER 0:0
+COPY budget.mjs checks.py negative.py bootstrap.py identity.py sibling-sentinel.txt /opt/pi/acceptance/
+RUN chmod -R a-w /opt/pi/acceptance && chmod -R a+rX /opt/pi/acceptance
+COPY sibling-sentinel.txt /sibling-sentinel.txt
+USER 1000:1000
+WORKDIR /workspace

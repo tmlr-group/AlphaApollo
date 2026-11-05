@@ -2,7 +2,7 @@
 
 Three focused packages, plus the private record helpers they share:
 
-- `runtime/`: the batch-first Generation-to-Environment loop and complete
+- `agents/`: the batch-first Generation-to-Environment loop and complete
   per-task trajectories;
 - `robotics/`: Profile-resolved inference and evaluation, including Episode
   planning, controllers, Direct/Agentic methods, manifests, and metrics;
@@ -12,15 +12,16 @@ Three focused packages, plus the private record helpers they share:
 Workflow topology, prepared-input loading, persistence, and resource
 composition live in `alphaapollo.workflows`. Reasoning does not import that
 package and does not depend on Torch, Ray, TensorDict, DataProto, or trainer
-state. There is no legacy compatibility import surface: use the singular
-`reasoning.runtime` and `reasoning.verification` packages.
+state. Use canonical `reasoning.agents` and `reasoning.verification` imports.
+The historical `reasoning.runtime` paths are explicit aliases/package forwards,
+including old worker/bridge entries; they do not define another loop.
 
 ## Module map
 
 ```text
 reasoning/
 ├── _immutable.py                   # recursive JSON freezing shared by every record
-├── runtime/
+├── agents/
 │   ├── agent_runtime.py            # AgentTask/AgentTurn/AgentResult and the AgentRuntime ABC
 │   ├── alphaapollo_agent_runtime.py# the batched model-to-Environment loop
 │   ├── evidence.py                 # canonical runtime trajectory projection
@@ -61,7 +62,7 @@ reasoning/
 YAML and prepared data, selects concrete resources, supplies persistence
 callbacks, and calls the Reasoning evaluator.
 
-`runtime/external/` is the registry the composition root selects a vendor
+`agents/external/` is the registry the composition root selects a vendor
 through: `cli.py` owns spawning, timeouts, and process groups for print-mode
 agents; `agents/` holds their protocol adapters, including the bidirectional
 Codex app-server transport. `bridge/` serves AlphaApollo's tools to external
@@ -160,7 +161,7 @@ reads as ordinary model error.
 of the controller verdict. The evaluation report consumes its projection from
 persisted Episode evidence; old records keep unavailable values for new boundaries.
 
-`runtime/external/bridge/local_tools.py` owns catalog resolution and executor
+`agents/external/bridge/local_tools.py` owns catalog resolution and executor
 routing shared by direct MCP and the Runtime-owned tool endpoint.
 `tool_socket.py` owns the latter's execution and cleanup; `_action_socket.py`
 provides the authenticated serial transport shared with `environment_socket.py`.

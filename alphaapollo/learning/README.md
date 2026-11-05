@@ -1,7 +1,15 @@
-# Learning runtime
+# Learning compatibility
 
-Owner: Learning group. This package owns the optional verl-facing training
-runtime while preserving the dependency direction `learning -> common -> schema`.
+Canonical training algorithms, rollout adapters and trainer lifecycle belong to
+AlphaHebe. This Apollo tree retains explicit provider aliases and packaged recipe
+paths for supported callers; it owns no second trainer. Apollo's public
+`native_runtime` version 1 supplies execution contracts, and `integrations/hebe`
+composes its artifacts with optional optimization. Base inference does not load
+this package. Install the reviewed Hebe wheel through the optional learning
+profile before using these compatibility entries.
+
+The module map below describes the retained capabilities under their canonical
+Hebe owners, rather than duplicate Apollo implementation ownership.
 
 - `adapters/` restores durable Common inference manifests into verl `DataProto`.
 - `common.environment.provider` owns reusable benchmark resources and vends one
@@ -50,9 +58,9 @@ scenario C. The packaged registry surface is pinned by
 The migrated runtime comes from `branch/learning/file_example` at
 `1eaa9d1fdd38bc0edba40673bff5b2fa33ebc92f`; the rollout and episode reward source
 was the same branch's former `alphaapollo/core/generation/multi_turn_rollout/` and
-`alphaapollo/core/reward_manager/`. Those capabilities now live wholly inside
-Learning. Algorithm implementations are deliberately excluded from this shared
-base and land in their own PRs.
+`alphaapollo/core/reward_manager/`. Those historical capabilities are now provider-owned by Hebe. Their current
+validation and supported algorithms are documented in that provider; this
+compatibility map is not a new GPU-training qualification.
 
 Generation no longer owns rollout capture. The on-policy collector therefore
 returns its live `DataProto` directly; durable training capture is deferred to a

@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import time
+from urllib.parse import urlsplit
 
 from ._podman.runner import streaming_runner
 
@@ -63,10 +64,27 @@ def runtime(image, *, control=None):
             )
         return result.stdout.strip()
 
-    host = json.loads(
-        inspect([executable, "context", "inspect", "--format", "{{json .Endpoints.docker.Host}}"])
-    )
-    if not isinstance(host, str) or not host.startswith("unix:///"):
+    # An explicit local endpoint lets isolated callers select their own engine
+    # without changing the user's global Docker context. Never pass arbitrary
+    # Docker configuration or credentials through the sanitized environment.
+    host = os.environ.get("DOCKER_HOST")
+    if not host:
+        host = json.loads(
+            inspect(
+                [executable, "context", "inspect", "--format", "{{json .Endpoints.docker.Host}}"]
+            )
+        )
+    if not isinstance(host, str) or any(ord(char) < 32 for char in host):
+        raise ValueError("Python requires a local Unix-socket Docker endpoint.")
+    endpoint = urlsplit(host)
+    if (
+        not host.startswith("unix:///")
+        or endpoint.scheme != "unix"
+        or endpoint.netloc
+        or not endpoint.path.startswith("/")
+        or endpoint.query
+        or endpoint.fragment
+    ):
         raise ValueError(
             "Python requires a local Unix-socket Docker endpoint; remote engines are refused."
         )

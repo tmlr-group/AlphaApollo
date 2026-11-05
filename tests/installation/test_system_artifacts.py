@@ -167,26 +167,31 @@ def test_action_invalid_wheel_never_reaches_pip(action, tmp_path):
     assert not list(tmp_path.glob("alpha-system.*/docker-config"))
 
 
-def test_registry_failure_cleans_ephemeral_credentials_without_install(action, tmp_path):
+@pytest.mark.parametrize("value", ["", "relative/path", "/nonexistent-approved-bundle"])
+def test_missing_offline_bundle_never_fetches_or_installs(action, tmp_path, value):
     project, _, script, env = action
-    env["ALPHA_ARTIFACT_BUNDLE"] = ""
+    env["ALPHA_ARTIFACT_BUNDLE"] = value
     result = subprocess.run(
-        ["bash", str(script)], cwd=project, env=env, capture_output=True, text=True
+        ["bash", str(script)], cwd=project, env=env, capture_output=True, text=True, timeout=10
     )
     assert result.returncode != 0
-    calls = (tmp_path / "docker.log").read_text()
-    assert "login ghcr.io --username fixture-user --password-stdin" in calls
-    assert "pull " in calls
-    assert "fixture-secret" not in result.stdout + result.stderr + calls
+    assert "approved offline artifact bundle" in result.stdout + result.stderr
+    assert not (tmp_path / "docker.log").exists()
     assert not (tmp_path / "pip.log").exists()
-    assert not list(tmp_path.glob("alpha-system.*/docker-config"))
+    assert not (tmp_path / "github-env").exists()
+    assert not (tmp_path / "github-output").exists()
+    assert not list(tmp_path.glob("alpha-system.*"))
 
 
-def test_workflow_grants_package_read_and_all_jobs_use_builtin_token():
+def test_workflow_keeps_all_jobs_and_requires_explicit_offline_input():
     import yaml
 
     workflow = yaml.safe_load((SOURCE / ".github/workflows/ci.yml").read_text())
-    assert workflow["permissions"] == {"contents": "read", "packages": "read"}
+    assert workflow["permissions"] == {"contents": "read"}
+    assert set(workflow["jobs"]) == {"test", "torch-contract", "robotics-boundary", "wheel"}
+    events = workflow.get("on", workflow.get(True))
+    assert events["workflow_dispatch"]["inputs"]["artifact_bundle"]["type"] == "string"
+    assert events["workflow_dispatch"]["inputs"]["artifact_bundle"]["default"] == ""
     uses = [
         step
         for job in workflow["jobs"].values()
@@ -194,4 +199,47 @@ def test_workflow_grants_package_read_and_all_jobs_use_builtin_token():
         if step.get("uses") == "./.github/actions/setup-system"
     ]
     assert len(uses) == 4
-    assert all(step["with"] == {"registry-token": "${{ github.token }}"} for step in uses)
+    assert all(
+        step["with"]
+        == {"bundle": "${{ inputs.artifact_bundle || vars.ALPHAAPOLLO_ARTIFACT_BUNDLE }}"}
+        for step in uses
+    )
+    assert all("if" not in step and "continue-on-error" not in step for step in uses)
+    action = yaml.safe_load((SOURCE / ".github/actions/setup-system/action.yml").read_text())
+    assert set(action["inputs"]) == {"bundle"}
+    assert action["inputs"]["bundle"]["required"] is True
+    command = action["runs"]["steps"][0]["run"]
+    assert '--bundle "$ALPHA_ARTIFACT_BUNDLE"' in command
+    assert "docker" not in command and "REGISTRY_TOKEN" not in command
+
+
+def test_registry_side_effects_require_explicit_manual_selection():
+    import yaml
+
+    workflow = yaml.safe_load((SOURCE / ".github/workflows/publish-artifacts.yml").read_text())
+    events = workflow.get("on", workflow.get(True))
+    choice = events["workflow_dispatch"]["inputs"]["publish_registry"]
+    assert choice["type"] == "boolean" and choice["default"] is False
+    assert events["push"]["branches"] == ["main"]
+    steps = workflow["jobs"]["publish"]["steps"]
+    guarded = [
+        step
+        for step in steps
+        if any(
+            command in step.get("run", "")
+            for command in ("docker build", "docker login", "docker push")
+        )
+    ]
+    assert len(guarded) == 3
+    assert all(
+        step["if"] == "github.event_name == 'workflow_dispatch' && inputs.publish_registry"
+        for step in guarded
+    )
+    verification = next(
+        step for step in steps if "scripts/publish_artifacts.py" in step.get("run", "")
+    )
+    assert "if" not in verification
+    evidence = next(
+        step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")
+    )
+    assert evidence["if"] == "always()"

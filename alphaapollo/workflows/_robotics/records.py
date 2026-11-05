@@ -12,11 +12,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.trajectory.metrics import (
-    METRICS_EVIDENCE_COMPLETE,
-    METRICS_EVIDENCE_PARTIAL,
-    METRICS_EVIDENCE_UNAVAILABLE,
-)
 from alphaapollo.reasoning.robotics.manifests import (
     EpisodeEvidenceRejection,
     EpisodeProjection,
@@ -27,7 +22,12 @@ from alphaapollo.reasoning.robotics.manifests import (
     robot_episode_plan_digest,
     validate_episode_evidence,
 )
-from alphaapollo.workflows.records import _write_json
+from alphaapollo.records.trajectory.metrics import (
+    METRICS_EVIDENCE_COMPLETE,
+    METRICS_EVIDENCE_PARTIAL,
+    METRICS_EVIDENCE_UNAVAILABLE,
+)
+from alphaapollo.records.workflow import _write_json
 
 ROBOTICS_RESULT_SCHEMA_VERSION = 8
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")

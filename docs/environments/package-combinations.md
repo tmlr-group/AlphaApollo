@@ -17,8 +17,10 @@ Use Python 3.10+. Registry retrieval also requires Docker. For private GHCR
 packages, authenticate with an account or workflow token granted package read
 access; public packages can omit authentication. Private repository visibility
 does not itself grant another repository's Actions token access to its package.
-The [CI action](../../.github/actions/setup-system/README.md) uses the built-in
-`GITHUB_TOKEN` with `packages: read` and an ephemeral Docker credential directory.
+The shared fetcher's registry mode is an explicit alternative, not the current
+CI policy. The [CI action](../../.github/actions/setup-system/README.md) requires
+an approved pre-provisioned offline bundle and does not use a registry token or
+fall back to registry retrieval. Missing runner-local inputs fail preparation.
 No package visibility change is implied by these instructions.
 
 For offline use, obtain the approved directory containing `manifest.json`,
