@@ -6,7 +6,7 @@ browser applications; Diana owns formal evaluation and Hebe owns optimization
 and training. The migration is tracked in
 [#626](https://github.com/tmlr-group/AlphaApollo/issues/626).
 Python support remains `>=3.10`; full CPU CI's 3.10/3.13 matrix and domain
-validation requirements remain in [INSTALL.md](../../INSTALL.md).
+validation requirements remain in [INSTALL.md](../../../INSTALL.md).
 
 ## Development setup
 
@@ -198,7 +198,7 @@ Readiness/model-list HTTP requests are not Apollo inference acceptance.
 
 ## Real runs and installed-wheel validation
 
-Run the [single and 20-input commands](../../examples/basic/local_inference/README.md)
+Run the [single and 20-input commands](../../../examples/basic/local_inference/README.md)
 with this server active. Record `doctor.json`, `git status --short`, the source
 revision, model checksum, server arguments/version/log, constraints, CLI exit
 status and wall time alongside the normal results and trajectories.

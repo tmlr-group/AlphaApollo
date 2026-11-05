@@ -119,7 +119,7 @@ alfworld-download
 
 ### 4. Review the AlfredTWEnv configuration
 
-The repository includes a portable [ALFWorld TextWorld configuration example](../../examples/software/alfworld/configs/alfworld_textworld.yaml). Like `verl-agent`, it uses `$ALFWORLD_DATA` instead of embedding a user-specific absolute path.
+The repository includes a portable [ALFWorld TextWorld configuration example](../../../examples/software/alfworld/configs/alfworld_textworld.yaml). Like `verl-agent`, it uses `$ALFWORLD_DATA` instead of embedding a user-specific absolute path.
 
 The essential configuration is:
 

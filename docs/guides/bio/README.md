@@ -35,7 +35,7 @@ and current freeze limitations are documented in [`perturbhd.md`](perturbhd.md).
   eligible public Replogle STATE checkpoint and may use other explicitly granted scientific tools.
 - **D1 — Drug hit discovery.** A query-conditioned compound-ranking task. The candidate set, binary
   hits, split, evaluator, and early-retrieval metric must all come from one public benchmark. The
-  benchmark first passes the external-task gate in [`design.md` §5.2](design.md#52-d1-drug-hit-discovery),
+  benchmark first passes the external-task gate in [`design.md` §5.2](design.md#52-d1--drug-hit-discovery),
   then passes a separate STATE-compatibility audit.
 
 For an ML engineer, both tasks are retrieval/ranking problems over a frozen gallery:
@@ -187,7 +187,7 @@ tools and therefore fails closed.
 The current discovery composition is kept under `examples/bio`; reusable STATE execution,
 evolution, evaluation, and MCP contracts live under `common`. The superseded single-candidate
 prototype and the domain-specific `workflows/bio` package have been removed. The runnable package
-map is [`examples/bio/README.md`](../../examples/bio/README.md).
+map is [`examples/bio/README.md`](../../../examples/bio/README.md).
 
 ```text
 alphaapollo/data_preprocess/bio/      # task/input preparation and evidence calibration

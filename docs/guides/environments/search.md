@@ -126,7 +126,7 @@ curl -s http://127.0.0.1:8000/retrieve \
 
 ## Configuration
 
-Start from [the Search environment fragment](../../examples/basic/search/configs/search.yaml):
+Start from [the Search environment fragment](../../../examples/basic/search/configs/search.yaml):
 
 ```yaml
 data:

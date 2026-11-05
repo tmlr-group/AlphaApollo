@@ -1,11 +1,11 @@
 # Alpha local workbench
 
 > Current refactor setup: this guide retains earlier measurements and command
-> records. Use the approved private wheels and profiles in [INSTALL.md](../../INSTALL.md)
+> records. Use the approved private wheels and profiles in [INSTALL.md](../../../INSTALL.md)
 > for the current version. The installer now requires `--alpha-wheelhouse
 > "$ALPHA_WHEELHOUSE"` (or explicit `--alpha-wheel` inputs). Frontend commands
 > target `"$ALPHA_CORE_GUI_SOURCE/frontend"`, where `ALPHA_CORE_GUI_SOURCE` is the
-> reviewed `AlphaCore/apps/gui` checkout; see [frontend ownership](../../frontend/README.md).
+> reviewed `AlphaCore/apps/gui` checkout; see [frontend ownership](../../../frontend/README.md).
 > Every current `check_wheel.py` invocation requires `--core-wheel "$CORE_WHEEL"
 > --cli-wheel "$CLI_WHEEL"`; `--web` also requires `--gui-wheel "$GUI_WHEEL"`.
 > Historical command tables below are preserved as evidence, not current
@@ -261,7 +261,7 @@ node live.mjs http://127.0.0.1:8787 "$APOLLO_WORKBENCH_HOME/browser-evidence" re
 The GUI source and lockfile are owned by `AlphaCore/apps/gui`. Install
 `alphaapollo[web]` for the packaged application and use `alpha-workbench`.
 The old Python launcher forwards unchanged arguments; existing
-`node frontend/live.mjs ...` calls use the [compatibility driver](../../frontend/README.md).
+`node frontend/live.mjs ...` calls use the [compatibility driver](../../../frontend/README.md).
 
 Frontend development uses Node 24, pnpm 11.25.0 and separately locked Playwright/
 Prettier. Tests launch installed Chrome in an isolated profile. Browser fixture

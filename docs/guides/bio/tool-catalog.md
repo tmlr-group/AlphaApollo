@@ -60,7 +60,7 @@ comparisons (numeric `rtol=1e-6`, `atol=1e-8`). The check passed in 34.71 second
 an earlier run passed in 35.41 seconds. Both used explicitly constructed inputs.
 The test retains original observations/receipts/artifacts and writes `checks.json`.
 Reproduce with `tests/integration/examples/bio/test_tool_bundle_real.py` and the instructions in
-[the Bio example README](../../examples/bio/README.md#build-and-verify-without-a-model).
+[the Bio example README](../../../examples/bio/README.md#build-and-verify-without-a-model).
 
 - Analysis image: `sha256:45bafc0c84f13f194b2f8c26520645fc8ec83e767b51f1b49518b27335fa7732`.
 - Retrieval image: `sha256:1280067a8a05cbefec589c00947baeb94143f6a5dd9243e4b468d49275bf442b`.
@@ -433,7 +433,7 @@ A publishable tool call lets replay reconstruct the visible request, bound profi
 
 ### 6.1 VCC 2025 frozen-analog task binding
 
-The frozen-VC analog experiment in [`vcc2025-frozen-vc-analog-goal.md`](vcc2025-frozen-vc-analog-goal.md) does not process raw reads. It accepts the official AnnData/count manifest and emits a prediction H5AD. FASTQ preparation and nf-core pipelines sit outside the execution graph. H5AD holds arrays; it does not define the experiment. The binding freezes layer semantics, H1 context and control, the perturbation split, the identity and order of 18,080 genes, required cells per perturbation, sparse/dense representation, and the protected-outcome boundary.
+The frozen-VC analog task binding described in this section does not process raw reads. It accepts the official AnnData/count manifest and emits a prediction H5AD. FASTQ preparation and nf-core pipelines sit outside the execution graph. H5AD holds arrays; it does not define the experiment. The binding freezes layer semantics, H1 context and control, the perturbation split, the identity and order of 18,080 genes, required cells per perturbation, sparse/dense representation, and the protected-outcome boundary.
 
 ```text
 official H1 AnnData + count manifest

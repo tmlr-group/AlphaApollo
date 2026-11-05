@@ -56,7 +56,7 @@ training/rollout model.
 
 ## Configuration
 
-Start from [the Sokoban environment fragment](../../examples/software/sokoban/configs/sokoban.yaml):
+Start from [the Sokoban environment fragment](../../../examples/software/sokoban/configs/sokoban.yaml):
 
 ```yaml
 data:

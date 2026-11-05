@@ -133,7 +133,7 @@ candidate. It shares the direct bridge's catalog and executor routing, including
 Math presets, workspace binding, call budgets, and recovery guidance. It does
 not enforce removal of native Codex tools. Claude uses no built-ins and exact
 MCP approvals; Pi uses `no_builtin` to keep Apollo's tool names unambiguous. See the
-[Circle Packing recipe](../../examples/math/circle_packing/EXTERNAL_AGENTS.md#apollo-tools-during-evolution)
+[Circle Packing recipe](../../../examples/math/circle_packing/EXTERNAL_AGENTS.md#apollo-tools-during-evolution)
 for invocation settings and the boundary between local tests and live acceptance.
 
 ## What bridging costs, per agent

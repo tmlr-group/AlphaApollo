@@ -193,7 +193,7 @@ prerequisites, verification, and environment ownership.
 For the managed LIBERO OpenPI server, the separate model interpreter must also
 contain the approved Core CLI parser. The installed evaluator's CLI extra does
 not provide packages to that interpreter. Follow the packaged
-[OpenPI installation and launch instructions](alphaapollo/common/generation/vla/serving/openpi/README.md#installation-and-launch)
+[OpenPI installation and launch instructions](alphaapollo/domains/robotics/policy/serving/openpi/README.md#installation-and-launch)
 to export only the approved Core/CLI selection and install it offline into the
 model environment after its frozen OpenPI setup. The command uses `uv pip`, so
 the model environment need not contain pip, and `--no-deps` leaves the pinned
