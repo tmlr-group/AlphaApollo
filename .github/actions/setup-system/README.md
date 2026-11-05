@@ -7,18 +7,26 @@ artifacts through `scripts/fetch_artifacts.py`. The checked-in
 registry locations. The action does not clone private provider repositories or
 resolve Alpha packages from a public index.
 
-The workflow grants `contents: read` and `packages: read` and passes its built-in
-`github.token` to the action. The selected GHCR packages must grant this repository
-Actions access. That access is an external package setting: a workflow permission
-alone does not establish it. Public artifacts may be fetched without a token;
-private package availability and successful hosted CI must be observed separately.
-No repository or package visibility changes are made by this action.
+The checked-in CI requires an approved offline bundle. Supply its absolute path
+using the `artifact_bundle` workflow-dispatch input or repository variable
+`ALPHAAPOLLO_ARTIFACT_BUNDLE`. The input takes precedence when nonempty and enters
+the shell through the action's quoted `bundle` input. CI needs only `contents:
+read`; it does not authenticate to GHCR or fall back to registry retrieval.
 
-Registry login uses a temporary `DOCKER_CONFIG`, password input on stdin, and
-cleanup on success or failure. No credentials are stored in the fetched output.
-The optional `bundle` input uses a verified offline bundle and skips registry
-login entirely. Online fetching requires the local Docker client/runtime;
-offline consumption requires Python 3.10 or newer and no Docker.
+The directory must already exist on **each actual runner**, containing matching
+`manifest.json`, `package_combination.py`, and all five selected provider wheels
+under `wheels/`. A path value does not upload, download, or mount the bundle.
+GitHub-hosted Ubuntu runners cannot read a Mac or server path merely because that
+path is configured. The current workflow supplies no staging mechanism: without
+separately approved per-job provisioning its preparation step fails explicitly.
+No job/test is skipped or reported as passed to hide that missing input.
+
+The action rejects empty, relative and nonexistent directory paths before calling
+the fetcher. The fetcher then verifies the committed manifest, canonical validator,
+wheel hashes, metadata and RECORD; invalid or incomplete bundles fail before pip.
+Offline consumption needs Python 3.10 or newer and no Docker, token or private
+source checkout. Ordinary third-party Python/npm setup elsewhere in CI is
+unchanged and is not claimed to be offline.
 
 Only the explicit Apollo source candidate is omitted from the generated Alpha
 constraints. The five selected providers are installed from their verified wheel
