@@ -536,12 +536,10 @@ def main():
         port = int(args.endpoint.split(":")[2].split("/")[0])
         image_id = args.python_image
         if args.profile == "math":
-            import re
+            from alphaapollo.common.execution.sandbox.approved_python import runtime
 
-            assert image_id and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)
-            image = command("sandbox-image", ["podman", "image", "inspect", image_id])
-            assert image.returncode == 0, image.stderr
-            assert json.loads(image.stdout)[0]["Id"].removeprefix("sha256:") == image_id[7:]
+            engine, _ = runtime(image_id, control=RunControl(timeout_s=10))
+            report["python_runtime"] = {"engine": engine, "image_id": image_id}
         max_calls = 4 if args.profile == "robotics" else 3
         report.update(
             admission=admission,
