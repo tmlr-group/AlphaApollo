@@ -176,3 +176,10 @@ deadline. Cancellation interrupts only that proxy's accepted/upstream sockets
 before server shutdown, so an idle header or trickled response cannot keep the
 owned listener alive indefinitely. These limits include the HTTP operation,
 not merely inactivity between bytes.
+
+For the Linux Qwen software row, use `check_software_endpoint.py` with the small
+read-only Pi overlay in `software_image/`. It preserves the public
+`repair_workspace`/PiSession path and runs Pi only inside a Core Podman sandbox.
+See [software server preparation](../../docs/refactor/652/software-server-preparation.md)
+for exact inputs, offline image construction, budgets, command and remaining real
+Linux acceptance. The math/bio/robotics endpoint helper cannot qualify this row.

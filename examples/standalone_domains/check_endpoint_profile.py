@@ -136,19 +136,31 @@ def validate_admission(path, expected_digest, endpoint="http://127.0.0.1:19641/v
     return admission
 
 
-def validate_request(request, alias):
+def validate_request(request, alias, *, streaming=False, max_tokens=256):
     assert request.get("model") == alias, "unexpected model alias"
-    assert request.get("stream", False) is False, "streaming is outside this profile"
+    assert request.get("stream", False) is streaming, "unexpected streaming mode"
     assert request.get("temperature") == 0 and request.get("top_p") == 1
     assert request.get("seed") == 0
-    assert type(request.get("max_tokens")) is int and 0 < request["max_tokens"] <= 256
+    assert type(request.get("max_tokens")) is int and 0 < request["max_tokens"] <= max_tokens
     assert request.get("chat_template_kwargs", {"enable_thinking": False}) == {
         "enable_thinking": False
     }
     return request
 
 
-def build_gate(report, output, alias, max_calls, save, port, *, request_seconds=30, deadline=None):
+def build_gate(
+    report,
+    output,
+    alias,
+    max_calls,
+    save,
+    port,
+    *,
+    request_seconds=30,
+    deadline=None,
+    streaming=False,
+    max_tokens=256,
+):
     """Bound and retain actual requests without owning the external model server."""
 
     active = set()
@@ -236,7 +248,7 @@ def build_gate(report, output, alias, max_calls, save, port, *, request_seconds=
             body = self.rfile.read(length)
             try:
                 request = json.loads(body)
-                validate_request(request, alias)
+                validate_request(request, alias, streaming=streaming, max_tokens=max_tokens)
             except (AssertionError, ValueError, TypeError, AttributeError):
                 report.setdefault("gate_errors", []).append("invalid model request")
                 self.send_error(400, "request violates the frozen profile")
@@ -263,14 +275,37 @@ def build_gate(report, output, alias, max_calls, save, port, *, request_seconds=
                 connection.sock = upstream
                 connection.request("POST", self.path, body, {"Content-Type": "application/json"})
                 response = connection.getresponse()
-                content = response.read(4 * 1024 * 1024 + 1)
-                assert len(content) <= 4 * 1024 * 1024
-                (output / f"response-{index}.json").write_bytes(content)
-                self.send_response(response.status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(content)))
-                self.end_headers()
-                self.wfile.write(content)
+                if streaming:
+                    if response.status != 200 or not response.getheader(
+                        "Content-Type", ""
+                    ).startswith("text/event-stream"):
+                        raise ValueError("streaming endpoint must return HTTP 200 event-stream")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    total = 0
+                    with (output / f"response-{index}.sse").open("wb") as evidence:
+                        while True:
+                            chunk = response.read1(16384)
+                            if not chunk:
+                                break
+                            total += len(chunk)
+                            if total > 4 * 1024 * 1024:
+                                raise ValueError("stream exceeds four MiB")
+                            evidence.write(chunk)
+                            evidence.flush()
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                else:
+                    content = response.read(4 * 1024 * 1024 + 1)
+                    assert len(content) <= 4 * 1024 * 1024
+                    (output / f"response-{index}.json").write_bytes(content)
+                    self.send_response(response.status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(content)))
+                    self.end_headers()
+                    self.wfile.write(content)
             finally:
                 if upstream is not None:
                     with lock:
