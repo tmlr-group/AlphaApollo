@@ -83,5 +83,8 @@ def test_backend_implementations_are_owned_by_the_sandbox_package() -> None:
         SandboxManager,
     )
     assert all(
-        ".execution.sandbox." in implementation.__module__ for implementation in implementations
+        implementation.__module__.startswith(
+            ("alphacore.execution.sandbox.", "alphaapollo.tool_execution.sandbox.")
+        )
+        for implementation in implementations
     )
