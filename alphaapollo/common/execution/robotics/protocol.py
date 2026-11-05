@@ -1,7 +1,10 @@
-"""Compatibility alias for the canonical alphacore.environments.robotics.protocol provider."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.domains.robotics.runtime.protocol``.
+"""
+
 import sys
+from importlib import import_module
 
-_owner = importlib.import_module("alphacore.environments.robotics.protocol")
+_owner = import_module("alphaapollo.domains.robotics.runtime.protocol")
 sys.modules[__name__] = _owner

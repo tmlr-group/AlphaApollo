@@ -9,12 +9,16 @@ import time
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.tools import ToolRequest
-from alphaapollo.common.execution.tools.cgal import (
+from alphaapollo.domains.math.tools.cgal import (
     CGAL_SURFACE_REMESH_TOOL_ID,
     receipt_path_for,
 )
+from alphaapollo.domains.math.verification.support import (
+    FeedbackVerifierConfig,
+    candidate_runtime_seconds,
+)
 from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
+from alphaapollo.tool_execution.tools import ToolRequest
 from examples.math.cgal_remeshing.contracts import FIXTURE_ID, CgalInvocation, CgalToolSession
 from examples.math.cgal_remeshing.fixture import download_verified_fixture
 from examples.math.cgal_remeshing.problem import (
@@ -31,7 +35,6 @@ from examples.math.cgal_remeshing.problem import (
     replay_payload,
 )
 from examples.math.cgal_remeshing.runner import CgalProcessError, CgalToolRunner
-from alphaapollo.reasoning.verification.math.support import FeedbackVerifierConfig, candidate_runtime_seconds
 
 STRATEGY_FILENAME = "strategy.json"
 CANDIDATE_FILENAME = "candidate.ply"

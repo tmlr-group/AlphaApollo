@@ -8,8 +8,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.tools.math import KnotState, ReginaProcessClient
-from alphaapollo.common.execution.tools.math.regina import ReginaProcessError
+from alphaapollo.domains.math.tools import KnotState, ReginaProcessClient
+from alphaapollo.domains.math.tools.regina import ReginaProcessError
+from alphaapollo.domains.math.verification.support import (
+    FeedbackVerifierConfig,
+    candidate_runtime_seconds,
+)
 from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
 from examples.math.knot_simplification.problem import (
     KnotSubmissionError,
@@ -22,10 +26,6 @@ from examples.math.knot_simplification.problem import (
     submission_template,
     task_payload,
     write_json,
-)
-from alphaapollo.reasoning.verification.math.support import (
-    FeedbackVerifierConfig,
-    candidate_runtime_seconds,
 )
 
 CANDIDATE_FILENAME = "candidate.json"

@@ -13,6 +13,10 @@ from typing import Any
 
 import numpy as np
 
+from alphaapollo.domains.math.verification.support import (
+    FeedbackVerifierConfig,
+    candidate_runtime_seconds,
+)
 from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
 from examples.math.sage_spectral.problem import (
     SageSpectralDataError,
@@ -24,7 +28,6 @@ from examples.math.sage_spectral.problem import (
     score_candidate,
     validate_candidate_state,
 )
-from alphaapollo.reasoning.verification.math.support import FeedbackVerifierConfig, candidate_runtime_seconds
 
 STRATEGY_FILENAME = "strategy.json"
 CANDIDATE_FILENAME = "candidate.json"

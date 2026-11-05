@@ -20,16 +20,6 @@ def load_assets(recipe, runtime_path, *, check_database=True):
     import anndata as ad
     import numpy as np
 
-    from alphaapollo.common.execution.bio.state_eligibility import (
-        assess_state_eligibility,
-        load_reviewed_state_models,
-    )
-    from alphaapollo.common.execution.tools.bio.database_retrieval import (
-        DatabaseRetrievalConfig,
-        DatabaseRetrieveInput,
-        DatabaseRetriever,
-    )
-    from alphaapollo.common.grader.bio import load_packaged_bio_grading_config
     from alphaapollo.data_preprocess.bio.perturbhd.contracts import (
         PerturbHDSplitManifest,
         PerturbHDTaskBinding,
@@ -40,6 +30,16 @@ def load_assets(recipe, runtime_path, *, check_database=True):
         load_perturbhd_tasks,
     )
     from alphaapollo.data_preprocess.bio.perturbhd.evaluator import build_final_evaluator
+    from alphaapollo.domains.bio.runtime.state_eligibility import (
+        assess_state_eligibility,
+        load_reviewed_state_models,
+    )
+    from alphaapollo.domains.bio.tools.database_retrieval import (
+        DatabaseRetrievalConfig,
+        DatabaseRetrieveInput,
+        DatabaseRetriever,
+    )
+    from alphaapollo.integrations.diana.grading.bio import load_packaged_bio_grading_config
     from examples.bio.tool_config import AnalysisToolConfig
 
     runtime_path = Path(runtime_path).resolve()
@@ -58,7 +58,7 @@ def load_assets(recipe, runtime_path, *, check_database=True):
         },
         "runtime binding has missing or unsupported fields",
     )
-    from alphaapollo.common.execution.tools.bio.state_runtime import StateExecutionSettings
+    from alphaapollo.domains.bio.tools.state_runtime import StateExecutionSettings
 
     StateExecutionSettings.model_validate(runtime.get("state_execution", {}))
     base = runtime_path.parent

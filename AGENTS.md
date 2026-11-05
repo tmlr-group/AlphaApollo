@@ -4,9 +4,12 @@ This file applies to the whole repository. Prefer the nearest nested `AGENTS.md`
 
 ## Project map
 
-- `alphaapollo/common/`: shared runtime primitives and cross-cutting infrastructure.
-- `alphaapollo/reasoning/`: reasoning agents, verifiers, environments, and execution logic.
-- `alphaapollo/learning/`: training integrations and on/off-policy learning workflows.
+- `alphaapollo/domains/`: Math, Bio, Robotics and Software semantic capabilities.
+- `alphaapollo/tool_execution/`: Apollo grants and task/session bindings to Core mechanisms.
+- `alphaapollo/records/`: durable Apollo evidence and record semantics.
+- `alphaapollo/reasoning/`: shared agent loops, search, online verification and selection.
+- `alphaapollo/integrations/`: optional Diana evaluation and Hebe improvement adaptation.
+- `alphaapollo/task_service/`: task, conversation, approval and recovery operations.
 - `alphaapollo/workflows/`: user-facing workflow composition and presets.
 - `tests/`: unit, contract, and integration coverage organized by the same domains.
 - `docs/`, `examples/`, and `config/`: user guidance and runnable configuration examples.
@@ -56,7 +59,7 @@ Component schema changes must include regenerated adjacent JSON Schema artifacts
 
 ## Development skills
 
-Choose one main entry from [SKILLS.md](SKILLS.md): `0-propose-action` for contribution proposals, `1-raise-issue` for requirements/issues, `2-implement-and-deliver` for implementation and delivery, `3-review-pr` for a specific diff, `4-check-code-quality` for source/architecture quality, `5-clean-up-backlog` for unfinished work, and `6-run-evaluation` for system verification or research experiments. Numbers are navigation, not mandatory stages.
+Choose one main entry from [SKILLS.md](SKILLS.md): `0-propose-action` for contribution proposals, `1-raise-issue` for install/issues, `2-implement-and-deliver` for implementation and delivery, `3-review-pr` for a specific diff, `4-check-code-quality` for source/architecture quality, `5-clean-up-backlog` for unfinished work, and `6-run-evaluation` for system verification or research experiments. Numbers are navigation, not mandatory stages.
 
 - Skill 0 presents proposals and waits for the developer's selection before turning one into an action, issue, or evaluation. Silence is not selection; an existing explicit choice can be reused. Continue within the selected task's existing authority without repeated confirmation.
 - Skill 4 examines code; skill 5 examines queue state and blockers. Neither implies permission to publish findings, reassign work, delete branches, or merge.

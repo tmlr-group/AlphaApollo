@@ -2,7 +2,7 @@
 
 import copy
 
-from alphaapollo.common.execution.sandbox.approved_python import validate_image
+from alphaapollo.tool_execution.sandbox.approved_python import validate_image
 
 from .recovery import binding, digest, supports_boundary
 from .storage import read_json

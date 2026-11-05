@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from alphaapollo.common.execution.tools.bio.database_retrieval import DatabaseRetrievalConfig
+from alphaapollo.domains.bio.tools.database_retrieval import DatabaseRetrievalConfig
 from examples.bio.minicell.assets import frozen, sha
 from examples.bio.tool_config import AnalysisToolConfig
 

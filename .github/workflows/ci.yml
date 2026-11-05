@@ -48,24 +48,24 @@ jobs:
           git submodule update --init --depth 1 third_party/vla-evaluation-harness
           python -m pip install -e third_party/vla-evaluation-harness
           python - <<'PYTHON'
-          from alphaapollo.common.execution.robotics.backends.harness import resolve
+          from alphaapollo.domains.robotics.runtime.backends.harness import resolve
 
           resolve("vla_eval.benchmarks.robocasa365.benchmark", "RoboCasa365Benchmark")
           PYTHON
       - run: python -m pip check
-      - run: ruff check alphaapollo requirements tests
-      - run: ruff format --check alphaapollo requirements tests
-      - run: python -m pytest -q -ra --ignore=tests/learning tests
+      - run: ruff check alphaapollo install tests
+      - run: ruff format --check alphaapollo install tests
+      - run: python -m pytest -q -ra --ignore=tests/contracts/hebe_compatibility tests
       - run: python -m alphaapollo._schema_export --integration diana --integration hebe
-      - run: python -m compileall -q alphaapollo requirements tests
+      - run: python -m compileall -q alphaapollo install tests
       - name: Verify the pinned lightweight OpenPI client after the common suite
         if: matrix.python-version == '3.10'
         run: |
           python -m pip install -e third_party/openpi/packages/openpi-client
           python -c "from openpi_client import image_tools, websocket_client_policy"
           python -m pytest -q \
-            tests/common/generation/vla/test_openpi.py \
-            tests/common/generation/vla/test_libero_openpi.py \
+            tests/unit/common/generation/vla/test_openpi.py \
+            tests/unit/common/generation/vla/test_libero_openpi.py \
             -k "call_site_contract_matches_the_pinned_real_client or call_site_contract_matches_the_pinned_real_image_tools"
 
   torch-contract:
@@ -100,11 +100,11 @@ jobs:
           PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" \
             python -c "from verl.protocol import DataProto; print(DataProto.__name__)"
           PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" python -m pytest -q -ra \
-            tests/common/generation/test_base.py \
-            tests/common/generation/test_openai_compatible.py \
-            tests/common/generation/test_review_hardening.py \
-            tests/common/generation/test_verl_llm_server.py \
-            tests/learning
+            tests/unit/common/generation/test_base.py \
+            tests/unit/common/generation/test_openai_compatible.py \
+            tests/unit/common/generation/test_review_hardening.py \
+            tests/unit/common/generation/test_verl_llm_server.py \
+            tests/contracts/hebe_compatibility
 
   robotics-boundary:
     runs-on: ubuntu-22.04
@@ -123,12 +123,12 @@ jobs:
           test ! -e third_party/liberopro
           git submodule update --init --depth 1 third_party/vla-evaluation-harness
           python -m pytest -q \
-            tests/common/execution/robotics/test_containers.py \
-            tests/common/execution/robotics/test_sources.py \
-            tests/data_preprocess/robotics/test_prepare_libero.py \
-            tests/data_preprocess/robotics/test_prepare_liberopro.py \
-            tests/installation/test_robotics_install.py \
-            tests/installation/test_robotics_verify.py
+            tests/unit/common/execution/robotics/test_containers.py \
+            tests/unit/common/execution/robotics/test_sources.py \
+            tests/contracts/diana_compatibility/robotics/test_prepare_libero.py \
+            tests/contracts/diana_compatibility/robotics/test_prepare_liberopro.py \
+            tests/contracts/installation/test_robotics_install.py \
+            tests/contracts/installation/test_robotics_verify.py
 
   wheel:
     runs-on: ubuntu-latest
@@ -150,11 +150,11 @@ jobs:
           from importlib.resources import files
 
           from alphaapollo._schema_export import schema_owners, schema_resource_directory
-          from alphaapollo.common.execution.robotics.backends.libero.runtime import (
+          from alphaapollo.domains.robotics.runtime.backends.libero.runtime import (
               LIBERO_SUITES,
               LIBEROPRO_SUITES,
           )
-          from alphaapollo.data_preprocess.robotics._prepare_libero.catalog import (
+          from alphadiana.data_preprocess.robotics._prepare_libero.catalog import (
               libero_rows,
               liberopro_task_names,
           )

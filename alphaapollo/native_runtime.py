@@ -15,8 +15,8 @@ _EXPORTS = {
     "AgentTask": "alphaapollo.reasoning.agents",
     "AgentResult": "alphaapollo.reasoning.agents",
     "AlphaApolloAgentRuntime": "alphaapollo.reasoning.agents",
-    "EnvironmentProvider": "alphaapollo.common.environment.provider",
-    "make_environment_provider": "alphaapollo.common.environment.provider",
+    "EnvironmentProvider": "alphaapollo.tool_execution.environments.provider",
+    "make_environment_provider": "alphaapollo.tool_execution.environments.provider",
     "GenerationResponse": "alphacore.generation.base",
     "GenerationBackend": "alphacore.generation.base",
     "BackendCapabilities": "alphacore.generation.base",
@@ -24,11 +24,11 @@ _EXPORTS = {
     "ToolCall": "alphacore.generation.base",
     "VerlLLMServerGenerationBackend": "alphacore.generation.backends.verl_llm_server",
     "fingerprint": "alphacore.generation.base",
-    "RuntimeStage": "alphaapollo.common.runtime_events",
-    "RuntimeStageEvent": "alphaapollo.common.runtime_events",
+    "RuntimeStage": "alphaapollo.records.runtime_events",
+    "RuntimeStageEvent": "alphaapollo.records.runtime_events",
     "ArtifactStore": "alphacore.artifacts.store",
-    "integer": "alphaapollo.common.environment.registry",
-    "value_or_default": "alphaapollo.common.environment.registry",
+    "integer": "alphaapollo.tool_execution.environments.registry",
+    "value_or_default": "alphaapollo.tool_execution.environments.registry",
 }
 
 

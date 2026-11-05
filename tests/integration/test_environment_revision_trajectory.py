@@ -2,20 +2,20 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from alphaapollo.common.environment import (
-    DefaultEnvironment,
-    EnvironmentCaptureKind,
-    EnvironmentTrajectoryReader,
-    TrajectoryEnvironmentEventSink,
-)
-from alphaapollo.common.execution import (
+from alphaapollo.common.trajectory import TrajectoryStore
+from alphaapollo.tool_execution import (
     ArtifactStore,
     ExecutionContext,
     ToolRequest,
     ToolResponse,
 )
-from alphaapollo.common.trajectory import TrajectoryStore
-from tests.common.environment.fakes import CanonicalTestToolBridge
+from alphaapollo.tool_execution.environments import (
+    DefaultEnvironment,
+    EnvironmentCaptureKind,
+    EnvironmentTrajectoryReader,
+    TrajectoryEnvironmentEventSink,
+)
+from tests.unit.common.environment.fakes import CanonicalTestToolBridge
 
 
 class _UnusedExecutor:

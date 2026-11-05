@@ -1,6 +1,6 @@
-"""Run the installed LIBERO OpenPI launcher."""
+"""Compatibility command for the canonical installed OpenPI launcher."""
 
-from alphaapollo.common.generation.vla.serving.openpi import main
+from alphaapollo.domains.robotics.policy.serving.openpi.__main__ import main
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -17,8 +17,8 @@ def main():
     args = parser.parse_args()
     import alphacore_gui.http as transport
 
-    import alphaapollo.workbench.http as http
     import alphaapollo.task_service.service as service
+    import alphaapollo.workbench.http as http
 
     expected = Path(sysconfig.get_path("purelib")).resolve()
     origins = {}

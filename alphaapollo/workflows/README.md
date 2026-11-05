@@ -102,7 +102,7 @@ lifecycle. A RoboDojo connection exposes native `infer` directly to the run's
 quarantine adapter; only the episode provider applies replanning and records
 action exposure. Its `AgentEpisodeSession` is referenced as `_session`, distinct
 from the run-scoped resource owner.
-See [the application and migration contract](../../docs/design/robotics-application.md).
+See [the application and migration contract](../../docs/archive/design/robotics-application.md).
 
 This adapts the shared interfaces from #523/#532 while preserving Robotics's
 external Runtime and Pi configured-default behavior. The optional
@@ -132,7 +132,7 @@ canonical `WorkflowExecutor` has not been given a replacement even though
 `_select_transition` is exactly where a `not_passed` budget runs out. It is kept
 rather than deleted so restoring the signal does not also have to restore the
 reader, and both halves are pinned by
-`tests/workflows/test_report.py::test_the_retries_exhausted_section_has_a_reader_but_no_producer`.
+`tests/integration/workflows/test_report.py::test_the_retries_exhausted_section_has_a_reader_but_no_producer`.
 
 The main dependency paths are:
 
@@ -224,14 +224,14 @@ and persisted Workflow results.
 Run the no-tool AIME 2026 baseline from the repository root:
 
 ```bash
-bash examples/aime/run_aime26_vanilla.sh
+bash examples/math/aime/run_aime26_vanilla.sh
 ```
 
 The shell file is only a convenience wrapper for the canonical entry point:
 
 ```bash
 python -m alphaapollo.workflows.main \
-  --config examples/aime/configs/aime26_vanilla.yaml
+  --config examples/math/aime/configs/aime26_vanilla.yaml
 ```
 
 Two real-endpoint variants exercise the canonical tool-capable Environment. They
@@ -241,12 +241,12 @@ model's instructions and a solver that is not told does not call:
 
 ```bash
 # Text-protocol <python_code> compatibility path.
-bash examples/aime/run_aime26_tool.sh \
+bash examples/math/aime/run_aime26_tool.sh \
   --set runtimes.solver.options.backend.options.base_url=http://127.0.0.1:8000/v1 \
   --set runtimes.solver.options.model=served-model
 
 # Native OpenAI-compatible bash command-line tool.
-bash examples/aime/run_aime26_cli.sh \
+bash examples/math/aime/run_aime26_cli.sh \
   --set runtimes.solver.options.backend.options.base_url=http://127.0.0.1:8000/v1 \
   --set runtimes.solver.options.model=served-model
 ```
@@ -265,7 +265,7 @@ and documents migration of older Hydra defaults lists.
 
 The packaged Hydra root `alphaapollo/configs/workflow.yaml` composes the generic
 dataset, runtime, verifier, Environment, and Workflow preset groups. Each runnable
-config under `examples/aime/configs/` inherits that root and directly overrides
+config under `examples/math/aime/configs/` inherits that root and directly overrides
 only its dataset, runtime, tool, scoring, and output differences; examples do not
 add task-specific config groups or intermediate inheritance files. Composition
 is resolved before strict `RunConfig` validation, and standalone JSON/YAML
@@ -310,7 +310,7 @@ task-payload consistency check remains intact. Profiles independently enable sem
 grep recall, and the per-branch scratchpad; `semantic` preserves the original
 thin-memory path. Omitting the block preserves the existing execution and
 config digest. The contract, journal, Bio modes, and live AIME recipe are
-documented in `docs/design/reasoning-memory.md`.
+documented in `docs/archive/design/reasoning-memory.md`.
 
 MathMemory (`adapter: math`) uses SkyDiscover's per-run search population for
 context selection and does not recall earlier runs. It rejects `cross_run: true`
@@ -392,7 +392,7 @@ boundary while allowing a complete `RunConfig` to configure the registered
 implementation.
 
 Robotics evaluation memory configuration and existing diagnostic evidence are
-described in [the Episode memory handoff](../../docs/design/robotics-episode-memory-handoff.md).
+described in [the Episode memory handoff](../../docs/archive/design/robotics-episode-memory-handoff.md).
 
 Robotics offline reporting is available through
 `python -m alphaapollo.workflows.robotics report RUN_DIRECTORY --output REPORT_DIRECTORY`.
@@ -403,4 +403,4 @@ evidence bytes it validates. Cache loading retains strict path checks and return
 `None` for rejected records; report/exporter readback explicitly permits relocation
 and retains structured rejection details. `_robotics/memory.py` interprets journal
 diagnostics without constructing a session or recovering writes. See the
-[execution readback contract](../../docs/design/robotics-execution-readback.md).
+[execution readback contract](../../docs/archive/design/robotics-execution-readback.md).

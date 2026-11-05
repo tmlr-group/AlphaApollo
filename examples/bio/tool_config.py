@@ -6,9 +6,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from alphaapollo.common.execution.tools.bio import PathwayEnrichmentProfile
-from alphaapollo.common.execution.tools.bio.database_retrieval import DatabaseRetrievalConfig
-from alphaapollo.common.execution.tools.bio.research_protocol import (
+from alphaapollo.domains.bio.tools import PathwayEnrichmentProfile
+from alphaapollo.domains.bio.tools.database_retrieval import DatabaseRetrievalConfig
+from alphaapollo.domains.bio.tools.research_protocol import (
     RESEARCH_TOOL_IDS,
     ResearchProtocolConfig,
 )

@@ -30,8 +30,8 @@ SageMath, and Regina use their bounded host-runtime or child-process adapters in
 the Agent workspace. A routed bridge lets one Agent discover several tool types
 without flattening these execution boundaries. Deploy host-engine tools under a
 dedicated account with appropriately limited filesystem permissions. See
-``docs/reasoning/math-tools.md`` and
-``docs/reasoning/external-agent-tool-bridge.md``.
+``docs/guides/reasoning/math-tools.md`` and
+``docs/guides/reasoning/external-agent-tool-bridge.md``.
 
 ``mcp`` is an optional extra; nothing imports this module eagerly.  Run it
 directly to serve one client on stdio::
@@ -54,20 +54,20 @@ import anyio
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from alphaapollo.common.environment.default import MAX_OBSERVATION_STREAM_BYTES, ToolBridge
-from alphaapollo.common.execution.tools.base import (
-    PUBLIC_TOOL_IDS,
-    TOOL_RESULT_FEEDBACK_MODES,
-    ExecutionContext,
-    ToolSpec,
-)
-from alphaapollo.common.execution.tools.mcp import ResolvedMCPTools, build_resolved_mcp_server
 from alphaapollo.reasoning.agents.external.bridge.local_tools import (
     build_tool_bridge as _local_tool_bridge,
 )
 from alphaapollo.reasoning.agents.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME as SERVER_NAME,
 )
+from alphaapollo.tool_execution.environments.default import MAX_OBSERVATION_STREAM_BYTES, ToolBridge
+from alphaapollo.tool_execution.tools.base import (
+    PUBLIC_TOOL_IDS,
+    TOOL_RESULT_FEEDBACK_MODES,
+    ExecutionContext,
+    ToolSpec,
+)
+from alphaapollo.tool_execution.tools.mcp import ResolvedMCPTools, build_resolved_mcp_server
 
 __all__ = ["SERVER_NAME", "build_server", "main"]
 
@@ -198,7 +198,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ):
         parser.error("Runtime-owned limits cannot also be declared on the MCP bridge")
 
-    from alphaapollo.common.execution.tools.math import (
+    from alphaapollo.domains.math.tools import (
         expand_math_tool_ids,
         math_tool_failure_guidance,
     )

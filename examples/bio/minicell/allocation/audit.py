@@ -66,8 +66,8 @@ def canonical_train(train, assets):
 
 
 def audit_episode(root, *, sealed=False):
-    from alphaapollo.common.artifacts.schemas import ArtifactRef
-    from alphaapollo.common.execution import ArtifactStore
+    from alphaapollo.records.artifacts.schemas import ArtifactRef
+    from alphaapollo.tool_execution import ArtifactStore
     from examples.bio.minicell.allocation.config import read
     from examples.bio.minicell.assets import sha
 

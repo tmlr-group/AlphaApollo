@@ -116,7 +116,7 @@ def main() -> int:
     run([py, "-I", "-m", "pip", "check"])
     run([py, "-I", "-m", "alphaapollo.workflows.main", "--help"])
     shutil.copy2(ROOT / "scripts/check_package.py", directory / "check_package.py")
-    shutil.copy2(ROOT / "examples/local_inference/workflow.yaml", directory / "workflow.yaml")
+    shutil.copy2(ROOT / "examples/basic/local_inference/workflow.yaml", directory / "workflow.yaml")
     run([py, "-I", "check_package.py", "--recipe", "workflow.yaml", "--output", "offline"])
     run([sys.executable, "-m", "venv", str(directory / "base-venv")])
     base_py = str(directory / "base-venv" / "bin" / "python")

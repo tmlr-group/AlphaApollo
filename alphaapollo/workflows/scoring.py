@@ -43,9 +43,9 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.grader import get_grader
 from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.reasoning.verification.answers import get_grader
 from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,

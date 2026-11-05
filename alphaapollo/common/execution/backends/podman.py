@@ -1,9 +1,10 @@
-"""Compatibility facade for the canonical Podman sandbox facade."""
+"""Compatibility import.
 
-from alphaapollo.common.execution.backends._compat import alias_module as _alias_module
+Canonical owner: ``alphaapollo.tool_execution.backends.podman``.
+"""
 
-_alias_module(__name__, "alphaapollo.common.execution.sandbox.podman")
-# Copyright 2026 TMLR Group
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+import sys
+from importlib import import_module
+
+_owner = import_module("alphaapollo.tool_execution.backends.podman")
+sys.modules[__name__] = _owner

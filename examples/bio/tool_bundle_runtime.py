@@ -6,19 +6,19 @@ import json
 from contextlib import ExitStack
 from pathlib import Path
 
-from alphaapollo.common.environment.bio import build_bio_environment
-from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.execution.sandbox.manager import SandboxManager
-from alphaapollo.common.execution.tools.bio import (
+from alphaapollo.domains.bio.environment import build_bio_environment
+from alphaapollo.domains.bio.tools import (
     BioScientificToolExecutor,
     create_analysis_sandbox_suite,
     create_response_matrix_sandbox,
     create_retrieval_sandbox,
 )
-from alphaapollo.common.execution.tools.bio.analysis_sandbox import ANALYSIS_TOOL_IDS
-from alphaapollo.common.execution.tools.bio.retrieval import EvidenceSnapshot
+from alphaapollo.domains.bio.tools.analysis_sandbox import ANALYSIS_TOOL_IDS
+from alphaapollo.domains.bio.tools.retrieval import EvidenceSnapshot
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import BRIDGE_SERVER_NAME
+from alphaapollo.tool_execution import ArtifactStore
+from alphaapollo.tool_execution.sandbox.manager import SandboxManager
 from alphaapollo.workflows.config import ResourceConfig
 from alphaapollo.workflows.data import IncrementalWorkflowRecorder
 from alphaapollo.workflows.records import StepResult

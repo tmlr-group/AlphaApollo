@@ -5,7 +5,7 @@
 
 """Public Robotics planning API and single-run/ensemble execution routing.
 
-Run composition and persistence live in :mod:`alphaapollo.workflows._robotics.run`.
+Run composition and persistence live in :mod:`alphaapollo.workflows.setup.robotics.run`.
 The public entry validates the recipe before selecting either execution route.
 """
 
@@ -16,23 +16,31 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.records.workflow import WorkflowInput
-from alphaapollo.workflows._robotics import run as run_module
-from alphaapollo.workflows._robotics.config import (
+from alphaapollo.workflows.setup.robotics import run as run_module
+from alphaapollo.workflows.setup.robotics.config import (
     RoboticsRunConfig,
     load_robotics_run_config,
     parse_robotics_run_config,
 )
-from alphaapollo.workflows._robotics.config import coerce_robotics_config as coerce_config
-from alphaapollo.workflows._robotics.export import export_robotics_bundle as export_robotics_bundle
-from alphaapollo.workflows._robotics.records import EpisodeReadback, RoboticsRecord, read_episode
-from alphaapollo.workflows._robotics.report import build_report_from_directory
-from alphaapollo.workflows._robotics.report import every_run_failed as robotics_report_failed
-from alphaapollo.workflows._robotics.report import format_report_markdown as format_robotics_report
-from alphaapollo.workflows._robotics.resources import (
+from alphaapollo.workflows.setup.robotics.config import coerce_robotics_config as coerce_config
+from alphaapollo.workflows.setup.robotics.export import (
+    export_robotics_bundle as export_robotics_bundle,
+)
+from alphaapollo.workflows.setup.robotics.records import (
+    EpisodeReadback,
+    RoboticsRecord,
+    read_episode,
+)
+from alphaapollo.workflows.setup.robotics.report import build_report_from_directory
+from alphaapollo.workflows.setup.robotics.report import every_run_failed as robotics_report_failed
+from alphaapollo.workflows.setup.robotics.report import (
+    format_report_markdown as format_robotics_report,
+)
+from alphaapollo.workflows.setup.robotics.resources import (
     compose_robotics_evaluation_resources,
     validate_composition_config,
 )
-from alphaapollo.workflows._robotics.run import (
+from alphaapollo.workflows.setup.robotics.run import (
     build_robotics_episode_plan as build_robotics_episode_plan,
 )
 
@@ -68,7 +76,7 @@ def run_robotics_evaluation(
 
     validate_composition_config(normalized)
     if normalized.workflow is not None and normalized.workflow.ensemble is not None:
-        from alphaapollo.workflows._robotics.ensemble import run_robotics_ensemble
+        from alphaapollo.workflows.setup.robotics.ensemble import run_robotics_ensemble
 
         return run_robotics_ensemble(normalized, inputs=inputs, workdir=workdir, resume=resume)
     return run_module._run_robotics_evaluation_replica(

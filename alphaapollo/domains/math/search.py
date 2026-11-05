@@ -46,6 +46,6 @@ def circle_packing_prompt_builder(
 
 
 def circle_packing_evaluator_code() -> str:
-    from alphaapollo.common.environment.circle_packing import evaluation
+    from alphaapollo.domains.math.circle_packing import evaluation
 
     return inspect.getsource(evaluation)

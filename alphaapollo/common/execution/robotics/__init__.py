@@ -1,83 +1,8 @@
-"""Policy-free robot capabilities, data contracts, and Backend primitives."""
+"""Compatibility import.
 
-from alphaapollo.common.execution.robotics.episode import BackendRobotEpisode
-from alphaapollo.common.execution.robotics.orientation import (
-    PlannerImageTransform,
-    planner_image_transform,
-    transform_stored_visible_pixel,
-)
-from alphaapollo.common.execution.robotics.protocol import (
-    ROBOT_EPISODE_CAPABILITY,
-    RobotActionCapabilityProvider,
-    RobotBackend,
-    RobotEpisode,
-    RobotEvidenceError,
-    RobotGeometryBackend,
-    RobotInspectionEpisode,
-    RobotProtocolError,
-    is_robot_episode,
-    is_robot_inspection_episode,
-    read_robot_action_capabilities,
-)
-from alphaapollo.common.execution.robotics.schemas import (
-    EpisodeResetContext,
-    PublicRobotArmState,
-    PublicRobotObservation,
-    PublicRobotProprioception,
-    PublicRobotResetResult,
-    PublicRobotRGBView,
-    PublicRobotTransition,
-    RobotAction,
-    RobotActionCapabilities,
-    RobotActionComponent,
-    RobotActionLayout,
-    RobotCameraRole,
-    RobotEpisodeStatus,
-    RobotGroundedPoint,
-    RobotImageOrientation,
-    RobotObservation,
-    RobotResetResult,
-    RobotTask,
-    RobotTransition,
-    public_camera_name_map,
-    to_public_robot_observation,
-)
+Canonical owner: ``alphaapollo.domains.robotics.runtime``.
+"""
 
-__all__ = [
-    "BackendRobotEpisode",
-    "ROBOT_EPISODE_CAPABILITY",
-    "EpisodeResetContext",
-    "PublicRobotArmState",
-    "PlannerImageTransform",
-    "PublicRobotObservation",
-    "PublicRobotResetResult",
-    "PublicRobotProprioception",
-    "PublicRobotRGBView",
-    "PublicRobotTransition",
-    "RobotAction",
-    "RobotActionCapabilities",
-    "RobotActionCapabilityProvider",
-    "RobotActionComponent",
-    "RobotActionLayout",
-    "RobotBackend",
-    "RobotEpisode",
-    "RobotInspectionEpisode",
-    "RobotCameraRole",
-    "RobotEpisodeStatus",
-    "RobotEvidenceError",
-    "RobotGeometryBackend",
-    "RobotGroundedPoint",
-    "RobotImageOrientation",
-    "RobotObservation",
-    "RobotProtocolError",
-    "RobotResetResult",
-    "RobotTask",
-    "RobotTransition",
-    "is_robot_episode",
-    "is_robot_inspection_episode",
-    "planner_image_transform",
-    "public_camera_name_map",
-    "read_robot_action_capabilities",
-    "transform_stored_visible_pixel",
-    "to_public_robot_observation",
-]
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.domains.robotics.runtime")

@@ -1,17 +1,8 @@
-"""Search Environment."""
+"""Compatibility import.
 
-from alphaapollo.common.environment.search.environment import (
-    SearchEnvironment,
-    SearchSession,
-    SearchVectorEnv,
-    build_search_envs,
-)
-from alphaapollo.common.environment.search.projection import search_projection
+Canonical owner: ``alphaapollo.tool_execution.environments.search``.
+"""
 
-__all__ = [
-    "SearchEnvironment",
-    "SearchSession",
-    "SearchVectorEnv",
-    "build_search_envs",
-    "search_projection",
-]
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.tool_execution.environments.search")

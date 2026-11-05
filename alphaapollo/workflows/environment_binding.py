@@ -14,10 +14,10 @@ from dataclasses import dataclass, replace
 from threading import Lock
 from typing import Any
 
-from alphaapollo.common.environment.base import BaseEnvironment, EnvironmentInitResult
-from alphaapollo.common.execution.tools.base import ToolError, ToolRequest, ToolSpec
-from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.tool_execution.environments.base import BaseEnvironment, EnvironmentInitResult
+from alphaapollo.tool_execution.tools.base import ToolError, ToolRequest, ToolSpec
+from alphaapollo.tool_execution.tools.registry import ToolCatalog
 from alphaapollo.workflows.config import ConfigError, RunConfig, _freeze_json_mapping, _thaw_json
 from alphaapollo.workflows.setup.environment import (
     _generation_response_message,

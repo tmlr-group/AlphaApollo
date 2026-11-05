@@ -1,7 +1,10 @@
-"""Compatibility alias for the canonical Core robotics imaging mechanism."""
+"""Compatibility import.
+
+Canonical owner: ``alphaapollo.domains.robotics.runtime.backends.imaging``.
+"""
 
 import sys
+from importlib import import_module
 
-from alphacore.environments.robotics import imaging as _provider
-
-sys.modules[__name__] = _provider
+_owner = import_module("alphaapollo.domains.robotics.runtime.backends.imaging")
+sys.modules[__name__] = _owner

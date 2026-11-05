@@ -3,7 +3,7 @@
 import hashlib
 import json
 
-from alphaapollo.common.execution.sandbox.approved_python import LIMITS
+from alphaapollo.tool_execution.sandbox.approved_python import LIMITS
 
 from .control import action_digest
 from .storage import read_json

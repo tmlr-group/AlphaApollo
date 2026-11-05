@@ -25,12 +25,12 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.environment.base import EnvironmentTransition
-from alphaapollo.common.execution.tools.mcp_content import (
+from alphaapollo.reasoning.agents.model.base import GenerationResponse, ToolCall
+from alphaapollo.tool_execution.environments.base import EnvironmentTransition
+from alphaapollo.tool_execution.tools.mcp_content import (
     mcp_content_block,
     mcp_content_blocks,
 )
-from alphaapollo.common.generation.base import GenerationResponse, ToolCall
 
 __all__ = [
     "ENVIRONMENT_SOCKET_NAME",
@@ -401,7 +401,13 @@ class EnvironmentSocketToolBridge:
             try:
                 if self._timeout_s is not None:
                     connection.settimeout(self._timeout_s)
+                with self._connection_lock:
+                    if self._closed:
+                        raise RuntimeError("Environment socket proxy is closed")
                 connection.connect((host, port))
+                with self._connection_lock:
+                    if self._closed:
+                        raise RuntimeError("Environment socket proxy is closed")
                 _send_json(connection, {**request, "token": token})
                 response = _receive_json(connection)
             finally:
@@ -410,7 +416,7 @@ class EnvironmentSocketToolBridge:
         return response
 
     def tool_specs(self) -> tuple[Any, ...] | None:
-        from alphaapollo.common.execution.tools.base import ToolSpec
+        from alphaapollo.tool_execution.tools.base import ToolSpec
 
         response = self._request({"method": "list_tools"})
         if "error" in response:
@@ -458,7 +464,9 @@ class EnvironmentSocketToolBridge:
                 connection.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-            connection.close()
+            # The request context owns close(). Closing the descriptor here can
+            # strand another thread inside a timed recv even after shutdown on
+            # macOS. Keep it valid until that thread observes EOF and unwinds.
 
 
 class _RemoteToolResult:

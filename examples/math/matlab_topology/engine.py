@@ -13,11 +13,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution import ExecutionContext, ToolRequest
-from alphaapollo.common.execution.tools.matlab import (
+from alphaapollo.domains.math.tools.matlab import (
     MATLAB_EXECUTE_TOOL_ID,
     MatlabExecuteTool,
 )
+from alphaapollo.tool_execution import ExecutionContext, ToolRequest
 from examples.math.matlab_topology.problem import (
     MatlabTopologyDataError,
     validate_trusted_metrics,

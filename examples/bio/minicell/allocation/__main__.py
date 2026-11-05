@@ -77,7 +77,7 @@ def main():
     elif args.command == "select-pilot":
         result = select_pilot(args.train, args.output)
     elif args.command == "warm-cache":
-        from alphaapollo.common.execution.tools.bio.database_retrieval import (
+        from alphaapollo.domains.bio.tools.database_retrieval import (
             DatabaseRetrievalConfig,
         )
 

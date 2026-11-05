@@ -1,23 +1,10 @@
-"""Compatibility imports for the RoboDojo panel contract."""
+"""Compatibility import.
 
-from .robodojo.contracts import (
-    ACTION_LAYOUT,
-    GENERALIZATION_TASKS,
-    OPENPI_REVISION,
-    PROTOCOL,
-    ROBODOJO_REVISION,
-    TASK_HORIZONS,
-    validate_robodojo_task,
-)
-from .robodojo.runtime import native_panel
+Canonical owner: ``alphaapollo.domains.robotics.runtime.backends.robodojo_protocol``.
+"""
 
-__all__ = [
-    "ACTION_LAYOUT",
-    "GENERALIZATION_TASKS",
-    "OPENPI_REVISION",
-    "PROTOCOL",
-    "ROBODOJO_REVISION",
-    "TASK_HORIZONS",
-    "validate_robodojo_task",
-    "native_panel",
-]
+import sys
+from importlib import import_module
+
+_owner = import_module("alphaapollo.domains.robotics.runtime.backends.robodojo_protocol")
+sys.modules[__name__] = _owner

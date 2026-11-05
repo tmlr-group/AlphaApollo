@@ -1,33 +1,8 @@
-"""OpenEvolve-compatible circle-packing Environment."""
+"""Compatibility import.
 
-from alphaapollo.common.environment.circle_packing.environment import CirclePackingEnvironment
-from alphaapollo.common.environment.circle_packing.evaluation import (
-    CIRCLE_COUNT,
-    CONSTRAINT_TOLERANCE,
-    TARGET_SUM_RADII,
-    PackingEvaluation,
-    evaluate_packing,
-)
-from alphaapollo.common.environment.circle_packing.projection import project_program
-from alphaapollo.common.environment.circle_packing.runner import (
-    DEFAULT_CIRCLE_PACKING_IMAGE,
-    DEFAULT_TIMEOUT_SECONDS,
-    CandidateRun,
-    CandidateRunner,
-    SandboxedCandidateRunner,
-)
+Canonical owner: ``alphaapollo.domains.math.circle_packing``.
+"""
 
-__all__ = [
-    "CIRCLE_COUNT",
-    "CONSTRAINT_TOLERANCE",
-    "DEFAULT_CIRCLE_PACKING_IMAGE",
-    "DEFAULT_TIMEOUT_SECONDS",
-    "TARGET_SUM_RADII",
-    "CandidateRun",
-    "CandidateRunner",
-    "CirclePackingEnvironment",
-    "PackingEvaluation",
-    "SandboxedCandidateRunner",
-    "evaluate_packing",
-    "project_program",
-]
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.domains.math.circle_packing")

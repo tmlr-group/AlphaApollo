@@ -57,7 +57,7 @@ class MathTask:
 
     @property
     def publish_path(self) -> Path:
-        return REPOSITORY_ROOT / "demo" / "bundles" / "math" / self.bundle / "run-data.js"
+        return REPOSITORY_ROOT / "examples" / "basic" / "replay" / "bundles" / "math" / self.bundle / "run-data.js"
 
 
 TASKS = {

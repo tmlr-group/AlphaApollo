@@ -11,9 +11,9 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from alphaapollo.common.execution.bio.evolution import ProposalContext, RankingStrategy
-from alphaapollo.common.execution.tools.bio import BIO_TOOL_IDS
-from alphaapollo.common.execution.tools.bio.mcp import bio_external_bridge, load_bio_executor
+from alphaapollo.domains.bio.runtime.evolution import ProposalContext, RankingStrategy
+from alphaapollo.domains.bio.tools import BIO_TOOL_IDS
+from alphaapollo.domains.bio.tools.mcp import bio_external_bridge, load_bio_executor
 from alphaapollo.workflows.config import compose_config_mapping
 
 from .agent import ExternalAgentRankingProposer, build_bio_external_agent_runtime

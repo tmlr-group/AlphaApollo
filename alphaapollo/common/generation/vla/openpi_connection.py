@@ -1,10 +1,10 @@
-"""Compatibility alias for the canonical Core VLA openpi_connection provider."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.domains.robotics.policy.openpi_connection``.
+"""
+
 import sys
+from importlib import import_module
 
-from alphaapollo._installed_bootstrap import installed_package
-
-installed_package("alphacore")
-_owner = importlib.import_module("alphacore.generation.vla.openpi_connection")
+_owner = import_module("alphaapollo.domains.robotics.policy.openpi_connection")
 sys.modules[__name__] = _owner

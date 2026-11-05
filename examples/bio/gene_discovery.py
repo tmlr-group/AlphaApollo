@@ -20,43 +20,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
-from alphaapollo.common.execution.bio import (
-    StateModelBinding,
-    load_state_inference_receipt,
-    load_state_model_binding,
-    rank_vc_effects,
-    run_state_inference,
-    state_inference_output_is_reusable,
-    state_inference_receipt_path,
-)
-from alphaapollo.common.execution.bio.evolution import (
-    ProposalContext,
-    RankingStrategy,
-    RevisionEvaluation,
-    StateEvolutionRunner,
-)
-from alphaapollo.common.execution.tools.bio import (
-    PREDICTED_CELLS_ARTIFACT_TYPE,
-    BioScientificToolExecutor,
-    StatePrediction,
-)
-from alphaapollo.common.execution.tools.bio.database_retrieval import (
-    DatabaseRetrievalConfig,
-    preflight_databases,
-)
-from alphaapollo.common.execution.tools.bio.mcp import bio_external_bridge
-from alphaapollo.common.grader.bio import (
-    AggregateRunner,
-    BioGradingConfig,
-    EvaluationKey,
-    PodmanEvaluationSandbox,
-    RankingRow,
-    RankingSubmission,
-    ValidationBudget,
-    evaluate_validation,
-    run_aggregate,
-)
 from alphaapollo.data_preprocess.bio import (
     CONTROL,
     PERTURBHD_REVISION,
@@ -67,8 +30,45 @@ from alphaapollo.data_preprocess.bio import (
     load_gene_discovery_evidence,
     prepare_gene_discovery_inputs,
 )
+from alphaapollo.domains.bio.runtime import (
+    StateModelBinding,
+    load_state_inference_receipt,
+    load_state_model_binding,
+    rank_vc_effects,
+    run_state_inference,
+    state_inference_output_is_reusable,
+    state_inference_receipt_path,
+)
+from alphaapollo.domains.bio.runtime.evolution import (
+    ProposalContext,
+    RankingStrategy,
+    RevisionEvaluation,
+    StateEvolutionRunner,
+)
+from alphaapollo.domains.bio.tools import (
+    PREDICTED_CELLS_ARTIFACT_TYPE,
+    BioScientificToolExecutor,
+    StatePrediction,
+)
+from alphaapollo.domains.bio.tools.database_retrieval import (
+    DatabaseRetrievalConfig,
+    preflight_databases,
+)
+from alphaapollo.domains.bio.tools.mcp import bio_external_bridge
 from alphaapollo.evolving.memory import MemoryMode
+from alphaapollo.integrations.diana.grading.bio import (
+    AggregateRunner,
+    BioGradingConfig,
+    EvaluationKey,
+    PodmanEvaluationSandbox,
+    RankingRow,
+    RankingSubmission,
+    ValidationBudget,
+    evaluate_validation,
+    run_aggregate,
+)
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.workflows.memory.bio import BioMemoryConfig, BioMemorySession
 
 from .adaptive_vc import (
@@ -550,8 +550,8 @@ def _run_adaptive_gene_discovery(
     if target_scoring is not None:
         import pandas as pd
 
-        from alphaapollo.common.execution.bio.state_model import load_state_public_mapping
         from alphaapollo.data_preprocess.bio.target_scoring import fit_train_mapping, freeze_mapping
+        from alphaapollo.domains.bio.runtime.state_model import load_state_public_mapping
 
         calibration, train_ids, train_r2 = fit_train_mapping(
             prepared_inputs.released_prediction,

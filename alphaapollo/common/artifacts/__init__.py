@@ -1,17 +1,8 @@
-"""Durable artifact records shared by Common components."""
+"""Compatibility import.
 
-from alphaapollo.common.artifacts.schemas import (
-    ArrayArtifact,
-    Artifact,
-    ArtifactRef,
-    ProvenanceRef,
-    Ref,
-)
+Canonical owner: ``alphaapollo.records.artifacts``.
+"""
 
-__all__ = [
-    "ArrayArtifact",
-    "Artifact",
-    "ArtifactRef",
-    "ProvenanceRef",
-    "Ref",
-]
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.records.artifacts")

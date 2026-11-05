@@ -1,16 +1,14 @@
-"""Compatibility entry for the canonical Diana image_entrypoint provider."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.integrations.diana.grading.bio.image_entrypoint``.
+"""
+
 import sys
+from importlib import import_module
 
-try:
-    _owner = importlib.import_module("alphadiana.scorer.bio.image_entrypoint")
-except ImportError as exc:
-    raise ImportError(
-        "This entry requires AlphaDiana; install alphaapollo[evaluation,data]."
-    ) from exc
+_owner = import_module("alphaapollo.integrations.diana.grading.bio.image_entrypoint")
 
 if __name__ == "__main__":
     raise SystemExit(_owner.main())
-
-sys.modules[__name__] = _owner
+else:
+    sys.modules[__name__] = _owner

@@ -1,9 +1,8 @@
-# Copyright 2026 TMLR Group
-# Licensed under the Apache License, Version 2.0.
+"""Compatibility import.
 
-"""VLABench integration; importing the backend does not import its simulator."""
+Canonical owner: ``alphaapollo.domains.robotics.runtime.backends.vlabench``.
+"""
 
-from alphaapollo.common.execution.robotics.backends.vlabench.adapter import VLABenchBackend
-from alphaapollo.common.execution.robotics.backends.vlabench.contracts import validate_vlabench_task
+from alphaapollo._compatibility import forward_package as _forward_package
 
-__all__ = ["VLABenchBackend", "validate_vlabench_task"]
+_forward_package(__name__, "alphaapollo.domains.robotics.runtime.backends.vlabench")

@@ -4,7 +4,7 @@ Prefer ``alphaapollo-sam3`` after installing AlphaApollo with [robotics-services
 The original script arguments and public build_server/main imports remain available.
 """
 
-from alphaapollo.common.execution.tools.robotics.serving.sam3 import build_server, main
+from alphaapollo.domains.robotics.tools.serving.sam3 import build_server, main
 
 __all__ = ["build_server", "main"]
 

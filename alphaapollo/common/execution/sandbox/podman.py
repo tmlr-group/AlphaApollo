@@ -1,6 +1,10 @@
-"""Compatibility alias for the canonical Core execution mechanism."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.tool_execution.sandbox.podman``.
+"""
+
 import sys
+from importlib import import_module
 
-sys.modules[__name__] = importlib.import_module("alphacore.execution.sandbox.podman")
+_owner = import_module("alphaapollo.tool_execution.sandbox.podman")
+sys.modules[__name__] = _owner

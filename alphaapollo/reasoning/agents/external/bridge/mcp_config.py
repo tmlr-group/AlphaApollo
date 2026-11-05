@@ -30,7 +30,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.tools.base import (
+from alphaapollo.tool_execution.tools.base import (
     PUBLIC_TOOL_IDS,
     TOOL_RESULT_FEEDBACK_MODES,
 )
@@ -66,14 +66,14 @@ _HTTP_KEYS = frozenset({"url", "headers"})
 
 def bridge_tool_catalog(*, include_bio: bool = False):
     """Build the catalog shared by preflight and MCP discovery without the SDK."""
-    from alphaapollo.common.execution.tools.base import list_tool_specs
-    from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
-    from alphaapollo.common.execution.tools.registry import ToolCatalog
-    from alphaapollo.common.execution.tools.web import WEB_TOOL_SPECS
+    from alphaapollo.domains.math.tools import MATH_TOOL_SPECS
+    from alphaapollo.tool_execution.tools.base import list_tool_specs
+    from alphaapollo.tool_execution.tools.registry import ToolCatalog
+    from alphaapollo.tool_execution.tools.web import WEB_TOOL_SPECS
 
     bio_specs = ()
     if include_bio:
-        from alphaapollo.common.execution.tools.bio import BIO_TOOL_SPECS
+        from alphaapollo.domains.bio.tools import BIO_TOOL_SPECS
 
         bio_specs = BIO_TOOL_SPECS
     return ToolCatalog(

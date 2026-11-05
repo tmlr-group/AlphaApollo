@@ -60,7 +60,7 @@ def prepare(
     benchmark = name.removeprefix("math.")
     options = resource["options"]["config"]
     if options.get("private_final"):
-        from alphaapollo.workflows._math.resources import validate_private_final
+        from alphaapollo.workflows.setup.math.resources import validate_private_final
 
         validate_private_final(config.workflow, next(iter(config.verifiers)))
     for key in ("upstream_root", "data_dir", "generation_file"):

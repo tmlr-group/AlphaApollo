@@ -5,7 +5,7 @@ small datasets and debugging. General entry points live in flat ``prepare_*.py``
 modules; benchmark-specific robotics preparers live under ``robotics/``.
 """
 
-from alphaapollo.data_preprocess.core import (
+from alphadiana.data_preprocess.core import (
     MANIFEST_SCHEMA_VERSION,
     ROW_SCHEMA_VERSION,
     BuildRequest,
@@ -21,7 +21,7 @@ from alphaapollo.data_preprocess.core import (
     sha256_hex,
     task_uid,
 )
-from alphaapollo.data_preprocess.io import (
+from alphadiana.data_preprocess.io import (
     dataset_dir,
     default_root,
     open_dataset,

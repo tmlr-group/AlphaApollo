@@ -384,7 +384,7 @@ class RunRecord:
     # and the terminal fallback is taken -- and is worth restoring, because
     # without it an answer produced after four failed verifications and a
     # first-time clean pass are the same row. Kept rather than deleted so the
-    # reader in ``report`` keeps its contract; see ``tests/workflows/
+    # reader in ``report`` keeps its contract; see ``tests/integration/workflows/
     # test_report.py::test_the_retries_exhausted_section_has_a_reader_but_no_producer``.
     retries_exhausted: tuple[str, ...] | None = None
     metrics_evidence_status: str = field(default=METRICS_EVIDENCE_COMPLETE, kw_only=True)

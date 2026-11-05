@@ -26,8 +26,8 @@ class SchemaOwner:
 # Historical Core wheels predate their canonical packaged schema resources.
 # Retain only these two named compatibility locations during provider rollout.
 SCHEMA_OWNERS = (
-    SchemaOwner("alphacore.artifacts", ARTIFACT_MODELS, "alphaapollo.common.artifacts"),
-    SchemaOwner("alphacore.execution.tools", TOOL_MODELS, "alphaapollo.common.execution.tools"),
+    SchemaOwner("alphacore.artifacts", ARTIFACT_MODELS, "alphaapollo.records.artifacts"),
+    SchemaOwner("alphacore.execution.tools", TOOL_MODELS, "alphaapollo.tool_execution.tools"),
     SchemaOwner("alphaapollo.records.trajectory", TRAJECTORY_MODELS),
 )
 _OPTIONAL_EXTRAS = {"diana": "evaluation", "hebe": "learning"}

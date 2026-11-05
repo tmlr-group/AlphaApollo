@@ -11,8 +11,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef
-from alphaapollo.common.execution.workspace import ArtifactStore
+from alphaapollo.records.artifacts.schemas import ArtifactRef, ProvenanceRef
 from alphaapollo.records.trajectory.episode import TrajectoryQuery
 from alphaapollo.records.trajectory.schemas import (
     TRAJECTORY_SCHEMA_VERSION,
@@ -20,6 +19,7 @@ from alphaapollo.records.trajectory.schemas import (
     TrajectoryRef,
     require_supported_trajectory_event_schema,
 )
+from alphaapollo.tool_execution.workspace import ArtifactStore
 
 logger = logging.getLogger(__name__)
 

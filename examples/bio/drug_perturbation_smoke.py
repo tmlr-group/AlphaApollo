@@ -8,13 +8,13 @@ import math
 import tempfile
 from pathlib import Path
 
-from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
-from alphaapollo.common.execution.tools.bio import (
+from alphaapollo.data_preprocess.bio import prepare_drug_perturbation_task
+from alphaapollo.domains.bio.tools import (
     ChemistryCatalog,
     CompoundRecord,
     create_chemistry_sandbox_suite,
 )
-from alphaapollo.data_preprocess.bio import prepare_drug_perturbation_task
+from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 
 
 def _parser() -> argparse.ArgumentParser:

@@ -111,7 +111,7 @@ def _write_batch_manifest(
 ):
     import hashlib
     import json
-    import os
+
     import tomllib
 
     if input_type not in {"X", "X_hvg"}:
@@ -181,7 +181,6 @@ def run_tx_predict(args: ap.ArgumentParser):
     import lightning.pytorch as pl
     import numpy as np
     import pandas as pd
-    from scipy import sparse as sp
     import torch
     import yaml
 
@@ -189,7 +188,9 @@ def run_tx_predict(args: ap.ArgumentParser):
     from cell_eval import MetricsEvaluator
     from cell_eval.utils import split_anndata_on_celltype
     from cell_load.data_modules import PerturbationDataModule
+    from scipy import sparse as sp
     from tqdm import tqdm
+
     from ._utils import normalize_batch_labels
 
     logging.basicConfig(level=logging.INFO)
@@ -239,7 +240,7 @@ def run_tx_predict(args: ap.ArgumentParser):
         """Load config from the YAML file that was dumped during training."""
         if not os.path.exists(cfg_path):
             raise FileNotFoundError(f"Could not find config file: {cfg_path}")
-        with open(cfg_path, "r") as f:
+        with open(cfg_path) as f:
             cfg = yaml.safe_load(f)
         return cfg
 

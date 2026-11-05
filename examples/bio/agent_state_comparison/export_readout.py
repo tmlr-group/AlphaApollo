@@ -38,10 +38,6 @@ def convert_head(head, axes, full_genes):
 
 
 def main():
-    from alphaapollo.common.execution.bio.state_model import (
-        load_state_model_binding,
-        load_state_public_mapping,
-    )
     from alphaapollo.data_preprocess.bio.perturbhd.contracts import (
         PerturbHDSplitManifest,
         PerturbHDTaskBinding,
@@ -50,6 +46,10 @@ def main():
     from alphaapollo.data_preprocess.bio.perturbhd.dataloader import (
         PerturbHDDatasetConfig,
         load_perturbhd_tasks,
+    )
+    from alphaapollo.domains.bio.runtime.state_model import (
+        load_state_model_binding,
+        load_state_public_mapping,
     )
 
     parser = argparse.ArgumentParser(description=__doc__)

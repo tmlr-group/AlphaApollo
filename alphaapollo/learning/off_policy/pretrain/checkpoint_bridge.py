@@ -2,7 +2,7 @@
 
 The converter now lives at ``converters/qwen2.py`` (``Qwen2Converter``, registered as
 ``"qwen2"``). This module keeps the historical ``export_mcore_to_hf`` callable so existing
-docs/scripts imports (e.g. ``docs/runbooks/pretrain-usage.md``, ``examples/pretrain/*.sh``)
+docs/scripts imports (for example the pretraining runbook and example scripts)
 keep working. New code should use ``converters.get_converter("qwen2").export(...)``.
 """
 

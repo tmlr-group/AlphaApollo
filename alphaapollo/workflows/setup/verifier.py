@@ -113,7 +113,7 @@ def _validate_verifier_resource(name: str, resource: ResourceConfig, config: Run
         except ValueError as exc:
             raise ConfigError(f"{where}.options.name is invalid: {exc}") from exc
         if registered_name == "math.ale_bench" and custom_config.get("private_final"):
-            from alphaapollo.workflows._math.resources import validate_private_final
+            from alphaapollo.workflows.setup.math.resources import validate_private_final
 
             try:
                 validate_private_final(config.workflow, name)

@@ -1,17 +1,8 @@
-"""Compatibility entry for the canonical Diana __init__ provider."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.integrations.diana.grading.bio``.
+"""
 
-try:
-    _owner = importlib.import_module("alphadiana.scorer.bio")
-except ImportError as exc:
-    raise ImportError(
-        "This entry requires AlphaDiana; install alphaapollo[evaluation,data]."
-    ) from exc
+from alphaapollo._compatibility import forward_package as _forward_package
 
-
-def __getattr__(name):
-    return getattr(_owner, name)
-
-
-__all__ = getattr(_owner, "__all__", [])
+_forward_package(__name__, "alphaapollo.integrations.diana.grading.bio")

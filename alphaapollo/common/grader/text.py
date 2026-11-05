@@ -1,27 +1,10 @@
-"""Compatibility exports for AlphaCore's neutral text-marker primitives."""
+"""Compatibility import.
 
-from alphacore.text import (
-    ANSWER_PREFIX_RE,
-    ANSWER_STATEMENT_RE,
-    BOXED_MARKER,
-    THINK_CLOSE_TAG,
-    after_thinking,
-    answer_block,
-    json_tail_answer,
-    scan_boxed,
-    strip_presentation,
-    tail,
-)
+Canonical owner: ``alphaapollo.reasoning.verification.answers.text``.
+"""
 
-__all__ = [
-    "ANSWER_PREFIX_RE",
-    "ANSWER_STATEMENT_RE",
-    "BOXED_MARKER",
-    "THINK_CLOSE_TAG",
-    "after_thinking",
-    "answer_block",
-    "json_tail_answer",
-    "scan_boxed",
-    "strip_presentation",
-    "tail",
-]
+import sys
+from importlib import import_module
+
+_owner = import_module("alphaapollo.reasoning.verification.answers.text")
+sys.modules[__name__] = _owner

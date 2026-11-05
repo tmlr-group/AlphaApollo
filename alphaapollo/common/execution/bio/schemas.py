@@ -1,5 +1,10 @@
-"""Compatibility import for the canonical Bio candidate key."""
+"""Compatibility import.
 
-from alphadiana.scorer.bio.models import CandidateKey
+Canonical owner: ``alphaapollo.domains.bio.runtime.schemas``.
+"""
 
-__all__ = ["CandidateKey"]
+import sys
+from importlib import import_module
+
+_owner = import_module("alphaapollo.domains.bio.runtime.schemas")
+sys.modules[__name__] = _owner

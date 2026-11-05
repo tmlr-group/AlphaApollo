@@ -15,13 +15,13 @@ from alphacore.environments.robotics.schemas import (
 from alphacore.execution.tools.base import ToolError, ToolResponse, ToolSpec
 from alphacore.execution.tools.registry import ToolCatalog
 
-from alphaapollo.common.environment.default import (
+from alphaapollo.domains._workflow import require_single_task
+from alphaapollo.records.workflow import WorkflowResult
+from alphaapollo.tool_execution.environments.default import (
     DefaultEnvironment,
     ExecutorToolBridge,
     ToolBridgeResult,
 )
-from alphaapollo.domains._workflow import require_single_task
-from alphaapollo.records.workflow import WorkflowResult
 from alphaapollo.workflows import WorkflowEnvironmentBinding, WorkflowInput, run_workflow
 
 CONTROL = ToolSpec(

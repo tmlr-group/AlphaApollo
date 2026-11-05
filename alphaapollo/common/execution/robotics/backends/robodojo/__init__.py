@@ -1,7 +1,8 @@
-"""RoboDojo execution, source verification and prepared task contracts."""
+"""Compatibility import.
 
-from .adapter import RoboDojoBackend
-from .contracts import ROBODOJO_REVISION, validate_robodojo_task
-from .rpc import connect_robodojo
+Canonical owner: ``alphaapollo.domains.robotics.runtime.backends.robodojo``.
+"""
 
-__all__ = ["RoboDojoBackend", "connect_robodojo", "ROBODOJO_REVISION", "validate_robodojo_task"]
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.domains.robotics.runtime.backends.robodojo")

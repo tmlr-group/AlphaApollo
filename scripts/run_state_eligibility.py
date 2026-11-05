@@ -7,14 +7,14 @@ import json
 import sys
 from pathlib import Path
 
-from alphaapollo.common.execution.bio.state_eligibility import (
-    build_state_eligibility_report,
-    load_reviewed_state_models,
-    write_state_eligibility_report,
-)
 from alphaapollo.data_preprocess.bio.perturbhd import (
     load_perturbhd_dataset_config,
     load_perturbhd_tasks,
+)
+from alphaapollo.domains.bio.runtime.state_eligibility import (
+    build_state_eligibility_report,
+    load_reviewed_state_models,
+    write_state_eligibility_report,
 )
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[1]

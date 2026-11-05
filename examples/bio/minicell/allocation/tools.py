@@ -2,8 +2,7 @@
 
 import json
 
-from alphaapollo.common.execution import ToolResponse
-from alphaapollo.common.execution.tools.bio import (
+from alphaapollo.domains.bio.tools import (
     PREDICTED_CELLS_ARTIFACT_TYPE,
     BioScientificToolExecutor,
     PathwayEnrichmentProfile,
@@ -11,7 +10,8 @@ from alphaapollo.common.execution.tools.bio import (
     create_analysis_sandbox_suite,
     create_response_matrix_sandbox,
 )
-from alphaapollo.common.execution.tools.bio.research_protocol import RESEARCH_TOOL_IDS
+from alphaapollo.domains.bio.tools.research_protocol import RESEARCH_TOOL_IDS
+from alphaapollo.tool_execution import ToolResponse
 from examples.bio.tool_config import ANALYSIS_TOOLS
 
 from .preflight import FrozenRetriever

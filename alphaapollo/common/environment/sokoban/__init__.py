@@ -1,21 +1,8 @@
-"""Sokoban Environment."""
+"""Compatibility import.
 
-from alphaapollo.common.environment.sokoban.environment import (
-    SokobanEnvironment,
-    SokobanVectorEnv,
-    SokobanWorker,
-    build_sokoban_envs,
-)
-from alphaapollo.common.environment.sokoban.projection import (
-    sokoban_action_text,
-    sokoban_projection,
-)
+Canonical owner: ``alphaapollo.tool_execution.environments.sokoban``.
+"""
 
-__all__ = [
-    "SokobanEnvironment",
-    "SokobanVectorEnv",
-    "SokobanWorker",
-    "build_sokoban_envs",
-    "sokoban_action_text",
-    "sokoban_projection",
-]
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.tool_execution.environments.sokoban")

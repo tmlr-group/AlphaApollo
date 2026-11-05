@@ -222,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def diagnose_local(recipe: Path, overrides: list[str], output: Path | None) -> dict:
     """A public, bounded probe through the production workflow; no private input."""
-    from alphaapollo.common.generation.local import diagnose_exception
+    from alphaapollo.reasoning.agents.model.local import diagnose_exception
     from alphaapollo.workflows import WorkflowInput, run_workflow
     from alphaapollo.workflows.config import (
         _apply_override,
@@ -257,7 +257,7 @@ def diagnose_local(recipe: Path, overrides: list[str], output: Path | None) -> d
             or not results[0].output
             or not results[0].output.final_text.strip()
         ):
-            from alphaapollo.common.generation.base import GenerationError
+            from alphaapollo.reasoning.agents.model.base import GenerationError
 
             raise GenerationError("unusable local probe result")
         trajectories = [

@@ -1,20 +1,8 @@
-"""Installed deployment resources for the pinned LIBERO OpenPI service.
+"""Compatibility import.
 
-The OpenPI checkout and its isolated interpreter remain operator-owned. No
-model package is imported by this entry point or installed into AlphaApollo.
+Canonical owner: ``alphaapollo.domains.robotics.policy.serving.openpi``.
 """
 
-from __future__ import annotations
+from alphaapollo._compatibility import forward_package as _forward_package
 
-import os
-from pathlib import Path
-
-SERVICE_ROOT = Path(__file__).resolve().parent
-
-
-def main() -> None:
-    """Launch the packaged service using the existing shell CLI."""
-
-    import sys
-
-    os.execvp("bash", ["bash", str(SERVICE_ROOT / "serve_openpi_server.sh"), *sys.argv[1:]])
+_forward_package(__name__, "alphaapollo.domains.robotics.policy.serving.openpi")

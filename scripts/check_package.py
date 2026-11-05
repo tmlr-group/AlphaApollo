@@ -69,18 +69,18 @@ def main() -> int:
 
     import yaml
 
-    from alphaapollo.common.generation.backends.openai_compatible import (
+    from alphaapollo.prompts import resolve_prompt
+    from alphaapollo.reasoning.agents.model.backends.openai_compatible import (
         OpenAICompatibleGenerationBackend,
     )
-    from alphaapollo.common.generation.local import file_sha256
-    from alphaapollo.common.prompts import resolve_prompt
+    from alphaapollo.reasoning.agents.model.local import file_sha256
     from alphaapollo.workflows import WorkflowInput, load_run_config, run_workflow
 
     for name in (
         "alphaapollo.workflows",
-        "alphaapollo.common.prompts",
+        "alphaapollo.prompts",
         OpenAICompatibleGenerationBackend.__module__,
-        "alphaapollo.common.generation.local",
+        "alphaapollo.reasoning.agents.model.local",
     ):
         origin = Path(sys.modules[name].__file__).resolve()
         package = name.partition(".")[0]

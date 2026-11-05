@@ -12,6 +12,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.domains.math.verification.support import (
+    FeedbackVerifierConfig,
+    candidate_process_environment,
+    candidate_runtime_seconds,
+)
 from alphaapollo.reasoning.verification import (
     VerificationRequest,
     VerificationResult,
@@ -30,11 +35,6 @@ from examples.math.steiner.problem import (
     generate_terminals,
     load_suite,
     parse_and_score_candidate,
-)
-from alphaapollo.reasoning.verification.math.support import (
-    FeedbackVerifierConfig,
-    candidate_process_environment,
-    candidate_runtime_seconds,
 )
 
 OPTIMIZER_FILENAME = "optimizer.py"

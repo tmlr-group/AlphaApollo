@@ -7,14 +7,14 @@ import csv
 import json
 from pathlib import Path
 
-from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
-from alphaapollo.common.execution.tools.bio import (
+from alphaapollo.domains.bio.tools import (
     PREDICTED_CELLS_ARTIFACT_TYPE,
     STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE,
     BioScientificToolExecutor,
     PathwayEnrichmentProfile,
     create_analysis_sandbox_suite,
 )
+from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 
 
 def _json_bytes(value) -> bytes:

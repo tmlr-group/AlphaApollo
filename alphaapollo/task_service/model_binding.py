@@ -19,7 +19,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from alphaapollo.common.generation.local import file_sha256
+from alphaapollo.reasoning.agents.model.local import file_sha256
 
 from .recovery import digest
 from .storage import atomic_json, read_json

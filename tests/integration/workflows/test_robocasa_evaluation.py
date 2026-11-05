@@ -1,0 +1,175 @@
+"""RoboCasa recipe, stream planning, and controller contracts using constructed fixtures.
+
+These CPU-only fixtures do not verify simulator assets or a live policy server.
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from alphaapollo.domains.robotics.planning.controller import (
+    DriverDecision,
+    EpisodeValidity,
+    run_robot_episode,
+)
+from alphaapollo.domains.robotics.runtime.backends import FakeBackend
+from alphaapollo.domains.robotics.runtime.schemas import (
+    RobotAction,
+    RobotObservation,
+    RobotTransition,
+)
+from alphaapollo.domains.robotics.runtime.sources import VERSIONS
+from alphaapollo.workflows.config import ConfigError
+from alphaapollo.workflows.data import InputDataError, WorkflowInput
+from alphaapollo.workflows.robotics import build_robotics_episode_plan, run_robotics_evaluation
+from alphaapollo.workflows.setup.robotics.config import (
+    parse_robotics_run_config as parse_run_config,
+)
+from tests.integration.workflows.test_robotics_evaluation import _raw_config
+
+_ROBOCASA_SHA = VERSIONS["robocasa"]
+_ROBOSUITE_SHA = VERSIONS["robosuite"]
+
+
+def _config(tmp_path):
+    raw = _raw_config(tmp_path)
+    raw["evaluation_profile"].update(
+        profile_id="robocasa-stream-test",
+        benchmark="robocasa",
+        benchmark_revision=_ROBOCASA_SHA,
+        simulator_seed=7,
+        simulator_seed_scope="task_environment",
+        settling_steps=0,
+        initial_state_selection="task_stream",
+        prediction_horizon=50,
+        replan_steps=5,
+        suites=[{"name": "atomic_seen", "task_count": 1, "policy_horizon": 150}],
+    )
+    raw["driver"]["options"]["actions"] = raw["driver"]["options"]["actions"][:1] * 50
+    raw["execution"].update(resume=False)
+    raw["execution"]["coverage"]["suites"] = ["atomic_seen"]
+    options = raw["environment"]["options"]["backend"]["options"]
+    options["initial_observation"]["state"]["instruction"] = "put the sampled mug away"
+    for transition in options["transitions"]:
+        transition["observation"]["state"]["instruction"] = "put the sampled mug away"
+    return parse_run_config(raw)
+
+
+def _input(**metadata):
+    return WorkflowInput(
+        input_id="atomic_seen:CoffeeSetupMug",
+        problem="CoffeeSetupMug",
+        task_payload={
+            "instruction": "CoffeeSetupMug",
+            "benchmark": "robocasa",
+            "environment_version": f"robocasa-{_ROBOCASA_SHA}+robosuite-{_ROBOSUITE_SHA}",
+            "backend_metadata": {
+                "suite": "atomic_seen",
+                "task_index": 0,
+                "task_order_index": 0,
+                "task_name": "CoffeeSetupMug",
+                "protocol": "openpi",
+                "split": "pretrain",
+                "source_revision": _ROBOCASA_SHA,
+                "robosuite_revision": _ROBOSUITE_SHA,
+                "action_format": "robocasa365_12d",
+                "max_episode_steps": 120,
+                **metadata,
+            },
+        },
+    )
+
+
+def test_task_row_expands_to_one_seeded_stream(tmp_path):
+    plan = build_robotics_episode_plan(_config(tmp_path), (_input(),), driver_identity="test")
+    assert [episode.rollout_index for episode in plan] == [0, 1]
+    assert [episode.initial_state_index for episode in plan] == [0, 1]
+    assert [episode.reset_seed for episode in plan] == [7, 7]
+    assert [episode.policy_horizon for episode in plan] == [120, 120]
+    assert all(episode.replan_steps == 5 and episode.settling_steps == 0 for episode in plan)
+
+
+@pytest.mark.parametrize(
+    "metadata", [{"layout_id": 2}, {"scenario_index": 0}, {"simulator_seed": 42}]
+)
+def test_legacy_scenes_require_regeneration(tmp_path, metadata):
+    with pytest.raises(InputDataError, match="regenerate legacy"):
+        build_robotics_episode_plan(
+            _config(tmp_path), (_input(**metadata),), driver_identity="test"
+        )
+
+
+def test_stream_reaches_manifest_bound_evaluation(tmp_path):
+    config = _config(tmp_path)
+    run_robotics_evaluation(config, inputs=(_input(),))
+    payloads = [
+        json.loads(path.read_text())
+        for path in config.output.directory.glob("episodes/*/episode.json")
+    ]
+    assert len(payloads) == 2
+    assert {payload["episode"]["reset_seed"] for payload in payloads} == {7}
+    assert {payload["result"]["validity"] for payload in payloads} == {"VALID"}
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_controller_uses_sampled_instruction_and_stops_on_first_action_success(
+    tmp_path, interactive
+):
+    spec = build_robotics_episode_plan(_config(tmp_path), (_input(),), driver_identity="test")[0]
+    sampled = "put the sampled mug away"
+    observation = RobotObservation(state={"instruction": sampled})
+    backend = FakeBackend(
+        initial_observation=observation,
+        transitions=(
+            RobotTransition(
+                observation=observation,
+                steps_used=1,
+                terminated=True,
+                truncated=False,
+                success=True,
+                termination_reason="task_success",
+            ),
+        ),
+    )
+    action = RobotAction(kind="continuous", arguments={"values": [0.0] * 12})
+    seen = []
+
+    class Direct:
+        def decide(self, request):
+            seen.append(request.instruction)
+            return DriverDecision(actions=(action,) * 50)
+
+    class Interactive:
+        def run_episode(self, interaction):
+            seen.append(interaction.task.instruction)
+            interaction.execute_policy(action)
+            return SimpleNamespace(termination_reason="completed", usage={}, evidence={})
+
+    try:
+        result = run_robot_episode(spec, Interactive() if interactive else Direct(), backend)
+        assert result.validity is EpisodeValidity.VALID
+        assert result.correct is True
+        assert result.policy_steps == 1
+        assert seen == [sampled]
+    finally:
+        backend.close()
+
+
+def test_missing_sampled_instruction_is_protocol_invalid(tmp_path):
+    spec = build_robotics_episode_plan(_config(tmp_path), (_input(),), driver_identity="test")[0]
+    backend = FakeBackend(initial_observation=RobotObservation(state={}))
+    try:
+        result = run_robot_episode(spec, SimpleNamespace(decide=lambda request: None), backend)
+        assert result.validity is not EpisodeValidity.VALID
+        assert result.policy_steps == 0
+        assert "actual public instruction" in result.error
+    finally:
+        backend.close()
+
+
+def test_stream_disallows_resume(tmp_path):
+    with pytest.raises(ConfigError, match="task_stream cannot resume"):
+        run_robotics_evaluation(_config(tmp_path), inputs=(_input(),), resume=True)

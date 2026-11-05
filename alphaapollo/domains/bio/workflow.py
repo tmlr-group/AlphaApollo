@@ -8,8 +8,8 @@ import json
 from alphacore.execution.tools.base import ToolResponse, ToolSpec
 from alphacore.execution.tools.registry import ToolCatalog
 
-from alphaapollo.common.environment.default import DefaultEnvironment, ExecutorToolBridge
 from alphaapollo.domains._workflow import require_single_task
+from alphaapollo.tool_execution.environments.default import DefaultEnvironment, ExecutorToolBridge
 from alphaapollo.workflows import WorkflowEnvironmentBinding, WorkflowInput, run_workflow
 
 from .chemistry import ChemistryCatalog, CompoundProfileInput, CompoundSimilarityInput

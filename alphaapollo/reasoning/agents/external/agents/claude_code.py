@@ -26,7 +26,7 @@ A run that skips those flags silently inherits whatever the developer machine
 happens to have configured.
 
 ``mcp_servers`` is the bridged path (see
-``docs/reasoning/external-agent-tool-bridge.md``).  Its tools reach the model as
+``docs/guides/reasoning/external-agent-tool-bridge.md``).  Its tools reach the model as
 ``mcp__<server>__<tool>``, which ``--tools`` does not govern -- that flag
 selects built-ins -- so a run wanting *only* bridged tools passes ``tools=[]``
 and grants exact MCP names through ``mcp_auto_approve_tools``.  ``--safe-mode``
@@ -44,7 +44,6 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
 from alphaapollo.reasoning.agents.external.bridge.mcp_config import (
     claude_mcp_config,
@@ -57,6 +56,7 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     encode_arguments,
     flatten_content_blocks,
 )
+from alphaapollo.reasoning.agents.model.base import ToolCall
 
 __all__ = ["ClaudeCodeSession", "parse_stream_json"]
 

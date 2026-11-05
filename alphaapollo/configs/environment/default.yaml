@@ -17,8 +17,8 @@ options:
   # The ceiling on all of this is the server's context window; the arithmetic
   # that ties these numbers to it, and the per-stream observation cap that makes
   # it hold, live at `MAX_OBSERVATION_STREAM_BYTES` in
-  # `alphaapollo/common/environment/default/projection.py`, and are pinned by
-  # `tests/common/environment/test_budget_context_bound.py`.
+  # `alphaapollo/tool_execution/environments/default/projection.py`, and are pinned by
+  # `tests/unit/common/environment/test_budget_context_bound.py`.
   max_steps: 8
   max_tool_calls: 6
   tool_timeout_s: 30

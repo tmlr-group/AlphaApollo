@@ -6,9 +6,9 @@ import argparse
 import json
 from pathlib import Path
 
-from alphaapollo.common.execution import ArtifactStore, ExecutionContext
-from alphaapollo.common.execution.bio.state_model import load_state_model_binding
-from alphaapollo.common.execution.bio.state_parity import run_state_parity
+from alphaapollo.domains.bio.runtime.state_model import load_state_model_binding
+from alphaapollo.domains.bio.runtime.state_parity import run_state_parity
+from alphaapollo.tool_execution import ArtifactStore, ExecutionContext
 
 
 def main() -> int:

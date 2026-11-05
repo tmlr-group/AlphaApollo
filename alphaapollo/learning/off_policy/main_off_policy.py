@@ -18,7 +18,7 @@
 from importlib import import_module
 from pathlib import Path
 
-from alphaapollo.learning._cli_compat import invoke_hydra, legacy_off_policy_overrides
+from alphaapollo.integrations.hebe.legacy_cli import invoke_hydra, legacy_off_policy_overrides
 
 
 def main_entry(config):

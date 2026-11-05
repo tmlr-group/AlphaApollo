@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import alphaapollo
-from alphaapollo.common.generation.local import bounded, diagnose_exception, stable_profile
+from alphaapollo.reasoning.agents.model.local import bounded, diagnose_exception, stable_profile
 from alphaapollo.workflows.config import ConfigError, _jsonable, config_digest
 
 
@@ -60,13 +60,13 @@ def validate_local_workflow(config, input_count=None):
     ):
         raise ConfigError("local profile role must use the served model without tools")
     if tool_mode:
-        from alphaapollo.common.execution.tools.readonly import READ_ONLY_TOOL_IDS
-        from alphaapollo.common.execution.tools.scoped import SCOPED_TOOL_IDS
+        from alphaapollo.tool_execution.tools.readonly import READ_ONLY_TOOL_IDS
+        from alphaapollo.tool_execution.tools.scoped import SCOPED_TOOL_IDS
 
         grants = set(role.tools) | set(runtime.get("tools", ()))
         allowed = SCOPED_TOOL_IDS if environment == "local_scoped" else READ_ONLY_TOOL_IDS
         if environment == "local_python":
-            from alphaapollo.common.execution.tools.approved_python import PYTHON_TOOL_IDS
+            from alphaapollo.tool_execution.tools.approved_python import PYTHON_TOOL_IDS
 
             allowed = PYTHON_TOOL_IDS
         if not grants or grants - set(allowed):

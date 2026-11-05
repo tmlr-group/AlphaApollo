@@ -42,7 +42,7 @@ _FACTORIES: dict[str, CustomVerifierFactory] = {}
 
 
 def _packaged_math(benchmark: str, config: Mapping[str, Any]) -> Verifier:
-    from alphaapollo.reasoning.verification.math.native import PreparedMathVerifier
+    from alphaapollo.domains.math.verification.native import PreparedMathVerifier
 
     return PreparedMathVerifier(benchmark, config)
 

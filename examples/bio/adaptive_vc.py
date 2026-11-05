@@ -14,24 +14,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef
-from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
-from alphaapollo.common.execution.bio.state_model import load_state_model_binding
-from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE
-from alphaapollo.common.execution.tools.bio import (
+from alphaapollo.data_preprocess.bio import PERTURBHD_REVISION
+from alphaapollo.domains.bio.runtime.state_model import load_state_model_binding
+from alphaapollo.domains.bio.tools import (
     BioScientificToolExecutor,
     PathwayEnrichmentProfile,
     StatePrediction,
     create_analysis_sandbox_suite,
     create_response_matrix_sandbox,
 )
-from alphaapollo.common.execution.tools.bio.database_retrieval import (
+from alphaapollo.domains.bio.tools.database_retrieval import (
     DatabaseRetrievalConfig,
     DatabaseRetriever,
 )
-from alphaapollo.common.execution.tools.bio.research_protocol import ResearchJournal, RoundBinding
-from alphaapollo.common.execution.tools.bio.vc import SandboxedVCPredictor
-from alphaapollo.data_preprocess.bio import PERTURBHD_REVISION
+from alphaapollo.domains.bio.tools.research_protocol import ResearchJournal, RoundBinding
+from alphaapollo.domains.bio.tools.vc import SandboxedVCPredictor
+from alphaapollo.records.artifacts.schemas import ArtifactRef
+from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
+from alphaapollo.tool_execution.sandbox.base import VC_SANDBOX_PROFILE
 
 from .tool_config import AnalysisToolConfig, validate_adaptive_tools
 

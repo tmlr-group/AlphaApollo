@@ -29,7 +29,6 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
 )
 from alphaapollo.records.workflow import Workflow
-from alphaapollo.workflows._math import resources as math_resources
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
@@ -45,6 +44,7 @@ from alphaapollo.workflows.setup import lifecycle as lifecycle_resources
 from alphaapollo.workflows.setup import runtime as runtime_resources
 from alphaapollo.workflows.setup import verifier as verifier_resources
 from alphaapollo.workflows.setup.lifecycle import ExecutionResources as ExecutionResources
+from alphaapollo.workflows.setup.math import resources as math_resources
 from alphaapollo.workflows.workspace_binding import (
     WorkflowWorkspaceBinding,
     validate_workspace_binding,
@@ -290,7 +290,7 @@ def _validate_tool_composition(
     ):
         raise ConfigError("tools require environment.type='default'")
     if _thaw_json(config.environment.options).get("tool_executor") == "regina":
-        from alphaapollo.common.execution.tools.math import REGINA_TOOL_SPECS
+        from alphaapollo.domains.math.tools import REGINA_TOOL_SPECS
 
         allowed = {spec.tool_id for spec in REGINA_TOOL_SPECS}
         for name in runtime_names:
@@ -303,7 +303,7 @@ def _validate_tool_composition(
                     f"{unsupported}"
                 )
     else:
-        from alphaapollo.common.execution.tools.math import MATH_TOOL_DESCRIPTORS
+        from alphaapollo.domains.math.tools import MATH_TOOL_DESCRIPTORS
 
         host_math_ids = {
             tool_id
@@ -336,7 +336,7 @@ def _validate_tool_composition(
                     f"{unsupported}; use an external Agent MCP bridge or the explicit "
                     "legacy Regina Environment"
                 )
-    from alphaapollo.common.execution.tools.web import web_environment
+    from alphaapollo.tool_execution.tools.web import web_environment
 
     for name in runtime_names:
         try:
@@ -489,24 +489,24 @@ def _runtime_tool_schemas(
 ) -> tuple[Mapping[str, Any], ...]:
     """Resolve Workflow tool grants through Common's canonical catalog."""
 
-    from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
-    from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS, REGINA_TOOL_SPECS
-    from alphaapollo.common.execution.tools.web import WEB_TOOL_SPECS
+    from alphaapollo.domains.math.tools import MATH_TOOL_SPECS, REGINA_TOOL_SPECS
+    from alphaapollo.tool_execution.tools import ToolCatalog, list_tool_specs
+    from alphaapollo.tool_execution.tools.web import WEB_TOOL_SPECS
 
     common_specs = (*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS, *WEB_TOOL_SPECS)
 
     if environment_binding is not None:
         catalog = ToolCatalog(environment_binding.tool_specs)
     elif config.environment.type == "local_python":
-        from alphaapollo.common.execution.tools.approved_python import PYTHON_SPECS
+        from alphaapollo.tool_execution.tools.approved_python import PYTHON_SPECS
 
         catalog = ToolCatalog(PYTHON_SPECS)
     elif config.environment.type == "local_scoped":
-        from alphaapollo.common.execution.tools.scoped import SCOPED_SPECS
+        from alphaapollo.tool_execution.tools.scoped import SCOPED_SPECS
 
         catalog = ToolCatalog(SCOPED_SPECS)
     elif config.environment.type == "local_readonly":
-        from alphaapollo.common.execution.tools.readonly import READ_ONLY_SPECS
+        from alphaapollo.tool_execution.tools.readonly import READ_ONLY_SPECS
 
         catalog = ToolCatalog(READ_ONLY_SPECS)
     elif _thaw_json(config.environment.options).get("tool_executor") == "regina":

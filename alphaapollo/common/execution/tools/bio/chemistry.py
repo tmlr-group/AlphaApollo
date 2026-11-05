@@ -1,7 +1,10 @@
-"""Compatibility alias for ordinary Apollo chemistry contracts."""
+"""Compatibility import.
+
+Canonical owner: ``alphaapollo.domains.bio.tools.chemistry``.
+"""
 
 import sys
+from importlib import import_module
 
-from alphaapollo.domains.bio import chemistry as _owner
-
+_owner = import_module("alphaapollo.domains.bio.tools.chemistry")
 sys.modules[__name__] = _owner

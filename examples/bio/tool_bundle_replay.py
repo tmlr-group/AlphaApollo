@@ -12,13 +12,13 @@ import json
 from contextlib import ExitStack
 from pathlib import Path
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef
-from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.execution.tools.bio import EvidenceEnvelope
+from alphaapollo.domains.bio.tools import EvidenceEnvelope
 from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
     EnvironmentSocketToolBridge,
     RuntimeEnvironmentSocket,
 )
+from alphaapollo.records.artifacts.schemas import ArtifactRef
+from alphaapollo.tool_execution import ArtifactStore
 
 from .tool_bundle_config import FIRST_RELEASE_TOOL_IDS
 from .tool_bundle_inputs import read_bound_bytes
@@ -140,7 +140,7 @@ def run_replay_check(config_path: Path, run_root: Path, *, manager=None):
                         "top_n": 10,
                     }
                     # The sandbox stages the normalized profile, not its source whitespace.
-                    from alphaapollo.common.execution.tools.bio import PathwayEnrichmentProfile
+                    from alphaapollo.domains.bio.tools import PathwayEnrichmentProfile
 
                     profile_digest = _digest(PathwayEnrichmentProfile(**profile).to_payload())
                     expected_inputs = {

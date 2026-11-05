@@ -1,6 +1,6 @@
 """Admit deadline-aware native execution without detached timeout workers."""
 
-from alphaapollo.common.execution.control import RunControl
+from alphaapollo.tool_execution.control import RunControl
 from alphaapollo.workflows.config import RunConfig
 
 

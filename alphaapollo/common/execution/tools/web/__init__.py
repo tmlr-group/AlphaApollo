@@ -1,14 +1,8 @@
-"""Opt-in public Web tools. Importing their schemas performs no network I/O."""
+"""Compatibility import.
 
-from .executor import WEB_TOOL_IDS, WEB_TOOL_SPECS, WebToolExecutor, web_environment
-from .web_fetch import WEB_FETCH_SPEC
-from .web_search import WEB_SEARCH_SPEC
+Canonical owner: ``alphaapollo.tool_execution.tools.web``.
+"""
 
-__all__ = [
-    "WEB_TOOL_IDS",
-    "WEB_TOOL_SPECS",
-    "WEB_FETCH_SPEC",
-    "WEB_SEARCH_SPEC",
-    "WebToolExecutor",
-    "web_environment",
-]
+from alphaapollo._compatibility import forward_package as _forward_package
+
+_forward_package(__name__, "alphaapollo.tool_execution.tools.web")

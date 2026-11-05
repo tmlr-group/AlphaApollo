@@ -15,14 +15,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.execution.tools.bio import (
+from alphaapollo.domains.bio.tools import (
     BioScientificToolExecutor,
     PathwayEnrichmentProfile,
     create_analysis_sandbox_suite,
 )
-from alphaapollo.common.execution.tools.bio.mcp import bio_external_bridge
+from alphaapollo.domains.bio.tools.mcp import bio_external_bridge
 from alphaapollo.reasoning.runtime import AgentTask
+from alphaapollo.tool_execution import ArtifactStore
 
 from .agent import build_bio_external_agent_runtime
 

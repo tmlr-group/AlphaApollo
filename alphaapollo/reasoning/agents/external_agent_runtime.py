@@ -54,13 +54,6 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from alphaapollo.common.environment.base import EnvironmentObservation, EnvironmentTransition
-from alphaapollo.common.generation.base import (
-    GenerationRequest,
-    GenerationResponse,
-    SamplingOptions,
-    ToolCall,
-)
 from alphaapollo.reasoning.agents.agent_runtime import (
     AgentResult,
     AgentRuntime,
@@ -75,7 +68,17 @@ from alphaapollo.reasoning.agents.environment_lifecycle import (
     EnvironmentInitialization,
     initialize_environment,
 )
+from alphaapollo.reasoning.agents.model.base import (
+    GenerationRequest,
+    GenerationResponse,
+    SamplingOptions,
+    ToolCall,
+)
 from alphaapollo.records.trajectory.recorder import ensure_safe_environment_input
+from alphaapollo.tool_execution.environments.base import (
+    EnvironmentObservation,
+    EnvironmentTransition,
+)
 
 __all__ = [
     "EVENT_KINDS",

@@ -21,7 +21,6 @@ from alphahebe.control import (
 )
 from alphahebe.runs import RunRepository
 
-from alphaapollo.common.environment import EnvironmentTransition
 from alphaapollo.integrations.hebe.adapters.workflow.deadline import trial_control
 from alphaapollo.integrations.hebe.adapters.workflow.mutation import (
     WorkflowMutationPolicy,
@@ -35,6 +34,7 @@ from alphaapollo.integrations.hebe.adapters.workflow.serialization import (
 from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.records.workflow import WorkflowInput, WorkflowResult
+from alphaapollo.tool_execution.environments import EnvironmentTransition
 from alphaapollo.workflows.config import OutputConfig, RunConfig, config_digest
 from alphaapollo.workflows.run import run_workflow
 from alphaapollo.workflows.setup.composition import validate_composition_config

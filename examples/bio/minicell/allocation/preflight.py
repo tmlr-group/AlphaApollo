@@ -2,13 +2,13 @@
 
 from pathlib import Path
 
-from alphaapollo.common.execution.tools.bio.database_retrieval import (
+from alphaapollo.domains.bio.tools.database_retrieval import (
     DatabaseRetrieveInput,
     DatabaseRetriever,
     preflight_databases,
 )
-from alphaapollo.common.execution.tools.bio.database_sources import query_database
-from alphaapollo.common.execution.tools.bio.retrieval_http import RetrievalUnavailable
+from alphaapollo.domains.bio.tools.database_sources import query_database
+from alphaapollo.domains.bio.tools.retrieval_http import RetrievalUnavailable
 from examples.bio.minicell.assets import frozen, require, sha
 
 from .config import Config, read, save

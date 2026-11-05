@@ -5,8 +5,8 @@ from pathlib import Path
 
 def agent_interface(recipe, method):
     """Preview and bind the same model-visible interface used by each method."""
-    from alphaapollo.common.execution.tools import ToolCatalog
-    from alphaapollo.common.execution.tools.bio.scientific import BIO_TOOL_SPECS
+    from alphaapollo.domains.bio.tools.scientific import BIO_TOOL_SPECS
+    from alphaapollo.tool_execution.tools import ToolCatalog
 
     enabled = method == "agent_state"
     allowed = recipe.tools.common + (recipe.tools.state_extra if enabled else [])

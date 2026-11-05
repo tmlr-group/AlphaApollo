@@ -22,7 +22,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
 from alphaapollo.reasoning.agents.evidence import (
     generation_provenance_record as _generation_provenance_record,
 )
@@ -32,6 +31,7 @@ from alphaapollo.reasoning.agents.evidence import (
 from alphaapollo.reasoning.agents.evidence import (
     wire_generation_tool_call as _wire_generation_tool_call,
 )
+from alphaapollo.tool_execution.tools import ToolCatalog, ToolSpec
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
@@ -41,7 +41,7 @@ from alphaapollo.workflows.config import (
 )
 
 if TYPE_CHECKING:
-    from alphaapollo.common.environment.default import ToolBridge
+    from alphaapollo.tool_execution.environments.default import ToolBridge
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,7 +253,7 @@ def _validate_continuation_messages(value: object) -> tuple[Mapping[str, Any], .
 
 def _validate_environment_resource(resource: ResourceConfig) -> None:
     if resource.type in {"local_readonly", "local_scoped", "local_python"}:
-        from alphaapollo.common.execution.tools.readonly import validate_workspace
+        from alphaapollo.tool_execution.tools.readonly import validate_workspace
 
         options = _closed_options(
             resource.options,
@@ -266,11 +266,11 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         try:
             validate_workspace(options["workspace_root"], options["files"])
             if resource.type == "local_python":
-                from alphaapollo.common.execution.sandbox.approved_python import validate_image
+                from alphaapollo.tool_execution.sandbox.approved_python import validate_image
 
                 validate_image(options.get("python_image"))
             if resource.type == "local_scoped":
-                from alphaapollo.common.execution.tools.scoped import validate_scoped
+                from alphaapollo.tool_execution.tools.scoped import validate_scoped
 
                 validate_scoped(options)
             count = options.get("max_tool_calls", 3)
@@ -288,7 +288,7 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         )
         return
     if resource.type == "circle_packing":
-        from alphaapollo.workflows._math.resources import validate_circle_packing
+        from alphaapollo.workflows.setup.math.resources import validate_circle_packing
 
         validate_circle_packing(resource)
         return
@@ -391,11 +391,14 @@ def _build_environment(
             "environment.type 'none' was selected, but a runtime asked for an Environment"
         )
     if environment_type in {"local_readonly", "local_scoped", "local_python"}:
-        from alphaapollo.common.environment.default import DefaultEnvironment, ExecutorToolBridge
-        from alphaapollo.common.execution.tools.readonly import ReadOnlyWorkspaceExecutor
+        from alphaapollo.tool_execution.environments.default import (
+            DefaultEnvironment,
+            ExecutorToolBridge,
+        )
+        from alphaapollo.tool_execution.tools.readonly import ReadOnlyWorkspaceExecutor
 
         if environment_type == "local_python":
-            from alphaapollo.common.execution.tools.approved_python import ApprovedPythonExecutor
+            from alphaapollo.tool_execution.tools.approved_python import ApprovedPythonExecutor
 
             executor = ApprovedPythonExecutor(
                 options["workspace_root"],
@@ -404,7 +407,7 @@ def _build_environment(
                 execution_control,
             )
         elif environment_type == "local_scoped":
-            from alphaapollo.common.execution.tools.scoped import ScopedWorkspaceExecutor
+            from alphaapollo.tool_execution.tools.scoped import ScopedWorkspaceExecutor
 
             executor = ScopedWorkspaceExecutor(
                 options["workspace_root"],
@@ -429,7 +432,7 @@ def _build_environment(
     if environment_type == "text_only":
         environment: object = _TextOnlyEnvironment()
     elif environment_type == "appworld":
-        from alphaapollo.common.environment.appworld import AppWorldEnvironment
+        from alphaapollo.tool_execution.environments.appworld import AppWorldEnvironment
 
         environment = AppWorldEnvironment(
             root=options["root"],
@@ -441,24 +444,26 @@ def _build_environment(
             safety_checks=options.get("safety_checks", True),
         )
     elif environment_type == "circle_packing":
-        from alphaapollo.workflows._math.resources import build_circle_packing
+        from alphaapollo.workflows.setup.math.resources import build_circle_packing
 
         environment = build_circle_packing(options, execution_control=execution_control)
     else:
-        from alphaapollo.common.environment.default import (
+        from alphaapollo.tool_execution.environments.default import (
             DefaultEnvironment,
             TextOnlyToolBridge,
         )
-        from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
-        from alphaapollo.common.execution.tools import INTERNAL_PYTHON_TOOL_ID
+        from alphaapollo.tool_execution.environments.default.projection import (
+            MAX_OBSERVATION_STREAM_BYTES,
+        )
+        from alphaapollo.tool_execution.tools import INTERNAL_PYTHON_TOOL_ID
 
         allowed_tools = list(getattr(task, "tools", ()) or ())
         if options.get("enable_python_code", False):
             allowed_tools.append(INTERNAL_PYTHON_TOOL_ID)
         allowed_tools = list(dict.fromkeys(allowed_tools))
         if allowed_tools and options.get("tool_executor") == "regina":
-            from alphaapollo.common.environment.default import ExecutorToolBridge
-            from alphaapollo.common.execution.tools.math import ReginaToolExecutor
+            from alphaapollo.domains.math.tools import ReginaToolExecutor
+            from alphaapollo.tool_execution.environments.default import ExecutorToolBridge
 
             tool_bridge = ExecutorToolBridge(
                 ReginaToolExecutor(),
@@ -502,19 +507,19 @@ def _default_tool_bridge(
     """Keep sandbox and network execution separate under one role-owned budget."""
     from contextlib import ExitStack
 
-    from alphaapollo.common.environment.default import (
-        ExecutorToolBridge,
-        GatewayToolBridge,
-        RoutedToolBridge,
-    )
-    from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
-    from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
-    from alphaapollo.common.execution.tools.math import (
+    from alphaapollo.domains.math.tools import (
         PYTHON_EXECUTE_SPEC,
         PYTHON_EXECUTE_TOOL_ID,
         PythonExecuteTool,
     )
-    from alphaapollo.common.execution.tools.web import (
+    from alphaapollo.tool_execution import ExecutionRuntime, ToolGateway
+    from alphaapollo.tool_execution.environments.default import (
+        ExecutorToolBridge,
+        GatewayToolBridge,
+        RoutedToolBridge,
+    )
+    from alphaapollo.tool_execution.tools import ToolCatalog, list_tool_specs
+    from alphaapollo.tool_execution.tools.web import (
         WEB_TOOL_IDS,
         WEB_TOOL_SPECS,
         WebToolExecutor,

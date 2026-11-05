@@ -78,8 +78,8 @@ source .venv/bin/activate
 python -m pip install -e '.[dev]' \
   'numpy==1.26.4' 'pandas==2.2.3' 'anndata==0.10.9' \
   'h5py==3.16.0' 'pyarrow==24.0.0'
-python -m pytest tests/examples/bio/test_minicell_allocation.py \
-  tests/examples/bio/test_minicell_pipeline.py -q
+python -m pytest tests/integration/examples/bio/test_minicell_allocation.py \
+  tests/integration/examples/bio/test_minicell_pipeline.py -q
 ```
 
 All focused tests must pass with the H5AD dependencies installed. A minimal

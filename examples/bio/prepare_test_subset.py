@@ -12,7 +12,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from alphaapollo.common.execution.bio.state_model import (
+from alphaapollo.domains.bio.runtime.state_model import (
     load_state_model_binding,
     load_state_public_mapping,
 )

@@ -36,11 +36,11 @@ model_spec_digest="$("${state_python}" -c 'import json,sys; print(json.load(open
 tool_contract_version="$("${state_python}" -c 'import json,sys; print(json.load(open(sys.argv[1]))["tool_contract_version"])' "${identity}")"
 
 cp -a \
-  "${repo_root}/alphaapollo/common/execution/tools/bio/state_operation.py" \
-  "${repo_root}/alphaapollo/common/execution/tools/bio/state_worker.py" \
-  "${repo_root}/alphaapollo/common/execution/tools/bio/state_parity_operation.py" \
-  "${repo_root}/alphaapollo/common/execution/tools/bio/state_image_identity.py" \
-  "${repo_root}/alphaapollo/common/execution/tools/bio/container_entrypoint.py" \
+  "${repo_root}/alphaapollo/domains/bio/tools/state_operation.py" \
+  "${repo_root}/alphaapollo/domains/bio/tools/state_worker.py" \
+  "${repo_root}/alphaapollo/domains/bio/tools/state_parity_operation.py" \
+  "${repo_root}/alphaapollo/domains/bio/tools/state_image_identity.py" \
+  "${repo_root}/alphaapollo/domains/bio/tools/container_entrypoint.py" \
   "${context}/bio_tool/"
 
 cp -a "${repo_root}/examples/bio/arc_state_patch/state" "${context}/arc_state_patch/"

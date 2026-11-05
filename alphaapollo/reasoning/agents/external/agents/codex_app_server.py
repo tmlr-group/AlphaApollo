@@ -25,8 +25,6 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.tools.mcp_content import mcp_content_blocks
-from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
 from alphaapollo.reasoning.agents.environment_episode import (
     EnvironmentEpisode,
@@ -42,6 +40,8 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalRunOutcome,
     encode_arguments,
 )
+from alphaapollo.reasoning.agents.model.base import ToolCall
+from alphaapollo.tool_execution.tools.mcp_content import mcp_content_blocks
 
 __all__ = ["CodexAppServerSession"]
 

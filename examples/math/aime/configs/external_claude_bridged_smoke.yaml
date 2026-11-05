@@ -1,0 +1,65 @@
+defaults:
+  - workflow
+  - override runtime@runtimes.solver: external
+  - override runtime@runtimes.verifier_runtime: external
+  - override environment: none
+  - _self_
+
+# LIVE recipe: Claude Code solving with AlphaApollo's tools instead of its own.
+#
+# Requires `claude` on PATH with working credentials, rootless podman for the
+# tool sandbox, and the optional MCP extra (`pip install -e ".[mcp]"`). The
+# non-bridged counterpart is `external_claude_smoke.yaml`.
+#
+#   python -m alphaapollo.workflows.main \
+#     --config examples/math/aime/configs/external_claude_bridged_smoke.yaml
+#
+# `runtimes.solver.options.tools` means exactly what it means for an
+# `alphaapollo` runtime -- these AlphaApollo tools, through the same catalog,
+# policy, and sandbox. Only the delivery differs: an external agent receives
+# them over MCP, which the composition root wires up on its own.
+#
+# Do not confuse it with `session.tools`, which is Claude's own built-in
+# allowlist; the empty list there is what removes the native Bash so the model
+# is left with nothing but the bridged surface. `permission_mode` then grants
+# the resulting mcp__alphaapollo__* tools, and `safe_mode` must be false --
+# safe mode disables MCP servers including the ones named on the command line,
+# so the session rejects the combination instead of running with no tools.
+dataset:
+  path: ../data/aime2024_smoke1/public.jsonl
+  format: jsonl
+  split: test
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [constraints, domain, prompt]
+
+runtimes:
+  solver:
+    options:
+      agent: claude_code
+      model: sonnet
+      concurrency: 1
+      tools: [bash]
+      session:
+        model: sonnet
+        tools: []
+        permission_mode: bypassPermissions
+        safe_mode: false
+        timeout_s: 300
+        max_budget_usd: 1.0
+
+  verifier_runtime:
+    options:
+      agent: claude_code
+      model: sonnet
+      session:
+        model: sonnet
+        # A verifier that only judges text needs no tools, bridged or native.
+        tools: []
+        safe_mode: true
+        timeout_s: 300
+        max_budget_usd: 1.0
+
+output:
+  directory: ../../../../runs/external_claude_bridged_smoke
+  format: jsonl

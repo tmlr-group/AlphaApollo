@@ -8,7 +8,7 @@ It fulfills the downstream connectivity handoff in
 [Math Roadmap #488](https://github.com/tmlr-group/AlphaApollo/issues/488).
 
 Architecture and capability boundaries are documented in
-[`docs/reasoning/math-tools.md`](../../docs/reasoning/math-tools.md).
+[`docs/guides/reasoning/math-tools.md`](../../docs/guides/reasoning/math-tools.md).
 
 ## Public tool IDs
 
@@ -326,20 +326,20 @@ Offline contract and composition tests:
 
 ```bash
 pytest -q \
-  tests/common/execution/tools/math \
-  tests/common/execution/tools/test_cgal.py \
-  tests/common/execution/tools/test_matlab.py \
-  tests/common/execution/tools/test_sage.py \
-  tests/common/environment/test_routed_tool_bridge.py \
-  tests/reasoning/runtime/test_external_bridge.py \
-  tests/workflows/test_external_runtime.py
+  tests/unit/common/execution/tools/math \
+  tests/unit/common/execution/tools/test_cgal.py \
+  tests/unit/common/execution/tools/test_matlab.py \
+  tests/unit/common/execution/tools/test_sage.py \
+  tests/unit/common/environment/test_routed_tool_bridge.py \
+  tests/unit/reasoning/runtime/test_external_bridge.py \
+  tests/integration/workflows/test_external_runtime.py
 ```
 
 Opt-in real Python/MCP/Podman smoke:
 
 ```bash
 ALPHAAPOLLO_LIVE_MATH_TOOLS=1 \
-  pytest -q tests/reasoning/runtime/test_external_bridge.py \
+  pytest -q tests/unit/reasoning/runtime/test_external_bridge.py \
   -k live_entrypoint_executes_public_python
 ```
 

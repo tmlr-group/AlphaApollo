@@ -10,12 +10,12 @@ from collections.abc import Iterator
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.execution.tools.bio import (
+from alphaapollo.domains.bio.tools import (
     PREDICTED_CELLS_ARTIFACT_TYPE,
     STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE,
     PathwayEnrichmentProfile,
 )
+from alphaapollo.tool_execution import ArtifactStore
 
 from .tool_bundle_config import CapturedArtifactConfig, FoundationBundleConfig
 

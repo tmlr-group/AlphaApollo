@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef
+from alphaapollo.records.artifacts.schemas import ArtifactRef, ProvenanceRef
 from alphaapollo.records.trajectory._recorder.contracts import (
     EnvironmentCapture,
     EnvironmentEventKind,
@@ -28,7 +28,7 @@ from alphaapollo.records.trajectory._recorder.sanitize import (
 from alphaapollo.records.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
 
 if TYPE_CHECKING:
-    from alphaapollo.common.environment.base import EnvironmentSession
+    from alphaapollo.tool_execution.environments.base import EnvironmentSession
 
 
 class NullEnvironmentEventSink:

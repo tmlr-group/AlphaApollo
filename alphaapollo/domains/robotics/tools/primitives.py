@@ -1,0 +1,690 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""Deterministic manipulation primitives executed through ``RobotEpisode``.
+
+The preferred path sends bounded world-frame pose targets through the backend's
+semantic EEF contract, including RoboCasa's mobile controller. Legacy LIBERO-class
+arms can use the declared seven-channel OSC layout. Both paths close on measured
+position and full orientation, stop on lack of progress, and preserve the last
+validated gripper command unless explicitly overridden. Unknown grip intent is
+an error, not a guess from finger width. Every action belongs to RobotEpisode's
+budget and lifecycle. These controllers do not plan collision-free paths.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+from alphaapollo.domains.robotics.runtime import (
+    PublicRobotProprioception,
+    PublicRobotTransition,
+    RobotAction,
+    RobotEpisode,
+    is_robot_episode,
+    read_robot_action_capabilities,
+)
+from alphaapollo.domains.robotics.runtime.evidence import record_handler
+from alphaapollo.domains.robotics.runtime.pose import quaternion, rotation_error
+from alphaapollo.domains.robotics.runtime.schemas import (
+    RobotActionCapabilities,
+    RobotActionComponent,
+    RobotActionLayout,
+    RobotActionRequirements,
+)
+from alphaapollo.domains.robotics.tools._shared import (
+    ToolArgumentError,
+    last_gripper_command,
+    object_schema,
+    runtime_failure,
+)
+from alphaapollo.domains.robotics.tools.control_arm import (
+    CONTROL_ARM_ACTION_REQUIREMENTS,
+    EEF_POSE_WORLD_ACTION,
+)
+from alphaapollo.tool_execution.tools.base import (
+    ExecutionContext,
+    ToolError,
+    ToolRequest,
+    ToolResponse,
+    ToolSpec,
+)
+from alphaapollo.tool_execution.tools.registry import ToolCatalog
+
+PRIMITIVE_ACTION_LAYOUT = RobotActionLayout(
+    layout_id="osc_pose_delta_7d.v1",
+    action_kind="continuous",
+    controller_type="osc_pose",
+    control_mode="delta_achieved_goal",
+    components=(
+        RobotActionComponent(
+            name="position",
+            width=3,
+            representation="delta_xyz",
+            unit="normalized_command",
+            frame="world",
+            value_range=(-1.0, 1.0),
+        ),
+        RobotActionComponent(
+            name="rotation",
+            width=3,
+            representation="axis_angle_delta",
+            unit="normalized_command",
+            frame="world",
+            value_range=(-1.0, 1.0),
+        ),
+        RobotActionComponent(
+            name="gripper",
+            width=1,
+            representation="binary_close_positive",
+            unit="normalized_command",
+            frame="gripper",
+            value_range=(-1.0, 1.0),
+        ),
+    ),
+    robot_ids=("primary",),
+    end_effector_ids=("primary",),
+)
+
+PRIMITIVE_ACTION_REQUIREMENTS = RobotActionRequirements(
+    source="robotics manipulation primitives",
+    native_layout=PRIMITIVE_ACTION_LAYOUT,
+)
+
+
+PRIMITIVE_TOOL_SOURCE = "AlphaApollo robotics manipulation primitives"
+
+# Conservative normalized-command bounds; the closed loop absorbs scale error.
+_POS_METERS_PER_UNIT = 0.05
+_ROT_RADIANS_PER_UNIT = 0.5
+_POS_COMMAND_CLIP = 0.6
+_ROT_COMMAND_CLIP = 0.25
+
+
+_HOLD_GRIPPER = {
+    "hold_gripper_closed": {
+        "type": "boolean",
+        "description": (
+            "True commands closed, false commands open. Omit to preserve the last "
+            "validated gripper command from any tool or policy. If unknown, specify "
+            "this explicitly or call set_gripper first. This is not grasp verification."
+        ),
+    }
+}
+
+SET_GRIPPER_SPEC = ToolSpec(
+    tool_id="set_gripper",
+    description=(
+        "Open or close the gripper in place by holding the command for a few "
+        "simulator steps. Completion means the command ran, not that an object "
+        "was grasped. Inspect the result before lifting."
+    ),
+    parameters=object_schema(
+        {
+            "open": {"type": "boolean", "description": "True opens, false closes."},
+            "steps": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 40,
+                "description": "Simulator steps to hold the command (default 8).",
+            },
+        },
+        required=("open",),
+    ),
+    source=PRIMITIVE_TOOL_SOURCE,
+)
+
+RETREAT_SPEC = ToolSpec(
+    tool_id="retreat",
+    description=(
+        "Lift the end effector straight up (world +z) by a distance — the "
+        "standard recovery move after a failed or uncertain grasp, and the "
+        "first move before a long traversal. No collision avoidance is provided."
+    ),
+    parameters=object_schema(
+        {
+            "distance_m": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 0.5,
+                "description": "Vertical retreat distance in meters (default 0.1).",
+            },
+            "max_steps": {"type": "integer", "minimum": 1, "maximum": 200},
+            **_HOLD_GRIPPER,
+        }
+    ),
+    source=PRIMITIVE_TOOL_SOURCE,
+)
+
+MOVE_TO_SPEC = ToolSpec(
+    tool_id="move_to",
+    description=(
+        "Servo the end effector to a world-frame position in meters, closing "
+        "on proprioceptive feedback. Corrects orientation drift and preserves "
+        "the last known gripper command unless hold_gripper_closed is supplied. "
+        "This is bounded servo control, not collision-free path planning. "
+        "Prefer several short moves of a few "
+        "centimeters over one long traversal, and approach targets from "
+        "above: move at carry height first, then descend vertically. Use "
+        "view_env_state for the current position."
+    ),
+    parameters=object_schema(
+        {
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+            "z": {"type": "number"},
+            "max_steps": {"type": "integer", "minimum": 1, "maximum": 200},
+            "tolerance_m": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.1},
+            **_HOLD_GRIPPER,
+        },
+        required=("x", "y", "z"),
+    ),
+    source=PRIMITIVE_TOOL_SOURCE,
+)
+
+ROTATE_WRIST_SPEC = ToolSpec(
+    tool_id="rotate_wrist",
+    description=(
+        "Rotate the wrist about the world z-axis by a relative angle in "
+        "radians, closing on full orientation and correcting XYZ drift. "
+        "Preserves the last known gripper command. Use to align the gripper with an "
+        "object's orientation before grasping."
+    ),
+    parameters=object_schema(
+        {
+            "delta_yaw_rad": {
+                "type": "number",
+                "minimum": -3.15,
+                "maximum": 3.15,
+                "description": "Relative world-frame yaw in radians.",
+            },
+            "max_steps": {"type": "integer", "minimum": 1, "maximum": 120},
+            "tolerance_rad": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.5},
+            "tolerance_m": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.1},
+            **_HOLD_GRIPPER,
+        },
+        required=("delta_yaw_rad",),
+    ),
+    source=PRIMITIVE_TOOL_SOURCE,
+)
+
+
+_PRIMITIVE_CATALOG = ToolCatalog((SET_GRIPPER_SPEC, RETREAT_SPEC, MOVE_TO_SPEC, ROTATE_WRIST_SPEC))
+
+
+class PrimitiveFault(RuntimeError):
+    """A primitive could not run against this backend's observation contract."""
+
+
+def _clip(value: float, bound: float) -> float:
+    return max(-bound, min(bound, value))
+
+
+def _rotate_quaternion(current: Sequence[float], rotation: Sequence[float]) -> list[float]:
+    """Apply a world-frame axis-angle increment to an xyzw quaternion."""
+    q = quaternion(current)
+    angle = float(np.linalg.norm(rotation))
+    xyz = np.asarray(rotation) * (math.sin(angle / 2) / angle) if angle else np.zeros(3)
+    w = math.cos(angle / 2)
+    result = np.concatenate(
+        (w * q[:3] + q[3] * xyz + np.cross(xyz, q[:3]), [w * q[3] - np.dot(xyz, q[:3])])
+    )
+    return (result / np.linalg.norm(result)).tolist()
+
+
+def _yaw_from_quat(quat: Sequence[float]) -> float:
+    """World-frame yaw from an xyzw quaternion via atan2(R[1,0], R[0,0])."""
+
+    x, y, z, w = (float(v) for v in quat)
+    r10 = 2.0 * (x * y + w * z)
+    r00 = 1.0 - 2.0 * (y * y + z * z)
+    return math.atan2(r10, r00)
+
+
+_monotonic = time.monotonic
+
+
+def _expired(deadline: float | None) -> bool:
+    return deadline is not None and _monotonic() >= deadline
+
+
+@dataclass
+class PrimitiveTools:
+    episode: RobotEpisode
+    _episode_steps_before: int | None = field(default=None, init=False, repr=False)
+    _action_in_flight: bool = field(default=False, init=False, repr=False)
+    _semantic_pose: bool = field(default=False, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if not is_robot_episode(self.episode):
+            raise TypeError("episode must implement RobotEpisode")
+
+    @staticmethod
+    def action_requirements(
+        capabilities: RobotActionCapabilities | None,
+    ) -> RobotActionRequirements:
+        if capabilities is not None and EEF_POSE_WORLD_ACTION in capabilities.semantic_actions:
+            return CONTROL_ARM_ACTION_REQUIREMENTS
+        return PRIMITIVE_ACTION_REQUIREMENTS
+
+    def _grip(self, request: ToolRequest) -> float:
+        if "hold_gripper_closed" in request.arguments:
+            closed = request.arguments["hold_gripper_closed"]
+            if type(closed) is not bool:
+                raise PrimitiveFault("hold_gripper_closed must be a boolean")
+        else:
+            closed = last_gripper_command(self.episode)
+            if type(closed) is not bool:
+                raise PrimitiveFault(
+                    "gripper command is unknown; specify hold_gripper_closed or call set_gripper"
+                )
+        return 1.0 if closed else -1.0
+
+    # -- shared plumbing ------------------------------------------------------
+    def _proprio(self) -> PublicRobotProprioception:
+        observation = self.episode.observe()
+        if observation.arms:
+            raise PrimitiveFault(
+                "primitives require a single arm; use control_arm with named targets"
+            )
+        source = observation.proprioception
+        if source is None or source.end_effector_position_m is None:
+            raise PrimitiveFault(
+                "this episode does not expose end-effector position proprioception; "
+                "primitives require a measured single-arm pose"
+            )
+        if source.end_effector_frame != "world":
+            raise PrimitiveFault("primitives require world-frame end-effector proprioception")
+        return source
+
+    def _eef_quat(self) -> list[float]:
+        return quaternion(self._proprio().end_effector_quaternion_xyzw).tolist()
+
+    def _eef_pos(self) -> tuple[float, float, float]:
+        pos = self._proprio().end_effector_position_m
+        assert pos is not None
+        return (float(pos[0]), float(pos[1]), float(pos[2]))
+
+    def _eef_yaw(self) -> float:
+        quat = self._proprio().end_effector_quaternion_xyzw
+        if not isinstance(quat, Sequence) or len(quat) != 4:
+            raise PrimitiveFault("this episode does not expose end-effector quaternion")
+        return _yaw_from_quat(quat)
+
+    def _step(
+        self,
+        tool_id: str,
+        values: Sequence[float],
+        *,
+        position: Sequence[float] | None = None,
+        orientation: Sequence[float] | None = None,
+    ) -> PublicRobotTransition:
+        action = RobotAction(
+            kind="continuous",
+            arguments={"values": [float(v) for v in values]},
+            provenance={"provider": "primitive", "primitive": tool_id},
+        )
+        if self._semantic_pose:
+            if position is None or orientation is None:
+                position, orientation = self._eef_pos(), self._eef_quat()
+            action = RobotAction(
+                kind="eef_pose",
+                arguments={
+                    "position": list(position),
+                    "quaternion_xyzw": list(orientation),
+                    "gripper_closed": values[-1] > 0,
+                },
+                provenance=action.provenance,
+            )
+        # Keep this flag set when execute() raises: the action may already have
+        # reached the robot even though no transition came back to us.  The
+        # outer failure envelope must report progress as uncertain rather than
+        # inviting a retry with a fabricated zero-step result.
+        self._action_in_flight = True
+        try:
+            transition = self.episode.execute(action)
+        except Exception:
+            raise
+        else:
+            self._action_in_flight = False
+            return transition
+
+    @staticmethod
+    def _raise_if_no_progress(tool_id: str, used: int) -> None:
+        """Mirror ``vla_act``: partial progress is a result, none is a timeout."""
+
+        if used == 0:
+            raise TimeoutError(f"{tool_id} timeout budget exhausted before any action executed")
+
+    def _failure_progress(self) -> tuple[dict[str, int], bool]:
+        """Return counters only when the episode snapshot remains trustworthy."""
+
+        if self._action_in_flight or self._episode_steps_before is None:
+            return {}, self._action_in_flight
+        try:
+            after = self.episode.status().episode_steps_used
+        except Exception:
+            return {}, True
+        delta = after - self._episode_steps_before
+        if delta < 0:
+            return {}, True
+        return {
+            "simulator_steps_executed": delta,
+            "episode_steps_used": after,
+        }, False
+
+    @staticmethod
+    def _consume_steps(
+        used: int,
+        transition: PublicRobotTransition,
+        *,
+        limit: int,
+    ) -> int:
+        if transition.simulator_steps_executed < 1:
+            raise PrimitiveFault("primitive episode reported no native-step progress")
+        consumed = used + transition.simulator_steps_executed
+        if consumed > limit:
+            raise PrimitiveFault(
+                "primitive backend exceeded the native-step budget: "
+                f"limit={limit}, consumed={consumed}"
+            )
+        return consumed
+
+    def _result(
+        self,
+        request: ToolRequest,
+        *,
+        reached: bool,
+        error: float,
+        simulator_steps_executed: int,
+        stop_reason: str,
+        extra: Mapping[str, Any] | None = None,
+    ) -> ToolResponse:
+        payload: dict[str, Any] = {
+            "primitive": request.tool_id,
+            "reached": reached,
+            "error": round(error, 5),
+            "simulator_steps_executed": simulator_steps_executed,
+            "episode_steps_used": self.episode.status().episode_steps_used,
+            "stop_reason": stop_reason,
+        }
+        if extra:
+            payload.update(extra)
+        return ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout=json.dumps(payload, sort_keys=True),
+        )
+
+    # -- primitives -----------------------------------------------------------
+    def _set_gripper(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+        *,
+        deadline: float | None = None,
+    ) -> ToolResponse:
+        command = -1.0 if request.arguments["open"] else 1.0
+        requested_steps = int(request.arguments.get("steps", 8))
+        steps = context.effective_max_steps(requested_steps)
+        if steps is None:
+            raise PrimitiveFault("set_gripper could not resolve a step limit")
+        transition = None
+        used = 0
+        stop_reason = "step_limit"
+        position = self._eef_pos() if self._semantic_pose else None
+        orientation = self._eef_quat() if self._semantic_pose else None
+        while used < steps:
+            if _expired(deadline):
+                self._raise_if_no_progress(request.tool_id, used)
+                stop_reason = "timeout"
+                break
+            transition = self._step(
+                request.tool_id,
+                [0.0] * 6 + [command],
+                position=position,
+                orientation=orientation,
+            )
+            used = self._consume_steps(used, transition, limit=steps)
+            if transition.done:
+                stop_reason = "episode_terminal"
+                break
+        if used >= requested_steps and stop_reason != "episode_terminal":
+            stop_reason = "command_completed"
+        return self._result(
+            request,
+            reached=used >= requested_steps,
+            error=0.0,
+            simulator_steps_executed=used,
+            stop_reason=stop_reason,
+            extra={"gripper": "open" if command < 0 else "closed", "error_unit": "none"},
+        )
+
+    def _servo_position(
+        self,
+        request: ToolRequest,
+        target: tuple[float, float, float],
+        *,
+        max_steps: int,
+        tolerance_m: float,
+        grip: float,
+        orientation: Sequence[float] | None = None,
+        tolerance_rad: float = 0.02,
+        deadline: float | None = None,
+    ) -> ToolResponse:
+        orientation = self._eef_quat() if orientation is None else orientation
+        initial_position = self._eef_pos()
+        used = 0
+        stop_reason = "step_limit"
+        max_position_drift = 0.0
+        best_error = math.inf
+        last_progress = 0
+        while used < max_steps:
+            current = self._eef_pos()
+            rotation = rotation_error(orientation, self._eef_quat())
+            position_error = math.dist(target, current)
+            orientation_error = float(np.linalg.norm(rotation))
+            if position_error <= tolerance_m and orientation_error <= tolerance_rad:
+                # A pose-only no-op must still send a new explicit gripper command.
+                explicit_grip = request.arguments.get("hold_gripper_closed")
+                if (
+                    used
+                    or explicit_grip is None
+                    or last_gripper_command(self.episode) is explicit_grip
+                ):
+                    stop_reason = "target_reached"
+                    break
+            if _expired(deadline):
+                self._raise_if_no_progress(request.tool_id, used)
+                stop_reason = "timeout"
+                break
+            # Require progress over a window, not every step: contact and controller
+            # settling may temporarily increase either error.
+            normalized_error = max(position_error / tolerance_m, orientation_error / tolerance_rad)
+            if normalized_error < best_error - 0.05:
+                best_error, last_progress = normalized_error, used
+            elif used - last_progress >= 20:
+                stop_reason = "stalled"
+                break
+            command = (
+                [
+                    _clip((target[axis] - current[axis]) / _POS_METERS_PER_UNIT, _POS_COMMAND_CLIP)
+                    for axis in range(3)
+                ]
+                + [_clip(float(v) / _ROT_RADIANS_PER_UNIT, _ROT_COMMAND_CLIP) for v in rotation]
+                + [grip]
+            )
+            delta = np.asarray(target) - np.asarray(current)
+            delta *= min(1.0, 0.03 / max(position_error, 1e-12))
+            bounded_rotation = rotation * min(1.0, 0.125 / max(orientation_error, 1e-12))
+            next_orientation = _rotate_quaternion(self._eef_quat(), bounded_rotation)
+            transition = self._step(
+                request.tool_id,
+                command,
+                position=(np.asarray(current) + delta).tolist(),
+                orientation=next_orientation,
+            )
+            used = self._consume_steps(used, transition, limit=max_steps)
+            max_position_drift = max(
+                max_position_drift, math.dist(initial_position, self._eef_pos())
+            )
+            if transition.done:
+                stop_reason = "episode_terminal"
+                break
+        position_error = self._distance(target)
+        orientation_error = float(np.linalg.norm(rotation_error(orientation, self._eef_quat())))
+        reached = position_error <= tolerance_m and orientation_error <= tolerance_rad
+        if reached and stop_reason == "step_limit":
+            stop_reason = "target_reached"
+        rotating = request.tool_id == "rotate_wrist"
+        return self._result(
+            request,
+            reached=reached,
+            error=orientation_error if rotating else position_error,
+            simulator_steps_executed=used,
+            stop_reason=stop_reason,
+            extra={
+                "target": list(target),
+                "final_eef_pos": list(self._eef_pos()),
+                "error_unit": "rad" if rotating else "m",
+                "position_error_m": position_error,
+                "orientation_error_rad": orientation_error,
+                **(
+                    {
+                        "position_hold_satisfied": max_position_drift <= tolerance_m,
+                        "max_position_drift_m": max_position_drift,
+                    }
+                    if rotating
+                    else {}
+                ),
+                "final_yaw_rad": self._eef_yaw(),
+                "gripper": "closed" if grip > 0 else "open",
+            },
+        )
+
+    def _distance(self, target: tuple[float, float, float]) -> float:
+        current = self._eef_pos()
+        return math.sqrt(sum((target[i] - current[i]) ** 2 for i in range(3)))
+
+    def _rotate_wrist(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+        *,
+        deadline: float | None = None,
+    ) -> ToolResponse:
+        delta = float(request.arguments["delta_yaw_rad"])
+        requested_steps = int(request.arguments.get("max_steps", 40))
+        max_steps = context.effective_max_steps(requested_steps)
+        if max_steps is None:
+            raise PrimitiveFault("rotate_wrist could not resolve a step limit")
+        tolerance = float(request.arguments.get("tolerance_rad", 0.02))
+        return self._servo_position(
+            request,
+            self._eef_pos(),
+            max_steps=max_steps,
+            tolerance_m=float(request.arguments.get("tolerance_m", 0.01)),
+            tolerance_rad=tolerance,
+            grip=self._grip(request),
+            orientation=_rotate_quaternion(self._eef_quat(), [0.0, 0.0, delta]),
+            deadline=deadline,
+        )
+
+    # -- dispatch -------------------------------------------------------------
+    @record_handler
+    def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
+        self._episode_steps_before = None
+        self._action_in_flight = False
+        try:
+            initial_status = self.episode.status()
+            self._episode_steps_before = initial_status.episode_steps_used
+            validated = _PRIMITIVE_CATALOG.resolve(request)
+            if isinstance(validated, ToolError):
+                raise ToolArgumentError(validated.message)
+            if initial_status.done:
+                raise PrimitiveFault("the episode is already terminal")
+            self._semantic_pose = (
+                self.action_requirements(read_robot_action_capabilities(self.episode))
+                is CONTROL_ARM_ACTION_REQUIREMENTS
+            )
+            # One deadline spans the whole primitive, servo loop included. It is
+            # only ever checked between actions: an action already sent to the
+            # robot is never abandoned, so the counters stay exact.
+            timeout_s = context.effective_timeout_s()
+            deadline = None if timeout_s is None else _monotonic() + timeout_s
+            if request.tool_id == SET_GRIPPER_SPEC.tool_id:
+                return self._set_gripper(request, context, deadline=deadline)
+            if request.tool_id == RETREAT_SPEC.tool_id:
+                distance = float(request.arguments.get("distance_m", 0.1))
+                x, y, z = self._eef_pos()
+                grip = self._grip(request)
+                requested_steps = int(request.arguments.get("max_steps", 60))
+                max_steps = context.effective_max_steps(requested_steps)
+                if max_steps is None:
+                    raise PrimitiveFault("retreat could not resolve a step limit")
+                return self._servo_position(
+                    request,
+                    (x, y, z + distance),
+                    max_steps=max_steps,
+                    tolerance_m=0.01,
+                    grip=grip,
+                    deadline=deadline,
+                )
+            if request.tool_id == MOVE_TO_SPEC.tool_id:
+                self._eef_pos()
+                grip = self._grip(request)
+                requested_steps = int(request.arguments.get("max_steps", 60))
+                max_steps = context.effective_max_steps(requested_steps)
+                if max_steps is None:
+                    raise PrimitiveFault("move_to could not resolve a step limit")
+                return self._servo_position(
+                    request,
+                    (
+                        float(request.arguments["x"]),
+                        float(request.arguments["y"]),
+                        float(request.arguments["z"]),
+                    ),
+                    max_steps=max_steps,
+                    tolerance_m=float(request.arguments.get("tolerance_m", 0.01)),
+                    grip=grip,
+                    deadline=deadline,
+                )
+            if request.tool_id == ROTATE_WRIST_SPEC.tool_id:
+                return self._rotate_wrist(request, context, deadline=deadline)
+        except Exception as exc:  # noqa: BLE001 - primitive faults are episode data
+            executed, progress_uncertain = self._failure_progress()
+            return runtime_failure(
+                request,
+                exc,
+                executed=executed,
+                progress_uncertain=progress_uncertain,
+            )
+        finally:
+            self._episode_steps_before = None
+            self._action_in_flight = False
+        raise ValueError(f"PrimitiveTools cannot execute {request.tool_id!r}")
+
+    def close(self) -> None:
+        """Nothing owned: ``RobotEnvironment`` owns backend cleanup."""
+
+
+__all__ = [
+    "PRIMITIVE_ACTION_LAYOUT",
+    "PRIMITIVE_ACTION_REQUIREMENTS",
+    "MOVE_TO_SPEC",
+    "PRIMITIVE_TOOL_SOURCE",
+    "PrimitiveFault",
+    "PrimitiveTools",
+    "RETREAT_SPEC",
+    "ROTATE_WRIST_SPEC",
+    "SET_GRIPPER_SPEC",
+]

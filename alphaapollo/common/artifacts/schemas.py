@@ -1,7 +1,10 @@
-"""Compatibility alias for the canonical alphacore.artifacts.schemas provider."""
+"""Compatibility import.
 
-import importlib
+Canonical owner: ``alphaapollo.records.artifacts.schemas``.
+"""
+
 import sys
+from importlib import import_module
 
-_owner = importlib.import_module("alphacore.artifacts.schemas")
+_owner = import_module("alphaapollo.records.artifacts.schemas")
 sys.modules[__name__] = _owner

@@ -15,15 +15,15 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
-from alphaapollo.common.execution.bio import load_state_model_binding
-from alphaapollo.common.execution.bio.state_model import validate_digest_pinned_image_reference
-from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE
-from alphaapollo.common.execution.tools.bio.state_runtime import (
+from alphaapollo.domains.bio.runtime import load_state_model_binding
+from alphaapollo.domains.bio.runtime.state_model import validate_digest_pinned_image_reference
+from alphaapollo.domains.bio.tools.state_runtime import (
     ResidentStateRuntime,
     StateExecutionSettings,
 )
-from alphaapollo.common.execution.tools.bio.vc import SandboxedVCPredictor
+from alphaapollo.domains.bio.tools.vc import SandboxedVCPredictor
+from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
+from alphaapollo.tool_execution.sandbox.base import VC_SANDBOX_PROFILE
 
 
 def fingerprint(store, prediction):

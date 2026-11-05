@@ -32,5 +32,5 @@ recorded separately. Search and final promotion use different `EvidenceBinding`
 objects, so search feedback cannot silently become protected promotion evidence.
 
 Task-specific recipes live with their examples. See
-`examples/circle_packing/configs/optimization_gepa.yaml`; the application package
+`examples/math/circle_packing/configs/optimization_gepa.yaml`; the application package
 contains no benchmark-specific configuration or scoring branch.
