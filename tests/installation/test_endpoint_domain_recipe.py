@@ -417,3 +417,45 @@ def test_live_runtime_binds_pid_generation_and_rejects_zombies(tmp_path, state, 
     else:
         with pytest.raises(AssertionError, match="service process changed"):
             recipe.check_live_runtime(admission(), tmp_path)
+
+
+def test_bio_prompt_declares_raw_json_contract_without_inventing_tool_values(tmp_path):
+    raw = recipe.chemistry_mapping(tmp_path, {"type": "fixture"}, {"type": "provided"})
+    role = raw["workflow"]["roles"][0]
+    assert role["tools"] == ["compound_profile"]
+    prompt = role["system_prompt"]
+    assert "one raw JSON object" in prompt
+    assert '"formula", "molecular_weight", and "unknown_status"' in prompt
+    assert "observed compound_profile result" in prompt
+    assert "Do not include Markdown, code fences, or prose" in prompt
+    assert "194.194" not in prompt and "C8H10N4O2" not in prompt
+
+
+@pytest.mark.parametrize("fenced", [False, True])
+def test_real_recipe_final_parser_keeps_strict_json_boundary(fenced):
+    import ast
+
+    # Execute the actual recipe's parse expression without starting its Linux workflow.
+    main = next(
+        node
+        for node in ast.parse(SCRIPT.read_text()).body
+        if isinstance(node, ast.FunctionDef) and node.name == "main"
+    )
+    assignments = [
+        node
+        for node in ast.walk(main)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "answer" for target in node.targets)
+    ]
+    assert len(assignments) == 1
+    expression = ast.Expression(assignments[0].value)
+    final = (
+        '{"formula":"C8H10N4O2","molecular_weight":194.194,"unknown_status":"missing_structure"}'
+    )
+    if fenced:
+        final = "```json\n" + final + "\n```"
+        with pytest.raises(json.JSONDecodeError):
+            eval(compile(expression, str(SCRIPT), "eval"), {"json": json, "final": final})
+    else:
+        value = eval(compile(expression, str(SCRIPT), "eval"), {"json": json, "final": final})
+        assert value == json.loads(final)
