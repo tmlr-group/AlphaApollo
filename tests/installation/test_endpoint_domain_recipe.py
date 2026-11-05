@@ -374,3 +374,23 @@ def test_discovery_worker_is_bounded_and_refuses_redirects(tmp_path, mode):
         finally:
             stop.set()
     assert calls == ["/v1/models"], "discovery followed a redirect or retried"
+
+
+def test_math_approval_exits_on_early_failure_without_a_proposal(tmp_path):
+    import time
+
+    from alphaapollo.task_service.control import TaskControl
+
+    control = TaskControl(tmp_path, time.monotonic() + 180)
+    errors = []
+    thread = threading.Thread(
+        target=recipe.approve_exact_program,
+        args=(control, tmp_path, "sha256:" + "a" * 64, errors),
+    )
+    thread.start()
+    # A failed model request must not leave the approval worker waiting until 180s.
+    control.cancel()
+    thread.join(1)
+    assert not thread.is_alive()
+    assert errors == []
+    assert list(control.operations.iterdir()) == []

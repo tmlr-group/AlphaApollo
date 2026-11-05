@@ -40,6 +40,41 @@ def walk(value):
             yield from walk(child)
 
 
+def approve_exact_program(control, task, image_id, errors):
+    """Wait only while this task is active; never keep cleanup alive for a proposal."""
+    from alphaapollo.task_service.control import action_digest, operation_views
+    from alphaapollo.task_service.storage import atomic_json
+
+    try:
+        while time.monotonic() < control.deadline:
+            if control.cancelled:
+                return
+            pending = [r for r in operation_views(task) if r["state"] == "pending"]
+            if pending:
+                assert len(pending) == 1
+                r = pending[0]
+                proposal = r["proposal"]
+                from alphaapollo.common.execution.sandbox.approved_python import LIMITS
+
+                allowed = (
+                    proposal.get("arguments") == {"code": MATH_CODE}
+                    and proposal.get("image_id") == image_id
+                    and proposal.get("scope") == LIMITS
+                    and r["id"] == action_digest(proposal)
+                )
+                atomic_json(
+                    control.operations / (r["id"] + ".decision.json"),
+                    {"id": r["id"], "decision": "allow" if allowed else "deny"},
+                )
+                assert allowed, "Generated source did not match authorized exact program"
+                return
+            control.wait(0.01)
+        raise TimeoutError("exact-program proposal absent")
+    except BaseException as exc:
+        errors.append(repr(exc))
+        control.cancel()
+
+
 def mapping(output, runtime, environment, tools):
     return {
         "version": 1,
@@ -125,6 +160,8 @@ def build_gate(report, output, alias, max_calls, save, port, *, request_seconds=
             sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
+        finally:
+            sock.close()
 
     class Gate(http.server.BaseHTTPRequestHandler):
         @classmethod
@@ -153,6 +190,7 @@ def build_gate(report, output, alias, max_calls, save, port, *, request_seconds=
             remaining = request_seconds
             if deadline is not None:
                 remaining = min(remaining, deadline - time.monotonic())
+            self.absolute_deadline = time.monotonic() + max(0, remaining)
             self.connection.settimeout(max(0.001, remaining))
             self.timer = threading.Timer(max(0, remaining), self.expire)
             self.timer.start()
@@ -215,9 +253,14 @@ def build_gate(report, output, alias, max_calls, save, port, *, request_seconds=
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=request_seconds)
             upstream = None
             try:
-                connection.connect()
-                upstream = connection.sock
+                remaining = self.absolute_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("owned proxy deadline expired before connect")
+                upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 self.register(upstream)
+                upstream.settimeout(remaining)
+                upstream.connect(("127.0.0.1", port))
+                connection.sock = upstream
                 connection.request("POST", self.path, body, {"Content-Type": "application/json"})
                 response = connection.getresponse()
                 content = response.read(4 * 1024 * 1024 + 1)
@@ -233,6 +276,7 @@ def build_gate(report, output, alias, max_calls, save, port, *, request_seconds=
                     with lock:
                         active.discard(upstream)
                         self.owned_sockets.discard(upstream)
+                    upstream.close()
                 connection.close()
 
     return Gate
@@ -522,8 +566,7 @@ def main():
                 )
         else:
             from alphaapollo.domains.math import solve_math
-            from alphaapollo.task_service.control import TaskControl, action_digest, operation_views
-            from alphaapollo.task_service.storage import atomic_json
+            from alphaapollo.task_service.control import TaskControl, operation_views
 
             fixture = output / "workspace"
             fixture.mkdir()
@@ -560,37 +603,9 @@ def main():
             )
             errors = decision_errors
 
-            def approve():
-                try:
-                    while time.monotonic() < control.deadline:
-                        pending = [r for r in operation_views(task) if r["state"] == "pending"]
-                        if pending:
-                            assert len(pending) == 1
-                            r = pending[0]
-                            proposal = r["proposal"]
-                            from alphaapollo.common.execution.sandbox.approved_python import LIMITS
-
-                            allowed = (
-                                proposal.get("arguments") == {"code": MATH_CODE}
-                                and proposal.get("image_id") == image_id
-                                and proposal.get("scope") == LIMITS
-                                and r["id"] == action_digest(proposal)
-                            )
-                            atomic_json(
-                                control.operations / (r["id"] + ".decision.json"),
-                                {"id": r["id"], "decision": "allow" if allowed else "deny"},
-                            )
-                            assert allowed, (
-                                "Generated source did not match authorized exact program"
-                            )
-                            return
-                        time.sleep(0.01)
-                    raise TimeoutError("exact-program proposal absent")
-                except BaseException as exc:
-                    errors.append(repr(exc))
-                    control.cancel()
-
-            decision_thread = threading.Thread(target=approve)
+            decision_thread = threading.Thread(
+                target=approve_exact_program, args=(control, task, image_id, errors)
+            )
             decision_thread.start()
 
             def invoke(cfg):
