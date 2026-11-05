@@ -168,7 +168,17 @@ def test_streaming_trickle_cannot_extend_absolute_deadline(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "field,value", [("max_tokens", 1025), ("stream", False), ("model", "other")]
+    "field,value",
+    [
+        ("max_tokens", 1025),
+        ("stream", False),
+        ("model", "other"),
+        ("max_completion_tokens", 1024),
+        ("max_output_tokens", 1024),
+        ("max_new_tokens", 1024),
+        ("n", 2),
+        ("n", True),
+    ],
 )
 def test_software_streaming_request_refuses_budget_or_identity_changes(field, value):
     request = payload()
@@ -528,3 +538,38 @@ def test_software_acceptance_requires_real_matched_tool_results(tmp_path):
     path.write_text(json.dumps({"type": "message_end", "text": "APOLLO652_REAL_PERMISSION_DENIAL"}))
     with pytest.raises(AssertionError):
         software.confirm_tool_proofs(tmp_path)
+
+
+def test_streaming_eof_without_terminal_frame_is_not_success(tmp_path):
+    class Upstream(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b'data: {"partial":true}\n\n')
+
+    report = {"requests": []}
+    with serve(Upstream) as upstream:
+        gate = common.build_gate(
+            report,
+            tmp_path,
+            "qwen",
+            12,
+            lambda: None,
+            upstream.server_port,
+            streaming=True,
+            max_tokens=1024,
+        )
+        with serve(gate) as proxy:
+            client = http.client.HTTPConnection("127.0.0.1", proxy.server_port, timeout=3)
+            try:
+                client.request("POST", "/v1/chat/completions", json.dumps(payload()))
+                assert b"partial" in client.getresponse().read()
+            finally:
+                client.close()
+    assert report.get("gate_errors")
+    assert not report.get("responses")

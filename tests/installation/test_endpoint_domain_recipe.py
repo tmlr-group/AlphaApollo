@@ -24,22 +24,27 @@ spec.loader.exec_module(recipe)
 def admission():
     return {
         "status": "passed",
-        "model_id": "Qwen/Qwen3.8-27B-FP8",
-        "model_revision": "017b9c7af6b5689d5dd426a76e0bc077eb5ca20a",
-        "base_url": "http://127.0.0.1:19641/v1",
-        "model_alias": "admitted-qwen",
+        "schema": "alpha.original-fp8-runtime.v1",
+        "service_live": True,
+        "model": "alpha-qwen-original-fp8",
+        "revision": "017b9c7af6b5689d5dd426a76e0bc077eb5ca20a",
+        "api_base": "http://127.0.0.1:19641/v1",
         "tensor_parallel_size": 2,
-        "context_length": 8192,
-        "max_concurrency": 1,
+        "context_window": 8192,
+        "weight_quantization": "fp8",
+        "activation_dtype": "bfloat16",
+        "execution_path": "marlin-w8a16",
         "non_thinking": True,
         "gpu_uuids": [
             "GPU-3d4dff07-03fb-36e1-d48f-8bcaa7c065f2",
             "GPU-463cf004-ec82-bec3-f2ba-6ebc95c76ea3",
         ],
-        "runtime_manifest_sha256": "1" * 64,
-        "model_manifest_sha256": "2" * 64,
-        "template_sha256": "3" * 64,
-        "fp8_a100_execution_path": "test-only declared admission, not GPU evidence",
+        "inference_lock_sha256": "1" * 64,
+        "snapshot_inventory_sha256": "2" * 64,
+        "runtime_versions": {"distributions": {"vllm": "0.19.1"}},
+        "probes": {"fixture": True},
+        "server_pid": 123,
+        "server_start_ticks": 456,
     }
 
 
@@ -47,16 +52,21 @@ def admission():
     ("key", "value"),
     [
         ("status", "pending"),
-        ("base_url", "http://remote.example/v1"),
-        ("model_revision", "main"),
-        ("model_id", "Qwen/Qwen3.8-27B"),
+        ("api_base", "http://remote.example/v1"),
+        ("revision", "main"),
+        ("model", "Qwen/Qwen3.8-27B"),
         ("gpu_uuids", ["unapproved-gpu"]),
         ("tensor_parallel_size", 1),
-        ("context_length", 32768),
-        ("max_concurrency", 2),
+        ("context_window", 32768),
+        ("service_live", False),
+        ("schema", "unknown"),
+        ("weight_quantization", "bf16"),
+        ("runtime_versions", {"vllm": "0.19.1"}),
+        ("server_pid", True),
+        ("probes", {}),
         ("non_thinking", False),
-        ("runtime_manifest_sha256", "unknown"),
-        ("fp8_a100_execution_path", ""),
+        ("inference_lock_sha256", "unknown"),
+        ("execution_path", ""),
     ],
 )
 def test_endpoint_recipe_refuses_unadmitted_profiles(tmp_path, key, value):
@@ -166,9 +176,9 @@ def test_endpoint_recipe_requires_explicit_admitted_alternate_port(tmp_path):
     path = tmp_path / "alternate.json"
     payload = admission()
     endpoint = "http://127.0.0.1:19642/v1"
-    payload["base_url"] = endpoint
+    payload["api_base"] = endpoint
     path.write_text(json.dumps(payload))
-    with pytest.raises(AssertionError, match="unadmitted base_url"):
+    with pytest.raises(AssertionError, match="unadmitted api_base"):
         recipe.validate_admission(path, recipe.digest(path))
     assert recipe.validate_admission(path, recipe.digest(path), endpoint) == payload
     with pytest.raises(AssertionError):
@@ -394,3 +404,16 @@ def test_math_approval_exits_on_early_failure_without_a_proposal(tmp_path):
     assert not thread.is_alive()
     assert errors == []
     assert list(control.operations.iterdir()) == []
+
+
+@pytest.mark.parametrize("state,ticks", [("S", 456), ("Z", 456), ("S", 789)])
+def test_live_runtime_binds_pid_generation_and_rejects_zombies(tmp_path, state, ticks):
+    process = tmp_path / "123"
+    process.mkdir()
+    fields = [state] + ["0"] * 18 + [str(ticks)]
+    (process / "stat").write_text("123 (fixture process) " + " ".join(fields))
+    if state == "S" and ticks == 456:
+        recipe.check_live_runtime(admission(), tmp_path)
+    else:
+        with pytest.raises(AssertionError, match="service process changed"):
+            recipe.check_live_runtime(admission(), tmp_path)

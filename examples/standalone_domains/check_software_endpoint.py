@@ -126,6 +126,8 @@ def main():
         choices=("http://127.0.0.1:19641/v1", "http://127.0.0.1:19642/v1"),
     )
     args = parser.parse_args()
+    if sys.flags.optimize or not sys.flags.isolated:
+        raise RuntimeError("Run this acceptance recipe with python -I and assertions enabled")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     report = {
@@ -160,7 +162,8 @@ def main():
         runner = load("isolated_pi_runner", HERE / "isolated_pi_runner.py")
         admission = common.validate_admission(args.admission, args.admission_sha256, args.endpoint)
         report["admission"] = admission
-        alias = admission["model_alias"]
+        common.check_live_runtime(admission)
+        alias = admission["model"]
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", args.pi_image)
         cp = subprocess.run(
             ["podman", "image", "inspect", args.pi_image],
@@ -328,6 +331,13 @@ def main():
             if before is not None:
                 report["installed_after"] = verify_installed(args, output, "installed-after")
                 assert report["installed_after"] == before
+            if "admission" in report:
+                assert (
+                    common.validate_admission(args.admission, args.admission_sha256, args.endpoint)
+                    == report["admission"]
+                )
+                common.check_live_runtime(report["admission"])
+                report["live_runtime_identity_unchanged"] = True
             assert not report.get("gate_errors"), report.get("gate_errors")
         except BaseException as exc:
             report.update(status="failed", cleanup_error=repr(exc))

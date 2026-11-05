@@ -114,13 +114,17 @@ def validate_admission(path, expected_digest, endpoint="http://127.0.0.1:19641/v
     assert digest(path) == expected_digest, "admission receipt digest mismatch"
     admission = json.loads(path.read_text())
     required = {
+        "schema": "alpha.original-fp8-runtime.v1",
         "status": "passed",
-        "model_id": "Qwen/Qwen3.8-27B-FP8",
-        "model_revision": "017b9c7af6b5689d5dd426a76e0bc077eb5ca20a",
-        "base_url": endpoint,
+        "service_live": True,
+        "model": "alpha-qwen-original-fp8",
+        "revision": "017b9c7af6b5689d5dd426a76e0bc077eb5ca20a",
+        "api_base": endpoint,
         "tensor_parallel_size": 2,
-        "context_length": 8192,
-        "max_concurrency": 1,
+        "context_window": 8192,
+        "weight_quantization": "fp8",
+        "activation_dtype": "bfloat16",
+        "execution_path": "marlin-w8a16",
         "non_thinking": True,
         "gpu_uuids": [
             "GPU-3d4dff07-03fb-36e1-d48f-8bcaa7c065f2",
@@ -129,11 +133,20 @@ def validate_admission(path, expected_digest, endpoint="http://127.0.0.1:19641/v
     }
     for key, value in required.items():
         assert admission.get(key) == value, f"unadmitted {key}"
-    assert isinstance(admission.get("model_alias"), str) and admission["model_alias"].strip()
-    for key in ("runtime_manifest_sha256", "model_manifest_sha256", "template_sha256"):
+    for key in ("inference_lock_sha256", "snapshot_inventory_sha256"):
         assert re.fullmatch(r"[0-9a-f]{64}", admission.get(key, "")), f"missing {key}"
-    assert admission.get("fp8_a100_execution_path"), "A100 FP8 path was not admitted"
+    assert admission.get("runtime_versions", {}).get("distributions", {}).get("vllm") == "0.19.1"
+    assert admission.get("probes"), "actual protocol probe evidence is required"
+    for key in ("server_pid", "server_start_ticks"):
+        assert type(admission.get(key)) is int and admission[key] > 0, f"missing {key}"
     return admission
+
+
+def check_live_runtime(admission, proc_root=Path("/proc")):
+    """Bind a live receipt to the same process before and after the owned attempt."""
+    pid, expected = admission["server_pid"], admission["server_start_ticks"]
+    fields = (proc_root / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
+    assert fields[0] != "Z" and int(fields[19]) == expected, "admitted service process changed"
 
 
 def validate_request(request, alias, *, streaming=False, max_tokens=256):
@@ -142,6 +155,10 @@ def validate_request(request, alias, *, streaming=False, max_tokens=256):
     assert request.get("temperature") == 0 and request.get("top_p") == 1
     assert request.get("seed") == 0
     assert type(request.get("max_tokens")) is int and 0 < request["max_tokens"] <= max_tokens
+    assert not any(
+        key in request for key in ("max_completion_tokens", "max_output_tokens", "max_new_tokens")
+    )
+    assert type(request.get("n", 1)) is int and request.get("n", 1) == 1
     assert request.get("chat_template_kwargs", {"enable_thinking": False}) == {
         "enable_thinking": False
     }
@@ -285,18 +302,31 @@ def build_gate(
                     self.send_header("Connection", "close")
                     self.end_headers()
                     total = 0
+                    tail = b""
                     with (output / f"response-{index}.sse").open("wb") as evidence:
                         while True:
                             chunk = response.read1(16384)
                             if not chunk:
                                 break
                             total += len(chunk)
+                            tail = (tail + chunk)[-256:]
                             if total > 4 * 1024 * 1024:
                                 raise ValueError("stream exceeds four MiB")
                             evidence.write(chunk)
                             evidence.flush()
                             self.wfile.write(chunk)
                             self.wfile.flush()
+                    if not tail.rstrip().endswith(b"data: [DONE]"):
+                        raise ValueError("stream ended without its terminal SSE frame")
+                    report.setdefault("responses", []).append(
+                        {
+                            "index": index,
+                            "bytes": total,
+                            "sha256": digest(output / f"response-{index}.sse"),
+                            "terminal": True,
+                        }
+                    )
+                    save()
                 else:
                     content = response.read(4 * 1024 * 1024 + 1)
                     assert len(content) <= 4 * 1024 * 1024
@@ -371,6 +401,8 @@ def main():
     p.add_argument("--python-image")
     p.add_argument("--scene", type=Path)
     args = p.parse_args()
+    if sys.flags.optimize or not sys.flags.isolated:
+        raise RuntimeError("Run this acceptance recipe with python -I and assertions enabled")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     report = {
@@ -462,7 +494,8 @@ def main():
 
         assert sys.platform == "linux", "server profile requires Linux"
         admission = validate_admission(args.admission, args.admission_sha256, args.endpoint)
-        alias = admission["model_alias"]
+        check_live_runtime(admission)
+        alias = admission["model"]
         port = int(args.endpoint.split(":")[2].split("/")[0])
         image_id = args.python_image
         if args.profile == "math":
@@ -782,8 +815,17 @@ def main():
         if before is not None:
 
             def verify_after():
+                assert digest(args.manifest) == args.manifest_sha256
+                assert digest(args.core_tool) == args.core_tool_sha256
                 report["installed_after"] = installed("installed-after")
                 assert report["installed_after"] == before
+                if "admission" in report:
+                    assert (
+                        validate_admission(args.admission, args.admission_sha256, args.endpoint)
+                        == report["admission"]
+                    )
+                    check_live_runtime(report["admission"])
+                    report["live_runtime_identity_unchanged"] = True
 
             clean("installed identity", verify_after)
         if cleanup_errors:
