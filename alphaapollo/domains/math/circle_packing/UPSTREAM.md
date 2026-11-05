@@ -4,12 +4,12 @@ This task was checked on 2026-08-18 against
 `algorithmicsuperintelligence/openevolve` commit
 `411fb59c886c18704caaffb611e17cf9e7d824d2` (the current `main` at the time):
 
-- `examples/math/circle_packing/README.md`
-- `examples/math/circle_packing/initial_program.py`
-- `examples/math/circle_packing/evaluator.py`
-- `examples/math/circle_packing/config_phase_1.yaml`
-- `examples/math/circle_packing/config_phase_2.yaml`
-- `examples/math/circle_packing/requirements.txt`
+- `examples/circle_packing/README.md`
+- `examples/circle_packing/initial_program.py`
+- `examples/circle_packing/evaluator.py`
+- `examples/circle_packing/config_phase_1.yaml`
+- `examples/circle_packing/config_phase_2.yaml`
+- `examples/circle_packing/requirements.txt`
 
 OpenEvolve is licensed under Apache-2.0. AlphaApollo preserves the benchmark's
 26 variable-radius circles, unit-square and non-overlap constraints, `1e-6`
