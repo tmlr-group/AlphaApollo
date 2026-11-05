@@ -187,3 +187,27 @@ def test_large_results_require_an_explicit_larger_binding_limit(tmp_path):
         assert backend.released
         if expected:
             assert json.loads(response.stdout)["result"]["value"] == value
+
+
+def test_opt_in_podman_network_mode_preserves_historical_policy_identity(tmp_path):
+    from dataclasses import asdict, field, make_dataclass
+
+    # Exercise the appended Core field with both old and updated installed Core.
+    profile_type = make_dataclass(
+        "ExtendedProfile",
+        [("podman_network_mode", str | None, field(default=None))],
+        bases=(type(BIO_TOOL_SANDBOX_PROFILE),),
+        frozen=True,
+    )
+    fields = asdict(BIO_TOOL_SANDBOX_PROFILE)
+    fields.pop("podman_network_mode", None)
+    sandbox, *_ = _sandbox(tmp_path)
+    historical = "13ab197cb870fa2e8b3355946fe7c583662952f6bbae5ecc909063d8415fc852"
+    assert sandbox._policy_digest(BIO_TOOL_SANDBOX_PROFILE) == historical
+    assert sandbox._policy_digest(profile_type(**fields)) == historical
+    fields["network"] = True
+    default_network = profile_type(**fields)
+    explicit_network = profile_type(
+        **fields, podman_network_mode="slirp4netns:allow_host_loopback=true"
+    )
+    assert sandbox._policy_digest(default_network) != sandbox._policy_digest(explicit_network)

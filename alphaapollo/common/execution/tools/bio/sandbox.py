@@ -258,8 +258,13 @@ class BioToolSandbox:
 
     def _policy_digest(self, profile: SandboxProfile) -> str:
         binding = self._binding
+        serialized_profile = asdict(profile)
+        # Adding an opt-in Core transport must not invalidate historical receipts.
+        # An explicit mode remains authority-bearing and participates in identity.
+        if serialized_profile.get("podman_network_mode") is None:
+            serialized_profile.pop("podman_network_mode", None)
         payload = {
-            "profile": asdict(profile),
+            "profile": serialized_profile,
             "image": binding.image,
             "entrypoint": binding.entrypoint,
             "inputs": [asdict(spec) for spec in binding.inputs.values()],

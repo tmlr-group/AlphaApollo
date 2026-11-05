@@ -109,15 +109,18 @@ bounds; they are not Linux/model/GPU acceptance.
 The caller must first admit the exact Qwen FP8 checkpoint and runtime on the
 selected server. A host/model admission JSON must contain:
 
-- `status: "passed"`, `model_id: "Qwen/Qwen3.8-27B-FP8"`, revision
-  `017b9c7af6b5689d5dd426a76e0bc077eb5ca20a` and the actual `model_alias`;
-- `base_url: "http://127.0.0.1:19641/v1"`, `tensor_parallel_size: 2`,
-  `context_length: 8192`, `max_concurrency: 1`, `non_thinking: true`;
+- `schema: "alpha.original-fp8-runtime.v1"`, `status: "passed"`, `service_live: true`,
+  `model: "alpha-qwen-original-fp8"`, and `revision: "017b9c7af6b5689d5dd426a76e0bc077eb5ca20a"`;
+- `api_base` matching the explicitly selected loopback endpoint, `tensor_parallel_size: 2`,
+  `context_window: 8192`, `non_thinking: true`, `weight_quantization: "fp8"`,
+  `activation_dtype: "bfloat16"`, and observed `execution_path: "marlin-w8a16"`;
 - ordered `gpu_uuids`: `GPU-3d4dff07-03fb-36e1-d48f-8bcaa7c065f2` and
   `GPU-463cf004-ec82-bec3-f2ba-6ebc95c76ea3`;
-- full SHA-256 values for `runtime_manifest_sha256`, `model_manifest_sha256`,
-  and `template_sha256`, referring to retained independently checked evidence;
-- `fp8_a100_execution_path`, identifying the actual tested FP8 execution path.
+- full SHA-256 values for `inference_lock_sha256` and `snapshot_inventory_sha256`;
+- actual `probes`, nested `runtime_versions.distributions.vllm: "0.19.1"`, and
+  positive integer `server_pid` / `server_start_ticks`. The process generation and
+  receipt hash are checked before and after each attempt. A completed admission
+  whose service has stopped is not a live execution receipt.
 
 This JSON records a completed admission; writing the fields is not admission.
 The model's `qwen3_5` architecture label matches its official config and is not
@@ -176,3 +179,10 @@ deadline. Cancellation interrupts only that proxy's accepted/upstream sockets
 before server shutdown, so an idle header or trickled response cannot keep the
 owned listener alive indefinitely. These limits include the HTTP operation,
 not merely inactivity between bytes.
+
+For the Linux Qwen software row, use `check_software_endpoint.py` with the small
+read-only Pi overlay in `software_image/`. It preserves the public
+`repair_workspace`/PiSession path and runs Pi only inside a Core Podman sandbox.
+See [software server preparation](../../docs/refactor/652/software-server-preparation.md)
+for exact inputs, offline image construction, budgets, command and remaining real
+Linux acceptance. The math/bio/robotics endpoint helper cannot qualify this row.
