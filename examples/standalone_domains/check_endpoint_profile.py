@@ -106,6 +106,19 @@ def mapping(output, runtime, environment, tools):
     }
 
 
+def chemistry_mapping(output, runtime, environment):
+    """State the existing raw-JSON acceptance contract before model generation."""
+    raw = mapping(output, runtime, environment, ["compound_profile"])
+    raw["workflow"]["roles"][0]["system_prompt"] = (
+        "Use the supplied tool evidence. Never invent a tool result. "
+        "Your final answer must be one raw JSON object with exactly the keys "
+        '"formula", "molecular_weight", and "unknown_status". '
+        "Copy their values from the observed compound_profile result. "
+        "Do not include Markdown, code fences, or prose before or after the object."
+    )
+    return raw
+
+
 def validate_admission(path, expected_digest, endpoint="http://127.0.0.1:19641/v1"):
     """Consume a separately approved host/model receipt, not inferred compatibility."""
     import re
@@ -559,14 +572,13 @@ def main():
                     CompoundRecord("unknown", None),
                 ],
             )
-            raw = mapping(
+            raw = chemistry_mapping(
                 output,
                 runtime,
                 {
                     "type": "provided",
                     "options": {"identity": chemistry_identity(catalog, max_tool_calls=4)},
                 },
-                ["compound_profile"],
             )
             instruction = (
                 'Use compound_profile once with candidate_ids ["caffeine'
