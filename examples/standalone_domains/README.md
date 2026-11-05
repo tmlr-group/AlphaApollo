@@ -97,3 +97,82 @@ cleanup/provenance report. Earlier versioned attempts remain documented in
 does not relabel those receipts. Final combined acceptance requires running this
 archived recipe against the final candidate. No general model-quality or research
 benchmark result is inferred.
+
+## Linux Qwen endpoint profiles
+
+`check_endpoint_profile.py` is a separate server recipe for Math, Bio and ordinary
+MuJoCo. It keeps the frozen tasks and success predicates above, uses independently
+installed Apollo/Core wheels, and never starts, stops or substitutes the external
+model server. Its deterministic HTTP and admission tests establish the recipe's
+bounds; they are not Linux/model/GPU acceptance.
+
+The caller must first admit the exact Qwen FP8 checkpoint and runtime on the
+selected server. A host/model admission JSON must contain:
+
+- `status: "passed"`, `model_id: "Qwen/Qwen3.8-27B-FP8"`, revision
+  `017b9c7af6b5689d5dd426a76e0bc077eb5ca20a` and the actual `model_alias`;
+- `base_url: "http://127.0.0.1:19641/v1"`, `tensor_parallel_size: 2`,
+  `context_length: 8192`, `max_concurrency: 1`, `non_thinking: true`;
+- ordered `gpu_uuids`: `GPU-3d4dff07-03fb-36e1-d48f-8bcaa7c065f2` and
+  `GPU-463cf004-ec82-bec3-f2ba-6ebc95c76ea3`;
+- full SHA-256 values for `runtime_manifest_sha256`, `model_manifest_sha256`,
+  and `template_sha256`, referring to retained independently checked evidence;
+- `fp8_a100_execution_path`, identifying the actual tested FP8 execution path.
+
+This JSON records a completed admission; writing the fields is not admission.
+The model's `qwen3_5` architecture label matches its official config and is not
+itself evidence of a wrong checkpoint. A100 FP8 compatibility still requires
+actual runtime proof. The receipt and its digest must come from the campaign
+coordinator. The recipe does not grant a GPU reservation or bypass the two-sample
+idle check required immediately before launching GPU work.
+
+```bash
+"$APOLLO_PYTHON" -I check_endpoint_profile.py bio \
+  --manifest "$BUNDLE/manifest.json" --wheelhouse "$BUNDLE/wheels" \
+  --core-tool "$BUNDLE/package_combination.py" \
+  --manifest-sha256 "$MANIFEST_SHA256" --core-tool-sha256 "$TOOL_SHA256" \
+  --admission "$MODEL_ADMISSION" --admission-sha256 "$ADMISSION_SHA256" \
+  --output "$NEW_BIO_OUTPUT"
+```
+
+For Math select `math` and add `--python-image sha256:<admitted-linux-image-id>`;
+the image must already exist locally, and its exact ID is bound to the one
+approved Python operation. For Robotics select `robotics` and add `--scene` with
+the unchanged slider XML whose SHA-256 is
+`39ddc5dd8e5bd15bdc76856735c26b60f3ad83893d164aa015903f95a81a804d`.
+Use a new output directory for each single attempt. Keep the previous bundle and
+failed outputs unchanged. Ordinary third-party versions remain those of the
+separately approved isolated environment; the recipe installs nothing.
+
+Each workflow has a 180-second budget and 30-second request timeout, no transport
+retries, one concurrent request and 256 output tokens/request. Math and Bio allow
+three model requests; Robotics allows four. Actual tool limits are respectively
+one, four and three; Math's sandbox operation retains its 10-second limit.
+The owned loopback recording proxy refuses excess requests before forwarding,
+forces the admitted non-thinking template option, and retains requests/responses,
+canonical trajectories, result oracles and before/after wheel identities. It
+closes only its own proxy; the coordinator remains responsible for endpoint
+lifetime and GPU cleanup. Bio independently calculates expected descriptors with
+RDKit. No aggregate success hides a missing domain.
+
+`--endpoint http://127.0.0.1:19642/v1` is available only for an explicitly selected
+alternate profile whose admission receipt declares that exact endpoint. There is
+no automatic free-port search, restart or takeover of an occupied model endpoint.
+The separate task-owned recording proxy uses an ephemeral loopback port.
+
+The software row remains separately pending: the old Mac runner invokes Codex;
+these three profiles do not qualify a Qwen software agent. Apollo's existing Pi
+session can select a Qwen provider, but a server software recipe must also admit
+an actual isolated Pi process, immutable five-check fixture and sibling-write
+denial, plus 12-request/32-tool/1024-token/600-second limits. Host Pi alone is not
+filesystem isolation. Do not relabel the Mac Codex result or these three rows as
+completion of all four Linux domains.
+
+HTTP discovery runs in an owned, reaped subprocess with a ten-second absolute
+deadline, direct loopback transport, no proxy/redirect following and a one-MiB
+response limit. Each recording-proxy connection has an absolute thirty-second
+lifetime starting before header parsing, clipped to the same 180-second workflow
+deadline. Cancellation interrupts only that proxy's accepted/upstream sockets
+before server shutdown, so an idle header or trickled response cannot keep the
+owned listener alive indefinitely. These limits include the HTTP operation,
+not merely inactivity between bytes.
