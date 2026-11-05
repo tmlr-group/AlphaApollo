@@ -371,23 +371,15 @@ def test_streaming_runner_bounds_drain_on_background_writer(monkeypatch) -> None
 
 
 def test_streaming_podman_exec_drain_is_bounded_on_background_writer(monkeypatch) -> None:
-    """The exec drain loop stops on a wall-clock budget even if a writer never stops.
-
-    ``_streaming_podman_exec`` drains remote output after the command exits. A
-    background sandbox process keeps the remote files growing, so ``poll_once()``
-    never returns False; the drain must be bounded (review BLOCKING B1) or the
-    episode hangs forever. This test fakes the reader so every poll makes progress.
-    """
+    """Post-exit background writes cannot extend the frozen output capture."""
     monkeypatch.setattr(podman_runner, "_OUTPUT_DRAIN_TIMEOUT", 0.2)
+    content = bytearray(b"bg-line\n")
 
     class FakeProcess:
-        """Doubles both the exec client and the bounded output readers.
+        """Append after each read while honoring the requested finite prefix."""
 
-        Both are ``Popen`` objects now that the readers are spawned into their own
-        session rather than run through ``subprocess.run``; the reader half is the
-        context-manager plus ``communicate`` protocol. Every chunk read reports
-        progress, which is what keeps the drain loop from ever finishing on its own.
-        """
+        def __init__(self, argv: list[str], **kwargs: object) -> None:
+            self.argv = argv
 
         def __enter__(self) -> FakeProcess:
             return self
@@ -396,7 +388,12 @@ def test_streaming_podman_exec_drain_is_bounded_on_background_writer(monkeypatch
             return None
 
         def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
-            return b"bg-line\n", b""
+            if "alphaapollo-output-sizes" in self.argv:
+                return f"{len(content)} 0\n".encode(), b""
+            start, count = map(int, self.argv[-2:])
+            data = bytes(content[start - 1 : start - 1 + count])
+            content.extend(b"bg-line\n")
+            return data, b""
 
         def poll(self) -> int:
             return 0
@@ -404,7 +401,7 @@ def test_streaming_podman_exec_drain_is_bounded_on_background_writer(monkeypatch
         def wait(self, timeout: float | None = None) -> int:
             return 0
 
-    monkeypatch.setattr(podman_runner.subprocess, "Popen", lambda *a, **k: FakeProcess())
+    monkeypatch.setattr(podman_runner.subprocess, "Popen", FakeProcess)
     monkeypatch.setattr(podman_runner, "default_runner", lambda *a, **k: None)
 
     started = time.monotonic()
@@ -420,6 +417,12 @@ def test_streaming_podman_exec_drain_is_bounded_on_background_writer(monkeypatch
     assert result.timed_out is False
     assert result.cancelled is False
     assert result.exit_code == 0
+    assert result.stdout == "bg-line\n"
+    assert content == b"bg-line\nbg-line\n"
+    assert result.stdout_capture_path is not None
+    result.stdout_capture_path.unlink()
+    assert result.stderr_capture_path is not None
+    result.stderr_capture_path.unlink()
 
 
 # --- remove_container --------------------------------------------------------
