@@ -30,6 +30,7 @@ from alphaapollo.reasoning.verification import (
     Verifier,
 )
 from alphaapollo.reasoning.verification.base import _validate_result_batch
+from alphaapollo.records.values import _thaw_json
 from alphaapollo.records.workflow import (
     StepResult,
     WorkflowInput,
@@ -37,7 +38,6 @@ from alphaapollo.records.workflow import (
     WorkflowResumeStep,
     WorkflowStepOutput,
 )
-from alphaapollo.workflows.config import _thaw_json
 from alphaapollo.workflows.graph import (
     condition_matches as _graph_condition_matches,
 )

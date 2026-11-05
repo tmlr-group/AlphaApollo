@@ -179,7 +179,7 @@ submitted.
 
 The knot task uses the optional math-regina extra and the same native Workflow
 entry point. The model receives only the public Monster instance and two
-model-callable tools: regina_inspect and regina_propose_or_apply. The Common
+model-callable tools: regina_inspect and regina_propose_or_apply. The Apollo Math
 adapter bounds and serializes those calls in a child process; the trusted knot
 Verifier owns certificate replay, crossing-count retention, and feedback.
 The published trace is one public demo case, not a held-out training/evaluation

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import alphaapollo.reasoning.verification.agent as verification_agent
-from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
+from alphaapollo.reasoning.agents import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
     AgentVerifierConfig,

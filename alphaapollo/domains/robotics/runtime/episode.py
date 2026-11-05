@@ -12,20 +12,20 @@ from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, ClassVar, Literal
 
-from alphaapollo.domains.robotics.runtime.evidence import action_with_scope, occurrence
-from alphaapollo.domains.robotics.runtime.orientation import (
+from alphacore.artifacts.schemas import require_json_value
+from alphacore.environments.robotics.orientation import (
     PlannerImageTransform,
     planner_image_transform,
     transform_stored_visible_pixel,
 )
-from alphaapollo.domains.robotics.runtime.protocol import (
+from alphacore.environments.robotics.protocol import (
     ROBOT_EPISODE_CAPABILITY,
     RobotBackend,
     RobotGeometryBackend,
     implements_robot_backend,
     read_robot_action_capabilities,
 )
-from alphaapollo.domains.robotics.runtime.schemas import (
+from alphacore.environments.robotics.schemas import (
     EpisodeResetContext,
     PublicRobotObservation,
     PublicRobotResetResult,
@@ -38,7 +38,8 @@ from alphaapollo.domains.robotics.runtime.schemas import (
     public_camera_name_map,
     to_public_robot_observation,
 )
-from alphaapollo.records.artifacts.schemas import require_json_value
+
+from alphaapollo.domains.robotics.runtime.evidence import action_with_scope, occurrence
 
 _MISSING = object()
 

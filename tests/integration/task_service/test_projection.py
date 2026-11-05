@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from alphaapollo.workbench.projection import project_run
-from alphaapollo.workbench.storage import MAX_FILE_BYTES, read_bytes
+from alphaapollo.task_service.display_data import project_run
+from alphaapollo.task_service.storage import MAX_FILE_BYTES, read_bytes
 
 
 def test_canonical_projection_excludes_private_fields_and_preserves_unknown_usage(evidence):

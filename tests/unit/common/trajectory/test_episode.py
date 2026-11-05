@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.common.trajectory import EpisodeRecorder, EpisodeResult, EpisodeTurn
+from alphaapollo.records.trajectory import EpisodeRecorder, EpisodeResult, EpisodeTurn
 from alphaapollo.tool_execution.environments import EnvironmentTransition
 
 

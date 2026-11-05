@@ -10,13 +10,13 @@ import tempfile
 from pathlib import Path
 
 import pytest
-
-from alphaapollo.data_preprocess.math.horizon_math.problem import (
+from alphadiana.data_preprocess.math.horizon_math.problem import (
     UPSTREAM_REVISION,
     HorizonMathDataError,
     load_tasks,
 )
-from alphaapollo.data_preprocess.math.task import MathTask
+from alphadiana.data_preprocess.math.task import MathTask
+
 from alphaapollo.domains.math.verification.horizon_math import (
     HorizonMathEvaluationError,
     HorizonMathVerifier,

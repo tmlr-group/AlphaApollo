@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from alphaapollo.workbench.api import (
+from alphaapollo.task_service.api import (
     WORKBENCH_API_VERSION,
     RequestError,
     mutate_resource,

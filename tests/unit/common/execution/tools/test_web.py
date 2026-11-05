@@ -10,15 +10,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+import alphacore.execution.tools.web._http as _http
 import pytest
 
-from alphaapollo.common.trajectory import TrajectoryQuery, TrajectoryStore
-from alphaapollo.common.trajectory.recorder import (
+from alphaapollo.records.trajectory import TrajectoryQuery, TrajectoryStore
+from alphaapollo.records.trajectory.recorder import (
     EnvironmentCaptureKind,
     EnvironmentTrajectoryReader,
     TrajectoryEnvironmentEventSink,
 )
-from alphaapollo.common.trajectory.schemas import TrajectoryEventType
+from alphaapollo.records.trajectory.schemas import TrajectoryEventType
 from alphaapollo.tool_execution.environments.default import (
     DefaultEnvironment,
     ExecutorToolBridge,
@@ -26,17 +27,21 @@ from alphaapollo.tool_execution.environments.default import (
 )
 from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolError, ToolRequest
 from alphaapollo.tool_execution.tools.registry import ToolCatalog
-from alphaapollo.tool_execution.tools.web import (
-    WEB_TOOL_SPECS,
-    WebToolExecutor,
-    _http,
-    web_environment,
-)
+from alphaapollo.tool_execution.tools.web import WEB_TOOL_SPECS, WebToolExecutor, web_environment
 from alphaapollo.tool_execution.tools.web.web_search import search_results
 from alphaapollo.tool_execution.workspace import ArtifactStore
 
 CONTEXT = ExecutionContext(session_id="web-test", timeout_s=2)
 SOURCE_MARKER = "UNTRUSTED_WEB_FIXTURE_CONTENT"
+
+
+def test_network_worker_runs_from_installed_core_and_rejects_unsafe_url(tmp_path):
+    executor = WebToolExecutor(artifact_dir=tmp_path)
+    # Exercise the real isolated child without making a network request.
+    try:
+        assert executor._request({"url": "file:///etc/passwd"}, 10) == {"error": "invalid_url"}
+    finally:
+        executor.close()
 
 
 def action(tool, arguments):
@@ -495,7 +500,13 @@ def test_total_deadline_kills_and_reaps_worker(tmp_path, monkeypatch):
         f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
         "time.sleep(30)\n"
     )
-    monkeypatch.setattr(module, "__file__", str(tmp_path / "executor.py"))
+    run = subprocess.run
+
+    def stalled_worker(argv, **kwargs):
+        assert argv == [sys.executable, "-I", "-m", "alphacore.execution.tools.web._http"]
+        return run([sys.executable, "-I", str(tmp_path / "_http.py")], **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", stalled_worker)
     executor = WebToolExecutor(artifact_dir=tmp_path)
     response = executor.execute(
         ToolRequest("f", "web_fetch", {"url": "https://example.org/"}),

@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 import yaml
+from alphacore_gui.http import WorkbenchServer
 
-from alphaapollo.workbench.http import WorkbenchServer
-from alphaapollo.workbench.service import TaskService
-from alphaapollo.workbench.storage import atomic_json
+from alphaapollo.task_service.service import TaskService
+from alphaapollo.task_service.storage import atomic_json
 from alphaapollo.workflows import WorkflowInput, run_workflow
 from alphaapollo.workflows.config import parse_run_config
 

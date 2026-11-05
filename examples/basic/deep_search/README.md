@@ -198,7 +198,7 @@ search/visit interface.
 ## Data preparation
 
 The first batch covers BrowseComp, BrowseComp-ZH, GAIA validation, and xbench
-DeepSearch. Preparation reuses `alphaapollo.data_preprocess.core` for validated
+DeepSearch. Preparation reuses `alphadiana.data_preprocess.core` for validated
 rows, stable identifiers, public/private files, fingerprints, manifests, and
 atomic replacement. It does not install official graders or run agents.
 
@@ -228,16 +228,16 @@ local file SHA-256, not an unverified claim about a Git or Hub revision.
 For repeatable downloads, replace GitHub `main` with a verified commit.
 
 ```bash
-python -m alphadiana.data_preprocess.prepare_deep_search \
+python -m alphacore_cli.evaluation.data_prepare_deep_search \
   --benchmark browsecomp --input-path data/deep_search/raw/browsecomp.csv \
   --dataset-version local-v1 --output-root data/deep_search/prepared
-python -m alphadiana.data_preprocess.prepare_deep_search \
+python -m alphacore_cli.evaluation.data_prepare_deep_search \
   --benchmark browsecomp-zh --input-path data/deep_search/raw/browsecomp-zh.xlsx \
   --dataset-version local-v1 --output-root data/deep_search/prepared
-python -m alphadiana.data_preprocess.prepare_deep_search \
+python -m alphacore_cli.evaluation.data_prepare_deep_search \
   --benchmark xbench-ds --input-path data/deep_search/raw/xbench-ds-2505.csv \
   --dataset-version 2505 --output-root data/deep_search/prepared
-python -m alphadiana.data_preprocess.prepare_deep_search \
+python -m alphacore_cli.evaluation.data_prepare_deep_search \
   --benchmark xbench-ds --input-path data/deep_search/raw/xbench-ds-2510.csv \
   --dataset-version 2510 --output-root data/deep_search/prepared
 ```
@@ -261,7 +261,7 @@ The preparer accepts the official `metadata.parquet` or JSON/JSONL exports with
 files or treat hidden test answers as empty strings to score.
 
 ```bash
-python -m alphadiana.data_preprocess.prepare_deep_search \
+python -m alphacore_cli.evaluation.data_prepare_deep_search \
   --benchmark gaia --input-path /path/to/GAIA/2023/validation/metadata.parquet \
   --encoding plaintext --dataset-version 2023 \
   --output-root data/deep_search/prepared
@@ -276,7 +276,7 @@ tools. Preserve the downloaded official snapshot alongside its metadata.
 For the current Web-only tools, an explicit subset is available:
 
 ```bash
-python -m alphadiana.data_preprocess.prepare_deep_search \
+python -m alphacore_cli.evaluation.data_prepare_deep_search \
   --benchmark gaia --input-path /path/to/GAIA/2023/validation/metadata.parquet \
   --encoding plaintext --gaia-subset text-only --dataset-version 2023 \
   --output-root data/deep_search/prepared

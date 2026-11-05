@@ -5,18 +5,18 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 import pytest
+from alphacore.generation.base import SamplingOptions
 
-from alphaapollo.reasoning.agents.model.base import SamplingOptions
-from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.alphaapollo_agent_runtime import _normalize_transition
-from alphaapollo.reasoning.runtime.evidence import (
+from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.reasoning.agents.alphaapollo_agent_runtime import _normalize_transition
+from alphaapollo.reasoning.agents.evidence import (
     agent_trajectory_record,
     environment_transition_record,
 )
-from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
     normalize_environment_transition,
 )
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalRunOutcome, project_outcome
+from alphaapollo.reasoning.agents.external_agent_runtime import ExternalRunOutcome, project_outcome
 from alphaapollo.tool_execution.environments.base import EnvironmentTransition
 
 

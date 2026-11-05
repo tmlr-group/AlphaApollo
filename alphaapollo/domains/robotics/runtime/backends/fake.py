@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from alphaapollo.domains.robotics.runtime.schemas import (
+from alphacore.environments.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
     RobotEpisodeStatus,

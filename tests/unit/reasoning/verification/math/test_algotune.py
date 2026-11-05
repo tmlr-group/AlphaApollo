@@ -9,9 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from alphadiana.data_preprocess.math.algotune import SOURCE_REVISION, load_tasks
+from alphadiana.data_preprocess.math.task import MathTask
 
-from alphaapollo.data_preprocess.math.algotune import SOURCE_REVISION, load_tasks
-from alphaapollo.data_preprocess.math.task import MathTask
 from alphaapollo.domains.math.verification.algotune import AlgoTuneVerifier, create_verifier
 from alphaapollo.reasoning.verification import VerificationRequest, Verifier
 from alphaapollo.workflows import WorkflowInput

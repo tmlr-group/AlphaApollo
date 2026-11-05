@@ -12,8 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.tool_execution.output import OutputAccumulator, format_truncated_output
-from alphaapollo.tool_execution.process_group import signal_process_group
+from alphacore.execution.output import OutputAccumulator, format_truncated_output
+from alphacore.execution.process_group import signal_process_group
+
 from alphaapollo.tool_execution.tools.base import (
     ExecutionContext,
     ToolRequest,

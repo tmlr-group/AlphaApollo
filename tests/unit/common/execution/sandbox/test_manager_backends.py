@@ -11,15 +11,13 @@ from __future__ import annotations
 import pathlib
 import time
 
+import alphacore.execution.sandbox.docker as docker_backend
 import pytest
+from alphacore.execution.sandbox.docker import DockerBackend, SandboxError
+from alphacore.execution.sandbox.local import LocalSubprocessBackend
 
-from alphaapollo.tool_execution.sandbox import docker as mgr
 from alphaapollo.tool_execution.sandbox.base import SandboxBackend
-from alphaapollo.tool_execution.sandbox.docker import (
-    DockerBackend,
-    LocalSubprocessBackend,
-    SandboxError,
-)
+from alphaapollo.tool_execution.sandbox.manager import SandboxManager
 
 
 # --------------------------------------------------------------------------
@@ -210,7 +208,7 @@ def recorded_docker(monkeypatch):
             built.clear()
             built.update(kwargs)
 
-    monkeypatch.setattr(mgr, "DockerBackend", _RecordingDockerBackend)
+    monkeypatch.setattr(docker_backend, "DockerBackend", _RecordingDockerBackend)
     return built
 
 
@@ -230,7 +228,7 @@ def recorded_docker(monkeypatch):
 )
 def test_docker_branch_honours_the_network_policy(recorded_docker, kind, kwargs, expected) -> None:
     """Unlike the local backend, Docker can provide both answers — so it is never refused."""
-    mgr.SandboxManager().acquire(kind, **kwargs)
+    SandboxManager().acquire(kind, **kwargs)
     assert recorded_docker.get("network_mode") == expected
 
 
@@ -243,14 +241,14 @@ def test_docker_branch_refuses_two_declarations_of_one_policy(recorded_docker) -
     stated inputs, so the combination is refused and names both sides.
     """
     with pytest.raises(SandboxError) as excinfo:
-        mgr.SandboxManager().acquire("cli", network=False, network_mode="host")
+        SandboxManager().acquire("cli", network=False, network_mode="host")
     message = str(excinfo.value)
     assert "network=False" in message
     assert "network_mode='host'" in message
     assert recorded_docker == {}  # refused before the backend was built
 
     # A kind's derived default is not a declaration, so overriding it still works.
-    mgr.SandboxManager().acquire("lean", network_mode="host")
+    SandboxManager().acquire("lean", network_mode="host")
     assert recorded_docker["network_mode"] == "host"
 
 
@@ -319,7 +317,7 @@ def test_docker_copy_out_builds_docker_cp_and_fails_loud(monkeypatch) -> None:
         calls["argv"] = argv
         return _Completed(0)
 
-    monkeypatch.setattr(mgr.subprocess, "run", fake_run)
+    monkeypatch.setattr(docker_backend.subprocess, "run", fake_run)
     be = _docker_backend_without_daemon(instance_id="xyz")
     be.copy_out("/workspace", "/host/dest")
     assert calls["argv"] == ["docker", "cp", "openclaw_xyz:/workspace", "/host/dest"]
@@ -327,7 +325,7 @@ def test_docker_copy_out_builds_docker_cp_and_fails_loud(monkeypatch) -> None:
     def fail_run(argv, capture_output, text):
         return _Completed(1, stderr="no such path")
 
-    monkeypatch.setattr(mgr.subprocess, "run", fail_run)
+    monkeypatch.setattr(docker_backend.subprocess, "run", fail_run)
     with pytest.raises(SandboxError, match="failed to copy"):
         be.copy_out("/nope", "/host/dest")
 

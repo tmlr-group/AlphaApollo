@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.reasoning.runtime.environment_episode import (
+from alphaapollo.reasoning.agents.environment_episode import (
     EnvironmentEpisode,
     EnvironmentEpisodeOptions,
 )
@@ -43,10 +43,10 @@ for name in ("O_DIRECTORY", "O_NOFOLLOW"):
     if hasattr(os, name):
         delattr(os, name)
 
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
-from alphaapollo.reasoning.runtime.environment_episode import EnvironmentEpisode
+from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentRuntime
+from alphaapollo.reasoning.agents.environment_episode import EnvironmentEpisode
 
-assert "alphaapollo.reasoning.runtime.observation_history" not in sys.modules
+assert "alphaapollo.reasoning.agents.observation_history" not in sys.modules
 """,
         ],
         cwd=Path(__file__).resolve().parents[4],

@@ -9,12 +9,12 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
-
-from alphaapollo.domains.bio.runtime.state_model import (
+from alphacore.environments.bio.state_model import (
     validate_digest_pinned_image_reference,
     validate_sha256_digest,
 )
+from pydantic import BaseModel, ConfigDict, Field
+
 from alphaapollo.tool_execution.sandbox.base import SandboxProfile
 from alphaapollo.tool_execution.sandbox.manager import SandboxManager
 

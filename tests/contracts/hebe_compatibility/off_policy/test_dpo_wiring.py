@@ -16,29 +16,26 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-from hydra import compose, initialize_config_dir
+from alphacore_cli import off_policy as main_off_policy
+from hydra import compose, initialize_config_module
 from omegaconf import OmegaConf
 
-from alphaapollo.learning.off_policy import main_off_policy
-
-_CONFIG_DIR = Path(main_off_policy.__file__).resolve().parent / "configs"
+_CONFIG_PACKAGE = "alphahebe.backends.verl.configs"
 
 
 def _resolve(config_name: str):
-    with initialize_config_dir(config_dir=str(_CONFIG_DIR), version_base=None):
+    with initialize_config_module(config_module=_CONFIG_PACKAGE, version_base=None):
         return compose(config_name=config_name)
 
 
 def test_dpo_config_resolves_without_touching_verl_dataclass_namespaces():
-    """AA knobs must resolve under alphaapollo.*, never in a verl namespace."""
-    config = _resolve("dpo_trainer_informal_math")
+    """Training knobs resolve under alphahebe.*, never in a verl namespace."""
+    config = _resolve("dpo")
 
-    assert config.alphaapollo.off_policy_algo == "dpo"
-    assert config.alphaapollo.dpo.loss_type == "sigmoid"
-    assert pytest.approx(config.alphaapollo.dpo.beta) == 0.1
+    assert config.alphahebe.off_policy_algo == "dpo"
+    assert config.alphahebe.dpo.loss_type == "sigmoid"
+    assert pytest.approx(config.alphahebe.dpo.beta) == 0.1
     # v1 batching invariants are config-level, not just runtime asserts
     assert config.data.use_dynamic_bsz is False
     assert config.data.micro_batch_size_per_gpu % 2 == 0
@@ -48,11 +45,10 @@ def test_dpo_config_resolves_without_touching_verl_dataclass_namespaces():
     OmegaConf.resolve(config)  # interpolations (e.g. reference_model_path) must not dangle
 
 
-def test_main_entry_dispatches_dpo(monkeypatch):
+@pytest.mark.parametrize("namespace", ["alphahebe", "alphaapollo"])
+def test_main_entry_dispatches_dpo(monkeypatch, namespace):
     import verl.trainer.sft_trainer as sft_trainer
-    from alphahebe.backends.verl import provenance
-
-    from alphaapollo.learning.off_policy.algorithms import dpo
+    from alphahebe.backends.verl import dpo, provenance
 
     called = {}
     order = []
@@ -66,7 +62,7 @@ def test_main_entry_dispatches_dpo(monkeypatch):
     monkeypatch.setattr(dpo, "run_dpo", dispatch)
     config = OmegaConf.create(
         {
-            "alphaapollo": {"off_policy_algo": "dpo"},
+            namespace: {"off_policy_algo": "dpo"},
             "model": {"path": "fixture-model"},
             "data": {"train_files": ["fixture.parquet"]},
         }
@@ -76,8 +72,13 @@ def test_main_entry_dispatches_dpo(monkeypatch):
 
     assert order == ["verified", "device", "dpo"]
     assert called["dpo"].alphahebe.off_policy_algo == "dpo"
-    assert called["dpo"].alphaapollo.off_policy_algo == "dpo"
-    assert "alphahebe" not in config
+    if namespace == "alphaapollo":
+        assert called["dpo"].alphaapollo.off_policy_algo == "dpo"
+        assert "alphahebe" not in config
+        assert called["dpo"] is not config
+    else:
+        assert called["dpo"] is config
+        assert "alphaapollo" not in config
     assert called["dpo"].model == config.model
     assert called["dpo"].data == config.data
 
@@ -113,9 +114,7 @@ def test_main_entry_defaults_to_verl_native_sft(monkeypatch):
 @pytest.mark.parametrize("algorithm", ["dpo", "sft"])
 def test_refused_runtime_admission_prevents_device_and_training_dispatch(monkeypatch, algorithm):
     import verl.trainer.sft_trainer as sft_trainer
-    from alphahebe.backends.verl import provenance
-
-    from alphaapollo.learning.off_policy.algorithms import dpo
+    from alphahebe.backends.verl import dpo, provenance
 
     failure = RuntimeError("fixture pinned-runtime admission refused")
     order = []

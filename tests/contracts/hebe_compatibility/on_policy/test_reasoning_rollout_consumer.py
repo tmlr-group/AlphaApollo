@@ -14,12 +14,14 @@ import pytest
 
 pytest.importorskip("torch")
 
-from alphaapollo.learning.on_policy.rollout.observability import RolloutMetricsObserver
-from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
+from alphahebe.integrations.apollo.on_policy.rollout.observability import RolloutMetricsObserver
+from alphahebe.integrations.apollo.on_policy.rollout.reasoning_consumer import (
     ReasoningRolloutConsumer,
 )
-from alphaapollo.learning.on_policy.rollout.sequential import RolloutBatchError
-from alphaapollo.learning.rollout_contract import LearningTrajectoryBatch
+from alphahebe.integrations.apollo.on_policy.rollout.sequential import RolloutBatchError
+from alphahebe.integrations.apollo.rollout_contract import LearningTrajectoryBatch
+
+from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.agents.model import (
     BackendCapabilities,
     GenerationBackend,
@@ -27,7 +29,6 @@ from alphaapollo.reasoning.agents.model import (
     Provenance,
     ToolCall,
 )
-from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.tool_execution.environments import EnvironmentInitResult, EnvironmentTransition
 from alphaapollo.tool_execution.environments.provider import EnvironmentProvider
 
@@ -556,7 +557,7 @@ def test_consumer_rejects_mismatched_reasoning_result_identity() -> None:
 
 @pytest.mark.parametrize("group_size", [1, 2])
 def test_collector_postprocessor_runs_once_before_eligibility(group_size):
-    from alphaapollo.learning.on_policy.rollout.collector import TrajectoryCollector
+    from alphahebe.integrations.apollo.on_policy.rollout.collector import TrajectoryCollector
 
     collector = TrajectoryCollector(config=_config(), tokenizer=SimpleNamespace(pad_token_id=0))
     collector.set_generation_backend(_Backend())

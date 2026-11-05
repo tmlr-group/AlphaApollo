@@ -2,9 +2,8 @@
 
 import copy
 
+import alphadiana.data_preprocess.robotics.protocols.robodojo_panel as runtime
 import pytest
-
-from alphaapollo.domains.robotics.runtime.backends.robodojo import runtime
 
 
 @pytest.fixture

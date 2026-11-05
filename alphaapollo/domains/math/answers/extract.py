@@ -40,8 +40,7 @@ from __future__ import annotations
 
 import re
 
-from alphaapollo.domains.math.answers.latex import normalize_latex
-from alphaapollo.reasoning.verification.answers.text import (
+from alphacore.text import (
     BOXED_MARKER,
     after_thinking,
     answer_block,
@@ -50,6 +49,8 @@ from alphaapollo.reasoning.verification.answers.text import (
     strip_presentation,
     tail,
 )
+
+from alphaapollo.domains.math.answers.latex import normalize_latex
 
 __all__ = ["extract_boxed_answer", "extract_final_answer"]
 

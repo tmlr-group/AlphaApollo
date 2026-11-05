@@ -5,8 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
-
-from alphaapollo.integrations.diana.grading.bio.image_entrypoint import evaluate_request, main
+from alphadiana.scorer.bio.image_entrypoint import evaluate_request, main
 
 
 def _bundle() -> dict[str, object]:

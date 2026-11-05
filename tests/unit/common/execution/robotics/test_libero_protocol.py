@@ -62,8 +62,9 @@ def test_real_harness_task_stream_preserves_reset_step_and_cleanup():
 
 
 def test_harness_field_change_fails_before_simulator_creation(monkeypatch):
+    from alphacore.environments.robotics.protocol import RobotProtocolError
+
     from alphaapollo.domains.robotics.runtime.backends.libero import protocol
-    from alphaapollo.domains.robotics.runtime.protocol import RobotProtocolError
 
     def changed_constructor(self, **options):
         self._task_suite = None
@@ -74,10 +75,10 @@ def test_harness_field_change_fails_before_simulator_creation(monkeypatch):
 
 
 def test_harness_recorder_signature_change_fails_before_suite_initialization(monkeypatch):
+    from alphacore.environments.robotics.protocol import RobotProtocolError
     from libero.libero import benchmark as native_benchmark
 
     from alphaapollo.domains.robotics.runtime.backends.libero import protocol
-    from alphaapollo.domains.robotics.runtime.protocol import RobotProtocolError
 
     async def changed_start(self, task):
         raise AssertionError("incompatible start_episode must not execute")
@@ -203,13 +204,10 @@ def test_real_harness_gripper_matches_native_lifelong_settling(gripper):
 def test_real_rgb_only_harness_supports_depth_grounding(tmp_path):
     import math
 
-    from alphaapollo.data_preprocess.robotics._prepare_libero.catalog import libero_rows
+    from alphacore.environments.robotics.schemas import EpisodeResetContext, RobotAction, RobotTask
+    from alphadiana.data_preprocess.robotics._prepare_libero.catalog import libero_rows
+
     from alphaapollo.domains.robotics.runtime.backends.libero import LiberoBackend, runtime
-    from alphaapollo.domains.robotics.runtime.schemas import (
-        EpisodeResetContext,
-        RobotAction,
-        RobotTask,
-    )
     from alphaapollo.tool_execution.workspace import ArtifactStore
 
     metadata = dict(libero_rows("libero_spatial")[0][0])

@@ -10,12 +10,9 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
+from alphacore.environments.bio.state_model import load_state_model_binding
+from alphadiana.data_preprocess.bio.state_mapping import load_state_public_mapping
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-from alphaapollo.domains.bio.runtime.state_model import (
-    load_state_model_binding,
-    load_state_public_mapping,
-)
 
 _ROOT = Path(__file__).resolve().parents[2]
 _FREEZE = _ROOT / "examples/bio/minicell/freeze.json"

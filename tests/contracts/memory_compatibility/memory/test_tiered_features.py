@@ -5,8 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
-from alphaapollo.evolving.memory import (
+from alphacore.memory import (
     MemoryEntry,
     MemoryKind,
     MemoryPolicyError,
@@ -16,23 +15,24 @@ from alphaapollo.evolving.memory import (
     TieredMemory,
     WorkingMemory,
 )
-from alphaapollo.evolving.memory.grep_stm import (
+from alphacore.memory.grep_stm import (
     FileSource,
     GrepError,
     MemorySource,
     TranscriptSource,
     grep,
 )
-from alphaapollo.evolving.memory.scratchpad import (
+
+from alphaapollo.tool_execution.tools import ExecutionContext, ToolRequest
+from alphaapollo.workflows.memory.profiles import MEMORY_FULL, NAMED_PROFILES
+from alphaapollo.workflows.memory.scratchpad import (
     bounded_scratchpad,
     update_scratchpad,
 )
-from alphaapollo.evolving.memory.tool_adapters import (
+from alphaapollo.workflows.memory.tool_adapters import (
     ScratchpadToolAdapter,
     serve_transcript_grep,
 )
-from alphaapollo.evolving.memory_profile import MEMORY_FULL, NAMED_PROFILES
-from alphaapollo.tool_execution.tools import ExecutionContext, ToolRequest
 
 
 def _entry(content: str, *, run: str = "run-1") -> MemoryEntry:

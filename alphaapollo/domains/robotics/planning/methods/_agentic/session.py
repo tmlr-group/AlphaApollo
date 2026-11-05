@@ -12,9 +12,10 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from alphacore.generation.vla.base import PublicVLAAdapter
+
 from alphaapollo.domains.robotics.environment import RobotEnvironment
 from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction
-from alphaapollo.domains.robotics.policy.base import PublicVLAAdapter
 from alphaapollo.domains.robotics.tools.perception import (
     PerceptionCapabilities,
     perception_tool_spec,

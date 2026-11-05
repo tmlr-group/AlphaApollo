@@ -13,8 +13,9 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
-from alphaapollo.records.artifacts.schemas import require_json_value
-from alphaapollo.tool_execution.output import format_truncated_output, truncate_tail
+from alphacore.artifacts.schemas import require_json_value
+from alphacore.execution.output import format_truncated_output, truncate_tail
+
 from alphaapollo.tool_execution.tools.base import (
     INTERNAL_PYTHON_TOOL_ID,
     ExecutionContext,

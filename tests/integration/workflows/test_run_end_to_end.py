@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+from alphadiana.data_preprocess import read_records
+from alphadiana.data_preprocess.prepare_aime import prepare as prepare_aime
 
-from alphaapollo.data_preprocess import read_records
-from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.main import main
 

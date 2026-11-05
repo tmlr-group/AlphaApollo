@@ -132,7 +132,7 @@ def test_training_launchers_are_valid_shell_and_select_task_config() -> None:
         assert 'model_path="${AA_MODEL_PATH:-' in launcher
         assert 'group_size="${AA_GROUP_SIZE:-' in launcher
         assert 'total_training_steps="${AA_TOTAL_TRAINING_STEPS:-' in launcher
-        assert '"$python_bin" -m alphaapollo.learning.on_policy.main_on_policy' in launcher
+        assert '"$python_bin" -m alphacore_cli.native_training' in launcher
         for config_key in exposed_config_keys:
             assert config_key in launcher
         assert '"$@"' in launcher

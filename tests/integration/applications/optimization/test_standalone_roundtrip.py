@@ -9,19 +9,19 @@ import yaml
 from alphadiana.scorer.integer import check_integer_answer
 from alphahebe.control import ExecutionEvidence, PromptOptimizationController, RolePromptTarget
 
-from alphaapollo.applications.optimization.adapters.prompt import (
+from alphaapollo.integrations.hebe.adapters.prompt import (
     ConfiguredPromptSearchMethod,
     PromptArtifactAdapter,
     WorkflowPromptSampler,
 )
-from alphaapollo.applications.optimization.adapters.workflow.runtime import (
+from alphaapollo.integrations.hebe.adapters.workflow.runtime import (
     WorkflowArtifactAdapter,
     WorkflowEvidenceCollector,
     _execution_cost,
 )
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.workflows.config import config_digest, parse_run_config
-from alphaapollo.workflows.records import WorkflowInput
-from alphaapollo.workflows.setup.resources.runtime import _FakeBackend
+from alphaapollo.workflows.setup.runtime import _FakeBackend
 from tests.integration.workflows.test_main import _run_mapping
 
 

@@ -7,9 +7,9 @@ from importlib.resources import files
 from pathlib import Path
 
 import pytest
+from alphadiana.data_preprocess.bio import CandidateKey as PreparationCandidateKey
+from alphadiana.data_preprocess.bio import prepare_gene_discovery_inputs
 
-from alphaapollo.data_preprocess.bio import CandidateKey as PreparationCandidateKey
-from alphaapollo.data_preprocess.bio import prepare_gene_discovery_inputs
 from alphaapollo.domains.bio import runtime as execution_bio
 from examples.basic.replay.adapters.bio import build_view, find_runs
 from examples.basic.replay.ui.app import serve as shared_demo_serve
@@ -21,19 +21,18 @@ _CURRENT_LAYOUT = {
     "alphaapollo/domains/bio/environment/environment.py",
     "alphaapollo/domains/bio/runtime/__init__.py",
     "alphaapollo/domains/bio/runtime/evolution.py",
-    "alphaapollo/domains/bio/runtime/schemas.py",
+    "alphadiana/scorer/bio/models.py",
     "alphaapollo/domains/bio/runtime/state.py",
     "alphaapollo/domains/bio/runtime/strategy_evaluation.py",
     "alphaapollo/domains/bio/runtime/vc_baseline.py",
-    "alphaapollo/integrations/diana/grading/bio/__init__.py",
-    "alphaapollo/integrations/diana/grading/bio/bundle.py",
-    "alphaapollo/integrations/diana/grading/bio/config.py",
-    "alphaapollo/integrations/diana/grading/bio/image_entrypoint.py",
-    "alphaapollo/integrations/diana/grading/bio/ledger.py",
-    "alphaapollo/integrations/diana/grading/bio/metrics.py",
-    "alphaapollo/integrations/diana/grading/bio/models.py",
-    "alphaapollo/integrations/diana/grading/bio/sandbox.py",
-    "alphaapollo/integrations/diana/grading/bio/validator.py",
+    "alphadiana/scorer/bio/__init__.py",
+    "alphadiana/scorer/bio/bundle.py",
+    "alphadiana/scorer/bio/config.py",
+    "alphadiana/scorer/bio/image_entrypoint.py",
+    "alphadiana/scorer/bio/ledger.py",
+    "alphadiana/scorer/bio/metrics.py",
+    "alphadiana/scorer/bio/sandbox.py",
+    "alphadiana/scorer/bio/validator.py",
     "alphaapollo/configs/grader/bio_perturb_hd.yaml",
     "alphaapollo/configs/bio/gene_discovery.yaml",
     "alphaapollo/configs/bio/drug_discovery.yaml",
@@ -41,7 +40,7 @@ _CURRENT_LAYOUT = {
     "alphaapollo/domains/bio/tools/analysis.py",
     "alphaapollo/domains/bio/tools/analysis_operation.py",
     "alphaapollo/domains/bio/tools/analysis_sandbox.py",
-    "alphaapollo/domains/bio/tools/chemistry.py",
+    "alphaapollo/domains/bio/chemistry.py",
     "alphaapollo/domains/bio/tools/chemistry_operation.py",
     "alphaapollo/domains/bio/tools/chemistry_sandbox.py",
     "alphaapollo/domains/bio/tools/mcp.py",
@@ -56,23 +55,22 @@ _CURRENT_LAYOUT = {
     "alphaapollo/domains/bio/tools/state_operation.py",
     "alphaapollo/domains/bio/tools/state_image_identity.py",
     "alphaapollo/domains/bio/tools/vc.py",
-    "alphaapollo/data_preprocess/bio/__init__.py",
-    "alphaapollo/data_preprocess/bio/build_evidence_snapshot.py",
-    "alphaapollo/data_preprocess/bio/prepare_gene_discovery.py",
-    "alphaapollo/data_preprocess/bio/prepare_drug_perturbation.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/__init__.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/__main__.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/cli.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/conformance.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/contracts.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/dataloader.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/evaluator.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/evaluator_image.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/freeze.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/reconstruction.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/source_and_splits.py",
-    "alphaapollo/data_preprocess/bio/perturbhd/source_registry_v1.json",
-    "alphaapollo/data_preprocess/bio/task_package.py",
+    "alphadiana/data_preprocess/bio/__init__.py",
+    "alphadiana/data_preprocess/bio/build_evidence_snapshot.py",
+    "alphadiana/data_preprocess/bio/prepare_gene_discovery.py",
+    "alphadiana/data_preprocess/bio/prepare_drug_perturbation.py",
+    "alphadiana/data_preprocess/bio/perturbhd/__init__.py",
+    "alphacore_cli/evaluation/bio_perturbhd.py",
+    "alphadiana/data_preprocess/bio/perturbhd/conformance.py",
+    "alphadiana/data_preprocess/bio/perturbhd/contracts.py",
+    "alphadiana/data_preprocess/bio/perturbhd/dataloader.py",
+    "alphadiana/data_preprocess/bio/perturbhd/evaluator.py",
+    "alphadiana/data_preprocess/bio/perturbhd/evaluator_image.py",
+    "alphadiana/data_preprocess/bio/perturbhd/freeze.py",
+    "alphadiana/data_preprocess/bio/perturbhd/reconstruction.py",
+    "alphadiana/data_preprocess/bio/perturbhd/source_and_splits.py",
+    "alphadiana/data_preprocess/bio/perturbhd/source_registry_v1.json",
+    "alphadiana/data_preprocess/bio/task_package.py",
     "examples/bio/agent.py",
     "examples/bio/config.py",
     "examples/bio/Containerfile.vc",
@@ -127,7 +125,13 @@ _LEGACY_PATHS = {
 
 
 def test_current_layout_has_one_owner_per_bio_capability() -> None:
-    missing = sorted(path for path in _CURRENT_LAYOUT if not (_REPOSITORY_ROOT / path).is_file())
+    def owned_file(path: str):
+        owner, relative = path.split("/", 1)
+        if owner in {"alphadiana", "alphacore_cli"}:
+            return files(owner).joinpath(relative)
+        return _REPOSITORY_ROOT / path
+
+    missing = sorted(path for path in _CURRENT_LAYOUT if not owned_file(path).is_file())
     retained_legacy = sorted(path for path in _LEGACY_PATHS if (_REPOSITORY_ROOT / path).exists())
 
     assert missing == []

@@ -12,7 +12,7 @@ native artifacts. It is integration code, not another optimizer framework.
 
 `config.py`, `generation_sampling.py`, and `main.py` configure and assemble those
 adapters. Optimizer implementations, including AFlow, stay under
-`alphahebe.text_opt_methods` (the old `alphahebe.methods` imports remain provider compatibility aliases).
+`alphahebe.text_opt_methods` (the old `alphahebe.text_opt_methods` imports remain provider compatibility aliases).
 
 The public CLI and `main()` currently compose prompt optimization only. The Workflow
 adapter and AFlow optimizer are available through the programmatic contracts, but are

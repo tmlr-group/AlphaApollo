@@ -6,7 +6,7 @@
 """Stable imports for execution runtimes, gateways, and sessions.
 
 Implementations are split by responsibility under ``execution._session``;
-this module remains the supported compatibility and public import surface.
+this module exposes the canonical public API for those owned implementations.
 """
 
 from alphaapollo.tool_execution._session.gateway import (

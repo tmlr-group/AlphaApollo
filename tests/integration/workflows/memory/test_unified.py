@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from alphacore.memory import canonical_entry_id
 
 from alphaapollo.domains.bio.runtime.evolution import (
     AggregateObservation,
@@ -13,9 +14,9 @@ from alphaapollo.domains.bio.runtime.evolution import (
     RankingStrategy,
     RevisionEvaluation,
 )
-from alphaapollo.evolving.memory import canonical_entry_id
-from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
+from alphaapollo.reasoning.agents import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.tool_execution.environments.base import EnvironmentTransition
 from alphaapollo.workflows.config import ConfigError, MemoryConfig
 from alphaapollo.workflows.memory import WORKFLOW_MEMORY_HEADER, WorkflowMemorySession
@@ -27,7 +28,6 @@ from alphaapollo.workflows.memory.bio import BioMemoryAdapter
 from alphaapollo.workflows.memory.robotics import RoboticsMemoryAdapter
 from alphaapollo.workflows.memory.unified import UnifiedMemoryAdapter
 from alphaapollo.workflows.memory.verification import VerificationMemoryAdapter
-from alphaapollo.workflows.records import WorkflowInput
 
 
 def _context(step_id: str = "solve") -> WorkflowMemoryContext:
@@ -269,7 +269,7 @@ def test_unknown_adapter_names_stay_rejected() -> None:
 def test_unified_cross_run_switches_scope_and_lifetime() -> None:
     """#340 through the unified adapter: one switch, all three projections."""
 
-    from alphaapollo.evolving.memory import MemoryLifetime
+    from alphacore.memory import MemoryLifetime
 
     unified = build_workflow_memory_adapter("unified", cross_run=True)
     context = _context()

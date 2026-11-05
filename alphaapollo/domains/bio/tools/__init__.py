@@ -1,5 +1,13 @@
 """Scientific tool contracts and executor for Apollo-Bio."""
 
+from alphaapollo.domains.bio.chemistry import (
+    ChemistryCatalog,
+    CompoundProfileInput,
+    CompoundProfileResult,
+    CompoundRecord,
+    CompoundSimilarityInput,
+    CompoundSimilarityResult,
+)
 from alphaapollo.domains.bio.tools.analysis import (
     DifferentialExpressionAnalyzer,
     FeatureCatalog,
@@ -12,14 +20,6 @@ from alphaapollo.domains.bio.tools.analysis import (
 from alphaapollo.domains.bio.tools.analysis_sandbox import (
     BioAnalysisSandboxSuite,
     create_analysis_sandbox_suite,
-)
-from alphaapollo.domains.bio.tools.chemistry import (
-    ChemistryCatalog,
-    CompoundProfileInput,
-    CompoundProfileResult,
-    CompoundRecord,
-    CompoundSimilarityInput,
-    CompoundSimilarityResult,
 )
 from alphaapollo.domains.bio.tools.chemistry_sandbox import (
     BioChemistrySandboxSuite,

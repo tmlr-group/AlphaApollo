@@ -17,7 +17,7 @@
 The CLI is driven headlessly (``claude -p --output-format stream-json``) with the
 prompt on stdin, which keeps long prompts off the argument vector and leaves the
 variadic flags unambiguous.  Only the parsing lives here; turning events into a
-trajectory is :mod:`alphaapollo.reasoning.runtime.external_agent_runtime`'s job.
+trajectory is :mod:`alphaapollo.reasoning.agents.external_agent_runtime`'s job.
 
 Reproducibility is enforced by construction, not by convention: ``--safe-mode``
 drops the operator's CLAUDE.md, hooks, plugins, skills, and MCP servers, and
@@ -44,6 +44,8 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from alphacore.generation.base import ToolCall
+
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
 from alphaapollo.reasoning.agents.external.bridge.mcp_config import (
     claude_mcp_config,
@@ -56,7 +58,6 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     encode_arguments,
     flatten_content_blocks,
 )
-from alphaapollo.reasoning.agents.model.base import ToolCall
 
 __all__ = ["ClaudeCodeSession", "parse_stream_json"]
 

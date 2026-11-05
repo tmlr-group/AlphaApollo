@@ -16,14 +16,15 @@ from contextvars import copy_context
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.domains.robotics.runtime.protocol import RobotEvidenceError
-from alphaapollo.domains.robotics.runtime.schemas import (
+from alphacore.environments.robotics.protocol import RobotEvidenceError
+from alphacore.environments.robotics.schemas import (
     EpisodeResetContext,
     RobotEpisodeStatus,
     RobotObservation,
     RobotResetResult,
     RobotTask,
 )
+
 from alphaapollo.domains.robotics.runtime.sources import VERSIONS, git_output
 from alphaapollo.domains.robotics.runtime.sources import source as _source
 

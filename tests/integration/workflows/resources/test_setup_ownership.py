@@ -9,32 +9,32 @@ import pytest
 
 
 @pytest.mark.parametrize("name", ["environment", "lifecycle", "runtime", "verifier"])
-def test_legacy_resource_module_is_the_canonical_setup_module(name):
-    old = importlib.import_module(f"alphaapollo.workflows.setup.resources.{name}")
-    new = importlib.import_module(f"alphaapollo.workflows.setup.{name}")
-    assert old is new
+def test_setup_modules_have_canonical_ownership(name):
+    module = importlib.import_module(f"alphaapollo.workflows.setup.{name}")
+    assert module.__name__ == f"alphaapollo.workflows.setup.{name}"
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module(f"alphaapollo.workflows.setup.resources.{name}")
 
 
-def test_public_composer_alias_keeps_patch_identity(monkeypatch):
-    old = importlib.import_module("alphaapollo.workflows.resources")
-    new = importlib.import_module("alphaapollo.workflows.setup.composition")
-    assert old is new
-    marker = object()
-    monkeypatch.setattr(old, "_environment_factory", marker)
-    assert new._environment_factory is marker
+def test_public_composer_is_the_implementation_owner():
+    from alphaapollo.workflows.setup.composition import compose_resources
+
+    assert compose_resources.__module__ == "alphaapollo.workflows.setup.composition"
 
 
-def test_historical_execution_resource_class_resolves_to_same_owner():
+@pytest.mark.parametrize(
+    "historical",
+    [
+        b"calphaapollo.workflows.setup.resources.lifecycle\nExecutionResources\n.",
+        b"calphaapollo.workflows.resources\nExecutionResources\n.",
+    ],
+)
+def test_historical_execution_resource_class_requires_preserved_old_environment(historical):
     from alphaapollo.workflows.setup.lifecycle import ExecutionResources
 
-    assert (
-        pickle.loads(b"calphaapollo.workflows.setup.resources.lifecycle\nExecutionResources\n.")
-        is ExecutionResources
-    )
-    assert (
-        pickle.loads(b"calphaapollo.workflows.resources\nExecutionResources\n.")
-        is ExecutionResources
-    )
+    with pytest.raises(ModuleNotFoundError):
+        pickle.loads(historical)
+    assert pickle.loads(pickle.dumps(ExecutionResources)) is ExecutionResources
 
 
 def test_setup_package_cold_import_acquires_no_composition_or_provider():

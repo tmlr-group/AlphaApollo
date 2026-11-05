@@ -7,6 +7,11 @@ sidebar_position: 2
 
 # WebShop
 
+> Historical reference: This guide records the former grouped training-environment integration. The removed `make_envs` API is not a current Apollo entry point. Commands, paths, environment claims, and test
+> counts below describe that earlier state, not acceptance of the current release.
+> Use [current installation](../../../INSTALL.md) and [canonical ownership](../../architecture/layout.md)
+> for the supported package boundaries.
+
 ## Overview
 
 WebShop is a text-based e-commerce interaction environment. An agent receives a shopping instruction containing constraints such as attributes, category, price, or intended use. It must search for products, open product pages, select options, and complete a purchase.

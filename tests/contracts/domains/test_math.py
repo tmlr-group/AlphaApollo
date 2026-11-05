@@ -6,10 +6,10 @@ from dataclasses import replace
 
 import pytest
 
-from alphaapollo.domains.math import solve_math
+from alphaapollo.task_service.control import TaskControl, operation_views
 from alphaapollo.tool_execution.sandbox import approved_python as sandbox
-from alphaapollo.workbench.control import TaskControl, operation_views
 from alphaapollo.workflows.config import ConfigError, ResourceConfig
+from alphaapollo.workflows.setup.domains.math import solve_math
 from tests.integration.task_service.test_scoped import decide
 from tests.integration.workflows.test_environment_binding import config
 

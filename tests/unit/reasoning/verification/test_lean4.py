@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import pytest
 
+import alphaapollo.domains.math.verification.lean4 as lean4_module
 from alphaapollo.reasoning.verification import (
     Lean4ProofError,
     Lean4RunResult,
@@ -18,7 +19,6 @@ from alphaapollo.reasoning.verification import (
     VerificationResult,
     build_lean4_command,
 )
-from alphaapollo.reasoning.verification import lean4 as lean4_module
 
 
 def _request(request_id: str, candidate: str = "by decide") -> VerificationRequest:

@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 import pytest
+from alphacore.execution.tools.schemas import ToolCallRecord
 
 from alphaapollo.tool_execution import (
     ExecutionContext,
@@ -14,7 +15,6 @@ from alphaapollo.tool_execution import (
     ToolResponse,
 )
 from alphaapollo.tool_execution.environments import GatewayToolBridge, ToolBridgeResult
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 
 class _Runtime:

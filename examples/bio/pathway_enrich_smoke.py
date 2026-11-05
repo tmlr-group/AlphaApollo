@@ -21,7 +21,7 @@ from alphaapollo.domains.bio.tools import (
     create_analysis_sandbox_suite,
 )
 from alphaapollo.domains.bio.tools.mcp import bio_external_bridge
-from alphaapollo.reasoning.runtime import AgentTask
+from alphaapollo.reasoning.agents import AgentTask
 from alphaapollo.tool_execution import ArtifactStore
 
 from .agent import build_bio_external_agent_runtime

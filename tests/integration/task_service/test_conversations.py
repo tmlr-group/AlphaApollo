@@ -7,20 +7,20 @@ import sys
 import time
 
 import pytest
+from alphacore.generation.base import BackendCapabilities, GenerationBackend, GenerationResponse
 
-from alphaapollo.reasoning.agents.model.base import (
-    BackendCapabilities,
-    GenerationBackend,
-    GenerationResponse,
+import alphaapollo.workflows.setup.runtime as runtime
+from alphaapollo.task_service.control import TaskControl
+from alphaapollo.task_service.conversations import (
+    bound_history,
+    completed_history,
+    validate_history,
 )
-from alphaapollo.workbench.control import TaskControl
-from alphaapollo.workbench.conversations import bound_history, completed_history, validate_history
-from alphaapollo.workbench.recovery import binding
-from alphaapollo.workbench.service import RequestError, TaskService
-from alphaapollo.workbench.storage import atomic_json, read_json
+from alphaapollo.task_service.recovery import binding
+from alphaapollo.task_service.service import RequestError, TaskService
+from alphaapollo.task_service.storage import atomic_json, read_json
 from alphaapollo.workflows import WorkflowInput, run_workflow
 from alphaapollo.workflows.config import config_digest, parse_run_config
-from alphaapollo.workflows.setup.resources import runtime
 
 from .test_recovery import boundary  # noqa: F401 — shared real-tool fixture
 
@@ -366,7 +366,7 @@ raise SystemExit(130)
 """
 
     def launch(args, **kwargs):
-        if args[1:4] != ["-I", "-m", "alphaapollo.workbench.worker"]:
+        if args[1:4] != ["-I", "-m", "alphaapollo.task_service.worker"]:
             return original(args, **kwargs)
         child = original([sys.executable, "-c", code, args[4]], **kwargs)
         children.append(child)
@@ -460,7 +460,7 @@ def test_steering_byte_bound_is_checked_before_persistence_or_stop(
 
 
 def test_legacy_history_requires_explicit_current_setup_binding(conversation):
-    from alphaapollo.workbench.setup_transition import make_setup, validate_setup
+    from alphaapollo.task_service.setup_transition import make_setup, validate_setup
 
     store, raw, _ = conversation
     folder = store.service.state / "first"

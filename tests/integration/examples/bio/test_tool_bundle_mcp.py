@@ -6,7 +6,7 @@ from pathlib import Path
 import anyio
 import pytest
 
-from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
     RuntimeEnvironmentSocket,
 )
 from examples.bio.tool_bundle_config import FIRST_RELEASE_TOOL_IDS
@@ -15,7 +15,7 @@ from tests.integration.examples.bio.test_tool_bundle_runtime import setup_enviro
 
 def test_bio_specs_require_the_environment_socket_catalog():
     pytest.importorskip("mcp")
-    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import _resolve_tools
+    from alphaapollo.reasoning.agents.external.bridge.mcp_server import _resolve_tools
 
     assert (
         tuple(
@@ -29,9 +29,9 @@ def test_bio_specs_require_the_environment_socket_catalog():
 
 
 def test_unknown_external_grant_fails_before_session_creation(monkeypatch):
-    from alphaapollo.reasoning.runtime import external
+    from alphaapollo.reasoning.agents import external
     from alphaapollo.workflows.config import ConfigError, ResourceConfig
-    from alphaapollo.workflows.resources import validate_external_runtime_config
+    from alphaapollo.workflows.setup.composition import validate_external_runtime_config
 
     def unexpected(*_args, **_kwargs):
         raise AssertionError("invalid grants must not construct an external session")
@@ -57,7 +57,7 @@ def test_mcp_child_discovers_and_calls_runtime_owned_bio_environment(tmp_path):
             command=sys.executable,
             args=[
                 "-m",
-                "alphaapollo.reasoning.runtime.external.bridge.mcp_server",
+                "alphaapollo.reasoning.agents.external.bridge.mcp_server",
                 "--tools",
                 "bio_retrieve",
                 "--environment-socket",

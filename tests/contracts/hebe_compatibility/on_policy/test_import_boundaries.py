@@ -1,4 +1,4 @@
-"""CPU-only checks for Learning package and ownership boundaries."""
+"""CPU-only checks for canonical training ownership and episode metrics."""
 
 from __future__ import annotations
 
@@ -6,13 +6,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-
-from alphaapollo.learning import on_policy
-from alphaapollo.learning.on_policy import metrics
+from alphahebe.integrations.apollo import on_policy
+from alphahebe.integrations.apollo.on_policy import metrics
 
 
 def test_on_policy_package_is_importable_without_optional_runtime() -> None:
-    assert "AlphaApolloRayPPOTrainer" in on_policy.__all__
+    assert "NativeRayPPOTrainer" in on_policy.__all__
     assert on_policy.metrics is metrics
 
 
@@ -33,8 +32,10 @@ def test_episode_metrics_are_duck_typed_and_absent_safe() -> None:
     assert metrics.compute_episode_metrics(SimpleNamespace(non_tensor_batch={})) == {}
 
 
-def test_learning_runtime_has_no_legacy_core_imports() -> None:
-    package_root = Path(__file__).parents[4] / "alphaapollo" / "learning"
+def test_canonical_training_runtime_has_no_legacy_core_imports() -> None:
+    package_root = Path(on_policy.__file__).resolve().parent.parent
+    assert package_root.is_dir()
+    assert "alphahebe/integrations/apollo" in package_root.as_posix()
     stale = []
     for path in package_root.rglob("*.py"):
         if "alphaapollo.core" in path.read_text(encoding="utf-8"):

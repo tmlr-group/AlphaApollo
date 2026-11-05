@@ -11,14 +11,14 @@ from types import SimpleNamespace
 
 import pytest
 from alphacore_gui.replay.app import _parse_byte_range
-
-from alphaapollo.data_preprocess.bio import (
+from alphadiana.data_preprocess.bio import (
     PHENOTYPE,
     PreparedGeneDiscovery,
     PreparedGeneDiscoveryInputs,
 )
-from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+
+from alphaapollo.reasoning.agents.external.agents.fake import FakeExternalSession
+from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentRuntime
 from alphaapollo.tool_execution import ExecutionContext, ToolRequest
 from examples.basic.replay.adapters.bio import build_view, find_runs
 from examples.basic.replay.adapters.math_view import build_math_view

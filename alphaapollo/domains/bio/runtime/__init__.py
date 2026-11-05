@@ -4,6 +4,18 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from alphacore.environments.bio.state_model import (
+        StateModelBinding,
+        StateModelSpec,
+        StateRuntimeBinding,
+        load_state_model_binding,
+    )
+    from alphadiana.data_preprocess.bio.state_mapping import (
+        StatePublicMapping,
+        load_state_public_mapping,
+    )
+    from alphadiana.scorer.bio.models import CandidateKey
+
     from alphaapollo.domains.bio.runtime.evolution import (
         AggregateObservation,
         EvolutionResult,
@@ -14,7 +26,6 @@ if TYPE_CHECKING:
         StateEvolutionRunner,
         run_state_evolution,
     )
-    from alphaapollo.domains.bio.runtime.schemas import CandidateKey
     from alphaapollo.domains.bio.runtime.state import (
         STATE_CHECKPOINT_SHA256,
         STATE_INFERENCE_SEED,
@@ -38,14 +49,6 @@ if TYPE_CHECKING:
         load_state_eligibility_report,
         write_state_eligibility_report,
     )
-    from alphaapollo.domains.bio.runtime.state_model import (
-        StateModelBinding,
-        StateModelSpec,
-        StatePublicMapping,
-        StateRuntimeBinding,
-        load_state_model_binding,
-        load_state_public_mapping,
-    )
     from alphaapollo.domains.bio.runtime.strategy_evaluation import (
         ScientificToolExecutionError,
         StateScientificToolClient,
@@ -57,45 +60,45 @@ if TYPE_CHECKING:
     )
 
 _EXPORT_MODULES = {
-    "AggregateObservation": "evolution",
-    "EvolutionResult": "evolution",
-    "EvolutionRunState": "evolution",
-    "ProposalContext": "evolution",
-    "RankingStrategy": "evolution",
-    "RevisionEvaluation": "evolution",
-    "StateEvolutionRunner": "evolution",
-    "run_state_evolution": "evolution",
-    "CandidateKey": "schemas",
-    "STATE_CHECKPOINT_SHA256": "state",
-    "STATE_INFERENCE_SEED": "state",
-    "StateInferenceReceipt": "state",
-    "load_state_inference_receipt": "state",
-    "run_state_inference": "state",
-    "run_state_sandbox_inference": "state",
-    "state_inference_output_is_reusable": "state",
-    "state_inference_receipt_path": "state",
-    "ResolvedStateModelSpec": "state_eligibility",
-    "StateEligibilityModelReview": "state_eligibility",
-    "StateEligibilityReport": "state_eligibility",
-    "StateEligibilityReviewInventory": "state_eligibility",
-    "StateEligibilityRow": "state_eligibility",
-    "StateLicenseReview": "state_eligibility",
-    "assess_state_eligibility": "state_eligibility",
-    "build_state_eligibility_report": "state_eligibility",
-    "load_reviewed_state_models": "state_eligibility",
-    "load_state_eligibility_report": "state_eligibility",
-    "write_state_eligibility_report": "state_eligibility",
-    "StateModelBinding": "state_model",
-    "StateModelSpec": "state_model",
-    "StatePublicMapping": "state_model",
-    "StateRuntimeBinding": "state_model",
-    "load_state_model_binding": "state_model",
-    "load_state_public_mapping": "state_model",
-    "ScientificToolExecutionError": "strategy_evaluation",
-    "StateScientificToolClient": "strategy_evaluation",
-    "VC_BASELINE_REVISION": "vc_baseline",
-    "VCBaselineRanking": "vc_baseline",
-    "rank_vc_effects": "vc_baseline",
+    "AggregateObservation": "alphaapollo.domains.bio.runtime.evolution",
+    "EvolutionResult": "alphaapollo.domains.bio.runtime.evolution",
+    "EvolutionRunState": "alphaapollo.domains.bio.runtime.evolution",
+    "ProposalContext": "alphaapollo.domains.bio.runtime.evolution",
+    "RankingStrategy": "alphaapollo.domains.bio.runtime.evolution",
+    "RevisionEvaluation": "alphaapollo.domains.bio.runtime.evolution",
+    "StateEvolutionRunner": "alphaapollo.domains.bio.runtime.evolution",
+    "run_state_evolution": "alphaapollo.domains.bio.runtime.evolution",
+    "CandidateKey": "alphadiana.scorer.bio.models",
+    "STATE_CHECKPOINT_SHA256": "alphaapollo.domains.bio.runtime.state",
+    "STATE_INFERENCE_SEED": "alphaapollo.domains.bio.runtime.state",
+    "StateInferenceReceipt": "alphaapollo.domains.bio.runtime.state",
+    "load_state_inference_receipt": "alphaapollo.domains.bio.runtime.state",
+    "run_state_inference": "alphaapollo.domains.bio.runtime.state",
+    "run_state_sandbox_inference": "alphaapollo.domains.bio.runtime.state",
+    "state_inference_output_is_reusable": "alphaapollo.domains.bio.runtime.state",
+    "state_inference_receipt_path": "alphaapollo.domains.bio.runtime.state",
+    "ResolvedStateModelSpec": "alphaapollo.domains.bio.runtime.state_eligibility",
+    "StateEligibilityModelReview": "alphaapollo.domains.bio.runtime.state_eligibility",
+    "StateEligibilityReport": "alphaapollo.domains.bio.runtime.state_eligibility",
+    "StateEligibilityReviewInventory": "alphaapollo.domains.bio.runtime.state_eligibility",
+    "StateEligibilityRow": "alphaapollo.domains.bio.runtime.state_eligibility",
+    "StateLicenseReview": "alphaapollo.domains.bio.runtime.state_eligibility",
+    "assess_state_eligibility": "alphaapollo.domains.bio.runtime.state_eligibility",
+    "build_state_eligibility_report": "alphaapollo.domains.bio.runtime.state_eligibility",
+    "load_reviewed_state_models": "alphaapollo.domains.bio.runtime.state_eligibility",
+    "load_state_eligibility_report": "alphaapollo.domains.bio.runtime.state_eligibility",
+    "write_state_eligibility_report": "alphaapollo.domains.bio.runtime.state_eligibility",
+    "StateModelBinding": "alphacore.environments.bio.state_model",
+    "StateModelSpec": "alphacore.environments.bio.state_model",
+    "StatePublicMapping": "alphadiana.data_preprocess.bio.state_mapping",
+    "StateRuntimeBinding": "alphacore.environments.bio.state_model",
+    "load_state_model_binding": "alphacore.environments.bio.state_model",
+    "load_state_public_mapping": "alphadiana.data_preprocess.bio.state_mapping",
+    "ScientificToolExecutionError": "alphaapollo.domains.bio.runtime.strategy_evaluation",
+    "StateScientificToolClient": "alphaapollo.domains.bio.runtime.strategy_evaluation",
+    "VC_BASELINE_REVISION": "alphaapollo.domains.bio.runtime.vc_baseline",
+    "VCBaselineRanking": "alphaapollo.domains.bio.runtime.vc_baseline",
+    "rank_vc_effects": "alphaapollo.domains.bio.runtime.vc_baseline",
 }
 
 
@@ -103,7 +106,7 @@ def __getattr__(name):
     module = _EXPORT_MODULES.get(name)
     if module is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    return getattr(import_module(f"{__name__}.{module}"), name)
+    return getattr(import_module(module), name)
 
 
 __all__ = [

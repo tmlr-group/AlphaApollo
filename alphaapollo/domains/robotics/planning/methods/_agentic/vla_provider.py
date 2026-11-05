@@ -15,9 +15,10 @@ from contextvars import copy_context
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
-from alphaapollo.domains.robotics.policy.base import PublicVLAAdapter
+from alphacore.artifacts.schemas import require_json_value
+from alphacore.generation.vla.base import PublicVLAAdapter
+
 from alphaapollo.domains.robotics.runtime import RobotActionLayout
-from alphaapollo.records.artifacts.schemas import require_json_value
 
 if TYPE_CHECKING:
     from alphaapollo.domains.robotics.tools.vla import (

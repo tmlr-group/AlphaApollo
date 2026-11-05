@@ -1,4 +1,4 @@
-"""Legacy imports preserve exact canonical SDK class/function identity."""
+"""Prepared-data contracts resolve directly in the independently installed provider."""
 
 import importlib
 
@@ -20,8 +20,7 @@ import pytest
         "math.horizon_math.qualification",
     ],
 )
-def test_legacy_module_is_the_same_canonical_provider(module):
-    legacy = importlib.import_module(f"alphaapollo.data_preprocess.{module}")
+def test_prepared_data_has_one_provider_owner(module):
     owner = importlib.import_module(f"alphadiana.data_preprocess.{module}")
-    assert legacy is owner
+    assert owner.__file__ is not None
     assert owner.__name__.startswith("alphadiana.")

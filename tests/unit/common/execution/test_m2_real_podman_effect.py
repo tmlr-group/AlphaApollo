@@ -14,6 +14,7 @@ from dataclasses import asdict
 from json import dumps
 
 import pytest
+from alphacore.execution.tools.schemas import ToolCallRecord
 
 from alphaapollo.tool_execution import (
     ArtifactStore,
@@ -22,7 +23,6 @@ from alphaapollo.tool_execution import (
     ExecutionRuntime,
     ToolRequest,
 )
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 
 def _podman(*args: str) -> subprocess.CompletedProcess[str]:

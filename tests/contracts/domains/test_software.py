@@ -5,9 +5,10 @@ from dataclasses import replace
 import pytest
 from alphacore.execution.workspace import WorkspaceSnapshotter
 
-from alphaapollo.domains.software import repair_workspace, workspace_identity
-from alphaapollo.reasoning.runtime import external
+from alphaapollo.domains.software import workspace_identity
+from alphaapollo.reasoning.agents import external
 from alphaapollo.workflows.config import ResourceConfig
+from alphaapollo.workflows.setup.domains.software import repair_workspace
 from tests.integration.workflows.test_workspace_binding import Session, config
 
 
@@ -102,7 +103,7 @@ class RefuseOptional(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in forbidden:
             raise AssertionError('unexpected optional import: ' + fullname)
 sys.meta_path.insert(0, RefuseOptional())
-from alphaapollo.domains.software import repair_workspace
+from alphaapollo.workflows.setup.domains.software import repair_workspace
 assert callable(repair_workspace)
 assert not forbidden.intersection(sys.modules)
 """

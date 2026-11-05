@@ -15,6 +15,8 @@ from email.message import Message
 from pathlib import Path
 from typing import Any
 
+from alphacore.execution.tools.web._http import checked_proxy, checked_url
+
 from alphaapollo.tool_execution.tools.base import (
     ExecutionContext,
     ToolError,
@@ -22,7 +24,6 @@ from alphaapollo.tool_execution.tools.base import (
     ToolResponse,
 )
 from alphaapollo.tool_execution.tools.registry import ToolCatalog
-from alphaapollo.tool_execution.tools.web._http import checked_proxy, checked_url
 from alphaapollo.tool_execution.tools.web.web_fetch import WEB_FETCH_SPEC, page_text
 from alphaapollo.tool_execution.tools.web.web_search import (
     API_KEY_NAMES,
@@ -105,9 +106,8 @@ class WebToolExecutor:
 
     def _request(self, wire: dict[str, Any], timeout: float) -> dict[str, Any]:
         # Pass credentials over stdin, never argv, stderr or the model observation.
-        worker = Path(__file__).with_name("_http.py")
         result = subprocess.run(
-            [sys.executable, "-I", str(worker)],
+            [sys.executable, "-I", "-m", "alphacore.execution.tools.web._http"],
             input=json.dumps({**wire, "proxy_url": self._proxy_url, "timeout_s": timeout}),
             text=True,
             capture_output=True,
@@ -180,7 +180,7 @@ class WebToolExecutor:
                     if remaining <= 0:
                         return failed("timeout", exit_code=124)
                     parsed = subprocess.run(
-                        [sys.executable, "-I", str(Path(__file__).with_name("_pdf.py"))],
+                        [sys.executable, "-I", "-m", "alphacore.execution.tools.web._pdf"],
                         input=raw,
                         env={
                             key: os.environ[key]

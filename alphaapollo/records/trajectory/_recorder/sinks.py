@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from alphaapollo.records.artifacts.schemas import ArtifactRef, ProvenanceRef
+from alphacore.artifacts.schemas import ArtifactRef, ProvenanceRef
+
 from alphaapollo.records.trajectory._recorder.contracts import (
     EnvironmentCapture,
     EnvironmentEventKind,

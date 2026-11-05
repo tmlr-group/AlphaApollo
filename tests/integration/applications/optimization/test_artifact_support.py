@@ -4,12 +4,12 @@ import importlib.metadata
 import importlib.util
 from pathlib import Path
 
-from alphaapollo.applications.optimization.adapters import AVAILABLE_ARTIFACT_ADAPTER_KINDS
+from alphaapollo.integrations.hebe.adapters import AVAILABLE_ARTIFACT_ADAPTER_KINDS
 
 
 def test_application_advertises_only_complete_artifact_adapters() -> None:
     assert AVAILABLE_ARTIFACT_ADAPTER_KINDS == frozenset({"prompt", "workflow"})
-    assert importlib.util.find_spec("alphaapollo.applications.optimization.adapters.tool") is None
+    assert importlib.util.find_spec("alphaapollo.integrations.hebe.adapters.tool") is None
 
 
 def test_apollo_does_not_bundle_or_own_the_hebe_namespace() -> None:

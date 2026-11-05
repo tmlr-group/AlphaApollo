@@ -14,12 +14,12 @@ import time
 from io import BytesIO
 
 import numpy as np
+from alphacore.generation.vla.result import VLAResult
+from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import ACTION_LAYOUT
 from PIL import Image
 
-from alphaapollo.domains.robotics.policy.result import VLAResult
 from alphaapollo.domains.robotics.runtime import RobotAction, RobotImageOrientation
 from alphaapollo.domains.robotics.runtime.backends.harness import REVISION
-from alphaapollo.domains.robotics.runtime.backends.robodojo.contracts import ACTION_LAYOUT
 
 ROBODOJO_POLICY_CONFIG = "pi05_base_aloha_full_sim_arx-x5_seed_0"
 _CAMERAS = {

@@ -272,7 +272,7 @@ final-candidate timings and wheel checksum.
   startup. All checked imports came from its separate site-packages, with
   `editable: false`. Exact wheel identity is recorded by `check_wheel.py`.
 - Whole-repository Ruff lint passed. Whole-repository formatting found four
-  unchanged baseline files: `alphaapollo/common/execution/robotics/backends/robodojo/capture.py`,
+  unchanged baseline files: `alphaapollo/domains/robotics/runtime/backends/robodojo/capture.py`,
   `tests/unit/common/execution/robotics/test_robodojo_capture.py`,
   `tests/unit/common/execution/robotics/test_robodojo_worker.py`, and
   `tests/integration/workflows/test_robodojo_evaluation.py`. They remain outside this change;

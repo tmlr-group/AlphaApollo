@@ -32,7 +32,7 @@ __all__ = [
 
 def __getattr__(name: str):
     if name in {"IntegerAnswerGrader", "check_integer_answer", "normalize_integer_answer"}:
-        from alphaapollo.integrations.diana.grading.math import integer
+        from alphadiana.scorer import integer
 
         return getattr(integer, name)
     raise AttributeError(name)

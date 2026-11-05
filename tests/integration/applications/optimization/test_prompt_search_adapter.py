@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 from alphahebe.control import ExecutionCost, RolePromptTarget, text_digest
 
-import alphaapollo.applications.optimization.adapters.prompt as adapter_module
-from alphaapollo.applications.optimization.adapters.prompt import ConfiguredPromptSearchMethod
+import alphaapollo.integrations.hebe.adapters.prompt as adapter_module
+from alphaapollo.integrations.hebe.adapters.prompt import ConfiguredPromptSearchMethod
 
 
 class _Unused:

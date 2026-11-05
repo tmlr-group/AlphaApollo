@@ -12,11 +12,9 @@ import sys
 import threading
 import time
 
+import alphacore.execution.sandbox._podman.runner as podman_runner
 import pytest
-
-from alphaapollo.tool_execution.sandbox._podman import runner as podman_runner
-from alphaapollo.tool_execution.sandbox.base import CancellationToken
-from alphaapollo.tool_execution.sandbox.podman import (
+from alphacore.execution.sandbox.podman import (
     WORKSPACE,
     PodmanCliError,
     PodmanResult,
@@ -30,6 +28,8 @@ from alphaapollo.tool_execution.sandbox.podman import (
     run_container,
     streaming_runner,
 )
+
+from alphaapollo.tool_execution.sandbox.base import CancellationToken
 
 
 class _FakeRunner:
@@ -198,7 +198,7 @@ def test_exec_argv_passes_timeout_to_production_runner(monkeypatch) -> None:
         return PodmanResult(stdout="", stderr="", exit_code=124, timed_out=True)
 
     monkeypatch.setattr(
-        "alphaapollo.tool_execution.sandbox._podman.cli.default_runner",
+        "alphacore.execution.sandbox._podman.cli.default_runner",
         run,
     )
     result = exec_argv("box1", ["sleep", "2"], timeout_seconds=0.1, runner=run)

@@ -58,7 +58,7 @@ total_epochs="${AA_TOTAL_EPOCHS:-1}"
 val_before_train="${AA_VAL_BEFORE_TRAIN:-False}"
 task_overrides=()
 
-"$python_bin" -m alphaapollo.learning.on_policy.main_on_policy \
+"$python_bin" -m alphacore_cli.native_training \
   --config-dir "$config_dir" \
   --config-name train \
   algorithm.adv_estimator="$adv_estimator" \

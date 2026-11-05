@@ -6,8 +6,12 @@
 """Stable imports for execution workspace contracts and implementations.
 
 Implementations are split by responsibility under ``execution._workspace``;
-this module remains the supported compatibility and public import surface.
+this module exposes the canonical public API for those owned implementations.
 """
+
+from alphacore.artifacts.store import ArtifactStore, InMemoryArtifactStore
+from alphacore.execution.workspace.lease import WorkspaceLease, WorkspaceProvider
+from alphacore.execution.workspace.snapshot import SnapshotError, WorkspaceSnapshotter
 
 from alphaapollo.tool_execution._workspace.export import (
     RUNS_DIR_ENV,
@@ -16,9 +20,6 @@ from alphaapollo.tool_execution._workspace.export import (
     WorkspaceExporter,
     WorkspaceExportError,
 )
-from alphaapollo.tool_execution._workspace.lease import WorkspaceLease, WorkspaceProvider
-from alphaapollo.tool_execution._workspace.snapshot import SnapshotError, WorkspaceSnapshotter
-from alphaapollo.tool_execution._workspace.store import ArtifactStore, InMemoryArtifactStore
 from alphaapollo.tool_execution._workspace.verifier import (
     VerifierWorkspace,
     VerifierWorkspaceError,

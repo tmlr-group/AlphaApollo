@@ -17,12 +17,13 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
+from alphacore.artifacts.schemas import require_json_value
+
 from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
     PublicRobotProprioception,
     RobotEpisode,
 )
-from alphaapollo.records.artifacts.schemas import require_json_value
 from alphaapollo.tool_execution.tools.base import ToolRequest, ToolResponse
 
 _EXECUTION_COUNTER_KEYS = (

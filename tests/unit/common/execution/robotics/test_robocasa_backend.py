@@ -6,10 +6,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from alphacore.environments.robotics.protocol import RobotProtocolError
 
 from alphaapollo.domains.robotics.runtime.backends.robocasa import observation as observations
 from alphaapollo.domains.robotics.runtime.backends.robocasa import runtime
-from alphaapollo.domains.robotics.runtime.protocol import RobotProtocolError
 from tests.unit.common.execution.robotics import test_robocasa_harness as harness_tests
 from tests.unit.common.execution.robotics.test_robocasa_harness import (
     Wrapper,

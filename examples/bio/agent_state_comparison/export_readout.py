@@ -38,19 +38,17 @@ def convert_head(head, axes, full_genes):
 
 
 def main():
-    from alphaapollo.data_preprocess.bio.perturbhd.contracts import (
+    from alphacore.environments.bio.state_model import load_state_model_binding
+    from alphadiana.data_preprocess.bio.perturbhd.contracts import (
         PerturbHDSplitManifest,
         PerturbHDTaskBinding,
         load_contract,
     )
-    from alphaapollo.data_preprocess.bio.perturbhd.dataloader import (
+    from alphadiana.data_preprocess.bio.perturbhd.dataloader import (
         PerturbHDDatasetConfig,
         load_perturbhd_tasks,
     )
-    from alphaapollo.domains.bio.runtime.state_model import (
-        load_state_model_binding,
-        load_state_public_mapping,
-    )
+    from alphadiana.data_preprocess.bio.state_mapping import load_state_public_mapping
 
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("head", "axes", "binding", "freeze-root", "out"):

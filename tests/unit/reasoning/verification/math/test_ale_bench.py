@@ -17,8 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-
-from alphaapollo.data_preprocess.math.ale_bench import (
+from alphadiana.data_preprocess.math.ale_bench import (
     ALE_BENCH_CODE_LANGUAGE,
     ALE_BENCH_SOURCE_REVISION,
     AleBenchDataError,
@@ -27,11 +26,12 @@ from alphaapollo.data_preprocess.math.ale_bench import (
     task_from_problem,
     workflow_input,
 )
-from alphaapollo.data_preprocess.math.task import MathTask, metadata_record
+from alphadiana.data_preprocess.math.task import MathTask, metadata_record
+
 from alphaapollo.domains.math.verification.ale_bench import AleBenchVerifier, create_verifier
 from alphaapollo.reasoning.verification import VerificationRequest
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.workflows.config import load_workflow_config, read_config_mapping
-from alphaapollo.workflows.records import WorkflowInput
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "ale_bench"
 PACKAGE_ROOT = Path(__file__).resolve().parents[5] / "examples" / "math" / "ale_bench"
@@ -1581,7 +1581,8 @@ def test_missing_official_dependency_fails_loudly(
 
 @pytest.fixture
 def prepared_ale(tmp_path, monkeypatch):
-    from alphaapollo.data_preprocess.math import prepare
+    from alphadiana.data_preprocess.math import prepare
+
     from alphaapollo.domains.math.verification import ale_bench
     from alphaapollo.domains.math.verification.native import PreparedMathVerifier
     from alphaapollo.workflows.config import _jsonable
@@ -1681,10 +1682,10 @@ def test_file_submission_workflow_compiles_frozen_cpp(tmp_path: Path) -> None:
     import shutil
     import subprocess
 
-    from alphaapollo.reasoning.runtime.external import FakeExternalSession
-    from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+    from alphaapollo.reasoning.agents.external import FakeExternalSession
+    from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentRuntime
     from alphaapollo.workflows.executor import WorkflowExecutor
-    from alphaapollo.workflows.records import Workflow
+    from alphaapollo.workflows.plans import WorkflowPlan as Workflow
 
     compiler = shutil.which("g++")
     if compiler is None:

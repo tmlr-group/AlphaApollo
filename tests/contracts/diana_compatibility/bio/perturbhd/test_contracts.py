@@ -4,8 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-
-from alphaapollo.data_preprocess.bio.perturbhd import (
+from alphadiana.data_preprocess.bio.perturbhd import (
     DISPLAY_METHODS,
     OFFICIAL_EVALUATED_STREAMS,
     PROTECTED_FIELDS,
@@ -32,8 +31,8 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     resolve_ready_task_handoff,
     resolve_task,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.contracts import _MAX_CONTRACT_INPUT_BYTES
-from alphaapollo.data_preprocess.bio.task_package import TaskPackage, check_state_compatibility
+from alphadiana.data_preprocess.bio.perturbhd.contracts import _MAX_CONTRACT_INPUT_BYTES
+from alphadiana.data_preprocess.bio.task_package import TaskPackage, check_state_compatibility
 
 ROOT = Path(__file__).resolve().parents[5]
 FIXTURES = Path(__file__).with_name("fixtures")

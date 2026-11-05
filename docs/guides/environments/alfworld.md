@@ -7,6 +7,11 @@ sidebar_position: 1
 
 # ALFWorld
 
+> Historical reference: This guide records the former grouped training-environment integration. The removed `make_envs` API is not a current Apollo entry point. Commands, paths, environment claims, and test
+> counts below describe that earlier state, not acceptance of the current release.
+> Use [current installation](../../../INSTALL.md) and [canonical ownership](../../architecture/layout.md)
+> for the supported package boundaries.
+
 ## Overview
 
 ALFWorld is a text-based embodied-agent environment. Given a natural-language task, an agent interacts with household scenes such as kitchens and bedrooms to find, pick up, place, heat, cool, and clean objects.

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from alphaapollo.applications.optimization.config import load_config, with_output_directory
+from alphaapollo.integrations.hebe.config import load_config, with_output_directory
 
 
 def _write_config(tmp_path: Path, **overrides: object) -> Path:
@@ -134,7 +134,7 @@ def test_circle_packing_recipe_is_an_example_not_an_application_resource(
     assert config.search.run_config.dataset.path.name == "search.jsonl"
     assert config.promotion.run_config.dataset.path.name == "promotion.jsonl"
     assert prompt_search["data"]["train"] == "../data/search.jsonl"
-    assert not list(Path("alphaapollo/applications/optimization/configs").glob("*.yaml"))
+    assert not list(Path("alphaapollo/integrations/hebe/configs").glob("*.yaml"))
 
 
 def test_example_config_declares_disjoint_aime_splits() -> None:
@@ -176,9 +176,9 @@ def test_optimizer_extras_are_separate_from_model_learning() -> None:
     metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     extras = metadata["project"]["optional-dependencies"]
 
-    assert extras["optimization"] == ["alphahebe>=0.1.0,<0.2"]
+    assert extras["optimization"] == ["alphahebe>=0.2.0,<0.3"]
     for name in ("textgrad", "gepa", "optimize-anything", "skillopt"):
-        assert extras[f"alphahebe-{name}"] == [f"alphahebe[{name}]>=0.1.0,<0.2"]
+        assert extras[f"alphahebe-{name}"] == [f"alphahebe[{name}]>=0.2.0,<0.3"]
     assert all(
         not requirement.startswith(("textgrad", "gepa", "skillopt"))
         for requirement in extras["learning"]

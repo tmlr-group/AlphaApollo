@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.applications.optimization.adapters.workflow import WorkflowArtifactAdapter
-from alphaapollo.applications.optimization.adapters.workflow.serialization import (
+from alphaapollo.integrations.hebe.adapters.workflow import WorkflowArtifactAdapter
+from alphaapollo.integrations.hebe.adapters.workflow.serialization import (
     classify_workflow_change,
     parse_workflow_candidate,
     workflow_to_json,

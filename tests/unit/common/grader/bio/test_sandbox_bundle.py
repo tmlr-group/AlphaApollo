@@ -6,8 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
-
-from alphaapollo.integrations.diana.grading.bio import (
+from alphadiana.scorer.bio import (
     EvaluationBudgetExhausted,
     EvaluationKey,
     EvaluationSandboxError,
@@ -113,10 +112,10 @@ def test_podman_runtime_exit_125_is_unavailable():
     with (
         patch("subprocess.Popen", return_value=process),
         patch(
-            "alphaapollo.integrations.diana.grading.bio.sandbox._bounded_exchange",
+            "alphadiana.scorer.bio.sandbox._bounded_exchange",
             return_value=b"",
         ),
-        patch("alphaapollo.integrations.diana.grading.bio.sandbox._force_remove_container"),
+        patch("alphadiana.scorer.bio.sandbox._force_remove_container"),
         pytest.raises(EvaluationSandboxUnavailable, match="runtime is unavailable"),
     ):
         sandbox({"schema_version": 1})

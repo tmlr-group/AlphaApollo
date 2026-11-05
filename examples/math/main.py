@@ -13,16 +13,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.reasoning.runtime.external_agent_runtime import workflow_workspace_path
+from alphaapollo.reasoning.agents.external_agent_runtime import workflow_workspace_path
+from alphaapollo.records.workflow import WorkflowResult
 from alphaapollo.workflows.config import (
     RunConfig,
     compose_config_mapping,
     load_workflow_config,
     parse_run_config,
 )
-from alphaapollo.workflows.records import WorkflowResult
-from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run as run_workflow
+from alphaapollo.workflows.setup.composition import validate_composition_config
 from examples.math import register_math_verifiers
 from examples.math.run_metrics import (
     agent_results,

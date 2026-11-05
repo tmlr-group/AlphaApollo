@@ -7,10 +7,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from alphacore.artifacts.schemas import ArtifactRef
+from alphacore.environments.bio.state_model import load_state_model_binding
 
-from alphaapollo.domains.bio.runtime.state_model import load_state_model_binding
 from alphaapollo.domains.bio.tools.vc import SandboxedVCPredictor
-from alphaapollo.records.artifacts.schemas import ArtifactRef
 from alphaapollo.tool_execution.sandbox.base import VC_SANDBOX_PROFILE
 
 pytestmark = pytest.mark.skipif(

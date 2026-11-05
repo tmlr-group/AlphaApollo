@@ -8,7 +8,9 @@ Diana and are loaded only when requested. Text scanning is shared through Core.
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from alphaapollo.integrations.diana.grading.base import Grader, Verdict
+    from alphadiana.scorer.formal.base import Grader, Verdict
+from alphacore.text import scan_boxed, strip_presentation
+
 from alphaapollo.domains.math.answers.equivalence import answers_equivalent, normalize_final_answer
 from alphaapollo.domains.math.answers.extract import extract_boxed_answer, extract_final_answer
 from alphaapollo.reasoning.verification.answers.declared import (
@@ -16,7 +18,6 @@ from alphaapollo.reasoning.verification.answers.declared import (
     declared_answers_equivalent,
     extract_declared_answer,
 )
-from alphaapollo.reasoning.verification.answers.text import scan_boxed, strip_presentation
 
 __all__ = [
     "Grader",
@@ -46,11 +47,11 @@ def __getattr__(name: str):
     from importlib import import_module
 
     if name in {"Grader", "Verdict"}:
-        module = "alphaapollo.integrations.diana.grading.base"
+        module = "alphadiana.scorer.formal.base"
     elif name in {"check_integer_answer", "normalize_integer_answer"}:
-        module = "alphaapollo.integrations.diana.grading.math.integer"
+        module = "alphadiana.scorer.integer"
     elif name == "check_exact_match":
-        module = "alphaapollo.integrations.diana.grading.exact"
+        module = "alphadiana.scorer.formal.exact"
     elif name in {
         "available_graders",
         "get_grader",
@@ -58,7 +59,7 @@ def __getattr__(name: str):
         "register_grader",
         "require_offline_grader",
     }:
-        module = "alphaapollo.integrations.diana.grading.registry"
+        module = "alphadiana.scorer.formal.registry"
     else:
         raise AttributeError(name)
     return getattr(import_module(module), name)

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from alphacore.execution.tools.schemas import ToolCallRecord
 
 from alphaapollo.tool_execution import ToolRequest, ToolResponse
 from alphaapollo.tool_execution.environments import (
@@ -13,7 +14,6 @@ from alphaapollo.tool_execution.environments import (
     ToolBridgeResult,
     WorkspaceLease,
 )
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 
 class _ToyWorkspaceProvider:

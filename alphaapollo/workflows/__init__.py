@@ -55,7 +55,7 @@ _EXPORTS = {
     "WorkflowExecutor": "alphaapollo.workflows.executor",
     "WorkflowPlan": "alphaapollo.workflows.plans",
     "StepResult": "alphaapollo.records.workflow",
-    "Workflow": "alphaapollo.records.workflow",
+    "Workflow": "alphaapollo.workflows.plans",
     "WorkflowInput": "alphaapollo.records.workflow",
     "WorkflowResult": "alphaapollo.records.workflow",
     "run_workflow": "alphaapollo.workflows.run",
@@ -68,7 +68,7 @@ def __getattr__(name: str):
         module = _EXPORTS[name]
     except KeyError:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
-    value = getattr(import_module(module), name)
+    value = getattr(import_module(module), "WorkflowPlan" if name == "Workflow" else name)
     globals()[name] = value
     return value
 

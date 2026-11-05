@@ -18,11 +18,11 @@ from tests.unit.reasoning.runtime.test_alphaapollo_agent_runtime import (
 def test_native_public_exports_keep_actual_provider_identity():
     import alphacore.generation as core
 
+    from alphaapollo.reasoning.agents import AgentTask, AlphaApolloAgentRuntime
     from alphaapollo.reasoning.agents.model import (
         GenerationResponse,
         VerlLLMServerGenerationBackend,
     )
-    from alphaapollo.reasoning.runtime import AgentTask, AlphaApolloAgentRuntime
 
     assert native_runtime.NATIVE_RUNTIME_API_VERSION == 1
     assert native_runtime.AgentTask is AgentTask
@@ -79,7 +79,7 @@ def test_importing_native_port_does_not_load_training_or_execution_backends():
             "-c",
             "import sys; import alphaapollo.native_runtime; "
             "assert not any(n.split('.')[0] in {'torch','ray','verl','alphadiana','alphahebe'} "
-            "for n in sys.modules); assert 'alphaapollo.reasoning.runtime' not in sys.modules",
+            "for n in sys.modules); assert 'alphaapollo.reasoning.agents' not in sys.modules",
         ],
         capture_output=True,
         text=True,

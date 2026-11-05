@@ -9,9 +9,8 @@ import json
 from pathlib import Path
 
 import pytest
-
-from alphaapollo.data_preprocess.io import read_records
-from alphaapollo.data_preprocess.prepare_deep_search import prepare
+from alphadiana.data_preprocess.io import read_records
+from alphadiana.data_preprocess.prepare_deep_search import prepare
 
 
 def encrypt(value: str, *, hashed: bool = True) -> str:

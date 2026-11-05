@@ -60,7 +60,7 @@ task_overrides=(
   env.alfworld.config_path="${AA_ALFWORLD_CONFIG_PATH:-./examples/software/alfworld/configs/alfworld_textworld.yaml}"
 )
 
-"$python_bin" -m alphaapollo.learning.on_policy.main_on_policy \
+"$python_bin" -m alphacore_cli.native_training \
   --config-dir "$config_dir" \
   --config-name train \
   algorithm.adv_estimator="$adv_estimator" \

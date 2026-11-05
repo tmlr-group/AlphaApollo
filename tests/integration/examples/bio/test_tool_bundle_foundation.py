@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
     EnvironmentSocketToolBridge,
     RuntimeEnvironmentSocket,
 )
@@ -235,7 +235,7 @@ def test_foreign_artifact_forged_endpoint_and_terminal_calls_are_refused(tmp_pat
 
 @pytest.mark.parametrize("agent", ["claude_code", "pi", "codex_via_pi"])
 def test_initial_model_context_has_public_handles_and_feature_ids(tmp_path, monkeypatch, agent):
-    from alphaapollo.reasoning.runtime.agent_runtime import AgentResult
+    from alphaapollo.reasoning.agents.agent_runtime import AgentResult
     from examples.bio import tool_bundle_runtime as composition
 
     raw = captured_config(tmp_path)

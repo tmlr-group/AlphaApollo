@@ -8,9 +8,10 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from alphacore.execution.tools.schemas import ToolCallRecord
+
 from alphaapollo.tool_execution import ExecutionContext, ExecutionRuntime, ToolError, ToolRequest
 from alphaapollo.tool_execution.sandbox.base import PODMAN_DEFAULT
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 DEFAULT_CIRCLE_PACKING_IMAGE = "alphaapollo-circle-packing:py311"
 DEFAULT_TIMEOUT_SECONDS = 600.0

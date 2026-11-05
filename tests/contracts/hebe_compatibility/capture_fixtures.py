@@ -16,9 +16,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
+from alphacore.artifacts.schemas import ArrayArtifact
+from alphahebe.integrations.apollo.adapters.schemas import InferenceCaptureRecord
 
-from alphaapollo.learning.adapters.schemas import InferenceCaptureRecord
-from alphaapollo.records.artifacts.schemas import ArrayArtifact
 from alphaapollo.tool_execution import ArtifactStore
 
 

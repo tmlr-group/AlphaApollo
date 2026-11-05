@@ -9,13 +9,13 @@ form one trajectory" shape at the tensor-assembly layer. Pure lists, no torch.
 from __future__ import annotations
 
 import pytest
-
-from alphaapollo.learning.adapters import (
+from alphahebe.integrations.apollo.adapters import (
     RolloutTensorError,
     TurnSegment,
     assemble_trajectory_row,
     rollout_response_row,
 )
+
 from alphaapollo.reasoning.agents.model import GenerationResponse, Provenance
 
 

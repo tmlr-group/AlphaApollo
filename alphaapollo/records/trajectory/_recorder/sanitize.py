@@ -13,7 +13,7 @@ import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from alphaapollo.records.artifacts.schemas import ProvenanceRef, require_json_value
+from alphacore.artifacts.schemas import ProvenanceRef, require_json_value
 
 if TYPE_CHECKING:
     from alphaapollo.records.trajectory._recorder.contracts import EnvironmentCapture

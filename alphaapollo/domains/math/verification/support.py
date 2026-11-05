@@ -17,8 +17,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from alphacore.execution.process_group import signal_process_group
+
 from alphaapollo.reasoning.verification import VerificationRequest
-from alphaapollo.tool_execution.process_group import signal_process_group
 
 _SAFE_PROCESS_ENVIRONMENT = (
     "CONDA_PREFIX",

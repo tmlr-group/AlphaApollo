@@ -14,7 +14,7 @@ from importlib import import_module
 from typing import Any
 
 _RUNTIME_EXPORTS = {
-    name: ("alphaapollo.reasoning.runtime", name)
+    name: ("alphaapollo.reasoning.agents", name)
     for name in (
         "AgentResult",
         "AgentRuntime",

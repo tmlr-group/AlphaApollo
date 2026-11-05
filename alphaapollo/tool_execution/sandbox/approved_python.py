@@ -13,7 +13,7 @@ import subprocess
 import time
 from urllib.parse import urlsplit
 
-from alphaapollo.tool_execution.sandbox._podman.runner import streaming_runner
+from alphacore.execution.sandbox._podman.runner import streaming_runner
 
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}\Z")
 LIMITS = {

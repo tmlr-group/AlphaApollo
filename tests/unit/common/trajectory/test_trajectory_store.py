@@ -9,22 +9,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from alphacore.artifacts.schemas import ProvenanceRef
 
-from alphaapollo.common.trajectory import (
+from alphaapollo.records.trajectory import (
     TrajectoryQuery,
     TrajectoryReader,
     TrajectorySink,
     TrajectoryStore,
     TrajectoryStoreError,
 )
-from alphaapollo.common.trajectory.metrics import reduce_trajectory
-from alphaapollo.common.trajectory.schemas import (
+from alphaapollo.records.trajectory.metrics import reduce_trajectory
+from alphaapollo.records.trajectory.schemas import (
     TRAJECTORY_EVENT_SCHEMA_VERSION,
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEvent,
     TrajectoryEventType,
 )
-from alphaapollo.records.artifacts.schemas import ProvenanceRef
 from alphaapollo.tool_execution import ArtifactStore
 
 _FIXTURES = Path(__file__).parent / "fixtures"

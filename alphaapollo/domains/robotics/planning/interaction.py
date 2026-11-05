@@ -24,18 +24,14 @@ from dataclasses import dataclass, replace
 from inspect import getattr_static
 from typing import Any
 
-from alphaapollo.domains.robotics.runtime.evidence import (
-    ExecutionJournal,
-    current_execution_parent,
-)
-from alphaapollo.domains.robotics.runtime.protocol import (
+from alphacore.environments.robotics.protocol import (
     RobotBackend,
     RobotGeometryBackend,
     RobotProtocolError,
     implements_robot_backend,
     read_robot_action_capabilities,
 )
-from alphaapollo.domains.robotics.runtime.schemas import (
+from alphacore.environments.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
     RobotEpisodeStatus,
@@ -44,6 +40,11 @@ from alphaapollo.domains.robotics.runtime.schemas import (
     RobotResetResult,
     RobotTask,
     RobotTransition,
+)
+
+from alphaapollo.domains.robotics.runtime.evidence import (
+    ExecutionJournal,
+    current_execution_parent,
 )
 from alphaapollo.reasoning._immutable import _thaw_json
 

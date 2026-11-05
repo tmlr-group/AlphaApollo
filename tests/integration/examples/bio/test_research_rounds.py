@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from alphacore.artifacts.schemas import ArtifactRef
+from alphacore.generation.base import ToolCall
 
 from alphaapollo.domains.bio.runtime.evolution import RankingStrategy
 from alphaapollo.domains.bio.tools import (
@@ -17,13 +19,11 @@ from alphaapollo.domains.bio.tools.research_protocol import (
     ResearchProtocolConfig,
     RoundBinding,
 )
-from alphaapollo.reasoning.agents.model.base import ToolCall
-from alphaapollo.reasoning.runtime.external_agent_runtime import (
+from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
     ExternalEvent,
     ExternalRunOutcome,
 )
-from alphaapollo.records.artifacts.schemas import ArtifactRef
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 from examples.bio import research_rounds
 from examples.bio.adaptive_vc import AdaptiveVCBudget, AdaptiveVCBudgetLedger

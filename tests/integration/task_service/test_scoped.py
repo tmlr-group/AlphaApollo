@@ -8,14 +8,14 @@ import threading
 import time
 
 import pytest
+from alphacore.execution.sandbox._podman.runner import streaming_runner
 
+from alphaapollo.task_service.control import TaskControl, operation_views
+from alphaapollo.task_service.service import RequestError, TaskService
+from alphaapollo.task_service.storage import atomic_json
 from alphaapollo.tool_execution.control import RunControl, StopRequested
-from alphaapollo.tool_execution.sandbox._podman.runner import streaming_runner
 from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolRequest
 from alphaapollo.tool_execution.tools.scoped import ScopedWorkspaceExecutor
-from alphaapollo.workbench.control import TaskControl, operation_views
-from alphaapollo.workbench.service import RequestError, TaskService
-from alphaapollo.workbench.storage import atomic_json
 
 
 @pytest.fixture
@@ -99,7 +99,7 @@ def test_stop_receipt_does_not_certify_native_descendant_cleanup(tmp_path, monke
     import os
     from types import SimpleNamespace
 
-    from alphaapollo.workbench import worker
+    import alphaapollo.task_service.worker as worker
 
     root, folder = tmp_path / "workspace", tmp_path / "task"
     root.mkdir()
@@ -463,7 +463,7 @@ def test_already_stopped_does_not_spawn(monkeypatch):
     control = RunControl()
     control.cancel()
     monkeypatch.setattr(
-        "alphaapollo.tool_execution.sandbox._podman.runner.subprocess.Popen",
+        "alphacore.execution.sandbox._podman.runner.subprocess.Popen",
         lambda *a, **k: pytest.fail("spawn after stop"),
     )
     result = streaming_runner([sys.executable, "-c", "pass"], cancellation=control)
@@ -474,7 +474,7 @@ def test_already_stopped_does_not_spawn(monkeypatch):
 def test_darwin_zombie_workaround_requires_positive_evidence(monkeypatch, rows):
     from types import SimpleNamespace
 
-    import alphaapollo.tool_execution.process_group as groups
+    import alphacore.execution.process_group as groups
 
     monkeypatch.setattr(groups.sys, "platform", "darwin")
     monkeypatch.setattr(groups.os, "getpgid", lambda pid: pid)

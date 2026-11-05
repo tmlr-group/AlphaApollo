@@ -15,11 +15,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.data_preprocess.bio import (
+from alphacore.memory import MemoryMode
+from alphadiana.data_preprocess.bio import (
     DrugPerturbationLabels,
     DrugPerturbationTask,
     prepare_drug_perturbation_task,
 )
+from alphadiana.scorer.bio import BioGradingConfig, PodmanEvaluationSandbox
+
 from alphaapollo.domains.bio.runtime.evolution import RankingStrategy, StateEvolutionRunner
 from alphaapollo.domains.bio.tools import (
     BioScientificToolExecutor,
@@ -29,14 +32,9 @@ from alphaapollo.domains.bio.tools import (
     create_chemistry_sandbox_suite,
 )
 from alphaapollo.domains.bio.tools.mcp import bio_external_bridge
-from alphaapollo.evolving.memory import MemoryMode
-from alphaapollo.evolving.memory_profile import NAMED_PROFILES
-from alphaapollo.integrations.diana.grading.bio import (
-    BioGradingConfig,
-    PodmanEvaluationSandbox,
-)
 from alphaapollo.tool_execution import ArtifactStore
 from alphaapollo.workflows.memory.bio import BioMemoryConfig, BioMemorySession
+from alphaapollo.workflows.memory.profiles import NAMED_PROFILES
 
 from .agent import (
     AgentProposalTrace,

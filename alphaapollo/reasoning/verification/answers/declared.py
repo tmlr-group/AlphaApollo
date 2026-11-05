@@ -21,14 +21,15 @@ non-transitive rule order-dependent -- so nothing here consults ``math_equal``.
 
 from __future__ import annotations
 
-from alphaapollo.domains.math.answers.equivalence import parse_number
-from alphaapollo.reasoning.verification.answers.text import (
+from alphacore.text import (
     ANSWER_STATEMENT_RE,
     after_thinking,
     answer_block,
     scan_boxed,
     strip_presentation,
 )
+
+from alphaapollo.domains.math.answers.equivalence import parse_number
 
 __all__ = [
     "declared_answer_key",

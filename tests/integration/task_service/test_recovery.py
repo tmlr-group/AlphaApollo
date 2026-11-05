@@ -5,31 +5,32 @@ import json
 import subprocess
 import sys
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
-
-from alphaapollo.reasoning.agents.model.base import (
+from alphacore.generation.base import (
     BackendCapabilities,
     GenerationBackend,
     GenerationResponse,
     ToolCall,
 )
-from alphaapollo.tool_execution.control import StopRequested
-from alphaapollo.tool_execution.tools.readonly import ReadOnlyWorkspaceExecutor
-from alphaapollo.workbench.control import TaskControl, operation_views
-from alphaapollo.workbench.recovery import (
+
+import alphaapollo.workflows.setup.runtime as runtime
+from alphaapollo.task_service.control import TaskControl, operation_views
+from alphaapollo.task_service.recovery import (
     binding,
     digest,
     execution_lease,
     read_checkpoint,
     validate_resume,
 )
-from alphaapollo.workbench.service import RequestError, TaskService
-from alphaapollo.workbench.storage import atomic_json, read_json
+from alphaapollo.task_service.service import RequestError, TaskService
+from alphaapollo.task_service.storage import atomic_json, read_json
+from alphaapollo.tool_execution.control import StopRequested
+from alphaapollo.tool_execution.tools.readonly import ReadOnlyWorkspaceExecutor
 from alphaapollo.workflows import WorkflowInput, run_workflow
 from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
-from alphaapollo.workflows.setup.resources import runtime
 
 from .test_control import active_job
 from .test_service import install_profile, submission
@@ -143,7 +144,7 @@ def test_explicit_resume_acknowledgement_is_idempotent(boundary, registry, monke
     launches = []
 
     def launch(args, **kwargs):
-        if args[1:4] != ["-I", "-m", "alphaapollo.workbench.worker"]:
+        if args[1:4] != ["-I", "-m", "alphaapollo.task_service.worker"]:
             return original(args, **kwargs)
         child = original([sys.executable, "-c", "raise SystemExit(4)"], **kwargs)
         launches.append(child)
@@ -229,7 +230,7 @@ def test_boundary_storage_failure_stops_before_next_request(boundary, monkeypatc
     control = TaskControl(child, time.monotonic() + 30)
     control.boundary_binding = binding(raw, "Read notes.txt")
     monkeypatch.setattr(
-        "alphaapollo.workbench.control.atomic_json",
+        "alphaapollo.task_service.control.atomic_json",
         lambda *a: (_ for _ in ()).throw(OSError("disk full")),
     )
     with pytest.raises(OSError, match="disk full"):
@@ -338,7 +339,7 @@ def test_saved_completion_survives_service_crash(registry, tmp_path, monkeypatch
     atomic_json(folder / "task.json", job)
     service.lock_file.close()  # Controlled parent crash fixture; no child exists.
     monkeypatch.setattr(
-        "alphaapollo.workbench.service.project_run",
+        "alphaapollo.task_service.service.project_run",
         lambda p: {
             "complete": True,
             "outputs": [{"text": "answer", "input_id": job["id"]}],
@@ -442,12 +443,12 @@ def test_write_counter_preserved_and_ambiguous_effect_never_replayed(
 def test_core_identity_is_bound_and_changed_provider_refuses_resume(
     boundary, monkeypatch, provider
 ):
-    from alphaapollo.workbench import recovery
+    import alphaapollo.task_service.recovery as recovery
 
     folder, raw, checkpoint, observed = boundary
     core = checkpoint["binding"]["components"][provider]
     assert core["component"] == provider
-    assert core["version"] == "0.1.0"
+    assert core["version"] == version(provider.replace("_", "-"))
     assert core["package_origin"] and len(core["package_sha256"]) == 64
     monkeypatch.setattr(
         recovery,

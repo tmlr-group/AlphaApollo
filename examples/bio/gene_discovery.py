@@ -20,7 +20,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.data_preprocess.bio import (
+from alphacore.memory import MemoryMode
+from alphadiana.data_preprocess.bio import (
     CONTROL,
     PERTURBHD_REVISION,
     PHENOTYPE,
@@ -30,6 +31,18 @@ from alphaapollo.data_preprocess.bio import (
     load_gene_discovery_evidence,
     prepare_gene_discovery_inputs,
 )
+from alphadiana.scorer.bio import (
+    AggregateRunner,
+    BioGradingConfig,
+    EvaluationKey,
+    PodmanEvaluationSandbox,
+    RankingRow,
+    RankingSubmission,
+    ValidationBudget,
+    evaluate_validation,
+    run_aggregate,
+)
+
 from alphaapollo.domains.bio.runtime import (
     StateModelBinding,
     load_state_inference_receipt,
@@ -55,19 +68,7 @@ from alphaapollo.domains.bio.tools.database_retrieval import (
     preflight_databases,
 )
 from alphaapollo.domains.bio.tools.mcp import bio_external_bridge
-from alphaapollo.evolving.memory import MemoryMode
-from alphaapollo.integrations.diana.grading.bio import (
-    AggregateRunner,
-    BioGradingConfig,
-    EvaluationKey,
-    PodmanEvaluationSandbox,
-    RankingRow,
-    RankingSubmission,
-    ValidationBudget,
-    evaluate_validation,
-    run_aggregate,
-)
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentRuntime
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.workflows.memory.bio import BioMemoryConfig, BioMemorySession
 
@@ -549,9 +550,8 @@ def _run_adaptive_gene_discovery(
     target_mapping = None
     if target_scoring is not None:
         import pandas as pd
-
-        from alphaapollo.data_preprocess.bio.target_scoring import fit_train_mapping, freeze_mapping
-        from alphaapollo.domains.bio.runtime.state_model import load_state_public_mapping
+        from alphadiana.data_preprocess.bio.state_mapping import load_state_public_mapping
+        from alphadiana.data_preprocess.bio.target_scoring import fit_train_mapping, freeze_mapping
 
         calibration, train_ids, train_r2 = fit_train_mapping(
             prepared_inputs.released_prediction,

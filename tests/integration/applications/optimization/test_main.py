@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import alphaapollo.applications.optimization.main as main_module
-from alphaapollo.applications.optimization.config import AlphaHebeConfig, EvidenceBinding
+import alphaapollo.integrations.hebe.main as main_module
+from alphaapollo.integrations.hebe.config import AlphaHebeConfig, EvidenceBinding
 from alphaapollo.workflows.config import parse_run_config
 
 

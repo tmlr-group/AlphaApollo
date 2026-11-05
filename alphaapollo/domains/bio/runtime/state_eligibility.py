@@ -15,16 +15,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from alphadiana.data_preprocess.bio.perturbhd import CELL_LINES, DATASET_IDS, PerturbHDTask
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-from alphaapollo.domains.bio.runtime.state_model import (
+from alphacore.environments.bio.state_model import (
     StateModelBinding,
     StateModelSpec,
-    StatePublicMapping,
     load_state_model_binding,
+)
+from alphadiana.data_preprocess.bio.perturbhd import CELL_LINES, DATASET_IDS, PerturbHDTask
+from alphadiana.data_preprocess.bio.state_mapping import (
+    StatePublicMapping,
     load_state_public_mapping,
 )
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SCHEMA_VERSION = 1
 ELIGIBILITY_USE_CASE = "non-commercial-research-evaluation"

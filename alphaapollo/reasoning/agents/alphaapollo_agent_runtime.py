@@ -39,6 +39,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, is_dataclass
 from typing import Any, Protocol, runtime_checkable
 
+from alphacore.generation.base import GenerationRequest, SamplingOptions
+
 from alphaapollo.reasoning._immutable import _freeze_json_mapping
 from alphaapollo.reasoning.agents.agent_runtime import (
     AgentResult,
@@ -52,13 +54,12 @@ from alphaapollo.reasoning.agents.environment_lifecycle import (
     invoke_environment_init,
     normalize_environment_init,
 )
-from alphaapollo.reasoning.agents.model.base import GenerationRequest, SamplingOptions
-from alphaapollo.reasoning.agents.observability import (
+from alphaapollo.reasoning.agents.trajectory_slot import _TrajectorySlot
+from alphaapollo.records.runtime_events import (
     RuntimeObserver,
     RuntimeStage,
     RuntimeStageEvent,
 )
-from alphaapollo.reasoning.agents.trajectory_slot import _TrajectorySlot
 
 __all__ = ["AlphaApolloAgentRuntime", "EnvironmentProjector"]
 

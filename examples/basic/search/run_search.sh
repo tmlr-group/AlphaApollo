@@ -60,7 +60,7 @@ task_overrides=(
   env.search.search_url="${AA_SEARCH_URL:-http://127.0.0.1:8000/retrieve}"
 )
 
-"$python_bin" -m alphaapollo.learning.on_policy.main_on_policy \
+"$python_bin" -m alphacore_cli.native_training \
   --config-dir "$config_dir" \
   --config-name train \
   algorithm.adv_estimator="$adv_estimator" \

@@ -60,7 +60,7 @@ task_overrides=(
   env.sokoban.mode="${AA_SOKOBAN_MODE:-tiny_rgb_array}"
 )
 
-"$python_bin" -m alphaapollo.learning.on_policy.main_on_policy \
+"$python_bin" -m alphacore_cli.native_training \
   --config-dir "$config_dir" \
   --config-name train \
   algorithm.adv_estimator="$adv_estimator" \

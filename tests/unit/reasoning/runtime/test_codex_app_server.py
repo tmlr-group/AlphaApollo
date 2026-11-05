@@ -15,14 +15,14 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.reasoning.runtime import environment_episode
-from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.agents import codex_app_server as module
-from alphaapollo.reasoning.runtime.external.agents.codex_app_server import (
+from alphaapollo.reasoning.agents import environment_episode
+from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.reasoning.agents.external.agents import codex_app_server as module
+from alphaapollo.reasoning.agents.external.agents.codex_app_server import (
     CodexAppServerSession,
     _StdioTransport,
 )
-from alphaapollo.reasoning.runtime.external_agent_runtime import _run_external_session
+from alphaapollo.reasoning.agents.external_agent_runtime import _run_external_session
 from alphaapollo.tool_execution.tools.base import ToolSpec
 
 

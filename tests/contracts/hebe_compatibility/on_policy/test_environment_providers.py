@@ -3,9 +3,8 @@
 from types import SimpleNamespace
 
 import pytest
+from alphahebe.integrations.apollo.on_policy import environment_providers
 from omegaconf import OmegaConf
-
-from alphaapollo.learning.on_policy import environment_providers
 
 
 def test_learning_sizes_train_and_validation_environment_providers(monkeypatch) -> None:

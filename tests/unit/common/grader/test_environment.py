@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import pytest
+from alphadiana.scorer.formal.base import Grader
+from alphadiana.scorer.formal.environment import EnvironmentSuccessGrader
 
-from alphaapollo.integrations.diana.grading.base import Grader
-from alphaapollo.integrations.diana.grading.environment import EnvironmentSuccessGrader
 from alphaapollo.reasoning.verification.answers import (
     available_graders,
     get_grader,

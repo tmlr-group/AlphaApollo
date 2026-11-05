@@ -10,8 +10,8 @@ import time
 from pathlib import Path
 
 import pytest
+from alphadiana.data_preprocess.math.horizon_math.problem import UPSTREAM_REVISION
 
-from alphaapollo.data_preprocess.math.horizon_math.problem import UPSTREAM_REVISION
 from alphaapollo.domains.math.verification.horizon_math import (
     HorizonMathEvaluationError,
     HorizonMathSetupError,

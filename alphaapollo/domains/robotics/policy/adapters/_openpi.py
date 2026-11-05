@@ -29,16 +29,16 @@ from io import BytesIO
 from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
+from alphacore.artifacts.schemas import ArtifactRef, require_json_value
+from alphacore.generation.vla.base import PublicVLAAdapter, VLAPolicy
+from alphacore.generation.vla.result import VLAResult
 
-from alphaapollo.domains.robotics.policy.base import PublicVLAAdapter, VLAPolicy
-from alphaapollo.domains.robotics.policy.result import VLAResult
 from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
     RobotAction,
     RobotCameraRole,
 )
 from alphaapollo.domains.robotics.runtime.evidence import occurrence, record_service_receipt
-from alphaapollo.records.artifacts.schemas import ArtifactRef, require_json_value
 
 __all__ = [
     "ArtifactLoader",

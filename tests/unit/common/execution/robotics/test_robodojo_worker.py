@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from alphadiana.data_preprocess.robotics.protocols.robodojo_panel import case_identity
 
-from alphaapollo.domains.robotics.runtime.backends.robodojo.runtime import case_identity
 from alphaapollo.domains.robotics.runtime.backends.robodojo.worker import NativeWorker
 
 

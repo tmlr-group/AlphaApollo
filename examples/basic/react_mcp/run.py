@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import yaml
+from alphacore.artifacts.schemas import require_json_value
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import get_default_environment, stdio_client
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,7 +26,6 @@ from alphaapollo.reasoning.agents.model import (
     OpenAICompatibleGenerationBackend,
     SamplingOptions,
 )
-from alphaapollo.records.artifacts.schemas import require_json_value
 from examples.basic.react_mcp._server_process import supervised_command
 
 

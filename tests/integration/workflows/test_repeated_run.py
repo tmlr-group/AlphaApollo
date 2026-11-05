@@ -8,24 +8,33 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from alphadiana.data_preprocess import read_records
+from alphadiana.data_preprocess.prepare_aime import prepare as prepare_aime
 
+import alphaapollo.records.workflow as records_module
 import alphaapollo.workflows.data as projection_module
-import alphaapollo.workflows.resources as workflow_resources
 import alphaapollo.workflows.scoring as cell_module
-import alphaapollo.workflows.setup.resources.runtime as runtime_resources
-from alphaapollo.common.trajectory.metrics import (
+import alphaapollo.workflows.setup.composition as workflow_resources
+import alphaapollo.workflows.setup.runtime as runtime_resources
+from alphaapollo.reasoning.agents import AgentResult, AgentTurn
+from alphaapollo.reasoning.agents.model import ToolCall
+from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.reasoning.verification.answers import get_grader
+from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_REDUCER_VERSION,
     materialize_trajectory_metrics,
     reduce_trajectory_evidence,
 )
-from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
-from alphaapollo.data_preprocess import read_records
-from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
-from alphaapollo.reasoning.agents.model import ToolCall
-from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
-from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.reasoning.verification.answers import get_grader
+from alphaapollo.records.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
+from alphaapollo.records.workflow import (
+    RunRecord,
+    ScoredTask,
+    StepResult,
+    WorkflowInput,
+    WorkflowResult,
+    load_run_record,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
@@ -34,14 +43,6 @@ from alphaapollo.workflows.config import (
     parse_run_config,
 )
 from alphaapollo.workflows.main import main as run_cli
-from alphaapollo.workflows.records import (
-    RunRecord,
-    ScoredTask,
-    StepResult,
-    WorkflowInput,
-    WorkflowResult,
-    load_run_record,
-)
 from alphaapollo.workflows.report import _max_rounds, build_report, format_report_markdown
 from alphaapollo.workflows.run import run, run_batch
 from alphaapollo.workflows.selection import select_result
@@ -54,9 +55,13 @@ def test_repeated_run_modules_do_not_import_the_legacy_stack() -> None:
         for name in ("workflows", "runtimes", "loop", "session", "solver", "verifier")
     )
     violations: list[str] = []
-    modules = ("config.py", "data.py", "main.py", "records.py", "run.py", "scoring.py")
-    for name in modules:
-        tree = ast.parse((package / name).read_text(encoding="utf-8"))
+    modules = [
+        package / name for name in ("config.py", "data.py", "main.py", "run.py", "scoring.py")
+    ]
+    modules.append(Path(records_module.__file__))
+    for path in modules:
+        name = path.name
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         imports = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
         imports.extend(
             alias.name
@@ -1447,11 +1452,11 @@ def test_later_failure_recovers_agent_verifier_checkpoint_usage(
 def test_checkpoint_projection_matches_successful_token_and_tool_accounting(
     tmp_path: Path, provider: str
 ) -> None:
+    from alphaapollo.reasoning.agents import AgentTask
+    from alphaapollo.reasoning.agents.external.agents.claude_code import parse_stream_json
+    from alphaapollo.reasoning.agents.external.agents.pi import parse_mode_json
+    from alphaapollo.reasoning.agents.external_agent_runtime import project_outcome
     from alphaapollo.reasoning.agents.model import SamplingOptions
-    from alphaapollo.reasoning.runtime import AgentTask
-    from alphaapollo.reasoning.runtime.external.agents.claude_code import parse_stream_json
-    from alphaapollo.reasoning.runtime.external.agents.pi import parse_mode_json
-    from alphaapollo.reasoning.runtime.external_agent_runtime import project_outcome
     from alphaapollo.tool_execution.environments.base import EnvironmentTransition
 
     config = parse_run_config(_two_step_mapping(tmp_path))
@@ -1807,11 +1812,11 @@ def test_scored_run_accepts_an_environment_without_in_loop_grading(tmp_path: Pat
 def test_recorded_external_usage_projects_every_message_and_cached_input(
     tmp_path: Path, provider: str, fixture_name: str, expected_prompt: int, expected_completion: int
 ) -> None:
+    from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+    from alphaapollo.reasoning.agents.external.agents.claude_code import parse_stream_json
+    from alphaapollo.reasoning.agents.external.agents.pi import parse_mode_json
+    from alphaapollo.reasoning.agents.external_agent_runtime import project_outcome
     from alphaapollo.reasoning.agents.model import SamplingOptions
-    from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-    from alphaapollo.reasoning.runtime.external.agents.claude_code import parse_stream_json
-    from alphaapollo.reasoning.runtime.external.agents.pi import parse_mode_json
-    from alphaapollo.reasoning.runtime.external_agent_runtime import project_outcome
 
     fixture = Path(__file__).parents[2] / "unit/reasoning/runtime/fixtures" / fixture_name
     parser = parse_mode_json if provider == "pi" else parse_stream_json
@@ -1859,10 +1864,10 @@ def test_recorded_external_usage_projects_every_message_and_cached_input(
 def test_external_per_message_usage_gaps_survive_aggregation(
     tmp_path: Path, message_usages: list, expected_prompt: int, expected_completion: int
 ) -> None:
+    from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+    from alphaapollo.reasoning.agents.external.agents.pi import parse_mode_json
+    from alphaapollo.reasoning.agents.external_agent_runtime import project_outcome
     from alphaapollo.reasoning.agents.model import SamplingOptions
-    from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-    from alphaapollo.reasoning.runtime.external.agents.pi import parse_mode_json
-    from alphaapollo.reasoning.runtime.external_agent_runtime import project_outcome
 
     rows = [
         {

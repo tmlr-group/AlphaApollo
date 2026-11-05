@@ -13,10 +13,7 @@ from alphaapollo.domains.math.answers.latex import fix_fracs, fix_sqrt, strip_st
 
 pytest.importorskip("sympy")
 
-from alphaapollo.integrations.diana.grading.math.symbolic import (  # noqa: E402
-    check_math_expression,
-    latex_to_expression,
-)
+from alphadiana.scorer.math.symbolic import check_math_expression, latex_to_expression
 
 
 @pytest.mark.parametrize(

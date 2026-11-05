@@ -34,30 +34,35 @@ workflow API; resource assembly stays under `workflows.setup`. Formal benchmark
 adapters remain optional and retain their independent Diana authority.
 
 `tool_execution` binds Apollo task grants, owned/borrowed sessions, application
-records and output policy to Core mechanisms. Its sandbox, tool contract and
-neutral transport facades delegate to Core; semantic scientific and robot tools
+records and output policy to Core mechanisms. Generic sandbox, tool contracts and
+neutral transport are imported directly from Core; semantic scientific and robot tools
 live with their domain. It is not a second generic execution framework.
 
-## Compatibility and retirement
+## Canonical-only boundary
 
-The machine-readable [module disposition map](../migrations/652-module-disposition.json)
-records every moved file and retained import. `common`, `reasoning.runtime`,
-`reasoning.robotics`, `workbench`, and `applications.optimization` are compatibility
-surfaces only. New internal callers use canonical paths. Public module aliases
-share the canonical object so registries, exception classes and monkeypatches do
-not split into two implementations. Private workflow composition paths are retired.
+Apollo 4.0 removes the legacy `common`, `evolving`, `learning`, `data_preprocess`,
+`workbench`, `applications`, `reasoning.runtime`, and `reasoning.robotics` trees.
+The [removal map](../migrations/canonical-only-4.0.json) records deleted files and
+replacement imports. Historical migration reports describe their original
+versions and are not current API documentation.
 
-The historical `learning`, `data_preprocess` and `evolving` import/command facades
-retain only provider forwarding and declared legacy command argument adaptation.
-They do not own training loops, dataset preparation, retrieval memory or search.
-Their supported old commands and resource contracts are recorded separately; they
-must not acquire new implementation. Internal application composition imports the
-provider or its named integration directly.
+Current callers import the implementation owner directly. Core owns generic
+execution and model transport; Diana owns dataset preparation and formal scoring;
+Hebe owns improvement and training. Apollo integration modules contain only real
+Apollo composition and policy. Redundant forwarding modules are removed, including
+nested legacy aliases. Public package exports may expose their owned contracts;
+they do not recreate removed namespaces or mutate `sys.modules`.
 
-Base schema export loads only Core/Apollo. Optional schema owners are selected
-explicitly with `--integration diana` or `--integration hebe`. Canonical package
-resources move with their implementations; rollback uses the preserved old wheel
-combination and compatible state snapshot.
+This is a breaking Python and CLI change. Pickles naming removed modules cannot
+be loaded by this version. Preserve the old verified wheel combination and state
+snapshot to read historical artifacts. Do not rewrite stored digests, enable
+hidden import aliases, or automatically resume historical execution in a new
+runtime. Stable wire schemas and scientific inputs retain their existing versions.
+
+Base schema export loads only Core/Apollo resources from their canonical owners.
+Optional schema owners require explicit `--integration diana` or
+`--integration hebe`. Install the coordinated SHA-verified offline wheel bundle;
+never combine this Apollo wheel with old 0.1 provider applications.
 
 ## Verification scope
 

@@ -16,11 +16,13 @@ import yaml
 torch = pytest.importorskip("torch")
 DataProto = pytest.importorskip("verl").DataProto
 
-collector_module = import_module("alphaapollo.learning.on_policy.rollout.collector")
-episode_module = import_module("alphaapollo.learning.on_policy.reward_manager.episode")
-penalty_module = import_module("alphaapollo.learning.on_policy.reward_manager.penalty")
-provenance_module = import_module("alphaapollo.learning.on_policy.rollout.provenance")
-observability_module = import_module("alphaapollo.learning.on_policy.rollout.observability")
+collector_module = import_module("alphahebe.integrations.apollo.on_policy.rollout.collector")
+episode_module = import_module("alphahebe.integrations.apollo.on_policy.reward_manager.episode")
+penalty_module = import_module("alphahebe.integrations.apollo.on_policy.reward_manager.penalty")
+provenance_module = import_module("alphahebe.integrations.apollo.on_policy.rollout.provenance")
+observability_module = import_module(
+    "alphahebe.integrations.apollo.on_policy.rollout.observability"
+)
 
 TrajectoryCollector = collector_module.TrajectoryCollector
 EpisodeRewardManager = episode_module.EpisodeRewardManager
@@ -166,15 +168,12 @@ def test_sokoban_config_resolves_against_pinned_verl() -> None:
         "AA_TRAIN_FILES": "/tmp/train.parquet",
         "AA_VAL_FILES": "/tmp/val.parquet",
     }
-    verl_path = str(repository / "third_party" / "verl")
-    env["PYTHONPATH"] = os.pathsep.join(
-        value for value in (verl_path, env.get("PYTHONPATH")) if value
-    )
+    env.pop("PYTHONPATH", None)
     result = subprocess.run(
         [
             sys.executable,
             "-m",
-            "alphaapollo.learning.on_policy.main_on_policy",
+            "alphacore_cli.native_training",
             "--cfg",
             "job",
         ],
@@ -212,17 +211,20 @@ def test_environment_training_recipe_resolves_against_pinned_verl(
         "AA_TRAIN_FILES": "/tmp/train.parquet",
         "AA_VAL_FILES": "/tmp/val.parquet",
     }
-    verl_path = str(repository / "third_party" / "verl")
-    env["PYTHONPATH"] = os.pathsep.join(
-        value for value in (verl_path, env.get("PYTHONPATH")) if value
-    )
+    env.pop("PYTHONPATH", None)
     result = subprocess.run(
         [
             sys.executable,
             "-m",
-            "alphaapollo.learning.on_policy.main_on_policy",
+            "alphacore_cli.native_training",
             "--config-dir",
-            str(repository / "examples" / task / "configs"),
+            str(
+                repository
+                / "examples"
+                / ("basic" if task == "search" else "software")
+                / task
+                / "configs"
+            ),
             "--config-name",
             "train",
             "--cfg",

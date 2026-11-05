@@ -6,9 +6,9 @@ from importlib import import_module
 from typing import Any
 
 _EXPORTS = {
-    "DockerBackend": "alphaapollo.tool_execution.sandbox.docker",
-    "LocalSubprocessBackend": "alphaapollo.tool_execution.sandbox.local",
-    "PodmanBackend": "alphaapollo.tool_execution.sandbox.podman",
+    "DockerBackend": "alphacore.execution.sandbox.docker",
+    "LocalSubprocessBackend": "alphacore.execution.sandbox.local",
+    "PodmanBackend": "alphacore.execution.sandbox.podman",
     "SandboxError": "alphaapollo.tool_execution.sandbox.base",
     "SandboxManager": "alphaapollo.tool_execution.sandbox.manager",
 }

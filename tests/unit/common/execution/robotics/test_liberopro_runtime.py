@@ -19,19 +19,19 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.mark.parametrize("suite", LIBEROPRO_SUITES)
 def test_published_pro_cell_prepares_renders_steps_and_reuses_environment(tmp_path, suite):
-    from libero.libero.envs.bddl_utils import get_problem_info
-    from PIL import Image
-
-    from alphaapollo.data_preprocess import read_prepared
-    from alphaapollo.data_preprocess.robotics.prepare_liberopro import prepare
-    from alphaapollo.domains.robotics.runtime.backends.libero import LiberoBackend
-    from alphaapollo.domains.robotics.runtime.protocol import RobotProtocolError
-    from alphaapollo.domains.robotics.runtime.schemas import (
+    from alphacore.environments.robotics.protocol import RobotProtocolError
+    from alphacore.environments.robotics.schemas import (
         EpisodeResetContext,
         RobotAction,
         RobotTask,
         to_public_robot_observation,
     )
+    from alphadiana.data_preprocess import read_prepared
+    from alphadiana.data_preprocess.robotics.prepare_liberopro import prepare
+    from libero.libero.envs.bddl_utils import get_problem_info
+    from PIL import Image
+
+    from alphaapollo.domains.robotics.runtime.backends.libero import LiberoBackend
     from alphaapollo.tool_execution.workspace import ArtifactStore
 
     asset_root = Path(os.environ["ALPHAAPOLLO_LIBEROPRO_ASSETS"])

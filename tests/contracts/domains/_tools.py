@@ -3,9 +3,10 @@
 import json
 from dataclasses import replace
 
-from alphaapollo.reasoning.agents.model.base import GenerationResponse, ToolCall
+from alphacore.generation.base import GenerationResponse, ToolCall
+
+import alphaapollo.workflows.setup.runtime as runtime
 from alphaapollo.workflows.config import ResourceConfig
-from alphaapollo.workflows.setup.resources import runtime
 from tests.integration.workflows.test_environment_binding import config
 
 

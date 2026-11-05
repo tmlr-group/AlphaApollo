@@ -5,10 +5,10 @@ import io
 import json
 
 import pytest
+from alphacore.execution.tools.web._pdf import extract
 
 from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolRequest
 from alphaapollo.tool_execution.tools.web import WebToolExecutor
-from alphaapollo.tool_execution.tools.web._pdf import extract
 
 pypdf = pytest.importorskip("pypdf")
 

@@ -4,6 +4,12 @@ import json
 
 import numpy as np
 import pytest
+from alphacore.environments.robotics.protocol import RobotEvidenceError
+from alphacore.environments.robotics.schemas import (
+    EpisodeResetContext,
+    PublicRobotProprioception,
+    RobotTask,
+)
 
 from alphaapollo.domains.robotics.environment.projection import (
     agent_tool_response_payload,
@@ -12,12 +18,6 @@ from alphaapollo.domains.robotics.environment.projection import (
 from alphaapollo.domains.robotics.runtime.backends.fake import FakeBackend
 from alphaapollo.domains.robotics.runtime.backends.vlabench.observation import convert
 from alphaapollo.domains.robotics.runtime.episode import BackendRobotEpisode
-from alphaapollo.domains.robotics.runtime.protocol import RobotEvidenceError
-from alphaapollo.domains.robotics.runtime.schemas import (
-    EpisodeResetContext,
-    PublicRobotProprioception,
-    RobotTask,
-)
 from alphaapollo.domains.robotics.tools._shared import public_proprioception_payload
 from alphaapollo.domains.robotics.tools.inspection import InspectionTools
 from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolRequest

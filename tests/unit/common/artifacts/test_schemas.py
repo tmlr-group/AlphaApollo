@@ -1,14 +1,8 @@
 from __future__ import annotations
 
 import pytest
+from alphacore.artifacts.schemas import Artifact, ArtifactRef, ProvenanceRef, require_json_value
 from pydantic import ValidationError
-
-from alphaapollo.records.artifacts.schemas import (
-    Artifact,
-    ArtifactRef,
-    ProvenanceRef,
-    require_json_value,
-)
 
 
 def test_artifact_reference_preserves_occurrence_metadata() -> None:

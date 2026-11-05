@@ -8,6 +8,7 @@ from typing import Any
 
 import anyio
 import pytest
+from alphacore.generation.base import SamplingOptions, ToolCall
 
 from alphaapollo.domains.bio.runtime.evolution import (
     AggregateObservation,
@@ -24,10 +25,9 @@ from alphaapollo.domains.bio.tools.mcp import (
     bio_external_bridge,
     build_bio_mcp_server,
 )
-from alphaapollo.reasoning.agents.model.base import SamplingOptions, ToolCall
-from alphaapollo.reasoning.runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
-from alphaapollo.reasoning.runtime.external_agent_runtime import (
+from alphaapollo.reasoning.agents import AgentTask
+from alphaapollo.reasoning.agents.external.agents.fake import FakeExternalSession
+from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
     ExternalEvent,
     ExternalRunOutcome,

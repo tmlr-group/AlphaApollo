@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # AlphaApollo pretrain SMOKE — Transformer Engine (single unified env).
 #
-# Drives `alphaapollo.learning.off_policy.pretrain.main_pretrain` end-to-end with --mock-data (no
+# Drives `alphacore_cli.pretraining` end-to-end with --mock-data (no
 # corpus) and Transformer Engine fused kernels + flash-attn attention. A tiny
 # model (2 layers, hidden 128) — a fast pipeline check, NOT a real model. For the
 # real Qwen2.5-0.5B-arch smoke see run_pretrain_qwen_smoke.sh.
@@ -23,7 +23,7 @@ CKPT="${CKPT:-/tmp/aa_pretrain_smoke_ckpt}"
 conda activate "${AA_PRETRAIN_ENV:-alphaapollo-unify}"
 
 torchrun --nproc_per_node 1 --nnodes 1 --master_port 29530 \
-  -m alphaapollo.learning.off_policy.pretrain.main_pretrain \
+  -m alphacore_cli.pretraining \
   --num-layers 2 --hidden-size 128 --num-attention-heads 4 --ffn-hidden-size 512 \
   --seq-length 256 --max-position-embeddings 256 \
   --tensor-model-parallel-size 1 --pipeline-model-parallel-size 1 \

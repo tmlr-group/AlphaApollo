@@ -10,22 +10,22 @@ from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
-
-from alphaapollo.domains.robotics.runtime.backends.recording import EpisodeRecorder
-from alphaapollo.domains.robotics.runtime.backends.vlabench import VLABenchBackend
-from alphaapollo.domains.robotics.runtime.backends.vlabench.contracts import (
-    ACTION_FORMAT,
-    ENVIRONMENT_VERSION,
-    REVISION,
-    TRACK,
-)
-from alphaapollo.domains.robotics.runtime.protocol import RobotEvidenceError, RobotProtocolError
-from alphaapollo.domains.robotics.runtime.schemas import (
+from alphacore.environments.robotics.protocol import RobotEvidenceError, RobotProtocolError
+from alphacore.environments.robotics.recording import EpisodeRecorder
+from alphacore.environments.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
     RobotTask,
     to_public_robot_observation,
 )
+from alphadiana.data_preprocess.robotics.protocols.vlabench_contracts import (
+    ACTION_FORMAT,
+    ENVIRONMENT_VERSION,
+    REVISION,
+    TRACK,
+)
+
+from alphaapollo.domains.robotics.runtime.backends.vlabench import VLABenchBackend
 from alphaapollo.tool_execution.workspace import ArtifactStore
 
 

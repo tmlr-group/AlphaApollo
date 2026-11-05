@@ -3,16 +3,16 @@
 from collections.abc import Mapping
 
 import numpy as np
-
-from alphaapollo.domains.robotics.runtime.backends.robodojo.contracts import ACTION_LAYOUT
-from alphaapollo.domains.robotics.runtime.pose import quaternion
-from alphaapollo.domains.robotics.runtime.protocol import EEF_POSE_NAMED_ARMS_ACTION
-from alphaapollo.domains.robotics.runtime.schemas import (
+from alphacore.environments.robotics.protocol import EEF_POSE_NAMED_ARMS_ACTION
+from alphacore.environments.robotics.schemas import (
     RobotAction,
     RobotActionCapabilities,
     RobotEpisodeStatus,
     RobotTransition,
 )
+from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import ACTION_LAYOUT
+
+from alphaapollo.domains.robotics.runtime.pose import quaternion
 
 
 def _array(value, shape, name):

@@ -265,7 +265,7 @@ def test_verl_backend_construction_imports_no_verl_or_ray():
 
     script = (
         "import sys\n"
-        "from alphaapollo.reasoning.agents.model.backends.verl_llm_server import "
+        "from alphacore.generation.backends.verl_llm_server import "
         "VerlLLMServerGenerationBackend\n"
         "class _C:\n"
         "    async def generate(self, request_id, *, prompt_ids, sampling_params, **kw):\n"

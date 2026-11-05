@@ -9,6 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from alphacore.environments.robotics.protocol import RobotEvidenceError, RobotProtocolError
+from alphacore.environments.robotics.schemas import EpisodeResetContext, RobotAction, RobotTask
 
 from alphaapollo.domains.robotics.runtime.backends.libero import (
     ACTION_DIM,
@@ -21,12 +23,6 @@ from alphaapollo.domains.robotics.runtime.backends.libero import (
     validate_libero_task,
 )
 from alphaapollo.domains.robotics.runtime.backends.libero import observation as libero_observation
-from alphaapollo.domains.robotics.runtime.protocol import RobotEvidenceError, RobotProtocolError
-from alphaapollo.domains.robotics.runtime.schemas import (
-    EpisodeResetContext,
-    RobotAction,
-    RobotTask,
-)
 from alphaapollo.tool_execution.workspace import ArtifactStore
 
 _INSTRUCTION = "open the drawer"
@@ -747,8 +743,8 @@ def test_recorder_receives_retry_execution_identity_across_gl_thread(tmp_path):
 
 def test_capabilities_read_live_controller_and_refuse_changed_mode(tmp_path):
     import numpy as np
+    from alphacore.environments.robotics.protocol import match_action_capabilities
 
-    from alphaapollo.domains.robotics.runtime.protocol import match_action_capabilities
     from alphaapollo.domains.robotics.tools import PRIMITIVE_ACTION_REQUIREMENTS
 
     env = _Env()

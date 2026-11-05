@@ -1,21 +1,22 @@
 """RobotBackend over a serialized RoboDojo task stream, with no motion replay."""
 
-from alphaapollo.domains.robotics.runtime.backends.robodojo.contracts import (
-    PROTOCOL,
-    ROBODOJO_REVISION,
-)
-from alphaapollo.domains.robotics.runtime.backends.robodojo.control import Control
-from alphaapollo.domains.robotics.runtime.backends.robodojo.memory_panel import (
-    PROTOCOL as MEMORY_PROTOCOL,
-)
-from alphaapollo.domains.robotics.runtime.backends.robodojo.observation import Observation
-from alphaapollo.domains.robotics.runtime.backends.robodojo.rpc import _PROTOCOL_SHA256
-from alphaapollo.domains.robotics.runtime.schemas import (
+from alphacore.environments.robotics.schemas import (
     EpisodeResetContext,
     RobotEpisodeStatus,
     RobotResetResult,
     RobotTask,
 )
+from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import (
+    PROTOCOL,
+    ROBODOJO_REVISION,
+)
+from alphadiana.data_preprocess.robotics.protocols.robodojo_memory import (
+    PROTOCOL as MEMORY_PROTOCOL,
+)
+
+from alphaapollo.domains.robotics.runtime.backends.robodojo.control import Control
+from alphaapollo.domains.robotics.runtime.backends.robodojo.observation import Observation
+from alphaapollo.domains.robotics.runtime.backends.robodojo.rpc import _PROTOCOL_SHA256
 
 
 class RoboDojoBackend(Control, Observation):

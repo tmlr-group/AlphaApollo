@@ -3,16 +3,16 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pytest
+from alphacore.artifacts.schemas import ProvenanceRef
 from pydantic import ValidationError
 
-from alphaapollo.common.trajectory.schemas import (
+from alphaapollo.records.trajectory.schemas import (
     TRAJECTORY_EVENT_SCHEMA_VERSION,
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEvent,
     TrajectoryEventType,
     require_supported_trajectory_event_schema,
 )
-from alphaapollo.records.artifacts.schemas import ProvenanceRef
 
 
 def test_historical_trajectory_json_remains_readable() -> None:

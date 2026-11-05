@@ -6,8 +6,9 @@ import hashlib
 import json
 
 import pytest
+from alphacore_cli.evaluation import bio_snapshot as cli
+from alphadiana.data_preprocess.bio import build_evidence_snapshot as builder
 
-from alphaapollo.data_preprocess.bio import build_evidence_snapshot as builder
 from alphaapollo.domains.bio.tools.retrieval import (
     EvidenceRetriever,
     EvidenceSnapshot,
@@ -40,7 +41,7 @@ def test_empty_capture_cli_preserves_output_files(source, tmp_path, capsys, exis
         output.write_bytes(b"previous snapshot")
         provenance.write_bytes(b"previous provenance")
 
-    assert builder.main(["--candidate", "STAT1", "--out", str(output)]) == 2
+    assert cli.main(["--candidate", "STAT1", "--out", str(output)]) == 2
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -64,7 +65,7 @@ def test_source_failure_is_not_classified_as_empty_capture(source, tmp_path, res
     source([response])
     output = tmp_path / "snapshot.jsonl"
     with pytest.raises(RuntimeError, match="public source"):
-        builder.main(["--candidate", "STAT1", "--out", str(output)])
+        cli.main(["--candidate", "STAT1", "--out", str(output)])
     assert not output.exists()
     assert not output.with_suffix(".provenance.json").exists()
 
@@ -79,7 +80,7 @@ def test_partial_matches_round_trip_to_offline_no_match(source, tmp_path, capsys
     )
     output = tmp_path / "snapshot.jsonl"
     assert (
-        builder.main(["--candidate", "ABSENT", "--candidate", "STAT1", "--out", str(output)]) == 0
+        cli.main(["--candidate", "ABSENT", "--candidate", "STAT1", "--out", str(output)]) == 0
     )
     provenance = json.loads(output.with_suffix(".provenance.json").read_text())
     payload = output.read_bytes()
@@ -116,8 +117,8 @@ def test_legacy_empty_payload_is_still_rejected():
 
 
 def test_preparation_exports_retain_both_snapshot_and_perturbhd_contracts():
-    from alphaapollo.data_preprocess import bio
-    from alphaapollo.data_preprocess.bio import perturbhd
+    from alphadiana.data_preprocess import bio
+    from alphadiana.data_preprocess.bio import perturbhd
 
     assert bio.build_snapshot is builder.build_snapshot
     assert bio.PerturbHDTaskContract is perturbhd.PerturbHDTaskContract
@@ -129,7 +130,7 @@ def test_bad_summary_is_not_published_as_evidence(source, tmp_path, entry):
     source([{"esearchresult": {"idlist": ["123"]}}, {"result": {"123": entry}}])
     output = tmp_path / "snapshot.jsonl"
     with pytest.raises(RuntimeError, match="public source"):
-        builder.main(["--candidate", "STAT1", "--out", str(output)])
+        cli.main(["--candidate", "STAT1", "--out", str(output)])
     assert not output.exists()
     assert not output.with_suffix(".provenance.json").exists()
 

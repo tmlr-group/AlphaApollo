@@ -27,11 +27,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from alphacore.generation.base import SamplingOptions
 
-from alphaapollo.reasoning.agents.model.base import SamplingOptions
-from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.agents import pi as pi_module
-from alphaapollo.reasoning.runtime.external.agents.pi import (
+from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.reasoning.agents.external.agents import pi as pi_module
+from alphaapollo.reasoning.agents.external.agents.pi import (
     EXTENSION_PATH,
     IMAGE_HISTORY_ENV,
     INITIAL_CONTENT_ENV,
@@ -43,8 +43,8 @@ from alphaapollo.reasoning.runtime.external.agents.pi import (
     parse_mode_json,
     probe_pi_configured_default,
 )
-from alphaapollo.reasoning.runtime.external.cli import CliRun
-from alphaapollo.reasoning.runtime.external_agent_runtime import (
+from alphaapollo.reasoning.agents.external.cli import CliRun
+from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
     project_outcome,
 )

@@ -6,8 +6,7 @@ import math
 from collections.abc import Sequence
 
 import numpy as np
-
-from alphaapollo.evolving.memory import (
+from alphacore.memory import (
     MemoryEntry,
     MemoryKind,
     MemoryProvenance,

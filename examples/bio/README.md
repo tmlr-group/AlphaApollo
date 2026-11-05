@@ -427,8 +427,9 @@ without asking the model for a host path. The Agent changes a ranking; it does
 not yet select a new perturbation and trigger a new sandboxed VC response.
 
 The example is the composition root: every proposal runs through the shared
-`WorkflowExecutor`, while reusable evolution, STATE execution, evaluation, and
-MCP contracts remain under `alphaapollo/common/`. A run where every external
+`WorkflowExecutor`. Apollo solving policies and semantic STATE tools live in
+`alphaapollo.domains.bio`; Core owns reusable execution contracts, Diana owns
+benchmark authority, and Hebe owns optimization. A run where every external
 proposal fails raises an error instead of publishing a locked seed as a result.
 
 ## Pathway tool model-call smoke
@@ -514,7 +515,7 @@ bash examples/bio/build_retrieval_image.sh
 The result is `localhost/alphaapollo-bio-retrieval:v1`; set `BIO_RETRIEVAL_IMAGE_TAG`
 to change it. Pass the printed `name@sha256:<digest>` reference to
 `create_retrieval_sandbox`, which rejects mutable tags. Prepare the snapshot it reads
-with `python -m alphaapollo.data_preprocess.bio.build_evidence_snapshot`; that step
+with `python -m alphacore_cli.evaluation.bio_snapshot`; that step
 reaches the network once during preparation and never at Agent time.
 
 The snapshot format requires at least one record. If acquisition returns zero records,

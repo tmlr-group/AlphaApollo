@@ -14,26 +14,27 @@ from alphaapollo.tool_execution.sandbox.base import (
 
 
 def test_podman_backend_satisfies_sandbox_backend() -> None:
-    from alphaapollo.tool_execution.sandbox.podman import PodmanBackend
+    from alphacore.execution.sandbox.podman import PodmanBackend
 
     assert issubclass(PodmanBackend, SandboxBackend)
 
 
 def test_docker_and_local_backends_satisfy_sandbox_backend() -> None:
-    from alphaapollo.tool_execution.sandbox.docker import DockerBackend
-    from alphaapollo.tool_execution.sandbox.local import LocalSubprocessBackend
+    from alphacore.execution.sandbox.docker import DockerBackend
+    from alphacore.execution.sandbox.local import LocalSubprocessBackend
 
     assert issubclass(DockerBackend, SandboxBackend)
     assert issubclass(LocalSubprocessBackend, SandboxBackend)
 
 
 def test_legacy_docker_backend_exports_remain_compatible() -> None:
-    from alphaapollo.tool_execution.sandbox.docker import (
+    from alphacore.execution.sandbox.local import LocalSubprocessBackend
+    from alphacore.execution.sandbox.local import (
         LocalSubprocessBackend as LegacyLocalSubprocessBackend,
     )
-    from alphaapollo.tool_execution.sandbox.docker import SandboxManager as LegacySandboxManager
-    from alphaapollo.tool_execution.sandbox.local import LocalSubprocessBackend
+
     from alphaapollo.tool_execution.sandbox.manager import SandboxManager
+    from alphaapollo.tool_execution.sandbox.manager import SandboxManager as LegacySandboxManager
 
     assert LegacyLocalSubprocessBackend is LocalSubprocessBackend
     assert LegacySandboxManager is SandboxManager

@@ -13,15 +13,11 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from alphacore.environments.robotics.schemas import EpisodeResetContext, RobotAction, RobotTask
 
 from alphaapollo.domains.robotics.environment.projection import direct_pose_proprioception
 from alphaapollo.domains.robotics.runtime import BackendRobotEpisode
 from alphaapollo.domains.robotics.runtime.backends.robocasa import RoboCasaBackend
-from alphaapollo.domains.robotics.runtime.schemas import (
-    EpisodeResetContext,
-    RobotAction,
-    RobotTask,
-)
 from alphaapollo.domains.robotics.runtime.sources import VERSIONS
 from alphaapollo.domains.robotics.tools.control_arm import DirectPoseTool
 from alphaapollo.domains.robotics.tools.control_body import DirectBodyTool
@@ -133,10 +129,10 @@ def model_smoke(output: Path, model: str, base_url: str) -> None:
         AgenticEvaluationMethod,
         RuntimeAgentEpisodeRunner,
     )
+    from alphaapollo.reasoning.agents.alphaapollo_agent_runtime import AlphaApolloAgentRuntime
     from alphaapollo.reasoning.agents.model.backends.openai_compatible import (
         OpenAICompatibleGenerationBackend,
     )
-    from alphaapollo.reasoning.runtime.alphaapollo_agent_runtime import AlphaApolloAgentRuntime
 
     key = sys.stdin.readline().strip()
     if not key:

@@ -21,12 +21,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from alphacore.generation.base import SamplingOptions
 
-from alphaapollo.reasoning.agents.model.base import SamplingOptions
-from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.agents.codex import CodexSession, parse_exec_json
-from alphaapollo.reasoning.runtime.external.cli import CliRun
-from alphaapollo.reasoning.runtime.external_agent_runtime import (
+from alphaapollo.reasoning.agents.agent_runtime import AgentTask
+from alphaapollo.reasoning.agents.external.agents.codex import CodexSession, parse_exec_json
+from alphaapollo.reasoning.agents.external.cli import CliRun
+from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
     project_outcome,
 )
@@ -160,9 +160,9 @@ def _usage_run(usage: object, *, failed: bool = False) -> CliRun:
 
 
 def _usage_metrics(outcomes: list, path: Path) -> dict:
-    from alphaapollo.common.trajectory.metrics import materialize_trajectory_metrics
+    from alphaapollo.records.trajectory.metrics import materialize_trajectory_metrics
+    from alphaapollo.records.workflow import StepResult, WorkflowResult
     from alphaapollo.workflows.data import write_trajectory_projection
-    from alphaapollo.workflows.records import StepResult, WorkflowResult
 
     agents = [
         project_outcome(_task(), outcome, agent="codex", model="fixture", sampling=SAMPLING)

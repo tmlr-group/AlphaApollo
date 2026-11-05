@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import pytest
+from alphacore.artifacts.schemas import ArtifactRef
+from alphacore.execution.tools.schemas import CostProgressRecord, ToolCallRecord
 from pydantic import ValidationError
-
-from alphaapollo.records.artifacts.schemas import ArtifactRef
-from alphaapollo.tool_execution.tools.schemas import CostProgressRecord, ToolCallRecord
 
 
 def test_tool_call_record_round_trip_preserves_artifacts_and_cost() -> None:

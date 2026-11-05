@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
+from alphacore.execution.tools.schemas import ToolCallRecord
 from pydantic import ValidationError
 
 from alphaapollo.domains.bio.tools.sandbox import BioSandboxToolBinding, BioToolSandbox
@@ -16,7 +17,6 @@ from alphaapollo.domains.bio.tools.state_runtime import (
 from alphaapollo.domains.bio.tools.vc import StateOperationResult
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.tool_execution.sandbox.base import VC_SANDBOX_PROFILE
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 _IMAGE = "localhost/state@sha256:" + "a" * 64
 

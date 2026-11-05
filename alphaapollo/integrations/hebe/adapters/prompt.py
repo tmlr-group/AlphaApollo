@@ -19,11 +19,11 @@ from alphahebe.control import (
     RolePromptTarget,
     text_digest,
 )
-from alphahebe.methods.registry import OptimizerRegistry, builtin_optimizer_specs
 from alphahebe.search.prompt.runner import run_prompt_search
 from alphahebe.search.prompt.sampling import TaskSample, TaskSampler
 from alphahebe.search.prompt.scoring import PromptScorer
 from alphahebe.search.sampling import MessageLLM
+from alphahebe.text_opt_methods.registry import OptimizerRegistry, builtin_optimizer_specs
 
 from alphaapollo.integrations.hebe.adapters.workflow.deadline import trial_control
 from alphaapollo.integrations.hebe.adapters.workflow.runtime import (

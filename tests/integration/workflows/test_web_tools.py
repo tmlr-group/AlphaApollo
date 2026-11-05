@@ -8,13 +8,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from alphacore.generation.base import GenerationResponse, ToolCall
 
-from alphaapollo.reasoning.agents.model.base import GenerationResponse, ToolCall
-from alphaapollo.reasoning.runtime import AgentTask, AlphaApolloAgentRuntime
+import alphaapollo.workflows.setup.composition as resources
+import alphaapollo.workflows.setup.runtime as runtime_resources
+from alphaapollo.reasoning.agents import AgentTask, AlphaApolloAgentRuntime
 from alphaapollo.tool_execution.tools.web import WebToolExecutor
-from alphaapollo.workflows import resources
 from alphaapollo.workflows.config import ConfigError, load_run_config
-from alphaapollo.workflows.setup.resources import runtime as runtime_resources
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -150,10 +150,10 @@ def test_public_web_tools_bind_to_runtime_owned_tool_mode(configured):
 
 
 def test_mcp_discovery_and_direct_route(configured, monkeypatch):
-    from alphaapollo.reasoning.runtime.external.bridge.local_tools import (
+    from alphaapollo.reasoning.agents.external.bridge.local_tools import (
         build_tool_bridge as _local_tool_bridge,
     )
-    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import _resolve_tools
+    from alphaapollo.reasoning.agents.external.bridge.mcp_server import _resolve_tools
     from alphaapollo.tool_execution import ExecutionContext
 
     specs = _resolve_tools(["web_fetch"]).specs
@@ -206,10 +206,10 @@ def test_external_bridge_only_receives_selected_provider_settings(
 
 
 def test_fetch_only_needs_no_search_provider_and_starts_no_sandbox(configured, monkeypatch):
-    from alphaapollo.common import execution
+    from alphaapollo import tool_execution as execution
     from alphaapollo.tool_execution.tools.web.web_search import API_KEY_NAMES
     from alphaapollo.workflows.config import ResourceConfig
-    from alphaapollo.workflows.setup.resources.environment import _default_tool_bridge
+    from alphaapollo.workflows.setup.environment import _default_tool_bridge
 
     for name in API_KEY_NAMES.values():
         monkeypatch.delenv(name, raising=False)
@@ -233,7 +233,7 @@ def test_fetch_only_needs_no_search_provider_and_starts_no_sandbox(configured, m
 def test_mixed_web_and_sandbox_grants_share_a_budget_and_close_once(configured, monkeypatch):
     from alphaapollo.tool_execution import ExecutionContext
     from alphaapollo.tool_execution.environments.default import GatewayToolBridge
-    from alphaapollo.workflows.setup.resources.environment import _default_tool_bridge
+    from alphaapollo.workflows.setup.environment import _default_tool_bridge
 
     closed = []
     original_close = WebToolExecutor.close
@@ -286,7 +286,7 @@ def test_mixed_web_preserves_explicit_python_code_compatibility(configured, monk
         normalize,
     )
     from alphaapollo.tool_execution.tools import ToolCallRecord
-    from alphaapollo.workflows.setup.resources.environment import _default_tool_bridge
+    from alphaapollo.workflows.setup.environment import _default_tool_bridge
 
     def dispatch(_bridge, action, context):
         request = normalize(action)
@@ -316,10 +316,10 @@ def test_mixed_web_preserves_explicit_python_code_compatibility(configured, monk
 def test_external_bridge_construction_failure_closes_owned_children(
     configured, monkeypatch, failure
 ):
-    from alphaapollo.reasoning.runtime.external.bridge.local_tools import (
+    from alphaapollo.reasoning.agents.external.bridge.local_tools import (
         build_tool_bridge as _local_tool_bridge,
     )
-    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import _resolve_tools
+    from alphaapollo.reasoning.agents.external.bridge.mcp_server import _resolve_tools
     from alphaapollo.tool_execution.environments.default import GatewayToolBridge
 
     gateway_closed, web_closed = [], []

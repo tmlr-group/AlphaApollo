@@ -29,7 +29,7 @@ inside AlphaApollo's default 64-PID sandbox on high-core hosts. An alternate
 candidate image must provide the same bound or otherwise fit that sandbox limit.
 
 See
-[`alphaapollo/domains/math/circle_packing/UPSTREAM.md`](../../alphaapollo/domains/math/circle_packing/UPSTREAM.md)
+[`alphaapollo/domains/math/circle_packing/UPSTREAM.md`](../../../alphaapollo/domains/math/circle_packing/UPSTREAM.md)
 for the exact upstream commit and intentional execution-boundary differences.
 
 For MathMemory search through the registered Codex, Claude Code, Pi, and

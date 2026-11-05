@@ -41,8 +41,9 @@ import re
 from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
+from alphacore.generation.vla.openpi_connection import OpenPIConnection
+
 from alphaapollo._installed_bootstrap import installed_package
-from alphaapollo.domains.robotics.policy.openpi_connection import OpenPIConnection
 
 installed_package("alphacore")
 
@@ -219,7 +220,7 @@ class OpenPIClientPolicy(BoundedOpenPIClient):
                 value, accepted_source_revisions=accepted_source_revisions
             ),
             validate_metadata=_validate_server_metadata,
-            client_identity="alphaapollo.common.generation.vla.openpi_connection.OpenPIConnection",
+            client_identity="alphacore.generation.vla.openpi_connection.OpenPIConnection",
             client_factory=OpenPIConnection,
         )
 

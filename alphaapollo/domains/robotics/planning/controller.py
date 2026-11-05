@@ -21,20 +21,15 @@ from types import MappingProxyType
 from typing import Protocol, runtime_checkable
 from uuid import uuid4
 
-from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction
-from alphaapollo.domains.robotics.runtime.evidence import (
-    ExecutionJournal,
-    execution_scope,
-    occurrence,
-)
-from alphaapollo.domains.robotics.runtime.protocol import (
+from alphacore.artifacts.schemas import require_json_value
+from alphacore.environments.robotics.protocol import (
     RobotActionCapabilityProvider,
     RobotBackend,
     RobotEvidenceError,
     RobotProtocolError,
     read_robot_action_capabilities,
 )
-from alphaapollo.domains.robotics.runtime.schemas import (
+from alphacore.environments.robotics.schemas import (
     EpisodeResetContext,
     PublicRobotObservation,
     RobotAction,
@@ -44,7 +39,13 @@ from alphaapollo.domains.robotics.runtime.schemas import (
     RobotTransition,
     to_public_robot_observation,
 )
-from alphaapollo.records.artifacts.schemas import require_json_value
+
+from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction
+from alphaapollo.domains.robotics.runtime.evidence import (
+    ExecutionJournal,
+    execution_scope,
+    occurrence,
+)
 
 
 class EpisodeValidity(str, Enum):

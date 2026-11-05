@@ -13,25 +13,25 @@ from alphahebe.control import (
     TrialBudget,
     WorkflowOptimizationController,
 )
-from alphahebe.methods.aflow import AFlowAdapterError, BoundedExperienceUtils
-from alphahebe.methods.aflow.contracts import AFlowTrialResult
-from alphahebe.methods.aflow.optimizer import AFlowWorkflowOptimizer
-from alphahebe.methods.aflow.search import (
+from alphahebe.search.sampling import MessageLLM
+from alphahebe.text_opt_methods.aflow import AFlowAdapterError, BoundedExperienceUtils
+from alphahebe.text_opt_methods.aflow.contracts import AFlowTrialResult
+from alphahebe.text_opt_methods.aflow.optimizer import AFlowWorkflowOptimizer
+from alphahebe.text_opt_methods.aflow.search import (
     _load_search_result,
     run_aflow_search,
 )
-from alphahebe.methods.aflow.upstream import (
+from alphahebe.text_opt_methods.aflow.upstream import (
     AFlowUpstream,
     run_official_optimizer,
 )
-from alphahebe.search.sampling import MessageLLM
 
-from alphaapollo.applications.optimization.adapters.workflow import WorkflowArtifactAdapter
-from alphaapollo.applications.optimization.adapters.workflow.mutation import (
+from alphaapollo.integrations.hebe.adapters.workflow import WorkflowArtifactAdapter
+from alphaapollo.integrations.hebe.adapters.workflow.mutation import (
     WorkflowMutationPolicy,
     validate_workflow_candidate,
 )
-from alphaapollo.applications.optimization.adapters.workflow.serialization import workflow_to_json
+from alphaapollo.integrations.hebe.adapters.workflow.serialization import workflow_to_json
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 
 _OFFICIAL_AFLOW_SOURCE_DIGEST = "bf95dcefdd443de53313b7a13986d330a9647cbc22333853b7f183ad37d57009"

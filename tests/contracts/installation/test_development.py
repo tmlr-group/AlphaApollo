@@ -102,7 +102,7 @@ def test_installer_preserves_existing_non_environment(tmp_path):
     result = subprocess.run(
         [
             "bash",
-            str(ROOT / "installation.sh"),
+            str(ROOT / "install/setup.sh"),
             "--python",
             sys.executable,
             "--venv",
@@ -124,7 +124,7 @@ def test_installer_rejects_conflicting_verification_before_install(tmp_path):
     result = subprocess.run(
         [
             "bash",
-            str(ROOT / "installation.sh"),
+            str(ROOT / "install/setup.sh"),
             "--venv",
             str(target),
             "--skip-verify",

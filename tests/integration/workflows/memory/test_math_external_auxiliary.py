@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
     EnvironmentSocketToolBridge,
 )
 from alphaapollo.tool_execution import ExecutionContext
@@ -43,10 +43,10 @@ def test_pinned_ada_stagnation_uses_same_native_harness_and_journals_evidence(
     monkeypatch.setattr(paradigm_generator, "INITIAL_BACKOFF_SECONDS", 0)
 
     from alphaapollo.domains.math import circle_packing
-    from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+    from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
         ENVIRONMENT_SOCKET_NAME,
     )
-    from alphaapollo.reasoning.runtime.external.cli import CliRun
+    from alphaapollo.reasoning.agents.external.cli import CliRun
 
     config = load_run_config(
         Path(__file__).parents[4] / "examples/math/circle_packing/configs/adaevolve.yaml"
@@ -240,7 +240,7 @@ def test_pinned_ada_stagnation_uses_same_native_harness_and_journals_evidence(
             timed_out=is_failed_attempt and failure == "timeout",
         )
 
-    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.cli.host_cli_runner", spawn)
+    monkeypatch.setattr("alphaapollo.reasoning.agents.external.cli.host_cli_runner", spawn)
     (result,) = run_workflow(config)
     assert result.status == "completed"
     assert stagnation_checks

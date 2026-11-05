@@ -12,7 +12,8 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from alphaapollo.records.artifacts.schemas import ArtifactRef, require_json_value
+from alphacore.artifacts.schemas import ArtifactRef, require_json_value
+
 from alphaapollo.records.trajectory._recorder.contracts import (
     EnvironmentCaptureKind,
     TrajectoryCaptureReader,

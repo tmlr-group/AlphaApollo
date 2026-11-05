@@ -12,18 +12,18 @@ from typing import Any
 
 import pytest
 
-import alphaapollo.workflows.setup.resources.environment as environment_resources
-import alphaapollo.workflows.setup.resources.lifecycle as lifecycle_resources
-import alphaapollo.workflows.setup.resources.runtime as runtime_resources
-from alphaapollo.reasoning.runtime import AgentResult
+import alphaapollo.workflows.setup.composition as workflow_resources
+import alphaapollo.workflows.setup.environment as environment_resources
+import alphaapollo.workflows.setup.lifecycle as lifecycle_resources
+import alphaapollo.workflows.setup.runtime as runtime_resources
+from alphaapollo.reasoning.agents import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.tool_execution.control import RunControl
 from alphaapollo.workflows import data as workflow_data
 from alphaapollo.workflows import executor as workflow_executor
-from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows import run as workflow_run
 from alphaapollo.workflows.config import ConfigError, ResourceConfig, RunConfig, parse_run_config
-from alphaapollo.workflows.records import WorkflowInput
 
 workflow_main = importlib.import_module("alphaapollo.workflows.main")
 
@@ -567,7 +567,7 @@ def test_native_role_tool_requires_tool_capable_environment(tmp_path: Path) -> N
 
 
 def test_default_environment_enables_explicit_python_code_compatibility() -> None:
-    from alphaapollo.reasoning.runtime import AgentTask
+    from alphaapollo.reasoning.agents import AgentTask
 
     environment = workflow_resources._environment_factory(
         ResourceConfig(
@@ -583,7 +583,7 @@ def test_default_environment_enables_explicit_python_code_compatibility() -> Non
 
 
 def test_native_runtime_composes_public_python_with_builtin_tools(tmp_path: Path) -> None:
-    from alphaapollo.reasoning.runtime import AgentTask
+    from alphaapollo.reasoning.agents import AgentTask
 
     raw = _run_mapping(tmp_path)
     raw["workflow"]["roles"][0]["tools"] = ["python_execute", "bash"]  # type: ignore[index]
@@ -622,7 +622,7 @@ def test_native_runtime_rejects_host_math_tools_before_model_execution(tmp_path:
 
 
 def test_regina_executor_is_composed_from_explicit_closed_option(tmp_path: Path) -> None:
-    from alphaapollo.reasoning.runtime import AgentTask
+    from alphaapollo.reasoning.agents import AgentTask
 
     raw = _run_mapping(tmp_path)
     raw["workflow"]["roles"][0]["tools"] = ["regina_inspect"]  # type: ignore[index]
@@ -648,7 +648,7 @@ def test_regina_executor_is_composed_from_explicit_closed_option(tmp_path: Path)
 
 
 def test_regina_executor_accepts_the_topology_preset(tmp_path: Path) -> None:
-    from alphaapollo.reasoning.runtime import AgentTask
+    from alphaapollo.reasoning.agents import AgentTask
 
     raw = _run_mapping(tmp_path)
     raw["workflow"]["roles"][0]["tools"] = ["preset-math-topology"]  # type: ignore[index]
@@ -1502,7 +1502,7 @@ def test_codex_subscription_backend_builds_without_api_key(
         FakeCodexBackend,
     )
 
-    from alphaapollo.workflows.setup.resources.runtime import _build_backend
+    from alphaapollo.workflows.setup.runtime import _build_backend
 
     backend = _build_backend(
         {
@@ -1524,7 +1524,7 @@ def test_codex_subscription_backend_builds_without_api_key(
         "reasoning_effort": "medium",
     }
     assert backend.generate_batch(("request",)) == ("request",)
-    from alphaapollo.workflows.setup.resources.lifecycle import _shutdown_resources
+    from alphaapollo.workflows.setup.lifecycle import _shutdown_resources
 
     assert _shutdown_resources((backend,)) is None
 

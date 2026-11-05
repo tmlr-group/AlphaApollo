@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from alphaapollo.reasoning.runtime.external import smoke
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalEvent, ExternalRunOutcome
+from alphaapollo.reasoning.agents.external import smoke
+from alphaapollo.reasoning.agents.external_agent_runtime import ExternalEvent, ExternalRunOutcome
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -80,9 +80,11 @@ def test_missing_cli_is_an_observed_failure_without_a_runtime(monkeypatch):
     assert smoke.run_comparison(["codex"]) == [{"agent": "codex", "status": "missing_cli"}]
 
 
-def test_legacy_cli_preserves_failure_and_unknown_exit_codes(monkeypatch, capsys):
+def test_core_cli_preserves_failure_and_unknown_exit_codes(monkeypatch, capsys):
+    from alphacore_cli.external_smoke import main
+
     monkeypatch.setattr(smoke, "which", lambda binary: None)
-    assert smoke.main(["--agents", "codex"]) == 1
+    assert main(["--agents", "codex"]) == 1
     assert "missing_cli" in capsys.readouterr().out
-    assert smoke.main(["--agents", "unknown"]) == 2
+    assert main(["--agents", "unknown"]) == 2
     assert "unknown agents" in capsys.readouterr().err

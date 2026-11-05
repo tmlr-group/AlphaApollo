@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import pytest
+from alphacore.execution.tools.schemas import ToolCallRecord
 
 from alphaapollo.tool_execution import ArtifactStore, ToolRequest
 from alphaapollo.tool_execution.sandbox.base import SandboxBackend
 from alphaapollo.tool_execution.tools import BashTool
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 
 class RecordingBackend:

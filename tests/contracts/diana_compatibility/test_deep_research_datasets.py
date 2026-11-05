@@ -7,10 +7,9 @@ import sys
 from pathlib import Path
 
 import pytest
-
-from alphaapollo.data_preprocess.io import read_records
-from alphaapollo.data_preprocess.prepare_deep_research import prepare as prepare_bench
-from alphaapollo.data_preprocess.prepare_deep_research_datasets import prepare
+from alphadiana.data_preprocess.io import read_records
+from alphadiana.data_preprocess.prepare_deep_research import prepare as prepare_bench
+from alphadiana.data_preprocess.prepare_deep_research_datasets import prepare
 
 
 def write_csv(path, fields, rows):
@@ -207,7 +206,7 @@ def test_bench_compatibility(tmp_path):
 
 
 def test_cli(inputs):
-    command = [sys.executable, "-m", "alphaapollo.data_preprocess.prepare_deep_research_datasets"]
+    command = [sys.executable, "-m", "alphacore_cli.evaluation.data_prepare_deep_research_datasets"]
     for key, value in inputs.items():
         command.extend(["--" + key.replace("_", "-"), str(value)])
     result = subprocess.run(command, text=True, capture_output=True)

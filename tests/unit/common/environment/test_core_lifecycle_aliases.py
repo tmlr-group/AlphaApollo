@@ -1,35 +1,8 @@
-"""Legacy names retain identity while real Core environments enter Apollo."""
+"""Core lifecycle mechanisms enter Apollo through the model-facing adapter."""
 
-import pickle
-
-import pytest
 from alphacore.environments import lifecycle
 
 from alphaapollo.tool_execution.environments import base
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "BaseEnvironment",
-        "Env",
-        "EnvironmentContext",
-        "EnvironmentInitResult",
-        "EnvironmentLifecycleError",
-        "EnvironmentObservation",
-        "EnvironmentSession",
-        "EnvironmentState",
-        "EnvironmentTransition",
-        "EnvStepOutput",
-        "ObsType",
-        "ActType",
-    ],
-)
-def test_legacy_type_is_exact_canonical_type(name):
-    assert getattr(base, name) is getattr(lifecycle, name)
-    # A legacy pickle GLOBAL still resolves the old module's class name.
-    payload = f"calphaapollo.tool_execution.environments.base\n{name}\n.".encode()
-    assert pickle.loads(payload) is getattr(lifecycle, name)
 
 
 def test_real_core_environment_enters_existing_apollo_adapter():
@@ -52,10 +25,25 @@ def test_real_core_environment_enters_existing_apollo_adapter():
             self.closed += 1
 
     environment = CoreEnvironment()
-    adapter = base.RuntimeEnvironmentAdapter(environment, session_id="session", actor="solver")
+    adapter = base.RuntimeEnvironmentAdapter(
+        environment,
+        session_id="session",
+        actor="solver",
+        task_id="task",
+        branch_id="branch",
+        round_index=2,
+        seed=42,
+    )
     assert adapter.init("system", "question") == ("ready", {"scene": "ordinary"})
     assert isinstance(environment.context, lifecycle.EnvironmentContext)
     assert environment.context.user_prompt == "question"
+    assert environment.context.system_prompt == "system"
+    assert environment.context.session_id == "session"
+    assert environment.context.actor == "solver"
+    assert environment.context.task_id == "task"
+    assert environment.context.branch_id == "branch"
+    assert environment.context.round_index == 2
+    assert environment.context.seed == 42
     result = adapter.step("finish")
     assert result["done"] is True
     assert result["observations"] == ""

@@ -6,19 +6,17 @@ from collections.abc import Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any
 
-from alphaapollo.domains.robotics.runtime import (
-    RobotEpisode,
-    is_robot_episode,
-    read_robot_action_capabilities,
-)
-from alphaapollo.domains.robotics.runtime.protocol import (
+from alphacore.environments.robotics.protocol import (
     ActionCapabilityError,
     require_action_capabilities,
     vla_action_requirements,
 )
-from alphaapollo.domains.robotics.runtime.schemas import (
-    ActionCapabilityMatch,
-    RobotActionRequirements,
+from alphacore.environments.robotics.schemas import ActionCapabilityMatch, RobotActionRequirements
+
+from alphaapollo.domains.robotics.runtime import (
+    RobotEpisode,
+    is_robot_episode,
+    read_robot_action_capabilities,
 )
 from alphaapollo.domains.robotics.tools._shared import runtime_failure
 from alphaapollo.domains.robotics.tools.catalog import (
@@ -160,7 +158,7 @@ class RoboticsToolExecutor:
             raise ValueError(f"no robotics executor for {request.tool_id!r}")
         requirements = self._action_requirements.get(request.tool_id)
         if requirements is CONTROL_ARM_ACTION_REQUIREMENTS and "targets" in request.arguments:
-            from alphaapollo.domains.robotics.runtime.protocol import EEF_POSE_NAMED_ARMS_ACTION
+            from alphacore.environments.robotics.protocol import EEF_POSE_NAMED_ARMS_ACTION
 
             requirements = RobotActionRequirements(
                 source="control_arm", semantic_actions=frozenset({EEF_POSE_NAMED_ARMS_ACTION})

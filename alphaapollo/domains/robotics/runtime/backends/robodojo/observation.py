@@ -4,9 +4,9 @@ from datetime import datetime, timezone
 from io import BytesIO
 
 import numpy as np
+from alphacore.environments.robotics.schemas import PublicRobotArmState, RobotObservation
 
 from alphaapollo.domains.robotics.runtime.backends.robodojo.control import _array
-from alphaapollo.domains.robotics.runtime.schemas import PublicRobotArmState, RobotObservation
 
 CAMERAS = {
     "cam_high": "fixed_camera",

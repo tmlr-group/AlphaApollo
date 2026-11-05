@@ -8,7 +8,8 @@ import math
 import tempfile
 from pathlib import Path
 
-from alphaapollo.data_preprocess.bio import prepare_drug_perturbation_task
+from alphadiana.data_preprocess.bio import prepare_drug_perturbation_task
+
 from alphaapollo.domains.bio.tools import (
     ChemistryCatalog,
     CompoundRecord,

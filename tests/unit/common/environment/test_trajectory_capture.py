@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 
 import pytest
+from alphacore.artifacts.schemas import ProvenanceRef
 
-from alphaapollo.common.trajectory import TrajectoryQuery, TrajectoryStore
-from alphaapollo.records.artifacts.schemas import ProvenanceRef
+from alphaapollo.records.trajectory import TrajectoryQuery, TrajectoryStore
 from alphaapollo.tool_execution import (
     ArtifactStore,
     ExecutionContext,

@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import pytest
+from alphacore.execution.tools.schemas import ToolCallRecord
 
 from alphaapollo.tool_execution import ToolRequest
 from alphaapollo.tool_execution.sandbox.base import SandboxBackend
@@ -13,7 +14,6 @@ from alphaapollo.tool_execution.tools import (
     build_python_command,
     wrap_v2_python_code,
 )
-from alphaapollo.tool_execution.tools.schemas import ToolCallRecord
 
 
 class RecordingBackend:

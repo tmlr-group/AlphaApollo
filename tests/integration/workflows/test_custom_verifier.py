@@ -21,8 +21,8 @@ from alphaapollo.reasoning.verification import (
     register_custom_verifier,
 )
 from alphaapollo.workflows.config import ConfigError, parse_run_config
-from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run
+from alphaapollo.workflows.setup.composition import validate_composition_config
 
 
 class _PassingVerifier(Verifier):
@@ -161,7 +161,7 @@ def test_agent_output_and_trajectory_survive_a_later_verifier_failure(tmp_path: 
 def test_existing_native_output_is_rejected_before_model_execution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+    from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentRuntime
 
     name = "tests.workflow.no-overwrite"
     register_custom_verifier(name, _PassingVerifier, replace=True)

@@ -12,9 +12,9 @@ from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
+from alphacore.artifacts.schemas import ArtifactRef
 
 from alphaapollo.domains.bio.tools.research_protocol import ResearchJournal, RoundBinding
-from alphaapollo.records.artifacts.schemas import ArtifactRef
 from alphaapollo.tool_execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 from examples.bio.adaptive_vc import AdaptiveVCBudget, AdaptiveVCBudgetLedger
 from examples.bio.minicell.assets import require, sha

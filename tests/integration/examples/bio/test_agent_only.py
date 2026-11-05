@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+from alphaapollo.reasoning.agents.external.agents.fake import FakeExternalSession
+from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentRuntime
 from examples.bio import run_agent_only as runner
 
 

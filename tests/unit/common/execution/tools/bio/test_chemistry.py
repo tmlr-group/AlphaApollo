@@ -10,14 +10,14 @@ import pytest
 
 pytest.importorskip("rdkit")
 
-from alphaapollo.domains.bio.tools import BioScientificToolExecutor  # noqa: E402
-from alphaapollo.domains.bio.tools.chemistry import (  # noqa: E402
+from alphaapollo.domains.bio.chemistry import (
     ChemistryCatalog,
     CompoundProfileResult,
     CompoundRecord,
     CompoundSimilarityResult,
     validate_structure_svg,
 )
+from alphaapollo.domains.bio.tools import BioScientificToolExecutor  # noqa: E402
 from alphaapollo.tool_execution import (  # noqa: E402
     ArtifactStore,
     ExecutionContext,

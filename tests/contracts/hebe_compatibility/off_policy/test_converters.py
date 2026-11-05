@@ -18,8 +18,7 @@ pytest.importorskip("torch")
 pytest.importorskip("safetensors")
 
 import torch  # noqa: E402
-
-from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import (  # noqa: E402
+from alphahebe.backends.megatron.converters.qwen2 import (  # noqa: E402
     _grouped_reinterleave,
     _split_qkv_grouped,
 )
@@ -76,7 +75,7 @@ def test_split_qkv_grouped_bias_vector():
 # --------------------------------------------------------------------------- #
 # Path B: the mapping converter's qkv_grouped rule (GQA-correct JSON path)
 # --------------------------------------------------------------------------- #
-from alphaapollo.learning.off_policy.pretrain.converters.mapping import _chunks  # noqa: E402
+from alphahebe.backends.megatron.converters.mapping import _chunks  # noqa: E402
 
 
 def test_chunks_qkv_grouped_rule_produces_grouped_layout():
@@ -110,7 +109,7 @@ def test_bridge_converter_resolves_and_supports_qwen2():
         import pytest
 
         pytest.skip("megatron.bridge not installed")
-    from alphaapollo.learning.off_policy.pretrain.converters import get_converter
+    from alphahebe.backends.megatron.converters import get_converter
 
     bc = get_converter("bridge")
     assert bc.name == "bridge"
@@ -201,7 +200,7 @@ def test_decoder_export_derives_num_layers_from_ckpt(tmp_path, monkeypatch):
     exactly 3 layers come out in BOTH the config and the safetensors."""
     import json
 
-    from alphaapollo.learning.off_policy.pretrain.converters import decoder as _dec
+    from alphahebe.backends.megatron.converters import decoder as _dec
 
     monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
     monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=3))
@@ -226,7 +225,7 @@ def test_qwen2_export_derives_num_layers_from_ckpt(tmp_path, monkeypatch):
     class as decoder)."""
     import json
 
-    from alphaapollo.learning.off_policy.pretrain.converters import qwen2 as _q
+    from alphahebe.backends.megatron.converters import qwen2 as _q
 
     monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
     monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=3))
@@ -262,7 +261,7 @@ def test_causal_mlp_generation_is_padding_independent():
     import torch
 
     fixture_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+        os.path.join(os.path.dirname(__file__), "..", "..", "..", "fixtures", "causal_mlp_hf")
     )
     if fixture_dir not in sys.path:
         sys.path.insert(0, fixture_dir)
@@ -324,7 +323,7 @@ def test_decoder_export_default_eps_is_mcore_default(tmp_path, monkeypatch):
     drift. Reverting to 1e-6 fails the first assertion."""
     import json
 
-    from alphaapollo.learning.off_policy.pretrain.converters import decoder as _dec
+    from alphahebe.backends.megatron.converters import decoder as _dec
 
     monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
     monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=3))
@@ -371,7 +370,7 @@ def test_normalization_eps_materially_changes_logits():
     import torch
 
     fixture_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+        os.path.join(os.path.dirname(__file__), "..", "..", "..", "fixtures", "causal_mlp_hf")
     )
     if fixture_dir not in sys.path:
         sys.path.insert(0, fixture_dir)
@@ -411,17 +410,16 @@ def test_causal_mlp_converter_round_trip(tmp_path, monkeypatch):
     import sys
 
     import torch
+    from alphahebe.backends.megatron.converters import causal_mlp as _cm
+    from alphahebe.backends.megatron.converters import get_converter
     from safetensors.torch import load_file
-
-    from alphaapollo.learning.off_policy.pretrain.converters import causal_mlp as _cm
-    from alphaapollo.learning.off_policy.pretrain.converters import get_converter
 
     # (a) registered
     assert get_converter("causal_mlp").name == "causal_mlp"
 
     # Build a real HF fixture model; its state_dict stands in for the (synthetic) torch_dist sd.
     fixture_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+        os.path.join(os.path.dirname(__file__), "..", "..", "..", "fixtures", "causal_mlp_hf")
     )
     if fixture_dir not in sys.path:
         sys.path.insert(0, fixture_dir)
@@ -464,8 +462,7 @@ def test_causal_mlp_converter_strips_prefix(tmp_path, monkeypatch):
     import os
 
     import torch
-
-    from alphaapollo.learning.off_policy.pretrain.converters import causal_mlp as _cm
+    from alphahebe.backends.megatron.converters import causal_mlp as _cm
 
     synth = {
         "model.embed.weight": torch.zeros(8, 4),
@@ -498,7 +495,7 @@ def test_qwen2_export_warns_when_ckpt_trains_unrepresentable_biases(tmp_path, mo
     without --disable-bias-linear carries biases the export must DROP — the exported
     model then differs from the trained one, which must be LOUD (naming the tensors and
     the retrain flag), not silent."""
-    from alphaapollo.learning.off_policy.pretrain.converters import qwen2 as _q
+    from alphahebe.backends.megatron.converters import qwen2 as _q
 
     sd = dict(_synth_decoder_sd(num_layers=2))
     sd["decoder.layers.self_attention.linear_proj.bias"] = torch.full((2, 4), 0.5)
@@ -538,7 +535,7 @@ def test_decoder_export_warns_when_ckpt_trains_unrepresentable_biases(
     tmp_path, monkeypatch, capsys
 ):
     """Same warning on the generic decoder converter (qwen2 target drops o_proj bias too)."""
-    from alphaapollo.learning.off_policy.pretrain.converters import decoder as _dec
+    from alphahebe.backends.megatron.converters import decoder as _dec
 
     sd = dict(_synth_decoder_sd(num_layers=2))
     sd["decoder.layers.mlp.linear_fc2.bias"] = torch.full((2, 4), 0.5)
@@ -563,9 +560,8 @@ def test_qwen2_export_tie_follows_checkpoint(tmp_path, monkeypatch):
     The old converter hard-coded tie=True, silently discarding a trained output layer."""
     import json
 
+    from alphahebe.backends.megatron.converters import qwen2 as _q
     from safetensors import safe_open
-
-    from alphaapollo.learning.off_policy.pretrain.converters import qwen2 as _q
 
     monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
     kwargs = dict(
@@ -602,7 +598,7 @@ def test_qwen2_export_writes_eos_param_tokenizer_or_warns(tmp_path, monkeypatch,
     import json
     import os
 
-    from alphaapollo.learning.off_policy.pretrain.converters import qwen2 as _q
+    from alphahebe.backends.megatron.converters import qwen2 as _q
 
     monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
     monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
@@ -643,10 +639,10 @@ def test_causal_mlp_export_ships_modeling_file_and_fixture_config_shape(tmp_path
     import os
     import sys
 
-    from alphaapollo.learning.off_policy.pretrain.converters import causal_mlp as _cm
+    from alphahebe.backends.megatron.converters import causal_mlp as _cm
 
     fixture_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+        os.path.join(os.path.dirname(__file__), "..", "..", "..", "fixtures", "causal_mlp_hf")
     )
     if fixture_dir not in sys.path:
         sys.path.insert(0, fixture_dir)
@@ -683,9 +679,8 @@ def test_mistral_target_skips_qkv_bias_and_warns(tmp_path, monkeypatch, capsys):
     mistral must not emit q/k/v biases HF would drop, and the unrepresentable-bias warning
     must fire for them."""
 
+    from alphahebe.backends.megatron.converters import decoder as _dec
     from safetensors import safe_open
-
-    from alphaapollo.learning.off_policy.pretrain.converters import decoder as _dec
 
     monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
     monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
@@ -711,8 +706,7 @@ def test_mapping_export_refuses_empty_result(tmp_path, monkeypatch):
     """An all-optional mapping that matches nothing must fail loudly, not write an empty
     safetensors and exit 0."""
     import pytest
-
-    from alphaapollo.learning.off_policy.pretrain.converters import mapping as _mp
+    from alphahebe.backends.megatron.converters import mapping as _mp
 
     monkeypatch.setattr(_mp, "_latest_iter_dir", lambda d: d)
     monkeypatch.setattr(_mp, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
@@ -744,7 +738,7 @@ def test_qwen2_export_resolves_eos_from_real_shaped_tokenizer(tmp_path, monkeypa
     import json
     import os
 
-    from alphaapollo.learning.off_policy.pretrain.converters import qwen2 as _q
+    from alphahebe.backends.megatron.converters import qwen2 as _q
 
     monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
     monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
@@ -789,10 +783,10 @@ def test_causal_mlp_export_normalizes_string_eos(tmp_path, monkeypatch):
     import os
     import sys
 
-    from alphaapollo.learning.off_policy.pretrain.converters import causal_mlp as _cm
+    from alphahebe.backends.megatron.converters import causal_mlp as _cm
 
     fixture_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+        os.path.join(os.path.dirname(__file__), "..", "..", "..", "fixtures", "causal_mlp_hf")
     )
     if fixture_dir not in sys.path:
         sys.path.insert(0, fixture_dir)
@@ -819,9 +813,8 @@ def test_decoder_attention_bias_follows_target_capability(tmp_path, monkeypatch)
     off; Llama's follow the trained flag."""
     import json
 
+    from alphahebe.backends.megatron.converters import decoder as _dec
     from safetensors import safe_open
-
-    from alphaapollo.learning.off_policy.pretrain.converters import decoder as _dec
 
     monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
     kwargs = dict(
@@ -867,7 +860,7 @@ def test_qwen2_export_tolerates_malformed_added_tokens_decoder(tmp_path, monkeyp
     import json
     import os
 
-    from alphaapollo.learning.off_policy.pretrain.converters import qwen2 as _q
+    from alphahebe.backends.megatron.converters import qwen2 as _q
 
     out = str(tmp_path)
     os.makedirs(out, exist_ok=True)

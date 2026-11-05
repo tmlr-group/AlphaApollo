@@ -107,7 +107,7 @@ existing explicit Regina Environment remains a separate supported path.
 Codex, Claude Code, and Pi Math evolution also support these grants with
 `environment_mode: final_response_with_tools`: a separate parent-owned tool
 bridge executes calls while the Circle Packing Environment scores final
-candidates. See the [Circle Packing recipe](../circle_packing/EXTERNAL_AGENTS.md).
+candidates. See the [Circle Packing recipe](circle_packing/EXTERNAL_AGENTS.md).
 
 When `cgal_surface_remesh` is included, its existing four-call safety budget is
 the global budget for that routed bridge, including mixed grants. Split CGAL

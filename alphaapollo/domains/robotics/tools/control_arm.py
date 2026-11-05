@@ -8,11 +8,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
+from alphacore.environments.robotics.schemas import RobotActionRequirements
 
 from alphaapollo.domains.robotics.runtime import RobotAction, RobotEpisode, is_robot_episode
 from alphaapollo.domains.robotics.runtime.evidence import record_handler
 from alphaapollo.domains.robotics.runtime.pose import rotation_error, vector
-from alphaapollo.domains.robotics.runtime.schemas import RobotActionRequirements
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
     object_schema,

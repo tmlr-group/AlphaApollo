@@ -18,9 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from alphacore.artifacts.schemas import ArtifactRef
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-
-from alphaapollo.records.artifacts.schemas import ArtifactRef
 
 RESEARCH_TOOL_IDS = ("record_experiment_plan", "record_experiment_interpretation")
 _STRICT = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)

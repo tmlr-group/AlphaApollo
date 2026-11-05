@@ -24,7 +24,7 @@ pytest.importorskip("ray")
 pytest.importorskip("verl")
 pytest.importorskip("torch")
 
-from alphaapollo.learning.on_policy.hf_rollout_worker import (  # noqa: E402
+from alphahebe.backends.verl.hf_rollout_worker import (  # noqa: E402
     HFReplica,
     HFServerActor,
     HFServerAdapter,
@@ -148,10 +148,9 @@ def test_update_weights_non_rank0_drains_generator_and_does_not_push():
 
 def test_update_weights_rank0_pushes_handles_to_server(monkeypatch):
     """rank0: consumes the generator into CUDA-IPC handles and pushes them to the server via Ray."""
+    import alphahebe.backends.verl.hf_rollout_worker as mod
     import torch
     import torch.multiprocessing.reductions as reductions
-
-    from alphaapollo.learning.on_policy import hf_rollout_worker as mod
 
     adapter = _adapter_with_rank(0)
     server = MagicMock()
@@ -181,10 +180,9 @@ def test_update_weights_rank0_pushes_in_byte_bounded_chunks(monkeypatch):
     flush). Without the
     chunking (all-at-once), there is a single call holding all params -> the >=2-chunks assertion
     fails."""
+    import alphahebe.backends.verl.hf_rollout_worker as mod
     import torch
     import torch.multiprocessing.reductions as reductions
-
-    from alphaapollo.learning.on_policy import hf_rollout_worker as mod
 
     adapter = _adapter_with_rank(0)
     # 100-byte threshold: each 16-elem float32 tensor is 64 B, so two fit before the 100 B boundary
@@ -264,8 +262,7 @@ def test_generate_sync_trims_pad_tail_at_first_eos():
     (incl. EOS) and report stop_reason. Without the trim, results[0].token_ids == [50, 99, 0, 0, 0]
     (pads) and the assertion fails."""
     import torch
-
-    from alphaapollo.learning.on_policy.hf_rollout_worker import _first_eos_index
+    from alphahebe.backends.verl.hf_rollout_worker import _first_eos_index
 
     # _first_eos_index: int eos, list eos, None.
     assert _first_eos_index([50, 99, 0, 0], 99) == 1
@@ -343,7 +340,7 @@ def _replica_for_launch(node_ids):
 def test_hf_launch_rejects_multi_node_workers(monkeypatch):
     """Workers spanning >1 distinct Ray node must raise (CUDA-IPC weight push is
     node-local). The old ``nnodes>1`` guard never fired because nnodes is per-replica logical."""
-    from alphaapollo.learning.on_policy import hf_rollout_worker as mod
+    import alphahebe.backends.verl.hf_rollout_worker as mod
 
     fake_server = MagicMock()
     monkeypatch.setattr(
@@ -360,9 +357,8 @@ def test_hf_launch_rejects_multi_node_workers(monkeypatch):
 def test_hf_launch_pins_server_to_workers_node(monkeypatch):
     """Single-node workers -> the server actor is created with
     NodeAffinitySchedulingStrategy(node_id=<the workers' node>, soft=False)."""
+    import alphahebe.backends.verl.hf_rollout_worker as mod
     from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
-
-    from alphaapollo.learning.on_policy import hf_rollout_worker as mod
 
     captured = {}
     fake_server = MagicMock()
@@ -571,8 +567,7 @@ def test_load_checked_raises_when_no_param_names_match():
     must FAIL the push — silently, rollout would serve the initial weights forever while
     training moves on."""
     import torch
-
-    from alphaapollo.learning.on_policy.hf_rollout_worker import _load_checked
+    from alphahebe.backends.verl.hf_rollout_worker import _load_checked
 
     model = torch.nn.Linear(4, 4)
     with pytest.raises(RuntimeError, match="ZERO"):
@@ -583,8 +578,7 @@ def test_load_checked_warns_on_unexpected_keys_but_loads_matches(caplog):
     """Partial mismatch (some keys valid, some unknown) warns naming the unknowns and
     still loads the valid ones — chunked pushes legitimately carry partial dicts."""
     import torch
-
-    from alphaapollo.learning.on_policy.hf_rollout_worker import _load_checked
+    from alphahebe.backends.verl.hf_rollout_worker import _load_checked
 
     model = torch.nn.Linear(4, 4)
     with caplog.at_level("WARNING"):
@@ -597,10 +591,9 @@ def test_update_weights_brackets_whole_push_with_update_pause(monkeypatch):
     """The chunk sequence must run between set_updating(True) and set_updating(False):
     each chunk's load takes the gen lock individually, so an unbracketed push lets a batch
     scheduled between chunks sample half-old/half-new weights."""
+    import alphahebe.backends.verl.hf_rollout_worker as mod
     import torch
     import torch.multiprocessing.reductions as reductions
-
-    from alphaapollo.learning.on_policy import hf_rollout_worker as mod
 
     adapter = _adapter_with_rank(0)
     server = MagicMock()
@@ -620,10 +613,9 @@ def test_update_weights_brackets_whole_push_with_update_pause(monkeypatch):
 def test_update_weights_releases_pause_even_when_push_fails(monkeypatch):
     """A pusher that dies mid-update must not leave the server paused forever: the finally
     clause still sends set_updating(False)."""
+    import alphahebe.backends.verl.hf_rollout_worker as mod
     import torch
     import torch.multiprocessing.reductions as reductions
-
-    from alphaapollo.learning.on_policy import hf_rollout_worker as mod
 
     adapter = _adapter_with_rank(0)
     server = MagicMock()

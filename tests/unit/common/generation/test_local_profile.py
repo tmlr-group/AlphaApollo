@@ -31,7 +31,7 @@ from alphaapollo.workflows.config import (
     parse_run_config,
 )
 from alphaapollo.workflows.local import local_run_record, validate_local_workflow
-from alphaapollo.workflows.resources import validate_composition_config
+from alphaapollo.workflows.setup.composition import validate_composition_config
 
 ROOT = Path(__file__).resolve().parents[4]
 # Use the SDK's installed transport dependency (httpx or httpx2), without
@@ -197,7 +197,7 @@ def test_local_evidence_stops_owned_subprocess_at_trial_deadline(raw, monkeypatc
 
 
 def test_bounded_sampler_admits_local_profile(raw, endpoint, tmp_path):
-    from alphaapollo.applications.optimization.adapters.prompt import WorkflowPromptSampler
+    from alphaapollo.integrations.hebe.adapters.prompt import WorkflowPromptSampler
 
     role = raw["workflow"]["roles"][0]
     role.pop("prompt_ref")
@@ -219,9 +219,9 @@ def test_bounded_sampler_admits_local_profile(raw, endpoint, tmp_path):
 def test_optional_manifest_preserves_completed_history_and_recovery(
     raw, endpoint, tmp_path, monkeypatch, initial
 ):
-    from alphaapollo.workbench.projection import project_run
-    from alphaapollo.workbench.service import TaskService
-    from alphaapollo.workbench.storage import atomic_json
+    from alphaapollo.task_service.display_data import project_run
+    from alphaapollo.task_service.service import TaskService
+    from alphaapollo.task_service.storage import atomic_json
 
     state = tmp_path / "state"
     folder = state / "saved"
@@ -269,7 +269,7 @@ def test_optional_manifest_preserves_completed_history_and_recovery(
         },
     )
     monkeypatch.setattr(
-        "alphaapollo.workbench.service.subprocess.Popen",
+        "alphaapollo.task_service.service.subprocess.Popen",
         lambda *a, **k: pytest.fail("completed evidence must not replay"),
     )
     service = TaskService(registry, state)

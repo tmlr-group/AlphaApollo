@@ -25,12 +25,10 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.reasoning.agents.model.base import GenerationResponse, ToolCall
+from alphacore.execution.tools.mcp_content import mcp_content_block, mcp_content_blocks
+from alphacore.generation.base import GenerationResponse, ToolCall
+
 from alphaapollo.tool_execution.environments.base import EnvironmentTransition
-from alphaapollo.tool_execution.tools.mcp_content import (
-    mcp_content_block,
-    mcp_content_blocks,
-)
 
 __all__ = [
     "ENVIRONMENT_SOCKET_NAME",

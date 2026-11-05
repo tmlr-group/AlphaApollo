@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "alphaapollo"
-version = "3.1.0.dev0"
+version = "4.0.0.dev0"
 description = "Clean architecture foundation for AlphaApollo"
 license = {file = "LICENSE"}
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [{name = "AlphaApollo maintainers"}]
 requires-python = ">=3.10"
 dependencies = [
-    "alphacore[memory]>=0.1.0,<0.2",
+    "alphacore[memory]>=0.1.1,<0.2",
     "hydra-core>=1.3",
     "numpy>=1.24",
     "omegaconf>=2.3",
@@ -21,20 +21,20 @@ dependencies = [
 
 [project.optional-dependencies]
 # Interaction commands are independently installable from the inference API.
-cli = ["alphacore-cli>=0.1.0,<0.2"]
+cli = ["alphacore-cli>=0.2.0,<0.3"]
 # Prepared dataset contracts and formal integer scoring are owned by Diana.
-evaluation = ["alphadiana[data]>=0.1.0,<0.2"]
+evaluation = ["alphadiana[data]>=0.2.0,<0.3"]
 # The public Workflow API belongs to the base package. Commands need ``cli``;
 # ``api`` adds the optional live OpenAI-compatible transport.
-api = ["alphacore[generation]>=0.1.0,<0.2"]
+api = ["alphacore[generation]>=0.1.1,<0.2"]
 # The independent interaction package owns browser assets, transport and launcher.
-web = ["openai>=1.0", "alphacore-gui>=0.1.0,<0.2"]
+web = ["openai>=1.0", "alphacore-gui>=0.2.0,<0.3"]
 # Fast local inference development; broad CPU/domain suites keep their own extras.
-dev-light = ["alphacore-cli>=0.1.0,<0.2", "openai>=1.0", "pytest>=7.0", "ruff==0.15.6", "build>=1.2,<2", "alphacore-gui>=0.1.0,<0.2"]
+dev-light = ["alphacore-cli>=0.2.0,<0.3", "openai>=1.0", "pytest>=7.0", "ruff==0.15.6", "build>=1.2,<2", "alphacore-gui>=0.2.0,<0.3"]
 # Subscription-backed text generation uses the official Codex App Server SDK.
 # It stays separate from ``api`` because it reuses ChatGPT login and intentionally
 # does not expose OpenAI API sampling semantics.
-codex-subscription = ["alphacore[codex-subscription]>=0.1.0,<0.2"]
+codex-subscription = ["alphacore[codex-subscription]>=0.1.1,<0.2"]
 # Only the MCP tool bridge needs this: the server process that hands
 # AlphaApollo's own tools to an external coding agent, and any MCP client work
 # built on the same official SDK. Nothing on the native path imports it.
@@ -44,10 +44,10 @@ codex-subscription = ["alphacore[codex-subscription]>=0.1.0,<0.2"]
 mcp = ["mcp>=1.27,<2", "anyio>=4.7,<5"]
 test = [
     "textgrad==0.1.8",  # Actual local improvement and failure/recovery contracts.
-    "alphacore-cli>=0.1.0,<0.2",
-    "alphacore-gui>=0.1.0,<0.2",
-    "alphadiana[data]>=0.1.0,<0.2",
-    "alphahebe>=0.1.0,<0.2",
+    "alphacore-cli>=0.2.0,<0.3",
+    "alphacore-gui>=0.2.0,<0.3",
+    "alphadiana[data]>=0.2.0,<0.3",
+    "alphahebe>=0.2.0,<0.3",
     "pytest>=7.0",
     "pillow>=10",
     "pyarrow>=15,<26",
@@ -62,10 +62,10 @@ test = [
 ]
 dev = [
     "textgrad==0.1.8",  # The complete CPU suite executes the real optimizer.
-    "alphacore-cli>=0.1.0,<0.2",
-    "alphacore-gui>=0.1.0,<0.2",
-    "alphadiana[data]>=0.1.0,<0.2",
-    "alphahebe>=0.1.0,<0.2",
+    "alphacore-cli>=0.2.0,<0.3",
+    "alphacore-gui>=0.2.0,<0.3",
+    "alphadiana[data]>=0.2.0,<0.3",
+    "alphahebe>=0.2.0,<0.3",
     "tomli>=2,<3; python_version < '3.11'",
     "openai>=1.0",
     "pytest>=7.0",
@@ -82,8 +82,8 @@ dev = [
     "anyio>=4.7,<5",
 ]
 learning = [
-    "alphahebe>=0.1.0,<0.2",
-    "alphacore-cli[training]>=0.1.0,<0.2",
+    "alphahebe>=0.2.0,<0.3",
+    "alphacore-cli[training]>=0.2.0,<0.3",
     "torch>=2.1",
     "tensordict>=0.10,<=0.10.0",
     "datasets>=2.16,<6",
@@ -97,11 +97,11 @@ learning = [
     "pyyaml>=6.0",
 ]
 # Legacy extra names forward to the independently distributed optimizer owner.
-optimization = ["alphahebe>=0.1.0,<0.2"]
-alphahebe-textgrad = ["alphahebe[textgrad]>=0.1.0,<0.2"]
-alphahebe-gepa = ["alphahebe[gepa]>=0.1.0,<0.2"]
-alphahebe-optimize-anything = ["alphahebe[optimize-anything]>=0.1.0,<0.2"]
-alphahebe-skillopt = ["alphahebe[skillopt]>=0.1.0,<0.2"]
+optimization = ["alphahebe>=0.2.0,<0.3"]
+alphahebe-textgrad = ["alphahebe[textgrad]>=0.2.0,<0.3"]
+alphahebe-gepa = ["alphahebe[gepa]>=0.2.0,<0.3"]
+alphahebe-optimize-anything = ["alphahebe[optimize-anything]>=0.2.0,<0.3"]
+alphahebe-skillopt = ["alphahebe[skillopt]>=0.2.0,<0.3"]
 # Pillow is load-bearing here, not incidental: the robotics projection decodes
 # every model-visible frame to put a raw render buffer the right way up. The
 # official LIBERO environment happens to pull it in transitively, but a Remote
@@ -114,12 +114,12 @@ environments = ["omegaconf>=2.3", "requests>=2.31", "pillow>=10"]
 bio = ["anndata>=0.10", "scanpy>=1.10"]
 # Standalone ordinary chemistry and numeric scenes do not need evaluation stacks.
 chemistry = ["rdkit==2025.9.6"]
-robotics-mujoco = ["alphacore[robotics-mujoco]>=0.1.0,<0.2"]
+robotics-mujoco = ["alphacore[robotics-mujoco]>=0.1.1,<0.2"]
 # Optional deterministic persistent reasoning memory. The adapter always uses
 # infer=False and accepts a caller-owned Memory.from_config document, so model
 # and vector-store choices do not leak into the base runtime.
 memory = [
-    "alphacore[mem0,memory-embeddings]>=0.1.0,<0.2",
+    "alphacore[mem0,memory-embeddings]>=0.1.1,<0.2",
     "chromadb>=1.5.9,<2",
 ]
 # Dataset preparation is optional for runtime-only installations.
@@ -130,7 +130,7 @@ memory = [
 # across one -- ``datasets`` 3.0 changed script-dataset loading and ``pyarrow``
 # bumps its major yearly. Raise a bound only after running ``pytest -q`` against
 # the new major and updating the version recorded here.
-data = ["alphadiana[data]>=0.1.0,<0.2", "datasets>=2.16,<6", "pyarrow>=15,<26"]
+data = ["alphadiana[data]>=0.2.0,<0.3", "datasets>=2.16,<6", "pyarrow>=15,<26"]
 # Reproduces the environment recorded by the pinned PerturbHD Gate A report.
 # The CLI rejects every other version before reading the official archive.
 perturbhd-conformance = ["numpy==2.5.1", "pandas==3.0.5", "pyarrow==25.0.1"]
@@ -167,7 +167,7 @@ search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
 # Model and MCP dependencies load only when the service/provider is started.
 # SAM3 requires a transformers release that ships Sam3Model/Sam3Processor.
 robotics-services = [
-    "alphacore-cli>=0.1.0,<0.2",
+    "alphacore-cli>=0.2.0,<0.3",
     "mcp>=1.27,<2",
     "anyio>=4.7,<5",
     "torch>=2.1",
@@ -197,8 +197,6 @@ include-package-data = true
 "alphaapollo.domains.robotics.tools.serving" = ["README.md"]
 "alphaapollo.domains.robotics.policy.serving.openpi" = ["*.sh", "README.md"]
 "alphaapollo.configs" = ["**/*.yaml", "robotics/README.md", "bio/state/public_mappings/*.json"]
-"alphaapollo.records.artifacts" = ["json/*.json"]
-"alphaapollo.tool_execution.tools" = ["json/*.json"]
 "alphaapollo.domains.bio.runtime" = ["json/*.json"]
 "alphaapollo.records.trajectory" = ["json/*.json"]
 "alphaapollo.prompts" = ["README.md"]
@@ -206,11 +204,6 @@ include-package-data = true
 "alphaapollo.prompts.resources.environments" = ["*.yaml"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.
 "alphaapollo.reasoning.agents.external.bridge" = ["*.ts"]
-"alphaapollo.learning.on_policy" = [
-    "configs/*.yaml",
-    "algorithms/*/configs/*.yaml",
-]
-"alphaapollo.learning.off_policy" = ["configs/*.yaml"]
 
 [tool.setuptools.packages.find]
 where = ["."]

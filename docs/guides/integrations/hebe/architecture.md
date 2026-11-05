@@ -3,7 +3,7 @@
 AlphaHebe and AlphaApollo are independent modules. AlphaHebe owns the
 provider-neutral candidate lifecycle; AlphaApollo owns executable Workflow schemas,
 environments, model calls, and execution. The only package allowed to import both is
-`alphaapollo.applications.optimization`, a replaceable composition layer.
+`alphaapollo.integrations.hebe`, a replaceable composition layer.
 
 ```text
 alphahebe/
@@ -19,7 +19,8 @@ alphahebe/
     tool/             reserved owner; no Python API until a versioned tool lifecycle exists
   control/         bounded proposal, materialization, comparison, and promotion policy
   evidence/        immutable search feedback and execution evidence crossing control boundaries
-  methods/         concrete search methods, capabilities, registry, and upstream bridges
+  text_opt_methods/ concrete search methods, capabilities, registry, and upstream bridges
+  model_opt/       model-weight optimization
   search/
     compute.py      artifact-neutral compute budgets and accounting
     trials.py       artifact-neutral bounded trial contract
@@ -28,10 +29,9 @@ alphahebe/
     tool/           reserved owner for future shared tool-search runtime
 
 alphaapollo/
-  learning/        model-weight learning only
   workflows/       executable Workflow schemas and validation
-  applications/
-    optimization/
+  integrations/
+    hebe/
       adapters/
         prompt.py   prompt projection plus Workflow-backed prompt sampling
         workflow/   Workflow codec, mutation policy, materialization, and evidence collection
@@ -52,15 +52,15 @@ would exclude status, cost, provenance, and trajectory references. Legitimate
 provider concepts such as an `evaluator_id` keep their precise names.
 
 `control` replaces the old `optimization` package because it owns the fixed candidate
-lifecycle rather than an optimization algorithm. `methods` replaces `optimizers` so
+lifecycle rather than an optimization algorithm. `text_opt_methods` replaces the removed `methods` and `optimizers` names so
 `control` and concrete algorithms cannot be mistaken for parallel implementations of
 the same responsibility.
 
 The old `text_opt` bucket is split by responsibility. GEPA, TextGrad, SkillOpt,
-OptimizeAnything, and AFlow live under `methods`. Artifact-neutral budgets and trial
+OptimizeAnything, and AFlow live under `text_opt_methods`. Artifact-neutral budgets and trial
 contracts live under `search`; facilities whose signatures or persisted identity refer
 to prompts live under `search.prompt`. Workflow and future tool search can reuse
-`artifacts`, `search`, `control`, `evidence`, and compatible `methods` without depending
+`artifacts`, `search`, `control`, `evidence`, and compatible `text_opt_methods` without depending
 on a prompt-specific runtime.
 
 Artifact kinds group records by the question they answer: `model.py` defines what
@@ -87,15 +87,15 @@ claim an unsupported lifecycle and is intentionally absent.
 
 - GEPA, TextGrad, and SkillOpt use artifact-neutral budgets from `search` and
   prompt-specific runtime contracts from `search.prompt`, while remaining concrete
-  methods under `alphahebe.methods`.
-- AFlow remains under `methods.aflow`: it is a Workflow search method that consumes
+  methods under `alphahebe.text_opt_methods`.
+- AFlow remains under `text_opt_methods.aflow`: it is a Workflow search method that consumes
   `search.trials` and provider-owned materialization. `search.workflow` is reserved for
   shared Workflow-specific runtime behavior, not for concrete algorithms.
-- OptimizeAnything lives under `methods.frontends` as an artifact-to-text frontend. It
+- OptimizeAnything lives under `text_opt_methods.frontends` as an artifact-to-text frontend. It
   records both the frontend and selected engine and does not own a second candidate
   lifecycle.
 - AFlow's provider-neutral source loading and search mechanics live under
-  `alphahebe.methods.aflow`; AlphaApollo-specific Workflow conversion and execution
+  `alphahebe.text_opt_methods.aflow`; AlphaApollo-specific Workflow conversion and execution
   remain in the application adapter.
 - Concrete prompt-method dependencies are loaded lazily after capability matching.
   OptimizeAnything is selected through its explicit frontend request rather than the
@@ -103,15 +103,17 @@ claim an unsupported lifecycle and is intentionally absent.
 
 ## Migration map
 
-This PR is not yet released, so ambiguous AlphaHebe paths are removed rather than
-kept as compatibility aliases:
+The table below records earlier search API moves. The current 0.2 release also
+removes `methods`, `improver`, `pipeline`, and legacy backend integration trees;
+use the Hebe migration map supplied with the approved release. These old names
+are not supported forwarding entry points:
 
 | Old path | Canonical path |
 | --- | --- |
 | `alphahebe.evaluation` | `alphahebe.evidence` |
 | `alphahebe.optimization` | `alphahebe.control` |
-| `alphahebe.optimizers` | `alphahebe.methods` |
-| `alphahebe.text_opt` | `alphahebe.search.prompt` for prompt runtime; `alphahebe.methods` for algorithms |
+| `alphahebe.optimizers` | `alphahebe.text_opt_methods` |
+| `alphahebe.text_opt` | `alphahebe.search.prompt` for prompt runtime; `alphahebe.text_opt_methods` for algorithms |
 | `alphahebe.prompt_search.*` | `alphahebe.search.prompt.*` |
 | `alphahebe.orchestration.budget` | `alphahebe.search.compute` |
 | `alphahebe.prompt_search.compute` | `alphahebe.search.compute`; prompt metering wrappers move to `alphahebe.search.prompt.metering` |
@@ -121,8 +123,8 @@ kept as compatibility aliases:
 | bounded trial records in `alphahebe.control.contracts` | `alphahebe.search.trials` |
 | `alphahebe.orchestration.run_identity` | `alphahebe.search.prompt.run_identity` |
 | `alphahebe.ports.sampling` | `alphahebe.search.prompt.sampling` |
-| `alphaapollo.learning.text_opt.optimizers.*` | `alphahebe.methods.*` |
-| `alphaapollo.learning.text_opt.*` runtime contracts | `alphahebe.search.prompt.*` |
+| `alphahebe.text_opt_methods.*` | `alphahebe.text_opt_methods.*` |
+| `alphahebe.search.prompt.*` runtime contracts | `alphahebe.search.prompt.*` |
 | `CandidateProposal` | `PromptCandidateProposal` |
 | `OptimizationResult` | `PromptOptimizationResult` |
 | `PromptPatch.operator` | `PromptPatch.method_id` |

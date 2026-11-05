@@ -4,14 +4,10 @@ import json
 
 import pytest
 
-from alphaapollo.domains.bio import (
-    ChemistryCatalog,
-    CompoundRecord,
-    chemistry_identity,
-    run_chemistry,
-)
-from alphaapollo.domains.bio.workflow import _ChemistryExecutor
+from alphaapollo.domains.bio import ChemistryCatalog, CompoundRecord, chemistry_identity
+from alphaapollo.domains.bio.execution import _ChemistryExecutor
 from alphaapollo.workflows.config import ConfigError
+from alphaapollo.workflows.setup.domains.bio import run_chemistry
 
 from ._tools import recipe, use_backend
 
@@ -26,11 +22,11 @@ def catalog():
     )
 
 
-def test_legacy_chemistry_is_the_same_canonical_module():
-    from alphaapollo.domains.bio import chemistry as canonical
-    from alphaapollo.domains.bio.tools import chemistry as legacy
+def test_public_chemistry_has_one_canonical_owner():
+    from alphaapollo.domains.bio import chemistry
 
-    assert legacy is canonical and legacy.ChemistryCatalog is ChemistryCatalog
+    assert chemistry.ChemistryCatalog is ChemistryCatalog
+    assert ChemistryCatalog.__module__ == "alphaapollo.domains.bio.chemistry"
 
 
 def test_ordinary_tool_call_and_observed_result_reach_existing_workflow(tmp_path, monkeypatch):

@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from alphaapollo.workbench.control import action_digest
-from alphaapollo.workbench.service import RequestError
-from alphaapollo.workbench.storage import atomic_json
+from alphaapollo.task_service.control import action_digest
+from alphaapollo.task_service.service import RequestError
+from alphaapollo.task_service.storage import atomic_json
 
 from .test_http import request
 
@@ -32,7 +32,7 @@ def active_job(service, name="controlled"):
 def test_stop_completion_race_and_idempotency(service, monkeypatch):
     job = active_job(service)
     monkeypatch.setattr(
-        "alphaapollo.workbench.service.project_run",
+        "alphaapollo.task_service.service.project_run",
         lambda p: {
             "complete": True,
             "outputs": [{"text": "done", "input_id": job["id"]}],
@@ -122,7 +122,7 @@ def test_approval_api_retries_binding_stop_and_bypass(server):
 
 def test_environment_cleanup_failure_is_not_confirmed():
     from alphaapollo.tool_execution.control import RunControl
-    from alphaapollo.workflows.setup.resources.environment import _OwnedEnvironment
+    from alphaapollo.workflows.setup.environment import _OwnedEnvironment
 
     class Broken:
         def close(self):
@@ -145,7 +145,7 @@ def test_shutdown_storage_failure_still_stops_and_releases(service, monkeypatch)
     def fail(*args, **kwargs):
         raise OSError("injected disk failure")
 
-    monkeypatch.setattr("alphaapollo.workbench.service.atomic_json", fail)
+    monkeypatch.setattr("alphaapollo.task_service.service.atomic_json", fail)
     service.shutdown()
     process.terminate.assert_called_once()
     process.wait.assert_called_once_with(timeout=12)

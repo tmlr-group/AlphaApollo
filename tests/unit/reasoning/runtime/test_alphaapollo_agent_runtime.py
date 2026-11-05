@@ -19,15 +19,15 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.reasoning.runtime import (
+from alphaapollo.reasoning.agents import (
     AgentResult,
     AgentTask,
     AgentTurn,
     AlphaApolloAgentRuntime,
 )
-from alphaapollo.reasoning.runtime.environment_lifecycle import initialize_environment
+from alphaapollo.reasoning.agents.environment_lifecycle import initialize_environment
 
-runtime_module = importlib.import_module("alphaapollo.reasoning.runtime.alphaapollo_agent_runtime")
+runtime_module = importlib.import_module("alphaapollo.reasoning.agents.alphaapollo_agent_runtime")
 
 
 @dataclass(frozen=True)
@@ -736,7 +736,7 @@ def test_duplicate_generation_sample_identity_is_rejected_before_backend_call() 
 def test_runtime_builds_the_canonical_common_generation_records() -> None:
     """A strict Common backend must never be handed a private duck type."""
 
-    generation = importlib.import_module("alphaapollo.reasoning.agents.model.base")
+    generation = importlib.import_module("alphacore.generation.base")
 
     events: list[tuple[str, str, Any]] = []
     captured_response: Any | None = None

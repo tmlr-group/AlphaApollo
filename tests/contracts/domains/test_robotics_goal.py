@@ -4,11 +4,15 @@ import json
 from dataclasses import FrozenInstanceError
 
 import pytest
+from alphacore.environments.robotics.mujoco import MujocoEpisode
 from alphacore.execution.tools.base import ExecutionContext
+from alphacore.generation.base import GenerationResponse, ToolCall
 
-from alphaapollo.domains.robotics import PositionGoal, mujoco_identity, run_mujoco, workflow
-from alphaapollo.reasoning.agents.model.base import GenerationResponse, ToolCall
+import alphaapollo.domains.robotics.numeric as numeric
+import alphaapollo.workflows.setup.domains.robotics as composition
+from alphaapollo.domains.robotics import PositionGoal, mujoco_identity
 from alphaapollo.workflows.config import ConfigError
+from alphaapollo.workflows.setup.domains.robotics import run_mujoco
 
 from ._tools import recipe, runtime
 from .test_robotics import Episode, scene
@@ -120,7 +124,7 @@ def test_goal_identity_is_immutable_explicit_and_default_identity_unchanged():
 def test_wrong_goal_identity_refuses_before_reset_or_actuation(tmp_path, monkeypatch):
     selected = scene()
     episode = Episode()
-    monkeypatch.setattr(workflow, "MujocoEpisode", lambda s: episode)
+    monkeypatch.setattr(composition, "MujocoEpisode", lambda s: episode)
     use_script(monkeypatch, [[0.25], None])
     configured = PositionGoal("x", 0.25, 0.001)
     with pytest.raises(ConfigError, match="identity"):
@@ -143,7 +147,7 @@ def test_wrong_goal_identity_refuses_before_reset_or_actuation(tmp_path, monkeyp
 def test_real_goal_rejects_early_final_then_continues_same_owned_episode(tmp_path, monkeypatch):
     pytest.importorskip("mujoco")
     selected = scene()
-    episode = workflow.MujocoEpisode(selected)
+    episode = MujocoEpisode(selected)
     counts = {"reset": 0, "close": 0}
     for name in counts:
         original = getattr(episode, name)
@@ -153,7 +157,7 @@ def test_real_goal_rejects_early_final_then_continues_same_owned_episode(tmp_pat
             return _original(*args, **kwargs)
 
         monkeypatch.setattr(episode, name, counted)
-    monkeypatch.setattr(workflow, "MujocoEpisode", lambda s: episode)
+    monkeypatch.setattr(composition, "MujocoEpisode", lambda s: episode)
     backend = use_script(monkeypatch, [[0.25], None, [0.25], None])
     goal = PositionGoal("x", 0.25, 0.001)
     result = run_mujoco(
@@ -187,7 +191,7 @@ def test_real_goal_rejects_early_final_then_continues_same_owned_episode(tmp_pat
 def test_failed_goal_exhausts_same_turn_budget_without_actuation(tmp_path, monkeypatch):
     selected = scene()
     episode = Episode()
-    monkeypatch.setattr(workflow, "MujocoEpisode", lambda s: episode)
+    monkeypatch.setattr(composition, "MujocoEpisode", lambda s: episode)
     backend = use_script(monkeypatch, [None] * 4)
     goal = PositionGoal("x", 0.25, 0.001)
     result = run_mujoco(
@@ -212,12 +216,12 @@ def test_failed_goal_exhausts_same_turn_budget_without_actuation(tmp_path, monke
 
 def test_repeated_budget_refusals_never_actuate_or_fabricate_success():
     pytest.importorskip("mujoco")
-    executor = workflow._NumericExecutor(
-        workflow.MujocoEpisode(scene()), PositionGoal("x", 0.5, 0.001)
+    executor = numeric._NumericExecutor(
+        MujocoEpisode(scene()), PositionGoal("x", 0.5, 0.001)
     )
     reset = executor.episode.reset()
     executor.retain(reset.observation, reset.status, 0)
-    bridge = workflow._NumericBridge(executor, 3)
+    bridge = numeric._NumericBridge(executor, 3)
     context = ExecutionContext(session_id="bounded", actor="solver")
     try:
         outcomes = [
@@ -254,7 +258,7 @@ def test_repeated_budget_refusals_never_actuate_or_fabricate_success():
 def test_default_still_accepts_caller_judged_final_without_goal(tmp_path, monkeypatch):
     selected = scene()
     episode = Episode()
-    monkeypatch.setattr(workflow, "MujocoEpisode", lambda s: episode)
+    monkeypatch.setattr(composition, "MujocoEpisode", lambda s: episode)
     use_script(monkeypatch, [None])
     result = run_mujoco(
         recipe(tmp_path, mujoco_identity(selected), ("mujoco_control",)),

@@ -104,7 +104,10 @@ successful real sandbox calls still need acceptance evidence.
 Replace the example paths and service values below with the supplied inputs.
 Every input path, operator directory and run root must be absolute. Keep operator
 YAML, scripts and output outside the checkout's `examples/bio`, `config` and
-`alphaapollo/common` trees: the runner fingerprints those source trees.
+`alphaapollo` trees: the runner fingerprints those source trees, including the
+canonical domain, tool-binding, and record owners. Previously prepared recipes
+with the former source inventory must be prepared again; their identity is not
+silently rewritten.
 
 ```bash
 export BIO_CHECKOUT="$(pwd -P)"

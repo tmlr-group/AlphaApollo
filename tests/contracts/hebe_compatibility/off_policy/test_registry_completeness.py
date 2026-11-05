@@ -13,11 +13,11 @@ import pytest
 
 pytest.importorskip("torch")
 
-from alphaapollo.learning.off_policy.pretrain.archs import ARCHS
-from alphaapollo.learning.off_policy.pretrain.converters import CONVERTERS
-from alphaapollo.learning.off_policy.pretrain.datasets import DATASETS
-from alphaapollo.learning.off_policy.pretrain.forward import FORWARD
-from alphaapollo.learning.off_policy.pretrain.tokenizers import TOKENIZERS
+from alphahebe.backends.megatron.archs import ARCHS
+from alphahebe.backends.megatron.converters import CONVERTERS
+from alphahebe.backends.megatron.datasets import DATASETS
+from alphahebe.backends.megatron.forward import FORWARD
+from alphahebe.backends.megatron.tokenizers import TOKENIZERS
 
 
 def test_arch_registry_is_the_packaged_set():

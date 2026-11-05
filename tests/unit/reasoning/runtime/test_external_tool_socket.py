@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
     EnvironmentSocketToolBridge,
 )
 from alphaapollo.tool_execution import ExecutionContext
@@ -51,7 +51,7 @@ class _Bridge:
 
 
 def _owner(bridge: _Bridge, path: Path, **kwargs: Any) -> Any:
-    from alphaapollo.reasoning.runtime.external.bridge.tool_socket import RuntimeToolSocket
+    from alphaapollo.reasoning.agents.external.bridge.tool_socket import RuntimeToolSocket
 
     return RuntimeToolSocket(bridge, path, ExecutionContext(session_id="parent-tools"), **kwargs)
 

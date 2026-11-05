@@ -15,10 +15,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    import alphacore_gui.http as http
     import alphacore_gui.http as transport
 
     import alphaapollo.task_service.service as service
-    import alphaapollo.workbench.http as http
 
     expected = Path(sysconfig.get_path("purelib")).resolve()
     origins = {}

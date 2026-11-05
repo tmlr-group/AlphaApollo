@@ -6,7 +6,7 @@ Covers:
   - get_profile / list_profiles behave;
   - with_overrides returns a new profile without mutating the original;
   - CONSISTENCY: the local-subprocess preset resource caps equal the current
-    sandbox_manager.DEFAULT_* constants, proving this collection changes no behaviour.
+    local_backend.DEFAULT_* constants, proving this collection changes no behaviour.
 
 Pure Python; no Podman/Docker/GPU.
 """
@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import dataclasses
 
+import alphacore.execution.sandbox.local as local_backend
 import pytest
 
-from alphaapollo.tool_execution.sandbox import docker as sandbox_manager
 from alphaapollo.tool_execution.sandbox.base import (
     LEAN_DEFAULT,
     PODMAN_DEFAULT,
@@ -58,13 +58,13 @@ def test_verifier_default_is_strictest_isolation() -> None:
 
 
 # --- consistency with the current defaults (no behaviour change) -------------
-def test_python_default_resource_caps_match_sandbox_manager_defaults() -> None:
+def test_python_default_resource_caps_match_local_backend_defaults() -> None:
     """The preset must equal the live DEFAULT_* so adopting it is a no-op change."""
-    assert PYTHON_DEFAULT.timeout_seconds == sandbox_manager.DEFAULT_TIMEOUT_SECONDS
-    assert PYTHON_DEFAULT.cpu_seconds == sandbox_manager.DEFAULT_CPU_SECONDS
-    assert PYTHON_DEFAULT.memory_bytes == sandbox_manager.DEFAULT_ADDRESS_SPACE_BYTES
-    assert PYTHON_DEFAULT.max_processes == sandbox_manager.DEFAULT_MAX_PROCESSES
-    assert PYTHON_DEFAULT.max_open_files == sandbox_manager.DEFAULT_MAX_OPEN_FILES
+    assert PYTHON_DEFAULT.timeout_seconds == local_backend.DEFAULT_TIMEOUT_SECONDS
+    assert PYTHON_DEFAULT.cpu_seconds == local_backend.DEFAULT_CPU_SECONDS
+    assert PYTHON_DEFAULT.memory_bytes == local_backend.DEFAULT_ADDRESS_SPACE_BYTES
+    assert PYTHON_DEFAULT.max_processes == local_backend.DEFAULT_MAX_PROCESSES
+    assert PYTHON_DEFAULT.max_open_files == local_backend.DEFAULT_MAX_OPEN_FILES
 
 
 # --- immutability + validation -----------------------------------------------
@@ -180,7 +180,7 @@ def test_with_overrides_returns_new_profile_without_mutating_original() -> None:
     assert tighter.timeout_seconds == 5
     assert tighter is not PYTHON_DEFAULT
     # original unchanged
-    assert PYTHON_DEFAULT.timeout_seconds == sandbox_manager.DEFAULT_TIMEOUT_SECONDS
+    assert PYTHON_DEFAULT.timeout_seconds == local_backend.DEFAULT_TIMEOUT_SECONDS
     # other fields carried over
     assert tighter.kind == PYTHON_DEFAULT.kind
     assert tighter.network == PYTHON_DEFAULT.network

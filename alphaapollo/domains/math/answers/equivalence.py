@@ -21,8 +21,9 @@ import re
 from fractions import Fraction
 from math import isclose
 
+from alphacore.text import ANSWER_PREFIX_RE, strip_presentation
+
 from alphaapollo.domains.math.answers.latex import normalize_latex, strip_string
-from alphaapollo.reasoning.verification.answers.text import ANSWER_PREFIX_RE, strip_presentation
 
 __all__ = [
     "answers_equivalent",

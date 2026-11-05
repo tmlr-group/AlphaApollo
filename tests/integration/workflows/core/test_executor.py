@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 import pytest
 
 from alphaapollo.prompts import prompt_digest
-from alphaapollo.reasoning.runtime import (
+from alphaapollo.reasoning.agents import (
     AgentResult,
     AgentRuntime,
     AgentTask,
@@ -20,14 +20,10 @@ from alphaapollo.reasoning.verification import (
     VerificationResult,
     Verifier,
 )
+from alphaapollo.records.workflow import StepResult, WorkflowInput, WorkflowResumeStep
 from alphaapollo.workflows.config import parse_workflow_config
 from alphaapollo.workflows.executor import WorkflowExecutionError, WorkflowExecutor
-from alphaapollo.workflows.records import (
-    StepResult,
-    Workflow,
-    WorkflowInput,
-    WorkflowResumeStep,
-)
+from alphaapollo.workflows.plans import WorkflowPlan as Workflow
 
 
 class FakeRuntime(AgentRuntime):
@@ -1119,8 +1115,8 @@ def test_memory_provenance_cannot_impersonate_a_configured_step() -> None:
 def test_file_submission_champion_survives_workspace_revision(tmp_path) -> None:
     import hashlib
 
-    from alphaapollo.reasoning.runtime.external import FakeExternalSession
-    from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+    from alphaapollo.reasoning.agents.external import FakeExternalSession
+    from alphaapollo.reasoning.agents.external_agent_runtime import ExternalAgentRuntime
 
     sources = ["int main() { return 0; }\n", "int main() { return 1; }\n"]
     written = []

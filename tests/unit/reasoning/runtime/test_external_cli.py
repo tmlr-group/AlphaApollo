@@ -18,15 +18,15 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.reasoning.runtime.external import cli as cli_module
-from alphaapollo.reasoning.runtime.external.cli import (
+from alphaapollo.reasoning.agents.external import cli as cli_module
+from alphaapollo.reasoning.agents.external.cli import (
     CliRun,
     CliSettings,
     finalize_outcome,
     host_cli_runner,
     run_cli,
 )
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalRunOutcome
+from alphaapollo.reasoning.agents.external_agent_runtime import ExternalRunOutcome
 
 
 def test_run_cli_keeps_the_legacy_runner_signature_when_cancel_is_supplied(

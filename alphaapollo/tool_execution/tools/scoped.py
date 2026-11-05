@@ -14,7 +14,8 @@ import time
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from alphaapollo.tool_execution.sandbox._podman.runner import streaming_runner
+from alphacore.execution.sandbox._podman.runner import streaming_runner
+
 from alphaapollo.tool_execution.tools.base import ToolResponse, ToolSpec
 from alphaapollo.tool_execution.tools.readonly import (
     READ_ONLY_SPECS,

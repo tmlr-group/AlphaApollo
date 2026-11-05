@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 
+import alphaapollo.workflows.setup.composition as resources
 from alphaapollo.domains.math.tools import MATH_TOOL_SPECS
-from alphaapollo.reasoning.runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+from alphaapollo.reasoning.agents import AgentTask
+from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
     ENVIRONMENT_SOCKET_NAME,
     EnvironmentSocketToolBridge,
     RuntimeEnvironmentSocket,
@@ -17,9 +18,8 @@ from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
 from alphaapollo.tool_execution import ExecutionContext
 from alphaapollo.tool_execution.tools import ToolSpec
 from alphaapollo.tool_execution.tools.web import WEB_TOOL_SPECS
-from alphaapollo.workflows import resources
 from alphaapollo.workflows.config import parse_run_config
-from alphaapollo.workflows.setup.resources.environment import _OwnedEnvironment
+from alphaapollo.workflows.setup.environment import _OwnedEnvironment
 
 FIXTURE = Path(__file__).parents[1] / "fixtures/main_v4"
 
@@ -82,7 +82,7 @@ def test_composed_environments_publish_the_executor_catalog(tmp_path, domain, ag
 
 @pytest.mark.parametrize("domain", ["python", "regina", "web", "web-mixed"])
 def test_composed_catalog_initializes_mcp_without_static_fallback(tmp_path, domain, monkeypatch):
-    mcp_server = pytest.importorskip("alphaapollo.reasoning.runtime.external.bridge.mcp_server")
+    mcp_server = pytest.importorskip("alphaapollo.reasoning.agents.external.bridge.mcp_server")
     config = _config(tmp_path, domain, "claude_code", monkeypatch)
     task = _task(config)
     with resources.compose_resources(config) as composed:
@@ -105,7 +105,7 @@ def test_composed_catalog_initializes_mcp_without_static_fallback(tmp_path, doma
 
 @pytest.mark.parametrize("domain", ["python", "regina", "web", "web-mixed"])
 def test_app_server_starts_with_composed_dynamic_tools(tmp_path, domain, monkeypatch):
-    from alphaapollo.reasoning.runtime.external.agents.codex_app_server import CodexAppServerSession
+    from alphaapollo.reasoning.agents.external.agents.codex_app_server import CodexAppServerSession
     from tests.unit.reasoning.runtime.test_codex_app_server import ScriptedTransport
 
     class StartupTransport(ScriptedTransport):
@@ -173,7 +173,7 @@ def test_optional_catalog_forwarding_preserves_absence_empty_and_dynamic_specs(
 
 @pytest.mark.parametrize("tool_id", ["python_execute", "regina_inspect", "regina_propose_or_apply"])
 def test_legacy_environment_keeps_main_math_mcp_fallback(tool_id):
-    mcp_server = pytest.importorskip("alphaapollo.reasoning.runtime.external.bridge.mcp_server")
+    mcp_server = pytest.importorskip("alphaapollo.reasoning.agents.external.bridge.mcp_server")
 
     class LegacyBridge:
         def tool_specs(self):
@@ -191,7 +191,7 @@ def test_legacy_environment_keeps_main_math_mcp_fallback(tool_id):
 
 
 def test_explicit_specs_survive_absent_catalog_but_never_override_empty_catalog():
-    mcp_server = pytest.importorskip("alphaapollo.reasoning.runtime.external.bridge.mcp_server")
+    mcp_server = pytest.importorskip("alphaapollo.reasoning.agents.external.bridge.mcp_server")
 
     class Bridge:
         def tool_specs(self):

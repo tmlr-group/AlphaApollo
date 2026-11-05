@@ -3,14 +3,10 @@
 from types import SimpleNamespace as NS
 
 import pytest
+from alphacore.generation.base import GenerationError, GenerationRequest, SamplingOptions
 
 from alphaapollo.reasoning.agents.model.backends.openai_compatible import (
     OpenAICompatibleGenerationBackend,
-)
-from alphaapollo.reasoning.agents.model.base import (
-    GenerationError,
-    GenerationRequest,
-    SamplingOptions,
 )
 
 
@@ -225,7 +221,7 @@ def test_empty_chunks_and_elapsed_time_cannot_bypass_stream_bounds(monkeypatch):
     with pytest.raises(GenerationError, match="limit"):
         backend.generate(request)
     assert stream.closed
-    from alphaapollo.reasoning.agents.model.backends import _chat_stream
+    import alphacore.generation.backends._chat_stream as _chat_stream
 
     clock = iter([0, 0, 301, 302])
     monkeypatch.setattr(_chat_stream, "time", NS(monotonic=lambda: next(clock)))

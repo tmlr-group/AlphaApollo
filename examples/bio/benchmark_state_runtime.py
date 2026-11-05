@@ -15,8 +15,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from alphacore.environments.bio.state_model import validate_digest_pinned_image_reference
+
 from alphaapollo.domains.bio.runtime import load_state_model_binding
-from alphaapollo.domains.bio.runtime.state_model import validate_digest_pinned_image_reference
 from alphaapollo.domains.bio.tools.state_runtime import (
     ResidentStateRuntime,
     StateExecutionSettings,

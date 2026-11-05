@@ -31,12 +31,12 @@ from alphaapollo.domains.robotics.planning.evaluator import RunScopedVLAAdapter
 from alphaapollo.domains.robotics.planning.profile import (
     PROFILE_OWNED_OPTION_KEYS as _PROFILE_OWNED_OPTION_KEYS,
 )
+from alphaapollo.records.values import _thaw_json
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
     _closed_options,
     _nested_resource,
-    _thaw_json,
 )
 from alphaapollo.workflows.setup import lifecycle as lifecycle_resources
 from alphaapollo.workflows.setup import verifier as verifier_resources
@@ -525,14 +525,15 @@ def _bind_managed_robodojo_resources(
     """Bind the task-scoped worker/policy pair and native episode finalization."""
 
     assert config.evaluation_profile is not None
-    from alphaapollo.domains.robotics.planning.robodojo import finalize_robodojo
-    from alphaapollo.domains.robotics.policy.serving.robodojo import RoboDojoPolicy
-    from alphaapollo.domains.robotics.runtime.backends import harness
-    from alphaapollo.domains.robotics.runtime.backends.robodojo.contracts import (
+    from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import (
         ACTION_LAYOUT,
         OPENPI_REVISION,
         ROBODOJO_REVISION,
     )
+
+    from alphaapollo.domains.robotics.planning.robodojo import finalize_robodojo
+    from alphaapollo.domains.robotics.policy.serving.robodojo import RoboDojoPolicy
+    from alphaapollo.domains.robotics.runtime.backends import harness
     from alphaapollo.domains.robotics.runtime.backends.robodojo.session import (
         ManagedRoboDojoBackend,
     )

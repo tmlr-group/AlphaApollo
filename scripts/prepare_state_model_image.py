@@ -7,10 +7,9 @@ import json
 import shutil
 from pathlib import Path
 
-from alphaapollo.domains.bio.runtime.state_model import (
-    load_state_model_binding,
-    load_state_public_mapping,
-)
+from alphacore.environments.bio.state_model import load_state_model_binding
+from alphadiana.data_preprocess.bio.state_mapping import load_state_public_mapping
+
 from alphaapollo.domains.bio.tools.state_image_identity import (
     verify_state_image_identity,
 )

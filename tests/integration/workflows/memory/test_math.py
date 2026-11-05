@@ -11,12 +11,13 @@ from types import SimpleNamespace
 import pytest
 
 import alphaapollo.workflows.memory.math as math_memory
+from alphaapollo.reasoning.agents import AgentResult, AgentRuntime, AgentTask, AgentTurn
 from alphaapollo.reasoning.agents.model import (
     GenerationRequest,
     GenerationResponse,
     SamplingOptions,
 )
-from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask, AgentTurn
+from alphaapollo.records.workflow import WorkflowInput
 from alphaapollo.tool_execution.environments.base import (
     EnvironmentInitResult,
     EnvironmentTransition,
@@ -24,7 +25,7 @@ from alphaapollo.tool_execution.environments.base import (
 from alphaapollo.workflows.config import MemoryConfig, parse_workflow_config
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.memory.math import MathMemorySession
-from alphaapollo.workflows.records import Workflow, WorkflowInput
+from alphaapollo.workflows.plans import WorkflowPlan as Workflow
 
 
 @dataclass

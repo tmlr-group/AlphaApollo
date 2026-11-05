@@ -3,9 +3,7 @@
 from importlib import import_module
 
 _EXPORTS = {
-    "SoftwareRunResult": "alphaapollo.domains.software.workspace",
     "WorkspaceResult": "alphaapollo.domains.software.workspace",
-    "repair_workspace": "alphaapollo.domains.software.workspace",
     "workspace_identity": "alphaapollo.domains.software.workspace",
 }
 __all__ = list(_EXPORTS)

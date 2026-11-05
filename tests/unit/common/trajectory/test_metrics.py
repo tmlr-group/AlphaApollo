@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.common.trajectory import TrajectoryStore
-from alphaapollo.common.trajectory import metrics as metrics_module
-from alphaapollo.common.trajectory.metrics import (
+from alphaapollo.records.trajectory import TrajectoryStore
+from alphaapollo.records.trajectory import metrics as metrics_module
+from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
     METRICS_REDUCER_VERSION,
@@ -22,7 +22,7 @@ from alphaapollo.common.trajectory.metrics import (
     refresh_trajectory_metrics,
     trajectory_digest,
 )
-from alphaapollo.common.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
+from alphaapollo.records.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
 from alphaapollo.tool_execution import (
     ArtifactStore,
     ExecutionContext,

@@ -11,10 +11,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from alphacore.environments.robotics.protocol import RobotProtocolError
 
 from alphaapollo.domains.robotics.runtime import BackendRobotEpisode, RobotAction
 from alphaapollo.domains.robotics.runtime.backends.robocasa import RoboCasaBackend
-from alphaapollo.domains.robotics.runtime.protocol import RobotProtocolError
 from alphaapollo.domains.robotics.tools import DirectPoseTool
 from alphaapollo.tool_execution.tools import ExecutionContext, ToolRequest
 from alphaapollo.tool_execution.workspace import ArtifactStore
@@ -228,11 +228,12 @@ def _pose():
 
 
 def test_native_capabilities_match_robocasa_adapter_but_refuse_libero_primitives(mobile_episode):
-    from alphaapollo.domains.robotics.policy.adapters.robocasa_openpi import RoboCasaOpenPIAdapter
-    from alphaapollo.domains.robotics.runtime.protocol import (
+    from alphacore.environments.robotics.protocol import (
         match_action_capabilities,
         vla_action_requirements,
     )
+
+    from alphaapollo.domains.robotics.policy.adapters.robocasa_openpi import RoboCasaOpenPIAdapter
     from alphaapollo.domains.robotics.tools import PRIMITIVE_ACTION_REQUIREMENTS
 
     env, backend, episode = mobile_episode
