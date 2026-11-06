@@ -216,9 +216,7 @@ def test_failed_goal_exhausts_same_turn_budget_without_actuation(tmp_path, monke
 
 def test_repeated_budget_refusals_never_actuate_or_fabricate_success():
     pytest.importorskip("mujoco")
-    executor = numeric._NumericExecutor(
-        MujocoEpisode(scene()), PositionGoal("x", 0.5, 0.001)
-    )
+    executor = numeric._NumericExecutor(MujocoEpisode(scene()), PositionGoal("x", 0.5, 0.001))
     reset = executor.episode.reset()
     executor.retain(reset.observation, reset.status, 0)
     bridge = numeric._NumericBridge(executor, 3)

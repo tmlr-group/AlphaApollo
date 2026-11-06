@@ -14,6 +14,8 @@
 
 """Benchmark adapters for provider-neutral VLA policies."""
 
+from importlib import import_module
+
 from alphaapollo.domains.robotics.policy.adapters.libero_openpi import (
     LIBERO_OPENPI_ADAPTER_IDENTITY,
     LiberoOpenPIAdapter,
@@ -31,10 +33,6 @@ from alphaapollo.domains.robotics.policy.adapters.robocasa_openpi import (
     RoboCasaOpenPICompatibilityError,
     RoboCasaOpenPIEvidenceError,
     RoboCasaOpenPIProtocolError,
-)
-from alphaapollo.domains.robotics.policy.adapters.vlabench_openpi import (
-    VLABENCH_OPENPI_ADAPTER_IDENTITY,
-    VLABenchOpenPIAdapter,
 )
 
 __all__ = [
@@ -55,3 +53,13 @@ __all__ = [
     "RoboCasaOpenPIEvidenceError",
     "RoboCasaOpenPIProtocolError",
 ]
+
+
+def __getattr__(name: str):
+    # This benchmark adapter uses Diana's evaluation protocol. Importing another
+    # policy must not acquire that optional provider as a package side effect.
+    if name in {"VLABENCH_OPENPI_ADAPTER_IDENTITY", "VLABenchOpenPIAdapter"}:
+        value = getattr(import_module(f"{__name__}.vlabench_openpi"), name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

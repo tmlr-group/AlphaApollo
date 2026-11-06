@@ -458,7 +458,10 @@ def test_setup_requires_the_cli_in_the_selected_environment(tmp_path: Path) -> N
     assert log.read_bytes().split(b"\0") == [b"sync", b"--frozen", b"--no-dev", b""]
 
 
-@pytest.mark.parametrize(("name", "version"), [("unrelated", "0.1.0"), ("alphacore-cli", "9.0")])
+@pytest.mark.parametrize(
+    ("name", "version"),
+    [("unrelated", "0.1.0"), ("alphacore-cli", "0.1.0"), ("alphacore-cli", "9.0")],
+)
 def test_setup_rejects_a_wrong_local_distribution_before_install(
     tmp_path: Path,
     name: str,
@@ -507,7 +510,7 @@ def test_setup_installs_only_the_explicit_local_cli_wheel(tmp_path: Path) -> Non
     environment = tmp_path / "isolated"
     _create_offline_venv(environment)
     distribution = importlib.metadata.distribution("alphacore-cli")
-    wheel = tmp_path / "alphacore_cli-0.1.0-py3-none-any.whl"
+    wheel = tmp_path / f"alphacore_cli-{distribution.version}-py3-none-any.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
         for entry in distribution.files or ():
             if entry.parts[0] == "alphacore_cli" or entry.parts[0].startswith("alphacore_cli-"):
