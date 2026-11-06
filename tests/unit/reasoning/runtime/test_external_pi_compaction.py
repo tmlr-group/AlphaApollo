@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -194,8 +195,9 @@ export default function(pi) {
     audit = None
     if context_audit:
         sampling.pop("max_tokens")
-        audit = (tmp_path.parent / (tmp_path.name + "-audit")).resolve()
-        audit.mkdir(mode=0o700)
+        audit = Path(
+            tempfile.mkdtemp(prefix=tmp_path.name + "-audit-", dir=tmp_path.parent)
+        ).resolve()
     session = PiSession(
         cli=cli,
         provider="fixture",
