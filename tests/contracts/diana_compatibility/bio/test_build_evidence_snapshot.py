@@ -79,9 +79,7 @@ def test_partial_matches_round_trip_to_offline_no_match(source, tmp_path, capsys
         ]
     )
     output = tmp_path / "snapshot.jsonl"
-    assert (
-        cli.main(["--candidate", "ABSENT", "--candidate", "STAT1", "--out", str(output)]) == 0
-    )
+    assert cli.main(["--candidate", "ABSENT", "--candidate", "STAT1", "--out", str(output)]) == 0
     provenance = json.loads(output.with_suffix(".provenance.json").read_text())
     payload = output.read_bytes()
     assert provenance["snapshot_digest"] == f"sha256:{hashlib.sha256(payload).hexdigest()}"
