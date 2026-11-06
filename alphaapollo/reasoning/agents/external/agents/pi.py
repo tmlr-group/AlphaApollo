@@ -100,6 +100,7 @@ SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
 _SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
 _SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:"
 _COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:"
+_COMPACTION_RETRY_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_RETRY:"
 _COMPACTION_FAILURE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_FAILURE:"
 
 _INITIAL_CONTENT_VERSION = 1
@@ -444,10 +445,13 @@ class PiSession:
             )
         outcome = parse_mode_json(run.stdout)
         compaction_requests = []
+        compaction_retries = []
         compaction_failure = None
         for line in run.stderr.splitlines():
             if line.startswith(_COMPACTION_USAGE_PREFIX):
                 compaction_requests.append(json.loads(line.removeprefix(_COMPACTION_USAGE_PREFIX)))
+            elif line.startswith(_COMPACTION_RETRY_PREFIX):
+                compaction_retries.append(json.loads(line.removeprefix(_COMPACTION_RETRY_PREFIX)))
             elif line.startswith(_COMPACTION_FAILURE_PREFIX):
                 compaction_failure = line.removeprefix(_COMPACTION_FAILURE_PREFIX)
         if compaction_requests or compaction_failure:
@@ -465,6 +469,7 @@ class PiSession:
                 provider_metadata={
                     **outcome.provider_metadata,
                     "compaction_requests": compaction_requests,
+                    **({"compaction_retries": compaction_retries} if compaction_retries else {}),
                     **({"compaction_error": compaction_failure} if compaction_failure else {}),
                 },
             )

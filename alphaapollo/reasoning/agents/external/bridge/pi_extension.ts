@@ -41,6 +41,7 @@ const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
 const SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:";
 const SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:";
 const COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:";
+const COMPACTION_RETRY_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_RETRY:";
 const COMPACTION_FAILURE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_FAILURE:";
 const IMAGE_EVIDENCE_DETAILS_KEY = "alphaapolloImageEvidence";
 const IMAGE_ISOLATION_ERROR_DETAILS_KEY = "alphaapolloImageIsolationError";
@@ -493,10 +494,18 @@ export default async function (pi: ExtensionAPI) {
         if (samplingFailure !== undefined || context.model?.api !== "openai-completions") {
           throw new Error(samplingFailure ?? "compaction requires openai-completions");
         }
-        const { compact } = await import("@earendil-works/pi-coding-agent");
+        const { compact, SettingsManager } = await import("@earendil-works/pi-coding-agent");
         const { streamSimple } = await import("@earendil-works/pi-ai/compat");
         const auth = await context.modelRegistry.getApiKeyAndHeaders(context.model);
         if (!auth.ok) throw new Error(auth.error);
+        // Read the same native settings as this session. Provider SDK retries
+        // stay disabled below so the native summarization loop owns the budget.
+        const retry = SettingsManager.create(context.cwd, undefined, {
+          projectTrusted: context.isProjectTrusted(),
+        }).getRetrySettings();
+        const recordRetry = (record: Record<string, unknown>): void => {
+          process.stderr.write(`${COMPACTION_RETRY_PREFIX}${JSON.stringify(record)}\n`);
+        };
         const compaction = await compact(
           event.preparation, context.model, auth.apiKey, auth.headers,
           event.customInstructions, event.signal, pi.getThinkingLevel(),
@@ -509,13 +518,28 @@ export default async function (pi: ExtensionAPI) {
               provider: response.provider, model: response.model, usage: response.usage,
               stop_reason: response.stopReason,
             })}\n`);
+            // Native retryAssistantCall must receive error/abort responses to
+            // classify them. Throwing here bypasses its retry policy entirely.
+            if (response.stopReason === "error" || response.stopReason === "aborted") {
+              return stream;
+            }
             if (response.stopReason !== "stop" || !response.content.some(
               (block) => block.type === "text" && block.text.trim().length > 0,
             )) {
               throw new Error("compaction did not produce a complete non-empty summary");
             }
             return stream;
-          }, auth.env,
+          }, auth.env, retry, {
+            onRetryScheduled(attempt, maxAttempts, delayMs, errorMessage) {
+              recordRetry({ type: "scheduled", attempt, maxAttempts, delayMs, errorMessage });
+            },
+            onRetryAttemptStart() {
+              recordRetry({ type: "attempt_start" });
+            },
+            onRetryFinished(success, attempt, errorMessage) {
+              recordRetry({ type: "finished", success, attempt, errorMessage });
+            },
+          },
         );
         return { compaction };
       } catch (error) {

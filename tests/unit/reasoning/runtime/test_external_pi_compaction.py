@@ -14,21 +14,34 @@ from alphaapollo.reasoning.agents import AgentTask
 from alphaapollo.reasoning.agents.external.agents.pi import PiSession
 
 
-@pytest.mark.parametrize("summary_failure", [False, True])
-def test_real_pi_compacts_and_accounts_for_every_request(tmp_path: Path, summary_failure: bool):
+@pytest.mark.parametrize(
+    ("summary_failure", "summary_error"),
+    [
+        (False, None),
+        (True, None),
+        (False, "transient"),
+        (False, "exhausted"),
+        (False, "deterministic"),
+        (False, "disabled"),
+    ],
+)
+def test_real_pi_compacts_and_accounts_for_every_request(
+    tmp_path: Path, summary_failure: bool, summary_error: str | None
+):
     cli = os.environ.get("ALPHAAPOLLO_TEST_PI_CLI")
     if not cli:
-        pytest.skip("set ALPHAAPOLLO_TEST_PI_CLI to Pi 0.80.10; uses only a local fake provider")
+        pytest.skip("set ALPHAAPOLLO_TEST_PI_CLI; uses only a local fake provider")
     requests = []
     normal_calls = 0
     summaries = 0
+    failed_summaries = 0
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
 
         def do_POST(self):
-            nonlocal normal_calls, summaries
+            nonlocal normal_calls, summaries, failed_summaries
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(body)
             summary = not body.get("tools")
@@ -36,6 +49,22 @@ def test_real_pi_compacts_and_accounts_for_every_request(tmp_path: Path, summary
                 summaries += 1
             else:
                 normal_calls += 1
+            if summary and (
+                summary_error in {"exhausted", "deterministic", "disabled"}
+                or summary_error == "transient"
+                and summaries == 1
+            ):
+                failed_summaries += 1
+                status = 400 if summary_error == "deterministic" else 503
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(
+                    json.dumps(
+                        {"error": {"message": f"{status} fixture provider rejection"}}
+                    ).encode()
+                )
+                return
             if not summary and normal_calls == 2:
                 self.send_response(400)
                 self.send_header("Content-Type", "application/json")
@@ -125,7 +154,12 @@ def test_real_pi_compacts_and_accounts_for_every_request(tmp_path: Path, summary
         json.dumps(
             {
                 "compaction": {"enabled": True, "reserveTokens": 32768, "keepRecentTokens": 1},
-                "retry": {"enabled": False, "provider": {"maxRetries": 0}},
+                "retry": {
+                    "enabled": summary_error not in {None, "disabled"},
+                    "maxRetries": 3,
+                    "baseDelayMs": 2000,
+                    "provider": {"maxRetries": 0},
+                },
             }
         )
     )
@@ -180,9 +214,22 @@ export default function(pi) {
     assert all(body.get("reasoning_effort") == "xhigh" for body in requests)
     assert outcome.provider_metadata["sampling_applied_requests"] == len(requests)
     assert len(outcome.provider_metadata["compaction_requests"]) == summaries
-    assert outcome.usage["input"] == 100 * (len(requests) - 1)
-    assert outcome.usage["output"] == 10 * (len(requests) - 1)
-    if summary_failure:
+    assert outcome.usage["input"] == 100 * (len(requests) - 1 - failed_summaries)
+    assert outcome.usage["output"] == 10 * (len(requests) - 1 - failed_summaries)
+    retry_events = outcome.provider_metadata.get("compaction_retries", [])
+    scheduled = [event for event in retry_events if event["type"] == "scheduled"]
+    if summary_error in {"transient", "exhausted"}:
+        assert [event["delayMs"] for event in scheduled] == (
+            [2000] if summary_error == "transient" else [2000, 4000, 8000]
+        )
+        assert all(event["maxAttempts"] == 3 for event in scheduled)
+        assert retry_events[-1]["type"] == "finished"
+        assert retry_events[-1]["success"] is (summary_error == "transient")
+        assert summaries == (2 if summary_error == "transient" else 4)
+    else:
+        assert retry_events == []
+        assert summaries == 1
+    if summary_failure or summary_error in {"exhausted", "deterministic", "disabled"}:
         assert outcome.termination_reason == "external_error"
         assert "compaction_error" in outcome.provider_metadata
         assert normal_calls == 2  # No uncontrolled fallback or repeated robot action.

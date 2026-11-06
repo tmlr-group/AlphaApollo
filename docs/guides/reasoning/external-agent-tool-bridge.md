@@ -411,6 +411,12 @@ cover its native summarizer in 0.80.10. The extension therefore captures summary
 usage separately and adds it once to session usage. Missing, blank, truncated
 or failed summaries stop the session instead of falling back to an unconfigured
 request. `compaction_requests` and `compactions` retain the corresponding evidence.
+On Pi 0.84.2 the wrapper also passes the session's native retry settings to
+the native summarization loop. Transient summary errors use that loop's bounded
+backoff; deterministic errors and exhausted retries remain terminal. Provider
+SDK retries are disabled for these summary calls to avoid multiplying attempts.
+`compaction_retries` records scheduling, attempt starts and completion, and
+`compaction_requests` accounts for every attempted summary, including failures.
 The no-explicit-sampling path keeps Pi's own behavior; its summary costs are not
 available from ordinary assistant events alone.
 
