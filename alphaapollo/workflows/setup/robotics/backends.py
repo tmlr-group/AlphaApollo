@@ -367,6 +367,7 @@ def _libero_robot_backend(
     camera_height: int | None = None,
     camera_width: int | None = None,
     native_horizon: int | None = None,
+    initial_state_start: int = 0,
 ) -> object:
     """Build the in-process LIBERO simulator backend at the composition boundary."""
 
@@ -383,6 +384,7 @@ def _libero_robot_backend(
     return LiberoBackend(
         artifact_store=artifact_store,
         native_horizon=native_horizon,
+        initial_state_start=initial_state_start,
         camera_height=(
             options.get("camera_height", 256) if camera_height is None else camera_height
         ),

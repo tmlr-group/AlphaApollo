@@ -368,6 +368,8 @@ def _native_backend_binding(
             + profile.settling_steps
             + 1
         }
+        if profile.task_stream_start:
+            native_options["initial_state_start"] = profile.task_stream_start
     elif backend.type == "robocasa":
         builder = backends._robocasa_robot_backend
         native_options = {}

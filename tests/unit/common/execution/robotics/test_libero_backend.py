@@ -882,3 +882,27 @@ def test_rgb_only_harness_depth_follows_live_state_and_image_convention(
         assert point.steps_used == environment.steps == 0
     finally:
         backend.close()
+
+
+def test_explicit_stream_start_reaches_native_state_without_running_prefix(tmp_path):
+    environment = _Env()
+    backend = _backend(environment, tmp_path / "artifacts", initial_state_start=2)
+    try:
+        backend.reset(_task(), _context(2))
+        assert environment.init_state == [3.0, 2.0]
+        assert environment.seeds == [7]
+        assert environment.reset_calls == 1
+        assert environment.steps == 0
+    finally:
+        backend.close()
+
+
+def test_explicit_stream_start_refuses_another_first_state(tmp_path):
+    environment = _Env()
+    backend = _backend(environment, tmp_path / "artifacts", initial_state_start=2)
+    try:
+        with pytest.raises(RobotProtocolError, match="declared"):
+            backend.reset(_task(), _context(0))
+        assert environment.reset_calls == 0
+    finally:
+        backend.close()

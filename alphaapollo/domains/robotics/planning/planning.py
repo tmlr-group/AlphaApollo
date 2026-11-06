@@ -594,14 +594,18 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                 f"{invalid_rollouts}"
             )
 
-    if (
-        profile.initial_state_selection == "task_stream"
-        and selected_rollouts is not None
-        and sorted(selected_rollouts) != list(range(len(selected_rollouts)))
-    ):
-        raise PlanConfigurationError(
-            "task_stream rollouts must be a contiguous prefix starting at zero"
-        )
+    if profile.initial_state_selection == "task_stream":
+        start = profile.task_stream_start
+        if start and selected_rollouts is None:
+            raise PlanConfigurationError("task_stream_start requires explicit rollout coverage")
+        if selected_rollouts is not None and sorted(selected_rollouts) != list(
+            range(start, start + len(selected_rollouts))
+        ):
+            raise PlanConfigurationError(
+                "task_stream rollouts must be a contiguous prefix starting at zero"
+                if start == 0
+                else "task_stream rollouts must be contiguous from the declared task_stream_start"
+            )
 
     profile_digest = evaluation_profile_digest(profile)
     settling_action = RobotAction(
