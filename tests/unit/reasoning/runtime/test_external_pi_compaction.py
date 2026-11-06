@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,18 +16,20 @@ from alphaapollo.reasoning.agents.external.agents.pi import PiSession
 
 
 @pytest.mark.parametrize(
-    ("summary_failure", "summary_error"),
+    ("summary_failure", "summary_error", "context_audit"),
     [
-        (False, None),
-        (True, None),
-        (False, "transient"),
-        (False, "exhausted"),
-        (False, "deterministic"),
-        (False, "disabled"),
+        (False, None, False),
+        (True, None, False),
+        (False, "transient", False),
+        (False, "exhausted", False),
+        (False, "deterministic", False),
+        (False, "disabled", False),
+        (False, None, True),
+        (False, "tokenize", True),
     ],
 )
 def test_real_pi_compacts_and_accounts_for_every_request(
-    tmp_path: Path, summary_failure: bool, summary_error: str | None
+    tmp_path: Path, summary_failure: bool, summary_error: str | None, context_audit: bool
 ):
     cli = os.environ.get("ALPHAAPOLLO_TEST_PI_CLI")
     if not cli:
@@ -35,6 +38,7 @@ def test_real_pi_compacts_and_accounts_for_every_request(
     normal_calls = 0
     summaries = 0
     failed_summaries = 0
+    tokenize_requests = []
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -43,6 +47,13 @@ def test_real_pi_compacts_and_accounts_for_every_request(
         def do_POST(self):
             nonlocal normal_calls, summaries, failed_summaries
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/tokenize":
+                tokenize_requests.append(body)
+                self.send_response(503 if summary_error == "tokenize" else 200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"count": 100, "max_model_len": 262144}).encode())
+                return
             requests.append(body)
             summary = not body.get("tools")
             if summary:
@@ -132,7 +143,7 @@ def test_real_pi_compacts_and_accounts_for_every_request(
         "input": ["text", "image"],
         "reasoning": True,
         "contextWindow": 262144,
-        "maxTokens": 16384,
+        "maxTokens": 262144 if context_audit else 16384,
         "thinkingLevelMap": {"xhigh": "xhigh"},
         "compat": {"supportsReasoningEffort": True, "maxTokensField": "max_tokens"},
     }
@@ -180,12 +191,19 @@ export default function(pi) {
 }
 """)
     sampling = {"temperature": 0, "top_p": 1, "seed": 7, "max_tokens": 16384}
+    audit = None
+    if context_audit:
+        sampling.pop("max_tokens")
+        audit = (tmp_path.parent / (tmp_path.name + "-audit")).resolve()
+        audit.mkdir(mode=0o700)
     session = PiSession(
         cli=cli,
         provider="fixture",
         model="fixture",
         thinking="xhigh",
         sampling=sampling,
+        context_limit=262144 if context_audit else None,
+        audit_directory=audit,
         tool_mode="no_builtin",
         image_history_messages=2,
         isolate_discovery=True,
@@ -194,6 +212,18 @@ export default function(pi) {
         env={**os.environ, "PI_CODING_AGENT_DIR": str(agent_dir), "PI_OFFLINE": "1"},
     )
     try:
+        if summary_error == "tokenize":
+            with pytest.raises(RuntimeError, match="tokenize failed"):
+                session.run(
+                    AgentTask(
+                        task_id="counting-failure", system="No tools may run.", prompt="Start."
+                    ),
+                    workspace=tmp_path,
+                )
+            assert requests == [], "No generation fallback after counting failure"
+            assert len(tokenize_requests) == 1
+            assert list(audit.glob("pi-*/events.jsonl"))
+            return
         outcome = session.run(
             AgentTask(
                 task_id="compaction", system="Exercise the fixture controls.", prompt="Start."
@@ -212,6 +242,32 @@ export default function(pi) {
     assert max(image_counts) in (1, 2)
     assert all(all(body.get(key) == value for key, value in sampling.items()) for body in requests)
     assert all(body.get("reasoning_effort") == "xhigh" for body in requests)
+    if context_audit:
+        assert len(tokenize_requests) == len(requests)
+        for body in requests:
+            assert (
+                body["max_tokens"] == 262044 if body.get("tools") else body["max_tokens"] <= 26214
+            )
+        budgets = outcome.provider_metadata["context_budgets"]
+        assert len(budgets) == len(requests)
+        assert {b["kind"] for b in budgets} == {"generation", "compaction"}
+        capture = Path(outcome.provider_metadata["audit_directory"])
+        records = [json.loads(line) for line in (capture / "events.jsonl").read_text().splitlines()]
+        objects = {r["sha256"]: r["value"] for r in records if r["type"] == "provider_message"}
+        captured_requests = [
+            {
+                **r["payload"],
+                "messages": [objects[ref["sha256"]] for ref in r["payload"]["messages"]],
+            }
+            for r in records
+            if r["type"] == "provider_request"
+        ]
+        assert captured_requests == requests
+        assert any(r["type"] == "session_before_compact" for r in records)
+        assert any(r["type"] == "tool_result" and "data" in r["content"][1] for r in records)
+        assert (capture / "native-session.jsonl").stat().st_size > 0
+        shutil.rmtree(tmp_path)
+        assert (capture / "events.jsonl").is_file()
     assert outcome.provider_metadata["sampling_applied_requests"] == len(requests)
     assert len(outcome.provider_metadata["compaction_requests"]) == summaries
     assert outcome.usage["input"] == 100 * (len(requests) - 1 - failed_summaries)

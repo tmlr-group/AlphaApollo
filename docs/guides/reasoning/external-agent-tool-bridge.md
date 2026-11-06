@@ -420,6 +420,33 @@ SDK retries are disabled for these summary calls to avoid multiplying attempts.
 The no-explicit-sampling path keeps Pi's own behavior; its summary costs are not
 available from ordinary assistant events alone.
 
+For a vLLM endpoint that exposes the same model and chat template at `/tokenize`,
+set `session.context_limit: 262144`. The Pi model definition must have the same
+`contextWindow`. This opt-in counts the complete rendered multimodal request,
+including tools and reasoning history, and assigns the remaining context to
+ordinary generation instead of inheriting a smaller SDK output default. It
+rejects `session.sampling.max_tokens`, prompt truncation and forced tool choices.
+Native compaction summaries retain their explicit reserve-based output budget,
+fitted to the remaining context. Invalid counts, a smaller server context and
+counting failures stop execution before generation; history is never trimmed.
+`context_budgets` retains the actual counts and limits for generation and summaries.
+
+Set `session.audit_directory` to an existing absolute, canonical directory owned
+by the current user with mode `0700`, outside temporary workspaces. Each invocation
+creates a private subdirectory containing the task, uncompressed native JSONL and
+stderr, process outcome, and incremental extension events. The events include
+unmodified tool results and images, actual provider payloads, compaction and retry
+records. Partial events remain if an outer deadline kills the process before the
+final CLI capture. `audit_directory` and `audit_files` in provider metadata identify
+the persistent files and their hashes. In `events.jsonl`, `provider_request` records
+use `payload_encoding: message-sha256-v1`: resolve each `payload.messages` reference
+against the `provider_message` record with that SHA-256. Those records hold the
+exact uncompressed messages, including images. Repeated history is stored once;
+all other payload fields remain inline. These request/audit options currently
+require `openai-completions` and default to disabled. They use the bundled extension;
+Environment-owned tool grants still reject `extra_args`, native tools and additional
+MCP servers. Enabling context fitting or auditing does not grant host file tools.
+
 Robotics normalizes Pi's `input + cacheRead + cacheWrite` to `prompt_tokens` and
 `output` to `completion_tokens`, retaining the original fields. Failed workflows
 also retain measured usage from their completed trajectory. One invocation's

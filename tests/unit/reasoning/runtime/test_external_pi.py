@@ -32,6 +32,8 @@ from alphacore.generation.base import SamplingOptions
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
 from alphaapollo.reasoning.agents.external.agents import pi as pi_module
 from alphaapollo.reasoning.agents.external.agents.pi import (
+    AUDIT_ENV,
+    CONTEXT_ENV,
     EXTENSION_PATH,
     IMAGE_HISTORY_ENV,
     INITIAL_CONTENT_ENV,
@@ -982,7 +984,14 @@ def _supports_transform_types() -> bool:
     return probe.returncode == 0
 
 
-@pytest.mark.parametrize("contract", [_CONTRACT, FIXTURES / "pi_extension_sampling_contract.mjs"])
+@pytest.mark.parametrize(
+    "contract",
+    [
+        _CONTRACT,
+        FIXTURES / "pi_extension_sampling_contract.mjs",
+        FIXTURES / "pi_extension_context_contract.mjs",
+    ],
+)
 def test_pi_extension_contract(contract: Path) -> None:
     if not _supports_transform_types():
         if os.environ.get("CI"):
@@ -1037,6 +1046,102 @@ def test_pi_sampling_requires_extension_acknowledgement(tmp_path: Path) -> None:
         session.run(_task(), workspace=tmp_path)
     with pytest.raises(ValueError, match="configured_default"):
         PiSession(configured_default=True, sampling=sampling)
+
+
+@pytest.mark.parametrize("limit", [True, 0, -1, 1.5, "262144", 2**53])
+def test_pi_context_limit_rejects_invalid_inputs(limit) -> None:
+    with pytest.raises(ValueError, match="context_limit"):
+        PiSession(context_limit=limit)
+
+
+def test_pi_context_limit_has_one_budget_authority() -> None:
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        PiSession(context_limit=262144, sampling={"max_tokens": 8192})
+    with pytest.raises(ValueError, match="configured_default"):
+        PiSession(context_limit=262144, configured_default=True)
+
+
+def test_pi_context_budget_is_bound_to_configuration(tmp_path, recorded_tool_stream) -> None:
+    budget = {
+        "context_limit": 262144,
+        "prompt_tokens": 100,
+        "max_tokens": 262044,
+        "kind": "generation",
+    }
+    recorder = _Recorder(stdout=recorded_tool_stream)
+    session = PiSession(context_limit=262144, runner=recorder)
+    with pytest.raises(RuntimeError, match="acknowledge context_limit"):
+        session.run(_task(), workspace=tmp_path)
+    recorder.stderr = pi_module._CONTEXT_BUDGET_PREFIX + json.dumps(budget)
+    outcome = session.run(_task(), workspace=tmp_path)
+    assert outcome.provider_metadata["context_budgets"] == [budget]
+    assert recorder.kwargs["env"][CONTEXT_ENV] == "262144"
+    budget["max_tokens"] = 8192
+    recorder.stderr = pi_module._CONTEXT_BUDGET_PREFIX + json.dumps(budget)
+    with pytest.raises(RuntimeError, match="does not match"):
+        session.run(_task(), workspace=tmp_path)
+
+
+def test_pi_request_options_do_not_leak_between_sessions(tmp_path) -> None:
+    recorder = _Recorder()
+    PiSession(env={CONTEXT_ENV: "8192", AUDIT_ENV: "/stale"}, runner=recorder).run(
+        _task(), workspace=tmp_path
+    )
+    assert CONTEXT_ENV not in recorder.kwargs["env"]
+    assert AUDIT_ENV not in recorder.kwargs["env"]
+
+
+def test_pi_audit_survives_workspace_cleanup(tmp_path, recorded_tool_stream) -> None:
+    root = (tmp_path / "audit").resolve()
+    root.mkdir(mode=0o700)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    recorder = _Recorder(stdout=recorded_tool_stream)
+
+    def capture(argv, **kwargs):
+        Path(kwargs["env"][AUDIT_ENV]).write_text('{"type":"input"}\n')
+        return recorder(argv, **kwargs)
+
+    session = PiSession(audit_directory=root, runner=capture)
+    outcome = session.run(_task(), workspace=workspace)
+    capture = Path(outcome.provider_metadata["audit_directory"])
+    assert capture.parent == root
+    assert recorder.kwargs["env"][AUDIT_ENV] == str(capture / "events.jsonl")
+    assert str(EXTENSION_PATH) in recorder.argv
+    shutil.rmtree(workspace)
+    assert (capture / "native-session.jsonl").read_text() == recorded_tool_stream
+    assert json.loads((capture / "task.json").read_text())["prompt"] == _task().prompt
+    assert outcome.provider_metadata["audit_files"]["native-session.jsonl"]["bytes"] > 0
+    assert all(path.stat().st_mode & 0o077 == 0 for path in capture.iterdir())
+
+
+def test_pi_audit_keeps_partial_failure(tmp_path) -> None:
+    root = (tmp_path / "audit").resolve()
+    root.mkdir(mode=0o700)
+
+    def interrupted(argv, **kwargs):
+        Path(kwargs["env"][AUDIT_ENV]).write_text('{"type":"input","text":"partial"}\n')
+        raise RuntimeError("controlled launch failure")
+
+    with pytest.raises(RuntimeError, match="controlled launch failure"):
+        PiSession(audit_directory=root, runner=interrupted).run(_task(), workspace=tmp_path)
+    capture = next(root.iterdir())
+    assert "partial" in (capture / "events.jsonl").read_text()
+    assert not (capture / "native-session.jsonl").exists()
+
+
+def test_pi_rejects_non_private_or_replaced_audit_root(tmp_path) -> None:
+    root = (tmp_path / "audit").resolve()
+    root.mkdir(mode=0o755)
+    root.chmod(0o755)
+    with pytest.raises(ValueError, match="private"):
+        PiSession(audit_directory=root)
+    root.chmod(0o700)
+    session = PiSession(audit_directory=root, runner=_Recorder())
+    root.rename(tmp_path / "original")
+    root.symlink_to(tmp_path / "original", target_is_directory=True)
+    with pytest.raises(ValueError, match="symlinks"):
+        session.run(_task(), workspace=tmp_path)
 
 
 @pytest.mark.parametrize("termination_reason", ["timeout", "cancelled"])

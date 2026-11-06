@@ -28,9 +28,10 @@
 
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { spawn, type ChildProcess } from "node:child_process";
-import { constants } from "node:fs";
+import { createHash } from "node:crypto";
+import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync, writeSync } from "node:fs";
 import { lstat, open, realpath, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 
@@ -38,6 +39,9 @@ const ENV_KEY = "ALPHAAPOLLO_MCP_SERVERS";
 const INITIAL_CONTENT_ENV_KEY = "ALPHAAPOLLO_INITIAL_CONTENT_PATH";
 const IMAGE_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES";
 const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
+const CONTEXT_ENV_KEY = "ALPHAAPOLLO_PI_CONTEXT_LIMIT";
+const AUDIT_ENV_KEY = "ALPHAAPOLLO_PI_AUDIT_PATH";
+const CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:";
 const SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:";
 const SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:";
 const COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:";
@@ -50,6 +54,122 @@ const MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024;
 const MAX_BUFFERED_TOOL_IMAGE_RESULTS = 128;
 const OMITTED_IMAGES_TEXT = "[earlier image content omitted]";
 const MCP_ERROR_DETAILS_KEY = "alphaapolloMcpError";
+
+/** vLLM counting follows Core's OpenAI-compatible render contract. No history trimming. */
+export async function fitContext(
+  payload: Record<string, unknown>, context: ExtensionContext, limit: number,
+  kind: "generation" | "compaction", signal?: AbortSignal,
+): Promise<{ payload: Record<string, unknown>; budget: Record<string, unknown> }> {
+  const model = context.model;
+  if (model?.api !== "openai-completions" || model.contextWindow !== limit) {
+    throw new Error("context_limit requires a matching openai-completions model contextWindow");
+  }
+  if (
+    "truncate_prompt_tokens" in payload || "extra_body" in payload ||
+    ("max_tokens" in payload && "max_completion_tokens" in payload) ||
+    (payload.tool_choice !== undefined && payload.tool_choice !== null && payload.tool_choice !== "auto")
+  ) {
+    throw new Error("context_limit forbids truncation, request overrides and forced tool choice");
+  }
+  const keys = ["model", "messages", "tools", "chat_template", "chat_template_kwargs",
+    "add_generation_prompt", "continue_final_message", "add_special_tokens",
+    "media_io_kwargs", "mm_processor_kwargs"];
+  const countedPayload = Object.fromEntries(keys.filter((key) => key in payload).map((key) => [key, payload[key]]));
+  if (!Array.isArray(payload.messages)) throw new Error("context_limit requires messages");
+  countedPayload.messages = payload.messages.map((message) => {
+    if (message === null || typeof message !== "object" || Array.isArray(message)) {
+      throw new Error("context_limit requires object messages");
+    }
+    const copy = { ...message } as Record<string, unknown>;
+    if (copy.role === "assistant" && copy.reasoning == null && copy.reasoning_content != null) {
+      copy.reasoning = copy.reasoning_content;
+    }
+    return copy;
+  });
+  countedPayload.chat_template_kwargs = {
+    ...(payload.chat_template_kwargs as Record<string, unknown> | undefined),
+    documents: payload.documents ?? null, reasoning_effort: payload.reasoning_effort ?? null,
+  };
+  const url = new URL(model.baseUrl.replace(/\/$/, "").replace(/\/v1$/, "") + "/tokenize");
+  if (!["http:", "https:"].includes(url.protocol)) throw new Error("context_limit requires HTTP(S)");
+  const auth = await context.modelRegistry.getApiKeyAndHeaders(model);
+  if (!auth.ok) throw new Error(auth.error);
+  const headers = new Headers(auth.headers);
+  headers.set("Content-Type", "application/json");
+  if (auth.apiKey && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${auth.apiKey}`);
+  const deadline = AbortSignal.timeout(10000);
+  const response = await fetch(url, {
+    method: "POST", headers, body: JSON.stringify(countedPayload),
+    signal: signal === undefined ? deadline : AbortSignal.any([deadline, signal]),
+  });
+  if (!response.ok) throw new Error(`context_limit tokenize failed: HTTP ${response.status}`);
+  const counted = await response.json() as { count?: unknown; max_model_len?: unknown };
+  const count = counted?.count;
+  const serverLimit = counted?.max_model_len;
+  if (!Number.isSafeInteger(count) || (count as number) < 1 ||
+      !Number.isSafeInteger(serverLimit) || (serverLimit as number) < limit) {
+    throw new Error("context_limit tokenize returned invalid count or smaller server context");
+  }
+  const remaining = limit - (count as number);
+  if (remaining < 1) throw new Error("prompt exhausts context_limit; history was not truncated");
+  const field = "max_completion_tokens" in payload ? "max_completion_tokens" : "max_tokens";
+  const requested = payload[field];
+  if (kind === "compaction" && (!Number.isSafeInteger(requested) || (requested as number) < 1)) {
+    throw new Error("native compaction must supply its reserved summary budget");
+  }
+  const maxTokens = kind === "compaction" ? Math.min(requested as number, remaining) : remaining;
+  return {
+    payload: { ...payload, [field]: maxTokens },
+    budget: { context_limit: limit, prompt_tokens: count, max_tokens: maxTokens, kind },
+  };
+}
+
+function openAudit(path: string): { record(event: unknown): void; close(): void } {
+  if (!isAbsolute(path) || realpathSync(path) !== path) throw new Error("audit path must be canonical");
+  const before = lstatSync(path);
+  const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const current = fstatSync(fd);
+    if (!current.isFile() || current.nlink !== 1 || current.uid !== process.getuid?.() ||
+        current.mode & 0o077 || before.ino !== current.ino || before.dev !== current.dev) {
+      throw new Error("audit path must name an owned private single-link file");
+    }
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  const writtenMessages = new Set<string>();
+  const append = (event: unknown): void => {
+      const buffer = Buffer.from(JSON.stringify(event) + "\n");
+      let offset = 0;
+      while (offset < buffer.length) {
+        const written = writeSync(fd, buffer, offset);
+        if (written === 0) throw new Error("audit write made no progress");
+        offset += written;
+      }
+  };
+  return {
+    record(event) {
+      const record = event as { type?: string; payload?: Record<string, unknown> };
+      if (record?.type === "provider_request" && Array.isArray(record.payload?.messages)) {
+        // A long tool loop repeatedly sends the same history. Store each exact
+        // rendered message once, uncompressed, rather than quadratic copies of
+        // its pixels. The request remains losslessly reconstructible.
+        const references = record.payload.messages.map((message) => {
+          const sha256 = createHash("sha256").update(JSON.stringify(message)).digest("hex");
+          if (!writtenMessages.has(sha256)) {
+            append({ type: "provider_message", sha256, value: message });
+            writtenMessages.add(sha256);
+          }
+          return { sha256 };
+        });
+        append({ ...record, payload_encoding: "message-sha256-v1",
+          payload: { ...record.payload, messages: references } });
+      } else { append(event); }
+    },
+    close() { closeSync(fd); },
+  };
+}
 
 interface StdioServer {
   command: string;
@@ -438,11 +558,34 @@ class McpStdioClient {
 export default async function (pi: ExtensionAPI) {
   const declared = JSON.parse(process.env[ENV_KEY] ?? "{}") as Record<string, StdioServer>;
   const initialContentPath = process.env[INITIAL_CONTENT_ENV_KEY];
+  const contextRaw = process.env[CONTEXT_ENV_KEY];
+  const contextLimit = contextRaw === undefined ? undefined : Number(contextRaw);
+  const auditPath = process.env[AUDIT_ENV_KEY];
+  let audit: ReturnType<typeof openAudit> | undefined;
   // PiSession validates these options before starting Pi. Keep this opt-in so
   // configured-default sessions retain the provider's own sampling behavior.
   const samplingRaw = process.env[SAMPLING_ENV_KEY];
   let sampling: Record<string, number> | undefined;
   let samplingFailure: string | undefined;
+  if (contextRaw !== undefined && (!Number.isSafeInteger(contextLimit) || contextLimit! < 1)) {
+    samplingFailure = "invalid context_limit";
+  }
+  if (auditPath !== undefined) {
+    try { audit = openAudit(auditPath); }
+    catch { samplingFailure = "invalid audit path"; }
+  }
+  const requestOptionsConfigured = samplingRaw !== undefined || contextRaw !== undefined || auditPath !== undefined;
+  const recordAudit = (event: unknown, context: { abort(): void }): void => {
+    try { audit?.record(event); }
+    catch (error) {
+      failSampling(context, "audit write failed");
+      throw error;
+    }
+  };
+  if (audit !== undefined) {
+    pi.on("message_end", (event, context) => { recordAudit(event, context); });
+    pi.on("session_compact", (event, context) => { recordAudit(event, context); });
+  }
   if (samplingRaw !== undefined) {
     try {
       sampling = JSON.parse(samplingRaw);
@@ -460,7 +603,7 @@ export default async function (pi: ExtensionAPI) {
     process.exitCode = 1;
     process.stderr.write(`${SAMPLING_FAILURE_PREFIX}${reason}\n`);
   };
-  if (samplingRaw !== undefined) {
+  if (requestOptionsConfigured) {
     const applySampling = (payload: unknown): Record<string, unknown> => {
       if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
         throw new Error("sampling requires an object payload");
@@ -470,8 +613,22 @@ export default async function (pi: ExtensionAPI) {
         result.max_completion_tokens = sampling.max_tokens;
         delete result.max_tokens;
       }
-      process.stderr.write(`${SAMPLING_APPLIED_PREFIX}${JSON.stringify(sampling)}\n`);
+      if (samplingRaw !== undefined) {
+        process.stderr.write(`${SAMPLING_APPLIED_PREFIX}${JSON.stringify(sampling)}\n`);
+      }
       return result;
+    };
+    const preparePayload = (
+      payload: unknown, context: ExtensionContext, kind: "generation" | "compaction", signal?: AbortSignal,
+    ): Record<string, unknown> | Promise<Record<string, unknown>> => {
+      const result = applySampling(payload);
+      const finish = (ready: Record<string, unknown>, budget?: Record<string, unknown>) => {
+        recordAudit({ type: "provider_request", kind, payload: ready, ...(budget ? { budget } : {}) }, context);
+        if (budget !== undefined) process.stderr.write(`${CONTEXT_BUDGET_PREFIX}${JSON.stringify(budget)}\n`);
+        return ready;
+      };
+      if (contextLimit === undefined) return finish(result);
+      return fitContext(result, context, contextLimit, kind, signal).then(({ payload, budget }) => finish(payload, budget));
     };
     pi.on("before_provider_request", (event, context) => {
       if (
@@ -484,13 +641,24 @@ export default async function (pi: ExtensionAPI) {
         failSampling(context, samplingFailure ?? "sampling requires openai-completions payloads");
         return null;
       }
-      return applySampling(event.payload);
+      try {
+        const prepared = preparePayload(event.payload, context, "generation", context.signal);
+        if (prepared instanceof Promise) return prepared.catch((error) => {
+          failSampling(context, `request preparation failed: ${String(error)}`);
+          return null;
+        });
+        return prepared;
+      } catch (error) {
+        failSampling(context, `request preparation failed: ${String(error)}`);
+        return null;
+      }
     });
     pi.on("session_before_compact", async (event, context) => {
       // Pi 0.80.10's native summarizer bypasses the Agent's onPayload and
       // message_end hooks. Reuse its compaction algorithm, but account for and
       // configure every summary request just like an ordinary agent request.
       try {
+        recordAudit(event, context);
         if (samplingFailure !== undefined || context.model?.api !== "openai-completions") {
           throw new Error(samplingFailure ?? "compaction requires openai-completions");
         }
@@ -504,6 +672,7 @@ export default async function (pi: ExtensionAPI) {
           projectTrusted: context.isProjectTrusted(),
         }).getRetrySettings();
         const recordRetry = (record: Record<string, unknown>): void => {
+          recordAudit({ type: "compaction_retry", event: record }, context);
           process.stderr.write(`${COMPACTION_RETRY_PREFIX}${JSON.stringify(record)}\n`);
         };
         const compaction = await compact(
@@ -511,7 +680,8 @@ export default async function (pi: ExtensionAPI) {
           event.customInstructions, event.signal, pi.getThinkingLevel(),
           async (model, messages, options) => {
             const stream = streamSimple(model, messages, {
-              ...options, maxRetries: 0, onPayload: applySampling,
+              ...options, maxRetries: 0,
+              onPayload: (payload) => preparePayload(payload, context, "compaction", event.signal),
             });
             const response = await stream.result();
             process.stderr.write(`${COMPACTION_USAGE_PREFIX}${JSON.stringify({
@@ -627,22 +797,25 @@ export default async function (pi: ExtensionAPI) {
     });
   }
 
-  if (initialContentPath !== undefined || samplingRaw !== undefined) {
+  if (initialContentPath !== undefined || requestOptionsConfigured) {
     // The input hook runs before model validation and _runAgentPrompt.  Pi
     // catches before_agent_start failures and continues, so sidecar I/O must
     // happen here to make a malformed observation fail before robot action.
     pi.on("input", async (_event, context) => {
-      if (samplingRaw !== undefined && (
+      if (requestOptionsConfigured && (
         samplingFailure !== undefined || context.model?.api !== "openai-completions"
       )) {
         failSampling(context, samplingFailure ?? "sampling requires the openai-completions API");
         return { action: "handled" };
       }
+      try { recordAudit(_event, context); }
+      catch { return { action: "handled" }; }
       if (initialContentPath === undefined) return { action: "continue" };
       if (initialContentRejected) return { action: "handled" };
       if (initialContent !== undefined) return { action: "continue" };
       try {
         initialContent = await consumeInitialContent(initialContentPath, context.cwd);
+        recordAudit({ type: "initial_observation", content: initialContent }, context);
         return { action: "continue" };
       } catch {
         initialContentRejected = true;
@@ -676,6 +849,7 @@ export default async function (pi: ExtensionAPI) {
   // restoration in the context hook above.
   pi.on("tool_result", (event, context) => {
     try {
+      recordAudit(event, context);
       if (imageIsolationFailureReason !== undefined) {
         failImageIsolation(context, imageIsolationFailureReason);
         return imageIsolationFailure(event.content, imageIsolationFailureReason);
@@ -743,10 +917,17 @@ export default async function (pi: ExtensionAPI) {
     }
   }
 
-  pi.on("session_shutdown", async () => {
-    bufferedToolContent.clear();
-    seenToolCallIds.clear();
-    initialContent = undefined;
-    for (const client of clients) client.close();
+  pi.on("session_shutdown", async (_event, context) => {
+    try {
+      if (audit !== undefined) {
+        recordAudit({ type: "session_snapshot", entries: context.sessionManager.getEntries() }, context);
+      }
+    } finally {
+      bufferedToolContent.clear();
+      seenToolCallIds.clear();
+      initialContent = undefined;
+      for (const client of clients) client.close();
+      audit?.close();
+    }
   });
 }
