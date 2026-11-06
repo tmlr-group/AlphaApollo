@@ -53,10 +53,6 @@ def repair_workspace(
 
     def prepare(_task, workspace):
         snapshotter.restore(workspace, source_ref)
-        # The store is caller-supplied: do not treat its filename as evidence
-        # that the loaded bytes match the declared immutable input.
-        if snapshotter.snapshot(workspace) != source_ref:
-            raise ValueError("restored workspace bytes do not match source_ref")
 
     def observe(task, workspace):
         result = WorkspaceResult(task.task_id, snapshotter.snapshot(workspace))

@@ -11,6 +11,7 @@ No Docker/Ray imports at module top level (acceptance criterion).
 
 from __future__ import annotations
 
+import hashlib
 import io
 import os
 import pathlib
@@ -162,11 +163,15 @@ def test_python310_fallback_rejects_path_traversal(
 
     ws = tmp_path / "ws"
     ws.mkdir()
-    snapshotter = WorkspaceSnapshotter()
-    snapshotter._mem_store["malicious"] = buffer.getvalue()
+    store = tmp_path / "snapshots"
+    store.mkdir()
+    content = buffer.getvalue()
+    ref = hashlib.sha256(content).hexdigest()
+    (store / f"{ref}.tar").write_bytes(content)
+    snapshotter = WorkspaceSnapshotter(store)
 
     with pytest.raises(SnapshotError, match="escapes the workspace"):
-        snapshotter.restore(ws, "malicious")
+        snapshotter.restore(ws, ref)
 
     assert not (tmp_path / "escaped.txt").exists()
 
@@ -201,11 +206,15 @@ def test_python310_fallback_rejects_escaping_links(
     monkeypatch.delattr(tarfile, "data_filter", raising=False)
     ws = tmp_path / "ws"
     ws.mkdir()
-    snapshotter = WorkspaceSnapshotter()
-    snapshotter._mem_store["malicious"] = _link_tar("nested/link", link_type, linkname)
+    store = tmp_path / "snapshots"
+    store.mkdir()
+    content = _link_tar("nested/link", link_type, linkname)
+    ref = hashlib.sha256(content).hexdigest()
+    (store / f"{ref}.tar").write_bytes(content)
+    snapshotter = WorkspaceSnapshotter(store)
 
     with pytest.raises(SnapshotError, match=problem):
-        snapshotter.restore(ws, "malicious")
+        snapshotter.restore(ws, ref)
 
     assert not (ws / "nested" / "link").exists()
     assert not (tmp_path / "outside.txt").exists()
