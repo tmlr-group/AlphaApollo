@@ -12,10 +12,11 @@ from alphaapollo.workflows.setup.domains.software import repair_workspace
 from tests.integration.workflows.test_workspace_binding import Session, config
 
 
-def prepare_source(tmp_path):
+def prepare_source(tmp_path, *, mode=0o644):
     source = tmp_path / "source"
     source.mkdir()
     (source / "arithmetic.py").write_text("def add(a,b): return a-b\n")
+    (source / "arithmetic.py").chmod(mode)
     store = WorkspaceSnapshotter(tmp_path / "snapshots")
     return source, store, store.snapshot(source)
 
@@ -27,10 +28,11 @@ def recipe(tmp_path, reference):
     return replace(cfg, runtimes={"solver": ResourceConfig("external", options)})
 
 
+@pytest.mark.parametrize("source_mode", [0o600, 0o644, 0o664])
 def test_public_repair_preserves_source_and_retains_changed_executable_snapshot(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, source_mode
 ):
-    source, store, reference = prepare_source(tmp_path)
+    source, store, reference = prepare_source(tmp_path, mode=source_mode)
     sessions = []
 
     def create():
