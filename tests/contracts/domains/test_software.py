@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from alphacore.execution.workspace import WorkspaceSnapshotter
+from alphacore.execution.workspace import SnapshotError, WorkspaceSnapshotter
 
 from alphaapollo.domains.software import workspace_identity
 from alphaapollo.reasoning.agents import external
@@ -39,6 +39,14 @@ def test_public_repair_preserves_source_and_retains_changed_executable_snapshot(
         return session
 
     monkeypatch.setattr(external, "session_factory", lambda *a, **kw: create)
+    snapshots = []
+    snapshot = store.snapshot
+
+    def retain(workspace):
+        snapshots.append(workspace)
+        return snapshot(workspace)
+
+    monkeypatch.setattr(store, "snapshot", retain)
     result = repair_workspace(
         recipe(tmp_path, reference),
         runtime="solver",
@@ -49,6 +57,7 @@ def test_public_repair_preserves_source_and_retains_changed_executable_snapshot(
     )
     assert result.source_ref == reference
     assert len(result.workflows) == len(result.workspaces) == 1
+    assert len(snapshots) == 1  # Retain the result; restore owns source admission.
     assert result.workspaces[0].snapshot_ref != reference
     assert (source / "arithmetic.py").read_text() == "def add(a,b): return a-b\n"
     restored = tmp_path / "result"
@@ -68,12 +77,13 @@ def test_source_reference_is_verified_against_actual_restored_bytes_before_agent
     other.mkdir()
     (other / "arithmetic.py").write_text("TAMPERED")
     other_ref = store.snapshot(other)
-    store._mem_store[reference] = store._mem_store[other_ref]
+    persisted = tmp_path / "snapshots"
+    (persisted / f"{reference}.tar").write_bytes((persisted / f"{other_ref}.tar").read_bytes())
     monkeypatch.setattr(
         Session, "run", lambda *a, **kw: pytest.fail("agent ran on substituted input")
     )
     monkeypatch.setattr(external, "session_factory", lambda *a, **kw: Session)
-    with pytest.raises(ValueError, match="source_ref"):
+    with pytest.raises(SnapshotError, match="contents differ"):
         repair_workspace(
             recipe(tmp_path, reference),
             runtime="solver",
