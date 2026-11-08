@@ -209,8 +209,9 @@ chmod +x "${UV_PROJECT_ENVIRONMENT}/bin/python"
         (["--host", "0.0.0.0"], "0.0.0.0"),
     ],
 )
+@pytest.mark.parametrize("seed_arguments", [[], ["--policy-seed", "7"]])
 def test_serve_execs_python_with_exact_arguments_and_never_runs_uv(
-    tmp_path: Path, host_arguments: list[str], expected_host: str
+    tmp_path: Path, host_arguments: list[str], expected_host: str, seed_arguments: list[str]
 ) -> None:
     _require_openpi_source()
     fake_venv = tmp_path / "openpi venv"
@@ -261,6 +262,7 @@ exit 91
             *host_arguments,
             "--port",
             "9123",
+            *seed_arguments,
         ],
         cwd=REPOSITORY_ROOT,
         env=environment,
@@ -284,6 +286,7 @@ exit 91
         str(checkpoint).encode(),
         b"--checkpoint-identity",
         checkpoint_identity.encode(),
+        *(item.encode() for item in seed_arguments),
         b"",
     ]
     assert ("no authentication or TLS" in stdout) == (expected_host == "0.0.0.0")
