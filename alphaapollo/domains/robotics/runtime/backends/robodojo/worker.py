@@ -7,8 +7,11 @@ step-limit extensions; the native success oracle remains authoritative.
 
 import argparse
 import hashlib
+import importlib
+import importlib.util
 import json
 import socket
+import sys
 import uuid
 from pathlib import Path
 
@@ -268,6 +271,27 @@ class NativeWorker:
             raise
 
 
+def _prepare_native_imports(native_checkout):
+    """Bind the checked SDK helpers before Kit changes the process import paths."""
+    root = Path(native_checkout).resolve()
+    roots = [str(root), str(root / "XPolicyLab")]
+    sys.path[:] = roots + [path for path in sys.path if path not in roots]
+    expected = root / "utils" / "load_file.py"
+    try:
+        parent = importlib.util.find_spec("utils")
+        locations = list(parent.submodule_search_locations or ()) if parent else []
+        if not locations or Path(locations[0]).resolve() != expected.parent:
+            raise RuntimeError("RoboDojo utils namespace resolved outside its checked SDK")
+        spec = importlib.util.find_spec("utils.load_file")
+        if spec is None or spec.origin is None or Path(spec.origin).resolve() != expected:
+            raise RuntimeError("RoboDojo utils.load_file resolved outside its checked SDK")
+    except (ImportError, ValueError) as exc:
+        raise RuntimeError("Cannot resolve the checked RoboDojo utils namespace") from exc
+    # The SDK uses a namespace package. Loading it only after Kit starts lets a
+    # later regular `utils` package replace its resolution, despite root order.
+    importlib.import_module("utils.load_file")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("task", "output", "eval-manifest", "case-file", "native-checkout"):
@@ -281,6 +305,7 @@ def main():
         eval_seed=args.eval_seed,
         panel=json.loads(Path(args.eval_manifest).read_text()),
     )
+    _prepare_native_imports(args.native_checkout)
     benchmark_type = harness.resolve("vla_eval.benchmarks.robodojo.benchmark", "RoboDojoBenchmark")
     benchmark = benchmark_type(root=args.native_checkout, tasks=[args.task], seed=args.eval_seed)
     try:
