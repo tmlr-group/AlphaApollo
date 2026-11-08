@@ -429,6 +429,13 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
                 raise PreparedRobotRowError(
                     "RoboDojo prepared layout group/rollout disagrees with Profile"
                 )
+            if (
+                metadata.get("extra_episode_steps", 0)
+                and metadata["max_episode_steps"] > policy_horizon
+            ):
+                raise PreparedRobotRowError(
+                    "RoboDojo extended horizon exceeds the Profile suite ceiling"
+                )
             policy_horizon = min(policy_horizon, metadata["max_episode_steps"])
         # Formal planning validates task_order_index against the Profile, while
         # the LIBERO Backend still needs the prepared copy to resolve its Task.

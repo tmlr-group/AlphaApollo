@@ -183,3 +183,75 @@ def test_wrong_step_rejected_before_motion(worker):
             "chunk_step", dict(episode_id=worker.episode_id, step_id=7, actions=[[0] * 14])
         )
     assert not any(e[0] == "action" for e in worker.test_events)
+
+
+def extended_worker(worker, tmp_path, extra):
+    from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import PROTOCOL
+
+    panel = {**worker.panel, "panel_id": PROTOCOL}
+    case = panel["cases"][0]
+    directory = tmp_path / "extended"
+    directory.mkdir()
+    path = directory / "case.json"
+    path.write_text(
+        json.dumps(
+            dict(
+                case=case,
+                identity=case_identity(panel, case),
+                extra_episode_steps=extra,
+            )
+        )
+    )
+    return NativeWorker(worker.benchmark, panel, path, directory / "worker")
+
+
+def test_explicit_budget_reaches_native_terminator_and_keeps_full_failure_evidence(
+    worker, tmp_path
+):
+    value = extended_worker(worker, tmp_path, 1000)
+    worker.test_env.is_episode_end = lambda: (
+        sum(e[0] == "action" for e in worker.test_events) >= worker.test_env.step_lim
+    )
+    value.dispatch("reset", {"seed": 0})
+    assert worker.test_env.step_lim == value.metadata["max_episode_steps"] == 2050
+    for _ in range(1051):
+        reply = active(value, "chunk_step", actions=[[0] * 14])
+    assert not reply["steps"][0]["terminated"] and not reply["steps"][0]["truncated"]
+    for _ in range(999):
+        reply = active(value, "chunk_step", actions=[[0] * 14])
+    assert reply["steps"][0]["truncated"]
+    result = active(value, "finish_pilot", reason="policy_horizon_exhausted")
+    assert result["complete"] and result["valid_for_success_rate"]
+    assert result["native_success"] is False
+    assert result["native_control_steps"] == result["native_step_limit"] == 2050
+
+
+@pytest.mark.parametrize("extra", [-1, True, "1000", 1.5])
+def test_bad_extension_cannot_create_worker_output_or_reset(worker, tmp_path, extra):
+    with pytest.raises(ValueError, match="extra_episode_steps"):
+        extended_worker(worker, tmp_path, extra)
+    assert not (tmp_path / "extended/worker").exists()
+    assert worker.test_events == []
+
+
+def test_extension_does_not_admit_a_changed_native_task_limit(worker, tmp_path):
+    value = extended_worker(worker, tmp_path, 1000)
+    worker.test_env.step_lim = 1051
+    with pytest.raises(ValueError, match="Native horizon"):
+        value.dispatch("reset", {"seed": 0})
+
+
+def test_reused_worker_can_restore_native_budget_after_an_explicit_extension(worker, tmp_path):
+    value = extended_worker(worker, tmp_path, 1000)
+    value.dispatch("reset", {"seed": 0})
+    active(value, "chunk_step", actions=[[0] * 14])
+    active(value, "finish_pilot", reason="terminal")
+    directory = tmp_path / "next"
+    directory.mkdir()
+    case = value.panel["cases"][1]
+    path = directory / "case.json"
+    path.write_text(json.dumps(dict(case=case, identity=case_identity(value.panel, case))))
+    value.dispatch("next_episode", dict(case_file=str(path), output=str(directory / "worker")))
+    value.dispatch("reset", {"seed": 1})
+    assert worker.test_env.step_lim == value.metadata["max_episode_steps"] == 1050
+    assert "extra_episode_steps" not in value.metadata

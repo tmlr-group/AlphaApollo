@@ -228,7 +228,8 @@ def peers(monkeypatch):
             if op == "metadata":
                 return {
                     **super().request(op, **kwargs),
-                    "max_episode_steps": TASK_HORIZONS[self.case["case"]["task"]],
+                    "max_episode_steps": TASK_HORIZONS[self.case["case"]["task"]]
+                    + self.case.get("extra_episode_steps", 0),
                     "task": self.case["case"]["runtime_task"],
                     "harness_revision": REVISION,
                     "episode_lifecycle": "task",
@@ -273,7 +274,8 @@ def peers(monkeypatch):
                         valid_for_success_rate=eligible,
                         native_success=state.native_success if eligible else None,
                         native_control_steps=self.tick,
-                        native_step_limit=TASK_HORIZONS[self.case["case"]["task"]],
+                        native_step_limit=TASK_HORIZONS[self.case["case"]["task"]]
+                        + self.case.get("extra_episode_steps", 0),
                         support_arm_unstable=state.runtime_unstable,
                     )
                 )
@@ -407,6 +409,55 @@ def test_two_episodes_reuse_worker_and_export_distinct_native_evidence(prepared,
         row["execution"]["boundaries"]["robodojo"]["native_outcome"]["status"] == "native_completed"
         for row in rows
     )
+
+
+def test_extended_preparation_reaches_plan_worker_sidecar_and_verified_result(
+    prepared, peers, tmp_path
+):
+    dataset = prepare_robodojo.prepare(
+        native_checkout=Path(os.environ["APOLLO_ROBODOJO_CHECKOUT"]),
+        output_root=tmp_path / "extended-data",
+        output_format=OutputFormat.JSONL,
+        extra_episode_steps=1000,
+    )
+    raw = copy.deepcopy(prepared.raw)
+    raw["dataset"].update(
+        path=str(dataset.public_splits["test"]),
+        task_payload_path=str(dataset.private_splits["test"]),
+    )
+    raw["evaluation_profile"]["suites"][0]["policy_horizon"] = 3000
+    config = parse_run_config(raw)
+    plan = build_robotics_episode_plan(config, load_prepared_inputs(config), driver_identity="test")
+    assert len(plan) == 2 and all(s.policy_horizon == 2050 for s in plan)
+    report = run_robotics_evaluation(config)
+    assert report["coverage"]["valid_success"] == 2
+    assert report["coverage"]["invalid"] == report["coverage"]["rejected"] == 0
+    for worker in peers.workers:
+        for output in worker.episode_outputs:
+            case = json.loads((output.parent / "case.json").read_text())
+            assert case["extra_episode_steps"] == 1000
+            result = json.loads((output / "evaluation_outcome.json").read_text())
+            assert result["native_step_limit"] == 2050
+    assert all(r["episode"]["policy_horizon"] == 2050 for r in result_rows(config))
+    assert all(r["result"]["validity"] == "VALID" for r in result_rows(config))
+    assert all(w.closed for w in peers.workers) and all(p.closed for p in peers.policies)
+
+
+def test_extended_budget_cannot_be_silently_clipped_by_profile(prepared, tmp_path):
+    dataset = prepare_robodojo.prepare(
+        native_checkout=Path(os.environ["APOLLO_ROBODOJO_CHECKOUT"]),
+        output_root=tmp_path / "extended-data",
+        output_format=OutputFormat.JSONL,
+        extra_episode_steps=1000,
+    )
+    raw = copy.deepcopy(prepared.raw)
+    raw["dataset"].update(
+        path=str(dataset.public_splits["test"]),
+        task_payload_path=str(dataset.private_splits["test"]),
+    )
+    config = parse_run_config(raw)
+    with pytest.raises(ValueError, match="extended horizon exceeds"):
+        build_robotics_episode_plan(config, load_prepared_inputs(config), driver_identity="test")
 
 
 @pytest.mark.parametrize(

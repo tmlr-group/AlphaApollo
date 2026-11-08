@@ -120,6 +120,15 @@ export ALPHAAPOLLO_ROBODOJO_DATASET=/path/to/prepared/robodojo_panel60/v1
 ```
 
 This writes public/private dataset splits and `private/robodojo_panel.json`.
+For an explicitly longer diagnostic, add `--extra-episode-steps 1000` and use a
+separate prepared directory or version. The prepared task identity and manifest
+record the extension; the native panel, layouts, policy seed and success oracle
+stay fixed. Set the diagnostic Profile suite ceiling to at least 2600 for this
+extended ten-task panel. Each task still runs only its own native horizon plus
+1000; a smaller ceiling is rejected instead of clipping that budget. Use
+diagnostic coverage to select task/rollout subsets while retaining the six-slot
+panel Profile contract. The memory comparison does not accept this extension.
+
 Old prepared manifests are rejected: regenerate into a new dataset version or
 directory. Remove `source_checkout` and `APOLLO_GPT_AS_POLICY_CHECKOUT` from
 old environment configurations. Do not reuse old policy launchers: the client

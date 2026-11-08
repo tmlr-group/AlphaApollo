@@ -1,7 +1,8 @@
 """One isolated native harness benchmark per task, with serial Apollo RPC.
 
 RoboDojoBenchmark owns construction, reset, observation conversion, termination
-and scoring. This process owns transport and evidence, not simulator semantics.
+and scoring. This process owns transport, evidence and explicit diagnostic
+step-limit extensions; the native success oracle remains authoritative.
 """
 
 import argparse
@@ -12,7 +13,7 @@ import uuid
 from pathlib import Path
 
 import numpy as np
-from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import TASK_HORIZONS
+from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import PROTOCOL, TASK_HORIZONS
 from alphadiana.data_preprocess.robotics.protocols.robodojo_memory import (
     TASK_HORIZONS as MEMORY_HORIZONS,
 )
@@ -36,6 +37,7 @@ class NativeWorker:
         self.case = None
         self.finished = False
         self.poisoned = False
+        self._applied_horizon = None
         self._prepare(Path(case_file), Path(output))
 
     def _prepare(self, case_file, output):
@@ -57,6 +59,11 @@ class NativeWorker:
             candidates = self.panel["layout_candidates"][case["runtime_task"]]
             if not case["layout_id"] <= self.resume_layout_cursor < len(candidates):
                 raise ValueError("Resume cursor is outside the remaining native layout reserve")
+        extra_steps = selected.get("extra_episode_steps", 0)
+        if type(extra_steps) is not int or extra_steps < 0:
+            raise ValueError("extra_episode_steps must be a nonnegative integer")
+        if extra_steps and self.panel["panel_id"] != PROTOCOL:
+            raise ValueError("extra_episode_steps requires the standard RoboDojo panel")
         output.mkdir(parents=True, exist_ok=False)
         self.output, self.case, self.identity = output, case, selected["identity"]
         self.task = {"name": case["runtime_task"], "suite": "robodojo"}
@@ -68,7 +75,8 @@ class NativeWorker:
         self.score = 0.0
         self.observation = None
         self.kinematics = None
-        self.horizon = {**TASK_HORIZONS, **MEMORY_HORIZONS}[case["task"]]
+        self.native_horizon = {**TASK_HORIZONS, **MEMORY_HORIZONS}[case["task"]]
+        self.horizon = self.native_horizon + extra_steps
         self.metadata = dict(
             simulator="RoboDojo",
             robot_adapter="dual_arx_x5",
@@ -85,6 +93,8 @@ class NativeWorker:
             policy_stream_restarted=self.resume_layout_cursor is not None,
             rpc_version=protocol.VERSION,
         )
+        if extra_steps:
+            self.metadata["extra_episode_steps"] = extra_steps
         _write(output / "resolved_config.json", dict(metadata=self.metadata, case=case))
 
     def _observe(self, raw):
@@ -119,8 +129,15 @@ class NativeWorker:
         candidates = self.panel["layout_candidates"][self.case["runtime_task"]]
         if not start <= actual < len(candidates):
             raise ValueError("Native harness selected a layout outside the frozen reserve")
-        if int(self.benchmark._env.step_lim) != self.horizon:
+        if int(self.benchmark._env.step_lim) not in {
+            self.native_horizon,
+            self._applied_horizon,
+        }:
             raise ValueError("Native horizon differs from the prepared catalog")
+        # Some native resets retain the previous limit. Admit only the pinned
+        # task limit or a value this worker applied; never alter the SDK source.
+        self.benchmark._env.step_lim = self.horizon
+        self._applied_horizon = self.horizon
         self._observe(raw)
         self.episode_id = uuid.uuid4().hex
         identity = dict(
