@@ -76,6 +76,27 @@ openings to [0,1] before execution; 0 is closed. `control_arm` requires explicit
 does not advance simulation; resulting joint commands use the same benchmark
 step path as VLA. Existing 1–10-step tool bounds and pose limits remain.
 
+An explicit Agent grant may also include `move_to`, `retreat`, `rotate_wrist`
+and `set_gripper`. Each requires `arm: left` or `arm: right`; coordinates and
+yaw use the measured `environment_origin` frame. The other arm holds its pose
+at the start of that tool call. Each bounded servo step still uses the same
+acknowledged native action path and episode budget.
+
+Motion preserves the last validated boolean gripper commands. A VLA joint
+action invalidates that intent because a continuous opening fraction is not a
+boolean command. When unknown, pass `hold_gripper_closed` for the selected arm
+and `other_grippers_closed` for the other arm; `set_gripper` instead takes the
+selected arm's explicit `open` argument. For example:
+
+```json
+{"arm":"left","distance_m":0.03,"hold_gripper_closed":true,"other_grippers_closed":{"right":false}}
+```
+
+These are arguments to `retreat`. They close the selected gripper and hold the
+other one open; they do not verify a grasp. Observed finger widths are never
+used to infer command intent. Single-arm tool schemas and recipe defaults
+retain their existing behavior.
+
 Three upright RGB views and measured dual-arm state form public observations.
 `cam_head`/`cam_high`, `cam_left_wrist`, `cam_right_wrist` become `fixed_camera`,
 `left_wrist_camera`, `right_wrist_camera`. The native instruction is read from

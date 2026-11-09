@@ -1,0 +1,216 @@
+"""Constructed native RPC servo: exercises real Episode, tools and Dojo backend.
+
+This checks contracts and feedback, not Isaac Sim kinematics or benchmark success.
+"""
+
+import json
+from copy import deepcopy
+
+import numpy as np
+import pytest
+
+from alphaapollo.domains.robotics.runtime import (
+    BackendRobotEpisode,
+    EpisodeResetContext,
+    RobotAction,
+)
+from alphaapollo.domains.robotics.runtime.backends.robodojo import RoboDojoBackend
+from alphaapollo.domains.robotics.tools import RoboticsToolExecutor, build_robotics_tool_executors
+from alphaapollo.domains.robotics.tools.primitives import (
+    MOVE_TO_SPEC,
+    primitive_spec,
+)
+from alphaapollo.tool_execution.tools import ExecutionContext, ToolCatalog, ToolError, ToolRequest
+from alphaapollo.tool_execution.workspace import ArtifactStore
+from tests.unit.common.execution.robotics.test_robodojo_backend import NativeRPC, task
+
+
+class ServoRPC(NativeRPC):
+    def __init__(self):
+        super().__init__()
+        self.quaternions = [[1.0, 0.0, 0.0, 0.0] for _ in range(2)]
+        self.pending = None
+
+    def request(self, op, **kwargs):
+        if op == "eef_joint_target":
+            self.calls.append((op, kwargs))
+            self.pending = deepcopy(kwargs["targets"])
+            return dict(physical_steps=0, action=[0.0] * 14)
+        reply = super().request(op, **kwargs)
+        if op == "teacher_observation":
+            reply["eef_quaternions_wxyz"] = np.asarray(self.quaternions)
+        if op == "chunk_step":
+            # Only acknowledged physical motion updates the measured pose.
+            if self.pending is not None:
+                for index, name in enumerate(("left", "right")):
+                    self.positions[index] = self.pending[name]["position"]
+                    self.quaternions[index] = self.pending[name]["quaternion_wxyz"]
+                self.pending = None
+            reply["steps"][0].update(terminated=False, truncated=False, success=False)
+        return reply
+
+
+@pytest.fixture
+def dual(tmp_path):
+    rpc = ServoRPC()
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "artifacts"))
+    episode = BackendRobotEpisode(
+        backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
+    )
+    episode.reset()
+    tools = RoboticsToolExecutor(
+        build_robotics_tool_executors(
+            episode=episode, tool_ids=("set_gripper", "move_to", "retreat", "rotate_wrist")
+        ),
+        enforce_action_capabilities=True,
+    )
+    yield rpc, episode, tools
+    tools.close()
+    episode.close()
+
+
+def invoke(tools, tool_id, context=None, **arguments):
+    response = tools.execute(
+        ToolRequest(call_id="test", tool_id=tool_id, arguments=arguments),
+        context or ExecutionContext(session_id="test"),
+    )
+    return response, json.loads(response.stdout)
+
+
+def prime(tools):
+    response, _ = invoke(
+        tools,
+        "set_gripper",
+        arm="left",
+        open=False,
+        steps=1,
+        other_grippers_closed={"right": False},
+    )
+    assert response.exit_code == 0
+
+
+@pytest.mark.parametrize(
+    "tool_id,arguments",
+    [
+        ("move_to", {"x": 0.08, "y": 0.0, "z": 0.2}),
+        ("retreat", {"distance_m": 0.06}),
+        ("rotate_wrist", {"delta_yaw_rad": 0.2}),
+    ],
+)
+@pytest.mark.parametrize("arm", ["left", "right"])
+def test_named_primitive_closes_on_selected_pose_and_holds_other_arm(dual, tool_id, arguments, arm):
+    rpc, episode, tools = dual
+    prime(tools)
+    other = "right" if arm == "left" else "left"
+    held = deepcopy(rpc.positions[1 if arm == "left" else 0])
+    before = episode.status().episode_steps_used
+    response, result = invoke(tools, tool_id, arm=arm, **arguments)
+    assert response.exit_code == 0 and result["reached"]
+    assert result["simulator_steps_executed"] == episode.status().episode_steps_used - before
+    assert episode.gripper_commands() == {"left": True, "right": False}
+    for op, params in rpc.calls:
+        if op != "eef_joint_target":
+            continue
+        assert params["targets"][other] == {
+            "position": held,
+            "quaternion_wxyz": [1.0, 0.0, 0.0, 0.0],
+            "gripper_closed": other == "left",
+        }
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"arm": "third"},
+        {"arm": "left", "hold_gripper_closed": True},
+        {"arm": "left", "other_grippers_closed": {"right": False}},
+        {"arm": "left", "hold_gripper_closed": True, "other_grippers_closed": {"left": False}},
+        {"arm": "left", "hold_gripper_closed": True, "other_grippers_closed": {"right": 1}},
+    ],
+)
+def test_bad_arm_or_unknown_other_grip_refused_before_motion(dual, arguments):
+    rpc, episode, tools = dual
+    response, _ = invoke(tools, "move_to", x=0.05, y=0, z=0.2, **arguments)
+    assert response.exit_code != 0
+    assert rpc.actions == [] and episode.status().episode_steps_used == 0
+    assert not any(op == "eef_joint_target" for op, _ in rpc.calls)
+
+
+def test_policy_fraction_invalidates_all_boolean_intent_without_guessing(dual):
+    rpc, episode, tools = dual
+    prime(tools)
+    # Native VLA action uses partial opening fractions, not boolean commands.
+    episode.execute(RobotAction(kind="joint_position", arguments={"values": [0.3] * 14}))
+    assert episode.gripper_commands() == {}
+    before = len(rpc.actions)
+    response, payload = invoke(tools, "retreat", arm="left", hold_gripper_closed=True)
+    assert response.exit_code != 0 and "unknown" in payload["error"]
+    assert len(rpc.actions) == before
+    response, payload = invoke(
+        tools,
+        "retreat",
+        arm="left",
+        hold_gripper_closed=True,
+        other_grippers_closed={"right": False},
+        distance_m=0.03,
+    )
+    assert response.exit_code == 0 and payload["reached"]
+
+
+def test_noop_pose_still_sends_changed_other_gripper_and_does_not_replay(dual):
+    rpc, episode, tools = dual
+    prime(tools)
+    before = len(rpc.actions)
+    response, payload = invoke(
+        tools,
+        "move_to",
+        arm="left",
+        x=0,
+        y=0,
+        z=0.2,
+        other_grippers_closed={"right": True},
+    )
+    assert response.exit_code == 0 and payload["reached"]
+    assert payload["simulator_steps_executed"] == len(rpc.actions) - before == 1
+    known = episode.gripper_commands()
+    known["right"] = False
+    assert episode.gripper_commands()["right"] is True
+    response, payload = invoke(tools, "move_to", arm="left", x=0, y=0, z=0.2)
+    assert response.exit_code == 0 and payload["simulator_steps_executed"] == 0
+
+
+def test_named_servo_obeys_native_step_budget(dual):
+    _, _, tools = dual
+    prime(tools)
+    response, payload = invoke(
+        tools,
+        "move_to",
+        arm="left",
+        x=0.5,
+        y=0,
+        z=0.2,
+        context=ExecutionContext(session_id="test", max_steps=2),
+    )
+    assert response.exit_code == 0 and not payload["reached"]
+    assert payload["simulator_steps_executed"] == 2
+
+
+def test_lost_native_ack_is_uncertain_and_never_retried(dual):
+    rpc, _, tools = dual
+    prime(tools)
+    rpc.fail_step = True
+    before = len(rpc.actions)
+    response, payload = invoke(tools, "retreat", arm="left")
+    assert response.exit_code != 0 and payload["progress_uncertain"] is True
+    assert "simulator_steps_executed" not in payload
+    assert len(rpc.actions) == before + 1
+
+
+def test_specialized_schema_rejects_missing_arm_and_keeps_single_arm_schema():
+    spec = primitive_spec(MOVE_TO_SPEC, ("left", "right"))
+    assert "arm" not in MOVE_TO_SPEC.parameters["properties"]
+    catalog = ToolCatalog((spec,))
+    request = ToolRequest(call_id="test", tool_id="move_to", arguments={"x": 0, "y": 0, "z": 0})
+    error = catalog.resolve(request)
+    assert isinstance(error, ToolError) and "arm" in error.message
