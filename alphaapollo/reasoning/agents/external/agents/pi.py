@@ -297,7 +297,7 @@ class PiSession:
         model: str | None = None,
         provider: str | None = None,
         thinking: str | None = None,
-        timeout_s: float = CONFIG_DEFAULTS["timeout_s"],
+        timeout_s: float | None = CONFIG_DEFAULTS["timeout_s"],
         tool_mode: str = "default",
         tools: Sequence[str] = (),
         mcp_servers: Mapping[str, Any] | None = None,
@@ -344,9 +344,12 @@ class PiSession:
             ):
                 raise ValueError("tokenize_timeout_s must be finite and positive")
             if (
-                type(timeout_s) not in (int, float)
-                or not math.isfinite(timeout_s)
-                or tokenize_timeout_s > timeout_s
+                timeout_s is not None
+                and (
+                    type(timeout_s) not in (int, float)
+                    or not math.isfinite(timeout_s)
+                    or tokenize_timeout_s > timeout_s
+                )
                 or tokenize_timeout_s > (2**31 - 1) / 1000
             ):
                 raise ValueError("tokenize_timeout_s must fit timeout_s and the Node timer range")

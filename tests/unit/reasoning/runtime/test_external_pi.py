@@ -1077,8 +1077,9 @@ def test_pi_tokenize_deadline_requires_counting_and_fits_node_timer() -> None:
 
 
 @pytest.mark.parametrize("timeout,expected_ms", [(0.0005, 1), (300, 300000)])
+@pytest.mark.parametrize("session_timeout", [600, None])
 def test_pi_tokenize_deadline_requires_matching_receipt(
-    tmp_path, recorded_tool_stream, timeout, expected_ms
+    tmp_path, recorded_tool_stream, timeout, expected_ms, session_timeout
 ) -> None:
     budget = {
         "context_limit": 262144,
@@ -1087,7 +1088,12 @@ def test_pi_tokenize_deadline_requires_matching_receipt(
         "kind": "generation",
     }
     recorder = _Recorder(stdout=recorded_tool_stream)
-    session = PiSession(context_limit=262144, tokenize_timeout_s=timeout, runner=recorder)
+    session = PiSession(
+        context_limit=262144,
+        tokenize_timeout_s=timeout,
+        timeout_s=session_timeout,
+        runner=recorder,
+    )
     recorder.stderr = pi_module._CONTEXT_BUDGET_PREFIX + json.dumps(budget)
     with pytest.raises(RuntimeError, match="does not match configuration"):
         session.run(_task(), workspace=tmp_path)
@@ -1095,6 +1101,7 @@ def test_pi_tokenize_deadline_requires_matching_receipt(
     recorder.stderr = pi_module._CONTEXT_BUDGET_PREFIX + json.dumps(budget)
     outcome = session.run(_task(), workspace=tmp_path)
     assert recorder.kwargs["env"][TOKENIZE_TIMEOUT_ENV] == str(expected_ms)
+    assert recorder.kwargs["timeout_s"] == session_timeout
     assert outcome.provider_metadata["context_budgets"] == [budget]
     budget["tokenize_timeout_ms"] += 1
     recorder.stderr = pi_module._CONTEXT_BUDGET_PREFIX + json.dumps(budget)

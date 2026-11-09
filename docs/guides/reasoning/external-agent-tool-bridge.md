@@ -434,11 +434,17 @@ counting failures stop execution before generation; history is never trimmed.
 With `context_limit`, `session.tokenize_timeout_s` may set a longer counting-request
 deadline for large image histories or remote services (for example, `300`). Omit
 it to retain the 10-second default. It must be finite, positive, fit the Node timer
-range, and not exceed `session.timeout_s`. It applies to both generation and
+range, and not exceed a finite `session.timeout_s`. It applies to both generation and
 compaction counting; the outer session deadline and cancellation still apply.
 Explicit deadlines and measured counting durations appear in `context_budgets`
 as `tokenize_timeout_ms` and `tokenize_elapsed_ms`. A counting timeout still stops
 before generation without trimming history or changing the output-token budget.
+
+An explicit `session.timeout_s: null` removes the native CLI wall deadline; omission
+retains the 600-second default. Use it when the owning episode supplies its own
+completion and cancellation lifecycle, such as a step-budget-only evaluation.
+Cancellation, process-tree termination and pipe cleanup remain bounded. Counting
+requests still have their own finite deadline, including when the session is uncapped.
 
 Set `session.audit_directory` to an existing absolute, canonical directory owned
 by the current user with mode `0700`, outside temporary workspaces. Each invocation

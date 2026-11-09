@@ -130,8 +130,9 @@ def test_host_runner_returns_cancelled_without_spawning_when_signal_is_pre_set(
     assert result == CliRun("", "", -1, timed_out=False, cancelled=True)
 
 
+@pytest.mark.parametrize("wall_timeout", [30, None])
 def test_host_runner_kills_an_in_flight_process_when_cancel_is_set(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wall_timeout: float | None
 ) -> None:
     monkeypatch.setattr(cli_module, "_HAS_WAITID", False)
     stop = threading.Event()
@@ -164,7 +165,7 @@ def test_host_runner_kills_an_in_flight_process_when_cancel_is_set(
             ],
             prompt="solve",
             workspace=tmp_path,
-            timeout_s=30,
+            timeout_s=wall_timeout,
             env=None,
             cancel=stop,
         )
@@ -181,6 +182,26 @@ def test_host_runner_kills_an_in_flight_process_when_cancel_is_set(
         stream is None or stream.closed
         for stream in (spawned[0].stdin, spawned[0].stdout, spawned[0].stderr)
     )
+
+
+@pytest.mark.parametrize("cancel", [None, threading.Event()])
+def test_explicitly_uncapped_cli_completes_with_eof(tmp_path: Path, cancel) -> None:
+    result = run_cli(
+        [sys.executable, "-u", "-c", "import sys; print(sys.stdin.read())"],
+        prompt="complete input",
+        workspace=tmp_path,
+        settings=CliSettings(timeout_s=None),
+        cancel=cancel,
+    )
+    assert result.stdout == "complete input\n"
+    assert result.returncode == 0
+    assert not (result.timed_out or result.cancelled or result.cleanup_incomplete)
+
+
+@pytest.mark.parametrize("timeout", [True, 0, -1, "1", float("nan"), float("inf")])
+def test_cli_rejects_invalid_wall_deadlines(timeout) -> None:
+    with pytest.raises(ValueError, match="timeout_s"):
+        CliSettings(timeout_s=timeout)
 
 
 def test_host_runner_wall_timeout_still_applies_with_an_unset_cancel(
@@ -274,9 +295,14 @@ def test_group_kill_refuses_an_already_reaped_leader(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.skipif(not cli_module._HAS_WAITID, reason="requires waitid with WNOWAIT")
+@pytest.mark.parametrize(
+    "wall_timeout,cancel", [(30, threading.Event()), (None, threading.Event()), (None, None)]
+)
 def test_host_runner_reclaims_same_group_pipe_holders_after_leader_exit(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    wall_timeout: float | None,
+    cancel: threading.Event | None,
 ) -> None:
     monkeypatch.setattr(cli_module, "_DRAIN_TIMEOUT_S", 0.2)
     child_pid_file = tmp_path / "same-group-child.pid"
@@ -293,9 +319,9 @@ def test_host_runner_reclaims_same_group_pipe_holders_after_leader_exit(
             [sys.executable, "-u", "-c", code, str(child_pid_file)],
             prompt="",
             workspace=tmp_path,
-            timeout_s=30,
+            timeout_s=wall_timeout,
             env=None,
-            cancel=threading.Event(),
+            cancel=cancel,
         )
         elapsed = time.monotonic() - started
 
@@ -561,8 +587,9 @@ def test_host_runner_discards_a_fragment_from_a_descendant_killed_during_cleanup
             _kill_if_alive(child_pid)
 
 
+@pytest.mark.parametrize("wall_timeout", [30, None])
 def test_host_runner_closes_pipes_held_by_a_detached_descendant(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wall_timeout: float | None
 ) -> None:
     monkeypatch.setattr(cli_module, "_POST_KILL_DRAIN_TIMEOUT_S", 0.2)
     child_pid_file = tmp_path / "detached-child.pid"
@@ -599,7 +626,7 @@ def test_host_runner_closes_pipes_held_by_a_detached_descendant(
             [sys.executable, "-u", "-c", code, str(child_pid_file)],
             prompt="",
             workspace=tmp_path,
-            timeout_s=30,
+            timeout_s=wall_timeout,
             env=None,
             cancel=stop,
         )

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import math
 import os
 import selectors
 import signal
@@ -90,7 +91,8 @@ class CliSettings:
     """Validated settings shared by every CLI-backed session."""
 
     cli: str = "cli"
-    timeout_s: float = 600.0
+    #: None explicitly leaves the wall deadline to the caller's lifecycle.
+    timeout_s: float | None = 600.0
     # Never repr'd: a bridged pi session copies the whole process environment in
     # here, and a stray debug print would put the operator's keys in a log.
     env: Mapping[str, str] | None = field(default=None, repr=False)
@@ -102,19 +104,21 @@ class CliSettings:
     def __post_init__(self) -> None:
         if not isinstance(self.cli, str) or not self.cli.strip():
             raise ValueError("cli must be a non-empty string")
-        if (
+        if self.timeout_s is not None and (
             isinstance(self.timeout_s, bool)
             or not isinstance(self.timeout_s, (int, float))
+            or not math.isfinite(self.timeout_s)
             or self.timeout_s <= 0
         ):
-            raise ValueError("timeout_s must be a positive number")
+            raise ValueError("timeout_s must be a finite positive number or None")
         if self.env is not None and not isinstance(self.env, Mapping):
             raise TypeError("env must be a mapping")
         if isinstance(self.extra_args, (str, bytes)) or not isinstance(self.extra_args, Sequence):
             raise TypeError("extra_args must be a sequence of arguments")
         if self.runner is not None and not callable(self.runner):
             raise TypeError("runner must be callable when provided")
-        object.__setattr__(self, "timeout_s", float(self.timeout_s))
+        if self.timeout_s is not None:
+            object.__setattr__(self, "timeout_s", float(self.timeout_s))
         object.__setattr__(self, "env", dict(self.env) if self.env is not None else None)
         object.__setattr__(self, "extra_args", tuple(str(argument) for argument in self.extra_args))
 
@@ -172,7 +176,7 @@ def _invoke_runner(
     *,
     prompt: str,
     workspace: Path,
-    timeout_s: float,
+    timeout_s: float | None,
     env: Mapping[str, str] | None,
     cancel: threading.Event | None,
 ) -> CliRun:
@@ -219,15 +223,15 @@ def host_cli_runner(
     *,
     prompt: str,
     workspace: Path,
-    timeout_s: float,
+    timeout_s: float | None,
     env: Mapping[str, str] | None,
     cancel: threading.Event | None = None,
 ) -> CliRun:
-    """Run an agent CLI directly on the host with bounded timeout and cancellation."""
+    """Run a host CLI with an optional wall deadline and bounded cancellation."""
 
     if cancel is not None and cancel.is_set():
         return CliRun("", "", returncode=-1, timed_out=False, cancelled=True)
-    encoded_prompt = prompt.encode("utf-8") if cancel is not None else None
+    encoded_prompt = prompt.encode("utf-8") if cancel is not None or timeout_s is None else None
     # start_new_session puts the agent and everything it spawns into one process
     # group, so a timeout takes the whole tree down. Killing only the agent would
     # orphan the shell commands and MCP servers it was in the middle of running,
@@ -244,7 +248,7 @@ def host_cli_runner(
         env=None if env is None else dict(env),
         start_new_session=True,
     )
-    if cancel is None:
+    if cancel is None and timeout_s is not None:
         try:
             stdout, stderr = process.communicate(prompt, timeout=timeout_s)
         except subprocess.TimeoutExpired:
@@ -263,7 +267,9 @@ def host_cli_runner(
     # observable and lets us close every local descriptor on the bounded exit.
     assert encoded_prompt is not None
     stdout, stderr, returncode, cancelled, timed_out, stream_interrupted, cleanup_incomplete = (
-        _pump(process, encoded_prompt, timeout_s, cancel)
+        _pump(
+            process, encoded_prompt, timeout_s, cancel if cancel is not None else threading.Event()
+        )
     )
     dropped_partial_record = False
     if stream_interrupted and not (cancelled or timed_out):
@@ -282,12 +288,12 @@ def host_cli_runner(
 def _pump(
     process: subprocess.Popen[str],
     prompt: bytes,
-    timeout_s: float,
+    timeout_s: float | None,
     cancel: threading.Event,
 ) -> tuple[str, str, int, bool, bool, bool, bool]:
     """Feed stdin and own the direct process and pipe lifecycles to completion."""
 
-    deadline = time.monotonic() + timeout_s
+    deadline = None if timeout_s is None else time.monotonic() + timeout_s
     buffers: dict[int, bytearray] = {}
     stream_fds: dict[str, int] = {}
     selector = selectors.DefaultSelector()
@@ -320,7 +326,7 @@ def _pump(
             if not (cancelled or timed_out):
                 if cancel.is_set():
                     cancelled = True
-                elif now >= deadline:
+                elif deadline is not None and now >= deadline:
                     timed_out = True
 
             if (cancelled or timed_out) and not group_killed:
@@ -379,7 +385,11 @@ def _pump(
                 if drain_deadline is not None
                 else deadline
             )
-            wait_s = min(_POLL_INTERVAL_S, max(0.0, wait_deadline - now))
+            wait_s = (
+                _POLL_INTERVAL_S
+                if wait_deadline is None
+                else min(_POLL_INTERVAL_S, max(0.0, wait_deadline - now))
+            )
             if not selector.get_map():
                 if drain_deadline is None:
                     cancel.wait(wait_s)
@@ -576,7 +586,7 @@ def finalize_outcome(
     outcome: ExternalRunOutcome,
     run: CliRun,
     *,
-    timeout_s: float,
+    timeout_s: float | None,
     extra: Mapping[str, Any] | None = None,
 ) -> ExternalRunOutcome:
     """Apply the process-level verdict on top of what the stream claimed.

@@ -548,16 +548,21 @@ def test_timeout_and_cancellation_close_transport(monkeypatch, tmp_path, task):
     other = tmp_path / "cancel"
     other.mkdir()
     cancel = threading.Event()
-    timer = threading.Timer(0.03, cancel.set)
-    timer.start()
     transport = ScriptedTransport()
-    try:
-        outcome = session(monkeypatch, transport, Bridge([])).run(
-            task, workspace=other, cancel=cancel
-        )
-    finally:
-        timer.join()
+
+    def cancel_owned_transport(timeout):
+        cancel.set()
+        raise TimeoutError("poll")
+
+    monkeypatch.setattr(transport, "next_message", cancel_owned_transport)
+    outcome = session(monkeypatch, transport, Bridge([])).run(task, workspace=other, cancel=cancel)
     assert outcome.termination_reason == "cancelled" and transport.closed
+    assert transport.turns == 1, "Cancellation must happen after the transport is owned"
+
+
+def test_app_server_preserves_its_finite_deadline_requirement():
+    with pytest.raises(ValueError, match="timeout_s"):
+        CodexAppServerSession(model="gpt-6-astra", tools=("control_arm",), timeout_s=None)
 
 
 @pytest.mark.parametrize("payload_size", [1, 256 * 1024])
