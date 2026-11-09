@@ -38,10 +38,12 @@ rather than an empty successful answer.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import secrets
+import stat
 import subprocess
 import tempfile
 import threading
@@ -68,6 +70,9 @@ __all__ = [
     "IMAGE_HISTORY_ENV",
     "INITIAL_CONTENT_ENV",
     "SAMPLING_ENV",
+    "CONTEXT_ENV",
+    "TOKENIZE_TIMEOUT_ENV",
+    "AUDIT_ENV",
     "SERVERS_ENV",
     "CodexViaPiSession",
     "PiConfiguredDefaultIdentity",
@@ -97,9 +102,14 @@ IMAGE_HISTORY_ENV = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES"
 
 #: Explicit OpenAI Chat Completions overrides, applied by the bundled extension.
 SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
+CONTEXT_ENV = "ALPHAAPOLLO_PI_CONTEXT_LIMIT"
+TOKENIZE_TIMEOUT_ENV = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS"
+AUDIT_ENV = "ALPHAAPOLLO_PI_AUDIT_PATH"
+_CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:"
 _SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
 _SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:"
 _COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:"
+_COMPACTION_RETRY_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_RETRY:"
 _COMPACTION_FAILURE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_FAILURE:"
 
 _INITIAL_CONTENT_VERSION = 1
@@ -109,7 +119,29 @@ _STARTUP_STDERR_LIMIT = 2_000
 _PROVIDER_ERROR_LIMIT = 2_000
 _IMAGE_ISOLATION_ERROR_DETAILS_KEY = "alphaapolloImageIsolationError"
 _IMAGE_ISOLATION_STDERR_PREFIX = "ALPHAAPOLLO_PI_IMAGE_ISOLATION_FAILURE:"
-_SESSION_ENV_KEYS = (SERVERS_ENV, INITIAL_CONTENT_ENV, IMAGE_HISTORY_ENV, SAMPLING_ENV)
+_SESSION_ENV_KEYS = (
+    SERVERS_ENV,
+    INITIAL_CONTENT_ENV,
+    IMAGE_HISTORY_ENV,
+    SAMPLING_ENV,
+    CONTEXT_ENV,
+    TOKENIZE_TIMEOUT_ENV,
+    AUDIT_ENV,
+)
+
+
+def _private_audit_root(path: str | Path) -> Path:
+    root = Path(path)
+    if not root.is_absolute() or root.resolve() != root:
+        raise ValueError("audit_directory must be an absolute directory without symlinks")
+    metadata = root.lstat()
+    if (
+        not stat.S_ISDIR(metadata.st_mode)
+        or metadata.st_uid != os.getuid()
+        or stat.S_IMODE(metadata.st_mode) & 0o077
+    ):
+        raise ValueError("audit_directory must be an existing private directory owned by this user")
+    return root
 
 
 def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | float]:
@@ -265,7 +297,7 @@ class PiSession:
         model: str | None = None,
         provider: str | None = None,
         thinking: str | None = None,
-        timeout_s: float = CONFIG_DEFAULTS["timeout_s"],
+        timeout_s: float | None = CONFIG_DEFAULTS["timeout_s"],
         tool_mode: str = "default",
         tools: Sequence[str] = (),
         mcp_servers: Mapping[str, Any] | None = None,
@@ -273,6 +305,9 @@ class PiSession:
         configured_default: bool = False,
         image_history_messages: int | None = None,
         sampling: Mapping[str, Any] | None = None,
+        context_limit: int | None = None,
+        tokenize_timeout_s: float | None = None,
+        audit_directory: str | Path | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
@@ -285,12 +320,43 @@ class PiSession:
         if not isinstance(configured_default, bool):
             raise TypeError("configured_default must be a bool")
         if configured_default and any(
-            value is not None for value in (model, provider, thinking, sampling)
+            value is not None
+            for value in (model, provider, thinking, sampling, context_limit, tokenize_timeout_s)
         ):
             raise ValueError(
-                "configured_default cannot be combined with model, provider, thinking, or sampling"
+                "configured_default cannot be combined with explicit model or request options"
             )
         self._sampling = _normalize_sampling(sampling)
+        if context_limit is not None:
+            if type(context_limit) is not int or not 1 <= context_limit <= 2**53 - 1:
+                raise ValueError("context_limit must be a positive JavaScript-safe integer")
+            if "max_tokens" in self._sampling:
+                raise ValueError("context_limit and sampling.max_tokens are mutually exclusive")
+        self._context_limit = context_limit
+        self._tokenize_timeout_ms = None
+        if tokenize_timeout_s is not None:
+            if context_limit is None:
+                raise ValueError("tokenize_timeout_s requires context_limit")
+            if (
+                type(tokenize_timeout_s) not in (int, float)
+                or not math.isfinite(tokenize_timeout_s)
+                or tokenize_timeout_s <= 0
+            ):
+                raise ValueError("tokenize_timeout_s must be finite and positive")
+            if (
+                timeout_s is not None
+                and (
+                    type(timeout_s) not in (int, float)
+                    or not math.isfinite(timeout_s)
+                    or tokenize_timeout_s > timeout_s
+                )
+                or tokenize_timeout_s > (2**31 - 1) / 1000
+            ):
+                raise ValueError("tokenize_timeout_s must fit timeout_s and the Node timer range")
+            self._tokenize_timeout_ms = math.ceil(tokenize_timeout_s * 1000)
+        self._audit_directory = (
+            _private_audit_root(audit_directory) if audit_directory is not None else None
+        )
         if image_history_messages is not None and (
             isinstance(image_history_messages, bool)
             or not isinstance(image_history_messages, int)
@@ -328,6 +394,12 @@ class PiSession:
             if scoped_env is None:
                 scoped_env = _clean_session_environment(os.environ)
             scoped_env[SAMPLING_ENV] = json.dumps(self._sampling, sort_keys=True)
+        if context_limit is not None:
+            if scoped_env is None:
+                scoped_env = _clean_session_environment(os.environ)
+            scoped_env[CONTEXT_ENV] = str(context_limit)
+        if self._tokenize_timeout_ms is not None:
+            scoped_env[TOKENIZE_TIMEOUT_ENV] = str(self._tokenize_timeout_ms)
         self._settings = CliSettings(
             cli=cli,
             timeout_s=timeout_s,
@@ -373,6 +445,8 @@ class PiSession:
             or self._initial_content_path is not None
             or self._image_history_messages is not None
             or self._sampling
+            or self._context_limit is not None
+            or self._audit_directory is not None
         ):
             # Keep robot runs deterministic: explicit extensions still load
             # with this flag, while user/project auto-discovery is disabled.
@@ -394,6 +468,26 @@ class PiSession:
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
         settings = self._settings
+        audit = None
+        if self._audit_directory is not None:
+            root = _private_audit_root(self._audit_directory)
+            audit = Path(tempfile.mkdtemp(prefix="pi-", dir=root))
+            descriptor = os.open(
+                audit / "events.jsonl", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+            )
+            os.close(descriptor)
+            with (audit / "task.json").open("x", encoding="utf-8") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                json.dump(
+                    {"task_id": task.task_id, "system": task.system, "prompt": task.prompt}, stream
+                )
+            run_env = (
+                dict(settings.env)
+                if settings.env is not None
+                else _clean_session_environment(os.environ)
+            )
+            run_env[AUDIT_ENV] = str(audit / "events.jsonl")
+            settings = replace(settings, env=run_env)
         initial_content_path = self._initial_content_path
         if initial_content_path is not None:
             if initial_content_path.parent.resolve() != workspace.resolve():
@@ -422,6 +516,28 @@ class PiSession:
                 initial_content_path.unlink(missing_ok=True)
                 self._initial_content_path = None
             raise
+        if audit is not None:
+            # Keep the complete native stream before projection removes pixels
+            # and run_cli output is released. Incremental extension events survive
+            # even if an outer process deadline prevents this final capture.
+            for name, content in (
+                ("native-session.jsonl", run.stdout),
+                ("native-session.stderr", run.stderr),
+            ):
+                with (audit / name).open("x", encoding="utf-8") as stream:
+                    os.fchmod(stream.fileno(), 0o600)
+                    stream.write(content)
+            with (audit / "process.json").open("x", encoding="utf-8") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                json.dump(
+                    {
+                        "returncode": run.returncode,
+                        "timed_out": run.timed_out,
+                        "cancelled": run.cancelled,
+                        "cleanup_incomplete": run.cleanup_incomplete,
+                    },
+                    stream,
+                )
         consumed_initial_content: bool | None = None
         if initial_content_path is not None:
             consumed_initial_content = not os.path.lexists(initial_content_path)
@@ -443,11 +559,82 @@ class PiSession:
                 f"multimodal observation{detail}"
             )
         outcome = parse_mode_json(run.stdout)
+        if audit is not None:
+            if not (audit / "events.jsonl").stat().st_size and not (
+                run.timed_out or run.cancelled or run.returncode != 0
+            ):
+                raise RuntimeError("pi extension did not acknowledge audit_directory")
+            files = {}
+            for path in audit.iterdir():
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(block)
+                files[path.name] = {"bytes": path.stat().st_size, "sha256": digest.hexdigest()}
+            outcome = replace(
+                outcome,
+                provider_metadata={
+                    **outcome.provider_metadata,
+                    "audit_directory": str(audit),
+                    "audit_files": files,
+                },
+            )
+        budgets = []
+        for line in run.stderr.splitlines():
+            if (
+                line.startswith(_SAMPLING_FAILURE_PREFIX)
+                and (self._context_limit is not None or self._audit_directory is not None)
+                and not (run.timed_out or run.cancelled)
+            ):
+                raise RuntimeError(
+                    "pi request options failed: " + line.removeprefix(_SAMPLING_FAILURE_PREFIX)
+                )
+            if line.startswith(_CONTEXT_BUDGET_PREFIX):
+                budget = json.loads(line.removeprefix(_CONTEXT_BUDGET_PREFIX))
+                if (
+                    not isinstance(budget, dict)
+                    or self._context_limit is None
+                    or budget.get("context_limit") != self._context_limit
+                    or type(budget.get("prompt_tokens")) is not int
+                    or not 1 <= budget["prompt_tokens"] < self._context_limit
+                    or type(budget.get("max_tokens")) is not int
+                    or not 1
+                    <= budget["max_tokens"]
+                    <= self._context_limit - budget["prompt_tokens"]
+                    or budget.get("kind") not in {"generation", "compaction"}
+                    or budget["kind"] == "generation"
+                    and budget["max_tokens"] != self._context_limit - budget["prompt_tokens"]
+                    or self._tokenize_timeout_ms is not None
+                    and (
+                        type(budget.get("tokenize_timeout_ms")) is not int
+                        or budget["tokenize_timeout_ms"] != self._tokenize_timeout_ms
+                        or type(budget.get("tokenize_elapsed_ms")) is not int
+                        or budget["tokenize_elapsed_ms"] < 0
+                    )
+                ):
+                    raise RuntimeError(
+                        "pi context budget acknowledgement does not match configuration"
+                    )
+                budgets.append(budget)
+        if self._context_limit is not None:
+            if not budgets and not (run.timed_out or run.cancelled):
+                raise RuntimeError("pi extension did not acknowledge context_limit")
+            outcome = replace(
+                outcome,
+                provider_metadata={
+                    **outcome.provider_metadata,
+                    "context_limit": self._context_limit,
+                    "context_budgets": budgets,
+                },
+            )
         compaction_requests = []
+        compaction_retries = []
         compaction_failure = None
         for line in run.stderr.splitlines():
             if line.startswith(_COMPACTION_USAGE_PREFIX):
                 compaction_requests.append(json.loads(line.removeprefix(_COMPACTION_USAGE_PREFIX)))
+            elif line.startswith(_COMPACTION_RETRY_PREFIX):
+                compaction_retries.append(json.loads(line.removeprefix(_COMPACTION_RETRY_PREFIX)))
             elif line.startswith(_COMPACTION_FAILURE_PREFIX):
                 compaction_failure = line.removeprefix(_COMPACTION_FAILURE_PREFIX)
         if compaction_requests or compaction_failure:
@@ -465,6 +652,7 @@ class PiSession:
                 provider_metadata={
                     **outcome.provider_metadata,
                     "compaction_requests": compaction_requests,
+                    **({"compaction_retries": compaction_retries} if compaction_retries else {}),
                     **({"compaction_error": compaction_failure} if compaction_failure else {}),
                 },
             )

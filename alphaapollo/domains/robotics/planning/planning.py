@@ -429,6 +429,13 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
                 raise PreparedRobotRowError(
                     "RoboDojo prepared layout group/rollout disagrees with Profile"
                 )
+            if (
+                metadata.get("extra_episode_steps", 0)
+                and metadata["max_episode_steps"] > policy_horizon
+            ):
+                raise PreparedRobotRowError(
+                    "RoboDojo extended horizon exceeds the Profile suite ceiling"
+                )
             policy_horizon = min(policy_horizon, metadata["max_episode_steps"])
         # Formal planning validates task_order_index against the Profile, while
         # the LIBERO Backend still needs the prepared copy to resolve its Task.
@@ -594,14 +601,18 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                 f"{invalid_rollouts}"
             )
 
-    if (
-        profile.initial_state_selection == "task_stream"
-        and selected_rollouts is not None
-        and sorted(selected_rollouts) != list(range(len(selected_rollouts)))
-    ):
-        raise PlanConfigurationError(
-            "task_stream rollouts must be a contiguous prefix starting at zero"
-        )
+    if profile.initial_state_selection == "task_stream":
+        start = profile.task_stream_start
+        if start and selected_rollouts is None:
+            raise PlanConfigurationError("task_stream_start requires explicit rollout coverage")
+        if selected_rollouts is not None and sorted(selected_rollouts) != list(
+            range(start, start + len(selected_rollouts))
+        ):
+            raise PlanConfigurationError(
+                "task_stream rollouts must be a contiguous prefix starting at zero"
+                if start == 0
+                else "task_stream rollouts must be contiguous from the declared task_stream_start"
+            )
 
     profile_digest = evaluation_profile_digest(profile)
     settling_action = RobotAction(

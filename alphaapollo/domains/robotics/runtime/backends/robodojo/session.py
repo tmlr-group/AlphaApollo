@@ -104,9 +104,13 @@ class ManagedRoboDojoBackend:
                 _wait_for_available_port(port, timeout_s)
             self._episode_root = self.root / hashlib.sha256(context.episode_id.encode()).hexdigest()
             self._episode_root.mkdir(parents=True, exist_ok=False)
+            selection = {"case": case, "identity": identity}
+            extra_steps = task.backend_metadata.get("extra_episode_steps", 0)
+            if extra_steps:
+                selection["extra_episode_steps"] = extra_steps
             for name, value in (
                 ("panel.json", self.panel),
-                ("case.json", {"case": case, "identity": identity}),
+                ("case.json", selection),
             ):
                 (self._episode_root / name).write_text(json.dumps(value, indent=2))
             native = self._episode_root / "worker"

@@ -411,8 +411,56 @@ cover its native summarizer in 0.80.10. The extension therefore captures summary
 usage separately and adds it once to session usage. Missing, blank, truncated
 or failed summaries stop the session instead of falling back to an unconfigured
 request. `compaction_requests` and `compactions` retain the corresponding evidence.
+On Pi 0.84.2 the wrapper also passes the session's native retry settings to
+the native summarization loop. Transient summary errors use that loop's bounded
+backoff; deterministic errors and exhausted retries remain terminal. Provider
+SDK retries are disabled for these summary calls to avoid multiplying attempts.
+`compaction_retries` records scheduling, attempt starts and completion, and
+`compaction_requests` accounts for every attempted summary, including failures.
 The no-explicit-sampling path keeps Pi's own behavior; its summary costs are not
 available from ordinary assistant events alone.
+
+For a vLLM endpoint that exposes the same model and chat template at `/tokenize`,
+set `session.context_limit: 262144`. The Pi model definition must have the same
+`contextWindow`. This opt-in counts the complete rendered multimodal request,
+including tools and reasoning history, and assigns the remaining context to
+ordinary generation instead of inheriting a smaller SDK output default. It
+rejects `session.sampling.max_tokens`, prompt truncation and forced tool choices.
+Native compaction summaries retain their explicit reserve-based output budget,
+fitted to the remaining context. Invalid counts, a smaller server context and
+counting failures stop execution before generation; history is never trimmed.
+`context_budgets` retains the actual counts and limits for generation and summaries.
+
+With `context_limit`, `session.tokenize_timeout_s` may set a longer counting-request
+deadline for large image histories or remote services (for example, `300`). Omit
+it to retain the 10-second default. It must be finite, positive, fit the Node timer
+range, and not exceed a finite `session.timeout_s`. It applies to both generation and
+compaction counting; the outer session deadline and cancellation still apply.
+Explicit deadlines and measured counting durations appear in `context_budgets`
+as `tokenize_timeout_ms` and `tokenize_elapsed_ms`. A counting timeout still stops
+before generation without trimming history or changing the output-token budget.
+
+An explicit `session.timeout_s: null` removes the native CLI wall deadline; omission
+retains the 600-second default. Use it when the owning episode supplies its own
+completion and cancellation lifecycle, such as a step-budget-only evaluation.
+Cancellation, process-tree termination and pipe cleanup remain bounded. Counting
+requests still have their own finite deadline, including when the session is uncapped.
+
+Set `session.audit_directory` to an existing absolute, canonical directory owned
+by the current user with mode `0700`, outside temporary workspaces. Each invocation
+creates a private subdirectory containing the task, uncompressed native JSONL and
+stderr, process outcome, and incremental extension events. The events include
+unmodified tool results and images, actual provider payloads, compaction and retry
+records. Partial events remain if an outer deadline kills the process before the
+final CLI capture. `audit_directory` and `audit_files` in provider metadata identify
+the persistent files and their hashes. In `events.jsonl`, `provider_request` records
+use `payload_encoding: message-sha256-v1`: resolve each `payload.messages` reference
+against the `provider_message` record with that SHA-256. Those records hold the
+exact uncompressed messages, including images. Repeated history is stored once;
+all other payload fields remain inline. These request/audit options currently
+require `openai-completions` and default to disabled. They use the bundled extension;
+Environment-owned tool grants still reject `extra_args`, native tools and additional
+MCP servers. Enabling context fitting or auditing does not grant host file tools.
 
 Robotics normalizes Pi's `input + cacheRead + cacheWrite` to `prompt_tokens` and
 `output` to `completion_tokens`, retaining the original fields. Failed workflows

@@ -541,3 +541,33 @@ def test_libero_task_stream_requires_task_scoped_seed_and_no_retries():
     ):
         with pytest.raises(ProfileError, match="task_stream"):
             replace(profile, **changes)
+
+
+def test_declared_libero_stream_start_selects_one_paired_state_without_prefix_replay():
+    request = _libero_stream_request()
+    profile = replace(request.profile, task_stream_start=2, simulator_seed=2, numpy_seed=2)
+    coverage = EvaluationCoverage(suites=("suite_a",), rollouts=(2,))
+    [episode] = build_episode_plan(replace(request, profile=profile, coverage=coverage))
+    assert episode.rollout_index == episode.initial_state_index == episode.reset_seed == 2
+    assert profile.to_dict()["task_stream_start"] == 2
+    assert "task_stream_start" not in request.profile.to_dict()
+    assert evaluation_profile_digest(profile) != evaluation_profile_digest(request.profile)
+    with pytest.raises(PlanConfigurationError, match="explicit rollout"):
+        build_episode_plan(replace(request, profile=profile))
+    with pytest.raises(PlanConfigurationError, match="declared"):
+        build_episode_plan(
+            replace(request, profile=profile, coverage=replace(coverage, rollouts=(1,)))
+        )
+    with pytest.raises(PlanConfigurationError, match="contiguous prefix"):
+        build_episode_plan(replace(request, coverage=coverage))
+
+
+@pytest.mark.parametrize("start", [True, -1, 1.5, 3, 50])
+def test_invalid_declared_stream_start_is_refused(start):
+    with pytest.raises(ProfileError, match="task_stream_start"):
+        replace(_libero_stream_request().profile, task_stream_start=start)
+
+
+def test_non_libero_stream_cannot_change_its_start():
+    with pytest.raises(ProfileError, match="task_stream_start"):
+        replace(_robocasa_stream_request().profile, task_stream_start=1)

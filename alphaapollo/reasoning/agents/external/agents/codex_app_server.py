@@ -146,7 +146,7 @@ class CodexAppServerSession:
             raise ValueError("tool names must be unique")
         self._episode_options = EnvironmentEpisodeOptions(max_continuations, network_retries)
         self._settings = CliSettings(cli=cli, timeout_s=timeout_s, env=env)
-        if not math.isfinite(self._settings.timeout_s):
+        if self._settings.timeout_s is None or not math.isfinite(self._settings.timeout_s):
             raise ValueError("timeout_s must be finite")
         self._model, self._effort = model, reasoning_effort
         self._allowed_tools = frozenset(tools)

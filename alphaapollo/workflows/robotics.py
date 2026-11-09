@@ -30,6 +30,7 @@ from alphaapollo.workflows.setup.robotics.records import (
     EpisodeReadback,
     RoboticsRecord,
     read_episode,
+    read_robotics_episode_plan,
 )
 from alphaapollo.workflows.setup.robotics.report import build_report_from_directory
 from alphaapollo.workflows.setup.robotics.report import every_run_failed as robotics_report_failed
@@ -58,6 +59,7 @@ __all__ = [
     "main",
     "EpisodeReadback",
     "read_episode",
+    "read_robotics_episode_plan",
     "build_robotics_episode_plan",
     "run_robotics_evaluation",
 ]
