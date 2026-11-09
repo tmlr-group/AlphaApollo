@@ -71,6 +71,7 @@ __all__ = [
     "INITIAL_CONTENT_ENV",
     "SAMPLING_ENV",
     "CONTEXT_ENV",
+    "TOKENIZE_TIMEOUT_ENV",
     "AUDIT_ENV",
     "SERVERS_ENV",
     "CodexViaPiSession",
@@ -102,6 +103,7 @@ IMAGE_HISTORY_ENV = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES"
 #: Explicit OpenAI Chat Completions overrides, applied by the bundled extension.
 SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
 CONTEXT_ENV = "ALPHAAPOLLO_PI_CONTEXT_LIMIT"
+TOKENIZE_TIMEOUT_ENV = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS"
 AUDIT_ENV = "ALPHAAPOLLO_PI_AUDIT_PATH"
 _CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:"
 _SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
@@ -123,6 +125,7 @@ _SESSION_ENV_KEYS = (
     IMAGE_HISTORY_ENV,
     SAMPLING_ENV,
     CONTEXT_ENV,
+    TOKENIZE_TIMEOUT_ENV,
     AUDIT_ENV,
 )
 
@@ -303,6 +306,7 @@ class PiSession:
         image_history_messages: int | None = None,
         sampling: Mapping[str, Any] | None = None,
         context_limit: int | None = None,
+        tokenize_timeout_s: float | None = None,
         audit_directory: str | Path | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
@@ -316,10 +320,11 @@ class PiSession:
         if not isinstance(configured_default, bool):
             raise TypeError("configured_default must be a bool")
         if configured_default and any(
-            value is not None for value in (model, provider, thinking, sampling, context_limit)
+            value is not None
+            for value in (model, provider, thinking, sampling, context_limit, tokenize_timeout_s)
         ):
             raise ValueError(
-                "configured_default cannot be combined with model, provider, thinking, or sampling"
+                "configured_default cannot be combined with explicit model or request options"
             )
         self._sampling = _normalize_sampling(sampling)
         if context_limit is not None:
@@ -328,6 +333,24 @@ class PiSession:
             if "max_tokens" in self._sampling:
                 raise ValueError("context_limit and sampling.max_tokens are mutually exclusive")
         self._context_limit = context_limit
+        self._tokenize_timeout_ms = None
+        if tokenize_timeout_s is not None:
+            if context_limit is None:
+                raise ValueError("tokenize_timeout_s requires context_limit")
+            if (
+                type(tokenize_timeout_s) not in (int, float)
+                or not math.isfinite(tokenize_timeout_s)
+                or tokenize_timeout_s <= 0
+            ):
+                raise ValueError("tokenize_timeout_s must be finite and positive")
+            if (
+                type(timeout_s) not in (int, float)
+                or not math.isfinite(timeout_s)
+                or tokenize_timeout_s > timeout_s
+                or tokenize_timeout_s > (2**31 - 1) / 1000
+            ):
+                raise ValueError("tokenize_timeout_s must fit timeout_s and the Node timer range")
+            self._tokenize_timeout_ms = math.ceil(tokenize_timeout_s * 1000)
         self._audit_directory = (
             _private_audit_root(audit_directory) if audit_directory is not None else None
         )
@@ -372,6 +395,8 @@ class PiSession:
             if scoped_env is None:
                 scoped_env = _clean_session_environment(os.environ)
             scoped_env[CONTEXT_ENV] = str(context_limit)
+        if self._tokenize_timeout_ms is not None:
+            scoped_env[TOKENIZE_TIMEOUT_ENV] = str(self._tokenize_timeout_ms)
         self._settings = CliSettings(
             cli=cli,
             timeout_s=timeout_s,
@@ -553,8 +578,10 @@ class PiSession:
             )
         budgets = []
         for line in run.stderr.splitlines():
-            if line.startswith(_SAMPLING_FAILURE_PREFIX) and (
-                self._context_limit is not None or self._audit_directory is not None
+            if (
+                line.startswith(_SAMPLING_FAILURE_PREFIX)
+                and (self._context_limit is not None or self._audit_directory is not None)
+                and not (run.timed_out or run.cancelled)
             ):
                 raise RuntimeError(
                     "pi request options failed: " + line.removeprefix(_SAMPLING_FAILURE_PREFIX)
@@ -574,6 +601,13 @@ class PiSession:
                     or budget.get("kind") not in {"generation", "compaction"}
                     or budget["kind"] == "generation"
                     and budget["max_tokens"] != self._context_limit - budget["prompt_tokens"]
+                    or self._tokenize_timeout_ms is not None
+                    and (
+                        type(budget.get("tokenize_timeout_ms")) is not int
+                        or budget["tokenize_timeout_ms"] != self._tokenize_timeout_ms
+                        or type(budget.get("tokenize_elapsed_ms")) is not int
+                        or budget["tokenize_elapsed_ms"] < 0
+                    )
                 ):
                     raise RuntimeError(
                         "pi context budget acknowledgement does not match configuration"

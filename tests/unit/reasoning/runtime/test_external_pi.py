@@ -39,6 +39,7 @@ from alphaapollo.reasoning.agents.external.agents.pi import (
     INITIAL_CONTENT_ENV,
     SAMPLING_ENV,
     SERVERS_ENV,
+    TOKENIZE_TIMEOUT_ENV,
     CodexViaPiSession,
     PiConfiguredDefaultIdentity,
     PiSession,
@@ -990,6 +991,7 @@ def _supports_transform_types() -> bool:
         _CONTRACT,
         FIXTURES / "pi_extension_sampling_contract.mjs",
         FIXTURES / "pi_extension_context_contract.mjs",
+        FIXTURES / "pi_extension_tokenize_deadline_contract.mjs",
     ],
 )
 def test_pi_extension_contract(contract: Path) -> None:
@@ -1061,6 +1063,45 @@ def test_pi_context_limit_has_one_budget_authority() -> None:
         PiSession(context_limit=262144, configured_default=True)
 
 
+@pytest.mark.parametrize("timeout", [True, 0, -1, "300", float("nan"), float("inf"), 601])
+def test_pi_rejects_invalid_tokenize_deadline(timeout) -> None:
+    with pytest.raises(ValueError, match="tokenize_timeout_s"):
+        PiSession(context_limit=262144, tokenize_timeout_s=timeout)
+
+
+def test_pi_tokenize_deadline_requires_counting_and_fits_node_timer() -> None:
+    with pytest.raises(ValueError, match="requires context_limit"):
+        PiSession(tokenize_timeout_s=30)
+    with pytest.raises(ValueError, match="Node timer range"):
+        PiSession(context_limit=262144, timeout_s=10_000_000, tokenize_timeout_s=2**31)
+
+
+@pytest.mark.parametrize("timeout,expected_ms", [(0.0005, 1), (300, 300000)])
+def test_pi_tokenize_deadline_requires_matching_receipt(
+    tmp_path, recorded_tool_stream, timeout, expected_ms
+) -> None:
+    budget = {
+        "context_limit": 262144,
+        "prompt_tokens": 100,
+        "max_tokens": 262044,
+        "kind": "generation",
+    }
+    recorder = _Recorder(stdout=recorded_tool_stream)
+    session = PiSession(context_limit=262144, tokenize_timeout_s=timeout, runner=recorder)
+    recorder.stderr = pi_module._CONTEXT_BUDGET_PREFIX + json.dumps(budget)
+    with pytest.raises(RuntimeError, match="does not match configuration"):
+        session.run(_task(), workspace=tmp_path)
+    budget.update(tokenize_timeout_ms=expected_ms, tokenize_elapsed_ms=0)
+    recorder.stderr = pi_module._CONTEXT_BUDGET_PREFIX + json.dumps(budget)
+    outcome = session.run(_task(), workspace=tmp_path)
+    assert recorder.kwargs["env"][TOKENIZE_TIMEOUT_ENV] == str(expected_ms)
+    assert outcome.provider_metadata["context_budgets"] == [budget]
+    budget["tokenize_timeout_ms"] += 1
+    recorder.stderr = pi_module._CONTEXT_BUDGET_PREFIX + json.dumps(budget)
+    with pytest.raises(RuntimeError, match="does not match configuration"):
+        session.run(_task(), workspace=tmp_path)
+
+
 def test_pi_context_budget_is_bound_to_configuration(tmp_path, recorded_tool_stream) -> None:
     budget = {
         "context_limit": 262144,
@@ -1084,11 +1125,13 @@ def test_pi_context_budget_is_bound_to_configuration(tmp_path, recorded_tool_str
 
 def test_pi_request_options_do_not_leak_between_sessions(tmp_path) -> None:
     recorder = _Recorder()
-    PiSession(env={CONTEXT_ENV: "8192", AUDIT_ENV: "/stale"}, runner=recorder).run(
-        _task(), workspace=tmp_path
-    )
+    PiSession(
+        env={CONTEXT_ENV: "8192", AUDIT_ENV: "/stale", TOKENIZE_TIMEOUT_ENV: "300000"},
+        runner=recorder,
+    ).run(_task(), workspace=tmp_path)
     assert CONTEXT_ENV not in recorder.kwargs["env"]
     assert AUDIT_ENV not in recorder.kwargs["env"]
+    assert TOKENIZE_TIMEOUT_ENV not in recorder.kwargs["env"]
 
 
 def test_pi_audit_survives_workspace_cleanup(tmp_path, recorded_tool_stream) -> None:
@@ -1142,6 +1185,24 @@ def test_pi_rejects_non_private_or_replaced_audit_root(tmp_path) -> None:
     root.symlink_to(tmp_path / "original", target_is_directory=True)
     with pytest.raises(ValueError, match="symlinks"):
         session.run(_task(), workspace=tmp_path)
+
+
+@pytest.mark.parametrize("termination_reason", ["timeout", "cancelled"])
+def test_pi_counting_deadline_preserves_process_interruption(tmp_path, termination_reason) -> None:
+    def interrupted(argv, **kwargs):
+        return CliRun(
+            "",
+            "ALPHAAPOLLO_PI_SAMPLING_FAILURE:request preparation aborted",
+            -9,
+            timed_out=termination_reason == "timeout",
+            cancelled=termination_reason == "cancelled",
+        )
+
+    outcome = PiSession(
+        context_limit=262144, tokenize_timeout_s=1, timeout_s=1, runner=interrupted
+    ).run(_task(), workspace=tmp_path)
+    assert outcome.termination_reason == termination_reason
+    assert outcome.provider_metadata["context_budgets"] == []
 
 
 @pytest.mark.parametrize("termination_reason", ["timeout", "cancelled"])

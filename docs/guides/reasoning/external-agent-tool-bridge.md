@@ -431,6 +431,15 @@ fitted to the remaining context. Invalid counts, a smaller server context and
 counting failures stop execution before generation; history is never trimmed.
 `context_budgets` retains the actual counts and limits for generation and summaries.
 
+With `context_limit`, `session.tokenize_timeout_s` may set a longer counting-request
+deadline for large image histories or remote services (for example, `300`). Omit
+it to retain the 10-second default. It must be finite, positive, fit the Node timer
+range, and not exceed `session.timeout_s`. It applies to both generation and
+compaction counting; the outer session deadline and cancellation still apply.
+Explicit deadlines and measured counting durations appear in `context_budgets`
+as `tokenize_timeout_ms` and `tokenize_elapsed_ms`. A counting timeout still stops
+before generation without trimming history or changing the output-token budget.
+
 Set `session.audit_directory` to an existing absolute, canonical directory owned
 by the current user with mode `0700`, outside temporary workspaces. Each invocation
 creates a private subdirectory containing the task, uncompressed native JSONL and

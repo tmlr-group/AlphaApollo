@@ -40,6 +40,7 @@ const INITIAL_CONTENT_ENV_KEY = "ALPHAAPOLLO_INITIAL_CONTENT_PATH";
 const IMAGE_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES";
 const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
 const CONTEXT_ENV_KEY = "ALPHAAPOLLO_PI_CONTEXT_LIMIT";
+const TOKENIZE_TIMEOUT_ENV_KEY = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS";
 const AUDIT_ENV_KEY = "ALPHAAPOLLO_PI_AUDIT_PATH";
 const CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:";
 const SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:";
@@ -59,7 +60,12 @@ const MCP_ERROR_DETAILS_KEY = "alphaapolloMcpError";
 export async function fitContext(
   payload: Record<string, unknown>, context: ExtensionContext, limit: number,
   kind: "generation" | "compaction", signal?: AbortSignal,
+  tokenizeTimeoutMs?: number,
 ): Promise<{ payload: Record<string, unknown>; budget: Record<string, unknown> }> {
+  if (tokenizeTimeoutMs !== undefined &&
+      (!Number.isSafeInteger(tokenizeTimeoutMs) || tokenizeTimeoutMs < 1 || tokenizeTimeoutMs > 2147483647)) {
+    throw new Error("invalid tokenize_timeout_s");
+  }
   const model = context.model;
   if (model?.api !== "openai-completions" || model.contextWindow !== limit) {
     throw new Error("context_limit requires a matching openai-completions model contextWindow");
@@ -97,7 +103,8 @@ export async function fitContext(
   const headers = new Headers(auth.headers);
   headers.set("Content-Type", "application/json");
   if (auth.apiKey && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${auth.apiKey}`);
-  const deadline = AbortSignal.timeout(10000);
+  const started = performance.now();
+  const deadline = AbortSignal.timeout(tokenizeTimeoutMs ?? 10000);
   const response = await fetch(url, {
     method: "POST", headers, body: JSON.stringify(countedPayload),
     signal: signal === undefined ? deadline : AbortSignal.any([deadline, signal]),
@@ -120,7 +127,12 @@ export async function fitContext(
   const maxTokens = kind === "compaction" ? Math.min(requested as number, remaining) : remaining;
   return {
     payload: { ...payload, [field]: maxTokens },
-    budget: { context_limit: limit, prompt_tokens: count, max_tokens: maxTokens, kind },
+    budget: { context_limit: limit, prompt_tokens: count, max_tokens: maxTokens, kind,
+      ...(tokenizeTimeoutMs === undefined ? {} : {
+        tokenize_timeout_ms: tokenizeTimeoutMs,
+        tokenize_elapsed_ms: Math.ceil(performance.now() - started),
+      }),
+    },
   };
 }
 
@@ -560,6 +572,8 @@ export default async function (pi: ExtensionAPI) {
   const initialContentPath = process.env[INITIAL_CONTENT_ENV_KEY];
   const contextRaw = process.env[CONTEXT_ENV_KEY];
   const contextLimit = contextRaw === undefined ? undefined : Number(contextRaw);
+  const tokenizeTimeoutRaw = process.env[TOKENIZE_TIMEOUT_ENV_KEY];
+  const tokenizeTimeoutMs = tokenizeTimeoutRaw === undefined ? undefined : Number(tokenizeTimeoutRaw);
   const auditPath = process.env[AUDIT_ENV_KEY];
   let audit: ReturnType<typeof openAudit> | undefined;
   // PiSession validates these options before starting Pi. Keep this opt-in so
@@ -570,11 +584,15 @@ export default async function (pi: ExtensionAPI) {
   if (contextRaw !== undefined && (!Number.isSafeInteger(contextLimit) || contextLimit! < 1)) {
     samplingFailure = "invalid context_limit";
   }
+  if (tokenizeTimeoutRaw !== undefined && (contextLimit === undefined ||
+      !Number.isSafeInteger(tokenizeTimeoutMs) || tokenizeTimeoutMs! < 1 || tokenizeTimeoutMs! > 2147483647)) {
+    samplingFailure = "invalid tokenize_timeout_s";
+  }
   if (auditPath !== undefined) {
     try { audit = openAudit(auditPath); }
     catch { samplingFailure = "invalid audit path"; }
   }
-  const requestOptionsConfigured = samplingRaw !== undefined || contextRaw !== undefined || auditPath !== undefined;
+  const requestOptionsConfigured = samplingRaw !== undefined || contextRaw !== undefined || auditPath !== undefined || tokenizeTimeoutRaw !== undefined;
   const recordAudit = (event: unknown, context: { abort(): void }): void => {
     try { audit?.record(event); }
     catch (error) {
@@ -628,7 +646,7 @@ export default async function (pi: ExtensionAPI) {
         return ready;
       };
       if (contextLimit === undefined) return finish(result);
-      return fitContext(result, context, contextLimit, kind, signal).then(({ payload, budget }) => finish(payload, budget));
+      return fitContext(result, context, contextLimit, kind, signal, tokenizeTimeoutMs).then(({ payload, budget }) => finish(payload, budget));
     };
     pi.on("before_provider_request", (event, context) => {
       if (

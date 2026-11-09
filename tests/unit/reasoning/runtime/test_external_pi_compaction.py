@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -17,20 +18,27 @@ from alphaapollo.reasoning.agents.external.agents.pi import PiSession
 
 
 @pytest.mark.parametrize(
-    ("summary_failure", "summary_error", "context_audit"),
+    ("summary_failure", "summary_error", "context_audit", "tokenize_timeout_s"),
     [
-        (False, None, False),
-        (True, None, False),
-        (False, "transient", False),
-        (False, "exhausted", False),
-        (False, "deterministic", False),
-        (False, "disabled", False),
-        (False, None, True),
-        (False, "tokenize", True),
+        (False, None, False, None),
+        (True, None, False, None),
+        (False, "transient", False, None),
+        (False, "exhausted", False, None),
+        (False, "deterministic", False, None),
+        (False, "disabled", False, None),
+        (False, None, True, None),
+        (False, "tokenize", True, None),
+        (False, None, True, 30),
+        (False, "slow-tokenize", True, None),
+        (False, "slow-tokenize", True, 30),
     ],
 )
 def test_real_pi_compacts_and_accounts_for_every_request(
-    tmp_path: Path, summary_failure: bool, summary_error: str | None, context_audit: bool
+    tmp_path: Path,
+    summary_failure: bool,
+    summary_error: str | None,
+    context_audit: bool,
+    tokenize_timeout_s: float | None,
 ):
     cli = os.environ.get("ALPHAAPOLLO_TEST_PI_CLI")
     if not cli:
@@ -50,10 +58,15 @@ def test_real_pi_compacts_and_accounts_for_every_request(
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path == "/tokenize":
                 tokenize_requests.append(body)
+                if summary_error == "slow-tokenize" and len(tokenize_requests) == 1:
+                    time.sleep(11)  # A valid response exceeding the unchanged 10-second default.
                 self.send_response(503 if summary_error == "tokenize" else 200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(json.dumps({"count": 100, "max_model_len": 262144}).encode())
+                try:
+                    self.wfile.write(json.dumps({"count": 100, "max_model_len": 262144}).encode())
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # Expected when the default counting deadline closes the connection.
                 return
             requests.append(body)
             summary = not body.get("tools")
@@ -205,6 +218,7 @@ export default function(pi) {
         thinking="xhigh",
         sampling=sampling,
         context_limit=262144 if context_audit else None,
+        tokenize_timeout_s=tokenize_timeout_s,
         audit_directory=audit,
         tool_mode="no_builtin",
         image_history_messages=2,
@@ -214,8 +228,11 @@ export default function(pi) {
         env={**os.environ, "PI_CODING_AGENT_DIR": str(agent_dir), "PI_OFFLINE": "1"},
     )
     try:
-        if summary_error == "tokenize":
-            with pytest.raises(RuntimeError, match="tokenize failed"):
+        if summary_error == "tokenize" or (
+            summary_error == "slow-tokenize" and tokenize_timeout_s is None
+        ):
+            expected_error = "tokenize failed" if summary_error == "tokenize" else "TimeoutError"
+            with pytest.raises(RuntimeError, match=expected_error):
                 session.run(
                     AgentTask(
                         task_id="counting-failure", system="No tools may run.", prompt="Start."
@@ -253,6 +270,10 @@ export default function(pi) {
         budgets = outcome.provider_metadata["context_budgets"]
         assert len(budgets) == len(requests)
         assert {b["kind"] for b in budgets} == {"generation", "compaction"}
+        if tokenize_timeout_s is not None:
+            assert all(b["tokenize_timeout_ms"] == 30000 for b in budgets)
+            if summary_error == "slow-tokenize":
+                assert budgets[0]["tokenize_elapsed_ms"] >= 10000
         capture = Path(outcome.provider_metadata["audit_directory"])
         records = [json.loads(line) for line in (capture / "events.jsonl").read_text().splitlines()]
         objects = {r["sha256"]: r["value"] for r in records if r["type"] == "provider_message"}
