@@ -169,6 +169,7 @@ def _parse_robot_evaluation_profile_record(value: Any) -> RobotEvaluationProfile
         "benchmark_revision",
         "task_order_index",
         "task_stream_start",
+        "episode_timeout_s",
         "rollouts_per_task",
         "numpy_seed",
         "simulator_seed",
@@ -185,7 +186,9 @@ def _parse_robot_evaluation_profile_record(value: Any) -> RobotEvaluationProfile
         "success_metric",
     }
     _reject_unknown(raw, allowed, where)
-    _require_keys(raw, allowed - {"task_order_index", "task_stream_start"}, where)
+    _require_keys(
+        raw, allowed - {"task_order_index", "task_stream_start", "episode_timeout_s"}, where
+    )
     suites_raw = _sequence(raw["suites"], f"{where}.suites")
     suites: list[RobotSuiteProfileConfig] = []
     for index, value in enumerate(suites_raw):
@@ -219,6 +222,7 @@ def _parse_robot_evaluation_profile_record(value: Any) -> RobotEvaluationProfile
             f"{where}.task_order_index",
         ),
         task_stream_start=_raw_int(raw.get("task_stream_start", 0), f"{where}.task_stream_start"),
+        episode_timeout_s=raw.get("episode_timeout_s"),
         rollouts_per_task=_raw_int(raw["rollouts_per_task"], f"{where}.rollouts_per_task"),
         numpy_seed=(
             None

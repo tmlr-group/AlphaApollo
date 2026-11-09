@@ -14,6 +14,9 @@ settling and completes each Driver attempt before assembling the result.
 
 from __future__ import annotations
 
+import signal
+import threading
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -145,8 +148,11 @@ class EpisodeSpec:
     run_manifest_digest: str
     driver_identity: str
     task: RobotTask
+    episode_timeout_s: int | None = None
 
     def __post_init__(self) -> None:
+        if self.episode_timeout_s is not None:
+            _positive_int(self.episode_timeout_s, path="$.episode_timeout_s")
         for name in (
             "episode_id",
             "profile_id",
@@ -213,6 +219,11 @@ class EpisodeSpec:
             "run_manifest_digest": self.run_manifest_digest,
             "driver_identity": self.driver_identity,
             "task": self.task.to_dict(),
+            **(
+                {"episode_timeout_s": self.episode_timeout_s}
+                if self.episode_timeout_s is not None
+                else {}
+            ),
         }
 
 
@@ -366,7 +377,14 @@ class EpisodeResult:
             EpisodeValidity.PROTOCOL_INVALID,
             EpisodeValidity.SYSTEM_INVALID,
         }
-        if self.reset is None and not reset_failed:
+        reset_timed_out = (
+            self.failure_stage is EpisodeFailureStage.RESET
+            and self.terminal_reason == "episode_wall_time_exhausted"
+            and self.spec.episode_timeout_s is not None
+            and self.validity is EpisodeValidity.VALID
+            and self.outcome is EpisodeOutcome.FAILURE
+        )
+        if self.reset is None and not (reset_failed or reset_timed_out):
             raise ValueError(
                 "$.reset may be absent only when reset failed before returning evidence"
             )
@@ -508,12 +526,59 @@ def _public_driver_request(
     )
 
 
+class _EpisodeDeadline(BaseException):
+    """Bypass provider retry/error conversion; only the controller scores this budget."""
+
+
 def run_robot_episode(
     spec: EpisodeSpec,
     method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod,
     backend: RobotBackend,
     *,
     retry_ordinal: int = 0,
+) -> EpisodeResult:
+    if not isinstance(spec, EpisodeSpec):
+        raise TypeError("spec must be an EpisodeSpec")
+    if spec.episode_timeout_s is None:
+        return _run_robot_episode(spec, method, backend, retry_ordinal=retry_ordinal)
+    if threading.current_thread() is not threading.main_thread() or not hasattr(
+        signal, "setitimer"
+    ):
+        raise ValueError("episode_timeout_s requires a POSIX main-thread worker")
+    if signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0):
+        raise ValueError("episode_timeout_s cannot share an existing real-time alarm")
+    previous = signal.getsignal(signal.SIGALRM)
+
+    def expire(signum, frame):
+        raise _EpisodeDeadline("episode wall-clock budget exhausted")
+
+    signal.signal(signal.SIGALRM, expire)
+    started = time.monotonic()
+    try:
+        signal.setitimer(signal.ITIMER_REAL, spec.episode_timeout_s)
+        return _run_robot_episode(
+            spec, method, backend, retry_ordinal=retry_ordinal, deadline_started=started
+        )
+    except _EpisodeDeadline as exc:
+        # Native-phase expiry is handled inside the controller with a complete
+        # action ledger. An interrupt during setup or evidence construction has
+        # no complete EpisodeResult and must not manufacture a scored failure.
+        raise RobotEvidenceError(
+            "episode wall-clock budget expired outside the tracked native phases; "
+            "episode evidence is incomplete"
+        ) from exc
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def _run_robot_episode(
+    spec: EpisodeSpec,
+    method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod,
+    backend: RobotBackend,
+    *,
+    retry_ordinal: int = 0,
+    deadline_started: float | None = None,
 ) -> EpisodeResult:
     """Run one Episode, recording each Driver attempt before freezing its result."""
 
@@ -546,6 +611,8 @@ def run_robot_episode(
     failure_stage: EpisodeFailureStage | None = None
     terminal_reason: str | None = None
     error: str | None = None
+    started = time.monotonic() if deadline_started is None else deadline_started
+    deadline_evidence = None
 
     try:
         reset_context = EpisodeResetContext(
@@ -660,6 +727,15 @@ def run_robot_episode(
             assert interaction.horizon_exhausted
             failure_stage = EpisodeFailureStage.HORIZON
             terminal_reason = "policy_horizon_exhausted"
+    except _EpisodeDeadline:
+        outcome = EpisodeOutcome.FAILURE
+        failure_stage = stage
+        terminal_reason = "episode_wall_time_exhausted"
+        deadline_evidence = {
+            "limit_s": spec.episode_timeout_s,
+            "elapsed_s": time.monotonic() - started,
+            "exhausted": True,
+        }
     except (_EpisodeEvidenceError, RobotEvidenceError) as exc:
         validity = EpisodeValidity.EVIDENCE_INVALID
         failure_stage = exc.stage if isinstance(exc, _EpisodeEvidenceError) else stage
@@ -689,7 +765,10 @@ def run_robot_episode(
         driver_attempts=tuple(driver_attempts),
         episode_execution_id=episode_execution_id,
         retry_ordinal=retry_ordinal,
-        execution_evidence=journal.snapshot(),
+        execution_evidence={
+            **journal.snapshot(),
+            **({"wall_time_budget": deadline_evidence} if deadline_evidence is not None else {}),
+        },
         reset=reset,
         error=error,
     )

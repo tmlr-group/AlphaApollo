@@ -98,6 +98,32 @@ def _request(
     )
 
 
+def test_optional_episode_deadline_binds_profile_plan_and_configuration() -> None:
+    from alphaapollo.workflows.setup.robotics.config import (
+        _parse_robot_evaluation_profile_record,
+    )
+
+    default = _profile()
+    assert "episode_timeout_s" not in default.to_dict()
+    assert evaluation_profile_digest(default) == evaluation_profile_digest(
+        replace(default, episode_timeout_s=None)
+    )
+    timed = replace(default, episode_timeout_s=10800)
+    assert evaluation_profile_digest(timed) != evaluation_profile_digest(default)
+    assert _parse_robot_evaluation_profile_record(timed.to_dict()).to_dict() == timed.to_dict()
+    plan = build_episode_plan(_request((_row(0), _row(1)), profile=timed))
+    assert len(plan) == 2
+    assert all(episode.episode_timeout_s == 10800 for episode in plan)
+    assert all(episode.to_dict()["episode_timeout_s"] == 10800 for episode in plan)
+    assert all(episode.profile_digest == evaluation_profile_digest(timed) for episode in plan)
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "10800", float("nan"), float("inf")])
+def test_episode_deadline_requires_positive_integer_seconds(value) -> None:
+    with pytest.raises(ProfileError, match="episode_timeout_s"):
+        _profile(episode_timeout_s=value)
+
+
 @pytest.mark.parametrize("requested_scope", ["diagnostic", "formal"])
 def test_subset_profile_ignores_other_prepared_suites(requested_scope: str) -> None:
     selected = (_row(0), _row(1))
