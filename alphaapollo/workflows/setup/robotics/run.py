@@ -462,12 +462,16 @@ def _run_robotics_evaluation_replica(
     with compose_robotics_evaluation_resources(
         normalized, root=root, **resource_options
     ) as resources:
+        resolved_profile = asdict(profile)
+        if profile.episode_timeout_s is None:
+            # A new optional limit must not add a null key to existing manifests.
+            resolved_profile.pop("episode_timeout_s")
         manifest = RoboticsRunManifest(
             requested_scope=normalized.execution.scope or "diagnostic",
             profile={
                 "profile_id": profile.profile_id,
                 "profile_digest": evaluation_profile_digest(profile),
-                "resolved": asdict(profile),
+                "resolved": resolved_profile,
             },
             dataset=dataset_identity,
             evaluator={"identity": evaluator_identity},

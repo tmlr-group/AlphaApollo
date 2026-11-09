@@ -672,6 +672,7 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                         prediction_horizon=profile.prediction_horizon,
                         replan_steps=profile.replan_steps,
                         policy_horizon=sample.policy_horizon,
+                        episode_timeout_s=profile.episode_timeout_s,
                         requested_scope=request.requested_scope,
                         formal_scope=(
                             suite_profile.formal_score

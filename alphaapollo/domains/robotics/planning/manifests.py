@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -653,6 +654,10 @@ def validate_episode_evidence(
             return EpisodeEvidenceRejection("invalid_field", f"$.episode.{key}")
     if episode.get("requested_scope") not in {"diagnostic", "formal"}:
         return EpisodeEvidenceRejection("invalid_field", "$.episode.requested_scope")
+    if episode.get("episode_timeout_s") is not None and not _is_positive_int(
+        episode["episode_timeout_s"]
+    ):
+        return EpisodeEvidenceRejection("invalid_field", "$.episode.episode_timeout_s")
     if not _is_sha256(episode.get("run_manifest_digest")):
         return EpisodeEvidenceRejection("invalid_field", "$.episode.run_manifest_digest")
     if type(episode.get("formal_scope")) is not bool or (
@@ -720,11 +725,17 @@ def validate_episode_evidence(
         actions=actions,
     ):
         return EpisodeEvidenceRejection("inconsistent_observations", "$.driver_attempts")
+    execution = evidence.get("execution")
+    boundaries = execution.get("boundaries") if isinstance(execution, Mapping) else None
+    wall_time_budget = (
+        boundaries.get("wall_time_budget") if isinstance(boundaries, Mapping) else None
+    )
     if not _driver_stop_semantics_match(
         driver_attempts,
         result,
         episode=episode,
         actions=actions,
+        wall_time_budget=wall_time_budget,
     ):
         return EpisodeEvidenceRejection("inconsistent_stop", "$.result.terminal_reason")
     driver_calls, prompt_tokens, completion_tokens = driver_metrics
@@ -1137,6 +1148,7 @@ def _driver_stop_semantics_match(
     *,
     episode: Mapping[str, Any],
     actions: list[object],
+    wall_time_budget: object = None,
 ) -> bool:
     terminal_reason = result.get("terminal_reason")
     stop_attempts: list[tuple[int, Mapping[str, Any], str]] = []
@@ -1161,6 +1173,26 @@ def _driver_stop_semantics_match(
         stop_attempts.append((attempt_index, attempt, stop_reason))
     if any(index != len(attempts) - 1 for index, _attempt, _reason in stop_attempts):
         return False
+
+    if terminal_reason == "episode_wall_time_exhausted":
+        limit = episode.get("episode_timeout_s")
+        if not isinstance(wall_time_budget, Mapping):
+            return False
+        elapsed = wall_time_budget.get("elapsed_s")
+        return (
+            type(limit) is int
+            and limit > 0
+            and type(wall_time_budget.get("limit_s")) is int
+            and wall_time_budget["limit_s"] == limit
+            and wall_time_budget.get("exhausted") is True
+            and type(elapsed) in (int, float)
+            and math.isfinite(elapsed)
+            and elapsed >= limit
+            and result.get("validity") == "VALID"
+            and result.get("outcome") == "FAILURE"
+            and result.get("failure_stage") in {"reset", "settling", "driver", "policy", "horizon"}
+            and result.get("error") is None
+        )
 
     if result.get("failure_stage") == "finalization":
         # A resource owner can invalidate an otherwise completed controller

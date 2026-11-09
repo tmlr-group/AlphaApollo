@@ -35,6 +35,7 @@ PROFILE_OWNED_OPTION_KEYS = frozenset(
         "camera_width",
         "initial_state_selection",
         "task_stream_start",
+        "episode_timeout_s",
         "invalid_episode_retries",
         "max_episode_steps",
         "numpy_seed",
@@ -134,10 +135,13 @@ class RobotEvaluationProfile:
     success_metric: str
     task_order_index: int = 0
     task_stream_start: int = 0
+    episode_timeout_s: int | None = None
 
     def __post_init__(self) -> None:
         _require_identifier(self.profile_id, "evaluation_profile.profile_id")
         _require_non_negative_int(self.task_stream_start, "evaluation_profile.task_stream_start")
+        if self.episode_timeout_s is not None:
+            _require_positive_int(self.episode_timeout_s, "evaluation_profile.episode_timeout_s")
         _require_non_empty_string(
             self.authority_revision,
             "evaluation_profile.authority_revision",
@@ -328,6 +332,8 @@ class RobotEvaluationProfile:
         # Preserve the identity of the existing zero-based protocol.
         if self.task_stream_start:
             value["task_stream_start"] = self.task_stream_start
+        if self.episode_timeout_s is not None:
+            value["episode_timeout_s"] = self.episode_timeout_s
         return value
 
 
