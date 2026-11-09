@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+from alphacore.environments.robotics.protocol import EEF_POSE_NAMED_ARMS_ACTION
 from alphacore.environments.robotics.schemas import (
     RobotActionCapabilities,
     RobotActionComponent,
@@ -32,6 +33,8 @@ from alphacore.environments.robotics.schemas import (
 )
 
 from alphaapollo.domains.robotics.runtime import (
+    PublicRobotArmState,
+    PublicRobotObservation,
     PublicRobotProprioception,
     PublicRobotTransition,
     RobotAction,
@@ -220,6 +223,48 @@ ROTATE_WRIST_SPEC = ToolSpec(
 
 _PRIMITIVE_CATALOG = ToolCatalog((SET_GRIPPER_SPEC, RETREAT_SPEC, MOVE_TO_SPEC, ROTATE_WRIST_SPEC))
 
+_NAMED_ARM_REQUIREMENTS = RobotActionRequirements(
+    source="robotics named-arm manipulation primitives",
+    semantic_actions=frozenset({EEF_POSE_NAMED_ARMS_ACTION}),
+)
+
+
+def primitive_spec(spec: ToolSpec, arm_names: tuple[str, ...]) -> ToolSpec:
+    """Specialize the four primitives for measured environment-origin arm poses."""
+    if not arm_names or len(set(arm_names)) != len(arm_names):
+        raise ValueError("arm_names must be nonempty and unique")
+    if spec.tool_id not in {item.tool_id for item in _PRIMITIVE_CATALOG.list_specs()}:
+        raise ValueError(f"not a manipulation primitive: {spec.tool_id}")
+    return ToolSpec(
+        tool_id=spec.tool_id,
+        description=(
+            spec.description.replace("world-frame", "environment-origin-frame")
+            .replace("world +z", "environment-origin +z")
+            .replace("world z-axis", "environment-origin z-axis")
+            + " Select arm explicitly. Hold every other arm at its measured pose. "
+            "Unknown gripper commands require explicit boolean overrides; measured "
+            "opening fractions are not command intent."
+        ),
+        parameters=object_schema(
+            {
+                **spec.parameters["properties"],
+                "arm": {"type": "string", "enum": list(arm_names)},
+                "other_grippers_closed": object_schema(
+                    {name: {"type": "boolean"} for name in arm_names}
+                )
+                | {
+                    "description": (
+                        "Commands for non-selected arms whose last boolean command is "
+                        "unknown. Keys must exclude the selected arm. Omit known commands "
+                        "to preserve them. True closes, false opens."
+                    )
+                },
+            },
+            required=(*spec.parameters.get("required", ()), "arm"),
+        ),
+        source=spec.source,
+    )
+
 
 class PrimitiveFault(RuntimeError):
     """A primitive could not run against this backend's observation contract."""
@@ -263,6 +308,8 @@ class PrimitiveTools:
     _episode_steps_before: int | None = field(default=None, init=False, repr=False)
     _action_in_flight: bool = field(default=False, init=False, repr=False)
     _semantic_pose: bool = field(default=False, init=False, repr=False)
+    _named_arm: str | None = field(default=None, init=False, repr=False)
+    _other_targets: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not is_robot_episode(self.episode):
@@ -274,7 +321,58 @@ class PrimitiveTools:
     ) -> RobotActionRequirements:
         if capabilities is not None and EEF_POSE_WORLD_ACTION in capabilities.semantic_actions:
             return CONTROL_ARM_ACTION_REQUIREMENTS
+        if capabilities is not None and EEF_POSE_NAMED_ARMS_ACTION in capabilities.semantic_actions:
+            return _NAMED_ARM_REQUIREMENTS
         return PRIMITIVE_ACTION_REQUIREMENTS
+
+    def _last_grip(self) -> bool | None:
+        if self._named_arm is None:
+            return last_gripper_command(self.episode)
+        read = getattr(self.episode, "gripper_commands", None)
+        commands = read() if callable(read) else {}
+        value = commands.get(self._named_arm) if isinstance(commands, Mapping) else None
+        return value if type(value) is bool else None
+
+    def _grip_change_required(self, request: ToolRequest) -> bool:
+        explicit = request.arguments.get("hold_gripper_closed")
+        if explicit is not None and self._last_grip() is not explicit:
+            return True
+        if self._named_arm is not None:
+            read = getattr(self.episode, "gripper_commands", None)
+            known = read() if callable(read) else {}
+            known = known if isinstance(known, Mapping) else {}
+            return any(
+                known.get(name) is not target["gripper_closed"]
+                for name, target in self._other_targets.items()
+            )
+        return False
+
+    def _prepare_named_arms(
+        self, request: ToolRequest, observation: PublicRobotObservation
+    ) -> None:
+        self._named_arm = request.arguments["arm"]
+        read = getattr(self.episode, "gripper_commands", None)
+        known = read() if callable(read) else {}
+        known = known if isinstance(known, Mapping) else {}
+        overrides = request.arguments.get("other_grippers_closed", {})
+        other_names = set(observation.arms) - {self._named_arm}
+        if set(overrides) - other_names:
+            raise ToolArgumentError("other_grippers_closed must name only non-selected arms")
+        for name, state in observation.arms.items():
+            if state.end_effector_frame != "environment_origin":
+                raise PrimitiveFault("named-arm primitives require environment_origin poses")
+            if name == self._named_arm:
+                continue
+            grip = overrides.get(name, known.get(name))
+            if type(grip) is not bool:
+                raise ToolArgumentError(
+                    f"gripper command for {name!r} is unknown; specify other_grippers_closed"
+                )
+            self._other_targets[name] = {
+                "position": list(state.end_effector_position_m),
+                "quaternion_xyzw": list(state.end_effector_quaternion_xyzw),
+                "gripper_closed": grip,
+            }
 
     def _grip(self, request: ToolRequest) -> float:
         if "hold_gripper_closed" in request.arguments:
@@ -282,7 +380,7 @@ class PrimitiveTools:
             if type(closed) is not bool:
                 raise PrimitiveFault("hold_gripper_closed must be a boolean")
         else:
-            closed = last_gripper_command(self.episode)
+            closed = self._last_grip()
             if type(closed) is not bool:
                 raise PrimitiveFault(
                     "gripper command is unknown; specify hold_gripper_closed or call set_gripper"
@@ -290,8 +388,13 @@ class PrimitiveTools:
         return 1.0 if closed else -1.0
 
     # -- shared plumbing ------------------------------------------------------
-    def _proprio(self) -> PublicRobotProprioception:
+    def _proprio(self) -> PublicRobotProprioception | PublicRobotArmState:
         observation = self.episode.observe()
+        if self._named_arm is not None:
+            source = observation.arms.get(self._named_arm)
+            if source is None or source.end_effector_frame != "environment_origin":
+                raise PrimitiveFault("selected arm lost its environment_origin pose")
+            return source
         if observation.arms:
             raise PrimitiveFault(
                 "primitives require a single arm; use control_arm with named targets"
@@ -345,6 +448,17 @@ class PrimitiveTools:
                 },
                 provenance=action.provenance,
             )
+            if self._named_arm is not None:
+                action = RobotAction(
+                    kind="eef_pose",
+                    arguments={
+                        "targets": {
+                            **self._other_targets,
+                            self._named_arm: action.to_dict()["arguments"],
+                        }
+                    },
+                    provenance={**action.provenance, "arm": self._named_arm},
+                )
         # Keep this flag set when execute() raises: the action may already have
         # reached the robot even though no transition came back to us.  The
         # outer failure envelope must report progress as uncertain rather than
@@ -495,12 +609,7 @@ class PrimitiveTools:
             orientation_error = float(np.linalg.norm(rotation))
             if position_error <= tolerance_m and orientation_error <= tolerance_rad:
                 # A pose-only no-op must still send a new explicit gripper command.
-                explicit_grip = request.arguments.get("hold_gripper_closed")
-                if (
-                    used
-                    or explicit_grip is None
-                    or last_gripper_command(self.episode) is explicit_grip
-                ):
+                if used or not self._grip_change_required(request):
                     stop_reason = "target_reached"
                     break
             if _expired(deadline):
@@ -604,17 +713,33 @@ class PrimitiveTools:
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         self._episode_steps_before = None
         self._action_in_flight = False
+        self._named_arm = None
+        self._other_targets = {}
         try:
             initial_status = self.episode.status()
             self._episode_steps_before = initial_status.episode_steps_used
-            validated = _PRIMITIVE_CATALOG.resolve(request)
+            capabilities = read_robot_action_capabilities(self.episode)
+            named_capable = (
+                capabilities is not None
+                and EEF_POSE_NAMED_ARMS_ACTION in capabilities.semantic_actions
+            )
+            observation = self.episode.observe() if named_capable else None
+            catalog = _PRIMITIVE_CATALOG
+            if observation is not None and observation.arms:
+                catalog = ToolCatalog(
+                    primitive_spec(spec, tuple(observation.arms))
+                    for spec in _PRIMITIVE_CATALOG.list_specs()
+                )
+            validated = catalog.resolve(request)
             if isinstance(validated, ToolError):
                 raise ToolArgumentError(validated.message)
             if initial_status.done:
                 raise PrimitiveFault("the episode is already terminal")
+            if observation is not None and observation.arms:
+                self._prepare_named_arms(request, observation)
             self._semantic_pose = (
-                self.action_requirements(read_robot_action_capabilities(self.episode))
-                is CONTROL_ARM_ACTION_REQUIREMENTS
+                self._named_arm is not None
+                or self.action_requirements(capabilities) is CONTROL_ARM_ACTION_REQUIREMENTS
             )
             # One deadline spans the whole primitive, servo loop included. It is
             # only ever checked between actions: an action already sent to the
@@ -687,4 +812,5 @@ __all__ = [
     "RETREAT_SPEC",
     "ROTATE_WRIST_SPEC",
     "SET_GRIPPER_SPEC",
+    "primitive_spec",
 ]

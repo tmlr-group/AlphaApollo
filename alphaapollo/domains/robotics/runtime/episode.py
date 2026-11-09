@@ -337,6 +337,26 @@ class BackendRobotEpisode:
         self._require_active("read gripper command")
         return None if self._last_action is None else self._commanded_gripper(self._last_action)
 
+    def gripper_commands(self) -> dict[str, bool]:
+        """Last validated named-arm commands; any other action invalidates them.
+
+        Continuous opening fractions and measured finger widths do not establish
+        boolean command intent. Return a fresh mapping rather than mutable action data.
+        """
+        self._require_active("read named gripper commands")
+        action = self._last_action
+        if action is None or action.kind != "eef_pose":
+            return {}
+        targets = action.arguments.get("targets")
+        if not isinstance(targets, Mapping) or not targets:
+            return {}
+        if any(
+            not isinstance(target, Mapping) or type(target.get("gripper_closed")) is not bool
+            for target in targets.values()
+        ):
+            return {}
+        return {name: target["gripper_closed"] for name, target in targets.items()}
+
     def _commanded_gripper(self, action: RobotAction) -> bool | None:
         if action.kind in {"eef_pose", "body_command"}:
             value = action.arguments.get("gripper_closed")

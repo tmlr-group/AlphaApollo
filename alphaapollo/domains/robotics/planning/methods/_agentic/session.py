@@ -272,9 +272,14 @@ class AgentEpisodeSession:
         )
         if self._arm_names:
             from alphaapollo.domains.robotics.tools.control_arm import control_arm_spec
+            from alphaapollo.domains.robotics.tools.primitives import primitive_spec
 
             published = tuple(
-                control_arm_spec(self._arm_names) if spec.tool_id == "control_arm" else spec
+                control_arm_spec(self._arm_names)
+                if spec.tool_id == "control_arm"
+                else primitive_spec(spec, self._arm_names)
+                if spec.tool_id in {"set_gripper", "retreat", "move_to", "rotate_wrist"}
+                else spec
                 for spec in published
             )
         return tuple(

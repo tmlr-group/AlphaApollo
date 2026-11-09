@@ -135,6 +135,10 @@ def validate_config(config):
             "view_env_state",
             "inspect_image",
             "review_history",
+            "set_gripper",
+            "retreat",
+            "move_to",
+            "rotate_wrist",
         }
         if unsupported:
             raise ConfigError(

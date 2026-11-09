@@ -744,7 +744,10 @@ def test_slow_worker_startup_preserves_the_rpc_budget(prepared, peers, monkeypat
     assert connections[0]["timeout_s"] == 300
 
 
-def test_agent_composition_reuses_resolved_runtime_and_publishes_both_arms(prepared, monkeypatch):
+@pytest.mark.parametrize("primitives", [(), ("set_gripper", "retreat", "move_to", "rotate_wrist")])
+def test_agent_composition_reuses_resolved_runtime_and_publishes_both_arms(
+    prepared, monkeypatch, primitives
+):
     import alphaapollo.workflows.setup.runtime as runtime_resources
     from alphaapollo.workflows.setup.robotics import methods
     from alphaapollo.workflows.setup.robotics.resources import compose_robotics_evaluation_resources
@@ -760,7 +763,7 @@ def test_agent_composition_reuses_resolved_runtime_and_publishes_both_arms(prepa
             "options": {
                 "backend": {"type": "fake", "options": {}},
                 "model": "fixture-model",
-                "tools": ["control_arm", "vla_act", "finish"],
+                "tools": ["control_arm", "vla_act", "finish", *primitives],
             },
         }
     }
@@ -790,6 +793,18 @@ def test_agent_composition_reuses_resolved_runtime_and_publishes_both_arms(prepa
         targets = control["parameters"]["properties"]["targets"]
         assert set(targets["properties"]) == {"left", "right"}
         assert set(targets["required"]) == {"left", "right"}
+        for tool_id in primitives:
+            parameters = next(
+                tool["function"]["parameters"]
+                for tool in tools
+                if tool["function"]["name"] == tool_id
+            )
+            assert "arm" in parameters["required"]
+            assert parameters["properties"]["arm"]["enum"] == ["left", "right"]
+            assert set(parameters["properties"]["other_grippers_closed"]["properties"]) == {
+                "left",
+                "right",
+            }
 
 
 def test_operator_hybrid_recipe_uses_independent_config_and_shared_episode(prepared, monkeypatch):
