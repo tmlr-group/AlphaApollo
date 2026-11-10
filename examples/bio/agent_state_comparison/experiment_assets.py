@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import warnings
 from pathlib import Path
 
 from experiment_config import (
@@ -16,7 +18,7 @@ from experiment_config import (
 )
 
 
-def load_assets(recipe, runtime_path, *, check_database=True):
+def load_assets(recipe, runtime_path, *, check_database=True, locked_prechecks=None):
     import anndata as ad
     import numpy as np
     from alphadiana.data_preprocess.bio.perturbhd.contracts import (
@@ -124,16 +126,13 @@ def load_assets(recipe, runtime_path, *, check_database=True):
                 "train_examples",
                 "train_prediction",
                 "analysis",
+                "precheck_spec",
+                "precheck_decision",
             },
             f"invalid unit assets for {cell}",
         )
         model = models[spec["model_id"]]
         eligibility = assess_state_eligibility(model, task)
-        # Fail on overlap, missing candidates, unreviewed projection or unresolved provenance.
-        require(
-            eligibility.status == "eligible",
-            f"{ident}: STATE {eligibility.status}: {eligibility.reason}",
-        )
         unit_root = path("freeze_root") / "units" / ident
         evaluator_path = unit_root / "private" / "evaluator-image" / "evaluator_binding.json"
         # Inspect availability without claiming TEST or starting any paid work.
@@ -163,6 +162,7 @@ def load_assets(recipe, runtime_path, *, check_database=True):
             all({r["pert"] for r in group} == set(candidates) for group in rows.values()),
             "this runner requires the same complete candidate axis for all 50 Hallmarks",
         )
+        coverage = state_candidate_coverage(eligibility, candidates)
         file_base = path("unit_assets").parent
         files = {
             name: bound_file(spec[name], file_base)
@@ -192,6 +192,30 @@ def load_assets(recipe, runtime_path, *, check_database=True):
         require(
             readout["feature_ids"] == genes and set(readout["mappings"]) == set(rows),
             "readout must cover the reviewed expression axis and every Hallmark",
+        )
+        expected = dict(
+            task_id=ident,
+            task_package_digest=task.package.digest,
+            split_digest=split.digest,
+            model_spec_digest=model.model_spec.digest,
+            checkpoint_sha256="sha256:" + model.binding.checkpoint_sha256,
+            readout_sha256="sha256:" + sha(files["readout"]),
+            feature_ids=tuple(genes),
+            cell_context=cell.lower(),
+            control_label="non-targeting",
+            control_sha256="sha256:" + sha(files["basal"]),
+            predicted_cells_per_candidate=recipe.state.scout_cells_per_candidate,
+            control_cells=recipe.state.controls_per_call,
+        )
+        decision_bytes, precheck_record = load_readout_precheck(
+            spec_binding=spec["precheck_spec"],
+            decision_binding=spec["precheck_decision"],
+            base=file_base,
+            expected=expected,
+            train_ids=train_ids,
+            fit_ids=readout["train_candidate_ids"],
+            target_ids=rows,
+            locked_path=locked_prechecks[ident] if locked_prechecks is not None else None,
         )
         for hallmark, mapping in readout["mappings"].items():
             coefficients = np.asarray(mapping["coefficients"], dtype=float)
@@ -269,6 +293,8 @@ def load_assets(recipe, runtime_path, *, check_database=True):
                 "task": task,
                 "rows": rows,
                 "candidates": candidates,
+                "state_candidates": coverage["supported_candidate_ids"],
+                "state_coverage": coverage,
                 "files": files,
                 "model": model,
                 "readout": readout,
@@ -277,6 +303,8 @@ def load_assets(recipe, runtime_path, *, check_database=True):
                 "public_train": public_train,
                 "gpu": str(spec["gpu"]),
                 "evaluator": evaluator_path,
+                "precheck_decision_bytes": decision_bytes,
+                "readout_precheck": precheck_record,
             }
         )
         records.append(
@@ -287,11 +315,14 @@ def load_assets(recipe, runtime_path, *, check_database=True):
                 "hallmarks": 50,
                 "episodes": 100,
                 "state_eligibility": eligibility.model_dump(mode="json"),
+                "state_coverage": coverage,
                 "files": {k: sha(v) for k, v in files.items()},
                 "binding": model.binding.model_dump(mode="json"),
+                "readout_precheck": precheck_record,
             }
         )
     receipt = {
+        "schema_version": 2,
         "status": "preflight_passed",
         "recipe": recipe.model_dump(),
         "units": records,
@@ -303,5 +334,104 @@ def load_assets(recipe, runtime_path, *, check_database=True):
         "episodes": recipe.episodes,
         "evaluator_ledger_root": str(path("evaluator_ledger_root")),
         "test_evaluated": False,
+        "state_coverage_policy": "allow-partial-with-warning-v1",
+        "warnings": [
+            r["state_coverage"]["warning"] for r in records if r["state_coverage"]["warning"]
+        ],
     }
     return runtime, results, db_config, receipt
+
+
+def state_candidate_coverage(eligibility, candidates):
+    """Allow a partial STATE vocabulary while retaining every other eligibility check."""
+    required = eligibility.coverage.required_perturbations
+    missing = set(eligibility.coverage.missing_perturbations)
+    require(
+        set(required) == set(candidates) and missing <= set(candidates),
+        "STATE coverage assessment does not match the frozen candidate index",
+    )
+    supported = [gene for gene in candidates if gene not in missing]
+    unsupported = [gene for gene in candidates if gene in missing]
+    require(supported, "STATE supports none of this task's candidates")
+    for name in ("context", "input_contract", "axes", "licenses"):
+        check = getattr(eligibility, name)
+        require(check.status == "passed", f"STATE {name}: {check.reason}")
+    split = eligibility.split_overlap
+    require(
+        not split.train_overlap and not split.validation_overlap,
+        "frozen task perturbations overlap STATE training or validation membership",
+    )
+    require(
+        set(split.unclassified) <= missing and set(supported) <= set(split.test_members),
+        "STATE-supported candidates have unresolved split membership",
+    )
+    message = None
+    if unsupported:
+        message = (
+            f"{eligibility.unit_id}: STATE partial coverage: "
+            f"{len(supported)}/{len(candidates)} candidates supported; "
+            f"{len(unsupported)} unsupported candidates remain in final output and grading. "
+            "STATE inference is limited to supported candidates."
+        )
+        warnings.warn(message, RuntimeWarning, stacklevel=2)
+    return {
+        "status": "partial" if unsupported else "complete",
+        "supported_candidate_ids": supported,
+        "unsupported_candidate_ids": unsupported,
+        "supported_count": len(supported),
+        "unsupported_count": len(unsupported),
+        "warning": message,
+    }
+
+
+def load_readout_precheck(
+    *,
+    spec_binding,
+    decision_binding,
+    base,
+    expected,
+    train_ids,
+    fit_ids,
+    target_ids,
+    locked_path=None,
+):
+    """Consume Diana's saved decision using resolved task/method identities only."""
+    try:
+        from alphadiana.data_preprocess.bio.state_readout_precheck import (
+            StateReadoutBinding,
+            StateReadoutPrecheckSpec,
+            load_precheck_decision,
+        )
+    except ImportError as exc:
+        raise ValueError(
+            "install the compatible Diana provider exposing StateReadoutPrecheckDecision v1"
+        ) from exc
+    spec_path = bound_file(spec_binding, base)
+    spec = StateReadoutPrecheckSpec.model_validate_json(spec_path.read_bytes())
+    require(
+        set(spec.train_ids) == set(train_ids)
+        and spec.fit_ids == tuple(fit_ids)
+        and set(spec.target_ids) == set(target_ids),
+        "precheck official TRAIN, frozen fit membership or target axis mismatch",
+    )
+    path = locked_path if locked_path is not None else bound_file(decision_binding, base)
+    decision = load_precheck_decision(
+        path,
+        expected_sha256="sha256:" + decision_binding["sha256"],
+        expected_spec=spec,
+        expected_binding=StateReadoutBinding(**expected),
+        evidence_base=spec_path.parent,
+    )
+    record = {
+        "path": f"readout-prechecks/{decision.spec.binding.task_id}.json",
+        "sha256": sha(path),
+        "decision_digest": decision.digest,
+        "spec_digest": decision.spec_digest,
+        "spec_sha256": sha(spec_path),
+    }
+    payload = path.read_bytes()
+    require(
+        hashlib.sha256(payload).hexdigest() == decision_binding["sha256"],
+        "consumed precheck bytes changed",
+    )
+    return payload, record

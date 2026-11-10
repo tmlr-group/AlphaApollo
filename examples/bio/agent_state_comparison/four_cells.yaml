@@ -1,7 +1,7 @@
 # 完整推理实验：给定细胞系和 Hallmark，对完整 TEST 扰动候选排序。
 # YAML 由本目录 run_experiment.py 读取；不要传给旧 allocation CLI。
 # 所有运行资产的路径与摘要放在独立 runtime.yaml，不把机器路径写入实验定义。
-schema_version: 2
+schema_version: 3
 experiment_id: pr601-four-cells-official-split1
 dataset:
   cells: [K562, RPE1, HepG2, Jurkat]
@@ -43,15 +43,15 @@ state:
   train: false              # 只加载已审核的 checkpoint；不训练 STATE。
   basal_cells: 64           # 同细胞系的真实 non-targeting controls。
   controls_per_call: 64     # 每次预测保留配对对照，验证来源和表达轴。
-  scout_cells_per_candidate: 8 # coordinator 对全部 N 候选的初始 scout。
+  scout_cells_per_candidate: 64 # coordinator 对 STATE 支持的 S 个候选做初始 scout。
   append_rounds: 10         # 最多十次 Agent 发起的追加反馈。
-  append_candidates: 5     # 每次最多五个扰动，每个生成八个细胞。
-  append_cells_per_candidate: 8
+  append_candidates: 5     # 每次最多五个扰动，每个生成六十四个细胞。
+  append_cells_per_candidate: 64
   readout: frozen_existing_head # 冻结 TRAIN-only readout 转成目标 Hallmark 效果。
   refit: false             # 不拟合 readout；不拿全基因平均变化代替 Hallmark 分数。
   cache: disabled          # 此版本真实调用 GPU；不实现或承诺缓存加速。
   # scout 不计入 Agent 50 次工具，但计入 STATE ledger。
-  # 最多 11 次 STATE、8*N+400 个目标细胞；追加十次占用 50 次工具中的十次。
+  # 最多 11 次 STATE、64*S+3200 个目标细胞；追加十次占用 50 次工具中的十次。
 database:
   mode: replay             # 在准备阶段获取公共证据；episode 内不访问数据库网络。
   sources: [pubmed, opentargets, string, uniprot, reactome, go, hpa]

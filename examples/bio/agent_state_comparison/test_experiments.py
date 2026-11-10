@@ -25,6 +25,21 @@ from run_experiment import (
 ROOT = Path(__file__).parent
 
 
+def admitted_unit(unit):
+    """Constructed admission stand-in for tests that replace the entire asset loader."""
+    import hashlib
+
+    payload = b'{"constructed": "already-admitted-by-mocked-asset-loader"}'
+    unit.update(
+        precheck_decision_bytes=payload,
+        readout_precheck={
+            "path": f"readout-prechecks/{unit['unit_id']}.json",
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        },
+    )
+    return unit
+
+
 class ExperimentContracts(unittest.TestCase):
     def setUp(self):
         self.recipe = load_recipe(ROOT / "k562.yaml")
@@ -48,6 +63,69 @@ class ExperimentContracts(unittest.TestCase):
     def test_full_recipe_sizes(self):
         self.assertEqual(self.recipe.episodes, 100)
         self.assertEqual(load_recipe(ROOT / "four_cells.yaml").episodes, 400)
+
+    def test_executor_uses_only_supported_state_candidates_in_budget_and_tsv(self):
+        from run_experiment import make_executor
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            prediction = root / "training.h5ad"
+            prediction.write_bytes(b"constructed-training-artifact-not-evaluated")
+            unit = {
+                "candidates": ["A", "B", "C"],
+                "state_candidates": ["A", "C"],
+                "public_train": ["TRAIN"],
+                "gpu": "0",
+                "files": {"train_prediction": prediction, "basal": root / "basal.h5ad"},
+                "readout": {"mappings": {"H": {"constructed": True}}},
+                "model": SimpleNamespace(
+                    binding=SimpleNamespace(checkpoint_sha256="a" * 64, model_dump=lambda **kw: {})
+                ),
+                "task": SimpleNamespace(package=SimpleNamespace(upstream_revision="constructed")),
+                "analysis": SimpleNamespace(
+                    image="constructed",
+                    candidate_column="gene",
+                    cell_context_column="cell_line",
+                    control_label="control",
+                    max_result_bytes=1024,
+                    pathway_profile={
+                        "revision": "constructed",
+                        "gene_sets": {"P": ["G1"]},
+                        "universe_gene_ids": ["G1", "G2"],
+                        "genes_per_direction": 1,
+                        "min_overlap": 1,
+                    },
+                ),
+            }
+            with (
+                patch("alphaapollo.domains.bio.tools.create_analysis_sandbox_suite"),
+                patch("alphaapollo.domains.bio.tools.create_response_matrix_sandbox"),
+                patch("alphaapollo.domains.bio.tools.database_retrieval.DatabaseRetriever"),
+                patch(
+                    "alphaapollo.domains.bio.tools.scientific.BioScientificToolExecutor"
+                ) as factory,
+                patch("examples.bio.adaptive_vc.AdaptiveVCPredictor") as predictor,
+            ):
+                _, ledger, _, _ = make_executor(
+                    self.recipe,
+                    unit,
+                    "H",
+                    "agent_state",
+                    ["constructed"],
+                    root,
+                    threading.Lock(),
+                    None,
+                )
+            snapshot = ledger.snapshot()
+            self.assertEqual(snapshot["budget"]["remaining_candidate_cells"], 2 * 64 + 10 * 5 * 64)
+            with self.assertRaisesRegex(ValueError, "unique frozen candidates"):
+                ledger.reserve("unsupported", ["B"])
+            self.assertEqual(
+                (root / "candidates.tsv").read_text().splitlines(),
+                ["perturbation\tnum_cells", "A\t64", "C\t64"],
+            )
+            self.assertEqual(factory.call_args.kwargs["ranking_candidate_ids"], ["A", "C"])
+            self.assertEqual(predictor.call_args.kwargs["candidate_tsv"], root / "candidates.tsv")
 
     def test_api_base_preserves_provider_prefix_and_normalizes_trailing_slash(self):
         for base, endpoint in (
@@ -191,7 +269,9 @@ class ExperimentContracts(unittest.TestCase):
             DatabaseRetrievalConfig,
         )
 
-        fixture_path = ROOT.parents[2] / "tests/contracts/diana_compatibility/bio/perturbhd/test_runtime.py"
+        fixture_path = (
+            ROOT.parents[2] / "tests/contracts/diana_compatibility/bio/perturbhd/test_runtime.py"
+        )
         spec = importlib.util.spec_from_file_location("paired_native_task_fixture", fixture_path)
         native = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(native)
@@ -241,6 +321,8 @@ class ExperimentContracts(unittest.TestCase):
                         "train_examples",
                         "train_prediction",
                         "analysis",
+                        "precheck_spec",
+                        "precheck_decision",
                     )
                 },
             }
@@ -300,7 +382,10 @@ class ExperimentContracts(unittest.TestCase):
                         main()
                     api.assert_not_called()
                     executor.assert_not_called()
-                    self.assertFalse((base / stage).exists())
+                    self.assertEqual(
+                        json.loads((base / stage / "admission.json").read_text())["status"],
+                        "rejected",
+                    )
                     self.assertEqual(claim.read_bytes(), original_claim)
                     self.assertEqual(len(list((base / "ledger").glob("*.consumed.json"))), 1)
 
@@ -917,8 +1002,15 @@ class ExperimentContracts(unittest.TestCase):
             root = Path(temp) / "run"
             root.mkdir()
             current = {"evaluator_ledger_root": str(Path(temp) / "ledger")}
+            admitted_unit(unit)
+            snapshot = root / unit["readout_precheck"]["path"]
+            snapshot.parent.mkdir()
+            snapshot.write_bytes(unit["precheck_decision_bytes"])
             original = {
                 **current,
+                "units": [
+                    {"unit_id": unit["unit_id"], "readout_precheck": unit["readout_precheck"]}
+                ],
                 "runner_sha256": sha(ROOT / "run_experiment.py"),
                 "agent_interface_sha256": digest(
                     {m: agent_interface(self.recipe, m) for m in self.recipe.methods}
@@ -944,7 +1036,8 @@ class ExperimentContracts(unittest.TestCase):
                                 {
                                     "status": "completed",
                                     "candidate_ids": ["A", "B"],
-                                    "candidate_cells": 16,
+                                    "cells_per_candidate": 64,
+                                    "candidate_cells": 128,
                                 }
                             ]
                         }
@@ -971,9 +1064,11 @@ class ExperimentContracts(unittest.TestCase):
             save(
                 root / "predictions.lock.json",
                 {
+                    "schema_version": 2,
                     "status": "complete",
                     "episodes": entries,
                     "preflight_sha256": sha(root / "preflight.json"),
+                    "readout_prechecks": {unit["unit_id"]: unit["readout_precheck"]},
                 },
             )
             argv = [
@@ -1000,6 +1095,24 @@ class ExperimentContracts(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "cover all candidates"):
                     grade_main()
                 evaluator.assert_not_called()
+                # A receipt from the historical eight-cell sampler cannot be
+                # relabeled with a new decision, even if it is under the cap.
+                entry = entries[1]
+                folder = root / "episodes" / entry["directory"]
+                receipt = json.loads((folder / "receipt.json").read_text())
+                receipt["state_ledger"]["calls"][0].update(
+                    cells_per_candidate=8,
+                    candidate_cells=16,
+                )
+                save(folder / "receipt.json", receipt)
+                entry["receipt_sha256"] = sha(folder / "receipt.json")
+                lock = json.loads((root / "predictions.lock.json").read_text())
+                lock["episodes"] = entries
+                save(root / "predictions.lock.json", lock)
+                argv[-1] = str(Path(temp) / "grade-wrong-sampling")
+                with self.assertRaisesRegex(ValueError, "sampling differs"):
+                    grade_main()
+                evaluator.assert_not_called()
 
     def test_changed_agent_interface_blocks_grading(self):
         import sys
@@ -1013,6 +1126,7 @@ class ExperimentContracts(unittest.TestCase):
             save(
                 root / "predictions.lock.json",
                 {
+                    "schema_version": 2,
                     "status": "complete",
                     "episodes": [None] * self.recipe.episodes,
                     "preflight_sha256": sha(root / "preflight.json"),
@@ -1052,7 +1166,11 @@ class ExperimentContracts(unittest.TestCase):
             checkpoint_sha256="b" * 64,
             model_spec_digest="c" * 64,
         )
-        units = [{"unit_id": "k562-seed1", "gpu": "5", "model": SimpleNamespace(binding=binding)}]
+        units = [
+            admitted_unit(
+                {"unit_id": "k562-seed1", "gpu": "5", "model": SimpleNamespace(binding=binding)}
+            )
+        ]
         worker = SimpleNamespace(manifest={"mode": "resident"})
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "preflight"
@@ -1117,11 +1235,13 @@ class ExperimentContracts(unittest.TestCase):
                     return_value=(
                         {"state_execution": {"mode": "resident"}},
                         [
-                            {
-                                "unit_id": "k562-seed1",
-                                "gpu": "5",
-                                "model": SimpleNamespace(binding=binding),
-                            }
+                            admitted_unit(
+                                {
+                                    "unit_id": "k562-seed1",
+                                    "gpu": "5",
+                                    "model": SimpleNamespace(binding=binding),
+                                }
+                            )
                         ],
                         None,
                         {},
@@ -1136,7 +1256,10 @@ class ExperimentContracts(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "worker unavailable"):
                     run_main()
                 api.assert_not_called()
-                self.assertFalse((output / "preflight.json").exists())
+                self.assertEqual(
+                    json.loads((output / "preflight.json").read_text())["status"], "admitted"
+                )
+                self.assertTrue((output / "execution-failure.json").exists())
 
     def test_four_resident_models_share_two_gpus_and_cleanup_after_partial_startup(self):
         import sys
@@ -1153,7 +1276,13 @@ class ExperimentContracts(unittest.TestCase):
                 model_spec_digest=token * 64,
             )
             units.append(
-                {"unit_id": cell + "-seed1", "gpu": gpu, "model": SimpleNamespace(binding=binding)}
+                admitted_unit(
+                    {
+                        "unit_id": cell + "-seed1",
+                        "gpu": gpu,
+                        "model": SimpleNamespace(binding=binding),
+                    }
+                )
             )
             workers.append(SimpleNamespace(manifest={"mode": "resident", "model": cell}))
         for fail_at in (None, 2):
@@ -1202,7 +1331,10 @@ class ExperimentContracts(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(RuntimeError, "memory admission failed"):
                             run_main()
-                        self.assertFalse((output / "preflight.json").exists())
+                        self.assertEqual(
+                            json.loads((output / "preflight.json").read_text())["status"],
+                            "admitted",
+                        )
                     started = len(units) if fail_at is None else fail_at
                     for context in contexts[:started]:
                         context.__exit__.assert_called_once()

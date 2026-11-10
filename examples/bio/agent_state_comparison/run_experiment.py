@@ -9,7 +9,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -56,7 +56,16 @@ def reserve_final_turn(input_bound, output_limit, remaining_tokens):
 
 
 def execute_attempt(
-    executor, request, context, budget, recipe, candidates, allowed, *, charged=False
+    executor,
+    request,
+    context,
+    budget,
+    recipe,
+    candidates,
+    allowed,
+    *,
+    charged=False,
+    state_candidates=None,
 ):
     if not charged:
         budget.charge()
@@ -78,6 +87,13 @@ def execute_attempt(
             or not set(ids) <= set(candidates)
         ):
             return {"error": "STATE append requires at most five frozen TEST candidates"}, 2
+        supported = set(candidates if state_candidates is None else state_candidates)
+        unsupported = [gene for gene in ids if gene not in supported]
+        if unsupported:
+            return {
+                "error": "STATE does not support these candidates",
+                "candidate_ids": unsupported,
+            }, 2
     if request.tool_id == "bio_database_retrieve":
         ids = args.get("candidate_ids", [])
         if (
@@ -183,22 +199,30 @@ def make_executor(
     allowed = list(recipe.tools.common)
     predictor, basal_ref, ledger = denied_state, None, None
     if method == "agent_state":
+        state_candidates = unit.get("state_candidates", unit["candidates"])
         allowed += recipe.tools.state_extra
         calls = 1 + recipe.state.append_rounds
         seeds = tuple(int(digest([episode, "STATE", i])[:8], 16) for i in range(calls))
-        budget = AdaptiveVCBudget(len(unit["candidates"]) * 8 + 10 * 5 * 8, calls, 8 * calls, seeds)
+        quantum = recipe.state.scout_cells_per_candidate
+        budget = AdaptiveVCBudget(
+            len(state_candidates) * quantum
+            + recipe.state.append_rounds * recipe.state.append_candidates * quantum,
+            calls,
+            quantum * calls,
+            seeds,
+        )
         ledger = AdaptiveVCBudgetLedger(
             run / "state-budget.json",
             budget=budget,
-            candidates=unit["candidates"],
-            cells_per_candidate=8,
+            candidates=state_candidates,
+            cells_per_candidate=quantum,
         )
         ledger.initialize()
         tsv = run / "candidates.tsv"
         with tsv.open("w", newline="") as f:
             writer = csv.writer(f, delimiter="\t")
             writer.writerow(["perturbation", "num_cells"])
-            writer.writerows((gene, 8) for gene in unit["candidates"])
+            writer.writerows((gene, quantum) for gene in state_candidates)
         binding = run / "state-binding.yaml"
         import yaml
 
@@ -227,7 +251,9 @@ def make_executor(
         state_revision=unit["model"].binding.checkpoint_sha256,
         benchmark_revision=unit["task"].package.upstream_revision,
         frozen_candidate_ids=tuple(dict.fromkeys(unit["candidates"] + unit["public_train"])),
-        ranking_candidate_ids=unit["candidates"],
+        ranking_candidate_ids=unit.get("state_candidates", unit["candidates"])
+        if method == "agent_state"
+        else unit["candidates"],
         state_basal_artifact=basal_ref,
         allowed_tool_ids=allowed,
         granted_artifacts=(matrix, manifest),
@@ -253,6 +279,7 @@ def run_episode(recipe, runtime, unit, hallmark, method, root, gpu_lock, llm_slo
     budget = ToolBudget(recipe.tools.max_attempts)
     stats = {
         **identity,
+        "state_coverage": unit.get("state_coverage"),
         "status": "running",
         "requests": [],
         "tool_attempts": [],
@@ -290,16 +317,26 @@ def run_episode(recipe, runtime, unit, hallmark, method, root, gpu_lock, llm_slo
             "state_append_budget": recipe.state.append_rounds if ledger else 0,
         }
         if ledger:
+            state_candidates = unit.get("state_candidates", unit["candidates"])
+            prompt["state_coverage"] = unit.get(
+                "state_coverage",
+                {
+                    "status": "complete",
+                    "supported_candidate_ids": state_candidates,
+                    "unsupported_candidate_ids": [],
+                    "warning": None,
+                },
+            )
             # Coordinator scout is a separate STATE purchase, outside the 50 Agent attempts.
             save(
                 run / "scout.json",
-                {"state": "started", "candidate_ids": unit["candidates"]},
+                {"state": "started", "candidate_ids": state_candidates},
             )
             scout = executor.execute(
                 ToolRequest(
                     call_id="coordinator-scout",
                     tool_id="state_predict",
-                    arguments={"candidate_ids": unit["candidates"]},
+                    arguments={"candidate_ids": state_candidates},
                 ),
                 context,
             )
@@ -474,6 +511,7 @@ def run_episode(recipe, runtime, unit, hallmark, method, root, gpu_lock, llm_slo
                         unit["candidates"],
                         allowed,
                         charged=True,
+                        state_candidates=unit.get("state_candidates", unit["candidates"]),
                     )
                 tool_seconds = time.monotonic() - tool_started
                 stats["tool_attempts"].append(
@@ -518,6 +556,15 @@ def run_episode(recipe, runtime, unit, hallmark, method, root, gpu_lock, llm_slo
         raise
 
 
+@contextmanager
+def execution_failure_record(directory):
+    try:
+        yield
+    except Exception as exc:
+        save(directory / "execution-failure.json", {"status": "failed", "reason": str(exc)})
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -550,8 +597,20 @@ def main():
         args.runtime is not None and args.out is not None,
         "runtime and output are required",
     )
-    runtime, units, db_config, receipt = load_assets(recipe, args.runtime)
     args.out.mkdir(parents=True, exist_ok=False)
+    try:
+        runtime, units, db_config, receipt = load_assets(recipe, args.runtime)
+        for unit in units:
+            record = unit["readout_precheck"]
+            destination = args.out / record["path"]
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            temporary = destination.with_suffix(".tmp")
+            temporary.write_bytes(unit["precheck_decision_bytes"])
+            temporary.replace(destination)
+            require(sha(destination) == record["sha256"], "consumed precheck snapshot changed")
+    except Exception as exc:
+        save(args.out / "admission.json", {"status": "rejected", "reason": str(exc)})
+        raise
     receipt["runner_sha256"] = sha(__file__)
     receipt["agent_interface_sha256"] = digest(
         {m: agent_interface(recipe, m) for m in recipe.methods}
@@ -565,8 +624,11 @@ def main():
             "SYSTEM_PROMPT.md",
         )
     }
+    receipt["status"] = "admitted"
+    save(args.out / "preflight.json", receipt)
+    save(args.out / "admission.json", {"status": "admitted"})
     results = []
-    with ExitStack() as stack:
+    with execution_failure_record(args.out), ExitStack() as stack:
         from alphaapollo.domains.bio.tools.state_runtime import (
             ResidentStateRuntime,
             StateExecutionSettings,
@@ -606,6 +668,7 @@ def main():
             },
         )
         receipt["state_runtime_sha256"] = sha(args.out / "state-runtime.json")
+        receipt["status"] = "preflight_passed"
         save(args.out / "preflight.json", receipt)
         if args.preflight:
             print(json.dumps({"status": "preflight_passed", "episodes": recipe.episodes}))
@@ -656,8 +719,10 @@ def main():
     save(
         args.out / "predictions.lock.json",
         {
+            "schema_version": 2,
             "status": "complete",
             "preflight_sha256": sha(args.out / "preflight.json"),
+            "readout_prechecks": {unit["unit_id"]: unit["readout_precheck"] for unit in units},
             "episodes": sorted(results, key=lambda r: r["episode"]),
             "benchmark_grade": "not_run",
         },

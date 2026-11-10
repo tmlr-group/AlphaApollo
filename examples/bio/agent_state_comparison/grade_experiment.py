@@ -18,10 +18,32 @@ def main():
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=False)
+    args.test_evaluation_started = False
+    try:
+        grade(args)
+    except Exception as exc:
+        save(
+            args.out / "grading-failure.json",
+            {
+                "status": "failed_evaluation"
+                if args.test_evaluation_started
+                else "invalid_grading_input",
+                "reason": str(exc),
+                "test_evaluation_started": args.test_evaluation_started,
+            },
+        )
+        raise
+
+
+def grade(args):
     recipe = load_recipe(args.config)
-    runtime, units, _, current = load_assets(recipe, args.runtime)
     root = args.run.resolve()
     lock = json.loads((root / "predictions.lock.json").read_text())
+    require(
+        lock.get("schema_version") == 2,
+        "use prediction lock version 2 with saved readout decisions",
+    )
     require(
         lock["status"] == "complete" and len(lock["episodes"]) == recipe.episodes,
         "incomplete experiment",
@@ -32,6 +54,25 @@ def main():
         original["agent_interface_sha256"]
         == digest({m: agent_interface(recipe, m) for m in recipe.methods}),
         "system prompt or model-visible tool schemas changed since inference",
+    )
+    locked_prechecks = {}
+    for unit in original["units"]:
+        ident = unit["unit_id"]
+        record = unit["readout_precheck"]
+        require(
+            record["path"] == f"readout-prechecks/{ident}.json"
+            and lock["readout_prechecks"][ident] == record,
+            "precheck decision lock mismatch",
+        )
+        path = (root / record["path"]).resolve()
+        require(path.is_relative_to(root), "precheck snapshot escapes run directory")
+        require(sha(path) == record["sha256"], "locked precheck snapshot changed")
+        locked_prechecks[ident] = path
+    require(len(locked_prechecks) == len(recipe.dataset.cells), "missing locked precheck decisions")
+    runtime, units, _, current = load_assets(
+        recipe,
+        args.runtime,
+        locked_prechecks=locked_prechecks,
     )
     require(
         all(original[k] == current[k] for k in current),
@@ -93,14 +134,31 @@ def main():
                 "Agent-only accessed STATE",
             )
         else:
+            state_candidates = unit.get("state_candidates", unit["candidates"])
             require(
                 1 <= len(state_calls) <= 11
                 and state_calls[0]["status"] == "completed"
-                and state_calls[0]["candidate_ids"] == unit["candidates"],
+                and state_calls[0]["candidate_ids"] == state_candidates,
                 "missing complete initial scout",
             )
             require(
-                sum(c["candidate_cells"] for c in state_calls) <= len(unit["candidates"]) * 8 + 400,
+                all(
+                    c["cells_per_candidate"] == recipe.state.scout_cells_per_candidate
+                    and c["candidate_ids"]
+                    and len(set(c["candidate_ids"])) == len(c["candidate_ids"])
+                    and set(c["candidate_ids"]) <= set(state_candidates)
+                    and c["candidate_cells"]
+                    == len(c["candidate_ids"]) * recipe.state.scout_cells_per_candidate
+                    for c in state_calls
+                ),
+                "STATE call sampling differs from the admitted readout decision",
+            )
+            require(
+                sum(c["candidate_cells"] for c in state_calls)
+                <= len(state_candidates) * recipe.state.scout_cells_per_candidate
+                + recipe.state.append_rounds
+                * recipe.state.append_candidates
+                * recipe.state.append_cells_per_candidate,
                 "STATE target-cell budget failed",
             )
             require(
@@ -125,11 +183,11 @@ def main():
             config=load_packaged_bio_grading_config(),
         )
         prepared.append((unit, paired, evaluator))
-    args.out.mkdir(parents=True, exist_ok=False)
     results = []
     for unit, paired, evaluator in prepared:
         # One protected invocation evaluates both methods over every Hallmark.
         # A grader failure consumes its claim; never delete/reset its ledger.
+        args.test_evaluation_started = True
         result = evaluator.evaluate(
             initial=paired["agent_only"], final=paired["agent_state"], controls={}
         )

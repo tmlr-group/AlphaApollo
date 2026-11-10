@@ -160,7 +160,10 @@ class Recipe(Strict):
 
     @model_validator(mode="after")
     def scientific_contract(self):
-        require(self.schema_version == 2, "use recipe version 2 with agent.request_options")
+        require(
+            self.schema_version == 3,
+            "use recipe version 3 with saved readout admission and 64-cell STATE sampling",
+        )
         require(
             self.dataset.cells
             and len(set(self.dataset.cells)) == len(self.dataset.cells)
@@ -189,8 +192,8 @@ class Recipe(Strict):
         )
         require(self.state.cache == "disabled", "this measured runner uses fresh STATE calls")
         require(
-            self.state.scout_cells_per_candidate == self.state.append_cells_per_candidate == 8,
-            "the existing STATE ledger uses a fixed eight-cell quantum",
+            self.state.scout_cells_per_candidate == self.state.append_cells_per_candidate == 64,
+            "the formal readout precheck requires a fixed 64-cell sampling quantum",
         )
         require(
             self.state.basal_cells == self.state.controls_per_call == 64,

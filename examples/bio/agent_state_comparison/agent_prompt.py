@@ -23,7 +23,11 @@ def system_prompt(recipe, *, state_enabled):
         text += """
 ## Additional predicted-cell evidence
 
-The task includes an initial STATE scout. Use its effect_semantics and score_direction
+The task includes an initial STATE scout over its STATE-supported candidates.
+The state_coverage field names supported and unsupported candidates and any warning.
+Use public TRAIN and database evidence for candidates without STATE support; missing
+STATE predictions carry no numerical effect value. Return scores for every task candidate.
+Use the scout's effect_semantics and score_direction
 to interpret the supplied scores. Target-specific effects use the task's frozen readout;
 global expression effects supply nonspecific impact evidence rather than target scores.
 state_predict can collect additional evidence for candidates you choose when repeated
@@ -36,7 +40,7 @@ number of append calls. Detailed analysis can use append manifests;
 the full scout is a summary input.
 response_analyze can summarize an existing STATE manifest without buying new predictions.
 effect_to_hit_rank can rank that analysis on its declared metric and scope; it requires
-the returned analysis artifact ID and complete target candidate coverage.
+the returned analysis artifact ID and complete coverage of the STATE-supported scope.
 These are optional computations. Decide whether their metric answers your research question.
 """
     else:
