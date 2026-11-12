@@ -138,3 +138,33 @@ def test_command_exits_non_zero_when_every_cell_failed(
         (output / "no_tool" / "p0000" / "sample-000" / "result.json").read_text(encoding="utf-8")
     )
     assert "does not exist" in result["error"]
+
+
+@pytest.mark.parametrize("shard_first", [False, True])
+def test_shard_reports_do_not_reserve_an_aggregate_filename(
+    tmp_path: Path, shard_first: bool
+) -> None:
+    config_path, output = _scored_run(tmp_path)
+    config = yaml.safe_load(config_path.read_text())
+    config["execution"] = {"samples": 2}
+    config["scoring"]["report_name"] = "shards"
+    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    aggregate = ["--config", str(config_path), "--quiet"]
+    shard = [*aggregate, "--shard", "0/2"]
+    aggregate_path = output / "shards"
+    shard_path = output / "no_tool" / "shards" / "0-of-2" / "shards"
+    before, after, preserved = (
+        (shard, aggregate, shard_path) if shard_first else (aggregate, shard, aggregate_path)
+    )
+
+    assert main(before) == 0
+    report_before = preserved.read_bytes()
+    assert main(after) == 0
+
+    assert preserved.read_bytes() == report_before
+    complete = json.loads(aggregate_path.read_bytes())
+    partial = json.loads(shard_path.read_bytes())
+    assert complete["provenance"]["n_records"] == 2
+    assert complete["conditions"]["no_tool"]["pass_at_k"] == 1
+    assert partial["provenance"]["shard"] == {"index": 0, "count": 2}
+    assert partial["conditions"]["no_tool"]["pass_at_k"] is None

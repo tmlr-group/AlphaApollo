@@ -258,7 +258,7 @@ def test_shard_reports_preserve_complete_report_and_label_partial_coverage(tmp_p
     for index in range(2):
         assert run_cli([*command, "--shard", f"{index}/2"]) == 0
     for index in range(2):
-        shard_dir = workdir / "shards" / f"{index}-of-2"
+        shard_dir = workdir / "no_tool" / "shards" / f"{index}-of-2"
         report = json.loads((shard_dir / "report.json").read_bytes())
         assert report["provenance"]["shard"] == {"index": index, "count": 2}
         assert report["provenance"]["n_records"] == 2

@@ -285,7 +285,7 @@ backend timeout and retry counts. These are static caps chosen up front, not a
 budget the runtime allocates.
 
 A repeated run with `--shard I/N` and more than one shard keeps its
-partial JSON and Markdown reports under `<workdir>/shards/I-of-N/`.
+partial JSON and Markdown reports under `<workdir>/<condition>/shards/I-of-N/`.
 To summarize the full matrix, run without `--shard` in the same working
 directory. Resume reuses valid per-cell results by default.
 
