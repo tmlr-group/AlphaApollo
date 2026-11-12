@@ -230,29 +230,48 @@ def test_owned_split_cli_has_no_provenance_override(tmp_path: Path) -> None:
 
 
 def test_owned_runner_rejects_unreviewed_environment() -> None:
+    identity = SPLIT_ENVIRONMENT_IDENTITY
     with (
-        patch("platform.system", return_value="Linux"),
-        patch("platform.machine", return_value="x86_64"),
-        patch("platform.python_version", return_value="3.10.13"),
+        patch("platform.system", return_value=identity["platform"]),
+        patch("platform.machine", return_value=identity["machine"]),
+        patch("platform.python_version", return_value="0.0.0"),
+        patch(
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation.distribution",
+        ) as distribution,
         pytest.raises(RuntimeError, match="reviewed identity"),
     ):
         _environment_digest()
+    distribution.assert_not_called()
 
 
-def test_owned_runner_rejects_unreviewed_package_version() -> None:
-    versions = dict(SPLIT_ENVIRONMENT_IDENTITY["packages"])
-    versions[next(iter(versions))] = "0.0.0"
+@pytest.mark.parametrize("matches", [True, False], ids=["reviewed-version", "version-mismatch"])
+def test_owned_runner_checks_reviewed_package_versions(matches: bool) -> None:
+    identity = SPLIT_ENVIRONMENT_IDENTITY
+    versions = dict(identity["packages"])
+    package = next(iter(versions))
+    if not matches:
+        versions[package] = "0.0.0"
+
     with (
-        patch("platform.system", return_value="Linux"),
-        patch("platform.machine", return_value="x86_64"),
-        patch("platform.python_version", return_value="3.10.12"),
+        patch("platform.system", return_value=identity["platform"]),
+        patch("platform.machine", return_value=identity["machine"]),
+        patch("platform.python_version", return_value=identity["python"]),
         patch(
             "alphadiana.data_preprocess.bio.perturbhd.split_generation.distribution",
             side_effect=lambda name: SimpleNamespace(version=versions[name]),
-        ),
-        pytest.raises(RuntimeError, match="reviewed identity"),
+        ) as distribution,
+        patch(
+            "alphadiana.data_preprocess.bio.perturbhd.split_generation._verify_distribution_imports",
+        ) as verify_imports,
     ):
-        _environment_digest()
+        if matches:
+            assert _environment_digest() == SPLIT_ENVIRONMENT_DIGEST
+            verify_imports.assert_called_once()
+        else:
+            with pytest.raises(RuntimeError, match="reviewed identity"):
+                _environment_digest()
+            verify_imports.assert_not_called()
+    distribution.assert_any_call(package)
 
 
 def test_owned_runner_rejects_shadow_imported_distribution(tmp_path: Path) -> None:
