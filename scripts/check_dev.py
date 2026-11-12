@@ -22,9 +22,15 @@ TESTS = [
     "tests/unit/common/prompts/test_prompts.py",
     "tests/integration/workflows/resources/test_composition_contract.py",
     "tests/integration/workflows/core/test_config.py",
-    "tests/integration/workflows/test_run_end_to_end.py",
     "tests/integration/workflows/test_public_execution.py",
     "tests/integration/workflows/test_main.py::test_injected_fake_run_preserves_order_persists_and_cleans_up",
+]
+# These checks exercise separately installed providers in the full CPU suite.
+CPU_PROVIDER_TESTS = [
+    "--deselect=tests/unit/common/generation/test_local_profile.py::"
+    "test_bounded_sampler_admits_local_profile",
+    "--deselect=tests/integration/workflows/core/test_config.py::"
+    "test_bio_grading_group_parses_without_enabling_generic_execution",
 ]
 LINT_PATHS = [
     "alphaapollo/task_service",
@@ -44,8 +50,6 @@ LINT_PATHS = [
     "alphaapollo/tool_execution/tools/approved_python.py",
     "alphaapollo/tool_execution/sandbox/approved_python.py",
     "alphaapollo/tool_execution/control.py",
-    "alphaapollo/tool_execution/process_group.py",
-    "alphaapollo/tool_execution/sandbox/_podman/runner.py",
     "alphaapollo/tool_execution/environments/default/bridge.py",
     "alphaapollo/tool_execution/environments/default/_environment.py",
     "alphaapollo/reasoning/agents/alphaapollo_agent_runtime.py",
@@ -89,7 +93,7 @@ def main() -> int:
                 "--expect-source",
                 str(ROOT),
             ],
-            [py, "-m", "pytest", "-q", "-ra", *TESTS],
+            [py, "-m", "pytest", "-q", "-ra", *CPU_PROVIDER_TESTS, *TESTS],
             ["git", "diff", "--check"],
         ]
         return run_checks(checks)

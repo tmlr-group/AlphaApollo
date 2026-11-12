@@ -24,12 +24,12 @@ checkouts, use a globally installed provider, or choose a release for you.
 ```bash
 PYTHON="$(command -v python3)"  # inspect this choice; override if it is too old
 "$PYTHON" -c 'import sys,platform; print(sys.executable,sys.version,platform.machine())'
-CORE_WHEEL=/absolute/approved/wheels/alphacore-0.1.0-py3-none-any.whl
-CLI_WHEEL=/absolute/approved/wheels/alphacore_cli-0.1.0-py3-none-any.whl
-GUI_WHEEL=/absolute/approved/wheels/alphacore_gui-0.1.0-py3-none-any.whl
+CORE_WHEEL=/absolute/approved/wheels/alphacore-0.1.1-py3-none-any.whl
+CLI_WHEEL=/absolute/approved/wheels/alphacore_cli-0.2.0-py3-none-any.whl
+GUI_WHEEL=/absolute/approved/wheels/alphacore_gui-0.2.0-py3-none-any.whl
 shasum -a 256 "$CORE_WHEEL" "$CLI_WHEEL" "$GUI_WHEEL"
 # Compare every printed hash with the approved manifest before continuing.
-bash installation.sh --python "$PYTHON" --venv .venv --extras dev-light --verify-fast \
+bash install/setup.sh --python "$PYTHON" --venv .venv --extras dev-light --verify-fast \
   --alpha-wheel "$CORE_WHEEL" --alpha-wheel "$CLI_WHEEL" --alpha-wheel "$GUI_WHEEL"
 source .venv/bin/activate
 python scripts/check_dev.py
@@ -65,7 +65,7 @@ keep the constraints outside Git and supply them on a fresh install:
 ```bash
 EVIDENCE="$(mktemp -d /tmp/apollo-development-XXXXXX)"
 python -m pip freeze --exclude-editable > "$EVIDENCE/dependencies.txt"
-PIP_CONSTRAINT="$EVIDENCE/dependencies.txt" bash installation.sh \
+PIP_CONSTRAINT="$EVIDENCE/dependencies.txt" bash install/setup.sh \
   --python "$PYTHON" --venv "$EVIDENCE/fresh-env" --extras dev-light --verify-fast \
   --alpha-wheel "$CORE_WHEEL" --alpha-wheel "$CLI_WHEEL" --alpha-wheel "$GUI_WHEEL"
 "$EVIDENCE/fresh-env/bin/python" -m pip check
@@ -116,9 +116,12 @@ artifacts, installation orders, consumer checks and remaining platform limits.
 `python scripts/check_dev.py` runs pip consistency, scoped Ruff lint/format,
 public CLI help, import/resource and fake-workflow smoke, explicit generation,
 prompt/configuration/composition/cleanup contracts, development-command failure
-tests, and `git diff --check`. The maintained selection is `TESTS` in
+tests, and `git diff --check`. The test selection lives in
 `scripts/check_dev.py`. Any failed constituent stops the command with a nonzero
 status and its command printed. It measures total wall time.
+
+The full CPU suite covers the Diana-scored end-to-end workflows, Bio
+grading configuration and the Hebe prompt sampler integration.
 
 The default requires no model download/server, paid API, training, simulator or
 GPU. Existing fake providers supply deterministic responses. This is separate

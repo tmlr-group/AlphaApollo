@@ -44,9 +44,9 @@ def test_import_diagnostic_detects_wrong_checkout(tmp_path):
     assert "unexpected origin: outside expected checkout" in result["issues"]
 
 
-def test_import_diagnostic_reports_competing_hebe_owners(monkeypatch):
+def test_import_diagnostic_reports_competing_owners(monkeypatch):
     monkeypatch.setattr(doctor, "distribution_record", lambda name: {"name": name})
-    result = doctor.module_record("alphahebe", {"alphahebe": ["alphaapollo", "alphahebe"]})
+    result = doctor.module_record("alphacore", {"alphacore": ["alphaapollo", "alphacore"]})
     assert "ambiguous distribution ownership: 2 owners" in result["issues"]
 
 
@@ -159,7 +159,7 @@ def test_source_check_rejects_a_second_distribution_owner(monkeypatch):
     monkeypatch.setattr(
         check_package.metadata,
         "packages_distributions",
-        lambda: {**original, "alphahebe": ["alphahebe", "alphaapollo"]},
+        lambda: {**original, "alphacore": ["alphacore", "alphaapollo"]},
     )
     with pytest.raises(RuntimeError, match="ambiguous distribution ownership"):
         check_package.check_origins(ROOT)
