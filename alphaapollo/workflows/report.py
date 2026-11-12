@@ -23,11 +23,14 @@ Episode evidence via the shared readers in ``records``.
 from __future__ import annotations
 
 import math
-import subprocess
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from importlib.metadata import PackageNotFoundError
 from typing import Any
 
+from alphacore.identity import PackageIdentityError, measure_package
+
+import alphaapollo
 from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -596,16 +599,12 @@ def _max_rounds(config) -> int:
 
 
 def git_sha() -> str | None:
+    """Report a revision only when it owns the clean, imported Apollo source."""
     try:
-        out = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return out.stdout.strip() or None
-    except (OSError, subprocess.CalledProcessError):
+        identity = measure_package(alphaapollo, "alphaapollo")
+    except (OSError, PackageIdentityError, PackageNotFoundError):
         return None
+    return identity["revision"] if identity["dirty"] is False else None
 
 
 def model_label(solver_options: dict[str, Any], verifier_label: str) -> str:

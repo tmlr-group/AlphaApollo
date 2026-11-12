@@ -146,6 +146,7 @@ def _run_repeated(
 
     normalized = coerce_config(config)
     root = Path(workdir or config.output.directory)
+    code_sha = git_sha()
     records = run_batch(
         normalized,
         workdir=root,
@@ -161,7 +162,7 @@ def _run_repeated(
         config_digest=config_digest(normalized),
         seed_base=config.execution.seed,
         k=config.execution.samples,
-        code_sha=git_sha(),
+        code_sha=code_sha,
         decoding=decoding_summary(normalized, solver_options, verifier_options),
     )
     root.mkdir(parents=True, exist_ok=True)

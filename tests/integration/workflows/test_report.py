@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -549,6 +550,43 @@ def _write_run(tmp_path: Path, config: dict) -> Path:
     path = tmp_path / "run.json"
     path.write_text(json.dumps(config), encoding="utf-8")
     return path
+
+
+def test_workflow_report_refuses_unrelated_checkout_revision(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "caller"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "unrelated",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    unrelated = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
+    ).strip()
+    config_path = _write_run(tmp_path, _config(k=2, limit=1))
+
+    monkeypatch.chdir(repo)
+    assert run_cli(["--config", str(config_path), "--quiet"]) == 0
+    report = json.loads((tmp_path / "out/report.json").read_bytes())
+    revision = report["provenance"]["code_sha"]
+    assert revision is None or not unrelated.startswith(revision)
 
 
 def test_verifier_only_run_is_refused_before_any_backend_call(
