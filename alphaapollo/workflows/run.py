@@ -168,6 +168,8 @@ def _run_repeated(
     if shard is not None and shard[1] > 1:
         index, count = shard
         report["provenance"]["shard"] = {"index": index, "count": count}
+        if not records:
+            return report
         for summary in report["conditions"].values():
             summary["pass_at_k"] = None
         # Keep shard reports under the existing cell condition directory.

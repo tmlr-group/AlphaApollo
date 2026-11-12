@@ -168,3 +168,31 @@ def test_shard_reports_do_not_reserve_an_aggregate_filename(
     assert complete["conditions"]["no_tool"]["pass_at_k"] == 1
     assert partial["provenance"]["shard"] == {"index": 0, "count": 2}
     assert partial["conditions"]["no_tool"]["pass_at_k"] is None
+
+
+@pytest.mark.parametrize("shard_first", [False, True])
+def test_empty_shard_preserves_aggregate_filename(tmp_path: Path, shard_first: bool) -> None:
+    config_path, output = _scored_run(tmp_path)
+    config = yaml.safe_load(config_path.read_text())
+    config["execution"] = {"samples": 2, "limit": 0}
+    config["scoring"]["report_name"] = "no_tool"
+    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    aggregate = ["--config", str(config_path), "--quiet"]
+    shard = [*aggregate, "--shard", "0/2"]
+    aggregate_path = output / "no_tool"
+    markdown_path = output / "report.md"
+
+    if shard_first:
+        assert main(shard) == 0
+        assert not aggregate_path.exists()
+        assert main(aggregate) == 0
+    else:
+        assert main(aggregate) == 0
+        aggregate_bytes = aggregate_path.read_bytes()
+        markdown_bytes = markdown_path.read_bytes()
+        assert main(shard) == 0
+        assert aggregate_path.read_bytes() == aggregate_bytes
+        assert markdown_path.read_bytes() == markdown_bytes
+
+    assert json.loads(aggregate_path.read_bytes())["provenance"]["n_records"] == 0
+    assert markdown_path.is_file()
