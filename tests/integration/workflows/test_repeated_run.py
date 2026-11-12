@@ -1306,10 +1306,15 @@ def test_shards_and_reverse_preserve_the_same_matrix(tmp_path: Path) -> None:
     forward = run_batch(config, workdir=tmp_path / "forward", problems=problems)
     reverse = run_batch(config, workdir=tmp_path / "reverse", problems=problems, reverse=True)
     shard_zero = run_batch(config, workdir=tmp_path / "shards", problems=problems, shard=(0, 2))
-    shard_one = run_batch(config, workdir=tmp_path / "shards", problems=problems, shard=(1, 2))
+    shard_one = run_batch(
+        config, workdir=tmp_path / "shards", problems=problems, shard=(1, 2), reverse=True
+    )
     assert cells(forward) == cells(reverse)
     assert cells(shard_zero).isdisjoint(cells(shard_one))
     assert cells(shard_zero) | cells(shard_one) == cells(forward)
+    assert [(row.problem_id, row.seed) for row in shard_one] == [
+        (row.problem_id, row.seed) for row in reversed(forward[1::2])
+    ]
 
 
 def test_failure_after_provider_work_is_not_materialized_as_complete_zero_cost(

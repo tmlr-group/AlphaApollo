@@ -274,8 +274,9 @@ accepted by `--config`.
 
 `python -m alphaapollo.workflows.main` accepts `--config` (required), `--set`
 for dotted-path overrides (repeatable), `--workdir`, `--no-resume`, `--quiet`,
-`--shard I/N` (zero-based `I`), and `--reverse`. Flag abbreviations are
-disabled, so spell each one out.
+`--shard I/N` (zero-based `I`), and `--reverse`. In repeated runs, `--shard`
+assigns cells using their canonical order and `--reverse` processes the
+selected cells tail-first. Flag abbreviations are disabled, so spell each one out.
 
 What actually bounds the compute a run spends: `execution.samples` (seeds per
 problem), `execution.limit` (problems), `execution.concurrency` (workers, not a

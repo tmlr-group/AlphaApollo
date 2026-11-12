@@ -559,9 +559,8 @@ def expand_cells(
 ) -> list[Cell]:
     """Expand bound rows into the full ``problems x conditions x k`` cell list.
 
-    ``reverse`` is applied before sharding so a helper instance walking the
-    cells tail-first still covers a disjoint set from the primary instance
-    rather than re-running the same shard backwards.
+    Shards select cells in canonical order. ``reverse`` changes only the
+    execution order within the selected shard.
     """
 
     cells = [
@@ -576,8 +575,6 @@ def expand_cells(
         for condition in conditions
         for sample in range(k)
     ]
-    if reverse:
-        cells = list(reversed(cells))
     if shard is not None:
         shard_index, shard_count = shard
         if (
@@ -592,6 +589,8 @@ def expand_cells(
         cells = [
             cell for position, cell in enumerate(cells) if position % shard_count == shard_index
         ]
+    if reverse:
+        cells.reverse()
     return cells
 
 
