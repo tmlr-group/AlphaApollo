@@ -1,6 +1,6 @@
 # Robotics Evaluation Settings
 
-Draft. RoboDojo is the main benchmark for daily iteration.
+RoboDojo is the main benchmark for daily iteration.
 
 ## Shared settings
 
