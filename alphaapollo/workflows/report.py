@@ -631,51 +631,67 @@ print(json.dumps(revision))
 """
 
 
-def _revision_after_egg_info_shadow() -> str | None:
-    """Retry Core's verification when generated checkout metadata shadows the install."""
-    try:
-        package_file = Path(alphaapollo.__file__).resolve()
-        matches = list(metadata.distributions(name="alphaapollo"))
-        owners = metadata.packages_distributions().get("alphaapollo", [])
-        if len(matches) != 2 or {owner.lower() for owner in owners} != {"alphaapollo"}:
-            return None
-        shadow, installed = matches
-        if (
-            Path(shadow.locate_file("")).resolve() != package_file.parents[1]
-            or shadow.read_text("PKG-INFO") is None
-            or shadow.read_text("direct_url.json") is not None
-        ):
-            return None
-        # Restrict the metadata search only in a separate process, after it
-        # confirms the same Apollo source and Core verifier were imported.
-        output = subprocess.check_output(
-            [
-                sys.executable,
-                "-I",
-                "-B",
-                "-c",
-                _VERIFY_EDITABLE_SOURCE,
-                str(package_file),
-                str(Path(core_identity.__file__).resolve()),
-                str(Path(installed.locate_file("")).resolve()),
-            ],
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=30,
-        )
-        revision = json.loads(output)
-    except (OSError, ValueError, subprocess.SubprocessError):
+def _revision_with_local_egg_info(
+    first: metadata.Distribution, second: metadata.Distribution
+) -> str | None:
+    """Verify the single installation alongside generated checkout metadata."""
+    package_file = Path(alphaapollo.__file__).resolve()
+    source_root = package_file.parents[1]
+    shadow = first
+    shadow_root = Path(first.locate_file("")).resolve()
+    installed_root = Path(second.locate_file("")).resolve()
+    if installed_root == source_root:
+        shadow = second
+        shadow_root, installed_root = installed_root, shadow_root
+    if (
+        shadow_root != source_root
+        or installed_root == source_root
+        or shadow.read_text("PKG-INFO") is None
+        or shadow.read_text("direct_url.json") is not None
+    ):
         return None
+    owners = metadata.packages_distributions().get("alphaapollo", [])
+    if {owner.lower() for owner in owners} != {"alphaapollo"}:
+        return None
+    # Restrict the metadata search only in a separate process, after it
+    # confirms the same Apollo source and Core verifier were imported.
+    output = subprocess.check_output(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            _VERIFY_EDITABLE_SOURCE,
+            str(package_file),
+            str(Path(core_identity.__file__).resolve()),
+            str(installed_root),
+        ],
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=30,
+    )
+    revision = json.loads(output)
     return revision if isinstance(revision, str) else None
 
 
 def git_sha() -> str | None:
     """Report a revision only when it owns the clean, imported Apollo source."""
     try:
+        matches = list(metadata.distributions(name="alphaapollo"))
+        if len(matches) == 2:
+            return _revision_with_local_egg_info(*matches)
+        if len(matches) != 1:
+            return None
         identity = core_identity.measure_package(alphaapollo, "alphaapollo")
-    except core_identity.PackageIdentityError:
-        return _revision_after_egg_info_shadow()
-    except (OSError, metadata.PackageNotFoundError):
+    except (
+        AttributeError,
+        OSError,
+        TypeError,
+        ValueError,
+        metadata.PackageNotFoundError,
+        subprocess.SubprocessError,
+    ):
+        # Malformed installation metadata can raise directly from URL parsing.
         return None
     return identity["revision"] if identity["dirty"] is False else None
 
