@@ -648,8 +648,14 @@ def format_report_markdown(report: dict[str, Any]) -> str:
         f"- trajectories: {prov.get('trajectory_note', 'per-record traj.jsonl')}",
         "",
     ]
+    if shard := prov.get("shard"):
+        lines += [
+            f"> **Partial result for shard {shard['index']}/{shard['count']}.**",
+            "> Pass@k requires the full matrix. Run without sharding to summarize all cells.",
+            "",
+        ]
     if every_run_failed(report):
-        # First thing the reader sees, because the number they came for is the
+        # Put this before any rate, because the number the reader came for is the
         # one they must not trust.
         lines += [
             f"> **NO RESULT: all {prov['n_records']} run(s) ended in a typed error.**",
@@ -711,8 +717,10 @@ def format_report_markdown(report: dict[str, Any]) -> str:
                 f"partial={evidence_counts[METRICS_EVIDENCE_PARTIAL]}, "
                 f"unavailable={evidence_counts[METRICS_EVIDENCE_UNAVAILABLE]})"
             )
+        pass_at_k = summary["pass_at_k"]
+        pass_at_k_label = "n/a" if pass_at_k is None else f"{pass_at_k:.3f}"
         lines.append(
-            f"| {name} | {summary['pass_at_1']:.3f} | {summary['pass_at_k']:.3f} | "
+            f"| {name} | {summary['pass_at_1']:.3f} | {pass_at_k_label} | "
             f"{summary['n_problems']} | {summary['n_correct']} | {summary['n_unscoreable']} | "
             f"{summary['n_error_runs']} | {summary['n_max_turns_runs']} | "
             f"{summary['n_truncated_runs']} | {summary['n_revised_runs']} | "

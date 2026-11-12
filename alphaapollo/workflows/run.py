@@ -164,10 +164,17 @@ def _run_repeated(
         code_sha=git_sha(),
         decoding=decoding_summary(normalized, solver_options, verifier_options),
     )
-    root.mkdir(parents=True, exist_ok=True)
+    report_directory = root
+    if shard is not None and shard[1] > 1:
+        index, count = shard
+        report["provenance"]["shard"] = {"index": index, "count": count}
+        for summary in report["conditions"].values():
+            summary["pass_at_k"] = None
+        report_directory = root / "shards" / f"{index}-of-{count}"
+    report_directory.mkdir(parents=True, exist_ok=True)
     report_name = config.scoring.report_name if config.scoring is not None else "report.json"
-    (root / report_name).write_text(json.dumps(report, indent=2), encoding="utf-8")
-    (root / "report.md").write_text(format_report_markdown(report), encoding="utf-8")
+    (report_directory / report_name).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (report_directory / "report.md").write_text(format_report_markdown(report), encoding="utf-8")
     return report
 
 

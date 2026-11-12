@@ -235,6 +235,38 @@ def test_shards_and_reverse_cover_the_same_matrix(tmp_path: Path) -> None:
     assert union == forward == reverse
 
 
+def test_shard_reports_preserve_complete_report_and_label_partial_coverage(tmp_path: Path) -> None:
+    config = _config(k=2, limit=2)
+    dataset = tmp_path / "problems.jsonl"
+    dataset.write_text(
+        "".join(
+            json.dumps({"id": problem.id, "input": problem.problem}) + "\n"
+            for problem in _problems()
+        ),
+        encoding="utf-8",
+    )
+    config["dataset"].update(path=str(dataset), id_key="id", input_key="input")
+    workdir = tmp_path / "runs"
+    config_path = tmp_path / "recipe.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    command = ["--config", str(config_path), "--workdir", str(workdir), "--quiet"]
+
+    assert run_cli(command) == 0
+    aggregate = {name: (workdir / name).read_bytes() for name in ("report.json", "report.md")}
+    assert json.loads(aggregate["report.json"])["provenance"]["n_records"] == 4
+
+    for index in range(2):
+        assert run_cli([*command, "--shard", f"{index}/2"]) == 0
+    for index in range(2):
+        shard_dir = workdir / "shards" / f"{index}-of-2"
+        report = json.loads((shard_dir / "report.json").read_bytes())
+        assert report["provenance"]["shard"] == {"index": index, "count": 2}
+        assert report["provenance"]["n_records"] == 2
+        assert report["conditions"]["no_tool"]["pass_at_k"] is None
+        assert f"Partial result for shard {index}/2" in (shard_dir / "report.md").read_text()
+    assert {name: (workdir / name).read_bytes() for name in aggregate} == aggregate
+
+
 def test_legacy_tool_and_backend_injections_fail_before_execution(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="legacy execution injection"):
         run_batch(
