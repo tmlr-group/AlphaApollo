@@ -31,6 +31,7 @@ from collections.abc import Mapping, Sequence
 from importlib import metadata
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from alphacore import identity as core_identity
 
@@ -602,6 +603,21 @@ def _max_rounds(config) -> int:
     return 1 + max(transition_retries, default=0)
 
 
+def _verified_revision(distribution: metadata.Distribution) -> str | None:
+    direct_url = distribution.read_text("direct_url.json")
+    source = json.loads(direct_url) if direct_url else {}
+    if source.get("dir_info", {}).get("editable", False):
+        url = urlparse(source.get("url", ""))
+        # Core resolves the path to verify ownership. Require that resolution
+        # can start from the declared path without using the caller's cwd.
+        if not Path(unquote(url.path)).is_absolute():
+            return None
+    result = core_identity.measure_package(alphaapollo, "alphaapollo")
+    if result["install_kind"] == "source" and result["dirty"] is False:
+        return result["revision"]
+    return None
+
+
 _VERIFY_EDITABLE_SOURCE = """
 import json
 import sys
@@ -623,11 +639,9 @@ matches = list(metadata.distributions(name="alphaapollo"))
 if len(matches) != 1 or Path(matches[0].locate_file("")).resolve() != installed_root:
     raise SystemExit(1)
 
-result = identity.measure_package(alphaapollo, "alphaapollo")
-revision = None
-if result["install_kind"] == "source" and result["dirty"] is False:
-    revision = result["revision"]
-print(json.dumps(revision))
+from alphaapollo.workflows.report import _verified_revision
+
+print(json.dumps(_verified_revision(matches[0])))
 """
 
 
@@ -682,7 +696,7 @@ def git_sha() -> str | None:
             return _revision_with_local_egg_info(*matches)
         if len(matches) != 1:
             return None
-        identity = core_identity.measure_package(alphaapollo, "alphaapollo")
+        return _verified_revision(matches[0])
     except (
         AttributeError,
         OSError,
@@ -693,7 +707,6 @@ def git_sha() -> str | None:
     ):
         # Malformed installation metadata can raise directly from URL parsing.
         return None
-    return identity["revision"] if identity["dirty"] is False else None
 
 
 def model_label(solver_options: dict[str, Any], verifier_label: str) -> str:

@@ -642,17 +642,24 @@ def test_report_revision_recovers_only_unambiguous_egg_info_shadow(
         assert calls == []
 
 
-@pytest.mark.parametrize("case", ["duplicate", "numeric_url", "invalid_ipv6_url"])
+@pytest.mark.parametrize(
+    "case",
+    ["duplicate", "numeric_url", "invalid_ipv6_url", "empty_localhost_path", "relative_path"],
+)
 def test_workflow_continues_with_unverifiable_installation_metadata(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     repo = tmp_path / "caller"
     repo.mkdir()
-    monkeypatch.chdir(repo)
     source = Path(report_module.alphaapollo.__file__).resolve().parents[1]
-    url = {"duplicate": source.as_uri(), "numeric_url": 123, "invalid_ipv6_url": "file://[bad"}[
-        case
-    ]
+    monkeypatch.chdir(source.parent if case in {"empty_localhost_path", "relative_path"} else repo)
+    url = {
+        "duplicate": source.as_uri(),
+        "numeric_url": 123,
+        "invalid_ipv6_url": "file://[bad",
+        "empty_localhost_path": "file://localhost",
+        "relative_path": f"file:{source.name}",
+    }[case]
     first = tmp_path / "site-packages" / "alphaapollo-1.0.dist-info"
     first.mkdir(parents=True)
     (first / "METADATA").write_text("Name: alphaapollo\nVersion: 1.0\n", encoding="utf-8")
