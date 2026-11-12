@@ -239,8 +239,9 @@ def test_owned_runner_rejects_unreviewed_environment() -> None:
         _environment_digest()
 
 
-def test_owned_runner_rejects_modified_distribution_tree() -> None:
-    versions = {name: version for name, version, _digest in SPLIT_ENVIRONMENT_IDENTITY["packages"]}
+def test_owned_runner_rejects_unreviewed_package_version() -> None:
+    versions = dict(SPLIT_ENVIRONMENT_IDENTITY["packages"])
+    versions[next(iter(versions))] = "0.0.0"
     with (
         patch("platform.system", return_value="Linux"),
         patch("platform.machine", return_value="x86_64"),
@@ -248,10 +249,6 @@ def test_owned_runner_rejects_modified_distribution_tree() -> None:
         patch(
             "alphadiana.data_preprocess.bio.perturbhd.split_generation.distribution",
             side_effect=lambda name: SimpleNamespace(version=versions[name]),
-        ),
-        patch(
-            "alphadiana.data_preprocess.bio.perturbhd.split_generation._distribution_tree_digest",
-            return_value="0" * 64,
         ),
         pytest.raises(RuntimeError, match="reviewed identity"),
     ):
