@@ -7,7 +7,9 @@ import inspect
 import json
 import subprocess
 from dataclasses import replace
+from importlib.metadata import Distribution
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +23,7 @@ from alphaapollo.records.trajectory.metrics import (
 )
 from alphaapollo.records.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.records.workflow import RunRecord, ScoredTask
+from alphaapollo.workflows import report as report_module
 from alphaapollo.workflows import scoring as scoring_module
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.main import main as run_cli
@@ -587,6 +590,51 @@ def test_workflow_report_refuses_unrelated_checkout_revision(tmp_path: Path, mon
     report = json.loads((tmp_path / "out/report.json").read_bytes())
     revision = report["provenance"]["code_sha"]
     assert revision is None or not unrelated.startswith(revision)
+
+
+@pytest.mark.parametrize("conflict", [None, "other_owner", "extra_distribution"])
+def test_report_revision_recovers_only_unambiguous_egg_info_shadow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conflict: str | None
+) -> None:
+    source = tmp_path / "source"
+    package_file = source / "alphaapollo" / "__init__.py"
+    shadow = source / "alphaapollo.egg-info"
+    shadow.mkdir(parents=True)
+    (shadow / "PKG-INFO").write_text("Name: alphaapollo\n", encoding="utf-8")
+    installed = tmp_path / "site-packages" / "alphaapollo-1.0.dist-info"
+    installed.mkdir(parents=True)
+    distributions = [Distribution.at(shadow), Distribution.at(installed)]
+    owners = ["alphaapollo", "alphaapollo"]
+    if conflict == "other_owner":
+        owners.append("other-owner")
+    if conflict == "extra_distribution":
+        distributions.append(Distribution.at(tmp_path / "extra" / installed.name))
+
+    def rejected(*args, **kwargs):
+        raise report_module.core_identity.PackageIdentityError("Missing RECORD")
+
+    monkeypatch.setattr(report_module, "alphaapollo", SimpleNamespace(__file__=str(package_file)))
+    monkeypatch.setattr(report_module.core_identity, "measure_package", rejected)
+    monkeypatch.setattr(report_module.metadata, "distributions", lambda **kwargs: distributions)
+    monkeypatch.setattr(
+        report_module.metadata, "packages_distributions", lambda: {"alphaapollo": owners}
+    )
+    calls = []
+    revision = "a" * 40
+
+    def isolated_probe(argv, **kwargs):
+        calls.append(argv)
+        return json.dumps(revision)
+
+    monkeypatch.setattr(report_module.subprocess, "check_output", isolated_probe)
+    assert report_module.git_sha() == (revision if conflict is None else None)
+    if conflict is None:
+        assert len(calls) == 1
+        assert calls[0][1:4] == ["-I", "-B", "-c"]
+        assert Path(calls[0][-3]) == package_file.resolve()
+        assert Path(calls[0][-1]) == installed.parent.resolve()
+    else:
+        assert calls == []
 
 
 def test_verifier_only_run_is_refused_before_any_backend_call(

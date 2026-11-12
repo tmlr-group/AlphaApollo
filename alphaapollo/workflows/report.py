@@ -22,13 +22,17 @@ Episode evidence via the shared readers in ``records``.
 
 from __future__ import annotations
 
+import json
 import math
+import subprocess
+import sys
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from importlib.metadata import PackageNotFoundError
+from importlib import metadata
+from pathlib import Path
 from typing import Any
 
-from alphacore.identity import PackageIdentityError, measure_package
+from alphacore import identity as core_identity
 
 import alphaapollo
 from alphaapollo.records.trajectory.metrics import (
@@ -598,11 +602,80 @@ def _max_rounds(config) -> int:
     return 1 + max(transition_retries, default=0)
 
 
+_VERIFY_EDITABLE_SOURCE = """
+import json
+import sys
+from importlib import metadata
+from pathlib import Path
+
+import alphaapollo
+from alphacore import identity
+
+apollo_file, core_file, installed_root = map(Path, sys.argv[1:])
+if (
+    Path(alphaapollo.__file__).resolve() != apollo_file
+    or Path(identity.__file__).resolve() != core_file
+):
+    raise SystemExit(1)
+
+sys.path[:] = [entry for entry in sys.path if Path(entry).resolve() != apollo_file.parents[1]]
+matches = list(metadata.distributions(name="alphaapollo"))
+if len(matches) != 1 or Path(matches[0].locate_file("")).resolve() != installed_root:
+    raise SystemExit(1)
+
+result = identity.measure_package(alphaapollo, "alphaapollo")
+revision = None
+if result["install_kind"] == "source" and result["dirty"] is False:
+    revision = result["revision"]
+print(json.dumps(revision))
+"""
+
+
+def _revision_after_egg_info_shadow() -> str | None:
+    """Retry Core's verification when generated checkout metadata shadows the install."""
+    try:
+        package_file = Path(alphaapollo.__file__).resolve()
+        matches = list(metadata.distributions(name="alphaapollo"))
+        owners = metadata.packages_distributions().get("alphaapollo", [])
+        if len(matches) != 2 or {owner.lower() for owner in owners} != {"alphaapollo"}:
+            return None
+        shadow, installed = matches
+        if (
+            Path(shadow.locate_file("")).resolve() != package_file.parents[1]
+            or shadow.read_text("PKG-INFO") is None
+            or shadow.read_text("direct_url.json") is not None
+        ):
+            return None
+        # Restrict the metadata search only in a separate process, after it
+        # confirms the same Apollo source and Core verifier were imported.
+        output = subprocess.check_output(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                "-c",
+                _VERIFY_EDITABLE_SOURCE,
+                str(package_file),
+                str(Path(core_identity.__file__).resolve()),
+                str(Path(installed.locate_file("")).resolve()),
+            ],
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30,
+        )
+        revision = json.loads(output)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return revision if isinstance(revision, str) else None
+
+
 def git_sha() -> str | None:
     """Report a revision only when it owns the clean, imported Apollo source."""
     try:
-        identity = measure_package(alphaapollo, "alphaapollo")
-    except (OSError, PackageIdentityError, PackageNotFoundError):
+        identity = core_identity.measure_package(alphaapollo, "alphaapollo")
+    except core_identity.PackageIdentityError:
+        return _revision_after_egg_info_shadow()
+    except (OSError, metadata.PackageNotFoundError):
         return None
     return identity["revision"] if identity["dirty"] is False else None
 
