@@ -13,8 +13,8 @@ from alphaapollo.domains.robotics.tools.observations import OBSERVATION_TOOL_SPE
 from alphaapollo.domains.robotics.tools.perception import DETECT_OBJECTS_SPEC, SEGMENT_SPEC
 from alphaapollo.domains.robotics.tools.primitives import (
     MOVE_TO_SPEC,
-    RETREAT_SPEC,
     PICK_PLACE_SPEC,
+    RETREAT_SPEC,
     ROTATE_WRIST_SPEC,
     SET_GRIPPER_SPEC,
 )

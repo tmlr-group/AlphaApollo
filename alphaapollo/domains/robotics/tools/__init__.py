@@ -31,8 +31,8 @@ from alphaapollo.domains.robotics.tools.executor import (
 )
 from alphaapollo.domains.robotics.tools.inspection import (
     BACK_PROJECT_SPEC,
-    LOCATE_OBJECTS_SPEC,
     INSPECTION_TOOL_SOURCE,
+    LOCATE_OBJECTS_SPEC,
     VIEW_CAMERA_META_SPEC,
     VIEW_ENV_STATE_SPEC,
     InspectionTools,
@@ -58,11 +58,11 @@ from alphaapollo.domains.robotics.tools.perception import (
 )
 from alphaapollo.domains.robotics.tools.primitives import (
     MOVE_TO_SPEC,
+    PICK_PLACE_SPEC,
     PRIMITIVE_ACTION_LAYOUT,
     PRIMITIVE_ACTION_REQUIREMENTS,
     PRIMITIVE_TOOL_SOURCE,
     RETREAT_SPEC,
-    PICK_PLACE_SPEC,
     ROTATE_WRIST_SPEC,
     SET_GRIPPER_SPEC,
     PrimitiveFault,
