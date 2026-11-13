@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 import traceback
 from collections.abc import Callable, Mapping
 from copy import deepcopy
@@ -67,6 +68,7 @@ from alphaapollo.domains.robotics.tools import (
     OBSERVATION_TOOL_SPECS,
     ROBOTICS_EXECUTABLE_SPECS,
 )
+from alphaapollo.domains.robotics.tools._shared import ToolArgumentError, runtime_failure
 from alphaapollo.records.trajectory.recorder import (
     EnvironmentEventKind,
     EnvironmentEventSink,
@@ -181,12 +183,14 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         event_sink: EnvironmentEventSink | None = None,
         max_turns: int | None = None,
         max_episode_steps: int | None = None,
+        deadline_monotonic: float | None = None,
         tool_timeout_s: float | None = None,
         feedback_mode: FeedbackMode = "differentiated",
         finish_tool_id: str | None = "finish",
         load_artifact: ArtifactLoader | None = None,
         catalog: ToolCatalog | None = None,
         image_frame: str = "upright",
+        paired_action_views: bool = False,
         episode_execution_id: str | None = None,
     ) -> None:
         if not is_robot_episode(episode):
@@ -297,6 +301,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             max_episode_steps,
             name="max_episode_steps",
         )
+        self._paired_action_views = paired_action_views
+        self._deadline_monotonic = deadline_monotonic
         self._tool_timeout_s = tool_timeout_s
         self._feedback_mode = feedback_mode
         self._finish_tool_id = finish_tool_id
@@ -306,7 +312,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             spec.tool_id for spec in supplied_specs
         )
         self._observation_tools = (
-            ObservationTools(load_artifact) if self._observation_tool_ids else None
+            ObservationTools(load_artifact)
+            if self._observation_tool_ids or paired_action_views
+            else None
         )
         self._session: EnvironmentSession | None = None
         self._closed = False
@@ -628,6 +636,28 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 evidence["disposition"] = "finish_claim"
                 self._publish_execution_turn(evidence)
                 self._recorder.record_finish_claim(session, request)
+            elif request.tool_id == "inspect_image" and "operation" in request.arguments:
+                try:
+                    live_request = self._observation_tools.live_request(request)
+                except ToolArgumentError as exc:
+                    outcome = runtime_failure(request, exc)
+                else:
+                    refusal = self._tool_request_error(live_request, allowed_tool_ids)
+                    if refusal:
+                        outcome = replace(refusal, tool_id=request.tool_id)
+                        self._recorder.record_tool_rejection(session, outcome)
+                    else:
+                        evidence["disposition"] = "dispatch_entered"
+                        evidence["inspection_operation"] = live_request.tool_id
+                        self._publish_execution_turn(evidence)
+                        try:
+                            with execution_scope(self._boundary_journal, evidence["request_id"]):
+                                result = self._execute_tool(live_request, session)
+                        except Exception as exc:
+                            return self._fail_episode(exc, request=request, outcome=outcome)
+                        outcome = replace(result, tool_id=request.tool_id)
+                        evidence["disposition"] = "dispatch_returned"
+                self._publish_execution_turn(evidence)
             elif request.tool_id in self._observation_tool_ids:
                 evidence["disposition"] = "local_handler"
                 evidence["local_handler"] = {
@@ -679,7 +709,20 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             if status.done or budget_overrun or steps_exhausted or proposal_only:
                 image_blocks = ()
             elif image_blocks is None:
-                image_blocks = self._load_images(observation, overlay=perception_overlay(outcome))
+                if (
+                    self._paired_action_views
+                    and isinstance(outcome, ToolResponse)
+                    and outcome.exit_code == 0
+                    and request is not None
+                    and self._observation_tools is not None
+                ):
+                    image_blocks = self._observation_tools.action_views(
+                        observation, request, outcome, self._steps_used
+                    )
+                if image_blocks is None:
+                    image_blocks = self._load_images(
+                        observation, overlay=perception_overlay(outcome)
+                    )
         except Exception as exc:  # noqa: BLE001 - observation faults end only this Episode
             return self._fail_episode(exc, request=request, outcome=outcome)
 
@@ -929,6 +972,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         payload["episode_steps_used"] = self._steps_used
         payload["max_episode_steps"] = self._max_episode_steps
         payload["remaining_steps"] = self._remaining_steps()
+        if self._deadline_monotonic is not None:
+            payload["remaining_time_s"] = max(
+                0, math.ceil(self._deadline_monotonic - time.monotonic())
+            )
         # Structured decisions include rejected calls and finish claims, but
         # exclude planner prose; this is not a Workflow or Runtime turn budget.
         payload["turns_used"] = self._turns_used

@@ -39,6 +39,23 @@ def rotation_error(target: Any, current: Any) -> np.ndarray:
     return np.zeros(3) if length < 1e-12 else xyz / length * (2 * math.atan2(length, w))
 
 
+def x5_orientation(approach, jaw):
+    """Build the X5 link6 orientation from its +X approach and +Y jaw axes."""
+    from scipy.spatial.transform import Rotation
+
+    x = np.asarray(approach, dtype=float)
+    y = np.asarray(jaw, dtype=float)
+    if min(np.linalg.norm(x), np.linalg.norm(y)) < 1e-6:
+        raise ValueError("approach and jaw directions must be non-zero")
+    x = x / np.linalg.norm(x)
+    y = y / np.linalg.norm(y)
+    if abs(np.dot(x, y)) > 0.05:
+        raise ValueError("approach and jaw directions must be perpendicular")
+    y = y - x * np.dot(x, y)
+    y /= np.linalg.norm(y)
+    return Rotation.from_matrix(np.column_stack((x, y, np.cross(x, y)))).as_quat().tolist()
+
+
 def local_to_world(displacement: Sequence[float], orientation: Sequence[float]) -> np.ndarray:
     """Rotate a local displacement into the axes of its measured pose frame."""
     q = quaternion(orientation)

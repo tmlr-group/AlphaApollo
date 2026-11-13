@@ -315,6 +315,8 @@ def agent_tool_response_payload(
                 payload["result"] = public_result
         else:
             payload.update(_project_tool_failure(output))
+            if result.tool_id == "execute_grasp" and output and "stages" in output:
+                payload["result"] = _project_tool_result(result.tool_id, output)
             payload["isError"] = True
         return _bound_agent_payload(payload)
 
@@ -454,6 +456,7 @@ _PRIMITIVE_RESULT_FIELDS = frozenset(
 )
 _BACK_PROJECT_FIELDS = frozenset(
     {
+        "offset_target_world_xyz",
         "camera",
         "pixel",
         "image_size",
@@ -520,6 +523,62 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                 if isinstance(arm, Mapping)
             ]
         return result
+    if tool_id == "grasp_plan":
+        result = _copy_fields(
+            output, {"arm", "frame", "pose_point", "measured_span_m", "stop_reason"}
+        )
+        result["candidates"] = [
+            _copy_fields(
+                item,
+                {
+                    "candidate_id",
+                    "pregrasp_position_m",
+                    "grasp_position_m",
+                    "quaternion_xyzw",
+                    "jaw_width_m",
+                },
+            )
+            for item in output.get("candidates", [])
+            if isinstance(item, Mapping)
+        ]
+        return result
+    if tool_id == "execute_grasp":
+        result = _copy_fields(
+            output,
+            {
+                "attempts",
+                "arm",
+                "stop_reason",
+                "simulator_steps_executed",
+                "episode_steps_used",
+                "progress_uncertain",
+            },
+        )
+        result["stages"] = [
+            _copy_fields(
+                item,
+                {
+                    "attempt",
+                    "stage",
+                    "stop_reason",
+                    "reached",
+                    "simulator_steps_executed",
+                    "position_error_m",
+                    "jaw_opening_normalized",
+                    "source_surface_displacement_m",
+                    "grasp_evidence",
+                },
+            )
+            for item in output.get("stages", [])
+            if isinstance(item, Mapping)
+        ]
+        return result
+    if tool_id == "inspect_image":
+        operation = output.get("operation")
+        if operation in _PERCEPTION_TOOL_IDS:
+            return _project_tool_result(operation, output)
+        if "target_ref" in output and "world_xyz" in output:
+            return _project_tool_result("back_project", output)
     if tool_id in {"inspect_image", "review_history"}:
         return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
     if tool_id in _PERCEPTION_TOOL_IDS:
@@ -776,7 +835,7 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             limit = MAX_REVIEW_RESULT_BYTES
         if (
             key == "result"
-            and payload.get("tool_id") in _PERCEPTION_TOOL_IDS
+            and payload.get("tool_id") in (*_PERCEPTION_TOOL_IDS, "inspect_image")
             and payload.get("exit_code") == 0
         ):
             limit = MAX_PERCEPTION_RESULT_BYTES
@@ -786,6 +845,9 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             and payload.get("exit_code") == 0
         ):
             limit = MAX_CAMERA_META_RESULT_BYTES
+        elif key == "result" and payload.get("tool_id") in {"grasp_plan", "execute_grasp"}:
+            # Two proposals or up to ten stage receipts need to stay structured.
+            limit = 4096
         if len(text.encode("utf-8")) <= limit:
             continue
         if key in _EXECUTION_COUNTER_KEYS:
@@ -855,7 +917,7 @@ def perception_overlay(outcome: ToolResponse | ToolError | None) -> Mapping[str,
 
     if (
         not isinstance(outcome, ToolResponse)
-        or outcome.tool_id not in _PERCEPTION_TOOL_IDS
+        or outcome.tool_id not in (*_PERCEPTION_TOOL_IDS, "inspect_image")
         or outcome.exit_code != 0
     ):
         return None

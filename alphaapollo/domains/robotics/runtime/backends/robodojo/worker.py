@@ -123,6 +123,9 @@ class NativeWorker:
             from alphaapollo.domains.robotics.runtime.backends.robodojo.geometry import depth_frames
 
             self.depth_frames = depth_frames(self.benchmark._env, raw["vision"])
+            observation["camera_calibration"] = {
+                name: params for name, (_, params) in self.depth_frames.items()
+            }
         self.observation = observation
 
     def _reset(self, args):

@@ -2,6 +2,7 @@
 
 from alphaapollo.domains.robotics.tools.control_arm import CONTROL_ARM_SPEC
 from alphaapollo.domains.robotics.tools.control_body import CONTROL_BODY_SPEC
+from alphaapollo.domains.robotics.tools.grasp import GRASP_SPECS
 from alphaapollo.domains.robotics.tools.inspection import (
     BACK_PROJECT_SPEC,
     VIEW_CAMERA_META_SPEC,
@@ -60,5 +61,6 @@ ROBOTICS_EXECUTABLE_SPECS = (
     RETREAT_SPEC,
     MOVE_TO_SPEC,
     ROTATE_WRIST_SPEC,
+    *GRASP_SPECS,
 )
 ROBOTICS_TOOL_SPECS = (FINISH_SPEC, *ROBOTICS_EXECUTABLE_SPECS, *OBSERVATION_TOOL_SPECS)

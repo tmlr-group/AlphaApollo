@@ -1110,3 +1110,39 @@ def test_geometry_allowance_does_not_unbound_other_results_or_failures(
     assert isinstance(payload[field], str)
     assert "truncated" in payload[field]
     assert len(payload[field].encode("utf-8")) < 1500
+
+
+def test_paired_action_views_load_before_fixed_and_only_active_wrist():
+    from dataclasses import replace
+
+    loaded = []
+
+    def load(ref):
+        loaded.append(ref.id)
+        return _png_bytes()
+
+    history = ObservationTools(load)
+    old = _history_observation()
+    history.record(old, 8)
+    views = tuple(
+        replace(
+            old.rgb_views[0],
+            name=name,
+            role=name,
+            artifact_ref=ArtifactRef(id=digit * 64, type="image/png"),
+        )
+        for name, digit in [
+            ("fixed_camera", "b"),
+            ("left_wrist_camera", "c"),
+            ("right_wrist_camera", "d"),
+        ]
+    )
+    current = replace(old, rgb_views=views)
+    request = ToolRequest(tool_id="move_to", call_id="one", arguments={"arm": "right"})
+    response = ToolResponse(tool_id="move_to", call_id="one", stdout="{}")
+    blocks = history.action_views(current, request, response, 10)
+    assert loaded == ["a" * 64, "b" * 64, "d" * 64]
+    assert [b["text"] for b in blocks if b.get("text", "").startswith(("BEFORE", "AFTER"))] == [
+        "BEFORE step 8",
+        "AFTER step 10",
+    ]

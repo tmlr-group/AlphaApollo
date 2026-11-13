@@ -145,6 +145,7 @@ class EpisodeInteraction:
         policy_horizon: int,
         episode_execution_id: str | None = None,
         execution_journal: ExecutionJournal | None = None,
+        deadline_monotonic: float | None = None,
     ) -> None:
         if not implements_robot_backend(backend):
             raise TypeError("backend must implement RobotBackend")
@@ -175,6 +176,7 @@ class EpisodeInteraction:
         self._reset_context = reset_context
         self._reset = reset
         self._observation = observation
+        self.deadline_monotonic = deadline_monotonic
         self._policy_horizon = _positive_int(policy_horizon, name="policy_horizon")
         self._raw_step_origin = raw_step_origin
         self._policy_steps = 0

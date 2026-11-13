@@ -147,6 +147,33 @@ A measured surface and nominal finger geometry alone cannot verify that the
 jaws enclosed an object. Inspect the object during a short test lift.
 [Reference X5 grasp site](https://github.com/Open-RUA/uni-robot-agent/blob/d5e8085cebc05e59aaf9e237e24c7a59b1a59708/uni_robot_agent/integrations/robodojo/environment/x5_grasp_site.urdf).
 
+### Planning and executing a grasp
+
+The [X5 grasp recipe](configs/runs/robodojo_grasp.yaml) adds two tools to the RGB-D
+planner. Select a surface in the current fixed-camera image and pass its
+`target_ref` and the arm name to `grasp_plan`. This read-only call returns two
+geometric candidates with different approach angles. Positions refer to the
+centre of the finger pads. If two opposing edge pixels are available, the
+tool reports their measured 3-D span and rejects spans outside its nominal
+clearance. `jaw_width_m` is the requested clearance for planning. The native
+boolean gripper controller issues full open and close commands.
+
+Pass one returned `candidate_id` and the other arm's intended grip to
+`execute_grasp`. One model call opens the selected gripper, approaches,
+descends, closes and test-lifts by 5 cm. Both attempts share the step and
+time budget. Each stage reports its stop reason and acknowledged native
+steps. A terminal episode, partial arrival or uncertain execution stops the
+sequence. A plan expires on motion, reset, a new plan or first use.
+
+For a rigid part explicitly identified by its opposing edges, the tool can
+retry once with the other approach when a test-lift leaves the jaw near its
+closed limit **and** the original centre and both edge surfaces still have
+the same fixed-camera depth. The receipt reports these measurements. Cloth,
+missing depth, an ambiguous grip or a displaced surface requires planner
+inspection. The fixed view and wrist view supply visual evidence of retention.
+The grasp tool does not infer task success, plan collision-free travel or
+measure contact force.
+
 ## Sources and recipes
 
 Pins are centralized in `alphaapollo/domains/robotics/runtime/versions.json`:

@@ -86,7 +86,7 @@ BACK_PROJECT_SPEC = ToolSpec(
         "world-frame XYZ point using the backend's live metric depth and "
         "calibration. Read-only. Pixel coordinates use image x (column) and "
         "y (row) of the full upright image. Returns a fresh target_ref for move_to plus "
-        "XYZ offsets. "
+        "XYZ offsets. Set offset_m to calculate a proposed target point without motion. "
         "One tool turn, zero native steps. A surface sample does not establish object "
         "centre or grasp pose."
     ),
@@ -97,6 +97,13 @@ BACK_PROJECT_SPEC = ToolSpec(
                 "description": "Camera role (default: fixed_camera).",
             },
             "pixel": _PIXEL,
+            "offset_m": {
+                "type": "array",
+                "items": {"type": "number"},
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "World XYZ offset from the measured surface, in metres.",
+            },
             "second_pixel": {
                 **_PIXEL,
                 "description": (
@@ -185,6 +192,11 @@ class InspectionTools:
                 payload["target_ref"] = {
                     key: payload[key] for key in ("camera", "pixel", "episode_steps_used")
                 }
+                if "offset_m" in request.arguments:
+                    payload["offset_target_world_xyz"] = [
+                        a + b
+                        for a, b in zip(first.world_xyz, request.arguments["offset_m"], strict=True)
+                    ]
                 if "second_pixel" in request.arguments:
                     other = request.arguments["second_pixel"]
                     second = self.episode.back_project(

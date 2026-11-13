@@ -77,6 +77,13 @@ class Observation:
             timestamp=datetime.now(timezone.utc).isoformat(),
             backend_metadata={
                 "artifact_roles": roles,
-                "environment": {"image_orientation": "upright"},
+                "environment": {
+                    "image_orientation": "upright",
+                    **(
+                        {"cameras": raw["camera_calibration"]}
+                        if "camera_calibration" in raw
+                        else {}
+                    ),
+                },
             },
         )

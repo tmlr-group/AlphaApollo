@@ -49,6 +49,7 @@ from alphaapollo.domains.robotics.runtime.pose import (
     quaternion,
     rotate_quaternion,
     rotation_error,
+    x5_orientation,
 )
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
@@ -283,7 +284,7 @@ ROTATE_WRIST_SPEC = ToolSpec(
 
 _PRIMITIVE_CATALOG = ToolCatalog((SET_GRIPPER_SPEC, RETREAT_SPEC, MOVE_TO_SPEC, ROTATE_WRIST_SPEC))
 
-_NAMED_ARM_REQUIREMENTS = RobotActionRequirements(
+NAMED_ARM_REQUIREMENTS = RobotActionRequirements(
     source="robotics named-arm manipulation primitives",
     semantic_actions=frozenset({EEF_POSE_NAMED_ARMS_ACTION}),
 )
@@ -295,6 +296,15 @@ def primitive_spec(spec: ToolSpec, arm_names: tuple[str, ...]) -> ToolSpec:
         raise ValueError("arm_names must be nonempty and unique")
     if spec.tool_id not in {item.tool_id for item in _PRIMITIVE_CATALOG.list_specs()}:
         raise ValueError(f"not a manipulation primitive: {spec.tool_id}")
+    axes = {}
+    if spec.tool_id == "move_to":
+        direction = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+        axes["grasp_axes"] = object_schema(
+            {"approach": direction, "jaw": direction}, required=("approach", "jaw")
+        ) | {
+            "description": "X5 absolute pose-frame directions of local +X approach and +Y jaw. "
+            "Use perpendicular vectors instead of quaternion_xyzw."
+        }
     return ToolSpec(
         tool_id=spec.tool_id,
         description=(
@@ -308,6 +318,7 @@ def primitive_spec(spec: ToolSpec, arm_names: tuple[str, ...]) -> ToolSpec:
         parameters=object_schema(
             {
                 **spec.parameters["properties"],
+                **axes,
                 "arm": {"type": "string", "enum": list(arm_names)},
                 "other_grippers_closed": object_schema(
                     {name: {"type": "boolean"} for name in arm_names}
@@ -371,7 +382,7 @@ class PrimitiveTools:
         if capabilities is not None and EEF_POSE_WORLD_ACTION in capabilities.semantic_actions:
             return CONTROL_ARM_ACTION_REQUIREMENTS
         if capabilities is not None and EEF_POSE_NAMED_ARMS_ACTION in capabilities.semantic_actions:
-            return _NAMED_ARM_REQUIREMENTS
+            return NAMED_ARM_REQUIREMENTS
         return PRIMITIVE_ACTION_REQUIREMENTS
 
     def _last_grip(self) -> bool | None:
@@ -830,6 +841,11 @@ class PrimitiveTools:
                 goal_orientation = (
                     quaternion(orientation_arg).tolist() if orientation_arg is not None else None
                 )
+                axes = request.arguments.get("grasp_axes")
+                if axes is not None:
+                    if goal_orientation is not None:
+                        raise ToolArgumentError("choose grasp_axes or quaternion_xyzw")
+                    goal_orientation = x5_orientation(axes["approach"], axes["jaw"])
                 ref = request.arguments.get("target_ref")
                 if ref is not None:
                     if (
