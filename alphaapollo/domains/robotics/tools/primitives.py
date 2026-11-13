@@ -408,6 +408,7 @@ PICK_PLACE_SPEC = ToolSpec(
                 ),
             },
             "max_steps": {"type": "integer", "minimum": 20, "maximum": 400},
+            "reason": {"type": "string", "description": "Optional note; not used."},
         }
     ),
     source=PRIMITIVE_TOOL_SOURCE,
