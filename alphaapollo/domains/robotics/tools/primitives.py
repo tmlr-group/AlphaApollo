@@ -288,6 +288,9 @@ _PRIMITIVE_CATALOG = ToolCatalog((SET_GRIPPER_SPEC, RETREAT_SPEC, MOVE_TO_SPEC, 
 # nominal pad centre sits at this offset in link6 axes.
 _X5_FORWARD_QUATERNION = (0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5))
 _X5_PAD_CENTRE_LOCAL_M = (0.1493, 0.0, -0.00085)
+# Measured link6 reset positions in the environment-origin frame. Reach limits and
+# parking refer to these, whatever a policy did with the arms before the first call.
+_X5_RESET_POSITION_M = {"left": (-0.2995, -0.3523, 0.9215), "right": (0.3005, -0.3523, 0.9215)}
 _PICK_HOVER_M = 0.07
 _CARRY_CLEARANCE_M = 0.12
 # Measured on the X5: beyond this planar distance from an arm's reset pose a
@@ -483,9 +486,6 @@ class PrimitiveTools:
     _semantic_pose: bool = field(default=False, init=False, repr=False)
     _named_arm: str | None = field(default=None, init=False, repr=False)
     _other_targets: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
-    _home: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = field(
-        default_factory=dict, init=False, repr=False
-    )
 
     def __post_init__(self) -> None:
         if not is_robot_episode(self.episode):
@@ -977,13 +977,7 @@ class PrimitiveTools:
             for name, state in arms.items()
             if name != arm
         }
-        home = self._home.setdefault(
-            arm,
-            (
-                tuple(arms[arm].end_effector_position_m),
-                tuple(arms[arm].end_effector_quaternion_xyzw),
-            ),
-        )
+        home = (_X5_RESET_POSITION_M[arm], _X5_FORWARD_QUATERNION)
         budget = context.effective_max_steps(int(args.get("max_steps", 260)))
         if budget is None:
             raise PrimitiveFault("pick_place could not resolve a step limit")
@@ -1029,10 +1023,7 @@ class PrimitiveTools:
             if final in {"pick_unreachable", "place_unreachable"}:
                 # Midway between the arms' reset poses, a little ahead of them:
                 # measured to be within reach of both arms on this robot.
-                resets = [
-                    self._home.get(name, (tuple(state.end_effector_position_m),))[0]
-                    for name, state in arms.items()
-                ]
+                resets = list(_X5_RESET_POSITION_M.values())
                 hint["handover_point_xy"] = [
                     round(sum(p[0] for p in resets) / len(resets), 3),
                     round(sum(p[1] for p in resets) / len(resets) + 0.07, 3),

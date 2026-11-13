@@ -35,7 +35,7 @@ class GraspRPC(ServoRPC):
 
     def __init__(self):
         super().__init__()
-        self.positions = [[-0.30, -0.35, 0.92], [0.30, -0.35, 0.92]]
+        self.positions = [[-0.2995, -0.3523, 0.9215], [0.3005, -0.3523, 0.9215]]
         self.objects: list[list[float]] = []
         self.opening = [1.0, 1.0]
         self.held: list[int | None] = [None, None]
@@ -138,7 +138,7 @@ def test_pick_and_place_moves_the_object_and_accounts_every_step(robot):
     assert sum(stage["steps"] for stage in result["stages"]) == result["simulator_steps_executed"]
     assert result["simulator_steps_executed"] == episode.status().episode_steps_used
     assert np.allclose(rpc.objects[0], [-0.10, -0.10, 0.79], atol=0.01)
-    assert rpc.positions[1] == [0.30, -0.35, 0.92]  # the other arm held its pose
+    assert rpc.positions[1] == [0.3005, -0.3523, 0.9215]  # the other arm held its pose
 
 
 def test_empty_grasp_skips_the_place_and_reopens(robot):
