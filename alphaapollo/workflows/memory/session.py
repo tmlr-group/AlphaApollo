@@ -7,6 +7,7 @@ this memory path implicitly.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
@@ -526,7 +527,7 @@ class WorkflowMemorySession:
         committed: set[str] = set()
         max_sequence = 0
         try:
-            records = read_journal_records(self.journal_path)
+            records = read_journal_records(self.journal_path, repair_tail=True)
         except JournalDecodeError as exc:
             raise RuntimeError(
                 f"invalid workflow memory journal at line {exc.line_number}"
@@ -571,6 +572,7 @@ class WorkflowMemorySession:
             self._sequence += 1
             event = {"version": 1, "sequence": self._sequence, "run_id": self.run_id, **record}
             with self.journal_path.open("a", encoding="utf-8") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
                 handle.write(
                     json.dumps(
                         event,

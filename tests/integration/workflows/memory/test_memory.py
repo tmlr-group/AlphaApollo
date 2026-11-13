@@ -799,7 +799,8 @@ def test_workflow_recovery_replays_exact_write_instead_of_similarity_dedup(tmp_p
     assert "write_committed" in journal.read_text(encoding="utf-8")
 
 
-def test_workflow_recovery_ignores_only_a_torn_final_journal_record(tmp_path) -> None:
+@pytest.mark.parametrize("torn_record", [True, False], ids=["partial-json", "missing-newline"])
+def test_workflow_recovery_can_append_after_an_unterminated_journal(tmp_path, torn_record) -> None:
     journal = tmp_path / "memory.jsonl"
     config = MemoryConfig(profile="full")
     session = WorkflowMemorySession(
@@ -814,8 +815,11 @@ def test_workflow_recovery_ignores_only_a_torn_final_journal_record(tmp_path) ->
         step_id="revise",
         content="durable notes",
     )
-    with journal.open("ab") as handle:
-        handle.write(b'{"version":1,"kind":')
+    committed = journal.read_bytes()
+    if torn_record:
+        journal.write_bytes(committed + b'{"version":1,"kind":')
+    else:
+        journal.write_bytes(committed.removesuffix(b"\n"))
 
     recovered = WorkflowMemorySession(
         config,
@@ -825,11 +829,26 @@ def test_workflow_recovery_ignores_only_a_torn_final_journal_record(tmp_path) ->
     )
 
     assert recovered.scratchpad_content(input_id="aime-one", branch_index=0) == "durable notes"
+    recovered.sync_scratchpad(
+        input_id="aime-one",
+        branch_index=0,
+        step_id="revise",
+        content="resumed notes",
+    )
+    assert journal.read_bytes().startswith(committed)
+    resumed = WorkflowMemorySession(
+        config,
+        workflow_name="workflow",
+        run_id="run-1",
+        journal_path=journal,
+    )
+    assert resumed.scratchpad_content(input_id="aime-one", branch_index=0) == "resumed notes"
 
 
 def test_workflow_recovery_rejects_corruption_before_the_final_record(tmp_path) -> None:
     journal = tmp_path / "memory.jsonl"
-    journal.write_text("{}\nnot-json\n{}\n", encoding="utf-8")
+    original = b"{}\nnot-json\n{}\n"
+    journal.write_bytes(original)
 
     with pytest.raises(RuntimeError, match="line 2"):
         WorkflowMemorySession(
@@ -838,6 +857,7 @@ def test_workflow_recovery_rejects_corruption_before_the_final_record(tmp_path) 
             run_id="run-1",
             journal_path=journal,
         )
+    assert journal.read_bytes() == original
 
 
 def test_recall_returns_entries_and_scratchpad_without_rendering(tmp_path) -> None:
