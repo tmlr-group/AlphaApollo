@@ -577,3 +577,40 @@ def test_managed_depth_reaches_same_native_observation(setup, monkeypatch):
     managed.worker["enable_depth"] = False
     with pytest.raises(RuntimeError, match="disabled"):
         managed.back_project(camera="fixed_camera", pixel_x=1, pixel_y=0)
+
+
+@pytest.mark.parametrize("wrong", ["service", "session"])
+def test_shared_model_response_must_match_its_handshake(setup, wrong):
+    from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import (
+        ROBODOJO_SHARED_IMPLEMENTATION,
+    )
+
+    peer = Policy()
+    original_metadata = peer.get_server_metadata
+    peer.get_server_metadata = lambda: {
+        **original_metadata(),
+        "implementation": ROBODOJO_SHARED_IMPLEMENTATION,
+        "service_id": "service-a",
+        "session_id": "session-a",
+    }
+    original_infer = peer.infer
+
+    def infer(inputs):
+        response = original_infer(inputs)
+        response["service_id"] = "service-b" if wrong == "service" else "service-a"
+        response["policy_identity"]["session_id"] = (
+            "session-b" if wrong == "session" else "session-a"
+        )
+        return response
+
+    peer.infer = infer
+    adapter = RoboDojoOpenPIAdapter(
+        policy=peer,
+        load_artifact=setup.store.get,
+        checkpoint_sha256="a" * 64,
+        implementation=ROBODOJO_SHARED_IMPLEMENTATION,
+    )
+    with pytest.raises(ValueError, match="service/session identity"):
+        adapter.infer(observation=setup.episode.observe(), prompt="tower")
+    with pytest.raises(RuntimeError, match="fresh server"):
+        adapter.infer(observation=setup.episode.observe(), prompt="tower")

@@ -22,6 +22,10 @@ from alphaapollo.domains.robotics.runtime import RobotAction, RobotImageOrientat
 from alphaapollo.domains.robotics.runtime.backends.harness import REVISION
 
 ROBODOJO_POLICY_CONFIG = "pi05_base_aloha_full_sim_arx-x5_seed_0"
+# A per-episode owned server; its one session starts after the native warmup.
+ROBODOJO_OWNED_IMPLEMENTATION = "native_harness"
+# One operator-owned service; every connection gets a session in that same state.
+ROBODOJO_SHARED_IMPLEMENTATION = "native_harness_shared_v1"
 _CAMERAS = {
     "fixed_camera": "cam_high",
     "left_wrist_camera": "cam_left_wrist",
@@ -93,7 +97,14 @@ def connect_robodojo_policy(*, host: str, port: int, startup_timeout_s: float):
 class RoboDojoOpenPIAdapter:
     action_layout = ACTION_LAYOUT
 
-    def __init__(self, *, policy, load_artifact, checkpoint_sha256: str):
+    def __init__(
+        self,
+        *,
+        policy,
+        load_artifact,
+        checkpoint_sha256: str,
+        implementation: str = ROBODOJO_OWNED_IMPLEMENTATION,
+    ):
         self._policy = policy
         self._load = load_artifact
         self._digest = checkpoint_sha256
@@ -106,11 +117,20 @@ class RoboDojoOpenPIAdapter:
             "backend": "OpenPI/JAX",
             "inferences": 0,
             "harness_revision": REVISION,
-            "implementation": "native_harness",
+            "implementation": implementation,
             "warmup_inferences": 1,
         }
         if any(metadata.get(k) != v for k, v in expected.items()):
             raise ValueError("RoboDojo requires a fresh identified native pi05 server")
+        self._service_id = self._session_id = None
+        if implementation == ROBODOJO_SHARED_IMPLEMENTATION:
+            self._service_id = metadata.get("service_id")
+            self._session_id = metadata.get("session_id")
+            if any(
+                not isinstance(value, str) or not value
+                for value in (self._service_id, self._session_id)
+            ):
+                raise ValueError("Shared RoboDojo policy requires service and session identity")
         self._index = 0
         self._failed = False
 
@@ -151,6 +171,11 @@ class RoboDojoOpenPIAdapter:
                 or identity.get("inference_index") != self._index
             ):
                 raise ValueError("RoboDojo pi05 identity/sequence mismatch")
+            if self._service_id is not None and (
+                response.get("service_id") != self._service_id
+                or identity.get("session_id") != self._session_id
+            ):
+                raise ValueError("RoboDojo response service/session identity mismatch")
             actions = np.asarray(response["actions"])
             if (
                 actions.dtype.kind not in "fiu"
@@ -168,6 +193,11 @@ class RoboDojoOpenPIAdapter:
                 provider="robodojo_openpi",
                 model=ROBODOJO_POLICY_CONFIG,
                 metadata={
+                    **(
+                        {"service_id": self._service_id, "inference_session_id": self._session_id}
+                        if self._service_id is not None
+                        else {}
+                    ),
                     "checkpoint_sha256": self._digest,
                     "inference_index": index,
                     "formal_provenance_verified": False,

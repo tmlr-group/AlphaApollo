@@ -45,6 +45,17 @@ def _wait_for_available_port(port, timeout_s):
 class ManagedRoboDojoBackend:
     action_layout = ACTION_LAYOUT
 
+    def _ports_to_free(self, reuse_worker):
+        """Ports this episode is about to bind: a new worker's, and an owned policy's.
+
+        An external policy is a running operator-owned service on its port, so that port
+        is never expected to be free.
+        """
+        ports = [] if reuse_worker else [self.worker["port"]]
+        if not self.policy.active and not getattr(self.policy, "external", False):
+            ports.append(self.policy.options["port"])
+        return ports
+
     def __init__(self, *, worker, policy, root, artifact_root, eval_seed):
         if type(worker.get("require_exact_layout", False)) is not bool:
             raise TypeError("require_exact_layout must be a boolean")
@@ -61,7 +72,10 @@ class ManagedRoboDojoBackend:
         if self.panel["eval_seed"] != eval_seed:
             raise ValueError("RoboDojo panel group differs from evaluation Profile")
         self._backend = None
-        self._processes = ManagedProcesses(shutdown_timeout_s=policy.options["shutdown_timeout_s"])
+        # An external shared policy declares no shutdown budget; the worker keeps the default.
+        self._processes = ManagedProcesses(
+            shutdown_timeout_s=policy.options.get("shutdown_timeout_s", 20.0)
+        )
         self._episode_root = None
         self._closed = False
         self._policy_task = None
@@ -101,10 +115,7 @@ class ManagedRoboDojoBackend:
             reuse_worker = self._backend is not None
             if reuse_worker and self._worker_process.poll() is not None:
                 raise RuntimeError("RoboDojo task worker exited; restart the task from layout zero")
-            ports = [] if reuse_worker else [self.worker["port"]]
-            if not self.policy.active:
-                ports.append(self.policy.options["port"])
-            for port in ports:
+            for port in self._ports_to_free(reuse_worker):
                 # Never connect a readiness probe to a single-accept worker owned by someone else.
                 timeout_s = 90 if self._has_run_worker and port == self.worker["port"] else 0
                 _wait_for_available_port(port, timeout_s)

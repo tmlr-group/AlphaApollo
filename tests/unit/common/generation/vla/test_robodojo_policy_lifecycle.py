@@ -1,5 +1,6 @@
 """An owned deployment must not silently adopt a stale matching policy server."""
 
+import json
 import socket
 from unittest.mock import Mock
 
@@ -50,6 +51,92 @@ def test_exited_launcher_cannot_be_replaced_by_a_matching_peer(tmp_path, monkeyp
         deployment.start(tmp_path)
     assert not deployment.active
     peer.get_server_metadata.assert_not_called()
+
+
+def shared_peer(**changes):
+    from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import (
+        ROBODOJO_POLICY_CONFIG,
+        ROBODOJO_SHARED_IMPLEMENTATION,
+    )
+    from alphaapollo.domains.robotics.runtime.backends.harness import REVISION
+
+    metadata = {
+        **dict(
+            checkpoint_sha256="a" * 64,
+            config=ROBODOJO_POLICY_CONFIG,
+            action_horizon=50,
+            action_dim=14,
+            backend="OpenPI/JAX",
+            inferences=0,
+            policy_rng_seed=0,
+            harness_revision=REVISION,
+            implementation=ROBODOJO_SHARED_IMPLEMENTATION,
+            warmup_inferences=1,
+            max_batch=2,
+            service_id="service",
+            session_id="session-1",
+        ),
+        **changes,
+    }
+    return Mock(get_server_metadata=Mock(return_value=metadata), _ws=Mock())
+
+
+def external_policy(port=18830):
+    return robodojo.RoboDojoPolicy(
+        options=dict(
+            lifecycle="external",
+            port=port,
+            checkpoint_sha256="a" * 64,
+            startup_timeout_s=1,
+            infer_timeout_s=1,
+        ),
+        load_artifact=Mock(),
+    )
+
+
+def test_external_policy_attaches_without_spawning_or_probing(tmp_path, monkeypatch):
+    with socket.socket() as listener:
+        # An occupied port is the normal case: the operator's service is listening.
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        deployment = external_policy(port=port)
+        spawn = Mock()
+        monkeypatch.setattr(deployment._processes, "spawn", spawn)
+        peer = shared_peer()
+        connect = Mock(return_value=peer)
+        monkeypatch.setattr(robodojo, "connect_robodojo_policy", connect)
+        deployment.start(tmp_path)
+    spawn.assert_not_called()
+    connect.assert_called_once_with(host="127.0.0.1", port=port, startup_timeout_s=1)
+    assert deployment.active and deployment.external
+    identity = json.loads((tmp_path / "policy-identity.json").read_text())
+    assert identity["session_id"] == "session-1" and identity["service_id"] == "service"
+    deployment.close()
+    assert not deployment.active
+    peer._ws.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"implementation": "native_harness"}, "shared harness service"),
+        ({"checkpoint_sha256": "b" * 64}, "different checkpoint"),
+        ({"max_batch": 1}, "max_batch >= 2"),
+        ({"session_id": ""}, "did not assign a session"),
+    ],
+)
+def test_external_policy_rejects_a_mismatched_service_and_closes(
+    tmp_path, monkeypatch, change, message
+):
+    deployment = external_policy()
+    peer = shared_peer(**change)
+    monkeypatch.setattr(robodojo, "connect_robodojo_policy", Mock(return_value=peer))
+    with pytest.raises(ValueError, match=message):
+        deployment.start(tmp_path)
+    assert not deployment.active
+    assert not (tmp_path / "policy-identity.json").exists()
+    peer._ws.close.assert_called_once()
 
 
 def test_reused_policy_checks_process_before_preserving_rng_state(tmp_path):
