@@ -5,8 +5,11 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import subprocess
 from dataclasses import replace
+from importlib.metadata import Distribution
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,6 +23,7 @@ from alphaapollo.records.trajectory.metrics import (
 )
 from alphaapollo.records.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.records.workflow import RunRecord, ScoredTask
+from alphaapollo.workflows import report as report_module
 from alphaapollo.workflows import scoring as scoring_module
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.main import main as run_cli
@@ -581,6 +585,145 @@ def _write_run(tmp_path: Path, config: dict) -> Path:
     path = tmp_path / "run.json"
     path.write_text(json.dumps(config), encoding="utf-8")
     return path
+
+
+def test_workflow_report_refuses_unrelated_checkout_revision(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "caller"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "unrelated",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    unrelated = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
+    ).strip()
+    config_path = _write_run(tmp_path, _config(k=2, limit=1))
+
+    monkeypatch.chdir(repo)
+    assert run_cli(["--config", str(config_path), "--quiet"]) == 0
+    report = json.loads((tmp_path / "out/report.json").read_bytes())
+    revision = report["provenance"]["code_sha"]
+    assert revision is None or not unrelated.startswith(revision)
+
+
+@pytest.mark.parametrize(
+    "case", ["shadow_first", "installed_first", "other_owner", "extra_distribution"]
+)
+def test_report_revision_recovers_only_unambiguous_egg_info_shadow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    source = tmp_path / "source"
+    package_file = source / "alphaapollo" / "__init__.py"
+    shadow = source / "alphaapollo.egg-info"
+    shadow.mkdir(parents=True)
+    (shadow / "PKG-INFO").write_text("Name: alphaapollo\n", encoding="utf-8")
+    installed = tmp_path / "site-packages" / "alphaapollo-1.0.dist-info"
+    installed.mkdir(parents=True)
+    distributions = [Distribution.at(shadow), Distribution.at(installed)]
+    owners = ["alphaapollo", "alphaapollo"]
+    if case == "installed_first":
+        distributions.reverse()
+    if case == "other_owner":
+        owners.append("other-owner")
+    if case == "extra_distribution":
+        distributions.append(Distribution.at(tmp_path / "extra" / installed.name))
+
+    def unexpected_primary(*args, **kwargs):
+        pytest.fail("Expected metadata selection before Core verification")
+
+    monkeypatch.setattr(report_module, "alphaapollo", SimpleNamespace(__file__=str(package_file)))
+    monkeypatch.setattr(report_module.core_identity, "measure_package", unexpected_primary)
+    monkeypatch.setattr(report_module.metadata, "distributions", lambda **kwargs: distributions)
+    monkeypatch.setattr(
+        report_module.metadata, "packages_distributions", lambda: {"alphaapollo": owners}
+    )
+    calls = []
+    revision = "a" * 40
+
+    def isolated_probe(argv, **kwargs):
+        calls.append(argv)
+        return json.dumps(revision)
+
+    monkeypatch.setattr(report_module.subprocess, "check_output", isolated_probe)
+    unambiguous = case in {"shadow_first", "installed_first"}
+    assert report_module.git_sha() == (revision if unambiguous else None)
+    if unambiguous:
+        assert len(calls) == 1
+        assert calls[0][1:4] == ["-I", "-B", "-c"]
+        assert Path(calls[0][-3]) == package_file.resolve()
+        assert Path(calls[0][-1]) == installed.parent.resolve()
+    else:
+        assert calls == []
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["duplicate", "numeric_url", "invalid_ipv6_url", "empty_localhost_path", "relative_path"],
+)
+def test_workflow_continues_with_unverifiable_installation_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    repo = tmp_path / "caller"
+    repo.mkdir()
+    source = Path(report_module.alphaapollo.__file__).resolve().parents[1]
+    monkeypatch.chdir(source.parent if case in {"empty_localhost_path", "relative_path"} else repo)
+    url = {
+        "duplicate": source.as_uri(),
+        "numeric_url": 123,
+        "invalid_ipv6_url": "file://[bad",
+        "empty_localhost_path": "file://localhost",
+        "relative_path": f"file:{source.name}",
+    }[case]
+    first = tmp_path / "site-packages" / "alphaapollo-1.0.dist-info"
+    first.mkdir(parents=True)
+    (first / "METADATA").write_text("Name: alphaapollo\nVersion: 1.0\n", encoding="utf-8")
+    (first / "direct_url.json").write_text(
+        json.dumps({"url": url, "dir_info": {"editable": True}}), encoding="utf-8"
+    )
+    installed = Distribution.at(first)
+    distributions = [installed]
+    if case == "duplicate":
+        extra = tmp_path / "extra" / "alphaapollo-1.0.dist-info"
+        extra.mkdir(parents=True)
+        (extra / "METADATA").write_text("Name: alphaapollo\nVersion: 1.0\n", encoding="utf-8")
+        (extra / "direct_url.json").write_text(
+            json.dumps({"url": repo.as_uri(), "dir_info": {"editable": True}}), encoding="utf-8"
+        )
+        distributions.append(Distribution.at(extra))
+    monkeypatch.setattr(report_module.metadata, "distributions", lambda **kwargs: distributions)
+    monkeypatch.setattr(report_module.metadata, "distribution", lambda name: installed)
+    monkeypatch.setattr(
+        report_module.metadata, "packages_distributions", lambda: {"alphaapollo": ["alphaapollo"]}
+    )
+    monkeypatch.setattr(
+        report_module.core_identity,
+        "_checkout_identity",
+        lambda package: {"dirty": False, "revision": "a" * 40},
+    )
+
+    config_path = _write_run(tmp_path, _config(k=2, limit=1))
+    assert run_cli(["--config", str(config_path), "--quiet"]) == 0
+    report = json.loads((tmp_path / "out" / "report.json").read_bytes())
+    assert report["provenance"]["n_records"] == 2
+    assert report["provenance"]["code_sha"] is None
 
 
 def test_verifier_only_run_is_refused_before_any_backend_call(

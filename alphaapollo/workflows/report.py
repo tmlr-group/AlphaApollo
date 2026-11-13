@@ -22,12 +22,20 @@ Episode evidence via the shared readers in ``records``.
 
 from __future__ import annotations
 
+import json
 import math
 import subprocess
+import sys
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from importlib import metadata
+from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
+from alphacore import identity as core_identity
+
+import alphaapollo
 from alphaapollo.records.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -595,16 +603,109 @@ def _max_rounds(config) -> int:
     return 1 + max(transition_retries, default=0)
 
 
+def _verified_revision(distribution: metadata.Distribution) -> str | None:
+    direct_url = distribution.read_text("direct_url.json")
+    source = json.loads(direct_url) if direct_url else {}
+    if source.get("dir_info", {}).get("editable", False):
+        url = urlparse(source.get("url", ""))
+        # Core resolves the path to verify ownership. Require that resolution
+        # can start from the declared path without using the caller's cwd.
+        if not Path(unquote(url.path)).is_absolute():
+            return None
+    result = core_identity.measure_package(alphaapollo, "alphaapollo")
+    if result["install_kind"] == "source" and result["dirty"] is False:
+        return result["revision"]
+    return None
+
+
+_VERIFY_EDITABLE_SOURCE = """
+import json
+import sys
+from importlib import metadata
+from pathlib import Path
+
+import alphaapollo
+from alphacore import identity
+
+apollo_file, core_file, installed_root = map(Path, sys.argv[1:])
+if (
+    Path(alphaapollo.__file__).resolve() != apollo_file
+    or Path(identity.__file__).resolve() != core_file
+):
+    raise SystemExit(1)
+
+sys.path[:] = [entry for entry in sys.path if Path(entry).resolve() != apollo_file.parents[1]]
+matches = list(metadata.distributions(name="alphaapollo"))
+if len(matches) != 1 or Path(matches[0].locate_file("")).resolve() != installed_root:
+    raise SystemExit(1)
+
+from alphaapollo.workflows.report import _verified_revision
+
+print(json.dumps(_verified_revision(matches[0])))
+"""
+
+
+def _revision_with_local_egg_info(
+    first: metadata.Distribution, second: metadata.Distribution
+) -> str | None:
+    """Verify the single installation alongside generated checkout metadata."""
+    package_file = Path(alphaapollo.__file__).resolve()
+    source_root = package_file.parents[1]
+    shadow = first
+    shadow_root = Path(first.locate_file("")).resolve()
+    installed_root = Path(second.locate_file("")).resolve()
+    if installed_root == source_root:
+        shadow = second
+        shadow_root, installed_root = installed_root, shadow_root
+    if (
+        shadow_root != source_root
+        or installed_root == source_root
+        or shadow.read_text("PKG-INFO") is None
+        or shadow.read_text("direct_url.json") is not None
+    ):
+        return None
+    owners = metadata.packages_distributions().get("alphaapollo", [])
+    if {owner.lower() for owner in owners} != {"alphaapollo"}:
+        return None
+    # Restrict the metadata search only in a separate process, after it
+    # confirms the same Apollo source and Core verifier were imported.
+    output = subprocess.check_output(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            _VERIFY_EDITABLE_SOURCE,
+            str(package_file),
+            str(Path(core_identity.__file__).resolve()),
+            str(installed_root),
+        ],
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=30,
+    )
+    revision = json.loads(output)
+    return revision if isinstance(revision, str) else None
+
+
 def git_sha() -> str | None:
+    """Report a revision only when it owns the clean, imported Apollo source."""
     try:
-        out = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return out.stdout.strip() or None
-    except (OSError, subprocess.CalledProcessError):
+        matches = list(metadata.distributions(name="alphaapollo"))
+        if len(matches) == 2:
+            return _revision_with_local_egg_info(*matches)
+        if len(matches) != 1:
+            return None
+        return _verified_revision(matches[0])
+    except (
+        AttributeError,
+        OSError,
+        TypeError,
+        ValueError,
+        metadata.PackageNotFoundError,
+        subprocess.SubprocessError,
+    ):
+        # Malformed installation metadata can raise directly from URL parsing.
         return None
 
 
