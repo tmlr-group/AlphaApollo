@@ -320,3 +320,38 @@ def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(tmp_path)
     finally:
         tools.close()
         episode.close()
+
+
+@pytest.mark.parametrize("profile,limit", [("standard", 0.03), ("precision", 0.01)])
+def test_move_profile_bounds_native_command_and_holds_other_arm(dual, profile, limit):
+    rpc, _, tools = dual
+    prime(tools)
+    start, other = deepcopy(rpc.positions)
+    reply, receipt = invoke(
+        tools,
+        "move_to",
+        arm="left",
+        profile=profile,
+        mode="relative",
+        x=0.09,
+        y=0.0,
+        z=0.0,
+        max_steps=1,
+    )
+    assert reply.exit_code == 0 and receipt["profile"] == profile
+    assert receipt["stop_reason"] == "step_limit"
+    assert rpc.positions[0] == pytest.approx(np.array(start) + [limit, 0, 0])
+    assert rpc.positions[1] == other
+
+
+def test_precision_uses_five_mm_default_and_rejects_contact_profile(dual):
+    rpc, episode, tools = dual
+    prime(tools)
+    args = dict(arm="left", mode="relative", x=0.008, y=0.0, z=0.0)
+    before = episode.status().episode_steps_used
+    reply, _ = invoke(tools, "move_to", profile="contact_approach", **args)
+    assert reply.exit_code != 0 and episode.status().episode_steps_used == before
+    _, standard = invoke(tools, "move_to", profile="standard", **args)
+    assert standard["reached"] and standard["simulator_steps_executed"] == 0
+    _, precise = invoke(tools, "move_to", profile="precision", **args)
+    assert precise["reached"] and precise["simulator_steps_executed"] == 1

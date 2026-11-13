@@ -300,6 +300,16 @@ def primitive_spec(spec: ToolSpec, arm_names: tuple[str, ...]) -> ToolSpec:
     axes = {}
     if spec.tool_id == "move_to":
         direction = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+        axes["profile"] = {
+            "type": "string",
+            "enum": ["standard", "precision"],
+            "description": (
+                "Standard free-space motion caps translation at 3 cm per step, rotation "
+                "at 0.125 rad and defaults to 1 cm arrival tolerance. Precision caps "
+                "translation at 1 cm, rotation at 0.05 rad and defaults to 5 mm. "
+                "Neither profile senses contact."
+            ),
+        }
         axes["grasp_axes"] = object_schema(
             {"approach": direction, "jaw": direction}, required=("approach", "jaw")
         ) | {
@@ -660,10 +670,14 @@ class PrimitiveTools:
         grip: float,
         orientation: Sequence[float] | None = None,
         tolerance_rad: float = 0.02,
+        profile: str = "standard",
         deadline: float | None = None,
     ) -> ToolResponse:
         orientation = self._eef_quat() if orientation is None else orientation
         initial_position = self._eef_pos()
+        translation_limit, rotation_limit = (
+            (0.01, 0.05) if profile == "precision" else (0.03, 0.125)
+        )
         used = 0
         stop_reason = "step_limit"
         max_position_drift = 0.0
@@ -700,8 +714,8 @@ class PrimitiveTools:
                 + [grip]
             )
             delta = np.asarray(target) - np.asarray(current)
-            delta *= min(1.0, 0.03 / max(position_error, 1e-12))
-            bounded_rotation = rotation * min(1.0, 0.125 / max(orientation_error, 1e-12))
+            delta *= min(1.0, translation_limit / max(position_error, 1e-12))
+            bounded_rotation = rotation * min(1.0, rotation_limit / max(orientation_error, 1e-12))
             next_orientation = rotate_quaternion(self._eef_quat(), bounded_rotation)
             transition = self._step(
                 request.tool_id,
@@ -729,6 +743,7 @@ class PrimitiveTools:
             simulator_steps_executed=used,
             stop_reason=stop_reason,
             extra={
+                **({"profile": profile} if "profile" in request.arguments else {}),
                 "target": list(target),
                 "initial_eef_pos": list(initial_position),
                 "eef_delta_m": (np.asarray(self._eef_pos()) - initial_position).tolist(),
@@ -892,7 +907,13 @@ class PrimitiveTools:
                     tuple(target.tolist()),
                     orientation=goal_orientation,
                     max_steps=max_steps,
-                    tolerance_m=float(request.arguments.get("tolerance_m", 0.01)),
+                    profile=request.arguments.get("profile", "standard"),
+                    tolerance_m=float(
+                        request.arguments.get(
+                            "tolerance_m",
+                            0.005 if request.arguments.get("profile") == "precision" else 0.01,
+                        )
+                    ),
                     grip=grip,
                     deadline=deadline,
                 )

@@ -140,6 +140,11 @@ open both hands. Choose the grip state and clearance for the actual scene.
 {"arm":"right","target_ref":{"camera":"fixed_camera","pixel":{"x":436,"y":349},"episode_steps_used":0},"x":0,"y":0,"z":0.12,"hold_gripper_closed":false,"other_grippers_closed":{"left":false}}
 ```
 
+For named-arm `move_to`, the standard profile limits a pose command to 3 cm and
+0.125 rad per step. Select `profile="precision"` near a placement target for
+1 cm and 0.05 rad per step and a default 5 mm arrival tolerance. Both profiles
+use the measured pose and stop on arrival, stall or the call budget.
+
 For a fingertip approach, the pinned X5 measures the pose of link6. Its
 nominal pad centre is about `[0.1493, 0, -0.00085]` metres in link6 axes.
 Supply this as `tool_point_local_m` and select a suitable orientation.
