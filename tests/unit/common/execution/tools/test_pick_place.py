@@ -224,6 +224,18 @@ def test_idle_arm_over_the_working_point_is_sent_home_first(robot):
     assert sum(stage["steps"] for stage in result["stages"]) == result["simulator_steps_executed"]
 
 
+def test_a_long_approach_is_progress_not_a_stall(robot):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.02, -0.06, 0.775])
+
+    _, result = invoke(tools, arm="left", pick=point(-0.02, -0.06, 0.785))
+
+    approach = result["stages"][0]
+    assert approach["stage"] == "approach" and approach["stop_reason"] == "target_reached"
+    assert approach["steps"] > 12  # longer than the stall window
+    assert result["outcome"] == "holding"
+
+
 def test_park_returns_the_arm_to_its_reset_pose(robot):
     rpc, _, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])

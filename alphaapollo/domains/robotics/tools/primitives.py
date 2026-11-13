@@ -907,7 +907,7 @@ class PrimitiveTools:
             # Position and orientation are summed so that a wrist that is still turning
             # counts as progress while the position has not started to move yet.
             normalized = position_error / tolerance_m + orientation_error / tolerance_rad
-            if normalized < best_error - max(0.25, 0.02 * best_error):
+            if math.isinf(best_error) or normalized < best_error - max(0.25, 0.02 * best_error):
                 best_error, last_progress = normalized, used
             elif used - last_progress >= 12:
                 stop_reason = "stalled"
