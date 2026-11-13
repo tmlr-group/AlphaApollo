@@ -578,6 +578,20 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
     if tool_id == "view_camera_meta":
         cameras = output.get("cameras")
         return {"cameras": _agent_camera_views(cameras) if isinstance(cameras, Mapping) else []}
+    if tool_id == "pick_place":
+        return _copy_fields(
+            output,
+            {
+                "primitive",
+                "arm",
+                "outcome",
+                "stages",
+                "gripper_opening",
+                "simulator_steps_executed",
+                "episode_steps_used",
+                "stop_reason",
+            },
+        )
     if tool_id == "locate_objects":
         return _copy_fields(
             output, {"camera", "episode_steps_used", "table_z_m", "image_size", "regions"}
@@ -780,7 +794,7 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             limit = MAX_REVIEW_RESULT_BYTES
         if (
             key == "result"
-            and payload.get("tool_id") in _PERCEPTION_TOOL_IDS
+            and payload.get("tool_id") in _PERCEPTION_TOOL_IDS | {"locate_objects", "pick_place"}
             and payload.get("exit_code") == 0
         ):
             limit = MAX_PERCEPTION_RESULT_BYTES

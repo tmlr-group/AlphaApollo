@@ -283,6 +283,101 @@ ROTATE_WRIST_SPEC = ToolSpec(
 
 _PRIMITIVE_CATALOG = ToolCatalog((SET_GRIPPER_SPEC, RETREAT_SPEC, MOVE_TO_SPEC, ROTATE_WRIST_SPEC))
 
+# Bimanual ARX-X5 grasp frame (RoboDojo). The measured pose is link6: at reset its
+# fingers point along +Y of the pose frame, the jaws close across local Y and the
+# nominal pad centre sits at this offset in link6 axes.
+_X5_FORWARD_QUATERNION = (0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5))
+_X5_PAD_CENTRE_LOCAL_M = (0.1493, 0.0, -0.00085)
+_PICK_HOVER_M = 0.10
+_CARRY_CLEARANCE_M = 0.13
+_EMPTY_GRIP_OPENING = 0.05
+
+_POINT = object_schema(
+    {"x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}},
+    required=("x", "y", "z"),
+)
+
+PICK_PLACE_SPEC = ToolSpec(
+    tool_id="pick_place",
+    description=(
+        "Scripted top-down grasp and/or release with one ARX-X5 arm, for objects small enough "
+        "to fit between the jaws. Use when you know from measurement where an object is and "
+        "where it must go. Coordinates are world metres as returned by locate_objects or "
+        "back_project. With pick: opens the gripper, hovers above the point, descends, "
+        "closes, lifts and reads the jaw opening. With place: carries the held object above "
+        "the point, lowers to release_height_m above it, opens and lifts. Give both to move "
+        "one object in a single call; give only pick to end holding the object, or only "
+        "place (with arm) to put down what that arm already holds. Returns every stage with "
+        "its simulator steps and stop reason, the jaw opening after closing and after "
+        "lifting, and an outcome: placed, holding, empty_grasp (jaws closed on nothing; "
+        "the place is skipped), pick_unreachable or place_unreachable (the arm stalled short "
+        "of the point; a held object stays held). A typical pick and place costs 60-120 "
+        "simulator steps. Each arm reaches roughly its own half of the table and the centre: "
+        "for a far-side destination, place the object at a point both arms reach, then pick "
+        "it with the other arm. There is no collision avoidance, the jaw reading is evidence "
+        "of an object between the fingers and not proof of a stable grasp, and task success "
+        "is decided only by the environment."
+    ),
+    parameters=object_schema(
+        {
+            "arm": {
+                "type": "string",
+                "enum": ["left", "right"],
+                "description": (
+                    "Arm to use. Default: the arm whose gripper is nearest to the pick point. "
+                    "Required when pick is omitted."
+                ),
+            },
+            "pick": {
+                **_POINT,
+                "description": "Top centre of the object to grasp (centre_xyz of its region).",
+            },
+            "object_height_m": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 0.3,
+                "description": (
+                    "Height of the object above the table (size_m[2]). Sets how far below "
+                    "its top the fingertips close. Default 0.02."
+                ),
+            },
+            "long_axis_yaw_deg": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180,
+                "description": (
+                    "Yaw of the object's long axis (long_axis_yaw_deg of its region). The "
+                    "jaws close across it. Omit for round or square objects."
+                ),
+            },
+            "place": {
+                **_POINT,
+                "description": (
+                    "Surface point to release above, for example the floor of a container "
+                    "or the top of a pad."
+                ),
+            },
+            "release_height_m": {
+                "type": "number",
+                "minimum": 0.0,
+                "maximum": 0.2,
+                "description": "Fingertip height above the place point at release (default 0.05).",
+            },
+            "park": {
+                "type": "boolean",
+                "description": (
+                    "Return the arm to its reset pose afterwards so it does not hide the "
+                    "table from the fixed camera (default true; costs about 20-40 steps)."
+                ),
+            },
+            "max_steps": {"type": "integer", "minimum": 20, "maximum": 400},
+        }
+    ),
+    source=PRIMITIVE_TOOL_SOURCE,
+)
+
+_PICK_PLACE_CATALOG = ToolCatalog((PICK_PLACE_SPEC,))
+
 _NAMED_ARM_REQUIREMENTS = RobotActionRequirements(
     source="robotics named-arm manipulation primitives",
     semantic_actions=frozenset({EEF_POSE_NAMED_ARMS_ACTION}),
@@ -359,6 +454,9 @@ class PrimitiveTools:
     _semantic_pose: bool = field(default=False, init=False, repr=False)
     _named_arm: str | None = field(default=None, init=False, repr=False)
     _other_targets: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
+    _home: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = field(
+        default_factory=dict, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         if not is_robot_episode(self.episode):
@@ -731,6 +829,244 @@ class PrimitiveTools:
             },
         )
 
+    # -- composite skill -------------------------------------------------------
+    def _servo_stage(
+        self,
+        tool_id: str,
+        tip_target: Sequence[float],
+        orientation: Sequence[float],
+        *,
+        grip: float,
+        budget: int,
+        tolerance_m: float = 0.008,
+        tolerance_rad: float = 0.06,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
+        """Servo the pad centre to a point with a goal orientation; never raise on stall."""
+
+        target = np.asarray(tip_target, dtype=float) - local_to_world(
+            _X5_PAD_CENTRE_LOCAL_M, orientation
+        )
+        used = 0
+        stop_reason = "step_limit"
+        best_error = math.inf
+        last_progress = 0
+        while used < budget:
+            current = np.asarray(self._eef_pos())
+            rotation = rotation_error(orientation, self._eef_quat())
+            position_error = float(np.linalg.norm(target - current))
+            orientation_error = float(np.linalg.norm(rotation))
+            if position_error <= tolerance_m and orientation_error <= tolerance_rad:
+                stop_reason = "target_reached"
+                break
+            if _expired(deadline):
+                stop_reason = "timeout"
+                break
+            normalized = max(position_error / tolerance_m, orientation_error / tolerance_rad)
+            if normalized < best_error - 0.25:
+                best_error, last_progress = normalized, used
+            elif used - last_progress >= 12:
+                stop_reason = "stalled"
+                break
+            delta = (target - current) * min(1.0, 0.03 / max(position_error, 1e-12))
+            bounded = rotation * min(1.0, 0.125 / max(orientation_error, 1e-12))
+            transition = self._step(
+                tool_id,
+                [0.0] * 6 + [grip],
+                position=(current + delta).tolist(),
+                orientation=rotate_quaternion(self._eef_quat(), bounded),
+            )
+            used += transition.simulator_steps_executed
+            if transition.done:
+                stop_reason = "episode_terminal"
+                break
+        current = np.asarray(self._eef_pos())
+        return {
+            "steps": used,
+            "stop_reason": stop_reason,
+            "error_m": round(float(np.linalg.norm(target - current)), 4),
+        }
+
+    def _hold_stage(self, tool_id: str, *, grip: float, steps: int) -> dict[str, Any]:
+        position, orientation = self._eef_pos(), self._eef_quat()
+        used = 0
+        stop_reason = "command_completed"
+        while used < steps:
+            transition = self._step(
+                tool_id, [0.0] * 6 + [grip], position=position, orientation=orientation
+            )
+            used += transition.simulator_steps_executed
+            if transition.done:
+                stop_reason = "episode_terminal"
+                break
+        return {"steps": used, "stop_reason": stop_reason}
+
+    def _pick_place(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+        observation: PublicRobotObservation,
+        *,
+        deadline: float | None,
+    ) -> ToolResponse:
+        args = request.arguments
+        pick, place = args.get("pick"), args.get("place")
+        if pick is None and place is None:
+            raise ToolArgumentError("pick_place needs pick, place or both")
+        arms = observation.arms
+        if set(arms) != {"left", "right"}:
+            raise PrimitiveFault("pick_place requires the bimanual left/right arm episode")
+        for state in arms.values():
+            if state.end_effector_frame != "environment_origin":
+                raise PrimitiveFault("pick_place requires environment_origin poses")
+        arm = args.get("arm")
+        if arm is None:
+            if pick is None:
+                raise ToolArgumentError("arm is required when pick is omitted")
+            arm = min(
+                arms,
+                key=lambda name: math.hypot(
+                    arms[name].end_effector_position_m[0] - pick["x"],
+                    arms[name].end_effector_position_m[1] - pick["y"],
+                ),
+            )
+        read = getattr(self.episode, "gripper_commands", None)
+        known = read() if callable(read) else {}
+        known = known if isinstance(known, Mapping) else {}
+        self._named_arm = arm
+        self._semantic_pose = True
+        self._other_targets = {
+            name: {
+                "position": list(state.end_effector_position_m),
+                "quaternion_xyzw": list(state.end_effector_quaternion_xyzw),
+                # An unknown command keeps what the measured jaws are doing.
+                "gripper_closed": known[name]
+                if type(known.get(name)) is bool
+                else state.gripper_opening < 0.5,
+            }
+            for name, state in arms.items()
+            if name != arm
+        }
+        home = self._home.setdefault(
+            arm,
+            (
+                tuple(arms[arm].end_effector_position_m),
+                tuple(arms[arm].end_effector_quaternion_xyzw),
+            ),
+        )
+        budget = context.effective_max_steps(int(args.get("max_steps", 260)))
+        if budget is None:
+            raise PrimitiveFault("pick_place could not resolve a step limit")
+        top_down = rotate_quaternion(_X5_FORWARD_QUATERNION, [-math.pi / 2, 0.0, 0.0])
+        pitched = rotate_quaternion(_X5_FORWARD_QUATERNION, [-math.pi / 4, 0.0, 0.0])
+        if "long_axis_yaw_deg" in args:
+            # Jaws close across world X at zero yaw; close across the object's short axis.
+            closing = math.radians(float(args["long_axis_yaw_deg"])) + math.pi / 2
+            closing = (closing + math.pi / 2) % math.pi - math.pi / 2
+            top_down = rotate_quaternion(top_down, [0.0, 0.0, closing])
+        stages: list[dict[str, Any]] = []
+        used = 0
+        outcome = "holding"
+        opening: dict[str, float] = {}
+
+        def run(name: str, result: dict[str, Any]) -> dict[str, Any]:
+            nonlocal used
+            used += result["steps"]
+            stages.append({"stage": name, **result})
+            return result
+
+        def servo(name: str, point: Sequence[float], orientation: Sequence[float], grip: float):
+            return run(
+                name,
+                self._servo_stage(
+                    request.tool_id,
+                    point,
+                    orientation,
+                    grip=grip,
+                    budget=max(0, budget - used),
+                    deadline=deadline,
+                ),
+            )
+
+        def halted(result: dict[str, Any]) -> bool:
+            return result["stop_reason"] in {"episode_terminal", "timeout"} or used >= budget
+
+        def finish(final: str) -> ToolResponse:
+            status = self.episode.status()
+            return ToolResponse(
+                call_id=request.call_id,
+                tool_id=request.tool_id,
+                stdout=json.dumps(
+                    {
+                        "primitive": request.tool_id,
+                        "arm": arm,
+                        "outcome": final,
+                        "stages": stages,
+                        "gripper_opening": opening,
+                        "simulator_steps_executed": used,
+                        "episode_steps_used": status.episode_steps_used,
+                        "stop_reason": stages[-1]["stop_reason"] if stages else "not_started",
+                    },
+                    sort_keys=True,
+                ),
+            )
+
+        if pick is not None:
+            top = np.array([pick["x"], pick["y"], pick["z"]], dtype=float)
+            height = float(args.get("object_height_m", 0.02))
+            # Close a little below the top, but stay clear of the support surface.
+            depth = min(0.035, max(0.008, 0.6 * height))
+            grasp = top - [0.0, 0.0, min(depth, max(height - 0.006, 0.004))]
+            hover = top + [0.0, 0.0, _PICK_HOVER_M]
+            result = servo("approach", hover, top_down, -1.0)
+            if halted(result):
+                return finish("interrupted")
+            if result["stop_reason"] == "stalled" and result["error_m"] > 0.03:
+                return finish("pick_unreachable")
+            result = servo("descend", grasp, top_down, -1.0)
+            if halted(result):
+                return finish("interrupted")
+            if result["stop_reason"] == "stalled" and result["error_m"] > 0.025:
+                run("lift", self._servo_stage(request.tool_id, hover, top_down, grip=-1.0,
+                                              budget=max(0, budget - used), deadline=deadline))
+                return finish("pick_unreachable")
+            result = run("close", self._hold_stage(request.tool_id, grip=1.0, steps=12))
+            opening["after_close"] = round(float(self._proprio().gripper_opening), 3)
+            if halted(result):
+                return finish("interrupted")
+            result = servo("lift", hover, top_down, 1.0)
+            opening["after_lift"] = round(float(self._proprio().gripper_opening), 3)
+            if halted(result):
+                return finish("interrupted")
+            if opening["after_lift"] < _EMPTY_GRIP_OPENING:
+                run("open", self._hold_stage(request.tool_id, grip=-1.0, steps=8))
+                return finish("empty_grasp")
+        if place is not None:
+            surface = np.array([place["x"], place["y"], place["z"]], dtype=float)
+            release = surface + [0.0, 0.0, float(args.get("release_height_m", 0.05))]
+            above = surface + [0.0, 0.0, max(_CARRY_CLEARANCE_M, release[2] - surface[2] + 0.04)]
+            result = servo("carry", above, pitched, 1.0)
+            if halted(result):
+                return finish("interrupted")
+            if result["stop_reason"] == "stalled" and result["error_m"] > 0.04:
+                return finish("place_unreachable")
+            result = servo("lower", release, pitched, 1.0)
+            if halted(result):
+                return finish("interrupted")
+            result = run("release", self._hold_stage(request.tool_id, grip=-1.0, steps=10))
+            opening["after_release"] = round(float(self._proprio().gripper_opening), 3)
+            if halted(result):
+                return finish("interrupted")
+            result = servo("retreat", above, pitched, -1.0)
+            outcome = "placed"
+            if halted(result):
+                return finish(outcome)
+            if args.get("park", True):
+                position, orientation = home
+                tip = np.asarray(position) + local_to_world(_X5_PAD_CENTRE_LOCAL_M, orientation)
+                servo("park", tip, orientation, -1.0)
+        return finish(outcome)
+
     def _distance(self, target: tuple[float, float, float]) -> float:
         current = self._eef_pos()
         return math.sqrt(sum((target[i] - current[i]) ** 2 for i in range(3)))
@@ -775,6 +1111,21 @@ class PrimitiveTools:
                 and EEF_POSE_NAMED_ARMS_ACTION in capabilities.semantic_actions
             )
             observation = self.episode.observe() if named_capable else None
+            if request.tool_id == PICK_PLACE_SPEC.tool_id:
+                validated = _PICK_PLACE_CATALOG.resolve(request)
+                if isinstance(validated, ToolError):
+                    raise ToolArgumentError(validated.message)
+                if initial_status.done:
+                    raise PrimitiveFault("the episode is already terminal")
+                if observation is None or not observation.arms:
+                    raise PrimitiveFault("pick_place requires named-arm pose control")
+                timeout_s = context.effective_timeout_s()
+                return self._pick_place(
+                    request,
+                    context,
+                    observation,
+                    deadline=None if timeout_s is None else _monotonic() + timeout_s,
+                )
             catalog = _PRIMITIVE_CATALOG
             if observation is not None and observation.arms:
                 catalog = ToolCatalog(
@@ -896,6 +1247,7 @@ __all__ = [
     "PRIMITIVE_ACTION_LAYOUT",
     "PRIMITIVE_ACTION_REQUIREMENTS",
     "MOVE_TO_SPEC",
+    "PICK_PLACE_SPEC",
     "PRIMITIVE_TOOL_SOURCE",
     "PrimitiveFault",
     "PrimitiveTools",

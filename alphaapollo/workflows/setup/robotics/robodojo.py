@@ -144,6 +144,7 @@ def validate_config(config):
             "retreat",
             "move_to",
             "rotate_wrist",
+            "pick_place",
         }
         if unsupported:
             raise ConfigError(

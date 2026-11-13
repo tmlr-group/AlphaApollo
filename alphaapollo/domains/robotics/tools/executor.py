@@ -290,7 +290,7 @@ def build_robotics_tool_executors(
         "back_project",
         "locate_objects",
     }
-    primitive_ids = pending & {"set_gripper", "retreat", "move_to", "rotate_wrist"}
+    primitive_ids = pending & {"set_gripper", "retreat", "move_to", "rotate_wrist", "pick_place"}
     # Check every missing dependency before constructing even an unrelated
     # family. The caller still owns all supplied providers on validation failure.
     if "vla_act" in pending and not isinstance(vla_provider, VLAProvider):
@@ -338,6 +338,7 @@ def build_robotics_tool_executors(
             "retreat",
             "move_to",
             "rotate_wrist",
+            "pick_place",
         }
     ):
         if tool_id in bound:

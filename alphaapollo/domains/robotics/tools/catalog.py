@@ -14,6 +14,7 @@ from alphaapollo.domains.robotics.tools.perception import DETECT_OBJECTS_SPEC, S
 from alphaapollo.domains.robotics.tools.primitives import (
     MOVE_TO_SPEC,
     RETREAT_SPEC,
+    PICK_PLACE_SPEC,
     ROTATE_WRIST_SPEC,
     SET_GRIPPER_SPEC,
 )
@@ -61,6 +62,7 @@ ROBOTICS_EXECUTABLE_SPECS = (
     SET_GRIPPER_SPEC,
     RETREAT_SPEC,
     MOVE_TO_SPEC,
+    PICK_PLACE_SPEC,
     ROTATE_WRIST_SPEC,
 )
 ROBOTICS_TOOL_SPECS = (FINISH_SPEC, *ROBOTICS_EXECUTABLE_SPECS, *OBSERVATION_TOOL_SPECS)
