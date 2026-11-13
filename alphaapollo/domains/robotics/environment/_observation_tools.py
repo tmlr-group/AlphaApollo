@@ -84,7 +84,7 @@ class ObservationTools:
             result.append({"type": "text", "text": label})
             try:
                 blocks = load_observation_image_blocks(
-                    replace(frame, rgb_views=views), self._load_artifact
+                    replace(frame, rgb_views=views), self._load_artifact, compact_action_view=True
                 )
             except (OSError, KeyError, ValueError):
                 if frame is previous.observation:

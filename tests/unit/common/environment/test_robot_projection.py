@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import random
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from PIL import Image
 from alphaapollo.domains.robotics.environment._observation_tools import ObservationTools
 from alphaapollo.domains.robotics.environment.projection import (
     agent_tool_response_payload,
+    load_observation_image_blocks,
     project_model_action,
 )
 from alphaapollo.domains.robotics.runtime import (
@@ -1146,3 +1148,27 @@ def test_paired_action_views_load_before_fixed_and_only_active_wrist():
         "BEFORE step 8",
         "AFTER step 10",
     ]
+
+
+def test_action_preview_preserves_pixel_coordinates_and_inspection_keeps_original_png():
+    width, height = 120, 80
+    pixels = random.Random(37).randbytes(width * height * 3)
+    image = Image.frombytes("RGB", (width, height), pixels)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    original = buffer.getvalue()
+    frame = _history_observation()
+
+    def project(compact):
+        blocks = load_observation_image_blocks(
+            frame, lambda _: original, compact_action_view=compact
+        )
+        mime, data = blocks[1]["image_url"]["url"].split(",", 1)
+        return mime, base64.b64decode(data)
+
+    mime, encoded = project(True)
+    assert mime == "data:image/jpeg;base64"
+    assert len(encoded) < len(original)
+    with Image.open(io.BytesIO(encoded)) as result:
+        assert result.size == (width, height)
+    assert project(False) == ("data:image/png;base64", original)

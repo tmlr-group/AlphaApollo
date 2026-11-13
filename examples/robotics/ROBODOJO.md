@@ -313,6 +313,10 @@ restarts simulator/model RNG state; combined results must not be described as
 an uninterrupted reproduction. Without this explicit flag, nonzero starts
 remain rejected. No completed episode is replayed to advance the cursor.
 
+In the paired-view grasp recipe, action receipts attach JPEG previews when they
+are smaller than the original PNG. Both have identical pixel dimensions. Use
+`inspect_image` for the original observation or a lossless crop.
+
 ### Independent planner experiments
 
 For external Pi runs using the RoboDojo grasp tool grant, set

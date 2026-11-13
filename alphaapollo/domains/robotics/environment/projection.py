@@ -962,6 +962,7 @@ def load_observation_image_blocks(
     bbox: list[float] | None = None,
     overlay: Mapping[str, Any] | None = None,
     image_frame: str = "upright",
+    compact_action_view: bool = False,
 ) -> tuple[Mapping[str, Any], ...]:
     """Resolve image artifacts while the environment can isolate failures.
 
@@ -1020,6 +1021,10 @@ def load_observation_image_blocks(
             data, media_type = corrected, "image/png"
         if bbox is not None:
             data, media_type = _crop_png(data, bbox), "image/png"
+        if compact_action_view and media_type == "image/png":
+            jpeg = _action_preview_jpeg(data)
+            if len(jpeg) < len(data):
+                data, media_type = jpeg, "image/jpeg"
         role_label = role.upper()
         encoded = base64.b64encode(data).decode("ascii")
         if len(encoded) > MAX_MODEL_INLINE_IMAGE_DATA_CHARS:
@@ -1040,6 +1045,20 @@ def load_observation_image_blocks(
             }
         )
     return tuple(blocks)
+
+
+def _action_preview_jpeg(data: bytes) -> bytes:
+    """Encode the action receipt at native pixel coordinates for metric tools."""
+    import io
+
+    from PIL import Image
+
+    _reject_oversized_frame(data)
+    with Image.open(io.BytesIO(data)) as image:
+        _reject_oversized_frame(data, size=image.size)
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, format="JPEG", quality=85, subsampling=0)
+    return buffer.getvalue()
 
 
 def _libero_policy_png(data: bytes, orientation: RobotImageOrientation | None) -> bytes:
