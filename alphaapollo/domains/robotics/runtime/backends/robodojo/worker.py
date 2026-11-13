@@ -217,6 +217,9 @@ class NativeWorker:
             status="native_completed" if self.done else "incomplete",
             complete=self.done,
             valid_for_success_rate=self.done and not self.poisoned,
+            # False only when every executed step is confirmed, so a stop before
+            # native termination can be scored as an ordinary failure.
+            state_uncertain=self.poisoned,
             native_control_steps=self.steps,
             native_step_limit=self.horizon,
             native_success=self.success,

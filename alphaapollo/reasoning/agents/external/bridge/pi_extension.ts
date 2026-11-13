@@ -43,6 +43,10 @@ const CONTEXT_ENV_KEY = "ALPHAAPOLLO_PI_CONTEXT_LIMIT";
 const TOKENIZE_TIMEOUT_ENV_KEY = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS";
 const AUDIT_ENV_KEY = "ALPHAAPOLLO_PI_AUDIT_PATH";
 const MODEL_CALLS_ENV_KEY = "ALPHAAPOLLO_PI_REPORT_MODEL_CALLS";
+// Opt-in bound on consecutive follow-ups sent when the model ends a turn
+// without a tool call while the bridged episode is still live.
+const CONTINUE_LIMIT_ENV_KEY = "ALPHAAPOLLO_PI_CONTINUE_LIMIT";
+const CONTINUATION_PREFIX = "ALPHAAPOLLO_PI_CONTINUATION:";
 // Shared with alphaapollo.reasoning.model_call_clock; the host pauses its budget in between.
 const MODEL_CALL_PREFIX = "ALPHAAPOLLO_MODEL_CALL:";
 const CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:";
@@ -886,12 +890,82 @@ export default async function (pi: ExtensionAPI) {
     });
   }
 
+  // Early-stop recovery. A model reply without a tool call would end the Pi
+  // run while the bridged episode is still live. When opted in, queue a bounded
+  // number of consecutive follow-ups carrying the last reported public state.
+  // Nothing is replayed: the follow-up is text only, and the counter resets
+  // only after a tool has actually executed.
+  const continueLimitRaw = process.env[CONTINUE_LIMIT_ENV_KEY];
+  const continueLimit = continueLimitRaw === undefined ? 0 : Number(continueLimitRaw);
+  let consecutiveContinuations = 0;
+  let totalContinuations = 0;
+  const episodeState: { terminated?: boolean; used?: number; limit?: number } = {};
+  const readEpisodeState = (content: unknown): void => {
+    if (!Array.isArray(content)) return;
+    for (const block of content) {
+      const text = (block as { type?: unknown; text?: unknown }).type === "text"
+        ? String((block as { text?: unknown }).text ?? "") : "";
+      const terminated = /environment_terminated\\*"\s*:\s*(true|false)/.exec(text);
+      if (terminated === null) continue;
+      episodeState.terminated = terminated[1] === "true";
+      const used = /episode_steps_used\\*"\s*:\s*(\d+)/.exec(text);
+      const limit = /max_episode_steps\\*"\s*:\s*(\d+)/.exec(text);
+      if (used !== null) episodeState.used = Number(used[1]);
+      if (limit !== null) episodeState.limit = Number(limit[1]);
+      return;
+    }
+  };
+  if (Number.isSafeInteger(continueLimit) && continueLimit > 0) {
+    pi.on("turn_end", (event, context) => {
+      const message = (event as { message?: { role?: unknown; content?: unknown; stopReason?: unknown } }).message;
+      if (message?.role !== "assistant") return;
+      const blocks = Array.isArray(message.content) ? message.content as Array<{ type?: unknown }> : [];
+      if (blocks.some((block) => block.type === "toolCall")) return;
+      const stopReason = typeof message.stopReason === "string" ? message.stopReason : "unknown";
+      const record = {
+        type: "alphaapollo_continuation",
+        stop_reason: stopReason,
+        block_types: blocks.map((block) => String(block.type)),
+        episode_state: { ...episodeState },
+        consecutive: consecutiveContinuations,
+        total: totalContinuations,
+        limit: continueLimit,
+        sent: false,
+        skipped: undefined as string | undefined,
+      };
+      const exhausted = episodeState.used !== undefined && episodeState.limit !== undefined
+        && episodeState.used >= episodeState.limit;
+      if (stopReason === "error" || stopReason === "aborted") record.skipped = "provider_" + stopReason;
+      else if (episodeState.terminated === true) record.skipped = "environment_terminated";
+      else if (exhausted) record.skipped = "step_budget_exhausted";
+      else if (consecutiveContinuations >= continueLimit) record.skipped = "continuation_limit";
+      else {
+        consecutiveContinuations += 1;
+        totalContinuations += 1;
+        record.sent = true;
+        const budget = episodeState.used !== undefined && episodeState.limit !== undefined
+          ? ` ${episodeState.limit - episodeState.used} of ${episodeState.limit} simulator steps remain.` : "";
+        pi.sendUserMessage(
+          "The episode is still running: the environment has not terminated." + budget +
+          " A reply without a tool call neither ends nor scores the episode. " +
+          "Choose the next action from the latest observation and respond with exactly one tool call.",
+          { deliverAs: "followUp" },
+        );
+      }
+      process.stderr.write(`${CONTINUATION_PREFIX}${JSON.stringify(record)}\n`);
+      recordAudit(record, context);
+    });
+  }
+
   // AgentToolResult has no isError field. Carry MCP's error bit through the
   // private details slot, then translate it in pi's result hook. The same hook
   // removes pixels from canonical state after buffering them for provider-only
   // restoration in the context hook above.
   pi.on("tool_result", (event, context) => {
     try {
+      // A tool executed: the model is acting again, so the follow-up bound resets.
+      consecutiveContinuations = 0;
+      readEpisodeState(event.content);
       recordAudit(event, context);
       if (imageIsolationFailureReason !== undefined) {
         failImageIsolation(context, imageIsolationFailureReason);

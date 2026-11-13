@@ -244,7 +244,7 @@ class ManagedRoboDojoBackend:
                 self._backend.finish(
                     reason="terminal"
                     if self._backend.terminated or self._backend.truncated
-                    else "decision_budget"
+                    else "stopped_before_native_terminal"
                 )
         except Exception as exc:
             errors.append(f"native finish: {type(exc).__name__}: {exc}")

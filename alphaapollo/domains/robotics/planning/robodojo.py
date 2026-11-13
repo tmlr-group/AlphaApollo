@@ -9,6 +9,16 @@ from alphaapollo.domains.robotics.planning.controller import (
 )
 
 
+def _stopped_before_native_terminal(result, native_outcome):
+    return (
+        native_outcome.get("status") == "incomplete"
+        and native_outcome.get("state_uncertain") is False
+        and native_outcome.get("native_success") is False
+        and result.outcome is EpisodeOutcome.FAILURE
+        and native_outcome.get("native_control_steps") == result.policy_steps
+    )
+
+
 def finalize_robodojo(result, evidence):
     native_outcome = evidence["native_outcome"]
     errors = evidence["cleanup_errors"]
@@ -22,6 +32,11 @@ def finalize_robodojo(result, evidence):
                 failure_stage=EpisodeFailureStage.FINALIZATION,
                 error="; ".join(errors) or "Native outcome is absent",
             )
+        elif _stopped_before_native_terminal(result, native_outcome):
+            # The Agent or an Episode budget ended a confirmed, unsolved episode
+            # before the native horizon. Budget exhaustion is a benchmark
+            # failure; the controller's own terminal reason is retained.
+            pass
         elif native_outcome.get("valid_for_success_rate") is not True:
             changes.update(
                 validity=EpisodeValidity.EVIDENCE_INVALID,
