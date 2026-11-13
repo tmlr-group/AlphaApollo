@@ -45,7 +45,7 @@ def test_regions_report_measured_centre_size_and_axis():
 
 def test_flat_marks_and_tall_structures_are_not_regions():
     result = tabletop_objects(
-        *_view([(-0.2, 0.0, -0.1, 0.1, 0.003), (0.05, -0.1, 0.15, 0.0, 0.30)])
+        *_view([(-0.2, 0.0, -0.1, 0.1, 0.002), (0.05, -0.1, 0.15, 0.0, 0.30)])
     )
 
     assert result["regions"] == []

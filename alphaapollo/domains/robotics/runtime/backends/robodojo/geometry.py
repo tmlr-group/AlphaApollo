@@ -60,7 +60,7 @@ def depth_frames(env, vision):
 
 
 def tabletop_objects(
-    depth, calibration, *, min_height_m=0.006, max_height_m=0.12, min_pixels=30, max_objects=32
+    depth, calibration, *, min_height_m=0.003, max_height_m=0.12, min_pixels=30, max_objects=32
 ):
     """Segment surfaces standing on the dominant horizontal plane of one depth view.
 
