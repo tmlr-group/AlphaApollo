@@ -59,6 +59,7 @@ from alphaapollo.reasoning.agents.agent_runtime import AgentTask
 from alphaapollo.reasoning.agents.external.bridge.mcp_config import normalize_mcp_servers
 from alphaapollo.reasoning.agents.external.cli import CliSettings, finalize_outcome, run_cli
 from alphaapollo.reasoning.agents.external_agent_runtime import (
+    UNBRIDGED_TOOL_CALL_KEY,
     ExternalEvent,
     ExternalRunOutcome,
     encode_arguments,
@@ -1198,6 +1199,10 @@ def _project_assistant(
     return text
 
 
+# Set by the bridge extension on every failed result that came back from the bridge.
+_MCP_ERROR_DETAILS_KEY = "alphaapolloMcpError"
+
+
 def _tool_call_event(record: Mapping[str, Any]) -> ExternalEvent:
     return ExternalEvent(
         kind="tool_call",
@@ -1221,6 +1226,12 @@ def _tool_result_event(record: Mapping[str, Any]) -> ExternalEvent:
         recorded_raw["result"] = recorded_content
     call_id = record.get("toolCallId")
     tool_id = record.get("toolName")
+    details = result.get("details") if isinstance(result, Mapping) else None
+    if record.get("isError") and not (
+        isinstance(details, Mapping) and details.get(_MCP_ERROR_DETAILS_KEY) is True
+    ):
+        # Pi refused the call itself (argument validation): the bridge never saw it.
+        recorded_raw[UNBRIDGED_TOOL_CALL_KEY] = True
     return ExternalEvent(
         kind="tool_result",
         content=flatten_content_blocks(recorded_content),

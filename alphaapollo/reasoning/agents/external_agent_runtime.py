@@ -129,6 +129,10 @@ def _plain_json_mapping(value: Any, *, name: str) -> dict[str, Any]:
     return copy.deepcopy(dict(value))
 
 
+# Marks a failed tool result the agent's own client produced without calling the bridge.
+UNBRIDGED_TOOL_CALL_KEY = "alphaapollo_unbridged_tool_call"
+
+
 @dataclass(frozen=True, slots=True)
 class ExternalEvent:
     """One normalized event an external agent already emitted.
@@ -547,22 +551,17 @@ def _json_observation(observation: Any) -> Any:
     return copy.deepcopy(renderer() if callable(renderer) else observation)
 
 
-def _without_client_rejected_calls(
-    drafts: Sequence[_TurnDraft],
-    transitions: Sequence[EnvironmentTransition],
-) -> list[_TurnDraft]:
+def _without_client_rejected_calls(drafts: Sequence[_TurnDraft]) -> list[_TurnDraft]:
     """Drop tool calls the agent's own client refused before they reached the bridge.
 
     A client that validates arguments itself answers a malformed call with a failed
     result and never forwards it, so the Environment has no step for it.  Such a call
-    is model behaviour, not a broken episode: it is removed from the binding only when
-    its result failed and the Environment steps match the remaining calls exactly.
+    is model behaviour, not a broken episode.  Only the agent adapter can tell such a
+    result from a failed bridged call, so it marks the event; nothing is inferred here.
     """
 
-    stepped_ids = [_environment_tool_id(item) or "" for item in transitions]
     cleaned: list[_TurnDraft] = []
     carried: _TurnDraft | None = None
-    cursor = 0
     for draft in drafts:
         if carried is not None:
             draft = _TurnDraft(
@@ -572,42 +571,18 @@ def _without_client_rejected_calls(
                 observations=carried.observations + draft.observations,
             )
             carried = None
-        calls = draft.tool_calls
-        failed_ids = {event.call_id for event in draft.observations if event.failed}
-        names = [_unprefix_tool_id(call.name) for call in calls]
-        window = Counter(stepped_ids[cursor : cursor + len(calls)])
-        if not calls or window == Counter(names) or not failed_ids:
+        refused = {
+            event.call_id
+            for event in draft.observations
+            if event.failed and event.raw.get(UNBRIDGED_TOOL_CALL_KEY) is True
+        }
+        kept = [call for call in draft.tool_calls if call.id not in refused]
+        if len(kept) == len(draft.tool_calls):
             cleaned.append(draft)
-            cursor += max(1, len(calls))
-            continue
-        kept = list(calls)
-        for dropped in range(1, len(calls) + 1):
-            window = Counter(stepped_ids[cursor : cursor + len(calls) - dropped])
-            extra = Counter(names) - window
-            if window - Counter(names) or sum(extra.values()) != dropped:
-                continue
-            candidates = [
-                call
-                for call in calls
-                if call.id in failed_ids and extra[_unprefix_tool_id(call.name)] > 0
-            ]
-            chosen: list[ToolCall] = []
-            for call in candidates:
-                name = _unprefix_tool_id(call.name)
-                if extra[name] > 0:
-                    extra[name] -= 1
-                    chosen.append(call)
-            if len(chosen) == dropped:
-                kept = [call for call in calls if all(call is not item for item in chosen)]
-            break
-        if kept:
+        elif kept:
             cleaned.append(replace(draft, tool_calls=kept))
-            cursor += len(kept)
-        elif len(kept) != len(calls):
-            carried = replace(draft, tool_calls=[])
         else:
-            cleaned.append(draft)
-            cursor += len(calls)
+            carried = replace(draft, tool_calls=[])
     if carried is not None:
         cleaned.append(carried)
     return cleaned
@@ -624,7 +599,7 @@ def _bind_environment_transitions(
     remaining = tuple(transitions)
     if any(not isinstance(item, EnvironmentTransition) for item in remaining):
         raise TypeError("environment_transitions must contain EnvironmentTransition records")
-    drafts = _without_client_rejected_calls(drafts, remaining)
+    drafts = _without_client_rejected_calls(drafts)
     bound_drafts: list[_TurnDraft] = []
     bound_transitions: list[EnvironmentTransition] = []
     cursor = 0

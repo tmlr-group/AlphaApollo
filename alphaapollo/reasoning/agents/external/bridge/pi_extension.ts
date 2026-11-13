@@ -1003,7 +1003,9 @@ export default async function (pi: ExtensionAPI) {
       }
       if (isMcpErrorDetails(event.details)) {
         replacement.isError = true;
-        replacement.details ??= {};
+        // Keep the marker: it is what tells a failed bridged call from a call
+        // that pi refused before it reached the bridge.
+        replacement.details = { ...(replacement.details ?? {}), [MCP_ERROR_DETAILS_KEY]: true };
       }
       return Object.keys(replacement).length > 0 ? replacement : undefined;
     } catch {
