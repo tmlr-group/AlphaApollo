@@ -1051,9 +1051,11 @@ class PrimitiveTools:
         if pick is not None:
             top = np.array([pick["x"], pick["y"], pick["z"]], dtype=float)
             height = float(args.get("object_height_m", 0.02))
-            # Close a little below the top, but stay clear of the support surface.
-            depth = min(0.035, max(0.008, 0.6 * height))
-            grasp = top - [0.0, 0.0, min(depth, max(height - 0.006, 0.004))]
+            # Close near the support surface for low objects and near mid-height for
+            # taller ones: measured on the X5, a low pinch keeps rounded shapes from
+            # being squeezed upwards out of the tapered fingers.
+            above_support = max(0.003, min(0.5 * height - 0.004, 0.03))
+            grasp = top - [0.0, 0.0, max(height - above_support, 0.004)]
             hover = top + [0.0, 0.0, _PICK_HOVER_M]
             result = servo("approach", hover, top_down, -1.0)
             if halted(result):
