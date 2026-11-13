@@ -149,3 +149,79 @@ def test_pi_environment_config_resolves_experiment_without_changing_grants(mode)
         _external_session_options(resource, ("move_to",), where="robot")
     with pytest.raises(ConfigError, match="motion grant"):
         _external_session_options(resource, ("bash",), where="robot", environment_backed=True)
+
+
+def test_full_external_projection_preserves_control_turns_and_verifies_inner_ids():
+    import json
+
+    from alphacore.generation.base import ToolCall
+
+    from alphaapollo.reasoning.agents.external.bridge.step_receipts import PlannerStepReceipts
+    from alphaapollo.reasoning.agents.external_agent_runtime import (
+        ExternalEvent,
+        _bind_environment_transitions,
+        _TurnDraft,
+    )
+    from alphaapollo.tool_execution.environments.base import EnvironmentTransition
+    from alphaapollo.tool_execution.tools.base import ToolSpec
+
+    spec = ToolSpec(
+        "move_to", "fixture", {"type": "object", "properties": {"x": {"type": "number"}}}
+    )
+
+    def turn(name, arguments, payload, *, rejected=False):
+        call = ToolCall("model-id", name, json.dumps(arguments))
+        text = (
+            f'Validation failed for tool "{name}": invalid x' if rejected else json.dumps(payload)
+        )
+        event = ExternalEvent(
+            kind="tool_result",
+            tool_id=name,
+            call_id=call.id,
+            failed=rejected,
+            content=text,
+            raw={"result": {"content": [{"type": "text", "text": text}]}},
+        )
+        return _TurnDraft(tool_calls=[call], observations=[event])
+
+    def real(ref):
+        return EnvironmentTransition(
+            observation="actual",
+            reward=0.0,
+            done=False,
+            metadata={"tool_request": {"tool_id": "move_to", "call_id": ref}},
+        )
+
+    def bind(mode, drafts, actual):
+        return _bind_environment_transitions(
+            drafts,
+            actual,
+            rejected_post_termination_calls=0,
+            step_receipts=PlannerStepReceipts(mode, [spec]),
+        )[1]
+
+    rejected = turn("move_to", {"x": "invalid"}, {}, rejected=True)
+    move = turn("move_to", {"x": 1}, {"ok": True})
+    local, native = bind(None, [rejected, move], [real("native")])
+    assert not local.metadata["external_environment"]["environment_stepped"]
+    assert native.metadata["external_environment"]["environment_stepped"]
+    with pytest.raises(RuntimeError):
+        bind(None, [turn("move_to", {"x": 3}, {}, rejected=True)], [])
+    submit = turn("move_to", {"x": 1}, {"status": "submitted", "action_id": "s"})
+    collect = turn("collect_action", {}, {"ok": True, "collected_action_id": "s"})
+    a, b = bind("background", [submit, collect], [real("s")])
+    assert a.metadata["tool_request"]["call_id"] == "s"
+    assert not b.metadata["external_environment"]["environment_stepped"]
+    with pytest.raises(RuntimeError, match="collection"):
+        bind("background", [collect], [])
+    policy = turn(
+        "run_policy",
+        {},
+        {"calls": [{"tool": "move_to", "id": "one"}, {"tool": "move_to", "id": "two"}]},
+    )
+    (both,) = bind("policy", [policy], [real("one"), real("two")])
+    assert both.metadata["external_environment"]["aggregated_parallel_steps"] == 2
+    with pytest.raises(RuntimeError, match="action ID"):
+        bind("policy", [policy], [real("two"), real("one")])
+    with pytest.raises(RuntimeError, match="without a matching"):
+        bind(None, [rejected], [real("unreported")])

@@ -831,6 +831,7 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     unhandled: list[str] = []
     usage_by_message: list[Any] = []
     seen_call_ids: set[str] = set()
+    result_ids: set[str] = set()
     final_text = ""
     settled = False
     assistant_identities: list[tuple[str, str]] = []
@@ -856,8 +857,22 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
             metadata.update(session_id=record.get("id"), session_version=record.get("version"))
         elif record_type == "message_end":
             message = record.get("message")
-            # `user` and `toolResult` roles repeat input we already have; only the
-            # assistant record describes what the agent produced.
+            # Pi may emit only a toolResult message for local schema rejection.
+            # Preserve it once so the Runtime can revalidate the rejected arguments.
+            if (
+                isinstance(message, Mapping)
+                and message.get("role") == "toolResult"
+                and message.get("isError") is True
+                and isinstance(message.get("toolCallId"), str)
+                and message["toolCallId"] in seen_call_ids
+                and message["toolCallId"] not in result_ids
+            ):
+                event = _tool_result_event(
+                    {**message, "result": {"content": message.get("content")}}
+                )
+                if event.content.startswith(f'Validation failed for tool "{event.tool_id}":'):
+                    result_ids.add(event.call_id)
+                    events.append(event)
             if isinstance(message, Mapping) and message.get("role") == "assistant":
                 stop_reason = message.get("stopReason")
                 last_assistant_stop_reason = (
@@ -910,7 +925,11 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
                 seen_call_ids.add(event.tool_call.id)
                 events.append(event)
         elif record_type == "tool_execution_end":
-            events.append(_tool_result_event(record))
+            event = _tool_result_event(record)
+            if event.call_id is None or event.call_id not in result_ids:
+                events.append(event)
+                if event.call_id is not None:
+                    result_ids.add(event.call_id)
             image_isolation_error = _image_isolation_error(record, jsonl_line=number)
             if image_isolation_error is not None:
                 image_isolation_errors.append(image_isolation_error)

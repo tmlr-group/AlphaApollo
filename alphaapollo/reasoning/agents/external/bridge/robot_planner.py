@@ -86,6 +86,7 @@ class RobotPlannerBridge:
         self.mode = mode
         self.pool = ThreadPoolExecutor(max_workers=1) if mode == "background" else None
         self.pending = None
+        self.pending_id = None
         if mode == "background":
             selected_specs = tuple(
                 replace(
@@ -108,18 +109,29 @@ class RobotPlannerBridge:
                 return PlannerReceipt(
                     {
                         "ok": False,
+                        "planner_control": "rejected",
                         "error": "collect_action requires a pending action and no arguments",
                     }
                 )
             pending, self.pending = self.pending, None
-            return pending.result()
+            last = pending.result()
+            payload = last.observation_payload()
+            payload["collected_action_id"], self.pending_id = self.pending_id, None
+            return PlannerReceipt(payload, last)
         if self.pending is not None:
-            return PlannerReceipt({"ok": False, "error": "collect the outstanding action first"})
+            return PlannerReceipt(
+                {
+                    "ok": False,
+                    "planner_control": "rejected",
+                    "error": "collect the outstanding action first",
+                }
+            )
         if name == "run_policy" and self.mode == "policy":
             return self._policy(args, context)
         if name not in self.tools:
             return PlannerReceipt({"ok": False, "error": "tool is outside the episode grant"})
         if self.pool is not None and name in _MOTION:
+            self.pending_id = action["id"]
             self.pending = self.pool.submit(self.bridge.dispatch, action, context)
             return PlannerReceipt(
                 {

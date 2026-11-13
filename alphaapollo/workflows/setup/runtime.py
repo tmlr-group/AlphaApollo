@@ -1131,6 +1131,7 @@ def _build_external_runtime(
         reuse_session=options["reuse_session"],
         environment_mode=options["environment_mode"],
         tool_bridge_factory=tool_factory,
+        robot_planner_experiment=options.get("robot_planner_experiment"),
     )
 
 

@@ -552,6 +552,7 @@ def _bind_environment_transitions(
     transitions: Sequence[EnvironmentTransition],
     *,
     rejected_post_termination_calls: int,
+    step_receipts=None,
 ) -> tuple[list[_TurnDraft], list[EnvironmentTransition], int]:
     """Match real Environment steps to generations and reject unbridged tools."""
 
@@ -562,7 +563,17 @@ def _bind_environment_transitions(
     bound_transitions: list[EnvironmentTransition] = []
     cursor = 0
     for index, draft in enumerate(drafts):
-        step_count = max(1, len(draft.tool_calls))
+        refs = step_receipts.references(draft) if step_receipts is not None else None
+        if refs == []:
+            transition = _transition(draft, terminal=False, termination_reason="", agent="pi")
+            transition.metadata["external_environment"] = {
+                "environment_stepped": False,
+                "synthesized": True,
+            }
+            bound_drafts.append(draft)
+            bound_transitions.append(transition)
+            continue
+        step_count = len(refs) if refs is not None else max(1, len(draft.tool_calls))
         end = cursor + step_count
         if end > len(remaining):
             missing = end - len(remaining)
@@ -576,10 +587,15 @@ def _bind_environment_transitions(
         step_transitions = remaining[cursor:end]
         environment_tool_ids = [_environment_tool_id(item) for item in step_transitions]
         if draft.tool_calls:
-            reported_tool_ids = [_unprefix_tool_id(call.name) for call in draft.tool_calls]
+            expected = refs if refs is not None else [(c.name, None) for c in draft.tool_calls]
+            reported_tool_ids = [_unprefix_tool_id(name) for name, _ in expected]
+            step_requests = [item.metadata.get("tool_request") or {} for item in step_transitions]
+            for (name, ref), actual in zip(expected, step_requests, strict=False):
+                if ref and (actual.get("tool_id"), actual.get("call_id")) != (name, ref):
+                    raise RuntimeError("planner receipt does not match a Runtime-owned action ID")
             stepped = Counter(tool_id or "" for tool_id in environment_tool_ids)
             reported = Counter(reported_tool_ids)
-            complete_generation = len(step_transitions) == len(draft.tool_calls)
+            complete_generation = len(step_transitions) == len(expected)
             if (complete_generation and stepped != reported) or (stepped - reported):
                 raise RuntimeError(
                     "external agent reported tool activity that did not match the "
@@ -676,6 +692,7 @@ def project_outcome(
     environment_init: EnvironmentInitialization | None = None,
     environment_mode: str = "tool_loop",
     rejected_post_termination_calls: int = 0,
+    step_receipts=None,
 ) -> AgentResult:
     """Project one external outcome onto the canonical Runtime trajectory records.
 
@@ -737,6 +754,7 @@ def project_outcome(
             drafts,
             environment_transitions,
             rejected_post_termination_calls=rejected_post_termination_calls,
+            step_receipts=step_receipts,
         )
     termination_reason = outcome.termination_reason
     final_text = outcome.final_text
@@ -1109,6 +1127,7 @@ class ExternalAgentRuntime(AgentRuntime):
         environment_factory: Callable[[AgentTask], Any] | None = None,
         tool_bridge_factory: Callable[[Path], Any] | None = None,
         environment_mode: str = "tool_loop",
+        robot_planner_experiment: str | None = None,
         temperature: float = 1.0,
         max_tokens: int = 4096,
         top_p: float = 1.0,
@@ -1192,6 +1211,7 @@ class ExternalAgentRuntime(AgentRuntime):
         self._environment_factory = environment_factory
         self._tool_bridge_factory = tool_bridge_factory
         self._environment_mode = environment_mode
+        self._robot_planner_experiment = robot_planner_experiment
         self._workspace_prepare = workspace_prepare
         self._workspace_observe = workspace_observe
         self._post_termination_grace_s = float(post_termination_grace_s)
@@ -1443,6 +1463,17 @@ class ExternalAgentRuntime(AgentRuntime):
                                     environment.step(action)
                                 )
                             )
+                    step_receipts = None
+                    if self._agent == "pi" and environment_socket is not None:
+                        from alphaapollo.reasoning.agents.external.bridge.step_receipts import (
+                            PlannerStepReceipts,
+                        )
+
+                        catalog = getattr(environment, "tool_specs", None)
+                        if callable(catalog):
+                            step_receipts = PlannerStepReceipts(
+                                self._robot_planner_experiment, catalog() or ()
+                            )
                     result = project_outcome(
                         session_task,
                         outcome,
@@ -1452,6 +1483,7 @@ class ExternalAgentRuntime(AgentRuntime):
                         environment_transitions=transitions,
                         environment_init=environment_init,
                         environment_mode=self._environment_mode,
+                        step_receipts=step_receipts,
                         rejected_post_termination_calls=rejected_post_termination_calls,
                     )
                     result = replace(
