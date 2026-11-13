@@ -365,15 +365,18 @@ PICK_PLACE_SPEC = ToolSpec(
             "place": {
                 **_POINT,
                 "description": (
-                    "Surface point to release above, for example the floor of a container "
-                    "or the top of a pad."
+                    "Point to release above. A region's centre_xyz can be passed as measured: "
+                    "for a container that is its rim, so the object drops in."
                 ),
             },
             "release_height_m": {
                 "type": "number",
                 "minimum": 0.0,
                 "maximum": 0.2,
-                "description": "Fingertip height above the place point at release (default 0.05).",
+                "description": (
+                    "Fingertip height above the place point at release (default 0.05). Use "
+                    "0.01-0.02 to set an object down on a pad or another flat target."
+                ),
             },
             "park": {
                 "type": "boolean",
