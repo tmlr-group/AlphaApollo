@@ -686,6 +686,21 @@ def test_progress_recipe_grants_match_observation_condition(prepared, monkeypatc
             validate_composition_config(parse_run_config(raw))
 
 
+def test_rgb_triangulation_requires_calibration_and_no_depth_grant(prepared, monkeypatch):
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_progress.yaml"))
+    raw["runtimes"]["robot_agent"]["options"]["tools"].append("triangulate")
+    backend = raw["environment"]["options"]["backend"]["options"]
+    with pytest.raises(ConfigError, match="calibrated RoboDojo"):
+        validate_composition_config(parse_run_config(raw))
+    backend["enable_calibration"] = True
+    validate_composition_config(parse_run_config(raw))
+    raw["runtimes"]["robot_agent"]["options"]["tools"].append("back_project")
+    with pytest.raises(ConfigError, match="enable_depth"):
+        validate_composition_config(parse_run_config(raw))
+
+
 def test_next_episode_can_reuse_a_retired_worker_port(prepared, peers):
     with socket.socket() as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

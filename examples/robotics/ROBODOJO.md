@@ -187,6 +187,15 @@ operation through the inspector. Both can return a target reference on a
 measured mask surface. A bounding box alone supplies image coordinates. `back_project(offset_m=[x,y,z])` computes a shifted world
 point, in metres, without moving either arm.
 
+For a calibrated RGB-only experiment, set the RoboDojo backend option
+`enable_calibration: true` and grant `triangulate`. Mark the same visible point
+in two or three full upright views from the current episode step. The tool
+returns XYZ in world metres, the largest angle between the viewing lines and
+each mark's reprojection error in pixels. It rejects a point behind a camera,
+less than one degree of parallax or an error greater than three pixels.
+This condition needs no depth renderer. The eight-tool RGB-D run uses its
+original grants and observation settings.
+
 ## Sources and recipes
 
 Pins are centralized in `alphaapollo/domains/robotics/runtime/versions.json`:

@@ -158,6 +158,12 @@ def _resolve_agent_capabilities(
             raise ConfigError("X5 grasp tools require RoboDojo and back_project")
         if "execute_grasp" in granted and "grasp_plan" not in granted:
             raise ConfigError("execute_grasp requires grasp_plan")
+    if "triangulate" in granted:
+        options = config.environment.options.get("backend", {}).get("options", {})
+        if benchmark != "robodojo" or not (
+            options.get("enable_calibration") or options.get("enable_depth")
+        ):
+            raise ConfigError("triangulate requires calibrated RoboDojo RGB or RGB-D views")
     if "back_project" in granted:
         backend = config.environment.options.get("backend", {})
         if not backend.get("options", {}).get("enable_depth", False):

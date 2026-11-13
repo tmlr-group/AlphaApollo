@@ -285,7 +285,7 @@ def build_robotics_tool_executors(
 
     pending = (set(granted) & executable_ids) - set(supplied)
     perception_ids = pending & {"segment", "detect_objects"}
-    inspection_ids = pending & {"view_env_state", "view_camera_meta", "back_project"}
+    inspection_ids = pending & {"view_env_state", "view_camera_meta", "back_project", "triangulate"}
     primitive_ids = pending & {"set_gripper", "retreat", "move_to", "rotate_wrist"}
     # Check every missing dependency before constructing even an unrelated
     # family. The caller still owns all supplied providers on validation failure.

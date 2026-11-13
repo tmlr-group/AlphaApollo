@@ -79,6 +79,34 @@ _PIXEL = object_schema(
 )
 
 
+TRIANGULATE_SPEC = ToolSpec(
+    tool_id="triangulate",
+    description=(
+        "Locate the same visible point marked in two or three current upright RoboDojo RGB "
+        "views. Pixel x is the column and y the row in the full image. Returns world XYZ "
+        "in metres and reprojection errors in mark order. Use the current native step. "
+        "Requires calibrated views, parallax of at least one degree and errors at most "
+        "three pixels. Read-only, one turn, zero native steps."
+    ),
+    parameters=object_schema(
+        {
+            "episode_steps_used": {"type": "integer", "minimum": 0},
+            "marks": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "items": object_schema(
+                    {"camera": {"type": "string"}, "pixel": _PIXEL},
+                    required=("camera", "pixel"),
+                ),
+            },
+        },
+        required=("episode_steps_used", "marks"),
+    ),
+    source=INSPECTION_TOOL_SOURCE,
+)
+
+
 BACK_PROJECT_SPEC = ToolSpec(
     tool_id="back_project",
     description=(
@@ -134,6 +162,7 @@ class InspectionTools:
             VIEW_ENV_STATE_SPEC.tool_id,
             VIEW_CAMERA_META_SPEC.tool_id,
             BACK_PROJECT_SPEC.tool_id,
+            TRIANGULATE_SPEC.tool_id,
         ):
             raise ValueError(f"InspectionTools cannot execute {request.tool_id!r}")
         try:
@@ -149,6 +178,23 @@ class InspectionTools:
                     "success": status.success,
                     "termination_reason": status.termination_reason,
                 }
+            elif request.tool_id == TRIANGULATE_SPEC.tool_id:
+                from alphaapollo.domains.robotics.tools.triangulation import triangulate_pixels
+
+                step = self.episode.status().episode_steps_used
+                if request.arguments["episode_steps_used"] != step:
+                    raise ToolArgumentError("marks must refer to the current episode step")
+                observation = self.episode.observe()
+                payload = triangulate_pixels(
+                    self.episode.camera_metadata(), request.arguments["marks"]
+                )
+                if (
+                    self.episode.status().episode_steps_used != step
+                    or self.episode.observe().observation_timestamp
+                    != observation.observation_timestamp
+                ):
+                    raise ToolArgumentError("observation changed during triangulation")
+                payload["episode_steps_used"] = step
             elif request.tool_id == VIEW_CAMERA_META_SPEC.tool_id:
                 if not is_robot_inspection_episode(self.episode):
                     raise RuntimeError("this episode does not publish camera metadata")
@@ -234,6 +280,7 @@ __all__ = [
     "BACK_PROJECT_SPEC",
     "INSPECTION_TOOL_SOURCE",
     "InspectionTools",
+    "TRIANGULATE_SPEC",
     "VIEW_CAMERA_META_SPEC",
     "VIEW_ENV_STATE_SPEC",
 ]

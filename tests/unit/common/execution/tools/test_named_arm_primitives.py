@@ -218,6 +218,53 @@ def test_specialized_schema_rejects_missing_arm_and_keeps_single_arm_schema():
     assert isinstance(error, ToolError) and "arm" in error.message
 
 
+def test_calibrated_rgb_grant_triangulates_without_depth_or_motion(tmp_path):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+
+    class RGBServo(ServoRPC):
+        def request(self, op, **kwargs):
+            assert op != "depth_sample"
+            reply = super().request(op, **kwargs)
+            if op == "teacher_observation":
+                calibration = {}
+                for name, baseline in (("fixed_camera", 0.0), ("left_wrist_camera", 0.1)):
+                    pose = np.eye(4)
+                    pose[0, 3] = baseline
+                    calibration[name] = dict(
+                        width=3,
+                        height=2,
+                        intrinsics=[[10, 0, 1], [0, 10, 1], [0, 0, 1]],
+                        extrinsics=pose.tolist(),
+                    )
+                reply["camera_calibration"] = calibration
+            return reply
+
+    rpc = RGBServo()
+    episode = BackendRobotEpisode(
+        backend=RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path)),
+        task=task(),
+        reset_context=EpisodeResetContext("rgb", 3, 7),
+    )
+    episode.reset()
+    tools = RoboticsToolExecutor(
+        build_robotics_tool_executors(episode=episode, tool_ids=("triangulate",))
+    )
+    try:
+        marks = [
+            {"camera": "fixed_camera", "pixel": {"x": 1, "y": 1}},
+            {"camera": "left_wrist_camera", "pixel": {"x": 0, "y": 1}},
+        ]
+        response, _ = invoke(tools, "triangulate", marks=marks, episode_steps_used=0)
+        assert response.exit_code == 0
+        payload = agent_tool_response_payload(response)["result"]
+        np.testing.assert_allclose(payload["world_xyz"], [0, 0, 1], atol=1e-9)
+        response, _ = invoke(tools, "triangulate", marks=marks, episode_steps_used=1)
+        assert response.exit_code != 0 and rpc.tick == 0
+    finally:
+        tools.close()
+        episode.close()
+
+
 def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(tmp_path):
     calibration = dict(
         width=3,

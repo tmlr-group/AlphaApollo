@@ -89,6 +89,7 @@ def _robodojo_options(value: object) -> dict:
                 "evaluation_panel",
                 "worker_command",
                 "enable_depth",
+                "enable_calibration",
                 "startup_timeout_s",
             },
             required={"host", "port"},
@@ -96,8 +97,9 @@ def _robodojo_options(value: object) -> dict:
         )
     )
     _non_empty_string(options["host"], "RoboDojo host")
-    if type(options.get("enable_depth", False)) is not bool:
-        raise ConfigError("RoboDojo enable_depth must be boolean")
+    for option in ("enable_depth", "enable_calibration"):
+        if type(options.get(option, False)) is not bool:
+            raise ConfigError(f"RoboDojo {option} must be boolean")
     port = options["port"]
     if type(port) is not int or not 1 <= port <= 65535:
         raise ConfigError("RoboDojo port must be an integer in [1,65535]")

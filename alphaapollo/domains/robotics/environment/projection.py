@@ -638,6 +638,17 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
     if tool_id == "view_camera_meta":
         cameras = output.get("cameras")
         return {"cameras": _agent_camera_views(cameras) if isinstance(cameras, Mapping) else []}
+    if tool_id == "triangulate":
+        return _copy_fields(
+            output,
+            {
+                "world_xyz",
+                "frame",
+                "episode_steps_used",
+                "max_ray_angle_deg",
+                "reprojection_errors_px",
+            },
+        )
     if tool_id == "back_project":
         result = _copy_fields(output, _BACK_PROJECT_FIELDS)
         if isinstance(output.get("surface_pair"), Mapping):

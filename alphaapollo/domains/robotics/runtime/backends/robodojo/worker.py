@@ -264,7 +264,7 @@ class NativeWorker:
                 return self.observation
             if op == "depth_sample":
                 frame = self.depth_frames.get(args["camera"])
-                if frame is None:
+                if frame is None or frame[0] is None:
                     return {"error": "calibrated depth unavailable in this view"}
                 depth, calibration = frame
                 x, y = args["pixel_x"], args["pixel_y"]
@@ -326,6 +326,7 @@ def main():
     parser.add_argument("--port", required=True, type=int)
     parser.add_argument("--resume-layout-cursor", type=int)
     parser.add_argument("--enable-depth", action="store_true")
+    parser.add_argument("--enable-calibration", action="store_true")
     args = parser.parse_args()
     panel = native_panel(
         native_checkout=args.native_checkout,
@@ -348,7 +349,11 @@ def main():
             install_capture_reset,
         )
 
-        install_capture_reset(TiledCaptureManager, enable_depth=args.enable_depth)
+        install_capture_reset(
+            TiledCaptureManager,
+            enable_depth=args.enable_depth,
+            enable_calibration=args.enable_calibration,
+        )
         # Conveyor scenes need this extension before environment construction.
         if args.task in {"match_and_pick_from_conveyor", "pick_from_conveyor_by_image"}:
             benchmark._launch_app()

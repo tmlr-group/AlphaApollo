@@ -16,14 +16,18 @@ def depth_frames(env, vision):
     frames = {}
     for i, name in enumerate(manager.camera_names[0]):
         public = CAMERAS.get("cam_high" if name == "cam_head" else name)
-        if public is None or name not in vision or "depth" not in vision[name]:
+        if public is None or name not in vision:
             continue
         height, width = vision[name]["color"].shape[:2]
-        depth = np.asarray(vision[name]["depth"])
-        if depth.shape == (height, width, 1):
-            depth = depth[..., 0]
+        depth = None
+        if "depth" in vision[name]:
+            depth = np.asarray(vision[name]["depth"])
+            if depth.shape == (height, width, 1):
+                depth = depth[..., 0]
+            if depth.shape != (height, width):
+                continue
         params = capture._apollo_projection[i].get_data()
-        if depth.shape != (height, width) or tuple(params.get("renderProductResolution", ())) != (
+        if tuple(params.get("renderProductResolution", ())) != (
             width,
             height,
         ):
