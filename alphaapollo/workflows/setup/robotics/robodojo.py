@@ -46,6 +46,7 @@ def validate_config(config):
         reserved={
             "--task",
             "--eval-seed",
+            "--enable-depth",
             "--output",
             "--port",
             "--eval-manifest",
@@ -134,6 +135,9 @@ def validate_config(config):
             "finish",
             "view_env_state",
             "inspect_image",
+            "back_project",
+            "segment",
+            "detect_objects",
             "review_history",
             "set_gripper",
             "retreat",

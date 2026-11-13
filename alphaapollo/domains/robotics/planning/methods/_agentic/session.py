@@ -282,6 +282,13 @@ class AgentEpisodeSession:
                 else spec
                 for spec in published
             )
+        if "back_project" in self._tool_ids:
+            from alphaapollo.domains.robotics.tools.primitives import measured_move_spec
+
+            published = tuple(
+                measured_move_spec(spec) if spec.tool_id == "move_to" else spec
+                for spec in published
+            )
         return tuple(
             perception_tool_spec(spec, self._perception_capabilities) for spec in published
         )

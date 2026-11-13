@@ -61,7 +61,8 @@ VLA_ACT_SPEC = ToolSpec(
     description=(
         "Execute a bounded segment of the learned robot policy from the current observation. "
         "The policy receives the supplied language instruction and re-predicts between action "
-        "chunks. Inspect the resulting observation before continuing or switching tools."
+        "chunks. Returns steps, stop reason and available measured motion. An action cap "
+        "is a decision point."
     ),
     parameters=object_schema(
         {
@@ -88,7 +89,7 @@ VLA_ACT_SPEC = ToolSpec(
                 "maximum": MAX_ACTIONS_LIMIT,
                 "description": (
                     "Maximum policy actions before returning control. Omit to use the configured "
-                    "default. A shorter segment lets the agent inspect progress sooner."
+                    "default. Reaching this limit indicates neither success nor failure."
                 ),
             },
         },
@@ -123,7 +124,7 @@ def vla_act_spec(*, max_actions_limit: int = MAX_ACTIONS_LIMIT) -> ToolSpec:
     max_actions["maximum"] = limit
     max_actions["description"] = (
         f"Upper bound on policy actions in this call (default and maximum {limit} for this run). "
-        "A shorter segment returns control sooner; the episode may end before the limit."
+        "The episode may terminate before this limit."
     )
     return replace(VLA_ACT_SPEC, parameters=parameters)
 

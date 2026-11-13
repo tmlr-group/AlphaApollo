@@ -1,0 +1,24 @@
+# Separate RGB-D observation condition. Keep the RGB recipe for paired comparisons.
+defaults:
+  - robodojo_progress
+  - _self_
+
+environment:
+  options:
+    backend:
+      options:
+        enable_depth: true
+runtimes:
+  robot_agent:
+    options:
+      tools: [inspect_image, back_project, move_to, set_gripper, control_arm, vla_act]
+
+driver:
+  options:
+    system_prompt: |-
+      Complete the original task one tool call at a time. Choose between policy and manual actions using the object, goal and fingers in successive views. Continue a capped call if the task is advancing. After two comparable calls without progress, inspect the obstruction or change the action. Pass the original instruction verbatim to vla_act.
+
+      To approach a visible surface manually, use back_project on the current full-resolution camera view. Use second_pixel to measure a span, for example across two visible object edges. The midpoint lies between the two samples and may be inside the object or in empty space. Use the returned target_ref with move_to and an explicit clearance offset. For the RoboDojo X5, the measured pose is link6. Its fingertips extend along local +X and the jaws close across local Y. To position the nominal pad centre, use tool_point_local_m [0.1493, 0, -0.00085]. Choose the approach orientation and verify alignment in the camera before descending. After any motion, measure again before reusing a pixel. Specify both grip commands when their intent is unknown. After a manual close, test-lift and check that the object moves with the fingers before carrying it. Stop on native termination.
+
+execution:
+  run_id: robodojo-progress-rgbd

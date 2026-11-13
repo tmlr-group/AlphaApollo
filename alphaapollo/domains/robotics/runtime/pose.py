@@ -39,6 +39,25 @@ def rotation_error(target: Any, current: Any) -> np.ndarray:
     return np.zeros(3) if length < 1e-12 else xyz / length * (2 * math.atan2(length, w))
 
 
+def local_to_world(displacement: Sequence[float], orientation: Sequence[float]) -> np.ndarray:
+    """Rotate a local displacement into the axes of its measured pose frame."""
+    q = quaternion(orientation)
+    local = np.asarray(displacement, dtype=float)
+    return local + 2 * np.cross(q[:3], np.cross(q[:3], local) + q[3] * local)
+
+
+def rotate_quaternion(current: Sequence[float], rotation: Sequence[float]) -> list[float]:
+    """Apply a world-frame axis-angle increment to an xyzw quaternion."""
+    q = quaternion(current)
+    angle = float(np.linalg.norm(rotation))
+    xyz = np.asarray(rotation) * (math.sin(angle / 2) / angle) if angle else np.zeros(3)
+    w = math.cos(angle / 2)
+    result = np.concatenate(
+        (w * q[:3] + q[3] * xyz + np.cross(xyz, q[:3]), [w * q[3] - np.dot(xyz, q[:3])])
+    )
+    return (result / np.linalg.norm(result)).tolist()
+
+
 def _osc_parameters(
     controller: Any,
     *,

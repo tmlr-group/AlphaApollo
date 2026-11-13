@@ -152,6 +152,7 @@ class ManagedRoboDojoBackend:
         process = self._spawn(
             "worker",
             self.worker["worker_command"]
+            + (["--enable-depth"] if self.worker.get("enable_depth") else [])
             + [
                 "--task",
                 case["runtime_task"],
@@ -203,6 +204,11 @@ class ManagedRoboDojoBackend:
             self._broken = True
             self._fatal_error = error
             raise
+
+    def back_project(self, *, camera, pixel_x, pixel_y):
+        if not self.worker.get("enable_depth"):
+            raise RuntimeError("RoboDojo metric depth is disabled")
+        return self._backend.back_project(camera=camera, pixel_x=pixel_x, pixel_y=pixel_y)
 
     def action_capabilities(self):
         return self._backend.action_capabilities()

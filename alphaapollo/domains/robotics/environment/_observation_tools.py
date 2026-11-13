@@ -55,6 +55,11 @@ class ObservationTools:
             args = request.arguments
             inspecting = request.tool_id == "inspect_image"
             ids = [args["observation_id"]] if inspecting else args.get("observation_ids", [])
+            if inspecting and "compare_to" in args:
+                earlier = args["compare_to"]
+                if type(earlier) is not int or earlier >= ids[0]:
+                    raise ToolArgumentError("compare_to must be an earlier observation ID")
+                ids.insert(0, earlier)
             if "observation_ids" in args and not ids:
                 raise ToolArgumentError("observation_ids must contain 1..4 IDs")
             if (

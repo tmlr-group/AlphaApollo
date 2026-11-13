@@ -314,7 +314,7 @@ def build_robotics_tool_executors(
         inspection = InspectionTools(episode=episode)
         supplied.update({tool_id: inspection for tool_id in inspection_ids})
     if primitive_ids:
-        primitives = PrimitiveTools(episode=episode)
+        primitives = PrimitiveTools(episode=episode, allow_target_ref="back_project" in granted)
         supplied.update({tool_id: primitives for tool_id in primitive_ids})
     if "control_arm" in pending:
         supplied["control_arm"] = DirectPoseTool(episode=episode)

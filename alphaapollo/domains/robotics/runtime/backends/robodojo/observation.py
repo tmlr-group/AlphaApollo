@@ -16,6 +16,29 @@ CAMERAS = {
 
 
 class Observation:
+    def back_project(self, *, camera, pixel_x, pixel_y):
+        from alphacore.environments.robotics.geometry import ground_metric_depth
+
+        sample = self._active_request(
+            "depth_sample", camera=camera, pixel_x=pixel_x, pixel_y=pixel_y
+        )
+        if "error" in sample:
+            raise ValueError(sample["error"])
+        if sample["step_id"] != self.steps_used:
+            raise ValueError("depth sample belongs to a different native step")
+        return ground_metric_depth(
+            camera=camera,
+            pixel_x=pixel_x,
+            pixel_y=pixel_y,
+            image_width=sample["width"],
+            image_height=sample["height"],
+            depth_m=sample["depth_m"],
+            intrinsics=sample["intrinsics"],
+            camera_to_world=sample["extrinsics"],
+            steps_used=self.steps_used,
+            observation_timestamp=self.observe().timestamp,
+        )
+
     def _convert_observation(self, raw):
         from PIL import Image
 

@@ -14,6 +14,7 @@ backends publish best-effort intrinsics/extrinsics per camera role.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -72,13 +73,22 @@ VIEW_CAMERA_META_SPEC = ToolSpec(
     source=INSPECTION_TOOL_SOURCE,
 )
 
+_PIXEL = object_schema(
+    {axis: {"type": "integer", "minimum": 0} for axis in ("x", "y")},
+    required=("x", "y"),
+)
+
+
 BACK_PROJECT_SPEC = ToolSpec(
     tool_id="back_project",
     description=(
-        "Convert one pixel from the current camera image into a verified "
+        "Measure the visible surface at one pixel in the current camera image. Returns a "
         "world-frame XYZ point using the backend's live metric depth and "
         "calibration. Read-only. Pixel coordinates use image x (column) and "
-        "y (row); use the centroid_pixel returned by segment."
+        "y (row) of the full upright image. Returns a fresh target_ref for move_to plus "
+        "XYZ offsets. "
+        "One tool turn, zero native steps. A surface sample does not establish object "
+        "centre or grasp pose."
     ),
     parameters=object_schema(
         {
@@ -86,13 +96,15 @@ BACK_PROJECT_SPEC = ToolSpec(
                 "type": "string",
                 "description": "Camera role (default: fixed_camera).",
             },
-            "pixel": object_schema(
-                {
-                    "x": {"type": "integer", "minimum": 0},
-                    "y": {"type": "integer", "minimum": 0},
-                },
-                required=("x", "y"),
-            ),
+            "pixel": _PIXEL,
+            "second_pixel": {
+                **_PIXEL,
+                "description": (
+                    "Optional second visible surface in the same image. Measure span, "
+                    "midpoint and direction from the first sample to the second in world "
+                    "metres."
+                ),
+            },
         },
         required=("pixel",),
     ),
@@ -163,12 +175,36 @@ class InspectionTools:
                         f"unknown camera {selected!r}; available: {sorted(names)}"
                     )
                 pixel = request.arguments["pixel"]
-                payload = self.episode.back_project(
+                first = self.episode.back_project(
                     camera=selected,
                     pixel_x=int(pixel["x"]),
                     pixel_y=int(pixel["y"]),
-                ).to_dict()
+                )
+                payload = first.to_dict()
                 payload["camera"] = selected
+                payload["target_ref"] = {
+                    key: payload[key] for key in ("camera", "pixel", "episode_steps_used")
+                }
+                if "second_pixel" in request.arguments:
+                    other = request.arguments["second_pixel"]
+                    second = self.episode.back_project(
+                        camera=selected, pixel_x=other["x"], pixel_y=other["y"]
+                    )
+                    if (second.steps_used, second.observation_timestamp) != (
+                        first.steps_used,
+                        first.observation_timestamp,
+                    ):
+                        raise ToolArgumentError("observation changed between surface samples")
+                    pairs = list(zip(first.world_xyz, second.world_xyz, strict=True))
+                    delta = [b - a for a, b in pairs]
+                    span = math.hypot(*delta)
+                    payload["surface_pair"] = {
+                        "second_pixel": {"x": second.pixel_x, "y": second.pixel_y},
+                        "second_world_xyz": list(second.world_xyz),
+                        "midpoint_world_xyz": [(a + b) / 2 for a, b in pairs],
+                        "span_m": span,
+                        "unit_direction_world": [v / span for v in delta] if span else None,
+                    }
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - inspection faults are episode data
             return runtime_failure(request, exc)

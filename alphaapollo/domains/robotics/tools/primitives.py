@@ -20,7 +20,7 @@ import json
 import math
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -40,10 +40,16 @@ from alphaapollo.domains.robotics.runtime import (
     RobotAction,
     RobotEpisode,
     is_robot_episode,
+    is_robot_inspection_episode,
     read_robot_action_capabilities,
 )
 from alphaapollo.domains.robotics.runtime.evidence import record_handler
-from alphaapollo.domains.robotics.runtime.pose import quaternion, rotation_error
+from alphaapollo.domains.robotics.runtime.pose import (
+    local_to_world,
+    quaternion,
+    rotate_quaternion,
+    rotation_error,
+)
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
     last_gripper_command,
@@ -129,7 +135,7 @@ SET_GRIPPER_SPEC = ToolSpec(
     description=(
         "Open or close the gripper in place by holding the command for a few "
         "simulator steps. Completion means the command ran, not that an object "
-        "was grasped. Inspect the result before lifting."
+        "was grasped. For a manual grasp, test-lift and inspect whether the object follows."
     ),
     parameters=object_schema(
         {
@@ -171,17 +177,42 @@ RETREAT_SPEC = ToolSpec(
 MOVE_TO_SPEC = ToolSpec(
     tool_id="move_to",
     description=(
-        "Servo the end effector to a world-frame position in meters, closing "
-        "on proprioceptive feedback. Corrects orientation drift and preserves "
-        "the last known gripper command unless hold_gripper_closed is supplied. "
-        "This is bounded servo control, not collision-free path planning. "
-        "Prefer several short moves of a few "
-        "centimeters over one long traversal, and approach targets from "
-        "above: move at carry height first, then descend vertically. Use "
-        "view_env_state for the current position."
+        "Move one end effector to XYZ in metres, preserving orientation by default and the last "
+        "validated grip unless explicitly overridden. Choose absolute, relative to the "
+        "starting pose in the world-frame axes, or relative in the starting gripper axes. "
+        "One call servos until arrival, stall, termination or the step limit (default 60). "
+        "Returns resolved target, measured displacement and final error. Plan clearance "
+        "before traversing; the controller has no collision avoidance or contact sensing."
     ),
     parameters=object_schema(
         {
+            "quaternion_xyzw": {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 4,
+                "items": {"type": "number"},
+                "description": (
+                    "Optional absolute unit quaternion of the controlled link in the pose frame."
+                ),
+            },
+            "tool_point_local_m": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {"type": "number"},
+                "description": (
+                    "Place this point on the tool at the requested XYZ. Offset from the "
+                    "measured link origin in its local axes (metres). Default [0,0,0]."
+                ),
+            },
+            "mode": {
+                "type": "string",
+                "enum": ["absolute", "relative", "gripper_relative"],
+                "description": (
+                    "XYZ is an absolute position by default, or a displacement in the "
+                    "selected axes."
+                ),
+            },
             "x": {"type": "number"},
             "y": {"type": "number"},
             "z": {"type": "number"},
@@ -193,6 +224,35 @@ MOVE_TO_SPEC = ToolSpec(
     ),
     source=PRIMITIVE_TOOL_SOURCE,
 )
+
+
+def measured_move_spec(spec: ToolSpec) -> ToolSpec:
+    """Add a pixel reference only to a grant that includes metric grounding."""
+    ref = object_schema(
+        {
+            "camera": {"type": "string"},
+            "pixel": object_schema(
+                {axis: {"type": "integer", "minimum": 0} for axis in ("x", "y")},
+                required=("x", "y"),
+            ),
+            "episode_steps_used": {"type": "integer", "minimum": 0},
+        },
+        required=("camera", "pixel", "episode_steps_used"),
+    ) | {
+        "description": (
+            "Current calibrated surface sample from back_project. XYZ becomes an offset "
+            "in the pose frame (metres). Requires absolute mode and a shared "
+            "measurement/pose frame."
+        )
+    }
+    return replace(
+        spec,
+        parameters=object_schema(
+            {**spec.parameters["properties"], "target_ref": ref},
+            required=spec.parameters["required"],
+        ),
+    )
+
 
 ROTATE_WRIST_SPEC = ToolSpec(
     tool_id="rotate_wrist",
@@ -274,18 +334,6 @@ def _clip(value: float, bound: float) -> float:
     return max(-bound, min(bound, value))
 
 
-def _rotate_quaternion(current: Sequence[float], rotation: Sequence[float]) -> list[float]:
-    """Apply a world-frame axis-angle increment to an xyzw quaternion."""
-    q = quaternion(current)
-    angle = float(np.linalg.norm(rotation))
-    xyz = np.asarray(rotation) * (math.sin(angle / 2) / angle) if angle else np.zeros(3)
-    w = math.cos(angle / 2)
-    result = np.concatenate(
-        (w * q[:3] + q[3] * xyz + np.cross(xyz, q[:3]), [w * q[3] - np.dot(xyz, q[:3])])
-    )
-    return (result / np.linalg.norm(result)).tolist()
-
-
 def _yaw_from_quat(quat: Sequence[float]) -> float:
     """World-frame yaw from an xyzw quaternion via atan2(R[1,0], R[0,0])."""
 
@@ -305,6 +353,7 @@ def _expired(deadline: float | None) -> bool:
 @dataclass
 class PrimitiveTools:
     episode: RobotEpisode
+    allow_target_ref: bool = False
     _episode_steps_before: int | None = field(default=None, init=False, repr=False)
     _action_in_flight: bool = field(default=False, init=False, repr=False)
     _semantic_pose: bool = field(default=False, init=False, repr=False)
@@ -635,7 +684,7 @@ class PrimitiveTools:
             delta = np.asarray(target) - np.asarray(current)
             delta *= min(1.0, 0.03 / max(position_error, 1e-12))
             bounded_rotation = rotation * min(1.0, 0.125 / max(orientation_error, 1e-12))
-            next_orientation = _rotate_quaternion(self._eef_quat(), bounded_rotation)
+            next_orientation = rotate_quaternion(self._eef_quat(), bounded_rotation)
             transition = self._step(
                 request.tool_id,
                 command,
@@ -663,6 +712,8 @@ class PrimitiveTools:
             stop_reason=stop_reason,
             extra={
                 "target": list(target),
+                "initial_eef_pos": list(initial_position),
+                "eef_delta_m": (np.asarray(self._eef_pos()) - initial_position).tolist(),
                 "final_eef_pos": list(self._eef_pos()),
                 "error_unit": "rad" if rotating else "m",
                 "position_error_m": position_error,
@@ -704,7 +755,7 @@ class PrimitiveTools:
             tolerance_m=float(request.arguments.get("tolerance_m", 0.01)),
             tolerance_rad=tolerance,
             grip=self._grip(request),
-            orientation=_rotate_quaternion(self._eef_quat(), [0.0, 0.0, delta]),
+            orientation=rotate_quaternion(self._eef_quat(), [0.0, 0.0, delta]),
             deadline=deadline,
         )
 
@@ -729,6 +780,11 @@ class PrimitiveTools:
                 catalog = ToolCatalog(
                     primitive_spec(spec, tuple(observation.arms))
                     for spec in _PRIMITIVE_CATALOG.list_specs()
+                )
+            if request.tool_id == "move_to" and self.allow_target_ref:
+                catalog = ToolCatalog(
+                    measured_move_spec(spec) if spec.tool_id == "move_to" else spec
+                    for spec in catalog.list_specs()
                 )
             validated = catalog.resolve(request)
             if isinstance(validated, ToolError):
@@ -765,7 +821,44 @@ class PrimitiveTools:
                     deadline=deadline,
                 )
             if request.tool_id == MOVE_TO_SPEC.tool_id:
-                self._eef_pos()
+                start = self._eef_pos()
+                target = np.array(
+                    [request.arguments[axis] for axis in ("x", "y", "z")], dtype=float
+                )
+                mode = request.arguments.get("mode", "absolute")
+                orientation_arg = request.arguments.get("quaternion_xyzw")
+                goal_orientation = (
+                    quaternion(orientation_arg).tolist() if orientation_arg is not None else None
+                )
+                ref = request.arguments.get("target_ref")
+                if ref is not None:
+                    if (
+                        mode != "absolute"
+                        or ref["episode_steps_used"] != initial_status.episode_steps_used
+                    ):
+                        raise ToolArgumentError(
+                            "target_ref requires absolute mode and the current step"
+                        )
+                    if not is_robot_inspection_episode(self.episode):
+                        raise ToolArgumentError(
+                            "target_ref requires a calibrated depth observation"
+                        )
+                    point = self.episode.back_project(
+                        camera=ref["camera"], pixel_x=ref["pixel"]["x"], pixel_y=ref["pixel"]["y"]
+                    )
+                    if point.steps_used != initial_status.episode_steps_used:
+                        raise ToolArgumentError("stale measured target")
+                    target += point.world_xyz
+                elif mode != "absolute":
+                    if mode == "gripper_relative":
+                        target = local_to_world(target, self._eef_quat())
+                    target += start
+                if "tool_point_local_m" in request.arguments:
+                    offset = request.arguments["tool_point_local_m"]
+                    start_orientation = self._eef_quat()
+                    if mode != "absolute":
+                        target += local_to_world(offset, start_orientation)
+                    target -= local_to_world(offset, goal_orientation or start_orientation)
                 grip = self._grip(request)
                 requested_steps = int(request.arguments.get("max_steps", 60))
                 max_steps = context.effective_max_steps(requested_steps)
@@ -773,11 +866,8 @@ class PrimitiveTools:
                     raise PrimitiveFault("move_to could not resolve a step limit")
                 return self._servo_position(
                     request,
-                    (
-                        float(request.arguments["x"]),
-                        float(request.arguments["y"]),
-                        float(request.arguments["z"]),
-                    ),
+                    tuple(target.tolist()),
+                    orientation=goal_orientation,
                     max_steps=max_steps,
                     tolerance_m=float(request.arguments.get("tolerance_m", 0.01)),
                     grip=grip,
