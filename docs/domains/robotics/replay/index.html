@@ -72,6 +72,12 @@
                 value="0"
                 aria-label="定位执行步"
               />
+              <div
+                id="track"
+                role="group"
+                aria-label="按工具着色的调用区间，点击定位"
+                hidden
+              ></div>
               <div class="scale">
                 <span>初始画面</span><span id="end"></span>
               </div>
@@ -111,6 +117,30 @@
               </details>
             </section>
           </div>
+          <section class="segments planner" id="planner" hidden>
+            <div class="panelhead">
+              <h3>Planner 时间线</h3>
+              <span id="agentInfo"></span>
+            </div>
+            <div class="plannerBody">
+              <ol id="turns" aria-label="Planner 轮次"></ol>
+              <div id="turnDetail">
+                <div class="tabs" role="tablist">
+                  <button role="tab" id="tabTurn" aria-selected="true">
+                    本轮决策</button
+                  ><button role="tab" id="tabContext" aria-selected="false">
+                    完整上下文
+                  </button>
+                </div>
+                <div id="turnView"></div>
+              </div>
+            </div>
+          </section>
+          <dialog id="lightbox">
+            <form method="dialog"><button aria-label="关闭">×</button></form>
+            <img id="lightboxImage" alt="" />
+            <p id="lightboxCaption"></p>
+          </dialog>
           <section class="segments">
             <div class="panelhead">
               <h3>调用记录</h3>
