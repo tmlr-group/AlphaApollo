@@ -120,8 +120,10 @@ LOCATE_OBJECTS_SPEC = ToolSpec(
         "manual action. Read-only: one tool turn, zero simulator steps. Returns the table "
         "height and a list of regions, each with id, centre pixel [x, y] and bbox "
         "[left, top, right, bottom] in the full upright image, centre_xyz in world metres "
-        "(z is the region's top), size_m [length, width, height] and the long-axis yaw in "
-        "degrees. Regions are measured shapes, not recognised objects: match them to what "
+        "(z is the region's top), size_m [length, width, height] and, for elongated regions, "
+        "long_axis_yaw_deg. Flat marks thinner than about 6 mm are not regions; measure "
+        "those with back_project. Regions are measured shapes, not recognised objects: match "
+        "them to what "
         "you see by pixel position. Touching or stacked things merge into one region, a "
         "container and its contents are one region, and anything hidden by an arm is "
         "missing. Ids are valid only for this observation."
@@ -145,7 +147,12 @@ def _region_payload(region: dict[str, Any]) -> dict[str, Any]:
         "bbox": region["bbox"],
         "centre_xyz": [round(float(v), 3) for v in region["centre_xyz"]],
         "size_m": [round(float(region[k]), 3) for k in ("length_m", "width_m", "height_m")],
-        "long_axis_yaw_deg": round(math.degrees(float(region["long_axis_yaw_rad"])), 0),
+        # A long axis is only meaningful for a clearly elongated footprint.
+        **(
+            {"long_axis_yaw_deg": round(math.degrees(float(region["long_axis_yaw_rad"])), 0)}
+            if region["length_m"] >= 1.6 * max(region["width_m"], 1e-6)
+            else {}
+        ),
         **({"touches_image_edge": True} if region.get("touches_image_edge") else {}),
     }
 
