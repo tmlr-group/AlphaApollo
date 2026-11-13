@@ -244,6 +244,20 @@ class BackendRobotEpisode:
             camera_name_map=self._camera_registry(observation),
         )
 
+    def jaw_openings_m(self) -> dict[str, float]:
+        """Return available measured pad separations on the current named arms."""
+        self._require_active("read jaw openings")
+        observation = self._backend.observe()
+        values = observation.backend_metadata.get("jaw_openings_m", {})
+        if not isinstance(values, Mapping):
+            return {}
+        arms = observation.state.get("arms", {})
+        return {
+            arm: float(value)
+            for arm, value in values.items()
+            if arm in arms and type(value) in (float, int) and math.isfinite(value) and value >= 0
+        }
+
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
         """Optional robot-only controller preview; the required Episode protocol is unchanged."""
         self._require_active("preview_actions")

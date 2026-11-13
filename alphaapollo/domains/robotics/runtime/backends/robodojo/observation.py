@@ -45,6 +45,17 @@ class Observation:
         states = _array(raw["states"], (14,), "state")
         poses = _array(raw["eef_positions"], (2, 3), "EEF positions")
         quats = _array(raw["eef_quaternions_wxyz"], (2, 4), "EEF rotations")
+        # Older workers report only the policy vector. Never synthesize physical
+        # aperture from those two command channels.
+        jaw_openings = {}
+        if "finger_joint_positions_m" in raw:
+            fingers = _array(raw["finger_joint_positions_m"], (2, 2), "finger joint positions")
+            # At q7=q8=0 the inner X5A pad surfaces are 0.807 mm apart
+            # (joint origins and collision meshes of the pinned X5A URDF).
+            jaw_openings = {
+                arm: max(0.0, float(q7 + q8) + 0.000807)
+                for arm, (q7, q8) in zip(("left", "right"), fingers, strict=True)
+            }
         arms, refs, roles = {}, [], {}
         for i, name in enumerate(("left", "right")):
             offset = i * 7
@@ -77,6 +88,7 @@ class Observation:
             timestamp=datetime.now(timezone.utc).isoformat(),
             backend_metadata={
                 "artifact_roles": roles,
+                "jaw_openings_m": jaw_openings,
                 "environment": {
                     "image_orientation": "upright",
                     **(

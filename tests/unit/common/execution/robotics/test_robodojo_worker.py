@@ -24,6 +24,7 @@ def worker(tmp_path, monkeypatch):
             robot_list=[
                 SimpleNamespace(type="target", arm_name=f"{a}_arm") for a in ("left", "right")
             ],
+            get_end_effector_real_val=lambda r: {0: [0.01, 0.011]},
             get_real_endpose=lambda r: [[0, 0, 0, 1, 0, 0, 0]],
         )
         reward_manager = SimpleNamespace(get_score=lambda: [25])
@@ -136,7 +137,9 @@ def test_reset_delegates_skip_reward_registration_and_observation(worker):
     ]
     assert result["metadata"]["layout_id"] == 1
     assert result["metadata"]["evaluation_case"]["rollout_index"] == 0
-    assert active(worker, "teacher_observation")["states"].shape == (14,)
+    snapshot = active(worker, "teacher_observation")
+    assert snapshot["states"].shape == (14,)
+    np.testing.assert_allclose(snapshot["finger_joint_positions_m"], [[0.01, 0.011]] * 2)
     assert len(worker.test_events) == 5  # fetching cached evidence does not step or render
 
 

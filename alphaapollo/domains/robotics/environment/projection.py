@@ -437,6 +437,7 @@ _PRIMITIVE_RESULT_FIELDS = frozenset(
     {
         "arm",
         "gripper_opening_normalized",
+        "jaw_opening_m",
         "stop_reason",
         "episode_steps_used",
         "error_unit",
@@ -519,6 +520,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                         "eef_delta_m",
                         "gripper_joint_positions_m",
                         "gripper_opening_normalized",
+                        "jaw_opening_m",
                     },
                 )
                 for arm in output["measured_motion"]
@@ -566,7 +568,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                     "reached",
                     "simulator_steps_executed",
                     "position_error_m",
-                    "jaw_opening_normalized",
+                    "jaw_opening_m",
                     "source_surface_displacement_m",
                     "grasp_evidence",
                 },

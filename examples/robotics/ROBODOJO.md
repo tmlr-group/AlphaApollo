@@ -167,9 +167,12 @@ steps. A terminal episode, partial arrival or uncertain execution stops the
 sequence. A plan expires on motion, reset, a new plan or first use.
 
 For a rigid part explicitly identified by its opposing edges, the tool can
-retry once with the other approach when a test-lift leaves the jaw near its
-closed limit **and** the original centre and both edge surfaces still have
-the same fixed-camera depth. The receipt reports these measurements. Cloth,
+retry once with the other approach when a test-lift leaves at most 3 mm
+between the pads **and** the original centre and both edge surfaces still have
+the same fixed-camera depth. The receipt reports the gap in metres, computed from the measured travel of
+both opposing slider joints and the pinned pad geometry. The normalized
+policy state can carry the previous command. An older worker that supplies
+only this state cannot trigger an automatic retry. Cloth,
 missing depth, an ambiguous grip or a displaced surface requires planner
 inspection. The fixed view and wrist view supply visual evidence of retention.
 The grasp tool does not infer task success, plan collision-free travel or

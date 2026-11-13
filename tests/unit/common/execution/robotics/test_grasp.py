@@ -24,6 +24,9 @@ class Scene:
             arms={"right": SimpleNamespace(gripper_opening=self.opening)},
         )
 
+    def jaw_openings_m(self):
+        return {"right": self.opening * 0.08}
+
     def back_project(self, *, camera, pixel_x, pixel_y):
         return SimpleNamespace(
             pixel_x=pixel_x,
@@ -130,6 +133,12 @@ def test_uncertain_close_preserves_grip_and_asks_for_observation(rig, rigid, ope
     result = execute(rig, plan(rig, rigid))
     assert result["attempts"] == 1 and result["stop_reason"] == "retention_unverified"
     assert rig.motion.calls[-1].arguments["hold_gripper_closed"]
+
+
+def test_missing_physical_aperture_never_retries_on_policy_state(rig):
+    rig.episode.jaw_openings_m = lambda: {}
+    result = execute(rig, plan(rig))
+    assert result["attempts"] == 1 and result["stop_reason"] == "retention_unverified"
 
 
 def test_shared_budget_cannot_restart_for_retry(rig):

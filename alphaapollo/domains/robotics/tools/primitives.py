@@ -53,6 +53,7 @@ from alphaapollo.domains.robotics.runtime.pose import (
 )
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
+    jaw_openings_m,
     last_gripper_command,
     object_schema,
     runtime_failure,
@@ -594,6 +595,9 @@ class PrimitiveTools:
         if self._named_arm is not None:
             arm = self.episode.observe().arms[self._named_arm]
             payload.update(arm=self._named_arm, gripper_opening_normalized=arm.gripper_opening)
+            gap = jaw_openings_m(self.episode).get(self._named_arm)
+            if gap is not None:
+                payload["jaw_opening_m"] = gap
         if extra:
             payload.update(extra)
         return ToolResponse(

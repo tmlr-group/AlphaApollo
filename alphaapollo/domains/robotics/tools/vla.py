@@ -33,6 +33,7 @@ from alphaapollo.domains.robotics.runtime.evidence import (
 )
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
+    jaw_openings_m,
     json_mapping,
     object_schema,
     public_observation_payload,
@@ -297,6 +298,7 @@ class VLAActTool:
             # re-prediction, not a fresh allowance per iteration.
             total_timeout = context.effective_timeout_s()
             deadline = None if total_timeout is None else _monotonic() + total_timeout
+            initial_gaps = jaw_openings_m(self.episode)
             first_observation = None
             transition = None
             prediction = None
@@ -420,13 +422,19 @@ class VLAActTool:
                 reason = "timeout"
             else:
                 reason = "step_limit" if action_limit < max_actions else "action_limit"
+            motion = _measured_motion(first_observation, transition.observation)
+            final_gaps = jaw_openings_m(self.episode)
+            for arm in motion:
+                name = arm["arm"]
+                if name in initial_gaps and name in final_gaps:
+                    arm["jaw_opening_m"] = [initial_gaps[name], final_gaps[name]]
             payload.update(
                 stop_reason=reason,
                 requested_max_actions=max_actions,
                 effective_max_actions=action_limit,
                 episode_steps_before=episode_steps_before,
                 episode_steps_used=final_cumulative_steps,
-                measured_motion=_measured_motion(first_observation, transition.observation),
+                measured_motion=motion,
             )
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data

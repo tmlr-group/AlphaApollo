@@ -39,6 +39,7 @@ class ServoRPC(NativeRPC):
         reply = super().request(op, **kwargs)
         if op == "teacher_observation":
             reply["eef_quaternions_wxyz"] = np.asarray(self.quaternions)
+            reply["finger_joint_positions_m"] = [[0.01, 0.011], [0.024, 0.025]]
         if op == "chunk_step":
             # Only acknowledged physical motion updates the measured pose.
             if self.pending is not None:
@@ -108,6 +109,7 @@ def test_named_primitive_closes_on_selected_pose_and_holds_other_arm(dual, tool_
     assert response.exit_code == 0 and result["reached"]
     assert result["arm"] == arm
     assert result["gripper_opening_normalized"] == episode.observe().arms[arm].gripper_opening
+    assert result["jaw_opening_m"] == pytest.approx(0.021807 if arm == "left" else 0.049807)
     assert result["simulator_steps_executed"] == episode.status().episode_steps_used - before
     assert episode.gripper_commands() == {"left": True, "right": False}
     for op, params in rpc.calls:

@@ -14,6 +14,7 @@ from alphaapollo.domains.robotics.runtime.evidence import record_handler
 from alphaapollo.domains.robotics.runtime.pose import x5_orientation
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
+    jaw_openings_m,
     object_schema,
     runtime_failure,
 )
@@ -69,7 +70,8 @@ EXECUTE_GRASP = ToolSpec(
     description=(
         "Execute a current grasp_plan candidate: open, approach, descend, close, and lift 5 cm. "
         "Returns each stage and measured jaw/depth evidence. A stationary measured rigid target "
-        "with a fully closed jaw can trigger one alternate approach. Inspect retention after lift. "
+        "with measured pad separation at most 3 mm can trigger one alternate approach. "
+        "Inspect retention after lift. "
         "One turn; max_steps bounds both attempts together (default 180). Other arm holds pose."
     ),
     parameters=object_schema(
@@ -316,12 +318,11 @@ class GraspTools:
     def _lift_evidence(self, plan, receipt):
         # Thin material can be retained at an apparently closed jaw. Check only
         # a rigid, measured span and require three stationary fixed-camera samples.
-        try:
-            opening = self.episode.observe().arms[plan.arm].gripper_opening
-        except (KeyError, ValueError, RuntimeError):
+        gap = jaw_openings_m(self.episode).get(plan.arm)
+        if gap is None:
             return "retention_unverified"
-        receipt["jaw_opening_normalized"] = opening
-        if not plan.rigid or len(plan.samples) != 3 or opening > 0.025:
+        receipt["jaw_opening_m"] = gap
+        if not plan.rigid or len(plan.samples) != 3 or gap > 0.003:
             return "retention_unverified"
         try:
             drift = [
