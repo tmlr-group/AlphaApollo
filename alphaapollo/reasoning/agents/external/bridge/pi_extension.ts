@@ -609,7 +609,7 @@ export default async function (pi: ExtensionAPI) {
     try { audit = openAudit(auditPath); }
     catch { samplingFailure = "invalid audit path"; }
   }
-  const requestOptionsConfigured = samplingRaw !== undefined || contextRaw !== undefined || auditPath !== undefined || tokenizeTimeoutRaw !== undefined || reportModelCalls;
+  const requestOptionsConfigured = samplingRaw !== undefined || contextRaw !== undefined || auditPath !== undefined || tokenizeTimeoutRaw !== undefined;
   const recordAudit = (event: unknown, context: { abort(): void }): void => {
     try { audit?.record(event); }
     catch (error) {
@@ -770,6 +770,14 @@ export default async function (pi: ExtensionAPI) {
         return { cancel: true };
       }
     });
+  } else if (reportModelCalls) {
+    // Timing alone must not change the provider, payload or compaction path:
+    // observe Pi's own requests and its native summarizer without replacing them.
+    pi.on("before_provider_request", () => { reportModelCall("begin"); return undefined; });
+    pi.on("session_before_compact", () => { reportModelCall("begin"); return undefined; });
+    pi.on("session_compact", () => { reportModelCall("end"); });
+    // A failed native summary emits no session_compact; close it once the run ends.
+    pi.on("agent_end", () => { reportModelCall("end"); });
   }
   const clients: McpStdioClient[] = [];
   const owners = new Map<string, string>();

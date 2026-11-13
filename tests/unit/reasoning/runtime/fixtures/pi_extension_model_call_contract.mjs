@@ -24,7 +24,9 @@ const load = async () => {
   });
   return handlers;
 };
-const context = { model: { api: "openai-completions" }, abort() {} };
+// A second provider API: timing must work without the openai-completions request path.
+let aborted = 0;
+const context = { model: { api: "anthropic-messages" }, abort() { aborted += 1; } };
 const payload = { model: "test", messages: [{ role: "user", content: "hi" }] };
 
 try {
@@ -35,10 +37,12 @@ try {
 
   process.env.ALPHAAPOLLO_PI_REPORT_MODEL_CALLS = "1";
   const handlers = await load();
+  // Timing alone installs no request-option guards and leaves compaction native.
+  assert.equal(handlers.has("input"), false);
   const prepare = handlers.get("before_provider_request");
   const end = handlers.get("message_end");
-  // The payload is forwarded unchanged; only the call boundary is reported.
-  assert.deepEqual(prepare({ payload }, context), payload);
+  // The payload is left to Pi unchanged; only the call boundary is reported.
+  assert.equal(prepare({ payload }, context), undefined);
   assert.deepEqual(markers(), ["ALPHAAPOLLO_MODEL_CALL:begin\n"]);
   prepare({ payload }, context);
   end({ message: { role: "user" } }, context);
@@ -48,13 +52,43 @@ try {
   end({ message: { role: "assistant" } }, context);
   assert.deepEqual(markers(), ["ALPHAAPOLLO_MODEL_CALL:begin\n", "ALPHAAPOLLO_MODEL_CALL:end\n"]);
 
-  // Shutdown closes a request whose response never completed.
-  prepare({ payload }, context);
-  await handlers.get("session_shutdown")({}, context);
+  // Pi's native summarizer is bracketed by its compaction events and not replaced.
+  assert.equal(await handlers.get("session_before_compact")({ preparation: {} }, context), undefined);
+  handlers.get("session_compact")({}, context);
+  // A failed summary emits no session_compact; the end of the run closes it.
+  await handlers.get("session_before_compact")({ preparation: {} }, context);
+  handlers.get("agent_end")({}, context);
   assert.deepEqual(markers().slice(2), [
     "ALPHAAPOLLO_MODEL_CALL:begin\n",
     "ALPHAAPOLLO_MODEL_CALL:end\n",
+    "ALPHAAPOLLO_MODEL_CALL:begin\n",
+    "ALPHAAPOLLO_MODEL_CALL:end\n",
   ]);
+
+  // Shutdown closes a request whose response never completed.
+  prepare({ payload }, context);
+  await handlers.get("session_shutdown")({}, context);
+  assert.deepEqual(markers().slice(6), [
+    "ALPHAAPOLLO_MODEL_CALL:begin\n",
+    "ALPHAAPOLLO_MODEL_CALL:end\n",
+  ]);
+  assert.equal(aborted, 0);
+  assert.equal(writes.some((line) => line.startsWith("ALPHAAPOLLO_PI_SAMPLING_FAILURE:")), false);
+
+  // With request options configured, the configured request path reports the call.
+  process.env.ALPHAAPOLLO_PI_SAMPLING = JSON.stringify({ temperature: 0.5 });
+  const configured = await load();
+  const openai = { model: { api: "openai-completions" }, abort() { aborted += 1; } };
+  assert.deepEqual(
+    configured.get("before_provider_request")({ payload }, openai),
+    { ...payload, temperature: 0.5 },
+  );
+  configured.get("message_end")({ message: { role: "assistant" } }, openai);
+  assert.deepEqual(markers().slice(8), [
+    "ALPHAAPOLLO_MODEL_CALL:begin\n",
+    "ALPHAAPOLLO_MODEL_CALL:end\n",
+  ]);
+  delete process.env.ALPHAAPOLLO_PI_SAMPLING;
 } finally {
   process.stderr.write = originalWrite;
 }

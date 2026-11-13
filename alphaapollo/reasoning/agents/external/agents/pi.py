@@ -456,8 +456,12 @@ class PiSession:
             # Keep robot runs deterministic: explicit extensions still load
             # with this flag, while user/project auto-discovery is disabled.
             argv.extend(("--no-extensions", "-e", str(EXTENSION_PATH)))
-        elif self._isolate_discovery:
-            argv.append("--no-extensions")
+        else:
+            if self._isolate_discovery:
+                argv.append("--no-extensions")
+            if active_model_call_clock() is not None:
+                # Only the timing report needs the extension; keep discovery as configured.
+                argv.extend(("-e", str(EXTENSION_PATH)))
         argv.extend(self._settings.extra_args)
         return argv
 
