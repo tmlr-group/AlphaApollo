@@ -170,6 +170,37 @@ class VLAProvider(Protocol):
     def predict(self, request: VLARequest) -> VLAResult: ...
 
 
+def _measured_motion(
+    start: PublicRobotObservation, end: PublicRobotObservation
+) -> list[dict[str, Any]]:
+    """Report same-arm, same-frame endpoint differences without observing again."""
+    rows = []
+    if start.arms or end.arms:
+        pairs = [(name, arm, end.arms.get(name)) for name, arm in start.arms.items()]
+    else:
+        pairs = [(None, start.proprioception, end.proprioception)]
+    for name, before, after in pairs:
+        if before is None or after is None or before.end_effector_frame != after.end_effector_frame:
+            continue
+        p0, p1 = before.end_effector_position_m, after.end_effector_position_m
+        row = {
+            "arm": name,
+            "frame": before.end_effector_frame,
+            "eef_delta_m": None
+            if p0 is None or p1 is None
+            else [b - a for a, b in zip(p0, p1, strict=True)],
+        }
+        if name is None:
+            row["gripper_joint_positions_m"] = [
+                before.gripper_joint_positions_m,
+                after.gripper_joint_positions_m,
+            ]
+        else:
+            row["gripper_opening_normalized"] = [before.gripper_opening, after.gripper_opening]
+        rows.append(row)
+    return rows
+
+
 @dataclass(slots=True)
 class VLAActTool:
     """Execute a provider-planned action chunk within a bounded action budget.
@@ -265,6 +296,7 @@ class VLAActTool:
             # re-prediction, not a fresh allowance per iteration.
             total_timeout = context.effective_timeout_s()
             deadline = None if total_timeout is None else _monotonic() + total_timeout
+            first_observation = None
             transition = None
             prediction = None
             while actions_executed < action_limit:
@@ -278,6 +310,8 @@ class VLAActTool:
                             )
                         break
                 observation = self.episode.observe()
+                if first_observation is None:
+                    first_observation = observation
                 vla_inference_calls += 1
                 provider_request = VLARequest(
                     instruction=instruction,
@@ -356,7 +390,9 @@ class VLAActTool:
                 assert transition is not None
                 if transition.done or handoff:
                     break
-            assert transition is not None and prediction is not None
+            assert (
+                transition is not None and prediction is not None and first_observation is not None
+            )
             final_cumulative_steps = self.episode.status().episode_steps_used
             expected_final_steps = episode_steps_before + confirmed_simulator_steps
             if final_cumulative_steps != expected_final_steps:
@@ -375,16 +411,22 @@ class VLAActTool:
                 "action_chunks": action_chunks,
                 "inference_metadata": inference_metadata,
             }
-            if grip_event is not None:
-                if transition.done:
-                    reason = "episode_terminal"
-                elif handoff:
-                    reason = grip_event
-                elif actions_executed < action_limit:
-                    reason = "timeout"
-                else:
-                    reason = "step_limit" if action_limit < max_actions else "action_limit"
-                payload["stop_reason"] = reason
+            if transition.done:
+                reason = "episode_terminal"
+            elif handoff:
+                reason = grip_event
+            elif actions_executed < action_limit:
+                reason = "timeout"
+            else:
+                reason = "step_limit" if action_limit < max_actions else "action_limit"
+            payload.update(
+                stop_reason=reason,
+                requested_max_actions=max_actions,
+                effective_max_actions=action_limit,
+                episode_steps_before=episode_steps_before,
+                episode_steps_used=final_cumulative_steps,
+                measured_motion=_measured_motion(first_observation, transition.observation),
+            )
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
             # Provider/runtime accounting stays exact in the raw tool result.

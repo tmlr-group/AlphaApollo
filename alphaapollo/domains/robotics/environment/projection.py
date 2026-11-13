@@ -482,10 +482,34 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                     "command_completed",
                 },
             )
-        return _copy_fields(
+        result = _copy_fields(
             output,
-            {"actions_executed", "simulator_steps_executed", "episode_steps_used", "stop_reason"},
+            {
+                "actions_executed",
+                "simulator_steps_executed",
+                "episode_steps_used",
+                "stop_reason",
+                "requested_max_actions",
+                "effective_max_actions",
+                "episode_steps_before",
+            },
         )
+        if isinstance(output.get("measured_motion"), list):
+            result["measured_motion"] = [
+                _copy_fields(
+                    arm,
+                    {
+                        "arm",
+                        "frame",
+                        "eef_delta_m",
+                        "gripper_joint_positions_m",
+                        "gripper_opening_normalized",
+                    },
+                )
+                for arm in output["measured_motion"]
+                if isinstance(arm, Mapping)
+            ]
+        return result
     if tool_id in {"inspect_image", "review_history"}:
         return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
     if tool_id in _PERCEPTION_TOOL_IDS:
