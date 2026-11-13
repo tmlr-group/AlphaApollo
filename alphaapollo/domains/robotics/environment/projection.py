@@ -976,6 +976,69 @@ def load_observation_image_blocks(
     return tuple(blocks)
 
 
+def region_overview_blocks(
+    observation: PublicRobotObservation,
+    load_artifact: Callable[[Any], bytes],
+    outcome: ToolResponse | ToolError | None,
+) -> tuple[Mapping[str, Any], ...] | None:
+    """Show a successful ``locate_objects`` result on the view it measured.
+
+    The planner matches measured regions to what it sees. Drawing each region's
+    bbox and id on an enlarged copy of the same frame replaces three unchanged
+    camera views with the one image that carries the ids. Returns ``None`` when
+    the outcome is not a successful region measurement, so the caller keeps the
+    ordinary feedback views.
+    """
+
+    if (
+        not isinstance(outcome, ToolResponse)
+        or outcome.tool_id != "locate_objects"
+        or outcome.exit_code != 0
+    ):
+        return None
+    output = json.loads(outcome.stdout)
+    regions = output.get("regions")
+    view = next((v for v in observation.rgb_views if v.name == output.get("camera")), None)
+    if view is None or not isinstance(regions, list) or not regions:
+        return None
+    import io
+
+    from PIL import Image, ImageDraw
+
+    data = load_artifact(view.artifact_ref)
+    data = _upright_png(data, view.orientation) or data
+    scale = 2
+    with Image.open(io.BytesIO(data)) as image:
+        _reject_oversized_frame(data, size=image.size)
+        canvas = image.convert("RGB").resize(
+            (image.width * scale, image.height * scale), Image.Resampling.BICUBIC
+        )
+    draw = ImageDraw.Draw(canvas)
+    for region in regions:
+        left, top, right, bottom = (scale * int(v) for v in region["bbox"])
+        draw.rectangle((left - 2, top - 2, right + 2, bottom + 2), outline=(255, 0, 255), width=2)
+        label = str(region["id"])
+        anchor = (left - 2, max(0, top - 14))
+        box = draw.textbbox(anchor, label)
+        draw.rectangle((box[0] - 2, box[1] - 1, box[2] + 2, box[3] + 1), fill=(255, 0, 255))
+        draw.text(anchor, label, fill=(255, 255, 255))
+    buffer = io.BytesIO()
+    canvas.save(buffer, format="PNG")
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    if len(encoded) > MAX_MODEL_INLINE_IMAGE_DATA_CHARS:
+        return None
+    return (
+        {
+            "type": "text",
+            "text": (
+                f"{view.name.upper()} WITH NUMBERED REGIONS (enlarged {scale}x; each box is a "
+                "region's bbox and the number is its id)"
+            ),
+        },
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
+    )
+
+
 def _libero_policy_png(data: bytes, orientation: RobotImageOrientation | None) -> bytes:
     """Match the standalone GPT Direct script: raw[::-1, ::-1] on both cameras.
 

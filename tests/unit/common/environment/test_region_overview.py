@@ -1,0 +1,54 @@
+"""locate_objects feedback: the measured view with numbered regions."""
+
+import base64
+import io
+import json
+
+from alphacore.artifacts.schemas import ArtifactRef
+from alphacore.environments.robotics.schemas import PublicRobotObservation, PublicRobotRGBView
+from PIL import Image
+
+from alphaapollo.domains.robotics.environment.projection import region_overview_blocks
+from alphaapollo.tool_execution.tools import ToolResponse
+
+
+def _observation(tmp_path):
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 48), (10, 20, 30)).save(buffer, format="PNG")
+    ref = ArtifactRef(id="frame", hash="frame", type="image/png")
+    view = PublicRobotRGBView(name="fixed_camera", role="fixed_camera", artifact_ref=ref)
+    return PublicRobotObservation(rgb_views=(view,)), {"frame": buffer.getvalue()}
+
+
+def _outcome(tool_id="locate_objects", exit_code=0, regions=None):
+    payload = {"camera": "fixed_camera", "regions": regions or []}
+    return ToolResponse(
+        call_id="c", tool_id=tool_id, stdout=json.dumps(payload), exit_code=exit_code
+    )
+
+
+def test_regions_are_drawn_on_an_enlarged_copy_of_the_measured_view(tmp_path):
+    observation, store = _observation(tmp_path)
+    region = {"id": 3, "bbox": [10, 12, 20, 22]}
+
+    blocks = region_overview_blocks(
+        observation, lambda ref: store[ref.id], _outcome(regions=[region])
+    )
+
+    assert blocks is not None and [block["type"] for block in blocks] == ["text", "image_url"]
+    assert "NUMBERED REGIONS" in blocks[0]["text"]
+    data = base64.b64decode(blocks[1]["image_url"]["url"].split(",", 1)[1])
+    with Image.open(io.BytesIO(data)) as image:
+        assert image.size == (128, 96)
+        assert image.getpixel((18, 30)) == (255, 0, 255)  # the box outline, scaled 2x
+        assert image.getpixel((100, 80)) == (10, 20, 30)  # the scene elsewhere is unchanged
+
+
+def test_other_outcomes_keep_the_ordinary_feedback_views(tmp_path):
+    observation, store = _observation(tmp_path)
+    load = lambda ref: store[ref.id]  # noqa: E731
+
+    assert region_overview_blocks(observation, load, _outcome(regions=[])) is None
+    assert region_overview_blocks(observation, load, _outcome(tool_id="back_project")) is None
+    assert region_overview_blocks(observation, load, _outcome(exit_code=1)) is None
+    assert region_overview_blocks(observation, load, None) is None

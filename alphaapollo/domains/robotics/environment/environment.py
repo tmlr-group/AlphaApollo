@@ -54,6 +54,7 @@ from alphaapollo.domains.robotics.environment.projection import (
     perception_overlay,
     project_model_action,
     project_model_response,
+    region_overview_blocks,
 )
 from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
@@ -679,7 +680,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             if status.done or budget_overrun or steps_exhausted or proposal_only:
                 image_blocks = ()
             elif image_blocks is None:
-                image_blocks = self._load_images(observation, overlay=perception_overlay(outcome))
+                image_blocks = self._region_overview(observation, outcome) or self._load_images(
+                    observation, overlay=perception_overlay(outcome)
+                )
         except Exception as exc:  # noqa: BLE001 - observation faults end only this Episode
             return self._fail_episode(exc, request=request, outcome=outcome)
 
@@ -899,6 +902,18 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         return load_observation_image_blocks(
             observation, self._load_artifact, overlay=overlay, image_frame=self._image_frame
         )
+
+    def _region_overview(
+        self, observation: PublicRobotObservation, outcome: ToolResponse | ToolError | None
+    ) -> tuple[Mapping[str, Any], ...] | None:
+        """Annotated measurement view for locate_objects; never fails the Episode."""
+
+        if self._load_artifact is None or self._image_frame != "upright":
+            return None
+        try:
+            return region_overview_blocks(observation, self._load_artifact, outcome)
+        except Exception:  # noqa: BLE001 - fall back to the ordinary feedback views
+            return None
 
     def _observe_episode(self) -> tuple[PublicRobotObservation, RobotEpisodeStatus]:
         """Snapshot status once and retain consumed steps even if observation fails."""
