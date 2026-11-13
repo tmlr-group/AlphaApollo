@@ -1035,8 +1035,17 @@ class PrimitiveTools:
             if halted(result):
                 return finish("interrupted")
             if result["stop_reason"] == "stalled" and result["error_m"] > 0.025:
-                run("lift", self._servo_stage(request.tool_id, hover, top_down, grip=-1.0,
-                                              budget=max(0, budget - used), deadline=deadline))
+                run(
+                    "lift",
+                    self._servo_stage(
+                        request.tool_id,
+                        hover,
+                        top_down,
+                        grip=-1.0,
+                        budget=max(0, budget - used),
+                        deadline=deadline,
+                    ),
+                )
                 return finish("pick_unreachable")
             result = run("close", self._hold_stage(request.tool_id, grip=1.0, steps=10))
             opening["after_close"] = round(float(self._proprio().gripper_opening), 3)
