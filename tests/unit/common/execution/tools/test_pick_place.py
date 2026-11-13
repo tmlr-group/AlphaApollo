@@ -189,7 +189,7 @@ def test_known_reach_limits_are_refused_before_any_motion(robot):
     rpc.objects.append([0.20, -0.15, 0.775])
 
     _, far_place = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(-0.30, 0.05, 0.84))
-    _, far_pick = invoke(tools, arm="left", pick=point(0.20, -0.15, 0.785))
+    _, far_pick = invoke(tools, arm="left", pick=point(0.30, -0.10, 0.785))
 
     assert far_place["outcome"] == "place_unreachable" and far_place["stages"] == []
     assert far_pick["outcome"] == "pick_unreachable" and far_pick["stages"] == []
