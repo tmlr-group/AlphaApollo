@@ -316,8 +316,10 @@ PICK_PLACE_SPEC = ToolSpec(
         "(with arm) to put down what that arm already holds, or only arm with park=true to "
         "clear the camera view. Returns every stage with "
         "its simulator steps and stop reason, the normalized jaw opening after closing and after "
-        "lifting, and an outcome: placed, holding, parked, empty_grasp (jaws closed on nothing; "
-        "the place is skipped), pick_unreachable or place_unreachable (the point is outside "
+        "lifting, and an outcome: placed, holding, parked, empty_grasp (jaws closed on nothing), "
+        "grasp_slipped (the object was squeezed out while lifting), dropped_in_transit (the "
+        "jaws emptied during the carry; in these three cases the place is skipped and the "
+        "object has probably moved), pick_unreachable or place_unreachable (the point is outside "
         "this arm's reach, reported before moving when that is already known, otherwise after "
         "the arm stalls; a held object stays held). A pick and place costs about 80-130 "
         "simulator steps, more for the first call of an arm. Each arm reaches roughly its "
@@ -1085,6 +1087,10 @@ class PrimitiveTools:
             if opening["after_lift"] < _EMPTY_GRIP_OPENING:
                 run("open", self._hold_stage(request.tool_id, grip=-1.0, steps=8))
                 return finish("empty_grasp")
+            if opening["after_lift"] < 0.7 * opening["after_close"]:
+                # The jaws kept closing while lifting: the object is being squeezed out.
+                run("open", self._hold_stage(request.tool_id, grip=-1.0, steps=8))
+                return finish("grasp_slipped")
         if place is not None:
             surface = np.array([place["x"], place["y"], place["z"]], dtype=float)
             release = surface + [0.0, 0.0, float(args.get("release_height_m", 0.05))]
@@ -1096,6 +1102,10 @@ class PrimitiveTools:
                 return finish("interrupted")
             if result["stop_reason"] == "stalled" and result["error_m"] > 0.04:
                 return finish("place_unreachable")
+            opening["after_carry"] = round(float(self._proprio().gripper_opening), 3)
+            if pick is not None and opening["after_carry"] < _EMPTY_GRIP_OPENING:
+                run("open", self._hold_stage(request.tool_id, grip=-1.0, steps=8))
+                return finish("dropped_in_transit")
             result = servo("lower", release, wrist, 1.0)
             if halted(result):
                 return finish("interrupted")

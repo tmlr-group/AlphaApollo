@@ -40,6 +40,7 @@ class GraspRPC(ServoRPC):
         self.opening = [1.0, 1.0]
         self.held: list[int | None] = [None, None]
         self.reach = 10.0
+        self.slip_after_close = False
 
     def request(self, op, **kwargs):
         if op == "eef_joint_target":
@@ -62,12 +63,18 @@ class GraspRPC(ServoRPC):
                     ]
                     self.held[index] = near[0] if near else None
                     self.opening[index] = 0.4 if near else 0.0
+                    self.closed_at = self.tick + 10  # the hold stage reads the stalled jaws
                 elif not closed:
                     if self.held[index] is not None:
                         self.objects[self.held[index]] = _pad_centre(target).tolist()
                     self.held[index], self.opening[index] = None, 1.0
             kwargs = {**kwargs, "targets": limited}
         reply = super().request(op, **kwargs)
+        if op == "chunk_step" and self.slip_after_close:
+            self.opening = [
+                0.1 if value == 0.4 and self.tick > self.closed_at else value
+                for value in self.opening
+            ]
         if op == "teacher_observation":
             states = np.zeros(14)
             states[6], states[13] = self.opening
@@ -165,7 +172,7 @@ def test_unreachable_place_keeps_the_object_held(robot):
     rpc.objects.append([0.20, -0.15, 0.775])
     rpc.reach = 0.35
 
-    _, result = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(-0.30, 0.05, 0.84))
+    _, result = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(0.0, 0.05, 0.84))
 
     assert result["outcome"] == "place_unreachable"
     assert result["stages"][-1] == {
@@ -175,6 +182,31 @@ def test_unreachable_place_keeps_the_object_held(robot):
         "error_m": result["stages"][-1]["error_m"],
     }
     assert rpc.held[1] == 0 and rpc.opening[1] == 0.4
+
+
+def test_known_reach_limits_are_refused_before_any_motion(robot):
+    rpc, episode, tools = robot
+    rpc.objects.append([0.20, -0.15, 0.775])
+
+    _, far_place = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(-0.30, 0.05, 0.84))
+    _, far_pick = invoke(tools, arm="left", pick=point(0.20, -0.15, 0.785))
+
+    assert far_place["outcome"] == "place_unreachable" and far_place["stages"] == []
+    assert far_pick["outcome"] == "pick_unreachable" and far_pick["stages"] == []
+    assert far_place["other_arm"] == "left" and len(far_place["handover_point_xy"]) == 2
+    assert episode.status().episode_steps_used == 0 and rpc.held == [None, None]
+
+
+def test_object_squeezed_out_while_lifting_is_not_reported_as_placed(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    rpc.slip_after_close = True
+
+    _, result = invoke(tools, pick=point(-0.20, -0.15, 0.785), place=point(-0.10, -0.10, 0.77))
+
+    assert result["outcome"] == "grasp_slipped"
+    assert result["gripper_opening"] == {"after_close": 0.4, "after_lift": 0.1}
+    assert [stage["stage"] for stage in result["stages"]][-1] == "open"
 
 
 def test_park_returns_the_arm_to_its_reset_pose(robot):
