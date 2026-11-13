@@ -177,6 +177,60 @@ Checkpoint hashes and server identity are diagnostic provenance, not Apollo's
 certified OpenPI handshake. Fixed seeds do not guarantee bit-identical physics
 across hardware.
 
+## Claude Code planner
+
+`configs/runs/robodojo_claude_code_agentic.yaml` runs Claude Code as the
+planner with the nine-tool RoboDojo set from
+[eval_setting.md](../../docs/domains/robotics/eval_setting.md#robodojo).
+Claude Code is driven headlessly (`claude -p`) with no built-in tools, without
+the operator's settings, hooks or MCP servers, and with only the granted Apollo
+tools approved (`--permission-mode dontAsk`). The first observation's camera
+images are sent as one `stream-json` user message. `effort: xhigh` maps to the
+CLI's `--effort`. Temperature, top-p, seed, context size, compaction and image
+retention belong to Claude Code, so these runs are not comparable with the
+Pi/Qwen rows; report them separately. Launch Apollo from a clean environment so
+the nested `claude` does not inherit a parent Claude Code session's variables.
+
+### Claude Code on another machine
+
+When the Claude Code login must stay on an operator machine, run Apollo, the
+simulator and the policy on the GPU host as usual and hand only the planner to
+the operator machine with
+[`services/claude_code_handoff.py`](services/claude_code_handoff.py). Every
+simulator step stays on the GPU host; only the planner's tool calls cross.
+
+1. On the GPU host, add
+   `runtimes.robot_agent.options.session.cli=<path>/claude_code_handoff.py`.
+   Apollo runs the script in place of `claude`; it publishes the request in the
+   episode workspace and replays the output that comes back.
+2. On the operator machine, with Apollo installed (its MCP bridge runs there):
+
+   ```bash
+   examples/robotics/services/claude_code_handoff.py attach GPU_HOST \
+       "$ALPHAAPOLLO_ROBOTICS_RUN_DIR/agent-workspaces" --model claude-opus-5-5 \
+       --once --log-dir ./handoff
+   ```
+
+   It claims the waiting request over `ssh`, opens one `ssh -L` forward to the
+   relay's loopback proxy for the episode's tool socket, runs the local `claude`, and appends its
+   output back to the workspace. If the episode stops waiting, it stops Claude
+   Code. `--model` is the only model a request may use, because the operator's
+   account pays for the run.
+
+The operator machine opens every connection, and the GPU host never runs or
+reaches Claude Code. The request is treated as data: the local command is
+rebuilt from a fixed allowlist that requires no built-in tools, empty setting
+sources, strict MCP, `dontAsk` and approvals limited to `mcp__alphaapollo__*`,
+and any other flag fails the episode. Local paths and setup in Claude Code's
+init event are not sent back. The relayed output trails the
+Environment's terminal step by the link latency, so keep
+`post_termination_grace_s` (30 s in the recipe) above it.
+
+For the Single Sample (T5, group 1, layout 1), prepare group 1
+(`--eval-seed 1`), select `robodojo:5:classify_objects` with rollout `[1]`,
+and append `--resume-layout-cursor 1` to `worker_command`. The worker records
+`policy_stream_restarted=true` for that nonzero start.
+
 ## Validation boundary
 
 The native-harness migration has a two-reset GPU integration smoke covering

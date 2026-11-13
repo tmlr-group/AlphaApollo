@@ -669,6 +669,18 @@ def test_agent_recipe_publishes_dual_arm_tools_and_rejects_single_arm_review(pre
         validate_composition_config(parse_run_config(raw))
 
 
+def test_claude_code_recipe_grants_the_robodojo_default_tool_set(prepared):
+    raw = compose_config_mapping(
+        Path("examples/robotics/configs/runs/robodojo_claude_code_agentic.yaml")
+    )
+    validate_composition_config(parse_run_config(raw))
+    runtime = raw["runtimes"]["robot_agent"]["options"]
+    assert runtime["agent"] == "claude_code"
+    assert runtime["session"]["effort"] == "xhigh"
+    assert len(runtime["tools"]) == 9 and "finish" not in runtime["tools"]
+    assert raw["driver"]["options"]["max_vla_actions"] == 50
+
+
 def test_next_episode_can_reuse_a_retired_worker_port(prepared, peers):
     with socket.socket() as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
