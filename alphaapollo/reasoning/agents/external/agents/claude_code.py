@@ -33,6 +33,10 @@ and grants exact MCP names through ``mcp_auto_approve_tools``.  ``--safe-mode``
 disables MCP servers *including* the ones named on the command line, so the two
 cannot be combined; a bridged run sets ``--setting-sources ""`` instead, which
 is as much isolation as the CLI will still give back.
+
+An Environment whose initial observation carries images is submitted as one
+``--input-format stream-json`` user message, because print mode has no image
+flag. Text-only tasks keep the plain stdin prompt.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from alphacore.execution.tools.mcp_content import mcp_content_blocks
 from alphacore.generation.base import ToolCall
 
 from alphaapollo.reasoning.agents.agent_runtime import AgentTask
@@ -64,6 +69,7 @@ __all__ = ["ClaudeCodeSession", "parse_stream_json"]
 #: Result subtypes that mean the agent stopped at a budget, not at an answer.
 _TRUNCATED_SUBTYPES = ("error_max_turns", "error_max_budget")
 _MCP_LITERAL_NAME = re.compile(r"[A-Za-z0-9_-]+\Z")
+_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 
 class ClaudeCodeSession:
@@ -81,6 +87,7 @@ class ClaudeCodeSession:
         *,
         cli: str = "claude",
         model: str | None = None,
+        effort: str | None = None,
         timeout_s: float = CONFIG_DEFAULTS["timeout_s"],
         tools: Sequence[str] | None = None,
         permission_mode: str | None = None,
@@ -94,6 +101,8 @@ class ClaudeCodeSession:
     ) -> None:
         if model is not None and (not isinstance(model, str) or not model.strip()):
             raise ValueError("model must be a non-empty string when provided")
+        if effort is not None and effort not in _EFFORT_LEVELS:
+            raise ValueError(f"effort must be one of {_EFFORT_LEVELS} when provided")
         if tools is not None:
             if isinstance(tools, (str, bytes)) or not isinstance(tools, Sequence):
                 raise TypeError("tools must be a sequence of tool names")
@@ -114,6 +123,7 @@ class ClaudeCodeSession:
             cli=cli, timeout_s=timeout_s, env=env, extra_args=extra_args, runner=runner
         )
         self._model = model
+        self._effort = effort
         self._tools = tools
         self._permission_mode = permission_mode
         self._safe_mode = safe_mode
@@ -128,6 +138,7 @@ class ClaudeCodeSession:
                 "a bridged run must set safe_mode=False"
             )
         self._closed = False
+        self._initial_images: list[dict[str, Any]] = []
 
     def argv(self, task: AgentTask) -> list[str]:
         """Build the exact command line, exposed so tests can assert isolation."""
@@ -144,6 +155,8 @@ class ClaudeCodeSession:
             argv.append("--safe-mode")
         if self._model is not None:
             argv.extend(("--model", self._model))
+        if self._effort is not None:
+            argv.extend(("--effort", self._effort))
         if task.system:
             argv.extend(("--system-prompt", task.system))
         if self._permission_mode is not None:
@@ -159,6 +172,8 @@ class ClaudeCodeSession:
             argv.extend(("--strict-mcp-config", "--setting-sources", ""))
         if self._mcp_allowed_tools:
             argv.extend(("--allowedTools", ",".join(self._mcp_allowed_tools)))
+        if self._initial_images:
+            argv.extend(("--input-format", "stream-json"))
         argv.extend(self._settings.extra_args)
         if self._tools is not None:
             # A variadic option must come last; "" is the CLI's "no built-in tools".
@@ -176,19 +191,53 @@ class ClaudeCodeSession:
             raise RuntimeError("ClaudeCodeSession is closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
-        run = run_cli(
-            self.argv(task),
-            prompt=task.prompt,
-            workspace=workspace,
-            settings=self._settings,
-            cancel=cancel,
-        )
+        try:
+            prompt = task.prompt
+            if self._initial_images:
+                content = [{"type": "text", "text": task.prompt}, *self._initial_images]
+                message = {"type": "user", "message": {"role": "user", "content": content}}
+                prompt = json.dumps(message) + "\n"
+            run = run_cli(
+                self.argv(task),
+                prompt=prompt,
+                workspace=workspace,
+                settings=self._settings,
+                cancel=cancel,
+            )
+        finally:
+            # The images belong to this one submission, not to a later task.
+            self._initial_images.clear()
         return finalize_outcome(
             parse_stream_json(run.stdout), run, timeout_s=self._settings.timeout_s
         )
 
+    def prepare_initial_observation(self, observation: Any, *, prompt: str, workspace: Path) -> str:
+        """Hold Environment images for the next run's stream-json user message."""
+
+        if self._closed:
+            raise RuntimeError("ClaudeCodeSession is closed")
+        if self._initial_images:
+            raise RuntimeError("ClaudeCodeSession already has a pending initial observation")
+        text = []
+        for block in mcp_content_blocks(observation):
+            if block["type"] == "text":
+                text.append(block["text"])
+            else:
+                self._initial_images.append(
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": block["mimeType"],
+                            "data": block["data"],
+                        },
+                    }
+                )
+        return "\n".join(text) or prompt
+
     def close(self) -> None:
         self._closed = True
+        self._initial_images.clear()
 
 
 def _normalize_mcp_approvals(

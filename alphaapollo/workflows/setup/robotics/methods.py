@@ -308,9 +308,10 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
                 "configured-default Pi robotics requires session.configured_default=true"
             )
         if not configured_default:
-            if runtime_options["agent"] not in {"codex", "codex_app_server", "pi"}:
+            if runtime_options["agent"] not in {"claude_code", "codex", "codex_app_server", "pi"}:
                 raise ConfigError(
-                    "external robotics requires agent 'codex', 'codex_app_server' or 'pi'"
+                    "external robotics requires agent 'claude_code', 'codex', "
+                    "'codex_app_server' or 'pi'"
                 )
             if config.execution.scope != "diagnostic":
                 raise ConfigError("external robotics runs are diagnostic-only")
@@ -691,6 +692,8 @@ def _agent_method_identity(
                 observation_history="episode_files_v1",
             )
             sampling_identity["reasoning"] = session["reasoning_effort"]
+        if runtime_options["agent"] == "claude_code":
+            sampling_identity["reasoning"] = session.get("effort") or "provider_default"
     else:
         generation_backend = spec.runtime_spec.backend
         assert generation_backend is not None
