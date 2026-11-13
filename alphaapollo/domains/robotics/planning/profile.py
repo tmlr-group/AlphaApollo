@@ -36,6 +36,7 @@ PROFILE_OWNED_OPTION_KEYS = frozenset(
         "initial_state_selection",
         "task_stream_start",
         "episode_timeout_s",
+        "episode_timeout_excludes_model_calls",
         "invalid_episode_retries",
         "max_episode_steps",
         "numpy_seed",
@@ -136,12 +137,22 @@ class RobotEvaluationProfile:
     task_order_index: int = 0
     task_stream_start: int = 0
     episode_timeout_s: int | None = None
+    #: Do not charge model-call time reported by the agent to episode_timeout_s.
+    episode_timeout_excludes_model_calls: bool = False
 
     def __post_init__(self) -> None:
         _require_identifier(self.profile_id, "evaluation_profile.profile_id")
         _require_non_negative_int(self.task_stream_start, "evaluation_profile.task_stream_start")
         if self.episode_timeout_s is not None:
             _require_positive_int(self.episode_timeout_s, "evaluation_profile.episode_timeout_s")
+        if not isinstance(self.episode_timeout_excludes_model_calls, bool):
+            raise ProfileError(
+                "evaluation_profile.episode_timeout_excludes_model_calls must be a bool"
+            )
+        if self.episode_timeout_excludes_model_calls and self.episode_timeout_s is None:
+            raise ProfileError(
+                "evaluation_profile.episode_timeout_excludes_model_calls requires episode_timeout_s"
+            )
         _require_non_empty_string(
             self.authority_revision,
             "evaluation_profile.authority_revision",
@@ -334,6 +345,8 @@ class RobotEvaluationProfile:
             value["task_stream_start"] = self.task_stream_start
         if self.episode_timeout_s is not None:
             value["episode_timeout_s"] = self.episode_timeout_s
+        if self.episode_timeout_excludes_model_calls:
+            value["episode_timeout_excludes_model_calls"] = True
         return value
 
 

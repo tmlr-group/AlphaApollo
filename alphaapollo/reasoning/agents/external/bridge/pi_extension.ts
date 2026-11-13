@@ -42,6 +42,9 @@ const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
 const CONTEXT_ENV_KEY = "ALPHAAPOLLO_PI_CONTEXT_LIMIT";
 const TOKENIZE_TIMEOUT_ENV_KEY = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS";
 const AUDIT_ENV_KEY = "ALPHAAPOLLO_PI_AUDIT_PATH";
+const MODEL_CALLS_ENV_KEY = "ALPHAAPOLLO_PI_REPORT_MODEL_CALLS";
+// Shared with alphaapollo.reasoning.model_call_clock; the host pauses its budget in between.
+const MODEL_CALL_PREFIX = "ALPHAAPOLLO_MODEL_CALL:";
 const CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:";
 const SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:";
 const SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:";
@@ -576,6 +579,16 @@ export default async function (pi: ExtensionAPI) {
   const tokenizeTimeoutMs = tokenizeTimeoutRaw === undefined ? undefined : Number(tokenizeTimeoutRaw);
   const auditPath = process.env[AUDIT_ENV_KEY];
   let audit: ReturnType<typeof openAudit> | undefined;
+  const reportModelCalls = process.env[MODEL_CALLS_ENV_KEY] === "1";
+  let modelCallOpen = false;
+  // Bracket every model request, from payload preparation (including its
+  // tokenize call) until the response is complete. Writes to a pipe are
+  // synchronous on Linux, so the host sees each marker before the next step.
+  const reportModelCall = (event: "begin" | "end"): void => {
+    if (!reportModelCalls || modelCallOpen === (event === "begin")) return;
+    modelCallOpen = event === "begin";
+    process.stderr.write(`${MODEL_CALL_PREFIX}${event}\n`);
+  };
   // PiSession validates these options before starting Pi. Keep this opt-in so
   // configured-default sessions retain the provider's own sampling behavior.
   const samplingRaw = process.env[SAMPLING_ENV_KEY];
@@ -592,7 +605,7 @@ export default async function (pi: ExtensionAPI) {
     try { audit = openAudit(auditPath); }
     catch { samplingFailure = "invalid audit path"; }
   }
-  const requestOptionsConfigured = samplingRaw !== undefined || contextRaw !== undefined || auditPath !== undefined || tokenizeTimeoutRaw !== undefined;
+  const requestOptionsConfigured = samplingRaw !== undefined || contextRaw !== undefined || auditPath !== undefined || tokenizeTimeoutRaw !== undefined || reportModelCalls;
   const recordAudit = (event: unknown, context: { abort(): void }): void => {
     try { audit?.record(event); }
     catch (error) {
@@ -600,8 +613,13 @@ export default async function (pi: ExtensionAPI) {
       throw error;
     }
   };
+  if (audit !== undefined || reportModelCalls) {
+    pi.on("message_end", (event, context) => {
+      if ((event as { message?: { role?: unknown } }).message?.role === "assistant") reportModelCall("end");
+      recordAudit(event, context);
+    });
+  }
   if (audit !== undefined) {
-    pi.on("message_end", (event, context) => { recordAudit(event, context); });
     pi.on("session_compact", (event, context) => { recordAudit(event, context); });
   }
   if (samplingRaw !== undefined) {
@@ -639,6 +657,7 @@ export default async function (pi: ExtensionAPI) {
     const preparePayload = (
       payload: unknown, context: ExtensionContext, kind: "generation" | "compaction", signal?: AbortSignal,
     ): Record<string, unknown> | Promise<Record<string, unknown>> => {
+      reportModelCall("begin");
       const result = applySampling(payload);
       const finish = (ready: Record<string, unknown>, budget?: Record<string, unknown>) => {
         recordAudit({ type: "provider_request", kind, payload: ready, ...(budget ? { budget } : {}) }, context);
@@ -701,7 +720,12 @@ export default async function (pi: ExtensionAPI) {
               ...options, maxRetries: 0,
               onPayload: (payload) => preparePayload(payload, context, "compaction", event.signal),
             });
-            const response = await stream.result();
+            let response;
+            try {
+              response = await stream.result();
+            } finally {
+              reportModelCall("end");
+            }
             process.stderr.write(`${COMPACTION_USAGE_PREFIX}${JSON.stringify({
               provider: response.provider, model: response.model, usage: response.usage,
               stop_reason: response.stopReason,
@@ -733,6 +757,7 @@ export default async function (pi: ExtensionAPI) {
       } catch (error) {
         // Returning cancel is essential: Pi catches handler exceptions and
         // would otherwise fall back to an unconfigured, unaccounted summary.
+        reportModelCall("end");
         samplingFailure = `compaction failed: ${String(error)}`;
         context.abort();
         pi.setActiveTools([]);
@@ -936,6 +961,7 @@ export default async function (pi: ExtensionAPI) {
   }
 
   pi.on("session_shutdown", async (_event, context) => {
+    reportModelCall("end");
     try {
       if (audit !== undefined) {
         recordAudit({ type: "session_snapshot", entries: context.sessionManager.getEntries() }, context);

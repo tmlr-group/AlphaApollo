@@ -658,6 +658,14 @@ def validate_episode_evidence(
         episode["episode_timeout_s"]
     ):
         return EpisodeEvidenceRejection("invalid_field", "$.episode.episode_timeout_s")
+    if "episode_timeout_excludes_model_calls" in episode and (
+        episode["episode_timeout_excludes_model_calls"] is not True
+        or episode.get("episode_timeout_s") is None
+    ):
+        # Only the enabled form is serialized; absence means the default.
+        return EpisodeEvidenceRejection(
+            "invalid_field", "$.episode.episode_timeout_excludes_model_calls"
+        )
     if not _is_sha256(episode.get("run_manifest_digest")):
         return EpisodeEvidenceRejection("invalid_field", "$.episode.run_manifest_digest")
     if type(episode.get("formal_scope")) is not bool or (

@@ -466,6 +466,8 @@ def _run_robotics_evaluation_replica(
         if profile.episode_timeout_s is None:
             # A new optional limit must not add a null key to existing manifests.
             resolved_profile.pop("episode_timeout_s")
+        if not profile.episode_timeout_excludes_model_calls:
+            resolved_profile.pop("episode_timeout_excludes_model_calls")
         manifest = RoboticsRunManifest(
             requested_scope=normalized.execution.scope or "diagnostic",
             profile={
