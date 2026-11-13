@@ -536,10 +536,18 @@ class LocalModels:
         self.closed.set()
         if self.monitor:
             self.monitor.join(timeout=3)
+        failure = None
         for entry in self.entries.values():
             operation = entry["operation"]
             if operation:
                 operation.join(timeout=20)
             with self.lock:
-                self._stop(entry)
-                entry["state"] = "unloaded"
+                try:
+                    self._stop(entry)
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    if failure is None:
+                        failure = exc
+                else:
+                    entry["state"] = "unloaded"
+        if failure is not None:
+            raise failure
