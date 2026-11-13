@@ -147,10 +147,10 @@ def _region_payload(region: dict[str, Any]) -> dict[str, Any]:
         "bbox": region["bbox"],
         "centre_xyz": [round(float(v), 3) for v in region["centre_xyz"]],
         "size_m": [round(float(region[k]), 3) for k in ("length_m", "width_m", "height_m")],
-        # A long axis is only meaningful for a clearly elongated footprint.
+        # A long axis is only meaningful for an elongated footprint.
         **(
             {"long_axis_yaw_deg": round(math.degrees(float(region["long_axis_yaw_rad"])), 0)}
-            if region["length_m"] >= 1.6 * max(region["width_m"], 1e-6)
+            if region["length_m"] >= 1.2 * max(region["width_m"], 1e-6)
             else {}
         ),
         **({"touches_image_edge": True} if region.get("touches_image_edge") else {}),

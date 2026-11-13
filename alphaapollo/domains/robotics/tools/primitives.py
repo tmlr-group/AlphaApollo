@@ -297,6 +297,9 @@ _TOP_DOWN_REACH_M = 0.30
 _PICK_REACH_M = 0.36
 _PLACE_REACH_M = 0.56
 _EMPTY_GRIP_OPENING = 0.05
+# Objects no longer than this fit between the open jaws lengthwise. Measured on the
+# X5: pinching such an object along its long axis held, across it squeezed it out.
+_LENGTHWISE_GRASP_M = 0.06
 
 _POINT = object_schema(
     {"x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}},
@@ -358,8 +361,17 @@ PICK_PLACE_SPEC = ToolSpec(
                 "minimum": -180,
                 "maximum": 180,
                 "description": (
-                    "Yaw of the object's long axis (long_axis_yaw_deg of its region). The "
-                    "jaws close across it. Omit for round or square objects."
+                    "Yaw of the object's long axis (long_axis_yaw_deg of its region), used to "
+                    "align the jaws. Pass it whenever the region reports one."
+                ),
+            },
+            "object_length_m": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1.0,
+                "description": (
+                    "Length of the object along that axis (size_m[0]). Short objects are "
+                    "pinched lengthwise, longer ones across their width."
                 ),
             },
             "place": {
@@ -374,8 +386,8 @@ PICK_PLACE_SPEC = ToolSpec(
                 "minimum": 0.0,
                 "maximum": 0.2,
                 "description": (
-                    "Fingertip height above the place point at release (default 0.05). Use "
-                    "0.01-0.02 to set an object down on a pad or another flat target."
+                    "Fingertip height above the place point at release (default 0.02). A "
+                    "higher release lets a light object bounce away from a flat target."
                 ),
             },
             "park": {
@@ -978,8 +990,10 @@ class PrimitiveTools:
         top_down = rotate_quaternion(_X5_FORWARD_QUATERNION, [-math.pi / 2, 0.0, 0.0])
         pitched = rotate_quaternion(_X5_FORWARD_QUATERNION, [-math.pi / 4, 0.0, 0.0])
         if "long_axis_yaw_deg" in args:
-            # Jaws close across world X at zero yaw; close across the object's short axis.
-            closing = math.radians(float(args["long_axis_yaw_deg"])) + math.pi / 2
+            # The jaws close along world X at zero wrist yaw.
+            closing = math.radians(float(args["long_axis_yaw_deg"]))
+            if float(args.get("object_length_m", math.inf)) > _LENGTHWISE_GRASP_M:
+                closing += math.pi / 2  # too long to span: close across the width
             closing = (closing + math.pi / 2) % math.pi - math.pi / 2
             top_down = rotate_quaternion(top_down, [0.0, 0.0, closing])
         stages: list[dict[str, Any]] = []
@@ -1098,7 +1112,7 @@ class PrimitiveTools:
                 return finish("grasp_slipped")
         if place is not None:
             surface = np.array([place["x"], place["y"], place["z"]], dtype=float)
-            release = surface + [0.0, 0.0, float(args.get("release_height_m", 0.05))]
+            release = surface + [0.0, 0.0, float(args.get("release_height_m", 0.02))]
             above = surface + [0.0, 0.0, max(_CARRY_CLEARANCE_M, release[2] - surface[2] + 0.04)]
             reach = math.hypot(surface[0] - home[0][0], surface[1] - home[0][1])
             wrist = top_down if reach <= _TOP_DOWN_REACH_M else pitched
