@@ -1,4 +1,4 @@
 interface:
   display_name: "4 · Check Code Quality"
-  short_description: "Inspect code structure and quality hotspots"
-  default_prompt: "Use $4-check-code-quality to assess recent changes and identify actionable quality work."
+  short_description: "Run a focused or systematic code quality review"
+  default_prompt: "Use $4-check-code-quality to review code quality and establish or update a baseline when running a systematic review."

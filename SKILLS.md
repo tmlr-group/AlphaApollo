@@ -1,6 +1,6 @@
 # Development skills
 
-The seven existing entry names now resolve to the [shared AlphaCore guide](https://github.com/tmlr-group/AlphaCore/blob/5a7bf834463a7199ec4219a0bcae116c4c1101a6/SKILLS.md), pinned at `5a7bf834463a7199ec4219a0bcae116c4c1101a6`. Read that guide and the chosen full workflow plus its referenced files. The pinned inventory is [core-skills.json](.agents/core-skills.json).
+The seven development skills load the shared AlphaCore bundle pinned in [core-skills.json](.agents/core-skills.json).
 
 - [0-propose-action](.agents/skills/0-propose-action/SKILL.md)
 - [1-raise-issue](.agents/skills/1-raise-issue/SKILL.md)
@@ -11,3 +11,9 @@ The seven existing entry names now resolve to the [shared AlphaCore guide](https
 - [6-run-evaluation](.agents/skills/6-run-evaluation/SKILL.md)
 
 Apollo retains [DEVELOPMENT.md](DEVELOPMENT.md), [validation commands](docs/development/validation.md), [adoption records](docs/development/rollout.md) and contribution templates. Class B still requires independent human review. The bundle relocation does not adopt Apollo policy in another repository, change runtime dependencies, or affect product agent skills. Shared references at their historical Apollo paths are redirects to the same pinned Core bundle.
+
+## Resolve the pinned Core bundle
+
+Read `.agents/core-skills.json` at the target Git root. Use its `repository` and full commit `revision` with the Core-relative path from the entry you opened or the manifest's `guide` field. A local Core checkout must match the manifest repository and contain the pinned commit. Read the exact file with `git -C <core-checkout> show <revision>:<core-path>`.
+
+With GitHub access, load the same file at `https://github.com/<repository>/blob/<revision>/<core-path>`. Verify file bytes against their SHA-256 entries in `files` where listed. Resolve relative references from the Core file's directory at the same commit. Report an unavailable or mismatched bundle. Apply policy and validation commands from the target repository.
