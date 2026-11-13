@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import threading
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -20,6 +21,7 @@ from alphaapollo.tool_execution.sandbox.manager import SandboxManager
 
 _WORKER = "/opt/alphaapollo-bio/state_worker.py"
 _PYTHON = "/opt/arc-state/bin/python"
+logger = logging.getLogger(__name__)
 
 
 class StateExecutionSettings(BaseModel):
@@ -162,9 +164,7 @@ class ResidentStateRuntime:
                     raise ValueError("resident STATE readiness manifest differs from the binding")
                 self._manifest = manifest
             except BaseException:
-                self._closed = True
-                backend.release()
-                self._backend = None
+                self._release_after_error()
                 raise
         return self
 
@@ -183,15 +183,25 @@ class ResidentStateRuntime:
             try:
                 self._clear_workspace(lease)
                 yield lease
-                if lease.failed:
-                    self._closed = True
-                    self._backend.release()
-                else:
+                if not lease.failed:
                     self._clear_workspace(lease)
             except BaseException:
-                self._closed = True
-                self._backend.release()
+                self._release_after_error()
                 raise
+            if lease.failed:
+                self._release()
+
+    def _release_after_error(self):
+        try:
+            self._release()
+        except Exception:
+            logger.exception("Could not release the failed resident STATE worker")
+
+    def _release(self):
+        self._closed = True
+        if self._backend is not None:
+            self._backend.release()
+            self._backend = None
 
     @staticmethod
     def _clear_workspace(backend):
@@ -216,10 +226,7 @@ class ResidentStateRuntime:
 
     def close(self):
         with self._lock:
-            self._closed = True
-            if self._backend is not None:
-                self._backend.release()
-                self._backend = None
+            self._release()
 
     def __enter__(self):
         return self.start()
