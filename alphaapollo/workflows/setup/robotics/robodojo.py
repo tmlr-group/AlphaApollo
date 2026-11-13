@@ -136,6 +136,7 @@ def validate_config(config):
             "view_env_state",
             "inspect_image",
             "back_project",
+            "locate_objects",
             "segment",
             "detect_objects",
             "review_history",

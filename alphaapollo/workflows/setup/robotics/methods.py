@@ -152,11 +152,12 @@ def _resolve_agent_capabilities(
     benchmark = config.evaluation_profile.benchmark
     if {"control_body", "navigate_to"}.intersection(granted) and benchmark != "robocasa":
         raise ConfigError("control_body and navigate_to require the RoboCasa mobile-body backend")
-    if "back_project" in granted:
+    depth_tools = sorted({"back_project", "locate_objects"}.intersection(granted))
+    if depth_tools:
         backend = config.environment.options.get("backend", {})
         if not backend.get("options", {}).get("enable_depth", False):
             raise ConfigError(
-                "back_project requires environment.options.backend.options.enable_depth"
+                f"{depth_tools[0]} requires environment.options.backend.options.enable_depth"
             )
     if config.deployment is None and config.policy is None:
         if "vla_act" in granted:

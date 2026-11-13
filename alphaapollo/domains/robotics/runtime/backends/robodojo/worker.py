@@ -279,6 +279,15 @@ class NativeWorker:
                 if not np.isfinite(z) or z <= 0:
                     return {"error": "no finite foreground depth at this pixel"}
                 return {"step_id": self.steps, "depth_m": z, **calibration}
+            if op == "surface_objects":
+                from alphaapollo.domains.robotics.runtime.backends.robodojo.geometry import (
+                    tabletop_objects,
+                )
+
+                frame = self.depth_frames.get(args["camera"])
+                if frame is None:
+                    return {"error": "calibrated depth unavailable in this view"}
+                return {"step_id": self.steps, **tabletop_objects(*frame)}
             if op == "chunk_step":
                 return self._step(args)
             if op == "eef_joint_target":

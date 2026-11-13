@@ -563,6 +563,20 @@ class ControllerBackendProxy:
             raise RobotProtocolError("grounded point timestamp disagrees with current observation")
         return replace(point, steps_used=status.episode_steps_used)
 
+    def surface_objects(self, *, camera: str) -> dict:
+        """Forward the read-only surface map of the current frame; never steps the simulator."""
+
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        measure = getattr(self._interaction._backend, "surface_objects", None)
+        if not callable(measure):
+            raise RuntimeError("this episode does not expose a metric surface map")
+        before = self.status()
+        result = measure(camera=camera)
+        if self.status().episode_steps_used != before.episode_steps_used:
+            raise RobotProtocolError("surface map changed the episode step count")
+        return {**result, "episode_steps_used": before.episode_steps_used}
+
     def status(self) -> RobotEpisodeStatus:
         """Return the atomic policy-relative state for ``BackendRobotEpisode``.
 

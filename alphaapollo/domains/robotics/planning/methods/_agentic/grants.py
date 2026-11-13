@@ -41,6 +41,7 @@ EVALUATION_TOOL_IDS = (
     _VIEW_ENV_STATE_TOOL_ID,
     "view_camera_meta",
     "back_project",
+    "locate_objects",
     "inspect_image",
     "review_history",
     *_PERCEPTION_TOOL_IDS,

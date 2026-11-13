@@ -57,3 +57,99 @@ def depth_frames(env, vision):
             dict(width=width, height=height, intrinsics=intrinsics, extrinsics=optical.tolist()),
         )
     return frames
+
+
+def tabletop_objects(
+    depth, calibration, *, min_height_m=0.006, max_height_m=0.25, min_pixels=30, max_objects=32
+):
+    """Segment surfaces standing on the dominant horizontal plane of one depth view.
+
+    Uses only the public metric depth and calibration of the current frame: no
+    simulator object state. Each connected region above the support plane is
+    reported with its pixel footprint and measured world extent. Regions are
+    surfaces, not identified objects; touching or stacked things merge.
+    """
+    from scipy import ndimage
+
+    depth = np.asarray(depth, dtype=np.float64)
+    height, width = depth.shape
+    intrinsics = np.asarray(calibration["intrinsics"], dtype=np.float64)
+    extrinsics = np.asarray(calibration["extrinsics"], dtype=np.float64)
+    valid = np.isfinite(depth) & (depth > 0)
+    if valid.sum() < 100:
+        return {"error": "no usable metric depth in this view"}
+    u, v = np.meshgrid(np.arange(width), np.arange(height))
+    z = np.where(valid, depth, 0.0)
+    optical = np.stack(
+        [
+            (u - intrinsics[0, 2]) / intrinsics[0, 0] * z,
+            (v - intrinsics[1, 2]) / intrinsics[1, 1] * z,
+            z,
+        ],
+        axis=-1,
+    )
+    world = optical @ extrinsics[:3, :3].T + extrinsics[:3, 3]
+    world_z = world[..., 2]
+    # The support plane is the most populated 2 mm height slab in view.
+    samples = world_z[valid]
+    low, high = np.percentile(samples, [1, 99])
+    if high - low < 0.004:
+        return {"error": "the view shows a single flat surface"}
+    counts, edges = np.histogram(samples, bins=max(8, int((high - low) / 0.002)), range=(low, high))
+    peak = int(np.argmax(counts))
+    slab = samples[(samples >= edges[peak] - 0.002) & (samples <= edges[peak + 1] + 0.002)]
+    plane_z = float(np.median(slab))
+    above = world_z - plane_z
+    mask = valid & (above > min_height_m) & (above < max_height_m)
+    mask = ndimage.binary_opening(mask, structure=np.ones((3, 3), dtype=bool))
+    labels, count = ndimage.label(mask, structure=np.ones((3, 3), dtype=bool))
+    regions = []
+    for index, box in enumerate(ndimage.find_objects(labels), start=1):
+        if box is None:
+            continue
+        member = labels[box] == index
+        pixels = int(member.sum())
+        if pixels < min_pixels:
+            continue
+        rows, cols = np.nonzero(member)
+        rows, cols = rows + box[0].start, cols + box[1].start
+        points = world[rows, cols]
+        heights = above[rows, cols]
+        centre = points[:, :2].mean(axis=0)
+        offsets = points[:, :2] - centre
+        covariance = offsets.T @ offsets / max(len(offsets) - 1, 1)
+        eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+        major = eigenvectors[:, 1]
+        along = offsets @ major
+        across = offsets @ eigenvectors[:, 0]
+        length = float(np.percentile(along, 98) - np.percentile(along, 2))
+        breadth = float(np.percentile(across, 98) - np.percentile(across, 2))
+        top = float(np.percentile(heights, 95))
+        regions.append(
+            dict(
+                pixel=[int(round(cols.mean())), int(round(rows.mean()))],
+                bbox=[int(cols.min()), int(rows.min()), int(cols.max()), int(rows.max())],
+                pixels=pixels,
+                centre_xyz=[float(centre[0]), float(centre[1]), plane_z + top],
+                height_m=top,
+                length_m=length,
+                width_m=breadth,
+                long_axis_yaw_rad=float(np.arctan2(major[1], major[0])),
+                touches_image_edge=bool(
+                    cols.min() == 0
+                    or rows.min() == 0
+                    or cols.max() == width - 1
+                    or rows.max() == height - 1
+                ),
+            )
+        )
+    regions.sort(key=lambda item: -item["pixels"])
+    regions = sorted(regions[:max_objects], key=lambda item: (item["pixel"][0], item["pixel"][1]))
+    for number, region in enumerate(regions, start=1):
+        region["id"] = number
+    return dict(
+        support_plane_z_m=plane_z,
+        image_size=dict(width=width, height=height),
+        regions=regions,
+        regions_found=count,
+    )

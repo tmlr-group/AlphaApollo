@@ -112,6 +112,44 @@ BACK_PROJECT_SPEC = ToolSpec(
 )
 
 
+LOCATE_OBJECTS_SPEC = ToolSpec(
+    tool_id="locate_objects",
+    description=(
+        "Measure every surface that stands above the table in the current camera image, from "
+        "live metric depth and calibration. Use when you need positions or sizes before a "
+        "manual action. Read-only: one tool turn, zero simulator steps. Returns the table "
+        "height and a list of regions, each with id, centre pixel [x, y] and bbox "
+        "[left, top, right, bottom] in the full upright image, centre_xyz in world metres "
+        "(z is the region's top), size_m [length, width, height] and the long-axis yaw in "
+        "degrees. Regions are measured shapes, not recognised objects: match them to what "
+        "you see by pixel position. Touching or stacked things merge into one region, a "
+        "container and its contents are one region, and anything hidden by an arm is "
+        "missing. Ids are valid only for this observation."
+    ),
+    parameters=object_schema(
+        {
+            "camera": {
+                "type": "string",
+                "description": "Camera role (default: fixed_camera).",
+            },
+        }
+    ),
+    source=INSPECTION_TOOL_SOURCE,
+)
+
+
+def _region_payload(region: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": region["id"],
+        "pixel": region["pixel"],
+        "bbox": region["bbox"],
+        "centre_xyz": [round(float(v), 3) for v in region["centre_xyz"]],
+        "size_m": [round(float(region[k]), 3) for k in ("length_m", "width_m", "height_m")],
+        "long_axis_yaw_deg": round(math.degrees(float(region["long_axis_yaw_rad"])), 0),
+        **({"touches_image_edge": True} if region.get("touches_image_edge") else {}),
+    }
+
+
 @dataclass
 class InspectionTools:
     episode: RobotEpisode
@@ -127,6 +165,7 @@ class InspectionTools:
             VIEW_ENV_STATE_SPEC.tool_id,
             VIEW_CAMERA_META_SPEC.tool_id,
             BACK_PROJECT_SPEC.tool_id,
+            LOCATE_OBJECTS_SPEC.tool_id,
         ):
             raise ValueError(f"InspectionTools cannot execute {request.tool_id!r}")
         try:
@@ -141,6 +180,19 @@ class InspectionTools:
                     "truncated": status.truncated,
                     "success": status.success,
                     "termination_reason": status.termination_reason,
+                }
+            elif request.tool_id == LOCATE_OBJECTS_SPEC.tool_id:
+                measure = getattr(self.episode, "surface_objects", None)
+                if not callable(measure):
+                    raise RuntimeError("this episode does not expose a metric surface map")
+                selected = request.arguments.get("camera", "fixed_camera")
+                measured = measure(camera=selected)
+                payload = {
+                    "camera": selected,
+                    "episode_steps_used": measured["episode_steps_used"],
+                    "table_z_m": round(float(measured["support_plane_z_m"]), 3),
+                    "image_size": measured["image_size"],
+                    "regions": [_region_payload(region) for region in measured["regions"]],
                 }
             elif request.tool_id == VIEW_CAMERA_META_SPEC.tool_id:
                 if not is_robot_inspection_episode(self.episode):
@@ -222,6 +274,7 @@ __all__ = [
     "BACK_PROJECT_SPEC",
     "INSPECTION_TOOL_SOURCE",
     "InspectionTools",
+    "LOCATE_OBJECTS_SPEC",
     "VIEW_CAMERA_META_SPEC",
     "VIEW_ENV_STATE_SPEC",
 ]

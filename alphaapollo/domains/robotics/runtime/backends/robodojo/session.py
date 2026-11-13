@@ -210,6 +210,11 @@ class ManagedRoboDojoBackend:
             raise RuntimeError("RoboDojo metric depth is disabled")
         return self._backend.back_project(camera=camera, pixel_x=pixel_x, pixel_y=pixel_y)
 
+    def surface_objects(self, *, camera):
+        if not self.worker.get("enable_depth"):
+            raise RuntimeError("RoboDojo metric depth is disabled")
+        return self._backend.surface_objects(camera=camera)
+
     def action_capabilities(self):
         return self._backend.action_capabilities()
 

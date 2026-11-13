@@ -4,6 +4,7 @@ from alphaapollo.domains.robotics.tools.control_arm import CONTROL_ARM_SPEC
 from alphaapollo.domains.robotics.tools.control_body import CONTROL_BODY_SPEC
 from alphaapollo.domains.robotics.tools.inspection import (
     BACK_PROJECT_SPEC,
+    LOCATE_OBJECTS_SPEC,
     VIEW_CAMERA_META_SPEC,
     VIEW_ENV_STATE_SPEC,
 )
@@ -56,6 +57,7 @@ ROBOTICS_EXECUTABLE_SPECS = (
     VIEW_ENV_STATE_SPEC,
     VIEW_CAMERA_META_SPEC,
     BACK_PROJECT_SPEC,
+    LOCATE_OBJECTS_SPEC,
     SET_GRIPPER_SPEC,
     RETREAT_SPEC,
     MOVE_TO_SPEC,

@@ -31,6 +31,7 @@ from alphaapollo.domains.robotics.tools.executor import (
 )
 from alphaapollo.domains.robotics.tools.inspection import (
     BACK_PROJECT_SPEC,
+    LOCATE_OBJECTS_SPEC,
     INSPECTION_TOOL_SOURCE,
     VIEW_CAMERA_META_SPEC,
     VIEW_ENV_STATE_SPEC,
@@ -83,6 +84,7 @@ __all__ = [
     "DirectPoseTool",
     "OBSERVATION_TOOL_SPECS",
     "BACK_PROJECT_SPEC",
+    "LOCATE_OBJECTS_SPEC",
     "DETECT_OBJECTS_SPEC",
     "FINISH_SPEC",
     "FINISH_TOOL_SOURCE",
