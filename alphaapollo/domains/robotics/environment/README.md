@@ -30,6 +30,24 @@ feedback awaiting continuation. The Episode status owns the consumed step count
 and task verdict; over-budget execution still invalidates an otherwise successful
 backend result, while success exactly at the limit remains valid.
 
+## VLA action receipts
+
+For a confirmed `vla_act` segment, `tool.result` includes the requested and
+effective action limits and the cumulative steps before and after execution.
+Their difference equals `simulator_steps_executed`. The stop reason is
+`episode_terminal`, a requested gripper command transition, `timeout` after
+partial execution, `step_limit` for a narrower environment allowance, or
+`action_limit` for the call's own cap. The environment owns the task verdict.
+
+Each `measured_motion` row gives the arm, coordinate frame and net end-effector
+translation in metres between the two endpoint observations. Named arms
+report normalized gripper opening (0 closed, 1 open); legacy single-arm
+observations report finger joint positions in metres. Gripper readings are
+ordered before/after. Missing readings are null and missing or incompatible
+arm pairs have no row. Net translation does not measure path length, object
+motion or grasp success. A lost backend response retains the existing
+`progress_uncertain` error without an inferred endpoint.
+
 ## Observation tool grants
 
 Opt in through an evaluation Agent runtime's existing grants:
