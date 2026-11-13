@@ -311,21 +311,12 @@ def _pump(
 ) -> tuple[str, str, int, bool, bool, bool, bool]:
     """Feed stdin and own the direct process and pipe lifecycles to completion.
 
-    With ``model_calls``, stderr marker lines pause that clock, and this
-    process's own deadline moves out by the time its model calls took. It
-    never expires while a call is in flight.
+    With ``model_calls``, stderr marker lines pause that clock live. The
+    process deadline stays absolute so a stuck call cannot outlive it.
     """
 
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     scanner = None if model_calls is None else ModelCallStderrScanner(model_calls)
-    excluded_at_start = 0.0 if model_calls is None else model_calls.excluded_s()
-
-    def current_deadline() -> float | None:
-        if deadline is None or model_calls is None:
-            return deadline
-        if model_calls.paused:
-            return None
-        return deadline + model_calls.excluded_s() - excluded_at_start
 
     buffers: dict[int, bytearray] = {}
     stream_fds: dict[str, int] = {}
@@ -358,11 +349,10 @@ def _pump(
             if scanner is not None and "stderr" in stream_fds:
                 scanner.scan(buffers[stream_fds["stderr"]])
             now = time.monotonic()
-            effective_deadline = current_deadline()
             if not (cancelled or timed_out):
                 if cancel.is_set():
                     cancelled = True
-                elif effective_deadline is not None and now >= effective_deadline:
+                elif deadline is not None and now >= deadline:
                     timed_out = True
 
             if (cancelled or timed_out) and not group_killed:
@@ -419,7 +409,7 @@ def _pump(
                 if post_kill_deadline is not None
                 else drain_deadline
                 if drain_deadline is not None
-                else effective_deadline
+                else deadline
             )
             wait_s = (
                 _POLL_INTERVAL_S

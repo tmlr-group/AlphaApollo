@@ -238,7 +238,9 @@ print("done", flush=True)
 
 
 @pytest.mark.parametrize("cancel", [None, threading.Event()])
-def test_host_runner_deadline_excludes_reported_model_calls(tmp_path: Path, cancel) -> None:
+def test_host_runner_reports_a_slow_call_that_finishes_under_the_process_cap(
+    tmp_path: Path, cancel
+) -> None:
     from alphaapollo.reasoning.model_call_clock import ModelCallClock, activate_model_call_clock
 
     clock = ModelCallClock()
@@ -247,37 +249,38 @@ def test_host_runner_deadline_excludes_reported_model_calls(tmp_path: Path, canc
             [
                 sys.executable,
                 "-c",
-                _MODEL_CALL_SCRIPT.format(call_s=1.5, after_s=0.2, tail=""),
+                _MODEL_CALL_SCRIPT.format(call_s=1.0, after_s=0.2, tail=""),
             ],
             prompt="",
             workspace=tmp_path,
-            timeout_s=1.0,
+            timeout_s=10.0,
             env=None,
             cancel=cancel,
         )
 
     assert result.timed_out is False and result.returncode == 0
     assert result.stdout == "done\n"
-    assert clock.calls == 1 and clock.excluded_s() >= 1.4 and not clock.paused
+    # The markers paused the owner's clock live while the process ran.
+    assert clock.calls == 1 and 0.9 <= clock.excluded_s() < 5 and not clock.paused
 
 
-def test_host_runner_still_times_out_outside_model_calls(tmp_path: Path) -> None:
+def test_host_runner_process_cap_reclaims_a_stuck_model_call(tmp_path: Path) -> None:
     from alphaapollo.reasoning.model_call_clock import ModelCallClock, activate_model_call_clock
 
     clock = ModelCallClock()
     started = time.monotonic()
     with activate_model_call_clock(clock):
         result = host_cli_runner(
-            [sys.executable, "-c", _MODEL_CALL_SCRIPT.format(call_s=0.5, after_s=30, tail="")],
+            [sys.executable, "-c", _MODEL_CALL_SCRIPT.format(call_s=60, after_s=0, tail="")],
             prompt="",
             workspace=tmp_path,
-            timeout_s=1.0,
+            timeout_s=0.5,
             env=None,
         )
 
-    assert result.timed_out is True
-    # The one-second process budget moved out by the half-second call only.
-    assert 1.4 <= time.monotonic() - started < 10
+    # The process deadline is absolute: an open call does not extend it.
+    assert result.timed_out is True and "done" not in result.stdout
+    assert time.monotonic() - started < 10
     assert clock.calls == 1 and not clock.paused
 
 

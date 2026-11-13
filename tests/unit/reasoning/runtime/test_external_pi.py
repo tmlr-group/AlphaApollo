@@ -1150,11 +1150,16 @@ def test_pi_reports_model_calls_only_while_a_budget_clock_is_active(tmp_path) ->
     session = PiSession(env={MODEL_CALLS_ENV: "1"}, runner=recorder)
     session.run(_task(), workspace=tmp_path)
     assert MODEL_CALLS_ENV not in recorder.kwargs["env"]
+    assert str(EXTENSION_PATH) not in recorder.argv
     with activate_model_call_clock(ModelCallClock()):
         session.run(_task(), workspace=tmp_path)
+    # A plain session must load the reporting extension, not only set its switch.
     assert recorder.kwargs["env"][MODEL_CALLS_ENV] == "1"
+    assert recorder.argv[-2:] == ["-e", str(EXTENSION_PATH)]
+    assert "--no-extensions" not in recorder.argv
     session.run(_task(), workspace=tmp_path)
     assert MODEL_CALLS_ENV not in recorder.kwargs["env"]
+    assert str(EXTENSION_PATH) not in recorder.argv
 
 
 def test_pi_audit_survives_workspace_cleanup(tmp_path, recorded_tool_stream) -> None:
