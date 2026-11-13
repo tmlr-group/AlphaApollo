@@ -290,6 +290,11 @@ function display(index, chosen) {
     : "";
   byId("backCall").disabled = selectedCall < 0;
   byId("nextCall").disabled = selectedCall >= trace.segments.length - 1;
+  markTrack();
+  if (planner) {
+    const turn = s?.turn ?? (selectedCall < 0 ? 0 : turnIndex);
+    if (turn !== turnIndex) showTurn(turn);
+  }
 }
 function pause() {
   clearTimeout(timer);
@@ -408,9 +413,36 @@ async function selectEpisode(row, index, view, call) {
   byId("task").textContent = "载入回合…";
   try {
     const data = await json("episodes/" + row.id + "/actions.json");
+    const plan = row.planner
+      ? await json("episodes/" + row.id + "/planner.json")
+      : null;
     if (token !== revision) return;
     episode = row;
     trace = data;
+    for (const url of imageUrls.values())
+      if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+    imageUrls = new Map();
+    planner = plan;
+    turnIndex = -1;
+    byId("planner").hidden = !plan;
+    renderTrack();
+    if (plan) {
+      const a = plan.agent || {};
+      byId("agentInfo").textContent = [
+        a.agent,
+        a.model,
+        plan.turns.length + " 轮",
+        Number.isFinite(a.total_cost_usd)
+          ? "$" + a.total_cost_usd.toFixed(2)
+          : "",
+        Number.isFinite(plan.runtimeSeconds)
+          ? Math.round(plan.runtimeSeconds) + " s"
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      renderTurns();
+    }
     byId("task").textContent = title(row);
     const badge = node(
       "strong",
@@ -473,6 +505,7 @@ async function selectEpisode(row, index, view, call) {
       ["执行步数", row.steps],
       ["三相机观测", data.frames.length + " 组"],
       ["调用记录", data.segments.length + " 次"],
+      ...(plan ? [["Planner 轮次", plan.turns.length + " 轮"]] : []),
     ]) {
       const entry = node("div");
       entry.append(node("dt", label), node("dd", String(value)));
@@ -491,6 +524,311 @@ async function selectEpisode(row, index, view, call) {
     if (token === revision) error("回合载入失败 · " + e.message);
   }
 }
+const palette = {
+  vla_act: "#2f7d6d",
+  move_to: "#3b74b8",
+  control_arm: "#8a63b5",
+  set_gripper: "#c0782b",
+  retreat: "#7a8a3a",
+  rotate_wrist: "#b35680",
+  inspect_image: "#5b6b70",
+  view_env_state: "#5b6b70",
+  review_history: "#5b6b70",
+};
+const toolColor = (tool) => palette[tool] || "#6f7f84";
+const roles = {
+  system: "系统提示",
+  user: "任务输入",
+  assistant: "Planner",
+  tool: "工具返回",
+};
+const shortTool = (name) => (name || "").split("__").pop();
+let planner = null,
+  turnIndex = -1,
+  showContext = false,
+  imageUrls = new Map();
+function renderTrack() {
+  const track = byId("track");
+  track.replaceChildren();
+  track.hidden = !trace.segments.some((s) => s.tool);
+  trace.segments.forEach((s, i) => {
+    const mark = node("button", undefined, "span");
+    const width = s.end - s.start + 1;
+    mark.style.left =
+      (100 * (width > 0 ? s.start - 1 : s.end)) / episode.steps + "%";
+    if (width > 0) mark.style.width = (100 * width) / episode.steps + "%";
+    else mark.className = "span tick";
+    mark.style.background = toolColor(s.tool);
+    mark.title =
+      "第 " +
+      (i + 1) +
+      " 次 · " +
+      (s.tool || "VLA") +
+      (width > 0 ? " · 步 " + s.start + "–" + s.end : " · 未推进控制步");
+    mark.setAttribute("aria-label", mark.title);
+    mark.onclick = () => toCall(i);
+    track.append(mark);
+  });
+}
+function markTrack() {
+  [...byId("track").children].forEach((m, i) =>
+    m.classList.toggle("on", i === selectedCall),
+  );
+}
+function imageUrl(id) {
+  if (!imageUrls.has(id)) {
+    const path = "episodes/" + episode.id + "/" + planner.images[id].src;
+    imageUrls.set(id, bundle ? URL.createObjectURL(localFile(path)) : path);
+  }
+  return imageUrls.get(id);
+}
+function frameLabel(image) {
+  return image.step === undefined
+    ? "非录制帧（如局部放大）"
+    : "第 " + image.step + " 步 · " + (cameras[image.camera] || image.camera);
+}
+function thumbs(ids) {
+  const box = node("div", undefined, "thumbs");
+  for (const id of ids || []) {
+    const image = planner.images[id],
+      cell = node("figure"),
+      open = node("button", undefined, "thumb"),
+      img = node("img");
+    img.src = imageUrl(id);
+    img.alt = frameLabel(image);
+    img.loading = "lazy";
+    open.append(img);
+    open.onclick = () => {
+      byId("lightboxImage").src = img.src;
+      byId("lightboxCaption").textContent =
+        frameLabel(image) + " · SHA-256 " + image.sha256;
+      byId("lightbox").showModal();
+    };
+    const caption = node("figcaption");
+    if (image.step === undefined) caption.textContent = frameLabel(image);
+    else {
+      const jump = node("button", frameLabel(image), "link");
+      jump.title = "视频定位到这一步";
+      jump.onclick = () => seek(image.step);
+      caption.append(jump);
+    }
+    cell.append(open, caption);
+    box.append(cell);
+  }
+  return box;
+}
+function longText(text, label) {
+  if (text.length <= 360) return node("pre", text, "msg");
+  const box = node("details", undefined, "fold");
+  box.append(
+    node("summary", label + " · " + text.length + " 字符"),
+    node("pre", text, "msg"),
+  );
+  return box;
+}
+const compact = (value) =>
+  Array.isArray(value)
+    ? "[" + value.map(compact).join(", ") + "]"
+    : value && typeof value === "object"
+      ? "{" +
+        Object.entries(value)
+          .map(([k, v]) => k + ": " + compact(v))
+          .join(", ") +
+        "}"
+      : typeof value === "number" && !Number.isInteger(value)
+        ? String(Number(value.toFixed(4)))
+        : JSON.stringify(value);
+function keyValues(object, highlight) {
+  // Arguments the planner sent as unparseable text stay one value.
+  if (typeof object !== "object" || Array.isArray(object))
+    return node("pre", String(object ?? ""), "msg");
+  const list = node("dl", undefined, "kv");
+  for (const [key, value] of Object.entries(object || {})) {
+    const text = typeof value === "string" ? value : compact(value);
+    const entry = node("div", undefined, highlight?.includes(key) ? "hot" : "");
+    if (text.length > 28) entry.classList.add("wide");
+    entry.append(node("dt", key), node("dd", text));
+    list.append(entry);
+  }
+  return list;
+}
+const keyFields = [
+  "reached",
+  "stop_reason",
+  "error",
+  "position_error_m",
+  "simulator_steps_executed",
+  "status",
+];
+function callCard(call) {
+  const s = trace.segments[call.segment],
+    card = node("article", undefined, "call");
+  const head = node("header");
+  const chip = node("span", shortTool(call.name), "chip");
+  chip.style.background = toolColor(s.tool);
+  const where =
+    s.end < s.start ? "未推进控制步" : "步 " + s.start + "–" + s.end;
+  const jump = node("button", where, "link");
+  jump.onclick = () => toCall(call.segment);
+  head.append(
+    chip,
+    jump,
+    node(
+      "span",
+      s.ok === false ? "返回错误" : "执行完成",
+      s.ok === false ? "bad" : "good",
+    ),
+  );
+  card.append(head, node("h4", "下发参数"), keyValues(call.args));
+  if (s.error) card.append(node("p", s.error, "bad"));
+  if (Object.keys(s.feedback || {}).length)
+    card.append(node("h4", "环境回执"), keyValues(s.feedback, keyFields));
+  const result = planner.messages[call.result];
+  if (result) {
+    card.append(node("h4", "Planner 收到的结果"));
+    if (result.images) card.append(thumbs(result.images));
+    if (result.text) card.append(longText(result.text, "返回文本"));
+  }
+  return card;
+}
+function turnSummary(turn) {
+  return (
+    turn.text.split("\n")[0].slice(0, 90) ||
+    (turn.calls.length ? "" : planner.finalText.split("\n")[0].slice(0, 90))
+  );
+}
+function renderTurns() {
+  const list = byId("turns");
+  list.replaceChildren();
+  planner.turns.forEach((turn, k) => {
+    const item = node("li"),
+      button = node("button");
+    const top = node("div", undefined, "turnTop");
+    top.append(node("b", "#" + (k + 1)));
+    for (const call of turn.calls) {
+      const chip = node("span", shortTool(call.name), "chip");
+      chip.style.background = toolColor(trace.segments[call.segment].tool);
+      if (trace.segments[call.segment].ok === false)
+        chip.classList.add("failed");
+      top.append(chip);
+    }
+    if (!turn.calls.length) top.append(node("span", "结束", "chip end"));
+    const first = trace.segments[turn.calls[0]?.segment];
+    const last = trace.segments[turn.calls.at(-1)?.segment];
+    if (first)
+      top.append(
+        node(
+          "small",
+          last.end < first.start
+            ? "步 " + last.end + "（无动作）"
+            : "步 " + first.start + "–" + last.end,
+        ),
+      );
+    button.append(top);
+    const said = turnSummary(turn);
+    if (said) button.append(node("span", said, "said"));
+    button.onclick = () => {
+      if (turn.calls.length) toCall(turn.calls[0].segment);
+      else {
+        seek(episode.steps);
+        showTurn(k);
+      }
+    };
+    item.append(button);
+    list.append(item);
+  });
+}
+function showTurn(k) {
+  turnIndex = k;
+  const list = byId("turns");
+  [...list.children].forEach((li, i) =>
+    li.firstChild.setAttribute("aria-current", String(i === k)),
+  );
+  const current = list.children[k];
+  if (current) list.scrollTop = current.offsetTop - list.clientHeight / 3;
+  renderTurn();
+}
+function renderTurn() {
+  const view = byId("turnView"),
+    turn = planner.turns[turnIndex];
+  byId("tabTurn").setAttribute("aria-selected", String(!showContext));
+  byId("tabContext").setAttribute("aria-selected", String(showContext));
+  view.replaceChildren();
+  if (!turn) return;
+  const pictures = turn.context.reduce(
+    (n, i) => n + (planner.messages[i].images?.length || 0),
+    0,
+  );
+  view.append(
+    node(
+      "p",
+      "第 " +
+        (turnIndex + 1) +
+        " / " +
+        planner.turns.length +
+        " 轮 · 生成这一轮时的上下文有 " +
+        turn.context.length +
+        " 条消息、" +
+        pictures +
+        " 张图像",
+      "muted",
+    ),
+  );
+  if (showContext) return contextView(turn, view);
+  if (turnIndex === 0 && planner.initialImages?.length) {
+    view.append(node("h4", "回合开始时的观测"), thumbs(planner.initialImages));
+  }
+  view.append(node("h4", "Planner 输出"));
+  view.append(
+    turn.text
+      ? node("pre", turn.text, "msg say")
+      : node("p", "这一轮没有可见文字，只有工具调用。", "muted"),
+  );
+  if (turn.reasoning) view.append(longText(turn.reasoning, "推理内容"));
+  for (const call of turn.calls) view.append(callCard(call));
+  if (
+    !turn.calls.length &&
+    planner.finalText &&
+    planner.finalText !== turn.text
+  )
+    view.append(
+      node("h4", "最终答复"),
+      node("pre", planner.finalText, "msg say"),
+    );
+}
+function contextView(turn, view) {
+  const before = new Set(planner.turns[turnIndex - 1]?.context || []);
+  const firstUser = turn.context.find(
+    (i) => planner.messages[i].role === "user",
+  );
+  for (const i of turn.context) {
+    const m = planner.messages[i],
+      box = node("article", undefined, "ctx " + m.role);
+    const head = node("header");
+    head.append(node("span", roles[m.role] || m.role, "role"));
+    if (!before.has(i) && turnIndex > 0)
+      head.append(node("span", "本轮新增", "chip new"));
+    for (const call of m.calls || [])
+      head.append(node("code", shortTool(call.name)));
+    box.append(head);
+    if (m.text) box.append(longText(m.text, "文本"));
+    if (m.images) box.append(thumbs(m.images));
+    if (i === firstUser && planner.initialImages?.length)
+      box.append(
+        node("small", "回合请求中的初始观测", "muted"),
+        thumbs(planner.initialImages),
+      );
+    view.append(box);
+  }
+}
+byId("tabTurn").onclick = () => {
+  showContext = false;
+  renderTurn();
+};
+byId("tabContext").onclick = () => {
+  showContext = true;
+  renderTurn();
+};
 camera.onchange = () => {
   if (trace) setFocus();
 };
