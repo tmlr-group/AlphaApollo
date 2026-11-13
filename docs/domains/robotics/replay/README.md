@@ -20,6 +20,8 @@ python3 docs/domains/robotics/replay/prepare.py --index-only --output /tmp/direc
 
 **导入汇总目录**。在有原始数据的机器上导出 `selected/` 下的回合。可与 Direct VLA 共用同一输出目录。导入时校验入选索引记录的 episode SHA-256 以及各步相机图像。Pi 调用按工具回执的累计步数定位，读图和失败调用也可在调用列表中点开。每次出现的工具回执在其对应调用结束后才产生。
 
+支持历史 `tool_result` 日志和当前 Pi 的 `message_end` 日志；后者按 `toolCallId` 关联助手调用参数与 `toolResult`。日志可放在回合目录的 `audit*/events.jsonl` 或 `audit*/pi-*/events.jsonl`。工具结果必须包含可解析的 Robotics 回执；缺少日志、回执格式不兼容、调用与结果无法配对，或累计步数未覆盖完整轨迹时，导入会在视频编码前报错，不会生成缺失调用记录的回放包。
+
 ```sh
 python3 docs/domains/robotics/replay/prepare_selected.py \
   --output /tmp/direct-replay selected/*/t*/layout-*

@@ -13,22 +13,57 @@ from prepare import CAMERAS, FPS, encode, read, write
 def tool_segments(directory, steps):
     segments = []
     previous = 0
-    for path in sorted(directory.glob("audit*/events.jsonl")):
+    paths = sorted(
+        set(directory.glob("audit*/events.jsonl")) | set(directory.glob("audit*/pi-*/events.jsonl"))
+    )
+    if not paths:
+        raise ValueError(f"{directory}: missing Pi audit events.jsonl")
+    for path in paths:
+        pending = {}
         with path.open() as stream:
-            for line in stream:
-                event = json.loads(line)
-                if event["type"] != "tool_result":
+            for number, line in enumerate(stream, 1):
+                where = f"{path}:{number}"
+                try:
+                    event = json.loads(line)
+                except ValueError as exc:
+                    raise ValueError(f"{where}: invalid audit JSON") from exc
+                if not isinstance(event, dict):
+                    raise ValueError(f"{where}: expected an audit event object")
+                if event.get("type") == "message_end":
+                    message = event.get("message") or {}
+                    if message.get("role") == "assistant":
+                        for block in message.get("content", []):
+                            if block.get("type") == "toolCall":
+                                pending[block["id"]] = block
+                        continue
+                    if message.get("role") != "toolResult":
+                        continue
+                    call = pending.pop(message.get("toolCallId"), None)
+                    if call is None or call.get("name") != message.get("toolName"):
+                        raise ValueError(f"{where}: tool result has no matching assistant call")
+                    args = call.get("arguments")
+                    event = message
+                elif event.get("type") == "tool_result":
+                    args = event.get("input") or {}
+                else:
                     continue
                 try:
-                    wrapper = json.loads(event["content"][0]["text"])
-                    receipt = json.loads(wrapper["content"])
+                    # Historical hook logs wrap the environment JSON in a bridge
+                    # response; native Pi messages may contain that JSON directly.
+                    texts = [b["text"] for b in event["content"] if b.get("type") == "text"]
+                    receipt = json.loads(texts[0])
+                    if isinstance(receipt, dict) and "episode_steps_used" not in receipt:
+                        receipt = json.loads(receipt["content"])
                 except (KeyError, IndexError, TypeError, ValueError):
-                    continue
+                    raise ValueError(
+                        f"{where}: unsupported or malformed robotics tool receipt"
+                    ) from None
+                if not isinstance(receipt, dict) or not isinstance(args, dict):
+                    raise ValueError(f"{where}: expected receipt and tool arguments objects")
                 end = receipt.get("episode_steps_used")
-                if not isinstance(end, int) or not previous <= end <= steps:
-                    raise ValueError(f"{path}: inconsistent tool step {end}")
+                if type(end) is not int or not previous <= end <= steps:
+                    raise ValueError(f"{where}: inconsistent tool step {end}")
                 tool = receipt.get("tool") or {}
-                args = event.get("input") or {}
                 result = tool.get("result") or {}
                 # Only export compact scalar feedback, never inline observation images.
                 feedback = {
@@ -49,6 +84,10 @@ def tool_segments(directory, steps):
                     )
                 )
                 previous = end
+        if pending:
+            raise ValueError(f"{path}: missing tool results for {sorted(pending)}")
+    if not segments or previous != steps:
+        raise ValueError(f"{directory}: Pi tool receipts cover {previous} of {steps} steps")
     return segments
 
 
