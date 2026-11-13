@@ -187,7 +187,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=None,
         help="forward calls using this Runtime-owned tool endpoint file",
     )
+    parser.add_argument("--robot-planner-experiment", choices=("background", "policy"))
     args = parser.parse_args(argv)
+    if args.robot_planner_experiment and not args.environment_socket:
+        parser.error("robot planner experiments require an Environment socket")
     if args.max_observation_stream_bytes is not None and args.max_observation_stream_bytes <= 0:
         parser.error("--max-observation-stream-bytes must be a positive integer")
     endpoint = args.environment_socket or args.tool_socket
@@ -228,6 +231,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         resolved = _resolve_tools(
             tool_ids, bridge=bridge, environment_owned=args.environment_socket is not None
         )
+    if args.robot_planner_experiment:
+        from .robot_planner import RobotPlannerBridge
+
+        bridge = RobotPlannerBridge(bridge, resolved.specs, args.robot_planner_experiment)
+        resolved = ResolvedMCPTools(tuple(s.tool_id for s in bridge.specs), specs=bridge.specs)
     server = build_resolved_mcp_server(
         bridge,
         context,

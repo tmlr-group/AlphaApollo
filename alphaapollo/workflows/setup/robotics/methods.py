@@ -783,6 +783,10 @@ def _agent_method_identity(
             environment_mode=runtime_options["environment_mode"],
             tool_result_feedback=runtime_options["tool_result_feedback"],
         )
+        if "robot_planner_experiment" in runtime_options:
+            generation_identity["config"]["robot_planner_experiment"] = runtime_options[
+                "robot_planner_experiment"
+            ]
     method_identity = {
         "driver": "agent",
         "runtime_type": runtime_resource.type,

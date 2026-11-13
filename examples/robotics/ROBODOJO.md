@@ -312,3 +312,31 @@ worker records this cursor and `policy_stream_restarted=true`. A resumed run
 restarts simulator/model RNG state; combined results must not be described as
 an uninterrupted reproduction. Without this explicit flag, nonzero starts
 remain rejected. No completed episode is replayed to advance the cursor.
+
+### Independent planner experiments
+
+For external Pi runs using the RoboDojo grasp tool grant, set
+`runtimes.robot_agent.options.robot_planner_experiment` to one of the
+following values in a separate recipe and give each run its own ID. Keep the
+layout, policy, planner sampling, original instruction and budgets fixed.
+
+- `background` returns a submission receipt for each physical action. The
+  planner can reason while the simulator advances. Call `collect_action` to
+  receive the real outcome and images. Only one motion can be outstanding.
+  Collect the result before requesting another read or motion.
+- `policy` exposes `run_policy(program=...)` alongside the same primitive
+  tools. A bounded subset of Python supports assignments, arithmetic, indexing
+  and conditional calls. Each inner call executes once through the existing
+  episode and spends its normal budget. The last result carries the camera
+  views. This interpreter has no filesystem, network, imports or native shell.
+
+For example, a policy can inspect a measured span before choosing a move.
+`run_policy` receives the following program as a string. Substitute pixels
+from the current image and pick an appropriate arm and clearance for the scene.
+
+```python
+p = back_project(camera="fixed_camera", pixel={"x": 320, "y": 240})
+if p["world_xyz"][2] > 0.80:
+    move_to(arm="right", target_ref=p["target_ref"], x=0, y=0, z=0.10,
+            hold_gripper_closed=False, other_grippers_closed={"left": False})
+```
