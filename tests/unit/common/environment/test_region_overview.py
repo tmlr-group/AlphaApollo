@@ -57,8 +57,8 @@ def test_small_raised_regions_get_a_close_up_tile_each(tmp_path):
     )
 
     assert [block["type"] for block in blocks] == ["text", "image_url", "text", "image_url"]
-    assert "CLOSE-UPS" in blocks[2]["text"]
-    data = base64.b64decode(blocks[3]["image_url"]["url"].split(",", 1)[1])
+    assert "CLOSE-UPS" in blocks[0]["text"] and "NUMBERED REGIONS" in blocks[2]["text"]
+    data = base64.b64decode(blocks[1]["image_url"]["url"].split(",", 1)[1])
     with Image.open(io.BytesIO(data)) as image:
         assert image.size == (2 * 168 + 4, 168)  # two tiles; the edge region is skipped
 

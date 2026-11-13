@@ -1038,21 +1038,21 @@ def region_overview_blocks(
     ]
     closeups = _region_closeups(source, regions)
     if closeups is not None:
-        blocks.extend(
-            (
-                {
-                    "type": "text",
-                    "text": (
-                        "CLOSE-UPS OF SMALL REGIONS (number = region id). An elongated one is "
-                        "turned so that its long axis is vertical, by the smaller of the two "
-                        "possible turns. These tiles are the evidence for what each small "
-                        "thing is: read every symbol or shape here, one tile at a time. Where "
-                        "a tile and your impression from the full view disagree, the tile is "
-                        "right, because a turned object is easy to misread in the full view."
-                    ),
-                },
-                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{closeups}"}},
-            )
+        # The tiles come first: shown after the full view they were overruled by the
+        # first impression of a turned object (measured with the planner model).
+        blocks[0:0] = (
+            {
+                "type": "text",
+                "text": (
+                    "CLOSE-UPS OF SMALL REGIONS (number = region id). An elongated one is "
+                    "turned so that its long axis is vertical, by the smaller of the two "
+                    "possible turns. These tiles are the evidence for what each small "
+                    "thing is: read every symbol or shape here, one tile at a time. Where "
+                    "a tile and your impression from a full view disagree, the tile is "
+                    "right, because a turned object is easy to misread in a full view."
+                ),
+            },
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{closeups}"}},
         )
     return tuple(blocks)
 
