@@ -174,6 +174,20 @@ class BioMemorySession:
             ),
         )
 
+    def close(self) -> None:
+        if self._session is not None:
+            self._session.close()
+
+    def __enter__(self) -> BioMemorySession:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        try:
+            self.close()
+        except BaseException:
+            if exc is None:
+                raise
+
     def recall(self, context: ProposalContext) -> tuple[Mapping[str, Any], ...]:
         """Return structured evidence for ephemeral prompt transformation."""
 

@@ -862,6 +862,9 @@ def _build_robotics_workflow_method(
         owned.append(perception_provider)
     single_agent = spec.single_agent
     session_type = AgentEpisodeSession if single_agent is not None else WorkflowEpisodeSession
+    memory = build_robotics_episode_memory(config, root=root)
+    if memory is not None:
+        owned.append(memory)
     session = session_type(
         adapter=adapter,
         load_artifact=load_artifact,
@@ -878,7 +881,7 @@ def _build_robotics_workflow_method(
         tool_timeout_s=spec.tool_timeout_s,
         runtime_max_turns=spec.max_turns,
         quarantine=None if adapter is None else adapter.quarantine,
-        memory=build_robotics_episode_memory(config, root=root),
+        memory=memory,
         tool_ids=tool_ids,
         perception_provider=perception_provider,
         perception_capabilities=(None if perception is None else perception.capabilities),
