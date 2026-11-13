@@ -1146,7 +1146,10 @@ class PrimitiveTools:
                         return finish("pick_unreachable")
                     continue
                 break
-            result = run("close", self._hold_stage(request.tool_id, grip=1.0, steps=10))
+            result = run(
+                "close",
+                self._hold_stage(request.tool_id, grip=1.0, steps=min(10, max(0, budget - used))),
+            )
             opening["after_close"] = round(float(self._proprio().gripper_opening), 3)
             if halted(result):
                 return finish("interrupted")
@@ -1159,11 +1162,21 @@ class PrimitiveTools:
             if halted(result):
                 return finish("interrupted")
             if opening["after_lift"] < _EMPTY_GRIP_OPENING:
-                run("open", self._hold_stage(request.tool_id, grip=-1.0, steps=8))
+                run(
+                    "open",
+                    self._hold_stage(
+                        request.tool_id, grip=-1.0, steps=min(8, max(0, budget - used))
+                    ),
+                )
                 return finish("empty_grasp")
             if opening["after_lift"] < 0.7 * opening["after_close"]:
                 # The jaws kept closing while lifting: the object is being squeezed out.
-                run("open", self._hold_stage(request.tool_id, grip=-1.0, steps=8))
+                run(
+                    "open",
+                    self._hold_stage(
+                        request.tool_id, grip=-1.0, steps=min(8, max(0, budget - used))
+                    ),
+                )
                 return finish("grasp_slipped")
         if place is not None:
             surface = np.array([place["x"], place["y"], place["z"]], dtype=float)
@@ -1178,12 +1191,20 @@ class PrimitiveTools:
                 return finish("place_unreachable")
             opening["after_carry"] = round(float(self._proprio().gripper_opening), 3)
             if pick is not None and opening["after_carry"] < _EMPTY_GRIP_OPENING:
-                run("open", self._hold_stage(request.tool_id, grip=-1.0, steps=8))
+                run(
+                    "open",
+                    self._hold_stage(
+                        request.tool_id, grip=-1.0, steps=min(8, max(0, budget - used))
+                    ),
+                )
                 return finish("dropped_in_transit")
             result = servo("lower", release, wrist, 1.0)
             if halted(result):
                 return finish("interrupted")
-            result = run("release", self._hold_stage(request.tool_id, grip=-1.0, steps=8))
+            result = run(
+                "release",
+                self._hold_stage(request.tool_id, grip=-1.0, steps=min(8, max(0, budget - used))),
+            )
             opening["after_release"] = round(float(self._proprio().gripper_opening), 3)
             if halted(result):
                 return finish("interrupted")
