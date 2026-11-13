@@ -1,0 +1,204 @@
+"""pick_place on the constructed native RPC servo: stage accounting and outcomes.
+
+The fake reaches every commanded pose in one step, so this checks sequencing,
+gripper evidence and budgets, not Isaac Sim kinematics.
+"""
+
+import json
+
+import numpy as np
+import pytest
+
+from alphaapollo.domains.robotics.runtime import BackendRobotEpisode, EpisodeResetContext
+from alphaapollo.domains.robotics.runtime.backends.robodojo import RoboDojoBackend
+from alphaapollo.domains.robotics.tools import RoboticsToolExecutor, build_robotics_tool_executors
+from alphaapollo.tool_execution.tools import ExecutionContext, ToolRequest
+from alphaapollo.tool_execution.workspace import ArtifactStore
+from tests.unit.common.execution.robotics.test_robodojo_backend import task
+from tests.unit.common.execution.tools.test_named_arm_primitives import ServoRPC
+
+
+def _pad_centre(target):
+    """Pad centre of a commanded link pose (wxyz quaternion), as the skill defines it."""
+    w, x, y, z = target["quaternion_wxyz"]
+    local = np.array([0.1493, 0.0, -0.00085])
+    axis = np.array([x, y, z])
+    return (
+        np.asarray(target["position"])
+        + local
+        + 2 * np.cross(axis, np.cross(axis, local) + w * local)
+    )
+
+
+class GraspRPC(ServoRPC):
+    """Jaws stall on an object when they close at its position, else close fully."""
+
+    def __init__(self):
+        super().__init__()
+        self.positions = [[-0.30, -0.35, 0.92], [0.30, -0.35, 0.92]]
+        self.objects: list[list[float]] = []
+        self.opening = [1.0, 1.0]
+        self.held: list[int | None] = [None, None]
+        self.reach = 10.0
+
+    def request(self, op, **kwargs):
+        if op == "eef_joint_target":
+            limited = {}
+            for index, name in enumerate(("left", "right")):
+                target = dict(kwargs["targets"][name])
+                home = np.array([-0.30, -0.35] if index == 0 else [0.30, -0.35])
+                offset = np.asarray(target["position"][:2]) - home
+                if np.linalg.norm(offset) > self.reach:  # An arm cannot leave its workspace.
+                    offset *= self.reach / np.linalg.norm(offset)
+                    target["position"] = [*(home + offset), target["position"][2]]
+                limited[name] = target
+                closed = target["gripper_closed"]
+                if closed and self.opening[index] == 1.0:
+                    tip = _pad_centre(target)
+                    near = [
+                        i
+                        for i, item in enumerate(self.objects)
+                        if np.linalg.norm(tip - item) < 0.03
+                    ]
+                    self.held[index] = near[0] if near else None
+                    self.opening[index] = 0.4 if near else 0.0
+                elif not closed:
+                    if self.held[index] is not None:
+                        self.objects[self.held[index]] = _pad_centre(target).tolist()
+                    self.held[index], self.opening[index] = None, 1.0
+            kwargs = {**kwargs, "targets": limited}
+        reply = super().request(op, **kwargs)
+        if op == "teacher_observation":
+            states = np.zeros(14)
+            states[6], states[13] = self.opening
+            reply["states"] = states
+        return reply
+
+
+@pytest.fixture
+def robot(tmp_path):
+    rpc = GraspRPC()
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "artifacts"))
+    episode = BackendRobotEpisode(
+        backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
+    )
+    episode.reset()
+    tools = RoboticsToolExecutor(
+        build_robotics_tool_executors(episode=episode, tool_ids=("pick_place",)),
+        enforce_action_capabilities=True,
+    )
+    yield rpc, episode, tools
+    tools.close()
+    episode.close()
+
+
+def invoke(tools, **arguments):
+    response = tools.execute(
+        ToolRequest(call_id="test", tool_id="pick_place", arguments=arguments),
+        ExecutionContext(session_id="test"),
+    )
+    return response, json.loads(response.stdout)
+
+
+def point(x, y, z):
+    return {"x": x, "y": y, "z": z}
+
+
+def test_pick_and_place_moves_the_object_and_accounts_every_step(robot):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+
+    response, result = invoke(
+        tools,
+        pick=point(-0.20, -0.15, 0.785),
+        object_height_m=0.02,
+        place=point(-0.10, -0.10, 0.77),
+        release_height_m=0.02,
+    )
+
+    assert response.exit_code == 0 and result["outcome"] == "placed" and result["arm"] == "left"
+    assert [stage["stage"] for stage in result["stages"]] == [
+        "approach",
+        "descend",
+        "close",
+        "lift",
+        "carry",
+        "lower",
+        "release",
+        "retreat",
+    ]
+    assert result["gripper_opening"]["after_lift"] == 0.4
+    assert sum(stage["steps"] for stage in result["stages"]) == result["simulator_steps_executed"]
+    assert result["simulator_steps_executed"] == episode.status().episode_steps_used
+    assert np.allclose(rpc.objects[0], [-0.10, -0.10, 0.79], atol=0.01)
+    assert rpc.positions[1] == [0.30, -0.35, 0.92]  # the other arm held its pose
+
+
+def test_empty_grasp_skips_the_place_and_reopens(robot):
+    rpc, _, tools = robot
+
+    _, result = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(0.25, 0.05, 0.84))
+
+    assert result["outcome"] == "empty_grasp" and result["arm"] == "right"
+    assert result["gripper_opening"]["after_lift"] == 0.0
+    assert [stage["stage"] for stage in result["stages"]][-1] == "open"
+    assert rpc.opening[1] == 1.0
+
+
+def test_pick_only_then_place_only_supports_a_relay(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([0.20, -0.15, 0.775])
+
+    _, held = invoke(tools, pick=point(0.20, -0.15, 0.785))
+    assert held["outcome"] == "holding" and rpc.held[1] == 0
+
+    missing_arm, _ = invoke(tools, place=point(0.0, -0.28, 0.765))
+    assert missing_arm.exit_code != 0
+
+    _, placed = invoke(tools, arm="right", place=point(0.0, -0.28, 0.765))
+    assert placed["outcome"] == "placed"
+    assert np.allclose(rpc.objects[0][:2], [0.0, -0.28], atol=0.01)
+
+
+def test_unreachable_place_keeps_the_object_held(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([0.20, -0.15, 0.775])
+    rpc.reach = 0.35
+
+    _, result = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(-0.30, 0.05, 0.84))
+
+    assert result["outcome"] == "place_unreachable"
+    assert result["stages"][-1] == {
+        "stage": "carry",
+        "steps": result["stages"][-1]["steps"],
+        "stop_reason": "stalled",
+        "error_m": result["stages"][-1]["error_m"],
+    }
+    assert rpc.held[1] == 0 and rpc.opening[1] == 0.4
+
+
+def test_park_returns_the_arm_to_its_reset_pose(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    invoke(tools, pick=point(-0.20, -0.15, 0.785), place=point(-0.10, -0.10, 0.77))
+
+    _, result = invoke(tools, arm="left", park=True)
+
+    assert result["outcome"] == "parked"
+    assert np.allclose(rpc.positions[0], [-0.30, -0.35, 0.92], atol=0.01)
+
+
+def test_step_budget_bounds_the_whole_skill(robot):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+
+    _, result = invoke(
+        tools,
+        pick=point(-0.20, -0.15, 0.785),
+        place=point(-0.10, -0.10, 0.77),
+        max_steps=20,
+    )
+
+    assert result["outcome"] == "interrupted"
+    assert result["simulator_steps_executed"] <= 20
+    assert episode.status().episode_steps_used == result["simulator_steps_executed"]

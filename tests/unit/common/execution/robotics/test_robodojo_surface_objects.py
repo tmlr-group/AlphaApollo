@@ -1,0 +1,57 @@
+"""Surface segmentation from one synthetic metric depth view; no simulator state."""
+
+import numpy as np
+
+from alphaapollo.domains.robotics.runtime.backends.robodojo.geometry import tabletop_objects
+
+WIDTH, HEIGHT, FOCAL = 160, 120, 150.0
+CAMERA_Z, TABLE_Z = 1.5, 0.75
+
+
+def _view(boxes):
+    """A camera looking straight down; boxes are (x0, y0, x1, y1, height) on the table."""
+    intrinsics = [[FOCAL, 0, (WIDTH - 1) / 2], [0, FOCAL, (HEIGHT - 1) / 2], [0, 0, 1]]
+    # Optical +Z points down the world -Z axis; optical +X is world +X.
+    extrinsics = np.eye(4)
+    extrinsics[:3, :3] = [[1, 0, 0], [0, -1, 0], [0, 0, -1]]
+    extrinsics[:3, 3] = [0.0, 0.0, CAMERA_Z]
+    depth = np.full((HEIGHT, WIDTH), CAMERA_Z - TABLE_Z)
+    u, v = np.meshgrid(np.arange(WIDTH), np.arange(HEIGHT))
+    for x0, y0, x1, y1, height in boxes:
+        z = CAMERA_Z - TABLE_Z - height
+        x = (u - intrinsics[0][2]) / FOCAL * z
+        y = -(v - intrinsics[1][2]) / FOCAL * z
+        depth[(x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)] = z
+    return depth, dict(
+        width=WIDTH, height=HEIGHT, intrinsics=intrinsics, extrinsics=extrinsics.tolist()
+    )
+
+
+def test_regions_report_measured_centre_size_and_axis():
+    result = tabletop_objects(
+        *_view([(-0.20, -0.05, -0.08, -0.02, 0.02), (0.10, 0.02, 0.14, 0.06, 0.05)])
+    )
+
+    assert abs(result["support_plane_z_m"] - TABLE_Z) < 0.003
+    bar, cube = result["regions"]
+    assert [bar["id"], cube["id"]] == [1, 2]  # ordered left to right in the image
+    assert np.allclose(bar["centre_xyz"], [-0.14, -0.035, TABLE_Z + 0.02], atol=0.01)
+    assert abs(bar["length_m"] - 0.12) < 0.015 and abs(bar["width_m"] - 0.03) < 0.012
+    # The long axis is reported modulo a half turn.
+    assert abs(np.sin(bar["long_axis_yaw_rad"])) < 0.1
+    assert np.allclose(cube["centre_xyz"], [0.12, 0.04, TABLE_Z + 0.05], atol=0.01)
+    assert not bar["touches_image_edge"]
+
+
+def test_flat_marks_and_tall_structures_are_not_regions():
+    result = tabletop_objects(
+        *_view([(-0.2, 0.0, -0.1, 0.1, 0.003), (0.05, -0.1, 0.15, 0.0, 0.30)])
+    )
+
+    assert result["regions"] == []
+
+
+def test_a_view_without_a_support_plane_is_an_error():
+    depth, calibration = _view([])
+    assert "error" in tabletop_objects(depth, calibration)
+    assert "error" in tabletop_objects(np.full_like(depth, np.nan), calibration)
