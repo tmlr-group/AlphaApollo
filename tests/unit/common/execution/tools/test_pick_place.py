@@ -209,6 +209,21 @@ def test_object_squeezed_out_while_lifting_is_not_reported_as_placed(robot):
     assert [stage["stage"] for stage in result["stages"]][-1] == "open"
 
 
+def test_idle_arm_over_the_working_point_is_sent_home_first(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([0.20, -0.15, 0.775])
+    # A handover: the right arm leaves the object at a shared point and stays above it.
+    _, staged = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(0.0, -0.28, 0.765))
+    assert staged["outcome"] == "placed" and staged["arm"] == "right"
+
+    _, result = invoke(tools, arm="left", pick=point(*rpc.objects[0][:2], 0.785))
+
+    assert result["outcome"] == "holding" and rpc.held[0] == 0
+    assert result["stages"][0]["stage"] == "clear_other_arm"
+    assert np.allclose(rpc.positions[1], [0.3005, -0.3523, 0.9215], atol=0.01)
+    assert sum(stage["steps"] for stage in result["stages"]) == result["simulator_steps_executed"]
+
+
 def test_park_returns_the_arm_to_its_reset_pose(robot):
     rpc, _, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])

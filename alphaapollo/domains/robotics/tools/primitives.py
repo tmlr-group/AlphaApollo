@@ -298,6 +298,8 @@ _CARRY_CLEARANCE_M = 0.12
 _TOP_DOWN_REACH_M = 0.30
 # Refuse before moving when a point is clearly outside what either wrist reached.
 _PICK_REACH_M = 0.36
+# Planar distance below which the idle arm's gripper is in the working arm's way.
+_ARM_CLEARANCE_M = 0.22
 _PLACE_REACH_M = 0.56
 _EMPTY_GRIP_OPENING = 0.05
 # Objects no longer than this fit between the open jaws lengthwise. Measured on the
@@ -332,7 +334,9 @@ PICK_PLACE_SPEC = ToolSpec(
         "own half of the table and the centre. An unreachable outcome also returns "
         "handover_point_xy, a spot both arms reach, and the other arm's name: "
         "for a far-side destination, place the object at a point both arms reach, then pick "
-        "it with the other arm. There is no collision avoidance, the jaw reading is evidence "
+        "it with the other arm. An idle arm raised over the working point is sent back to its "
+        "reset pose first (stage clear_other_arm). There is no other collision avoidance, the "
+        "jaw reading is evidence "
         "of an object between the fingers and not proof of a stable grasp, and task success "
         "is decided only by the environment."
     ),
@@ -963,20 +967,27 @@ class PrimitiveTools:
         read = getattr(self.episode, "gripper_commands", None)
         known = read() if callable(read) else {}
         known = known if isinstance(known, Mapping) else {}
-        self._named_arm = arm
         self._semantic_pose = True
-        self._other_targets = {
-            name: {
-                "position": list(state.end_effector_position_m),
-                "quaternion_xyzw": list(state.end_effector_quaternion_xyzw),
-                # An unknown command keeps what the measured jaws are doing.
-                "gripper_closed": known[name]
-                if type(known.get(name)) is bool
-                else state.gripper_opening < 0.5,
+
+        def closed(name: str, state: PublicRobotArmState) -> bool:
+            # An unknown command keeps what the measured jaws are doing.
+            return known[name] if type(known.get(name)) is bool else state.gripper_opening < 0.5
+
+        def select(active: str) -> None:
+            """Drive one arm; hold every other arm at its measured pose and grip."""
+            self._named_arm = active
+            self._other_targets = {
+                name: {
+                    "position": list(state.end_effector_position_m),
+                    "quaternion_xyzw": list(state.end_effector_quaternion_xyzw),
+                    "gripper_closed": closed(name, state),
+                }
+                for name, state in self.episode.observe().arms.items()
+                if name != active
             }
-            for name, state in arms.items()
-            if name != arm
-        }
+
+        select(arm)
+        other = next(name for name in arms if name != arm)
         home = (_X5_RESET_POSITION_M[arm], _X5_FORWARD_QUATERNION)
         budget = context.effective_max_steps(int(args.get("max_steps", 260)))
         if budget is None:
@@ -1028,7 +1039,7 @@ class PrimitiveTools:
                     round(sum(p[0] for p in resets) / len(resets), 3),
                     round(sum(p[1] for p in resets) / len(resets) + 0.07, 3),
                 ]
-                hint["other_arm"] = next(name for name in arms if name != arm)
+                hint["other_arm"] = other
             return ToolResponse(
                 call_id=request.call_id,
                 tool_id=request.tool_id,
@@ -1056,6 +1067,29 @@ class PrimitiveTools:
             return finish("pick_unreachable")
         if place is not None and planar(place) > _PLACE_REACH_M:
             return finish("place_unreachable")
+        # The other arm may still be raised where this one has to work (for example
+        # after a handover). There is no collision avoidance, so send it home first.
+        pad = np.asarray(arms[other].end_effector_position_m) + local_to_world(
+            _X5_PAD_CENTRE_LOCAL_M, arms[other].end_effector_quaternion_xyzw
+        )
+        if any(
+            math.hypot(pad[0] - target["x"], pad[1] - target["y"]) < _ARM_CLEARANCE_M
+            for target in (pick, place)
+            if target is not None
+        ):
+            select(other)
+            tip = np.asarray(_X5_RESET_POSITION_M[other]) + local_to_world(
+                _X5_PAD_CENTRE_LOCAL_M, _X5_FORWARD_QUATERNION
+            )
+            result = servo(
+                "clear_other_arm",
+                tip,
+                _X5_FORWARD_QUATERNION,
+                1.0 if closed(other, arms[other]) else -1.0,
+            )
+            select(arm)
+            if halted(result):
+                return finish("interrupted")
         if pick is not None:
             top = np.array([pick["x"], pick["y"], pick["z"]], dtype=float)
             height = float(args.get("object_height_m", 0.02))
