@@ -587,6 +587,8 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                 "outcome",
                 "stages",
                 "gripper_opening",
+                "handover_point_xy",
+                "other_arm",
                 "simulator_steps_executed",
                 "episode_steps_used",
                 "stop_reason",

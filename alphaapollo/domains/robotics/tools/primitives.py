@@ -317,7 +317,8 @@ PICK_PLACE_SPEC = ToolSpec(
         "the place is skipped), pick_unreachable or place_unreachable (the arm stalled short "
         "of the point; a held object stays held). A pick and place costs about 80-130 "
         "simulator steps, more for the first call of an arm. Each arm reaches roughly its "
-        "own half of the table and the centre: "
+        "own half of the table and the centre. An unreachable outcome also returns "
+        "handover_point_xy, a spot both arms reach, and the other arm's name: "
         "for a far-side destination, place the object at a point both arms reach, then pick "
         "it with the other arm. There is no collision avoidance, the jaw reading is evidence "
         "of an object between the fingers and not proof of a stable grasp, and task success "
@@ -1001,6 +1002,19 @@ class PrimitiveTools:
 
         def finish(final: str) -> ToolResponse:
             status = self.episode.status()
+            hint = {}
+            if final in {"pick_unreachable", "place_unreachable"}:
+                # Midway between the arms' reset poses, a little ahead of them:
+                # measured to be within reach of both arms on this robot.
+                resets = [
+                    self._home.get(name, (tuple(state.end_effector_position_m),))[0]
+                    for name, state in arms.items()
+                ]
+                hint["handover_point_xy"] = [
+                    round(sum(p[0] for p in resets) / len(resets), 3),
+                    round(sum(p[1] for p in resets) / len(resets) + 0.07, 3),
+                ]
+                hint["other_arm"] = next(name for name in arms if name != arm)
             return ToolResponse(
                 call_id=request.call_id,
                 tool_id=request.tool_id,
@@ -1011,6 +1025,7 @@ class PrimitiveTools:
                         "outcome": final,
                         "stages": stages,
                         "gripper_opening": opening,
+                        **hint,
                         "simulator_steps_executed": used,
                         "episode_steps_used": status.episode_steps_used,
                         "stop_reason": stages[-1]["stop_reason"] if stages else "not_started",
