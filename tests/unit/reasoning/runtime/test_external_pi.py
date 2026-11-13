@@ -37,6 +37,7 @@ from alphaapollo.reasoning.agents.external.agents.pi import (
     EXTENSION_PATH,
     IMAGE_HISTORY_ENV,
     INITIAL_CONTENT_ENV,
+    MODEL_CALLS_ENV,
     SAMPLING_ENV,
     SERVERS_ENV,
     TOKENIZE_TIMEOUT_ENV,
@@ -992,6 +993,7 @@ def _supports_transform_types() -> bool:
         FIXTURES / "pi_extension_sampling_contract.mjs",
         FIXTURES / "pi_extension_context_contract.mjs",
         FIXTURES / "pi_extension_tokenize_deadline_contract.mjs",
+        FIXTURES / "pi_extension_model_call_contract.mjs",
     ],
 )
 def test_pi_extension_contract(contract: Path) -> None:
@@ -1139,6 +1141,20 @@ def test_pi_request_options_do_not_leak_between_sessions(tmp_path) -> None:
     assert CONTEXT_ENV not in recorder.kwargs["env"]
     assert AUDIT_ENV not in recorder.kwargs["env"]
     assert TOKENIZE_TIMEOUT_ENV not in recorder.kwargs["env"]
+
+
+def test_pi_reports_model_calls_only_while_a_budget_clock_is_active(tmp_path) -> None:
+    from alphaapollo.reasoning.model_call_clock import ModelCallClock, activate_model_call_clock
+
+    recorder = _Recorder()
+    session = PiSession(env={MODEL_CALLS_ENV: "1"}, runner=recorder)
+    session.run(_task(), workspace=tmp_path)
+    assert MODEL_CALLS_ENV not in recorder.kwargs["env"]
+    with activate_model_call_clock(ModelCallClock()):
+        session.run(_task(), workspace=tmp_path)
+    assert recorder.kwargs["env"][MODEL_CALLS_ENV] == "1"
+    session.run(_task(), workspace=tmp_path)
+    assert MODEL_CALLS_ENV not in recorder.kwargs["env"]
 
 
 def test_pi_audit_survives_workspace_cleanup(tmp_path, recorded_tool_stream) -> None:

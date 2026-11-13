@@ -64,6 +64,7 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     encode_arguments,
     flatten_content_blocks,
 )
+from alphaapollo.reasoning.model_call_clock import active_model_call_clock
 
 __all__ = [
     "EXTENSION_PATH",
@@ -73,6 +74,7 @@ __all__ = [
     "CONTEXT_ENV",
     "TOKENIZE_TIMEOUT_ENV",
     "AUDIT_ENV",
+    "MODEL_CALLS_ENV",
     "SERVERS_ENV",
     "CodexViaPiSession",
     "PiConfiguredDefaultIdentity",
@@ -105,6 +107,8 @@ SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
 CONTEXT_ENV = "ALPHAAPOLLO_PI_CONTEXT_LIMIT"
 TOKENIZE_TIMEOUT_ENV = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS"
 AUDIT_ENV = "ALPHAAPOLLO_PI_AUDIT_PATH"
+#: Ask the bundled extension to bracket each model request on stderr.
+MODEL_CALLS_ENV = "ALPHAAPOLLO_PI_REPORT_MODEL_CALLS"
 _CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:"
 _SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
 _SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:"
@@ -127,6 +131,7 @@ _SESSION_ENV_KEYS = (
     CONTEXT_ENV,
     TOKENIZE_TIMEOUT_ENV,
     AUDIT_ENV,
+    MODEL_CALLS_ENV,
 )
 
 
@@ -487,6 +492,16 @@ class PiSession:
                 else _clean_session_environment(os.environ)
             )
             run_env[AUDIT_ENV] = str(audit / "events.jsonl")
+            settings = replace(settings, env=run_env)
+        if active_model_call_clock() is not None:
+            # A budget owner excludes model-call time; the CLI runner forwards
+            # the extension's markers to that clock while Pi runs.
+            run_env = (
+                dict(settings.env)
+                if settings.env is not None
+                else _clean_session_environment(os.environ)
+            )
+            run_env[MODEL_CALLS_ENV] = "1"
             settings = replace(settings, env=run_env)
         initial_content_path = self._initial_content_path
         if initial_content_path is not None:

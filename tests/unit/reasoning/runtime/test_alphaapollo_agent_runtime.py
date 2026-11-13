@@ -443,6 +443,28 @@ def test_max_turns_terminates_only_still_active_slots() -> None:
     assert events[-1] == ("a", "close", None)
 
 
+def test_native_generation_is_reported_as_model_calls() -> None:
+    from alphaapollo.reasoning.model_call_clock import ModelCallClock, activate_model_call_clock
+
+    events: list[tuple[str, str, Any]] = []
+    call_id = "loop"
+    clock = ModelCallClock()
+    paused_during_generation: list[bool] = []
+
+    class _ObservedBackend(_Backend):
+        def generate_batch(self, requests: Sequence[Any]) -> list[_Response]:
+            paused_during_generation.append(clock.paused)
+            return super().generate_batch(requests)
+
+    backend = _ObservedBackend({"a": [_tool_response(call_id)] * 2})
+    environments = {"a": _Environment("a", [_tool(call_id), _tool(call_id)], events)}
+    with activate_model_call_clock(clock):
+        _runtime(backend, environments, max_turns=2).run(_task("a"))
+
+    assert paused_during_generation == [True, True]
+    assert clock.calls == 2 and not clock.paused
+
+
 def test_max_turn_termination_is_one_shot_when_environment_terminate_fails() -> None:
     events: list[tuple[str, str, Any]] = []
     call_id = "loop"
