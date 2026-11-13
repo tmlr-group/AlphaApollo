@@ -19,6 +19,19 @@ def test_canonical_projection_excludes_private_fields_and_preserves_unknown_usag
     assert all(value is None for value in result["usage"].values())
 
 
+@pytest.mark.parametrize("separator", ["\u0085", "\u2028", "\u2029"])
+def test_projection_accepts_unicode_line_separators_in_jsonl_text(evidence, separator):
+    path = evidence / "trajectories.jsonl"
+    row = json.loads(path.read_text())
+    output = f"first{separator}second"
+    row["turns"][0]["generation_response"]["content"] = output
+    path.write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    view = project_run(evidence)
+    assert view["complete"]
+    assert view["trajectory"][0]["output"] == output
+
+
 @pytest.mark.parametrize(
     "filename", ["workflow_results.jsonl", "trajectories.jsonl", "local-run.json"]
 )

@@ -25,7 +25,7 @@ def read_json(root: Path, name: str):
 
 def read_records(root: Path, name: str) -> list[dict]:
     rows = [
-        json.loads(line) for line in read_bytes(root, name).decode().splitlines() if line.strip()
+        json.loads(line) for line in read_bytes(root, name).decode().split("\n") if line.strip()
     ]
     if len(rows) > 128 or any(not isinstance(row, dict) for row in rows):
         raise ValueError("unsupported evidence records")
