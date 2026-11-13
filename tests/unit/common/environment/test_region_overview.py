@@ -29,7 +29,7 @@ def _outcome(tool_id="locate_objects", exit_code=0, regions=None):
 
 def test_regions_are_drawn_on_an_enlarged_copy_of_the_measured_view(tmp_path):
     observation, store = _observation(tmp_path)
-    region = {"id": 3, "bbox": [10, 12, 20, 22]}
+    region = {"id": 3, "bbox": [10, 12, 20, 22], "size_m": [0.08, 0.08, 0.005]}
 
     blocks = region_overview_blocks(
         observation, lambda ref: store[ref.id], _outcome(regions=[region])
@@ -42,6 +42,25 @@ def test_regions_are_drawn_on_an_enlarged_copy_of_the_measured_view(tmp_path):
         assert image.size == (128, 96)
         assert image.getpixel((18, 30)) == (255, 0, 255)  # the box outline, scaled 2x
         assert image.getpixel((100, 80)) == (10, 20, 30)  # the scene elsewhere is unchanged
+
+
+def test_small_raised_regions_get_a_close_up_tile_each(tmp_path):
+    observation, store = _observation(tmp_path)
+    regions = [
+        {"id": 1, "bbox": [10, 12, 20, 22], "size_m": [0.04, 0.02, 0.016], "long_axis_yaw_deg": 40},
+        {"id": 2, "bbox": [30, 12, 40, 22], "size_m": [0.03, 0.03, 0.02]},
+        {"id": 3, "bbox": [0, 60, 64, 96], "size_m": [0.3, 0.1, 0.03], "touches_image_edge": True},
+    ]
+
+    blocks = region_overview_blocks(
+        observation, lambda ref: store[ref.id], _outcome(regions=regions)
+    )
+
+    assert [block["type"] for block in blocks] == ["text", "image_url", "text", "image_url"]
+    assert "CLOSE-UPS" in blocks[2]["text"]
+    data = base64.b64decode(blocks[3]["image_url"]["url"].split(",", 1)[1])
+    with Image.open(io.BytesIO(data)) as image:
+        assert image.size == (2 * 168 + 4, 168)  # two tiles; the edge region is skipped
 
 
 def test_other_outcomes_keep_the_ordinary_feedback_views(tmp_path):

@@ -1010,9 +1010,8 @@ def region_overview_blocks(
     scale = 2
     with Image.open(io.BytesIO(data)) as image:
         _reject_oversized_frame(data, size=image.size)
-        canvas = image.convert("RGB").resize(
-            (image.width * scale, image.height * scale), Image.Resampling.BICUBIC
-        )
+        source = image.convert("RGB")
+    canvas = source.resize((source.width * scale, source.height * scale), Image.Resampling.BICUBIC)
     draw = ImageDraw.Draw(canvas)
     for region in regions:
         left, top, right, bottom = (scale * int(v) for v in region["bbox"])
@@ -1027,7 +1026,7 @@ def region_overview_blocks(
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
     if len(encoded) > MAX_MODEL_INLINE_IMAGE_DATA_CHARS:
         return None
-    return (
+    blocks: list[Mapping[str, Any]] = [
         {
             "type": "text",
             "text": (
@@ -1036,7 +1035,93 @@ def region_overview_blocks(
             ),
         },
         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
+    ]
+    closeups = _region_closeups(source, regions)
+    if closeups is not None:
+        blocks.extend(
+            (
+                {
+                    "type": "text",
+                    "text": (
+                        "CLOSE-UPS OF SMALL REGIONS (number = region id). An elongated one is "
+                        "turned so that its long axis is vertical, by the smaller of the two "
+                        "possible turns; read a symbol or shape from here rather than from the "
+                        "full view, where a turned object is easy to misread."
+                    ),
+                },
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{closeups}"}},
+            )
+        )
+    return tuple(blocks)
+
+
+_CLOSEUP_TILE_PX = 168
+_CLOSEUP_MAX_BBOX_PX = 90
+_CLOSEUP_MAX_TILES = 12
+_CLOSEUP_MIN_HEIGHT_M = 0.008  # flat mats and pads carry nothing to read
+
+
+def _region_closeups(source: Any, regions: Sequence[Mapping[str, Any]]) -> str | None:
+    """Tile enlarged, long-axis-vertical crops of the small elongated regions."""
+
+    import io
+
+    from PIL import Image, ImageDraw
+
+    tiles = []
+    for region in regions:
+        yaw = region.get("long_axis_yaw_deg")
+        left, top, right, bottom = (int(v) for v in region["bbox"])
+        extent = max(right - left, bottom - top)
+        height = float((region.get("size_m") or (0.0, 0.0, 1.0))[2])
+        if (
+            region.get("touches_image_edge")
+            or extent > _CLOSEUP_MAX_BBOX_PX
+            or height < _CLOSEUP_MIN_HEIGHT_M
+        ):
+            continue
+        # World x is image right and world y is image up for the fixed view, so the
+        # world yaw of the long axis is also its angle in the image.
+        turn = 0.0 if yaw is None else (90.0 - float(yaw) + 90.0) % 180.0 - 90.0
+        # Crop wide enough that the turned object still fits, then keep the centre.
+        half = max(8, int(1.1 * extent))
+        cx, cy = (left + right) // 2, (top + bottom) // 2
+        full = int(_CLOSEUP_TILE_PX / 0.7)
+        crop = source.crop((cx - half, cy - half, cx + half, cy + half))
+        crop = crop.resize((full, full), Image.Resampling.BICUBIC)
+        crop = crop.rotate(turn, resample=Image.Resampling.BICUBIC)
+        inset = (full - _CLOSEUP_TILE_PX) // 2
+        crop = crop.crop((inset, inset, inset + _CLOSEUP_TILE_PX, inset + _CLOSEUP_TILE_PX))
+        draw = ImageDraw.Draw(crop)
+        label = str(region["id"])
+        box = draw.textbbox((3, 2), label)
+        draw.rectangle((box[0] - 2, box[1] - 1, box[2] + 2, box[3] + 1), fill=(255, 0, 255))
+        draw.text((3, 2), label, fill=(255, 255, 255))
+        tiles.append(crop)
+        if len(tiles) == _CLOSEUP_MAX_TILES:
+            break
+    if not tiles:
+        return None
+    columns = min(6, len(tiles))
+    rows = (len(tiles) + columns - 1) // columns
+    gap = 4
+    sheet = Image.new(
+        "RGB",
+        (columns * (_CLOSEUP_TILE_PX + gap) - gap, rows * (_CLOSEUP_TILE_PX + gap) - gap),
+        (255, 255, 255),
     )
+    for index, tile in enumerate(tiles):
+        sheet.paste(
+            tile,
+            (
+                (index % columns) * (_CLOSEUP_TILE_PX + gap),
+                (index // columns) * (_CLOSEUP_TILE_PX + gap),
+            ),
+        )
+    buffer = io.BytesIO()
+    sheet.save(buffer, format="PNG")
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return encoded if len(encoded) <= MAX_MODEL_INLINE_IMAGE_DATA_CHARS else None
 
 
 def _libero_policy_png(data: bytes, orientation: RobotImageOrientation | None) -> bytes:
