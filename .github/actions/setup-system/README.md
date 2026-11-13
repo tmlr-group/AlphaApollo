@@ -2,8 +2,8 @@
 
 All existing CI jobs fetch the same approved Core, CLI, GUI, Diana and Hebe
 artifacts through `scripts/fetch_artifacts.py`. The checked-in
-`artifacts/combination.json` binds source revisions and wheel hashes;
-`artifacts/registry.json` binds that manifest and the canonical validator to the
+`artifacts/ci-combination.json` binds source revisions and wheel hashes;
+`artifacts/ci-registry.json` binds that manifest and the canonical validator to the
 registry locations. The action does not clone private provider repositories or
 resolve Alpha packages from a public index.
 
@@ -41,3 +41,9 @@ This setup does not change native framework pins or claim GPU/simulator
 acceptance. See [the installation guide](../../../INSTALL.md) and
 [package combinations](../../../docs/guides/environments/package-combinations.md) for
 local installed and explicit source-candidate profiles.
+
+The action selects the `quality-20261112-apollo-ci` offline profile through
+`artifacts/ci-combination.json` and `artifacts/ci-registry.json`. Its Core, CLI
+and Diana wheels support the current Bio, Software and OpenPI contracts. Stage
+the matching bundle for CI. The existing `artifacts/combination.json` and
+`artifacts/registry.json` continue to identify the historical publication inputs.

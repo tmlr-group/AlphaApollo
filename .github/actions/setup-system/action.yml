@@ -27,8 +27,8 @@ runs:
         fi
         work="$(mktemp -d "${RUNNER_TEMP}/alpha-system.XXXXXX")"
         fetch_args=(python scripts/fetch_artifacts.py
-          --manifest artifacts/combination.json
-          --registry artifacts/registry.json
+          --manifest artifacts/ci-combination.json
+          --registry artifacts/ci-registry.json
           --output "${work}/providers"
           --packages alphacore,alphacore-cli,alphacore-gui,alphadiana,alphahebe
           --candidate alphaapollo
