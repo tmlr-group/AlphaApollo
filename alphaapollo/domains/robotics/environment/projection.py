@@ -1045,8 +1045,10 @@ def region_overview_blocks(
                     "text": (
                         "CLOSE-UPS OF SMALL REGIONS (number = region id). An elongated one is "
                         "turned so that its long axis is vertical, by the smaller of the two "
-                        "possible turns; read a symbol or shape from here rather than from the "
-                        "full view, where a turned object is easy to misread."
+                        "possible turns. These tiles are the evidence for what each small "
+                        "thing is: read every symbol or shape here, one tile at a time. Where "
+                        "a tile and your impression from the full view disagree, the tile is "
+                        "right, because a turned object is easy to misread in the full view."
                     ),
                 },
                 {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{closeups}"}},
