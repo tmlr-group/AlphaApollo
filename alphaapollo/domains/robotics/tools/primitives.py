@@ -301,6 +301,7 @@ _PICK_REACH_M = 0.36
 # Planar distance below which the idle arm's gripper is in the working arm's way.
 _ARM_CLEARANCE_M = 0.22
 _PLACE_REACH_M = 0.56
+_PITCHED_YAW_LIMIT_RAD = math.radians(40.0)
 _EMPTY_GRIP_OPENING = 0.05
 # Objects no longer than this fit between the open jaws lengthwise. Measured on the
 # X5: pinching such an object along its long axis held, across it squeezed it out.
@@ -992,15 +993,25 @@ class PrimitiveTools:
         budget = context.effective_max_steps(int(args.get("max_steps", 260)))
         if budget is None:
             raise PrimitiveFault("pick_place could not resolve a step limit")
+
+        def planar_reach(target: Mapping[str, float]) -> float:
+            return math.hypot(target["x"] - home[0][0], target["y"] - home[0][1])
+
         top_down = rotate_quaternion(_X5_FORWARD_QUATERNION, [-math.pi / 2, 0.0, 0.0])
         pitched = rotate_quaternion(_X5_FORWARD_QUATERNION, [-math.pi / 4, 0.0, 0.0])
+        tilted_pick = pick is not None and planar_reach(pick) > _PICK_REACH_M
+        # Beyond the vertical wrist's reach the fingers come in tilted forward.
+        pick_wrist = pitched if tilted_pick else top_down
         if "long_axis_yaw_deg" in args:
             # The jaws close along world X at zero wrist yaw.
             closing = math.radians(float(args["long_axis_yaw_deg"]))
             if float(args.get("object_length_m", math.inf)) > _LENGTHWISE_GRASP_M:
                 closing += math.pi / 2  # too long to span: close across the width
             closing = (closing + math.pi / 2) % math.pi - math.pi / 2
-            top_down = rotate_quaternion(top_down, [0.0, 0.0, closing])
+            if tilted_pick:
+                # Yawing a tilted wrist swings the whole forearm sideways.
+                closing = max(-_PITCHED_YAW_LIMIT_RAD, min(_PITCHED_YAW_LIMIT_RAD, closing))
+            pick_wrist = rotate_quaternion(pick_wrist, [0.0, 0.0, closing])
         stages: list[dict[str, Any]] = []
         used = 0
         outcome = "holding" if pick is not None or place is not None else "parked"
@@ -1059,13 +1070,10 @@ class PrimitiveTools:
                 ),
             )
 
-        def planar(target: Mapping[str, float]) -> float:
-            return math.hypot(target["x"] - home[0][0], target["y"] - home[0][1])
-
         # Known reach limits cost nothing to check; a stall would cost steps.
-        if pick is not None and planar(pick) > _PICK_REACH_M:
+        if pick is not None and planar_reach(pick) > _PLACE_REACH_M:
             return finish("pick_unreachable")
-        if place is not None and planar(place) > _PLACE_REACH_M:
+        if place is not None and planar_reach(place) > _PLACE_REACH_M:
             return finish("place_unreachable")
         # The other arm may still be raised where this one has to work (for example
         # after a handover). There is no collision avoidance, so send it home first.
@@ -1099,12 +1107,12 @@ class PrimitiveTools:
             above_support = max(0.003, min(0.5 * height - 0.004, 0.03))
             grasp = top - [0.0, 0.0, max(height - above_support, 0.004)]
             hover = top + [0.0, 0.0, _PICK_HOVER_M]
-            result = servo("approach", hover, top_down, -1.0)
+            result = servo("approach", hover, pick_wrist, -1.0)
             if halted(result):
                 return finish("interrupted")
             if result["stop_reason"] == "stalled" and result["error_m"] > 0.03:
                 return finish("pick_unreachable")
-            result = servo("descend", grasp, top_down, -1.0)
+            result = servo("descend", grasp, pick_wrist, -1.0)
             if halted(result):
                 return finish("interrupted")
             if result["stop_reason"] == "stalled" and result["error_m"] > 0.025:
@@ -1113,7 +1121,7 @@ class PrimitiveTools:
                     self._servo_stage(
                         request.tool_id,
                         hover,
-                        top_down,
+                        pick_wrist,
                         grip=-1.0,
                         budget=max(0, budget - used),
                         deadline=deadline,
@@ -1124,7 +1132,11 @@ class PrimitiveTools:
             opening["after_close"] = round(float(self._proprio().gripper_opening), 3)
             if halted(result):
                 return finish("interrupted")
-            result = servo("lift", hover, top_down, 1.0)
+            if place is not None:
+                # Rise straight to the carry height so nothing is dragged over a rim.
+                hover = hover.copy()
+                hover[2] = max(hover[2], place["z"] + _CARRY_CLEARANCE_M)
+            result = servo("lift", hover, pick_wrist, 1.0)
             opening["after_lift"] = round(float(self._proprio().gripper_opening), 3)
             if halted(result):
                 return finish("interrupted")
@@ -1140,7 +1152,7 @@ class PrimitiveTools:
             release = surface + [0.0, 0.0, float(args.get("release_height_m", 0.02))]
             above = surface + [0.0, 0.0, max(_CARRY_CLEARANCE_M, release[2] - surface[2] + 0.04)]
             reach = math.hypot(surface[0] - home[0][0], surface[1] - home[0][1])
-            wrist = top_down if reach <= _TOP_DOWN_REACH_M else pitched
+            wrist = pick_wrist if tilted_pick or reach <= _TOP_DOWN_REACH_M else pitched
             result = servo("carry", above, wrist, 1.0)
             if halted(result):
                 return finish("interrupted")
