@@ -60,14 +60,16 @@ def depth_frames(env, vision):
 
 
 def tabletop_objects(
-    depth, calibration, *, min_height_m=0.006, max_height_m=0.25, min_pixels=30, max_objects=32
+    depth, calibration, *, min_height_m=0.006, max_height_m=0.12, min_pixels=30, max_objects=32
 ):
     """Segment surfaces standing on the dominant horizontal plane of one depth view.
 
     Uses only the public metric depth and calibration of the current frame: no
     simulator object state. Each connected region above the support plane is
     reported with its pixel footprint and measured world extent. Regions are
-    surfaces, not identified objects; touching or stacked things merge.
+    surfaces, not identified objects; touching or stacked things merge. Anything
+    taller than ``max_height_m`` (a raised arm, a tall stack) is left out, which
+    also keeps an object beside a gripper from merging with it.
     """
     from scipy import ndimage
 

@@ -288,8 +288,11 @@ _PRIMITIVE_CATALOG = ToolCatalog((SET_GRIPPER_SPEC, RETREAT_SPEC, MOVE_TO_SPEC, 
 # nominal pad centre sits at this offset in link6 axes.
 _X5_FORWARD_QUATERNION = (0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5))
 _X5_PAD_CENTRE_LOCAL_M = (0.1493, 0.0, -0.00085)
-_PICK_HOVER_M = 0.10
-_CARRY_CLEARANCE_M = 0.13
+_PICK_HOVER_M = 0.07
+_CARRY_CLEARANCE_M = 0.12
+# Measured on the X5: beyond this planar distance from an arm's reset pose a
+# straight-down wrist stalls, while a 45-degree forward pitch still arrives.
+_TOP_DOWN_REACH_M = 0.30
 _EMPTY_GRIP_OPENING = 0.05
 
 _POINT = object_schema(
@@ -306,13 +309,15 @@ PICK_PLACE_SPEC = ToolSpec(
         "back_project. With pick: opens the gripper, hovers above the point, descends, "
         "closes, lifts and reads the jaw opening. With place: carries the held object above "
         "the point, lowers to release_height_m above it, opens and lifts. Give both to move "
-        "one object in a single call; give only pick to end holding the object, or only "
-        "place (with arm) to put down what that arm already holds. Returns every stage with "
-        "its simulator steps and stop reason, the jaw opening after closing and after "
-        "lifting, and an outcome: placed, holding, empty_grasp (jaws closed on nothing; "
+        "one object in a single call; give only pick to end holding the object, only place "
+        "(with arm) to put down what that arm already holds, or only arm with park=true to "
+        "clear the camera view. Returns every stage with "
+        "its simulator steps and stop reason, the normalized jaw opening after closing and after "
+        "lifting, and an outcome: placed, holding, parked, empty_grasp (jaws closed on nothing; "
         "the place is skipped), pick_unreachable or place_unreachable (the arm stalled short "
-        "of the point; a held object stays held). A typical pick and place costs 60-120 "
-        "simulator steps. Each arm reaches roughly its own half of the table and the centre: "
+        "of the point; a held object stays held). A pick and place costs about 80-130 "
+        "simulator steps, more for the first call of an arm. Each arm reaches roughly its "
+        "own half of the table and the centre: "
         "for a far-side destination, place the object at a point both arms reach, then pick "
         "it with the other arm. There is no collision avoidance, the jaw reading is evidence "
         "of an object between the fingers and not proof of a stable grasp, and task success "
@@ -366,8 +371,10 @@ PICK_PLACE_SPEC = ToolSpec(
             "park": {
                 "type": "boolean",
                 "description": (
-                    "Return the arm to its reset pose afterwards so it does not hide the "
-                    "table from the fixed camera (default true; costs about 20-40 steps)."
+                    "Return the arm to its reset pose afterwards so that it does not hide the "
+                    "table from the fixed camera. Default false: the arm stays raised above "
+                    "the last point. Parking and the next approach cost about 60-90 extra "
+                    "steps, so park only when you need a clear view."
                 ),
             },
             "max_steps": {"type": "integer", "minimum": 20, "maximum": 400},
@@ -911,8 +918,9 @@ class PrimitiveTools:
     ) -> ToolResponse:
         args = request.arguments
         pick, place = args.get("pick"), args.get("place")
-        if pick is None and place is None:
-            raise ToolArgumentError("pick_place needs pick, place or both")
+        park = bool(args.get("park", False))
+        if pick is None and place is None and not (park and "arm" in args):
+            raise ToolArgumentError("pick_place needs pick, place, or arm with park=true")
         arms = observation.arms
         if set(arms) != {"left", "right"}:
             raise PrimitiveFault("pick_place requires the bimanual left/right arm episode")
@@ -966,7 +974,7 @@ class PrimitiveTools:
             top_down = rotate_quaternion(top_down, [0.0, 0.0, closing])
         stages: list[dict[str, Any]] = []
         used = 0
-        outcome = "holding"
+        outcome = "holding" if pick is not None or place is not None else "parked"
         opening: dict[str, float] = {}
 
         def run(name: str, result: dict[str, Any]) -> dict[str, Any]:
@@ -1030,7 +1038,7 @@ class PrimitiveTools:
                 run("lift", self._servo_stage(request.tool_id, hover, top_down, grip=-1.0,
                                               budget=max(0, budget - used), deadline=deadline))
                 return finish("pick_unreachable")
-            result = run("close", self._hold_stage(request.tool_id, grip=1.0, steps=12))
+            result = run("close", self._hold_stage(request.tool_id, grip=1.0, steps=10))
             opening["after_close"] = round(float(self._proprio().gripper_opening), 3)
             if halted(result):
                 return finish("interrupted")
@@ -1045,26 +1053,30 @@ class PrimitiveTools:
             surface = np.array([place["x"], place["y"], place["z"]], dtype=float)
             release = surface + [0.0, 0.0, float(args.get("release_height_m", 0.05))]
             above = surface + [0.0, 0.0, max(_CARRY_CLEARANCE_M, release[2] - surface[2] + 0.04)]
-            result = servo("carry", above, pitched, 1.0)
+            reach = math.hypot(surface[0] - home[0][0], surface[1] - home[0][1])
+            wrist = top_down if reach <= _TOP_DOWN_REACH_M else pitched
+            result = servo("carry", above, wrist, 1.0)
             if halted(result):
                 return finish("interrupted")
             if result["stop_reason"] == "stalled" and result["error_m"] > 0.04:
                 return finish("place_unreachable")
-            result = servo("lower", release, pitched, 1.0)
+            result = servo("lower", release, wrist, 1.0)
             if halted(result):
                 return finish("interrupted")
-            result = run("release", self._hold_stage(request.tool_id, grip=-1.0, steps=10))
+            result = run("release", self._hold_stage(request.tool_id, grip=-1.0, steps=8))
             opening["after_release"] = round(float(self._proprio().gripper_opening), 3)
             if halted(result):
                 return finish("interrupted")
-            result = servo("retreat", above, pitched, -1.0)
+            result = servo("retreat", above, wrist, -1.0)
             outcome = "placed"
             if halted(result):
                 return finish(outcome)
-            if args.get("park", True):
-                position, orientation = home
-                tip = np.asarray(position) + local_to_world(_X5_PAD_CENTRE_LOCAL_M, orientation)
-                servo("park", tip, orientation, -1.0)
+        if park and outcome != "holding":
+            position, orientation = home
+            tip = np.asarray(position) + local_to_world(_X5_PAD_CENTRE_LOCAL_M, orientation)
+            servo("park", tip, orientation, -1.0)
+            if pick is None and place is None:
+                outcome = "parked"
         return finish(outcome)
 
     def _distance(self, target: tuple[float, float, float]) -> float:
