@@ -80,6 +80,11 @@ def inspect_image_spec(spec: ToolSpec, grants: Collection[str]) -> ToolSpec:
         description=spec.description
         + " On the latest full view choose an operation: "
         + ", ".join(operations)
-        + ". Supply pixel for depth measurement or query for visual search. Segmentation "
-        "returns a target_ref when a mask has valid metric depth. Each costs one turn.",
+        + ". Supply pixel for depth measurement or query for visual search. "
+        + (
+            "Visual search returns a target_ref for a mask with valid metric depth. "
+            if "detect_objects" in operations
+            else "Segmentation returns a target_ref when a mask has valid metric depth. "
+        )
+        + "Each costs one turn.",
     )

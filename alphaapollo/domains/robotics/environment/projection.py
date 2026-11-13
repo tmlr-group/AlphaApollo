@@ -592,8 +592,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
             public_item = _copy_fields(item, _PERCEPTION_ITEM_FIELDS)
             ref = item.get("target_ref")
             if (
-                tool_id == "segment"
-                and public_item.get("grounding_valid")
+                public_item.get("grounding_valid")
                 and isinstance(ref, Mapping)
                 and isinstance(ref.get("pixel"), Mapping)
             ):

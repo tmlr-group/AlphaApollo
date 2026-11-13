@@ -183,8 +183,8 @@ recipe and pass the original instruction to each VLA call.
 With the calibrated grant, `inspect_image` accepts `operation: back_project`
 and a full-frame pixel on the current observation. Granting `segment` or
 `detect_objects` with a configured provider also enables that visual search
-operation through the inspector. Only a valid metric mask yields a segmentation
-target reference. `back_project(offset_m=[x,y,z])` computes a shifted world
+operation through the inspector. Both can return a target reference on a
+measured mask surface. A bounding box alone supplies image coordinates. `back_project(offset_m=[x,y,z])` computes a shifted world
 point, in metres, without moving either arm.
 
 ## Sources and recipes
