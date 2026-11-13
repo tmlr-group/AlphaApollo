@@ -818,6 +818,19 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 tool_id=request.tool_id,
                 call_id=request.call_id,
             )
+        if (
+            allowed_tool_ids is not None
+            and request.tool_id == "move_to"
+            and "target_ref" in request.arguments
+            and "back_project" not in allowed_tool_ids
+        ):
+            return ToolError(
+                stage="policy",
+                code="tool_not_allowed",
+                message="move_to with target_ref requires the back_project grant",
+                tool_id=request.tool_id,
+                call_id=request.call_id,
+            )
         catalog = self._finish_catalog if request.tool_id == self._finish_tool_id else self._catalog
         resolved = catalog.resolve(request)
         return resolved if isinstance(resolved, ToolError) else None

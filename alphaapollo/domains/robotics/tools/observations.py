@@ -11,11 +11,13 @@ INSPECT_IMAGE_SPEC = ToolSpec(
         "[left, top, right, bottom] in normalized 0..1 coordinates of that observation, "
         "not pixels or coordinates from another frame. Omit bbox for the whole view. "
         "Crops are resized to a 512-pixel long edge; this adds no real detail. Costs a turn, "
-        "zero simulator steps. Use review_history to discover retained observation IDs."
+        "zero simulator steps. Supply compare_to to see an earlier observation with the "
+        "same crop first."
     ),
     parameters=object_schema(
         {
             "observation_id": {"type": "integer", "minimum": 0},
+            "compare_to": {"type": "integer", "minimum": 0},
             "camera": {"type": "string"},
             "bbox": {
                 "type": "array",

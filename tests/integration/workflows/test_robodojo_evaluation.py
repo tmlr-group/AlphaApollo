@@ -669,6 +669,23 @@ def test_agent_recipe_publishes_dual_arm_tools_and_rejects_single_arm_review(pre
         validate_composition_config(parse_run_config(raw))
 
 
+@pytest.mark.parametrize("depth", [False, True])
+def test_progress_recipe_grants_match_observation_condition(prepared, monkeypatch, depth):
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
+    name = "robodojo_progress_depth" if depth else "robodojo_progress"
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs") / f"{name}.yaml")
+    validate_composition_config(parse_run_config(raw))
+    tools = raw["runtimes"]["robot_agent"]["options"]["tools"]
+    assert set(tools) == {"inspect_image", "move_to", "control_arm", "set_gripper", "vla_act"} | (
+        {"back_project"} if depth else set()
+    )
+    if depth:
+        raw["environment"]["options"]["backend"]["options"]["enable_depth"] = False
+        with pytest.raises(ConfigError, match="enable_depth"):
+            validate_composition_config(parse_run_config(raw))
+
+
 def test_next_episode_can_reuse_a_retired_worker_port(prepared, peers):
     with socket.socket() as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

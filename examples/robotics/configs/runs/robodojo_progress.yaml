@@ -1,0 +1,21 @@
+# Agent/tool diagnostic for the same native RoboDojo scenes as the Fast Subset.
+defaults:
+  - robodojo_pi05_agentic
+  - _self_
+
+runtimes:
+  robot_agent:
+    options:
+      tools: [inspect_image, move_to, set_gripper, control_arm, vla_act]
+driver:
+  options:
+    max_vla_actions: 50
+    system_prompt: |-
+      Complete the original task, one tool call at a time. Choose a tool for the next observable change. Compare the object, goal and fingers in the images before and after each action. End-effector displacement alone can be motion away from the goal. A capped call that is advancing the task can continue. After two comparable calls without task progress, inspect the obstruction or change the action. Recover sooner on a slip, collision risk or execution error.
+
+      The three RGB views and measured arm poses share the current observation. RGB pixels alone do not give metric XYZ. Use a measured relative correction or a grounded target with clearance. For a grasp you commanded, test-lift and check that the object follows before carrying it. Let a grasp already underway finish before intervening. Preserve the intended grip while moving. A jaw reading alone cannot establish retention.
+
+      When calling vla_act, pass the original instruction verbatim. Tool calls share the episode budget. Stop on environment termination; the native environment scores the task.
+
+execution:
+  run_id: robodojo-progress-rgb

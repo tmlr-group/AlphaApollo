@@ -447,6 +447,8 @@ _PRIMITIVE_RESULT_FIELDS = frozenset(
         "gripper",
         "target",
         "final_eef_pos",
+        "initial_eef_pos",
+        "eef_delta_m",
         "final_yaw_rad",
     }
 )
@@ -473,7 +475,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
         if output.get("review_protocol") == "gpt6_vla_review_v1":
             return _project_review_result(output)
         if tool_id in {"control_arm", "control_body"}:
-            return _copy_fields(
+            result = _copy_fields(
                 output,
                 {
                     "simulator_steps_executed",
@@ -482,6 +484,14 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                     "command_completed",
                 },
             )
+            if tool_id == "control_arm" and isinstance(output.get("pose_errors"), Mapping):
+                result.update(_copy_fields(output, {"reached"}))
+                result["pose_errors"] = {
+                    name: _copy_fields(errors, {"position_error_m", "orientation_error_rad"})
+                    for name, errors in output["pose_errors"].items()
+                    if isinstance(errors, Mapping)
+                }
+            return result
         result = _copy_fields(
             output,
             {
@@ -514,15 +524,23 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
         return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
     if tool_id in _PERCEPTION_TOOL_IDS:
         items = output.get("items")
-        public_items = (
-            [
-                _copy_fields(item, _PERCEPTION_ITEM_FIELDS)
-                for item in items
-                if isinstance(item, Mapping)
-            ]
-            if isinstance(items, list)
-            else []
-        )
+        public_items = []
+        for item in items if isinstance(items, list) else ():
+            if not isinstance(item, Mapping):
+                continue
+            public_item = _copy_fields(item, _PERCEPTION_ITEM_FIELDS)
+            ref = item.get("target_ref")
+            if (
+                tool_id == "segment"
+                and public_item.get("grounding_valid")
+                and isinstance(ref, Mapping)
+                and isinstance(ref.get("pixel"), Mapping)
+            ):
+                public_item["target_ref"] = {
+                    **_copy_fields(ref, {"camera", "episode_steps_used"}),
+                    "pixel": _copy_fields(ref["pixel"], {"x", "y"}),
+                }
+            public_items.append(public_item)
         result = {
             "operation": tool_id,
             "query": deepcopy(output.get("query")),
@@ -561,7 +579,21 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
         cameras = output.get("cameras")
         return {"cameras": _agent_camera_views(cameras) if isinstance(cameras, Mapping) else []}
     if tool_id == "back_project":
-        return _copy_fields(output, _BACK_PROJECT_FIELDS)
+        result = _copy_fields(output, _BACK_PROJECT_FIELDS)
+        if isinstance(output.get("surface_pair"), Mapping):
+            result["surface_pair"] = _copy_fields(
+                output["surface_pair"],
+                {
+                    "second_pixel",
+                    "second_world_xyz",
+                    "midpoint_world_xyz",
+                    "span_m",
+                    "unit_direction_world",
+                },
+            )
+        if "target_ref" in output:
+            result["target_ref"] = _copy_fields(result, {"camera", "pixel", "episode_steps_used"})
+        return result
     return {}
 
 

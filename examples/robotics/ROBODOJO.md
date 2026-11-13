@@ -74,7 +74,11 @@ openings to [0,1] before execution; 0 is closed. `control_arm` requires explicit
 `targets.left` and `targets.right`, each with absolute `position`,
 `quaternion_xyzw` and boolean `gripper_closed`. Its bounded robot-only DLS IK
 does not advance simulation; resulting joint commands use the same benchmark
-step path as VLA. Existing 1–10-step tool bounds and pose limits remain.
+step path as VLA. The default `duration` mode accepts nearby poses for 1–10 steps.
+With `mode=until_reached`, `steps` caps feedback control at 1–200 native steps.
+The receipt gives the position and orientation error of each arm. Both arms
+must be within 1 cm and 0.05 radians for arrival. A stall, a step cap or
+episode termination ends the call earlier.
 
 An explicit Agent grant may also include `move_to`, `retreat`, `rotate_wrist`
 and `set_gripper`. Each requires `arm: left` or `arm: right`; coordinates and
@@ -102,6 +106,46 @@ Three upright RGB views and measured dual-arm state form public observations.
 `left_wrist_camera`, `right_wrist_camera`. The native instruction is read from
 the reset observation. No object coordinates, reward internals or layouts are
 model inputs.
+
+## Agent tool experiments
+
+The [RGB recipe](configs/runs/robodojo_progress.yaml) grants five tools.
+Use `inspect_image` with `compare_to` to inspect the same camera and crop at
+two retained observation IDs. Both images cost one planner turn and zero
+native steps. `move_to` accepts absolute coordinates, `relative` offsets in
+the pose-frame axes or `gripper_relative` offsets in the starting link axes.
+`quaternion_xyzw` sets an absolute orientation. `tool_point_local_m` places
+a point on the tool at the goal. Without those fields the arm holds its
+orientation and targets the measured link origin. The reported `target` and
+pose error refer to that link origin.
+
+The [RGB-D recipe](configs/runs/robodojo_progress_depth.yaml) adds
+`back_project`. It uses optical-axis depth from the same native render
+product as RGB. A point query takes full, upright image pixels, including
+when the planner just inspected a crop. A second pixel on the same camera
+optionally returns a measured span, midpoint and direction. A valid mask
+from a separately configured perception provider can also return a
+`target_ref` at a measured mask pixel near its median 3-D surface point.
+A depth-enabled `move_to` re-measures the referenced pixel, adds its
+XYZ offset in metres, and rejects a reference after the episode advances.
+Native depth capture requires the single environment's origin to coincide
+with world origin. Record RGB and RGB-D results separately.
+
+For example, after measuring a visible point, pass the returned reference
+and a clearance offset to approach with the right arm. Copy the current
+camera, pixel and step from the measurement. These example grip commands
+open both hands. Choose the grip state and clearance for the actual scene.
+
+```json
+{"arm":"right","target_ref":{"camera":"fixed_camera","pixel":{"x":436,"y":349},"episode_steps_used":0},"x":0,"y":0,"z":0.12,"hold_gripper_closed":false,"other_grippers_closed":{"left":false}}
+```
+
+For a fingertip approach, the pinned X5 measures the pose of link6. Its
+nominal pad centre is about `[0.1493, 0, -0.00085]` metres in link6 axes.
+Supply this as `tool_point_local_m` and select a suitable orientation.
+A measured surface and nominal finger geometry alone cannot verify that the
+jaws enclosed an object. Inspect the object during a short test lift.
+[Reference X5 grasp site](https://github.com/Open-RUA/uni-robot-agent/blob/d5e8085cebc05e59aaf9e237e24c7a59b1a59708/uni_robot_agent/integrations/robodojo/environment/x5_grasp_site.urdf).
 
 ## Sources and recipes
 

@@ -409,3 +409,32 @@ def test_external_panel_worker_preserves_native_rpc_compatibility(tmp_path):
         assert any(op == "reset" for op, _ in rpc.calls)
     finally:
         backend.close()
+
+
+def test_managed_depth_reaches_same_native_observation(setup, monkeypatch):
+    from alphaapollo.domains.robotics.runtime.backends.robodojo.session import (
+        ManagedRoboDojoBackend,
+    )
+
+    managed = object.__new__(ManagedRoboDojoBackend)
+    managed.worker = {"enable_depth": True}
+    managed._backend = setup.backend
+
+    def sample(op, **args):
+        assert op == "depth_sample" and args == dict(camera="fixed_camera", pixel_x=1, pixel_y=0)
+        return dict(
+            step_id=setup.rpc.tick,
+            depth_m=0.5,
+            width=3,
+            height=2,
+            intrinsics=np.eye(3).tolist(),
+            extrinsics=np.eye(4).tolist(),
+        )
+
+    monkeypatch.setattr(setup.backend, "_active_request", sample)
+    point = managed.back_project(camera="fixed_camera", pixel_x=1, pixel_y=0)
+    assert point.world_xyz == pytest.approx([0.5, 0, 0.5])
+    assert point.observation_timestamp == setup.backend.observe().timestamp
+    managed.worker["enable_depth"] = False
+    with pytest.raises(RuntimeError, match="disabled"):
+        managed.back_project(camera="fixed_camera", pixel_x=1, pixel_y=0)
