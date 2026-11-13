@@ -188,3 +188,34 @@ def test_candidate_jaw_tracks_measured_edges_on_an_inclined_board(rig):
         jaw = rotation.apply([0, 1, 0])
         assert jaw[2] / jaw[0] == pytest.approx(0.5)
         assert rotation.apply([1, 0, 0])[2] < -0.7
+
+
+@pytest.mark.parametrize(
+    "target, edges, check",
+    [
+        (20, (19, 21), "opposing_edges_must_span_4_to_76_mm"),
+        (55, (10, 30), "target_far_from_edge_midpoint"),
+    ],
+)
+def test_rejected_edges_explain_the_failed_measurement_to_the_planner(rig, target, edges, check):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+
+    request = ToolRequest(
+        call_id="geometry",
+        tool_id="grasp_plan",
+        arguments={
+            "arm": "right",
+            "target_ref": {
+                "camera": "fixed_camera",
+                "episode_steps_used": 0,
+                "pixel": {"x": target, "y": 10},
+            },
+            "edge_pixels": [{"x": x, "y": 10} for x in edges],
+        },
+    )
+    reply = rig.execute(request, ExecutionContext(session_id="fixture"))
+    result = agent_tool_response_payload(reply, request=request)["result"]
+    assert result["stop_reason"] == "edge_geometry_outside_x5_grasp_range"
+    assert result["edge_check"] == check and result["candidates"] == []
+    assert result["target_to_edge_midpoint_m"] == pytest.approx(abs(target - sum(edges) / 2) / 1000)
+    assert rig.episode.step == 0

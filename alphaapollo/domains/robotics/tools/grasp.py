@@ -42,6 +42,7 @@ GRASP_PLAN = ToolSpec(
         "Plan two X5 pad-centre approaches to a visible surface from the fixed RGB-D view. "
         "Pass a current target_ref and arm. Optionally mark two opposing object edges across "
         "the intended jaws. Returns metric poses and widths for geometric candidates. "
+        "If geometry is rejected, inspect edge_check before remeasuring. "
         "Check reachability and clearance before execution. "
         "Without edges the nominal opening is a clearance allowance. One turn, no motion."
     ),
@@ -141,15 +142,22 @@ class GraspTools:
             left, right = (np.asarray(p.world_xyz) for p in samples[1:])
             delta = right - left
             span = float(np.linalg.norm(delta))
-            if (
-                not 0.004 <= span <= 0.076
-                or abs(delta[2]) > math.sin(math.radians(45)) * span
-                or np.linalg.norm((left + right) / 2 - xyz) > 0.5 * span
-            ):
+            midpoint_distance = float(np.linalg.norm((left + right) / 2 - xyz))
+            if not 0.004 <= span <= 0.076:
+                edge_check = "opposing_edges_must_span_4_to_76_mm"
+            elif abs(delta[2]) > math.sin(math.radians(45)) * span:
+                edge_check = "edge_inclination_exceeds_45_deg"
+            elif midpoint_distance > 0.5 * span:
+                edge_check = "target_far_from_edge_midpoint"
+            else:
+                edge_check = None
+            if edge_check:
                 return {
                     "candidates": [],
                     "stop_reason": "edge_geometry_outside_x5_grasp_range",
+                    "edge_check": edge_check,
                     "measured_span_m": span,
+                    "target_to_edge_midpoint_m": midpoint_distance,
                 }
             jaw = delta / span
         # Choose the sign closest to the initial forward X5 approach (+scene Y).

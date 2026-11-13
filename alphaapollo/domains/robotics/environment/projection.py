@@ -530,7 +530,16 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
         return result
     if tool_id == "grasp_plan":
         result = _copy_fields(
-            output, {"arm", "frame", "pose_point", "measured_span_m", "stop_reason"}
+            output,
+            {
+                "arm",
+                "frame",
+                "pose_point",
+                "measured_span_m",
+                "stop_reason",
+                "edge_check",
+                "target_to_edge_midpoint_m",
+            },
         )
         result["candidates"] = [
             _copy_fields(
