@@ -43,7 +43,7 @@ from alphacore.environments.robotics.schemas import (
     to_public_robot_observation,
 )
 
-from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction
+from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction, _EpisodeDeadline
 from alphaapollo.domains.robotics.runtime.evidence import (
     ExecutionJournal,
     execution_scope,
@@ -524,10 +524,6 @@ def _public_driver_request(
         call_index=call_index,
         episode_execution_id=episode_execution_id,
     )
-
-
-class _EpisodeDeadline(BaseException):
-    """Bypass provider retry/error conversion; only the controller scores this budget."""
 
 
 def run_robot_episode(

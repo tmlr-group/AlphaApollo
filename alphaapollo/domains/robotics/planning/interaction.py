@@ -60,6 +60,12 @@ _MISSING = object()
 _HORIZON_REASON = "policy_horizon_exhausted"
 
 
+class _EpisodeDeadline(BaseException):
+    """Only the controller scores wall time. An agent may attach its partial evidence."""
+
+    evidence: dict[str, object] | None = None
+
+
 def _non_negative_int(value: object, *, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{name} must be a non-negative integer")

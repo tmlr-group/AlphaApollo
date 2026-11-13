@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from alphacore.generation.vla.base import PublicVLAAdapter
 
 from alphaapollo.domains.robotics.environment import RobotEnvironment
-from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction
+from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction, _EpisodeDeadline
 from alphaapollo.domains.robotics.tools.observations import inspect_image_spec
 from alphaapollo.domains.robotics.tools.perception import (
     PerceptionCapabilities,
@@ -312,6 +312,11 @@ class AgentEpisodeSession:
         try:
             episode.prepare()
             yield episode
+        except _EpisodeDeadline as exc:
+            # Preserve acknowledged calls before closing the environment. An interrupted
+            # generation has no completed model response or reliable token usage.
+            exc.evidence = episode.completed_evidence()
+            raise
         except Exception as exc:
             failure = episode.failure(exc)
             if failure is exc:
