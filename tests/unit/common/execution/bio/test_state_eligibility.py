@@ -350,6 +350,28 @@ def test_full_report_is_exact_deterministic_eight_by_twelve_matrix(tmp_path: Pat
     assert load_state_eligibility_report(first_path).digest == report.digest
 
 
+def test_report_write_cleans_temporary_file_when_fsync_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = build_state_eligibility_report(_models(), _tasks())
+    destination = tmp_path / "report.json"
+    destination.write_text("previous report", encoding="utf-8")
+
+    def fail_fsync(_descriptor: int) -> None:
+        raise OSError("report sync failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(eligibility_module.os, "fsync", fail_fsync)
+        with pytest.raises(OSError, match="report sync failed"):
+            write_state_eligibility_report(report, destination)
+
+    assert destination.read_text(encoding="utf-8") == "previous report"
+    assert list(tmp_path.iterdir()) == [destination]
+
+    write_state_eligibility_report(report, destination)
+    assert load_state_eligibility_report(destination) == report
+
+
 def test_partial_or_tampered_matrix_cannot_validate_as_formal() -> None:
     with pytest.raises(ValueError, match="twelve unique"):
         build_state_eligibility_report(_models(), _tasks()[:-1])

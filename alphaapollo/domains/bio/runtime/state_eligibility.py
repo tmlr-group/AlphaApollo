@@ -694,10 +694,10 @@ def write_state_eligibility_report(report: StateEligibilityReport, path: str | P
             suffix=".tmp",
             delete=False,
         ) as handle:
+            temporary_path = Path(handle.name)
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-            temporary_path = Path(handle.name)
         os.replace(temporary_path, destination)
     finally:
         if temporary_path is not None and temporary_path.exists():
