@@ -904,8 +904,10 @@ class PrimitiveTools:
             if _expired(deadline):
                 stop_reason = "timeout"
                 break
-            normalized = max(position_error / tolerance_m, orientation_error / tolerance_rad)
-            if normalized < 0.95 * best_error - 0.25:
+            # Position and orientation are summed so that a wrist that is still turning
+            # counts as progress while the position has not started to move yet.
+            normalized = position_error / tolerance_m + orientation_error / tolerance_rad
+            if normalized < best_error - max(0.25, 0.02 * best_error):
                 best_error, last_progress = normalized, used
             elif used - last_progress >= 12:
                 stop_reason = "stalled"
