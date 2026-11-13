@@ -3,8 +3,21 @@ kind: evaluation_specification
 status: draft
 benchmark: PerturbHD
 
+portability:
+  path_base: directory_containing_each_file
+  reference_manifest: references/manifest.yaml
+  artifact_layout: artifacts/README.md
+  model_endpoints: operator_supplied_no_host_or_port_default
+  model_access: compatible_API_with_exact_checkpoint_tokenizer_and_chat_template
+  node_executable: resolve_from_PATH
+  gpu_selection: operator_owned_no_fixed_GPU_index
+  scheduling: operator_owned_no_fixed_host_scheduler_or_GPU_count
+  results: runs
+  scientific_settings: identical_across_hardware
+
 data:
-  development_bundle: /data/xuan/perturbhd-dev10-20261112
+  development_bundle: artifacts/perturbhd-dev10-20261112
+  manifest: references/dev10/dataset.yaml
   primary_cell: K562
   datasets:
     K562: replogle_k562_essential_full
@@ -24,7 +37,7 @@ sets:
     id: perturbhd_dev10_20261112
     cells: [K562, RPE1, HepG2, Jurkat]
     official_splits: [1]
-    hallmark_manifest: /data/xuan/perturbhd-dev10-20261112/hallmarks.json
+    hallmark_manifest: references/dev10/hallmarks.json
     hallmark_manifest_sha256: 38d9b82780116d349befa552866a7949c3a84909a63074872bfe625ff747feee
     hallmarks:
       - HALLMARK_PEROXISOME
@@ -38,7 +51,7 @@ sets:
       - HALLMARK_NOTCH_SIGNALING
       - HALLMARK_PANCREAS_BETA_CELLS
     selection:
-      source: /data/xuan/perturbhd-dev10-20261112/selection.json
+      source: references/dev10/selection.json
       source_sha256: f423cd7c9dd5caae51d421660e60b24315aa0a7ef6b39cf954d8874c7f49e0b6
       fit_data: K562_615_genes_in_common_TRAIN_across_official_splits
       rule: average_linkage_of_1_minus_Pearson_TRAIN_effect_profiles_then_cluster_medoids
@@ -63,10 +76,10 @@ shared:
   profile: qwen_weighted_robotics_runtime
   workflow: train_calibrated_tool_routed_fusion
   config:
-    path: /data/xuan/tmp/k562-dev10-qwen-weighted-six-arm-20261112/source/campaign.yaml
-    sha256: bf5bd668a426c6dd5d406261c837fbc8f89f33ef326a4e5fcc44a1db4859b153
-    comparison_path: /data/xuan/tmp/k562-dev10-qwen-weighted-six-arm-20261112/config/dev10-six-arm.yaml
-    comparison_sha256: 31cdaf52aef4b002130c7e18d9f2350341ff1feddc167c46422f633ae6066f1f
+    path: references/weighted-workflow.yaml
+    sha256: 5305ca372cba4d57eea45d64faede5f8010aea5622127486770661d31b5e54f8
+    comparison_path: references/six-methods.yaml
+    comparison_sha256: e4b01e2d3e3077f73d21718e8d1f241fd4fe49512f7826fd8acdbd927f32c746
     inheritance: specification_reference_only
     runtime_settings_source: https://github.com/tmlr-group/AlphaApollo/blob/e51c19e0d186c3431ebb91528d3e442855de4df1/docs/domains/robotics/eval_setting.md
     precedence: shared_model_runtime_settings_override_the_frozen_workflow_source
@@ -80,6 +93,7 @@ shared:
     subsample: false
     truncate: false
     prompt_template: same_version_and_sha256_per_method
+    prompt_manifest: references/prompts/manifest.yaml
     context_compression: preserve_all_ICL_examples_with_the_same_history_compaction_policy_for_both_sets
     matching_task_requirement: identical_example_ids_values_order_and_payload_sha256
     held_out_labels_visible: false
@@ -185,7 +199,6 @@ state_preflight:
     final_fit: freeze_selected_mapper_before_independent_precheck_reuse_exact_weights_in_TEST
     state_weights: frozen
   decision:
-    contract: https://github.com/tmlr-group/AlphaDiana/issues/147
     required: matching_saved_Ready
     bind: [task, checkpoint, mapper, fit_tune_validation_ids, feature_axis, controls, prediction_sampling, prediction_artifacts, rule]
     independent_check: reconstruct_mapper_scores_within_the_task_declared_tolerance
@@ -344,6 +357,12 @@ consistency:
   failures: retain_status_cost_and_missing_score_without_zero_imputation
 
 readiness:
+  directly_runnable: false
+  runner_entrypoint: null
+  missing_deliverables:
+    - published_six_method_runner_consuming_this_specification
+    - downloadable_frozen_source_and_calibration_asset_manifest
+    - qualified_aligned_runtime_compaction_retry_and_budget_implementation
   development_K562: bundle_preflight_verified
   development_RPE1_HepG2_Jurkat: exact_database_queries_pending
   six_arm_runner_scope: K562_split1_Dev10_only

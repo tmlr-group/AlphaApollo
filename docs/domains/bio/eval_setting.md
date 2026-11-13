@@ -8,7 +8,7 @@ One **episode** ranks every candidate for one `(cell, official split, Hallmark, 
 
 | Setting | Development Set | Test Set |
 |---|---|---|
-| Data | `/data/xuan/perturbhd-dev10-20261112` only | Full official PerturbHD |
+| Data | [Dev10](references/dev10/dataset.yaml) only | Full official PerturbHD |
 | Cells | K562, RPE1, HepG2, Jurkat; start with K562 | Same four cells |
 | Official splits | **1** | **1, 2, 3** |
 | Hallmarks per cell–split | Same fixed **10** for every cell | All **50** |
@@ -18,7 +18,7 @@ One **episode** ranks every candidate for one `(cell, official split, Hallmark, 
 | Qwen episodes per method | **10 per cell; 40 total** | **150 per cell; 600 total** |
 | Qwen episodes across six methods | **60 per cell; 240 total** | **900 per cell; 3,600 total** |
 
-Dev10 selects cluster medoids from TRAIN effect profiles on 615 genes shared by K562 TRAIN across splits. Read `/data/xuan/perturbhd-dev10-20261112/hallmarks.json` for the fixed panel and `/data/xuan/perturbhd-dev10-20261112/selection.json` for its selection rule.
+Dev10 selects cluster medoids from TRAIN effect profiles on 615 genes shared by K562 TRAIN across splits. Use the published [Hallmark panel](references/dev10/hallmarks.json) and [selection record](references/dev10/selection.json).
 
 | Official split 1 | Candidates | TRAIN examples per Hallmark | STATE-supported |
 |---|---:|---:|---:|
@@ -230,15 +230,22 @@ Keep STATE weights frozen. Fit its mapper from signed predicted-expression delta
 | **Mapper quality** | Held-out Spearman, MSE and fit-TRAIN-mean baseline error; coverage and independent score reconstruction. Apply the task-bound rule frozen before opening held-out targets |
 | **Admission** | A saved **Ready** decision bound to the task, checkpoint, mapper, partitions, feature/control axes, prediction sampling and artifacts |
 
-Freeze the selected mapper before the independent precheck and use those exact weights in TEST. Follow the [saved-decision contract](https://github.com/tmlr-group/AlphaDiana/issues/147): missing, non-Ready or mismatched evidence blocks STATE-enabled execution. Mapper or preprocessing changes require a new decision; Preflight and grading verify the saved decision without refitting or recomputing its held-out metric.
+Freeze the selected mapper before the independent precheck and use those exact weights in TEST. Missing, non-Ready or mismatched evidence blocks STATE-enabled execution. Mapper or preprocessing changes require a new decision; Preflight and grading verify the saved decision without refitting or recomputing its held-out metric.
 
 ## Execution coverage
 
 Verified coverage is **K562 split 1 / Dev10 / 60 Qwen episodes**. Other contexts still need exact database-query coverage. Before full test, qualify all **12 units × 50 Hallmarks**, baseline/reference artifacts and the **3,600-Qwen-episode** dispatcher. Qualify the aligned runtime and its compaction/retry accounting before execution; historical runs used the earlier limits. Pi also requires the corrected tokenizer and response-admission path.
 
+## Portable deployment
+
+Resolve every relative path from the file containing it, regardless of the working directory. Keep the [reference files](references/README.md) beside this specification; stage external inputs under [artifacts](artifacts/README.md). Pin file identities with the [SHA-256 manifest](references/manifest.yaml).
+
+Supply model endpoints and credentials through the deployment environment. Resolve Node.js from `PATH`; install Pi **0.85.1** in the declared package location. Select GPUs and scheduling locally. A800, A100 and other hosts use the same scientific settings; each endpoint must support the pinned model, **262,144-token** context and exact tokenizer accounting. Record hardware and numerical precision with results.
+
+**Execution status: draft specification.** Direct execution still requires a published six-method runner, downloadable frozen source/calibration assets and qualification of the aligned runtime. The reference recipes record K562 Dev10 calibration and prompts; they retain historical limits. New execution must consume the shared settings above. Resolving paths and verifying hashes do not qualify a run.
+
 ## Source records
 
-- To reproduce the data, use the `/data/xuan/perturbhd-dev10-20261112/README.md`.
-- To inspect calibration and generation settings, read the `/data/xuan/tmp/k562-dev10-qwen-weighted-six-arm-20261112/source/campaign.yaml` and `/data/xuan/tmp/k562-dev10-qwen-weighted-six-arm-20261112/config/dev10-six-arm.yaml`.
-- To check scoring or Pi admission, read the `/data/xuan/perturbhd-dev10-20261112/reports/workflow-performance-20261112/protocol.json` and `/data/xuan/tmp/k562-dev10-qwen-weighted-pi-rerun-20261113/reports/tokenizer-replay.json`.
-- For development decisions, see the internal chat `研究｜Bio 开发子集与效应保真｜1112`.
+- Data and selection: [Dev10 manifest](references/dev10/dataset.yaml), [Hallmark panel](references/dev10/hallmarks.json), [selection record](references/dev10/selection.json).
+- Calibration and methods: [weighted workflow](references/weighted-workflow.yaml), [six-method recipe](references/six-methods.yaml), [prompt manifest](references/prompts/manifest.yaml).
+- Scoring and token accounting: [metric protocol](references/evidence/metric-protocol.json), [tokenizer replay](references/evidence/tokenizer-replay.json).
