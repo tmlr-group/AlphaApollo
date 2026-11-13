@@ -1,5 +1,8 @@
 """Schemas for tools owned by RobotEnvironment's public observation history."""
 
+from collections.abc import Collection
+from dataclasses import replace
+
 from alphaapollo.domains.robotics.tools._shared import object_schema
 from alphaapollo.tool_execution.tools.base import ToolSpec
 
@@ -58,10 +61,8 @@ REVIEW_HISTORY_SPEC = ToolSpec(
 OBSERVATION_TOOL_SPECS = (INSPECT_IMAGE_SPEC, REVIEW_HISTORY_SPEC)
 
 
-def inspect_image_spec(spec, grants):
+def inspect_image_spec(spec: ToolSpec, grants: Collection[str]) -> ToolSpec:
     """Offer live perception operations only when their underlying tools are granted."""
-    from dataclasses import replace
-
     from alphaapollo.domains.robotics.tools.inspection import BACK_PROJECT_SPEC
 
     operations = sorted(set(grants) & {"segment", "detect_objects", "back_project"})

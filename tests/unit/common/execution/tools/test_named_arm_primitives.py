@@ -106,6 +106,8 @@ def test_named_primitive_closes_on_selected_pose_and_holds_other_arm(dual, tool_
     before = episode.status().episode_steps_used
     response, result = invoke(tools, tool_id, arm=arm, **arguments)
     assert response.exit_code == 0 and result["reached"]
+    assert result["arm"] == arm
+    assert result["gripper_opening_normalized"] == episode.observe().arms[arm].gripper_opening
     assert result["simulator_steps_executed"] == episode.status().episode_steps_used - before
     assert episode.gripper_commands() == {"left": True, "right": False}
     for op, params in rpc.calls:
@@ -214,3 +216,58 @@ def test_specialized_schema_rejects_missing_arm_and_keeps_single_arm_schema():
     request = ToolRequest(call_id="test", tool_id="move_to", arguments={"x": 0, "y": 0, "z": 0})
     error = catalog.resolve(request)
     assert isinstance(error, ToolError) and "arm" in error.message
+
+
+def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(tmp_path):
+    calibration = dict(
+        width=3,
+        height=2,
+        intrinsics=[[10, 0, 1], [0, 10, 1], [0, 0, 1]],
+        extrinsics=np.eye(4).tolist(),
+    )
+
+    class DepthServo(ServoRPC):
+        def request(self, op, **kwargs):
+            if op == "depth_sample":
+                return {**calibration, "step_id": self.tick, "depth_m": 0.2}
+            reply = super().request(op, **kwargs)
+            if op == "teacher_observation":
+                reply["camera_calibration"] = {"fixed_camera": calibration}
+            return reply
+
+    rpc = DepthServo()
+    episode = BackendRobotEpisode(
+        backend=RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path)),
+        task=task(),
+        reset_context=EpisodeResetContext("apollo", 3, 7),
+    )
+    episode.reset()
+    tools = RoboticsToolExecutor(
+        build_robotics_tool_executors(
+            episode=episode,
+            tool_ids=("view_camera_meta", "back_project", "grasp_plan", "execute_grasp"),
+        ),
+        enforce_action_capabilities=True,
+    )
+    try:
+        response, meta = invoke(tools, "view_camera_meta", camera="fixed_camera")
+        assert response.exit_code == 0 and meta["cameras"]["fixed_camera"] == calibration
+        response, point = invoke(
+            tools, "back_project", camera="fixed_camera", pixel={"x": 1, "y": 1}
+        )
+        assert response.exit_code == 0
+        response, plan = invoke(tools, "grasp_plan", arm="right", target_ref=point["target_ref"])
+        assert response.exit_code == 0 and rpc.tick == 0
+        response, done = invoke(
+            tools,
+            "execute_grasp",
+            candidate_id=plan["candidates"][0]["candidate_id"],
+            other_gripper_closed=False,
+        )
+        assert response.exit_code == 0
+        assert done["stop_reason"] == "retention_unverified"
+        assert done["simulator_steps_executed"] == rpc.tick
+        assert len(done["stages"]) == 5
+    finally:
+        tools.close()
+        episode.close()

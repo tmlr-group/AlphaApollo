@@ -863,14 +863,16 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             )
         if (
             allowed_tool_ids is not None
-            and request.tool_id == "move_to"
-            and "target_ref" in request.arguments
+            and (
+                request.tool_id == "grasp_plan"
+                or (request.tool_id == "move_to" and "target_ref" in request.arguments)
+            )
             and "back_project" not in allowed_tool_ids
         ):
             return ToolError(
                 stage="policy",
                 code="tool_not_allowed",
-                message="move_to with target_ref requires the back_project grant",
+                message=f"{request.tool_id} with target_ref requires the back_project grant",
                 tool_id=request.tool_id,
                 call_id=request.call_id,
             )

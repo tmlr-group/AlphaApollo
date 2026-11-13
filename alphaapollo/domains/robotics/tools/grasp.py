@@ -141,7 +141,7 @@ class GraspTools:
             span = float(np.linalg.norm(delta))
             if (
                 not 0.004 <= span <= 0.076
-                or abs(delta[2]) > 0.4 * span
+                or abs(delta[2]) > math.sin(math.radians(45)) * span
                 or np.linalg.norm((left + right) / 2 - xyz) > 0.5 * span
             ):
                 return {
@@ -149,20 +149,22 @@ class GraspTools:
                     "stop_reason": "edge_geometry_outside_x5_grasp_range",
                     "measured_span_m": span,
                 }
-            jaw = delta.copy()
-            jaw[2] = 0.0
-            jaw /= np.linalg.norm(jaw)
+            jaw = delta / span
         # Choose the sign closest to the initial forward X5 approach (+scene Y).
         forward = np.cross([0.0, 0.0, 1.0], jaw)
+        forward /= np.linalg.norm(forward)
         if forward[1] < 0:
             forward = -forward
             jaw = -jaw
+        # Project downward into the plane normal to the measured jaw direction.
+        # On an inclined board both pads must follow the tilt.
+        downward = np.cross(forward, jaw)
         xyz[2] -= args.get("inset_m", 0.0)
         candidates = []
         token = uuid4().hex[:16]
         for i, angle in enumerate((55, 80)):
             theta = math.radians(angle)
-            approach = forward * math.cos(theta) + np.array([0.0, 0.0, -math.sin(theta)])
+            approach = forward * math.cos(theta) + downward * math.sin(theta)
             lateral = -jaw
             q = x5_orientation(approach, lateral)
             candidates.append(

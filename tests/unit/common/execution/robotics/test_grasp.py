@@ -158,3 +158,24 @@ def test_x5_directions_identify_pose_and_reject_parallel_jaws():
     assert x5_orientation([1, 0, 0], [0, 1, 0]) == pytest.approx([0, 0, 0, 1])
     with pytest.raises(ValueError, match="perpendicular"):
         x5_orientation([1, 0, 0], [1, 0.01, 0])
+
+
+def test_candidate_jaw_tracks_measured_edges_on_an_inclined_board(rig):
+    from scipy.spatial.transform import Rotation
+
+    original = rig.episode.back_project
+
+    def inclined(**kwargs):
+        point = original(**kwargs)
+        x, y, z = point.world_xyz
+        point.world_xyz = (x, y, z + 0.5 * x)
+        return point
+
+    rig.episode.back_project = inclined
+    candidates = plan(rig)
+    assert len(candidates) == 2
+    for c in candidates:
+        rotation = Rotation.from_quat(c["quaternion_xyzw"])
+        jaw = rotation.apply([0, 1, 0])
+        assert jaw[2] / jaw[0] == pytest.approx(0.5)
+        assert rotation.apply([1, 0, 0])[2] < -0.7

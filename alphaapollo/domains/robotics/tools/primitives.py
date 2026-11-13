@@ -591,6 +591,9 @@ class PrimitiveTools:
             "episode_steps_used": self.episode.status().episode_steps_used,
             "stop_reason": stop_reason,
         }
+        if self._named_arm is not None:
+            arm = self.episode.observe().arms[self._named_arm]
+            payload.update(arm=self._named_arm, gripper_opening_normalized=arm.gripper_opening)
         if extra:
             payload.update(extra)
         return ToolResponse(

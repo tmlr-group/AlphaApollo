@@ -155,7 +155,8 @@ planner. Select a surface in the current fixed-camera image and pass its
 geometric candidates with different approach angles. Positions refer to the
 centre of the finger pads. If two opposing edge pixels are available, the
 tool reports their measured 3-D span and rejects spans outside its nominal
-clearance. `jaw_width_m` is the requested clearance for planning. The native
+clearance. The jaw follows the measured edge-to-edge direction, including tilts
+up to 45° from horizontal. `jaw_width_m` is the requested clearance for planning. The native
 boolean gripper controller issues full open and close commands.
 
 Pass one returned `candidate_id` and the other arm's intended grip to
@@ -173,6 +174,18 @@ missing depth, an ambiguous grip or a displaced surface requires planner
 inspection. The fixed view and wrist view supply visual evidence of retention.
 The grasp tool does not infer task success, plan collision-free travel or
 measure contact force.
+
+The [subgoal recipe](configs/runs/robodojo_grasp_subgoals.yaml) keeps the tools
+and action budget fixed. Its prompt asks the planner to choose the next VLA
+instruction from the current views. For the full-task control, use the grasp
+recipe and pass the original instruction to each VLA call.
+
+With the calibrated grant, `inspect_image` accepts `operation: back_project`
+and a full-frame pixel on the current observation. Granting `segment` or
+`detect_objects` with a configured provider also enables that visual search
+operation through the inspector. Only a valid metric mask yields a segmentation
+target reference. `back_project(offset_m=[x,y,z])` computes a shifted world
+point, in metres, without moving either arm.
 
 ## Sources and recipes
 

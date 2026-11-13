@@ -435,6 +435,8 @@ _PERCEPTION_ITEM_FIELDS = frozenset(
 _CAMERA_FIELDS = frozenset({"width", "height", "intrinsics", "extrinsics"})
 _PRIMITIVE_RESULT_FIELDS = frozenset(
     {
+        "arm",
+        "gripper_opening_normalized",
         "stop_reason",
         "episode_steps_used",
         "error_unit",
