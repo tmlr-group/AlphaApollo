@@ -14,6 +14,7 @@ from alphaapollo.reasoning.model_call_clock import (
     ModelCallStderrScanner,
     activate_model_call_clock,
     active_model_call_clock,
+    model_call,
 )
 
 
@@ -25,7 +26,7 @@ class _Time:
         return self.now
 
 
-def test_clock_counts_each_call_once_and_notifies_transitions() -> None:
+def test_clock_pauses_once_for_overlapping_calls_and_notifies_transitions() -> None:
     now = _Time()
     events: list[str] = []
     clock = ModelCallClock(
@@ -33,21 +34,37 @@ def test_clock_counts_each_call_once_and_notifies_transitions() -> None:
         on_resume=lambda: events.append("resume"),
         monotonic=now,
     )
-    clock.end()  # An end without a call is ignored.
+    clock.end()  # An end without an open call is ignored.
     clock.begin()
     now.now += 2
-    clock.begin()  # A repeated begin neither restarts nor double-counts.
+    clock.begin()  # An overlapping call does not restart the interval.
     assert clock.paused and clock.excluded_s() == 2
+    now.now += 1
+    clock.end()
+    assert clock.paused  # One call is still in flight.
     now.now += 1
     clock.end()
     clock.end()
     now.now += 5
-    assert not clock.paused and clock.excluded_s() == 3 and clock.calls == 1
+    assert not clock.paused and clock.excluded_s() == 4 and clock.calls == 2
+    clock.begin()
     clock.begin()
     now.now += 0.5
-    clock.end()
-    assert clock.excluded_s() == 3.5 and clock.calls == 2
+    clock.end_all()
+    assert not clock.paused and clock.excluded_s() == 4.5 and clock.calls == 4
     assert events == ["pause", "resume", "pause", "resume"]
+
+
+def test_model_call_brackets_the_active_clock_only() -> None:
+    with model_call():  # No active clock: a no-op.
+        pass
+    clock = ModelCallClock()
+    with activate_model_call_clock(clock):
+        with pytest.raises(RuntimeError):
+            with model_call():
+                assert clock.paused
+                raise RuntimeError("generation failed")
+        assert not clock.paused and clock.calls == 1
 
 
 def test_activation_is_exclusive_and_closes_an_open_call() -> None:
@@ -81,3 +98,11 @@ def test_scanner_applies_only_complete_marker_lines() -> None:
     scanner.scan(buffer)
     scanner.scan(buffer)
     assert not clock.paused and clock.calls == 1
+    # A stream cannot end calls it did not open, and closes its own on exit.
+    clock.begin()
+    buffer.extend(b"ALPHAAPOLLO_MODEL_CALL:end\nALPHAAPOLLO_MODEL_CALL:begin\n")
+    scanner.scan(buffer)
+    scanner.close()
+    assert clock.paused
+    clock.end()
+    assert not clock.paused

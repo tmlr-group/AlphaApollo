@@ -451,11 +451,11 @@ def _pump(
         for stream in streams:
             with contextlib.suppress(Exception):
                 stream.close()
-        if model_calls is not None:
-            if scanner is not None and "stderr" in stream_fds:
+        if scanner is not None:
+            if "stderr" in stream_fds:
                 scanner.scan(buffers[stream_fds["stderr"]])
             # The process cannot finish a call it no longer runs; resume the owner.
-            model_calls.end()
+            scanner.close()
 
     if not direct_exited:
         direct_exited, _ = _observe_process_exit(process)
