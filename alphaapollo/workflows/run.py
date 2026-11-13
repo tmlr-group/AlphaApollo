@@ -274,6 +274,7 @@ def run_workflow(
                     journal_path=config.output.directory / "workflow-memory.jsonl",
                     adapter=memory_adapter,
                 )
+            resources.close_after_runtimes(memory)
         if memory is not None and memory.profile.scratchpad:
             for runtime in resources.runtimes.values():
                 configure = getattr(runtime, "configure_workspace_hooks", None)
