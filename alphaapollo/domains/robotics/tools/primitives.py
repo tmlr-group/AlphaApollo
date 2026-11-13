@@ -901,7 +901,7 @@ class PrimitiveTools:
                 stop_reason = "timeout"
                 break
             normalized = max(position_error / tolerance_m, orientation_error / tolerance_rad)
-            if normalized < best_error - 0.25:
+            if normalized < 0.95 * best_error - 0.25:
                 best_error, last_progress = normalized, used
             elif used - last_progress >= 12:
                 stop_reason = "stalled"
@@ -1005,7 +1005,9 @@ class PrimitiveTools:
         pitched = rotate_quaternion(_X5_FORWARD_QUATERNION, [-math.pi / 4, 0.0, 0.0])
         tilted_pick = pick is not None and planar_reach(pick) > _PICK_REACH_M
         # Beyond the vertical wrist's reach the fingers come in tilted forward.
-        pick_wrist = pitched if tilted_pick else top_down
+        pick_base = pitched if tilted_pick else top_down
+        pick_wrist = pick_base
+        closing = 0.0
         if "long_axis_yaw_deg" in args:
             # The jaws close along world X at zero wrist yaw.
             closing = math.radians(float(args["long_axis_yaw_deg"]))
@@ -1015,7 +1017,13 @@ class PrimitiveTools:
             if tilted_pick:
                 # Yawing a tilted wrist swings the whole forearm sideways.
                 closing = max(-_PITCHED_YAW_LIMIT_RAD, min(_PITCHED_YAW_LIMIT_RAD, closing))
-            pick_wrist = rotate_quaternion(pick_wrist, [0.0, 0.0, closing])
+            pick_wrist = rotate_quaternion(pick_base, [0.0, 0.0, closing])
+        # A wrist yaw can run into a joint limit that depends on where the arm is.
+        # A partly aligned grasp is better than none, so smaller yaws are tried next.
+        wrist_yaws = [closing]
+        for fallback in (0.5 * closing, 0.0):
+            if abs(wrist_yaws[-1] - fallback) > math.radians(8.0):
+                wrist_yaws.append(fallback)
         stages: list[dict[str, Any]] = []
         used = 0
         outcome = "holding" if pick is not None or place is not None else "parked"
@@ -1111,27 +1119,27 @@ class PrimitiveTools:
             above_support = max(0.003, min(0.5 * height - 0.004, 0.03))
             grasp = top - [0.0, 0.0, max(height - above_support, 0.004)]
             hover = top + [0.0, 0.0, _PICK_HOVER_M]
-            result = servo("approach", hover, pick_wrist, -1.0)
-            if halted(result):
-                return finish("interrupted")
-            if result["stop_reason"] == "stalled" and result["error_m"] > 0.03:
-                return finish("pick_unreachable")
-            result = servo("descend", grasp, pick_wrist, -1.0)
-            if halted(result):
-                return finish("interrupted")
-            if result["stop_reason"] == "stalled" and result["error_m"] > 0.025:
-                run(
-                    "lift",
-                    self._servo_stage(
-                        request.tool_id,
-                        hover,
-                        pick_wrist,
-                        grip=-1.0,
-                        budget=max(0, budget - used),
-                        deadline=deadline,
-                    ),
-                )
-                return finish("pick_unreachable")
+            for attempt, yaw in enumerate(wrist_yaws):
+                last = attempt == len(wrist_yaws) - 1
+                pick_wrist = rotate_quaternion(pick_base, [0.0, 0.0, yaw])
+                result = servo("approach", hover, pick_wrist, -1.0)
+                if halted(result):
+                    return finish("interrupted")
+                if result["stop_reason"] == "stalled" and result["error_m"] > 0.03:
+                    if last:
+                        return finish("pick_unreachable")
+                    continue
+                result = servo("descend", grasp, pick_wrist, -1.0)
+                if halted(result):
+                    return finish("interrupted")
+                if result["stop_reason"] == "stalled" and result["error_m"] > 0.025:
+                    result = servo("lift", hover, pick_wrist, -1.0)
+                    if halted(result):
+                        return finish("interrupted")
+                    if last:
+                        return finish("pick_unreachable")
+                    continue
+                break
             result = run("close", self._hold_stage(request.tool_id, grip=1.0, steps=10))
             opening["after_close"] = round(float(self._proprio().gripper_opening), 3)
             if halted(result):
