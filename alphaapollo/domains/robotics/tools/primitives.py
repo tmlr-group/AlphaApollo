@@ -293,6 +293,9 @@ _CARRY_CLEARANCE_M = 0.12
 # Measured on the X5: beyond this planar distance from an arm's reset pose a
 # straight-down wrist stalls, while a 45-degree forward pitch still arrives.
 _TOP_DOWN_REACH_M = 0.30
+# Refuse before moving when a point is clearly outside what either wrist reached.
+_PICK_REACH_M = 0.36
+_PLACE_REACH_M = 0.56
 _EMPTY_GRIP_OPENING = 0.05
 
 _POINT = object_schema(
@@ -314,8 +317,9 @@ PICK_PLACE_SPEC = ToolSpec(
         "clear the camera view. Returns every stage with "
         "its simulator steps and stop reason, the normalized jaw opening after closing and after "
         "lifting, and an outcome: placed, holding, parked, empty_grasp (jaws closed on nothing; "
-        "the place is skipped), pick_unreachable or place_unreachable (the arm stalled short "
-        "of the point; a held object stays held). A pick and place costs about 80-130 "
+        "the place is skipped), pick_unreachable or place_unreachable (the point is outside "
+        "this arm's reach, reported before moving when that is already known, otherwise after "
+        "the arm stalls; a held object stays held). A pick and place costs about 80-130 "
         "simulator steps, more for the first call of an arm. Each arm reaches roughly its "
         "own half of the table and the centre. An unreachable outcome also returns "
         "handover_point_xy, a spot both arms reach, and the other arm's name: "
@@ -1034,6 +1038,14 @@ class PrimitiveTools:
                 ),
             )
 
+        def planar(target: Mapping[str, float]) -> float:
+            return math.hypot(target["x"] - home[0][0], target["y"] - home[0][1])
+
+        # Known reach limits cost nothing to check; a stall would cost steps.
+        if pick is not None and planar(pick) > _PICK_REACH_M:
+            return finish("pick_unreachable")
+        if place is not None and planar(place) > _PLACE_REACH_M:
+            return finish("place_unreachable")
         if pick is not None:
             top = np.array([pick["x"], pick["y"], pick["z"]], dtype=float)
             height = float(args.get("object_height_m", 0.02))
