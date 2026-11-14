@@ -28,7 +28,8 @@ const load = async () => {
   });
   return { handlers, active, sent };
 };
-const context = { abort() {} };
+let aborts = 0;
+const context = { abort() { aborts += 1; } };
 const state = (used) => [{
   type: "text",
   text: JSON.stringify({ content: JSON.stringify({
@@ -48,20 +49,22 @@ try {
   toolResult({ toolCallId: "a", content: state(1044), details: {} }, context);
   toolResult({ toolCallId: "b", content: state(1044), details: {} }, context);
   toolResult({ toolCallId: "c", content: state(1044), details: {} }, context);
-  assert.equal(active.length, 0);
+  assert.equal(aborts, 0);
   toolResult({ toolCallId: "d", content: state(1046), details: {} }, context);
   toolResult({ toolCallId: "e", content: state(1046), details: {} }, context);
   toolResult({ toolCallId: "f", content: state(1046), details: {} }, context);
-  assert.equal(active.length, 0);
+  assert.equal(aborts, 0);
 
-  // Three consecutive results without a simulator step withdraw every tool once.
+  // Three consecutive results without a simulator step end the run once. The
+  // tools stay registered: an empty tools array is rejected by the provider.
   toolResult({ toolCallId: "g", content: state(1046), details: {} }, context);
-  assert.deepEqual(active, [[]]);
+  assert.equal(aborts, 1);
+  assert.equal(active.length, 0);
   assert.ok(writes.some((line) => line.startsWith("ALPHAAPOLLO_PI_IDLE_LIMIT:")));
   toolResult({ toolCallId: "h", content: state(1046), details: {} }, context);
-  assert.equal(active.length, 1);
+  assert.equal(aborts, 1);
 
-  // The model's next reply without a tool call then ends the session.
+  // No continuation is queued after the limit.
   turnEnd(silentTurn, context);
   assert.equal(sent.length, 0);
   const last = writes.filter((line) => line.startsWith("ALPHAAPOLLO_PI_CONTINUATION:")).at(-1);

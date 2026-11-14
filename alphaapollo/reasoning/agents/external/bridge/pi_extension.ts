@@ -977,7 +977,9 @@ export default async function (pi: ExtensionAPI) {
     idleResults = episodeState.used !== undefined && episodeState.used === before ? idleResults + 1 : 0;
     if (idleResults < idleLimit) return;
     idleLimitReached = true;
-    pi.setActiveTools([]);
+    // End the run here. Withdrawing the tools instead sends a request with an
+    // empty tools array, which OpenAI-compatible servers reject (HTTP 400).
+    context.abort();
     const record = {
       type: "alphaapollo_idle_limit",
       idle_tool_results: idleResults,
