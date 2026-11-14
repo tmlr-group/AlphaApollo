@@ -6,7 +6,7 @@ This does not bypass camera pose randomization in CameraManager.reset.
 """
 
 
-def install_capture_reset(capture_type, *, enable_depth=False):
+def install_capture_reset(capture_type, *, enable_depth=False, enable_calibration=False):
     """Install before constructing the environment, in its isolated worker only."""
     original = capture_type.reset
     if getattr(original, "_apollo_capture_reset", False):
@@ -23,7 +23,7 @@ def install_capture_reset(capture_type, *, enable_depth=False):
                     with open_dict(annotators):
                         annotators.metric_depth = {"type": "depth", "device": "cpu"}
             original(self)
-            if enable_depth:
+            if enable_depth or enable_calibration:
                 import omni.replicator.core as rep
 
                 self._apollo_projection = []
@@ -46,7 +46,7 @@ def install_capture_reset(capture_type, *, enable_depth=False):
         ):
             raise RuntimeError("RoboDojo capture topology changed; a new worker is required")
 
-    if enable_depth:
+    if enable_depth or enable_calibration:
         original_destroy = capture_type.destroy
 
         def destroy(self):

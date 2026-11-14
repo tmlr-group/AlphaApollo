@@ -153,6 +153,7 @@ class ManagedRoboDojoBackend:
             "worker",
             self.worker["worker_command"]
             + (["--enable-depth"] if self.worker.get("enable_depth") else [])
+            + (["--enable-calibration"] if self.worker.get("enable_calibration") else [])
             + [
                 "--task",
                 case["runtime_task"],

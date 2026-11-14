@@ -81,6 +81,7 @@ class _AgentMethodSpec:
     vla_review: bool
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
+    paired_action_views: bool = False
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -152,6 +153,17 @@ def _resolve_agent_capabilities(
     benchmark = config.evaluation_profile.benchmark
     if {"control_body", "navigate_to"}.intersection(granted) and benchmark != "robocasa":
         raise ConfigError("control_body and navigate_to require the RoboCasa mobile-body backend")
+    if {"grasp_plan", "execute_grasp"}.intersection(granted):
+        if benchmark != "robodojo" or "back_project" not in granted:
+            raise ConfigError("X5 grasp tools require RoboDojo and back_project")
+        if "execute_grasp" in granted and "grasp_plan" not in granted:
+            raise ConfigError("execute_grasp requires grasp_plan")
+    if "triangulate" in granted:
+        options = config.environment.options.get("backend", {}).get("options", {})
+        if benchmark != "robodojo" or not (
+            options.get("enable_calibration") or options.get("enable_depth")
+        ):
+            raise ConfigError("triangulate requires calibrated RoboDojo RGB or RGB-D views")
     depth_tools = sorted({"back_project", "locate_objects"}.intersection(granted))
     if depth_tools:
         backend = config.environment.options.get("backend", {})
@@ -242,6 +254,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "tool_timeout_s",
             "perception",
             "image_frame",
+            "paired_action_views",
             "gpt6_review",
             "vla_review",
         },
@@ -286,6 +299,9 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         "finish",
     }:
         raise ConfigError("pixel-based tools require image_frame='upright'")
+    paired_views = driver_options.get("paired_action_views", False)
+    if type(paired_views) is not bool or (paired_views and not capabilities.arm_names):
+        raise ConfigError("paired_action_views requires a boolean and a named-arm benchmark")
     configured_default = (
         runtime.type == "external"
         and runtime_resources._uses_pi_configured_default(runtime_options)
@@ -302,6 +318,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         pi_configured_default=configured_default,
         vla_review=vla_review,
         image_frame=driver_options.get("image_frame"),
+        paired_action_views=paired_views,
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -770,6 +787,10 @@ def _agent_method_identity(
             environment_mode=runtime_options["environment_mode"],
             tool_result_feedback=runtime_options["tool_result_feedback"],
         )
+        if "robot_planner_experiment" in runtime_options:
+            generation_identity["config"]["robot_planner_experiment"] = runtime_options[
+                "robot_planner_experiment"
+            ]
     method_identity = {
         "driver": "agent",
         "runtime_type": runtime_resource.type,
@@ -802,6 +823,8 @@ def _agent_method_identity(
             method_identity["policy_mode"] = "gpt_direct"
     if spec.image_frame is not None:
         method_identity["image_frame"] = spec.image_frame
+    if spec.paired_action_views:
+        method_identity["paired_action_views"] = True
     if pi_configured_default:
         method_identity.update(
             agent="pi",
@@ -875,6 +898,7 @@ def _build_robotics_workflow_method(
             single_agent.system_prompt if single_agent is not None else "Robotics Workflow episode"
         ),
         image_frame=(single_agent.image_frame or "upright") if single_agent else "upright",
+        paired_action_views=single_agent.paired_action_views if single_agent else False,
         vla_review=single_agent.vla_review if single_agent else False,
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,

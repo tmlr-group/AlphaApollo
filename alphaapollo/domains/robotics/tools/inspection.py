@@ -79,6 +79,34 @@ _PIXEL = object_schema(
 )
 
 
+TRIANGULATE_SPEC = ToolSpec(
+    tool_id="triangulate",
+    description=(
+        "Locate the same visible point marked in two or three current upright RoboDojo RGB "
+        "views. Pixel x is the column and y the row in the full image. Returns world XYZ "
+        "in metres and reprojection errors in mark order. Use the current native step. "
+        "Requires calibrated views, parallax of at least one degree and errors at most "
+        "three pixels. Read-only, one turn, zero native steps."
+    ),
+    parameters=object_schema(
+        {
+            "episode_steps_used": {"type": "integer", "minimum": 0},
+            "marks": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "items": object_schema(
+                    {"camera": {"type": "string"}, "pixel": _PIXEL},
+                    required=("camera", "pixel"),
+                ),
+            },
+        },
+        required=("episode_steps_used", "marks"),
+    ),
+    source=INSPECTION_TOOL_SOURCE,
+)
+
+
 BACK_PROJECT_SPEC = ToolSpec(
     tool_id="back_project",
     description=(
@@ -86,7 +114,7 @@ BACK_PROJECT_SPEC = ToolSpec(
         "world-frame XYZ point using the backend's live metric depth and "
         "calibration. Read-only. Pixel coordinates use image x (column) and "
         "y (row) of the full upright image. Returns a fresh target_ref for move_to plus "
-        "XYZ offsets. "
+        "XYZ offsets. Set offset_m to calculate a proposed target point without motion. "
         "One tool turn, zero native steps. A surface sample does not establish object "
         "centre or grasp pose."
     ),
@@ -97,6 +125,13 @@ BACK_PROJECT_SPEC = ToolSpec(
                 "description": "Camera role (default: fixed_camera).",
             },
             "pixel": _PIXEL,
+            "offset_m": {
+                "type": "array",
+                "items": {"type": "number"},
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "World XYZ offset from the measured surface, in metres.",
+            },
             "second_pixel": {
                 **_PIXEL,
                 "description": (
@@ -173,6 +208,7 @@ class InspectionTools:
             VIEW_CAMERA_META_SPEC.tool_id,
             BACK_PROJECT_SPEC.tool_id,
             LOCATE_OBJECTS_SPEC.tool_id,
+            TRIANGULATE_SPEC.tool_id,
         ):
             raise ValueError(f"InspectionTools cannot execute {request.tool_id!r}")
         try:
@@ -201,6 +237,23 @@ class InspectionTools:
                     "image_size": measured["image_size"],
                     "regions": [_region_payload(region) for region in measured["regions"]],
                 }
+            elif request.tool_id == TRIANGULATE_SPEC.tool_id:
+                from alphaapollo.domains.robotics.tools.triangulation import triangulate_pixels
+
+                step = self.episode.status().episode_steps_used
+                if request.arguments["episode_steps_used"] != step:
+                    raise ToolArgumentError("marks must refer to the current episode step")
+                observation = self.episode.observe()
+                payload = triangulate_pixels(
+                    self.episode.camera_metadata(), request.arguments["marks"]
+                )
+                if (
+                    self.episode.status().episode_steps_used != step
+                    or self.episode.observe().observation_timestamp
+                    != observation.observation_timestamp
+                ):
+                    raise ToolArgumentError("observation changed during triangulation")
+                payload["episode_steps_used"] = step
             elif request.tool_id == VIEW_CAMERA_META_SPEC.tool_id:
                 if not is_robot_inspection_episode(self.episode):
                     raise RuntimeError("this episode does not publish camera metadata")
@@ -244,6 +297,11 @@ class InspectionTools:
                 payload["target_ref"] = {
                     key: payload[key] for key in ("camera", "pixel", "episode_steps_used")
                 }
+                if "offset_m" in request.arguments:
+                    payload["offset_target_world_xyz"] = [
+                        a + b
+                        for a, b in zip(first.world_xyz, request.arguments["offset_m"], strict=True)
+                    ]
                 if "second_pixel" in request.arguments:
                     other = request.arguments["second_pixel"]
                     second = self.episode.back_project(
@@ -282,6 +340,7 @@ __all__ = [
     "INSPECTION_TOOL_SOURCE",
     "InspectionTools",
     "LOCATE_OBJECTS_SPEC",
+    "TRIANGULATE_SPEC",
     "VIEW_CAMERA_META_SPEC",
     "VIEW_ENV_STATE_SPEC",
 ]

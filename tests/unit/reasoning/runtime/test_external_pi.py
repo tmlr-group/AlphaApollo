@@ -1302,3 +1302,40 @@ def test_incomplete_message_usage_does_not_become_a_complete_invocation(
         missing_usage,
         {"input": 10, "output": 2},
     ]
+
+
+def test_pi_records_preflight_argument_error_once_without_an_mcp_dispatch():
+    call_id = "bad-move"
+    message = 'Validation failed for tool "move_to":\n - other_grippers_closed: must be object'
+    content = [{"type": "text", "text": message}]
+    records = [
+        _assistant_message(
+            [
+                {
+                    "type": "toolCall",
+                    "id": call_id,
+                    "name": "move_to",
+                    "arguments": {"other_grippers_closed": False},
+                }
+            ]
+        ),
+        {
+            "type": "message_end",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": call_id,
+                "toolName": "move_to",
+                "isError": True,
+                "content": content,
+            },
+        },
+        _assistant_message([{"type": "text", "text": "retry with a mapping"}]),
+    ]
+    for duplicate in (False, True):
+        stream = list(records)
+        if duplicate:
+            stream.insert(2, _tool_result_record(call_id, "move_to", content, failed=True))
+        outcome = parse_mode_json(_stream(*stream))
+        failures = [e for e in outcome.events if e.kind == "tool_result"]
+        assert len(failures) == 1 and failures[0].failed
+        assert failures[0].call_id == call_id and failures[0].content == message

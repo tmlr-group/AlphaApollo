@@ -1,0 +1,221 @@
+"""Exercise the composite tool's observation identity, motion budget and retry decisions."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from alphaapollo.domains.robotics.tools.grasp import GraspTools
+from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolRequest, ToolResponse
+
+
+class Scene:
+    def __init__(self):
+        self.step = 0
+        self.opening = 0.0
+        self.shift = 0.0
+
+    def status(self):
+        return SimpleNamespace(done=False, episode_steps_used=self.step)
+
+    def observe(self):
+        return SimpleNamespace(
+            observation_timestamp=str(self.step),
+            arms={"right": SimpleNamespace(gripper_opening=self.opening)},
+        )
+
+    def jaw_openings_m(self):
+        return {"right": self.opening * 0.08}
+
+    def back_project(self, *, camera, pixel_x, pixel_y):
+        return SimpleNamespace(
+            pixel_x=pixel_x,
+            pixel_y=pixel_y,
+            steps_used=self.step,
+            observation_timestamp=str(self.step),
+            world_xyz=(pixel_x * 0.001, 0.0, 0.8 + (self.shift if self.step else 0.0)),
+        )
+
+
+class Motion:
+    def __init__(self, scene):
+        self.scene = scene
+        self.calls = []
+        self.lose_ack = False
+
+    def execute(self, request, context):
+        self.calls.append(request)
+        if self.lose_ack:
+            return ToolResponse(
+                call_id=request.call_id,
+                tool_id=request.tool_id,
+                exit_code=1,
+                stdout=json.dumps({"progress_uncertain": True}),
+            )
+        steps = min(context.max_steps, 3)
+        self.scene.step += steps
+        return ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout=json.dumps(
+                {
+                    "simulator_steps_executed": steps,
+                    "stop_reason": "target_reached" if steps == 3 else "step_limit",
+                    "reached": steps == 3,
+                }
+            ),
+        )
+
+
+@pytest.fixture
+def rig(monkeypatch):
+    scene = Scene()
+    monkeypatch.setattr("alphaapollo.domains.robotics.tools.grasp.PrimitiveTools", Motion)
+    return GraspTools(scene)
+
+
+def call(tool, name, args, cap=100):
+    r = tool.execute(
+        ToolRequest(call_id=name, tool_id=name, arguments=args),
+        ExecutionContext(session_id="fixture", max_steps=cap),
+    )
+    return json.loads(r.stdout)
+
+
+def plan(tool, rigid=True):
+    return call(
+        tool,
+        "grasp_plan",
+        {
+            "arm": "right",
+            "target_ref": {
+                "camera": "fixed_camera",
+                "episode_steps_used": tool.episode.step,
+                "pixel": {"x": 20, "y": 10},
+            },
+            "edge_pixels": [{"x": 10, "y": 10}, {"x": 30, "y": 10}],
+            "rigid": rigid,
+        },
+    )["candidates"]
+
+
+def execute(tool, candidates, cap=100):
+    return call(
+        tool,
+        "execute_grasp",
+        {"candidate_id": candidates[0]["candidate_id"], "other_gripper_closed": False},
+        cap,
+    )
+
+
+def test_empty_close_retries_once_with_distinct_pose_and_shared_budget(rig):
+    candidates = plan(rig)
+    assert rig.episode.step == 0
+    assert candidates[0]["jaw_width_m"] == pytest.approx(0.028)
+    assert candidates[0]["quaternion_xyzw"] != candidates[1]["quaternion_xyzw"]
+    result = execute(rig, candidates)
+    assert result["stop_reason"] == "empty_close"
+    assert result["attempts"] == 2 and result["simulator_steps_executed"] == 30
+    assert [s["stage"] for s in result["stages"]] == [
+        "open",
+        "approach",
+        "descend",
+        "close",
+        "test_lift",
+    ] * 2
+    assert "stale" in execute(rig, candidates)["error"]
+
+
+@pytest.mark.parametrize("rigid,opening,shift", [(False, 0, 0), (True, 0.5, 0), (True, 0, 0.04)])
+def test_uncertain_close_preserves_grip_and_asks_for_observation(rig, rigid, opening, shift):
+    rig.episode.opening = opening
+    rig.episode.shift = shift
+    result = execute(rig, plan(rig, rigid))
+    assert result["attempts"] == 1 and result["stop_reason"] == "retention_unverified"
+    assert rig.motion.calls[-1].arguments["hold_gripper_closed"]
+
+
+def test_missing_physical_aperture_never_retries_on_policy_state(rig):
+    rig.episode.jaw_openings_m = lambda: {}
+    result = execute(rig, plan(rig))
+    assert result["attempts"] == 1 and result["stop_reason"] == "retention_unverified"
+
+
+def test_shared_budget_cannot_restart_for_retry(rig):
+    result = execute(rig, plan(rig), cap=17)
+    assert result["simulator_steps_executed"] == rig.episode.step == 17
+    assert result["stop_reason"] == "step_limit"
+
+
+def test_uncertain_execution_never_replays_or_reports_exact_progress(rig):
+    rig.motion.lose_ack = True
+    result = execute(rig, plan(rig))
+    assert result["progress_uncertain"] and "simulator_steps_executed" not in result
+    assert len(rig.motion.calls) == 1
+
+
+def test_stale_candidate_rejected_before_any_motion(rig):
+    candidates = plan(rig)
+    rig.episode.step += 1
+    assert "stale" in execute(rig, candidates)["error"]
+    assert not rig.motion.calls
+
+
+def test_x5_directions_identify_pose_and_reject_parallel_jaws():
+    from alphaapollo.domains.robotics.runtime.pose import x5_orientation
+
+    assert x5_orientation([1, 0, 0], [0, 1, 0]) == pytest.approx([0, 0, 0, 1])
+    with pytest.raises(ValueError, match="perpendicular"):
+        x5_orientation([1, 0, 0], [1, 0.01, 0])
+
+
+def test_candidate_jaw_tracks_measured_edges_on_an_inclined_board(rig):
+    from scipy.spatial.transform import Rotation
+
+    original = rig.episode.back_project
+
+    def inclined(**kwargs):
+        point = original(**kwargs)
+        x, y, z = point.world_xyz
+        point.world_xyz = (x, y, z + 0.5 * x)
+        return point
+
+    rig.episode.back_project = inclined
+    candidates = plan(rig)
+    assert len(candidates) == 2
+    for c in candidates:
+        rotation = Rotation.from_quat(c["quaternion_xyzw"])
+        jaw = rotation.apply([0, 1, 0])
+        assert jaw[2] / jaw[0] == pytest.approx(0.5)
+        assert rotation.apply([1, 0, 0])[2] < -0.7
+
+
+@pytest.mark.parametrize(
+    "target, edges, check",
+    [
+        (20, (19, 21), "opposing_edges_must_span_4_to_76_mm"),
+        (55, (10, 30), "target_far_from_edge_midpoint"),
+    ],
+)
+def test_rejected_edges_explain_the_failed_measurement_to_the_planner(rig, target, edges, check):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+
+    request = ToolRequest(
+        call_id="geometry",
+        tool_id="grasp_plan",
+        arguments={
+            "arm": "right",
+            "target_ref": {
+                "camera": "fixed_camera",
+                "episode_steps_used": 0,
+                "pixel": {"x": target, "y": 10},
+            },
+            "edge_pixels": [{"x": x, "y": 10} for x in edges],
+        },
+    )
+    reply = rig.execute(request, ExecutionContext(session_id="fixture"))
+    result = agent_tool_response_payload(reply, request=request)["result"]
+    assert result["stop_reason"] == "edge_geometry_outside_x5_grasp_range"
+    assert result["edge_check"] == check and result["candidates"] == []
+    assert result["target_to_edge_midpoint_m"] == pytest.approx(abs(target - sum(edges) / 2) / 1000)
+    assert rig.episode.step == 0

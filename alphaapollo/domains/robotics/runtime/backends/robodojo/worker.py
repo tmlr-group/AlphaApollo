@@ -111,7 +111,12 @@ class NativeWorker:
             cam_high=images.get("cam_head", images.get("cam_high")),
             cam_left_wrist=images["cam_left_wrist"],
             cam_right_wrist=images["cam_right_wrist"],
+            # Preserve the canonical 14-D policy stream. Its gripper entries can
+            # come from prev_control; read both physical sliders separately.
             states=native["state"],
+            finger_joint_positions_m=np.asarray(
+                [manager.get_end_effector_real_val(robots[arm])[0] for arm in ("left", "right")]
+            ),
             instruction=native["task_description"],
             eef_positions=poses[:, :3],
             eef_quaternions_wxyz=poses[:, 3:],
@@ -123,6 +128,9 @@ class NativeWorker:
             from alphaapollo.domains.robotics.runtime.backends.robodojo.geometry import depth_frames
 
             self.depth_frames = depth_frames(self.benchmark._env, raw["vision"])
+            observation["camera_calibration"] = {
+                name: params for name, (_, params) in self.depth_frames.items()
+            }
         self.observation = observation
 
     def _reset(self, args):
@@ -264,7 +272,7 @@ class NativeWorker:
                 return self.observation
             if op == "depth_sample":
                 frame = self.depth_frames.get(args["camera"])
-                if frame is None:
+                if frame is None or frame[0] is None:
                     return {"error": "calibrated depth unavailable in this view"}
                 depth, calibration = frame
                 x, y = args["pixel_x"], args["pixel_y"]
@@ -335,6 +343,7 @@ def main():
     parser.add_argument("--port", required=True, type=int)
     parser.add_argument("--resume-layout-cursor", type=int)
     parser.add_argument("--enable-depth", action="store_true")
+    parser.add_argument("--enable-calibration", action="store_true")
     args = parser.parse_args()
     panel = native_panel(
         native_checkout=args.native_checkout,
@@ -357,7 +366,11 @@ def main():
             install_capture_reset,
         )
 
-        install_capture_reset(TiledCaptureManager, enable_depth=args.enable_depth)
+        install_capture_reset(
+            TiledCaptureManager,
+            enable_depth=args.enable_depth,
+            enable_calibration=args.enable_calibration,
+        )
         # Conveyor scenes need this extension before environment construction.
         if args.task in {"match_and_pick_from_conveyor", "pick_from_conveyor_by_image"}:
             benchmark._launch_app()

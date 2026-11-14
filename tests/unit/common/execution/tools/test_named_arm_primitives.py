@@ -39,6 +39,7 @@ class ServoRPC(NativeRPC):
         reply = super().request(op, **kwargs)
         if op == "teacher_observation":
             reply["eef_quaternions_wxyz"] = np.asarray(self.quaternions)
+            reply["finger_joint_positions_m"] = [[0.01, 0.011], [0.024, 0.025]]
         if op == "chunk_step":
             # Only acknowledged physical motion updates the measured pose.
             if self.pending is not None:
@@ -106,6 +107,9 @@ def test_named_primitive_closes_on_selected_pose_and_holds_other_arm(dual, tool_
     before = episode.status().episode_steps_used
     response, result = invoke(tools, tool_id, arm=arm, **arguments)
     assert response.exit_code == 0 and result["reached"]
+    assert result["arm"] == arm
+    assert result["gripper_opening_normalized"] == episode.observe().arms[arm].gripper_opening
+    assert result["jaw_opening_m"] == pytest.approx(0.021807 if arm == "left" else 0.049807)
     assert result["simulator_steps_executed"] == episode.status().episode_steps_used - before
     assert episode.gripper_commands() == {"left": True, "right": False}
     for op, params in rpc.calls:
@@ -127,6 +131,13 @@ def test_named_primitive_closes_on_selected_pose_and_holds_other_arm(dual, tool_
         {"arm": "left", "other_grippers_closed": {"right": False}},
         {"arm": "left", "hold_gripper_closed": True, "other_grippers_closed": {"left": False}},
         {"arm": "left", "hold_gripper_closed": True, "other_grippers_closed": {"right": 1}},
+        {"arm": "left", "hold_gripper_closed": True, "other_gripper_closed": "false"},
+        {
+            "arm": "left",
+            "hold_gripper_closed": True,
+            "other_gripper_closed": False,
+            "other_grippers_closed": {"right": True},
+        },
     ],
 )
 def test_bad_arm_or_unknown_other_grip_refused_before_motion(dual, arguments):
@@ -156,6 +167,21 @@ def test_policy_fraction_invalidates_all_boolean_intent_without_guessing(dual):
         distance_m=0.03,
     )
     assert response.exit_code == 0 and payload["reached"]
+
+
+@pytest.mark.parametrize("selected,opposite", [("left", "right"), ("right", "left")])
+def test_two_arm_gripper_argument_shared_with_grasp(dual, selected, opposite):
+    _, episode, tools = dual
+    response, _ = invoke(
+        tools, "set_gripper", arm=selected, open=False, steps=1, other_gripper_closed=False
+    )
+    assert response.exit_code == 0
+    assert episode.gripper_commands() == {selected: True, opposite: False}
+    for names in ((selected,), (selected, opposite, "third")):
+        assert (
+            "other_gripper_closed"
+            not in primitive_spec(MOVE_TO_SPEC, names).parameters["properties"]
+        )
 
 
 def test_noop_pose_still_sends_changed_other_gripper_and_does_not_replay(dual):
@@ -214,3 +240,140 @@ def test_specialized_schema_rejects_missing_arm_and_keeps_single_arm_schema():
     request = ToolRequest(call_id="test", tool_id="move_to", arguments={"x": 0, "y": 0, "z": 0})
     error = catalog.resolve(request)
     assert isinstance(error, ToolError) and "arm" in error.message
+
+
+def test_calibrated_rgb_grant_triangulates_without_depth_or_motion(tmp_path):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+
+    class RGBServo(ServoRPC):
+        def request(self, op, **kwargs):
+            assert op != "depth_sample"
+            reply = super().request(op, **kwargs)
+            if op == "teacher_observation":
+                calibration = {}
+                for name, baseline in (("fixed_camera", 0.0), ("left_wrist_camera", 0.1)):
+                    pose = np.eye(4)
+                    pose[0, 3] = baseline
+                    calibration[name] = dict(
+                        width=3,
+                        height=2,
+                        intrinsics=[[10, 0, 1], [0, 10, 1], [0, 0, 1]],
+                        extrinsics=pose.tolist(),
+                    )
+                reply["camera_calibration"] = calibration
+            return reply
+
+    rpc = RGBServo()
+    episode = BackendRobotEpisode(
+        backend=RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path)),
+        task=task(),
+        reset_context=EpisodeResetContext("rgb", 3, 7),
+    )
+    episode.reset()
+    tools = RoboticsToolExecutor(
+        build_robotics_tool_executors(episode=episode, tool_ids=("triangulate",))
+    )
+    try:
+        marks = [
+            {"camera": "fixed_camera", "pixel": {"x": 1, "y": 1}},
+            {"camera": "left_wrist_camera", "pixel": {"x": 0, "y": 1}},
+        ]
+        response, _ = invoke(tools, "triangulate", marks=marks, episode_steps_used=0)
+        assert response.exit_code == 0
+        payload = agent_tool_response_payload(response)["result"]
+        np.testing.assert_allclose(payload["world_xyz"], [0, 0, 1], atol=1e-9)
+        response, _ = invoke(tools, "triangulate", marks=marks, episode_steps_used=1)
+        assert response.exit_code != 0 and rpc.tick == 0
+    finally:
+        tools.close()
+        episode.close()
+
+
+def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(tmp_path):
+    calibration = dict(
+        width=3,
+        height=2,
+        intrinsics=[[10, 0, 1], [0, 10, 1], [0, 0, 1]],
+        extrinsics=np.eye(4).tolist(),
+    )
+
+    class DepthServo(ServoRPC):
+        def request(self, op, **kwargs):
+            if op == "depth_sample":
+                return {**calibration, "step_id": self.tick, "depth_m": 0.2}
+            reply = super().request(op, **kwargs)
+            if op == "teacher_observation":
+                reply["camera_calibration"] = {"fixed_camera": calibration}
+            return reply
+
+    rpc = DepthServo()
+    episode = BackendRobotEpisode(
+        backend=RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path)),
+        task=task(),
+        reset_context=EpisodeResetContext("apollo", 3, 7),
+    )
+    episode.reset()
+    tools = RoboticsToolExecutor(
+        build_robotics_tool_executors(
+            episode=episode,
+            tool_ids=("view_camera_meta", "back_project", "grasp_plan", "execute_grasp"),
+        ),
+        enforce_action_capabilities=True,
+    )
+    try:
+        response, meta = invoke(tools, "view_camera_meta", camera="fixed_camera")
+        assert response.exit_code == 0 and meta["cameras"]["fixed_camera"] == calibration
+        response, point = invoke(
+            tools, "back_project", camera="fixed_camera", pixel={"x": 1, "y": 1}
+        )
+        assert response.exit_code == 0
+        response, plan = invoke(tools, "grasp_plan", arm="right", target_ref=point["target_ref"])
+        assert response.exit_code == 0 and rpc.tick == 0
+        response, done = invoke(
+            tools,
+            "execute_grasp",
+            candidate_id=plan["candidates"][0]["candidate_id"],
+            other_gripper_closed=False,
+        )
+        assert response.exit_code == 0
+        assert done["stop_reason"] == "retention_unverified"
+        assert done["simulator_steps_executed"] == rpc.tick
+        assert len(done["stages"]) == 5
+    finally:
+        tools.close()
+        episode.close()
+
+
+@pytest.mark.parametrize("profile,limit", [("standard", 0.03), ("precision", 0.01)])
+def test_move_profile_bounds_native_command_and_holds_other_arm(dual, profile, limit):
+    rpc, _, tools = dual
+    prime(tools)
+    start, other = deepcopy(rpc.positions)
+    reply, receipt = invoke(
+        tools,
+        "move_to",
+        arm="left",
+        profile=profile,
+        mode="relative",
+        x=0.09,
+        y=0.0,
+        z=0.0,
+        max_steps=1,
+    )
+    assert reply.exit_code == 0 and receipt["profile"] == profile
+    assert receipt["stop_reason"] == "step_limit"
+    assert rpc.positions[0] == pytest.approx(np.array(start) + [limit, 0, 0])
+    assert rpc.positions[1] == other
+
+
+def test_precision_uses_five_mm_default_and_rejects_contact_profile(dual):
+    rpc, episode, tools = dual
+    prime(tools)
+    args = dict(arm="left", mode="relative", x=0.008, y=0.0, z=0.0)
+    before = episode.status().episode_steps_used
+    reply, _ = invoke(tools, "move_to", profile="contact_approach", **args)
+    assert reply.exit_code != 0 and episode.status().episode_steps_used == before
+    _, standard = invoke(tools, "move_to", profile="standard", **args)
+    assert standard["reached"] and standard["simulator_steps_executed"] == 0
+    _, precise = invoke(tools, "move_to", profile="precision", **args)
+    assert precise["reached"] and precise["simulator_steps_executed"] == 1

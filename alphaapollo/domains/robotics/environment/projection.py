@@ -315,6 +315,8 @@ def agent_tool_response_payload(
                 payload["result"] = public_result
         else:
             payload.update(_project_tool_failure(output))
+            if result.tool_id == "execute_grasp" and output and "stages" in output:
+                payload["result"] = _project_tool_result(result.tool_id, output)
             payload["isError"] = True
         return _bound_agent_payload(payload)
 
@@ -433,6 +435,10 @@ _PERCEPTION_ITEM_FIELDS = frozenset(
 _CAMERA_FIELDS = frozenset({"width", "height", "intrinsics", "extrinsics"})
 _PRIMITIVE_RESULT_FIELDS = frozenset(
     {
+        "profile",
+        "arm",
+        "gripper_opening_normalized",
+        "jaw_opening_m",
         "stop_reason",
         "episode_steps_used",
         "error_unit",
@@ -454,6 +460,7 @@ _PRIMITIVE_RESULT_FIELDS = frozenset(
 )
 _BACK_PROJECT_FIELDS = frozenset(
     {
+        "offset_target_world_xyz",
         "camera",
         "pixel",
         "image_size",
@@ -514,12 +521,78 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                         "eef_delta_m",
                         "gripper_joint_positions_m",
                         "gripper_opening_normalized",
+                        "jaw_opening_m",
                     },
                 )
                 for arm in output["measured_motion"]
                 if isinstance(arm, Mapping)
             ]
         return result
+    if tool_id == "grasp_plan":
+        result = _copy_fields(
+            output,
+            {
+                "arm",
+                "frame",
+                "pose_point",
+                "measured_span_m",
+                "stop_reason",
+                "edge_check",
+                "target_to_edge_midpoint_m",
+            },
+        )
+        result["candidates"] = [
+            _copy_fields(
+                item,
+                {
+                    "candidate_id",
+                    "pregrasp_position_m",
+                    "grasp_position_m",
+                    "quaternion_xyzw",
+                    "jaw_width_m",
+                },
+            )
+            for item in output.get("candidates", [])
+            if isinstance(item, Mapping)
+        ]
+        return result
+    if tool_id == "execute_grasp":
+        result = _copy_fields(
+            output,
+            {
+                "attempts",
+                "arm",
+                "stop_reason",
+                "simulator_steps_executed",
+                "episode_steps_used",
+                "progress_uncertain",
+            },
+        )
+        result["stages"] = [
+            _copy_fields(
+                item,
+                {
+                    "attempt",
+                    "stage",
+                    "stop_reason",
+                    "reached",
+                    "simulator_steps_executed",
+                    "position_error_m",
+                    "jaw_opening_m",
+                    "source_surface_displacement_m",
+                    "grasp_evidence",
+                },
+            )
+            for item in output.get("stages", [])
+            if isinstance(item, Mapping)
+        ]
+        return result
+    if tool_id == "inspect_image":
+        operation = output.get("operation")
+        if operation in _PERCEPTION_TOOL_IDS:
+            return _project_tool_result(operation, output)
+        if "target_ref" in output and "world_xyz" in output:
+            return _project_tool_result("back_project", output)
     if tool_id in {"inspect_image", "review_history"}:
         return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
     if tool_id in _PERCEPTION_TOOL_IDS:
@@ -531,8 +604,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
             public_item = _copy_fields(item, _PERCEPTION_ITEM_FIELDS)
             ref = item.get("target_ref")
             if (
-                tool_id == "segment"
-                and public_item.get("grounding_valid")
+                public_item.get("grounding_valid")
                 and isinstance(ref, Mapping)
                 and isinstance(ref.get("pixel"), Mapping)
             ):
@@ -597,6 +669,17 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
     if tool_id == "locate_objects":
         return _copy_fields(
             output, {"camera", "episode_steps_used", "table_z_m", "image_size", "regions"}
+        )
+    if tool_id == "triangulate":
+        return _copy_fields(
+            output,
+            {
+                "world_xyz",
+                "frame",
+                "episode_steps_used",
+                "max_ray_angle_deg",
+                "reprojection_errors_px",
+            },
         )
     if tool_id == "back_project":
         result = _copy_fields(output, _BACK_PROJECT_FIELDS)
@@ -796,7 +879,8 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             limit = MAX_REVIEW_RESULT_BYTES
         if (
             key == "result"
-            and payload.get("tool_id") in _PERCEPTION_TOOL_IDS | {"locate_objects", "pick_place"}
+            and payload.get("tool_id")
+            in {*_PERCEPTION_TOOL_IDS, "inspect_image", "locate_objects", "pick_place"}
             and payload.get("exit_code") == 0
         ):
             limit = MAX_PERCEPTION_RESULT_BYTES
@@ -806,6 +890,9 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             and payload.get("exit_code") == 0
         ):
             limit = MAX_CAMERA_META_RESULT_BYTES
+        elif key == "result" and payload.get("tool_id") in {"grasp_plan", "execute_grasp"}:
+            # Two proposals or up to ten stage receipts need to stay structured.
+            limit = 4096
         if len(text.encode("utf-8")) <= limit:
             continue
         if key in _EXECUTION_COUNTER_KEYS:
@@ -875,7 +962,7 @@ def perception_overlay(outcome: ToolResponse | ToolError | None) -> Mapping[str,
 
     if (
         not isinstance(outcome, ToolResponse)
-        or outcome.tool_id not in _PERCEPTION_TOOL_IDS
+        or outcome.tool_id not in (*_PERCEPTION_TOOL_IDS, "inspect_image")
         or outcome.exit_code != 0
     ):
         return None
@@ -896,6 +983,7 @@ def load_observation_image_blocks(
     bbox: list[float] | None = None,
     overlay: Mapping[str, Any] | None = None,
     image_frame: str = "upright",
+    compact_action_view: bool = False,
 ) -> tuple[Mapping[str, Any], ...]:
     """Resolve image artifacts while the environment can isolate failures.
 
@@ -954,6 +1042,10 @@ def load_observation_image_blocks(
             data, media_type = corrected, "image/png"
         if bbox is not None:
             data, media_type = _crop_png(data, bbox), "image/png"
+        if compact_action_view and media_type == "image/png":
+            jpeg = _action_preview_jpeg(data)
+            if len(jpeg) < len(data):
+                data, media_type = jpeg, "image/jpeg"
         role_label = role.upper()
         encoded = base64.b64encode(data).decode("ascii")
         if len(encoded) > MAX_MODEL_INLINE_IMAGE_DATA_CHARS:
@@ -1147,6 +1239,20 @@ def _region_closeups(source: Any, regions: Sequence[Mapping[str, Any]]) -> str |
     sheet.save(buffer, format="PNG")
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
     return encoded if len(encoded) <= MAX_MODEL_INLINE_IMAGE_DATA_CHARS else None
+
+
+def _action_preview_jpeg(data: bytes) -> bytes:
+    """Encode the action receipt at native pixel coordinates for metric tools."""
+    import io
+
+    from PIL import Image
+
+    _reject_oversized_frame(data)
+    with Image.open(io.BytesIO(data)) as image:
+        _reject_oversized_frame(data, size=image.size)
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, format="JPEG", quality=85, subsampling=0)
+    return buffer.getvalue()
 
 
 def _libero_policy_png(data: bytes, orientation: RobotImageOrientation | None) -> bytes:

@@ -49,9 +49,11 @@ from alphaapollo.domains.robotics.runtime.pose import (
     quaternion,
     rotate_quaternion,
     rotation_error,
+    x5_orientation,
 )
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
+    jaw_openings_m,
     last_gripper_command,
     object_schema,
     runtime_failure,
@@ -423,7 +425,7 @@ PICK_PLACE_SPEC = ToolSpec(
 
 _PICK_PLACE_CATALOG = ToolCatalog((PICK_PLACE_SPEC,))
 
-_NAMED_ARM_REQUIREMENTS = RobotActionRequirements(
+NAMED_ARM_REQUIREMENTS = RobotActionRequirements(
     source="robotics named-arm manipulation primitives",
     semantic_actions=frozenset({EEF_POSE_NAMED_ARMS_ACTION}),
 )
@@ -435,6 +437,32 @@ def primitive_spec(spec: ToolSpec, arm_names: tuple[str, ...]) -> ToolSpec:
         raise ValueError("arm_names must be nonempty and unique")
     if spec.tool_id not in {item.tool_id for item in _PRIMITIVE_CATALOG.list_specs()}:
         raise ValueError(f"not a manipulation primitive: {spec.tool_id}")
+    axes = {}
+    if spec.tool_id == "move_to":
+        direction = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+        axes["profile"] = {
+            "type": "string",
+            "enum": ["standard", "precision"],
+            "description": (
+                "Standard free-space motion caps translation at 3 cm per step, rotation "
+                "at 0.125 rad and defaults to 1 cm arrival tolerance. Precision caps "
+                "translation at 1 cm, rotation at 0.05 rad and defaults to 5 mm. "
+                "Neither profile senses contact."
+            ),
+        }
+        axes["grasp_axes"] = object_schema(
+            {"approach": direction, "jaw": direction}, required=("approach", "jaw")
+        ) | {
+            "description": "X5 absolute pose-frame directions of local +X approach and +Y jaw. "
+            "Use perpendicular vectors instead of quaternion_xyzw."
+        }
+    other_grip = {}
+    if len(arm_names) == 2:
+        other_grip["other_gripper_closed"] = {
+            "type": "boolean",
+            "description": "Command the opposite gripper as in execute_grasp. True closes, "
+            "false opens. Omit to keep a known command. Use only one gripper override form.",
+        }
     return ToolSpec(
         tool_id=spec.tool_id,
         description=(
@@ -448,6 +476,8 @@ def primitive_spec(spec: ToolSpec, arm_names: tuple[str, ...]) -> ToolSpec:
         parameters=object_schema(
             {
                 **spec.parameters["properties"],
+                **axes,
+                **other_grip,
                 "arm": {"type": "string", "enum": list(arm_names)},
                 "other_grippers_closed": object_schema(
                     {name: {"type": "boolean"} for name in arm_names}
@@ -511,7 +541,7 @@ class PrimitiveTools:
         if capabilities is not None and EEF_POSE_WORLD_ACTION in capabilities.semantic_actions:
             return CONTROL_ARM_ACTION_REQUIREMENTS
         if capabilities is not None and EEF_POSE_NAMED_ARMS_ACTION in capabilities.semantic_actions:
-            return _NAMED_ARM_REQUIREMENTS
+            return NAMED_ARM_REQUIREMENTS
         return PRIMITIVE_ACTION_REQUIREMENTS
 
     def _last_grip(self) -> bool | None:
@@ -545,6 +575,10 @@ class PrimitiveTools:
         known = known if isinstance(known, Mapping) else {}
         overrides = request.arguments.get("other_grippers_closed", {})
         other_names = set(observation.arms) - {self._named_arm}
+        if "other_gripper_closed" in request.arguments:
+            if len(other_names) != 1 or "other_grippers_closed" in request.arguments:
+                raise ToolArgumentError("use one gripper override form for the opposite arm")
+            overrides = dict.fromkeys(other_names, request.arguments["other_gripper_closed"])
         if set(overrides) - other_names:
             raise ToolArgumentError("other_grippers_closed must name only non-selected arms")
         for name, state in observation.arms.items():
@@ -555,7 +589,8 @@ class PrimitiveTools:
             grip = overrides.get(name, known.get(name))
             if type(grip) is not bool:
                 raise ToolArgumentError(
-                    f"gripper command for {name!r} is unknown; specify other_grippers_closed"
+                    f"gripper command for {name!r} is unknown; specify "
+                    + ("other_gripper_closed" if len(other_names) == 1 else "other_grippers_closed")
                 )
             self._other_targets[name] = {
                 "position": list(state.end_effector_position_m),
@@ -720,6 +755,12 @@ class PrimitiveTools:
             "episode_steps_used": self.episode.status().episode_steps_used,
             "stop_reason": stop_reason,
         }
+        if self._named_arm is not None:
+            arm = self.episode.observe().arms[self._named_arm]
+            payload.update(arm=self._named_arm, gripper_opening_normalized=arm.gripper_opening)
+            gap = jaw_openings_m(self.episode).get(self._named_arm)
+            if gap is not None:
+                payload["jaw_opening_m"] = gap
         if extra:
             payload.update(extra)
         return ToolResponse(
@@ -782,10 +823,14 @@ class PrimitiveTools:
         grip: float,
         orientation: Sequence[float] | None = None,
         tolerance_rad: float = 0.02,
+        profile: str = "standard",
         deadline: float | None = None,
     ) -> ToolResponse:
         orientation = self._eef_quat() if orientation is None else orientation
         initial_position = self._eef_pos()
+        translation_limit, rotation_limit = (
+            (0.01, 0.05) if profile == "precision" else (0.03, 0.125)
+        )
         used = 0
         stop_reason = "step_limit"
         max_position_drift = 0.0
@@ -822,8 +867,8 @@ class PrimitiveTools:
                 + [grip]
             )
             delta = np.asarray(target) - np.asarray(current)
-            delta *= min(1.0, 0.03 / max(position_error, 1e-12))
-            bounded_rotation = rotation * min(1.0, 0.125 / max(orientation_error, 1e-12))
+            delta *= min(1.0, translation_limit / max(position_error, 1e-12))
+            bounded_rotation = rotation * min(1.0, rotation_limit / max(orientation_error, 1e-12))
             next_orientation = rotate_quaternion(self._eef_quat(), bounded_rotation)
             transition = self._step(
                 request.tool_id,
@@ -851,6 +896,7 @@ class PrimitiveTools:
             simulator_steps_executed=used,
             stop_reason=stop_reason,
             extra={
+                **({"profile": profile} if "profile" in request.arguments else {}),
                 "target": list(target),
                 "initial_eef_pos": list(initial_position),
                 "eef_delta_m": (np.asarray(self._eef_pos()) - initial_position).tolist(),
@@ -1334,6 +1380,11 @@ class PrimitiveTools:
                 goal_orientation = (
                     quaternion(orientation_arg).tolist() if orientation_arg is not None else None
                 )
+                axes = request.arguments.get("grasp_axes")
+                if axes is not None:
+                    if goal_orientation is not None:
+                        raise ToolArgumentError("choose grasp_axes or quaternion_xyzw")
+                    goal_orientation = x5_orientation(axes["approach"], axes["jaw"])
                 ref = request.arguments.get("target_ref")
                 if ref is not None:
                     if (
@@ -1373,7 +1424,13 @@ class PrimitiveTools:
                     tuple(target.tolist()),
                     orientation=goal_orientation,
                     max_steps=max_steps,
-                    tolerance_m=float(request.arguments.get("tolerance_m", 0.01)),
+                    profile=request.arguments.get("profile", "standard"),
+                    tolerance_m=float(
+                        request.arguments.get(
+                            "tolerance_m",
+                            0.005 if request.arguments.get("profile") == "precision" else 0.01,
+                        )
+                    ),
                     grip=grip,
                     deadline=deadline,
                 )

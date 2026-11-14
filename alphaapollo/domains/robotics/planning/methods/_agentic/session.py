@@ -15,7 +15,8 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from alphacore.generation.vla.base import PublicVLAAdapter
 
 from alphaapollo.domains.robotics.environment import RobotEnvironment
-from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction
+from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction, _EpisodeDeadline
+from alphaapollo.domains.robotics.tools.observations import inspect_image_spec
 from alphaapollo.domains.robotics.tools.perception import (
     PerceptionCapabilities,
     perception_tool_spec,
@@ -146,9 +147,11 @@ class AgentEpisodeSession:
         perception_capabilities: PerceptionCapabilities | None = None,
         perception_provider_identity: Mapping[str, Any] | None = None,
         image_frame: str = "upright",
+        paired_action_views: bool = False,
         vla_review: bool = False,
         arm_names: tuple[str, ...] = (),
     ) -> None:
+        self._paired_action_views = paired_action_views
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         if type(vla_review) is not bool:
             raise TypeError("vla_review must be a boolean")
@@ -290,7 +293,10 @@ class AgentEpisodeSession:
                 for spec in published
             )
         return tuple(
-            perception_tool_spec(spec, self._perception_capabilities) for spec in published
+            inspect_image_spec(spec, self._tool_ids)
+            if spec.tool_id == "inspect_image"
+            else perception_tool_spec(spec, self._perception_capabilities)
+            for spec in published
         )
 
     @contextmanager
@@ -306,6 +312,11 @@ class AgentEpisodeSession:
         try:
             episode.prepare()
             yield episode
+        except _EpisodeDeadline as exc:
+            # Preserve acknowledged calls before closing the environment. An interrupted
+            # generation has no completed model response or reliable token usage.
+            exc.evidence = episode.completed_evidence()
+            raise
         except Exception as exc:
             failure = episode.failure(exc)
             if failure is exc:
@@ -534,9 +545,11 @@ class AgentEpisode:
             finish_tool_id="finish" if "finish" in self._session._tool_ids else None,
             max_turns=self._session._runtime_max_turns,
             max_episode_steps=interaction.policy_horizon,
+            deadline_monotonic=interaction.deadline_monotonic,
             tool_timeout_s=self._session._tool_timeout_s,
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,
+            paired_action_views=self._session._paired_action_views,
             episode_execution_id=interaction.episode_execution_id,
         )
         self._evidence_environment = environment

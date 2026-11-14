@@ -68,6 +68,9 @@ def test_depth_calibration_matches_projection_resolution_and_optical_pose():
     vision = {"cam_left_wrist": {"color": np.zeros((4, 8, 3)), "depth": depth}}
     measured, calibration = depth_frames(env, vision)["left_wrist_camera"]
     assert measured.shape == (4, 8)
+    rgb_only = {"cam_left_wrist": {"color": vision["cam_left_wrist"]["color"]}}
+    no_depth, rgb_calibration = depth_frames(env, rgb_only)["left_wrist_camera"]
+    assert no_depth is None and rgb_calibration == calibration
     np.testing.assert_allclose(calibration["intrinsics"], [[8, 0, 2.5], [0, 4, 1], [0, 0, 1]])
     np.testing.assert_allclose(
         calibration["extrinsics"], [[-1, 0, 0, 1], [0, -1, 0, 2], [0, 0, 1, 3], [0, 0, 0, 1]]

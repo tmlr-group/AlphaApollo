@@ -221,3 +221,9 @@ def thaw_json(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [thaw_json(item) for item in value]
     return value
+
+
+def jaw_openings_m(episode) -> dict[str, float]:
+    """Read optional measured apertures without requiring a new Episode protocol."""
+    read = getattr(episode, "jaw_openings_m", None)
+    return read() if callable(read) else {}

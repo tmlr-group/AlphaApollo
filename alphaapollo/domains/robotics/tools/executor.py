@@ -31,6 +31,7 @@ from alphaapollo.domains.robotics.tools.control_body import (
     CONTROL_BODY_ACTION_REQUIREMENTS,
     DirectBodyTool,
 )
+from alphaapollo.domains.robotics.tools.grasp import GraspTools
 from alphaapollo.domains.robotics.tools.inspection import InspectionTools
 from alphaapollo.domains.robotics.tools.navigation import NavigateToTool
 from alphaapollo.domains.robotics.tools.perception import (
@@ -289,6 +290,7 @@ def build_robotics_tool_executors(
         "view_camera_meta",
         "back_project",
         "locate_objects",
+        "triangulate",
     }
     primitive_ids = pending & {"set_gripper", "retreat", "move_to", "rotate_wrist", "pick_place"}
     # Check every missing dependency before constructing even an unrelated
@@ -315,6 +317,10 @@ def build_robotics_tool_executors(
             provider_config_identity=perception_provider_identity,
         )
         supplied.update({tool_id: perception for tool_id in perception_ids})
+    grasp_ids = pending & {"grasp_plan", "execute_grasp"}
+    if grasp_ids:
+        grasp = GraspTools(episode)
+        supplied.update({tool_id: grasp for tool_id in grasp_ids})
     if inspection_ids:
         inspection = InspectionTools(episode=episode)
         supplied.update({tool_id: inspection for tool_id in inspection_ids})
@@ -343,6 +349,8 @@ def build_robotics_tool_executors(
     ):
         if tool_id in bound:
             action_requirements[tool_id] = PRIMITIVE_ACTION_REQUIREMENTS
+    if "execute_grasp" in bound:
+        action_requirements["execute_grasp"] = GraspTools.action_requirements
     vla_requirements = None
     if "vla_act" in bound:
         vla_requirements = vla_action_requirements(vla_provider, source="vla_act")
