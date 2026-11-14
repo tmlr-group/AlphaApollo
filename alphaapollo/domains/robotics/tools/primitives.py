@@ -304,6 +304,7 @@ _PICK_REACH_M = 0.36
 _ARM_CLEARANCE_M = 0.22
 _PLACE_REACH_M = 0.56
 _PITCHED_YAW_LIMIT_RAD = math.radians(40.0)
+_TILTED_RELEASE_LEAD_M = 0.04
 _EMPTY_GRIP_OPENING = 0.05
 # Measured pad gaps: closed on nothing the X5 pads meet (about 0.8 mm), and an
 # object squeezed out while lifting lets them close by more than a few mm.
@@ -1299,6 +1300,17 @@ class PrimitiveTools:
                     ),
                 )
                 return finish("dropped_in_transit")
+            if pitched_place and pick is not None:
+                # Measured on the X5: an object let go from a forward-tilted wrist lands
+                # about 4 cm further along the fingers, so release that much short.
+                forward = np.asarray(local_to_world((1.0, 0.0, 0.0), wrist), dtype=float)[:2]
+                norm = float(np.linalg.norm(forward))
+                if norm > 1e-6:
+                    lead = min(
+                        _TILTED_RELEASE_LEAD_M, 0.9 * float(args.get("object_length_m", 0.04))
+                    )
+                    release = release - [*(lead * forward / norm), 0.0]
+                    opening["release_shifted_m"] = round(lead, 3)
             result = servo("lower", release, wrist, 1.0)
             if halted(result):
                 return finish("interrupted")
