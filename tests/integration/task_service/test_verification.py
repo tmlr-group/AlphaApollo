@@ -159,3 +159,21 @@ def test_http_verification_roundtrip_reuses_authenticated_business_boundary(serv
     status, _, payload = request(server, ROUTE)
     assert status == 200
     assert json.loads(payload)["verification"]["receipts"][0] == row
+
+
+def test_unlisted_artifact_cannot_create_an_always_stale_receipt(service, evidence):
+    (evidence / "extra.txt").write_text("public")
+    service.histories[TASK]["artifacts"] = {f"extra-{i}": "extra.txt" for i in range(40)}
+    body = {**plan(service), "artifact_id": "extra-39"}
+    with pytest.raises(RequestError, match="inspection scope"):
+        mutate_resource(service, ROUTE, body)
+    assert not (service.state / "verification").exists()
+
+
+def test_incomplete_task_does_not_accept_empty_projection_as_verification(service, evidence):
+    body = plan(service)
+    (evidence / "local-run.json").write_text("{}")
+    with pytest.raises(RequestError) as caught:
+        mutate_resource(service, ROUTE, body)
+    assert caught.value.code == "incomplete_evidence"
+    assert not (service.state / "verification").exists()

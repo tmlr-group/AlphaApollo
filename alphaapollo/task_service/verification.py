@@ -61,6 +61,15 @@ def submit(service, task_id, body, resolve):
         if not isinstance(body["artifact_id"], str) or not isinstance(body["expected_sha256"], str):
             raise ValueError("artifact and digest must be text")
         with service.lock:
+            task = service.view(task_id)
+            if task["status"] != "completed":
+                raise RequestError(
+                    "incomplete_evidence", "Only completed task artifacts can be checked.", 409
+                )
+            if body["artifact_id"] not in task["artifacts"][:32]:
+                raise RequestError(
+                    "unknown_artifact", "Choose an artifact within the listed inspection scope."
+                )
             content = resolve(body["artifact_id"])
             digest = hashlib.sha256(content).hexdigest()
             if digest != body["expected_sha256"]:
