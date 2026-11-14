@@ -137,7 +137,7 @@ camera, pixel and step from the measurement. These example grip commands
 open both hands. Choose the grip state and clearance for the actual scene.
 
 ```json
-{"arm":"right","target_ref":{"camera":"fixed_camera","pixel":{"x":436,"y":349},"episode_steps_used":0},"x":0,"y":0,"z":0.12,"hold_gripper_closed":false,"other_grippers_closed":{"left":false}}
+{"arm":"right","target_ref":{"camera":"fixed_camera","pixel":{"x":436,"y":349},"episode_steps_used":0},"x":0,"y":0,"z":0.12,"hold_gripper_closed":false,"other_gripper_closed":false}
 ```
 
 For named-arm `move_to`, the standard profile limits a pose command to 3 cm and
@@ -163,6 +163,13 @@ tool reports their measured 3-D span and rejects spans outside its nominal
 clearance. The jaw follows the measured edge-to-edge direction, including tilts
 up to 45° from horizontal. `jaw_width_m` is the requested clearance for planning. The native
 boolean gripper controller issues full open and close commands.
+
+To pick by visual description, use the [SAM3 grasp recipe](configs/runs/robodojo_grasp_sam3.yaml).
+Start the [SAM3 service](README.md#alphaapollo-sam3--real-facebooksam3-service) with the
+run's artifact root and set `ALPHAAPOLLO_SAM3_ENDPOINT` to its MCP endpoint.
+On the latest full view, call `inspect_image` with `operation="segment"` or
+`"detect_objects"` and a text `query`. Check the instance in the camera and use
+its `target_ref` for `grasp_plan` when the mask contains valid metric depth.
 
 Pass one returned `candidate_id` and the other arm's intended grip to
 `execute_grasp`. One model call opens the selected gripper, approaches,

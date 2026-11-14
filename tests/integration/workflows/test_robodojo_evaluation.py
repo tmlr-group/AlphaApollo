@@ -686,6 +686,23 @@ def test_progress_recipe_grants_match_observation_condition(prepared, monkeypatc
             validate_composition_config(parse_run_config(raw))
 
 
+def test_sam3_grasp_recipe_adds_visual_search_to_same_grasp_condition(prepared, monkeypatch):
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
+    monkeypatch.setenv("ALPHAAPOLLO_SAM3_ENDPOINT", "http://localhost:8003/mcp")
+    recipes = Path("examples/robotics/configs/runs")
+    base = compose_config_mapping(recipes / "robodojo_grasp.yaml")
+    raw = compose_config_mapping(recipes / "robodojo_grasp_sam3.yaml")
+    validate_composition_config(parse_run_config(raw))
+    tools = raw["runtimes"]["robot_agent"]["options"]["tools"]
+    assert set(tools) == set(base["runtimes"]["robot_agent"]["options"]["tools"]) | {
+        "segment",
+        "detect_objects",
+    }
+    assert raw["driver"]["options"]["system_prompt"] == base["driver"]["options"]["system_prompt"]
+    assert raw["environment"] == base["environment"]
+
+
 def test_rgb_triangulation_requires_calibration_and_no_depth_grant(prepared, monkeypatch):
     monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
     monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
