@@ -305,6 +305,9 @@ _ARM_CLEARANCE_M = 0.22
 _PLACE_REACH_M = 0.56
 _PITCHED_YAW_LIMIT_RAD = math.radians(40.0)
 _TILTED_RELEASE_LEAD_M = 0.025
+_CLOSE_MIN_STEPS = 10
+_CLOSE_CHUNK_STEPS = 5
+_CLOSE_MAX_STEPS = 40
 _EMPTY_GRIP_OPENING = 0.05
 # Measured pad gaps: closed on nothing the X5 pads meet (about 0.8 mm), and an
 # object squeezed out while lifting lets them close by more than a few mm.
@@ -1236,10 +1239,26 @@ class PrimitiveTools:
                         return finish("pick_unreachable")
                     continue
                 break
-            result = run(
-                "close",
-                self._hold_stage(request.tool_id, grip=1.0, steps=min(10, max(0, budget - used))),
-            )
+            # The X5 jaws need up to about 40 steps to close. Keep closing until the
+            # measured gap stops shrinking (it stalls on an object or meets itself).
+            close = {"steps": 0, "stop_reason": "command_completed"}
+            previous = jaw("closing")
+            while close["steps"] < _CLOSE_MAX_STEPS and used + close["steps"] < budget:
+                chunk = self._hold_stage(
+                    request.tool_id,
+                    grip=1.0,
+                    steps=min(_CLOSE_CHUNK_STEPS, budget - used - close["steps"]),
+                )
+                close["steps"] += chunk["steps"]
+                close["stop_reason"] = chunk["stop_reason"]
+                if chunk["stop_reason"] == "episode_terminal" or chunk["steps"] == 0:
+                    break
+                current = jaw("closing")
+                settled = abs(previous - current) <= (0.5 if measured_gap() else 0.01)
+                previous = current
+                if close["steps"] >= _CLOSE_MIN_STEPS and settled:
+                    break
+            result = run("close", close)
             opening["after_close"] = jaw("after_close")
             if halted(result):
                 return finish("interrupted")
