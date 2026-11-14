@@ -34,7 +34,7 @@ backend result, while success exactly at the limit remains valid.
 
 Model-facing feedback signals episode termination and whether another action is
 required. Its legacy `environment_success` key is always `null`, including after
-native termination and budget exhaustion. It does not provide a task-verdict
+native termination, budget exhaustion and an accepted `finish` claim. It does not provide a task-verdict
 query or native score. Identical public observations and step counts produce
 identical feedback when only the private task verdict changes.
 
