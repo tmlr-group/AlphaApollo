@@ -49,6 +49,11 @@ const CONTINUE_LIMIT_ENV_KEY = "ALPHAAPOLLO_PI_CONTINUE_LIMIT";
 // Opt-in: send reasoning only for the most recent assistant messages. Earlier
 // reasoning is dropped from provider requests, never from Pi's session record.
 const REASONING_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_REASONING_HISTORY";
+// Opt-in: after this many consecutive tool results without a simulator step the
+// tools are withdrawn, so the session ends on the model's next reply instead of
+// looping on read-only calls until a wall-clock limit.
+const IDLE_LIMIT_ENV_KEY = "ALPHAAPOLLO_PI_IDLE_LIMIT";
+const IDLE_LIMIT_PREFIX = "ALPHAAPOLLO_PI_IDLE_LIMIT:";
 const CONTINUATION_PREFIX = "ALPHAAPOLLO_PI_CONTINUATION:";
 // Shared with alphaapollo.reasoning.model_call_clock; the host pauses its budget in between.
 const MODEL_CALL_PREFIX = "ALPHAAPOLLO_MODEL_CALL:";
@@ -960,6 +965,28 @@ export default async function (pi: ExtensionAPI) {
   let consecutiveContinuations = 0;
   let totalContinuations = 0;
   const episodeState: { terminated?: boolean; used?: number; limit?: number } = {};
+  const idleLimitRaw = process.env[IDLE_LIMIT_ENV_KEY];
+  const idleLimit = idleLimitRaw === undefined ? 0 : Number(idleLimitRaw);
+  if (!Number.isSafeInteger(idleLimit) || idleLimit < 0) {
+    throw new Error(`${IDLE_LIMIT_ENV_KEY} must be a non-negative integer`);
+  }
+  let idleResults = 0;
+  let idleLimitReached = false;
+  const countIdle = (before: number | undefined, context: { abort(): void }): void => {
+    if (idleLimit === 0 || idleLimitReached) return;
+    idleResults = episodeState.used !== undefined && episodeState.used === before ? idleResults + 1 : 0;
+    if (idleResults < idleLimit) return;
+    idleLimitReached = true;
+    pi.setActiveTools([]);
+    const record = {
+      type: "alphaapollo_idle_limit",
+      idle_tool_results: idleResults,
+      limit: idleLimit,
+      episode_state: { ...episodeState },
+    };
+    process.stderr.write(`${IDLE_LIMIT_PREFIX}${JSON.stringify(record)}\n`);
+    recordAudit(record, context);
+  };
   const readEpisodeState = (content: unknown): void => {
     if (!Array.isArray(content)) return;
     for (const block of content) {
@@ -998,6 +1025,7 @@ export default async function (pi: ExtensionAPI) {
       if (stopReason === "error" || stopReason === "aborted") record.skipped = "provider_" + stopReason;
       else if (episodeState.terminated === true) record.skipped = "environment_terminated";
       else if (exhausted) record.skipped = "step_budget_exhausted";
+      else if (idleLimitReached) record.skipped = "idle_limit";
       else if (consecutiveContinuations >= continueLimit) record.skipped = "continuation_limit";
       else {
         consecutiveContinuations += 1;
@@ -1025,7 +1053,9 @@ export default async function (pi: ExtensionAPI) {
     try {
       // A tool executed: the model is acting again, so the follow-up bound resets.
       consecutiveContinuations = 0;
+      const stepsBefore = episodeState.used;
       readEpisodeState(event.content);
+      countIdle(stepsBefore, context);
       recordAudit(event, context);
       if (imageIsolationFailureReason !== undefined) {
         failImageIsolation(context, imageIsolationFailureReason);
