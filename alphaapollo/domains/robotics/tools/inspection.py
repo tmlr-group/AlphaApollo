@@ -159,9 +159,12 @@ LOCATE_OBJECTS_SPEC = ToolSpec(
         "long_axis_yaw_deg. Anything raised at least 3 mm is a region, including thin pads "
         "and mats; marks flush with the table are not, so measure those with back_project. "
         "Regions are measured shapes, not recognised objects: match them to what "
-        "you see by pixel position. Touching or stacked things merge into one region, a "
-        "container and its contents are one region, and anything hidden by an arm is "
-        "missing. Ids are valid only for this observation."
+        "you see by pixel position. Touching or stacked things merge into one region and "
+        "a container and its contents are one region; when something clearly higher "
+        "rests on a low flat region (an object on a pad or mat), the region also lists it "
+        "under on_top with its own centre_xyz, size and offset_from_region_centre_m, so "
+        "you can check how centred it is. Anything hidden by an arm is missing. Ids are "
+        "valid only for this observation."
     ),
     parameters=object_schema(
         {
@@ -188,8 +191,26 @@ def _region_payload(region: dict[str, Any]) -> dict[str, Any]:
             if region["length_m"] >= 1.2 * max(region["width_m"], 1e-6)
             else {}
         ),
+        **(
+            {"on_top": [_resting_payload(item) for item in region["on_top"]]}
+            if region.get("on_top")
+            else {}
+        ),
         **({"touches_image_edge": True} if region.get("touches_image_edge") else {}),
     }
+
+
+def _resting_payload(item: dict[str, Any]) -> dict[str, Any]:
+    payload = {
+        "centre_xyz": [round(float(v), 3) for v in item["centre_xyz"]],
+        "offset_from_region_centre_m": [round(float(v), 3) for v in item["offset_xy_m"]],
+        "size_m": [
+            round(float(item[k]), 3) for k in ("length_m", "width_m", "height_above_support_m")
+        ],
+    }
+    if item["length_m"] >= 1.2 * max(item["width_m"], 1e-6):
+        payload["long_axis_yaw_deg"] = round(math.degrees(float(item["long_axis_yaw_rad"])), 0)
+    return payload
 
 
 @dataclass

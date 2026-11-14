@@ -55,3 +55,21 @@ def test_a_view_without_a_support_plane_is_an_error():
     depth, calibration = _view([])
     assert "error" in tabletop_objects(depth, calibration)
     assert "error" in tabletop_objects(np.full_like(depth, np.nan), calibration)
+
+
+def test_an_object_on_a_flat_pad_is_reported_with_its_offset():
+    pad = (-0.04, -0.04, 0.04, 0.04, 0.005)
+    piece = (0.0, 0.01, 0.03, 0.035, 0.02)
+
+    (region,) = tabletop_objects(*_view([pad, piece]))["regions"]
+
+    (item,) = region["on_top"]
+    assert np.allclose(region["centre_xyz"][:2], [0.0, 0.0], atol=0.008)
+    assert np.allclose(item["offset_xy_m"], [0.015, 0.0225], atol=0.008)
+    assert abs(item["height_above_support_m"] - 0.015) < 0.004
+
+
+def test_a_plain_object_has_nothing_on_top():
+    (region,) = tabletop_objects(*_view([(-0.02, -0.02, 0.02, 0.02, 0.03)]))["regions"]
+
+    assert "on_top" not in region

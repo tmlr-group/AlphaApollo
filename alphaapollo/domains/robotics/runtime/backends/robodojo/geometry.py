@@ -131,6 +131,9 @@ def tabletop_objects(
         length = float(np.percentile(along, 98) - np.percentile(along, 2))
         breadth = float(np.percentile(across, 98) - np.percentile(across, 2))
         top = float(np.percentile(heights, 95))
+        on_top = _resting_on_top(
+            member, rows, cols, points, heights, centre, plane_z, min_pixels=max(8, min_pixels // 3)
+        )
         regions.append(
             dict(
                 pixel=[int(round(cols.mean())), int(round(rows.mean()))],
@@ -141,6 +144,7 @@ def tabletop_objects(
                 length_m=length,
                 width_m=breadth,
                 long_axis_yaw_rad=float(np.arctan2(major[1], major[0])),
+                **({"on_top": on_top} if on_top else {}),
                 touches_image_edge=bool(
                     cols.min() == 0
                     or rows.min() == 0
@@ -159,3 +163,49 @@ def tabletop_objects(
         regions=regions,
         regions_found=count,
     )
+
+
+def _resting_on_top(member, rows, cols, points, heights, centre, plane_z, *, min_pixels):
+    """Find things resting on a low, flat region (an object on a pad or mat).
+
+    A thin support and what lies on it form one connected surface. When most of a
+    region is a low plateau, the clearly higher pixels are reported separately, with
+    their offset from the region's footprint centre, so a placement can be checked.
+    """
+    from scipy import ndimage
+
+    base = float(np.percentile(heights, 20))
+    if base > 0.012:
+        return []
+    upper = heights > base + 0.006
+    if upper.sum() < min_pixels or upper.mean() > 0.7:
+        return []
+    grid = np.zeros(member.shape, dtype=bool)
+    grid[rows - rows.min(), cols - cols.min()] = upper
+    labels, count = ndimage.label(grid, structure=np.ones((3, 3), dtype=bool))
+    found = []
+    for index in range(1, count + 1):
+        part = labels[rows - rows.min(), cols - cols.min()] == index
+        if part.sum() < min_pixels:
+            continue
+        xy = points[part, :2]
+        middle = xy.mean(axis=0)
+        offsets = xy - middle
+        covariance = offsets.T @ offsets / max(len(offsets) - 1, 1)
+        _, vectors = np.linalg.eigh(covariance)
+        along, across = offsets @ vectors[:, 1], offsets @ vectors[:, 0]
+        found.append(
+            dict(
+                centre_xyz=[
+                    float(middle[0]),
+                    float(middle[1]),
+                    plane_z + float(np.percentile(heights[part], 95)),
+                ],
+                offset_xy_m=[float(middle[0] - centre[0]), float(middle[1] - centre[1])],
+                length_m=float(np.percentile(along, 98) - np.percentile(along, 2)),
+                width_m=float(np.percentile(across, 98) - np.percentile(across, 2)),
+                height_above_support_m=float(np.percentile(heights[part], 95) - base),
+                long_axis_yaw_rad=float(np.arctan2(vectors[1, 1], vectors[0, 1])),
+            )
+        )
+    return found
