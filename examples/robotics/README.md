@@ -1,5 +1,8 @@
 # Robotics demo
 
+For opt-in Pi/Qwen RoboDojo C0, C1 and L0-only development conditions, see
+[the P0 recipes](ROBODOJO_P0.md).
+
 For the opt-in **Apollo Agent+VLA (formerly Z-prime)** LIBERO-PRO T/S and
 RoboCasa Target50 experiments, see [the experiment recipes](APOLLO_AGENT_VLA.md).
 They use only `vla_act` and explicit extended budgets; existing recipes retain
