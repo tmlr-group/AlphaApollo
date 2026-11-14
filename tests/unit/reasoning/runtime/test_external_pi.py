@@ -1028,12 +1028,19 @@ def test_pi_extension_contract(contract: Path) -> None:
         {"seed": 1.5},
         {"seed": 2**53},
         {"seed": True},
+        {"skip_special_tokens": 0},
         {"typo": 1},
     ],
 )
 def test_pi_rejects_invalid_sampling_before_execution(sampling: dict) -> None:
     with pytest.raises(ValueError):
         PiSession(sampling=sampling)
+
+
+def test_pi_sampling_accepts_skip_special_tokens() -> None:
+    session = PiSession(sampling={"temperature": 0, "seed": 7, "skip_special_tokens": False})
+
+    assert session._sampling == {"temperature": 0, "seed": 7, "skip_special_tokens": False}
 
 
 def test_pi_sampling_requires_extension_acknowledgement(tmp_path: Path) -> None:

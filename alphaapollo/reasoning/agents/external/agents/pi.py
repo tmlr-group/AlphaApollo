@@ -150,16 +150,23 @@ def _private_audit_root(path: str | Path) -> Path:
     return root
 
 
-def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | float]:
+def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | float | bool]:
     if sampling is None:
         return {}
     if not isinstance(sampling, Mapping):
         raise TypeError("sampling must be a mapping")
-    unknown = set(sampling) - {"temperature", "top_p", "seed", "max_tokens"}
+    unknown = set(sampling) - {"temperature", "top_p", "seed", "max_tokens", "skip_special_tokens"}
     if unknown:
         raise ValueError(f"unsupported Pi sampling fields: {sorted(unknown)}")
     result = dict(sampling)
     for name, value in result.items():
+        if name == "skip_special_tokens":
+            # vLLM detokenization only; generation is unchanged. With the default
+            # (true) Qwen3.8 replies were observed to lose everything after the
+            # reasoning, so a valid tool call reached Pi as a thinking-only reply.
+            if not isinstance(value, bool):
+                raise ValueError("sampling.skip_special_tokens must be a boolean")
+            continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"sampling.{name} must be a number")
         if name in ("seed", "max_tokens"):
