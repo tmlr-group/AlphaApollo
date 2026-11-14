@@ -1058,18 +1058,27 @@ class PrimitiveTools:
 
         # Prefer the measured pad gap: the normalized gripper channel can echo the
         # last command rather than the fingers (see the RoboDojo observation).
-        measured_gap = arm in jaw_openings_m(self.episode)
+        # Decided at the first jaw reading, after any motion has refreshed the
+        # observation, and kept for the whole call so thresholds stay comparable.
+        gap_mode: list[bool] = []
+
+        def measured_gap() -> bool:
+            if not gap_mode:
+                gap_mode.append(arm in jaw_openings_m(self.episode))
+                if gap_mode[0]:
+                    opening["unit"] = "pad_gap_mm"
+            return gap_mode[0]
 
         def jaw(_stage: str) -> float:
-            if measured_gap:
+            if measured_gap():
                 return round(1000.0 * float(jaw_openings_m(self.episode)[arm]), 1)
             return round(float(self._proprio().gripper_opening), 3)
 
         def empty(value: float) -> bool:
-            return value <= (_EMPTY_PAD_GAP_MM if measured_gap else _EMPTY_GRIP_OPENING)
+            return value <= (_EMPTY_PAD_GAP_MM if measured_gap() else _EMPTY_GRIP_OPENING)
 
         def slipped(closed: float, lifted: float) -> bool:
-            if measured_gap:
+            if measured_gap():
                 return closed - lifted > _SLIP_PAD_GAP_MM
             return lifted < 0.7 * closed
 
@@ -1102,7 +1111,7 @@ class PrimitiveTools:
         stages: list[dict[str, Any]] = []
         used = 0
         outcome = "holding" if pick is not None or place is not None else "parked"
-        opening: dict[str, Any] = {"unit": "pad_gap_mm"} if measured_gap else {}
+        opening: dict[str, Any] = {}
 
         def run(name: str, result: dict[str, Any]) -> dict[str, Any]:
             nonlocal used
