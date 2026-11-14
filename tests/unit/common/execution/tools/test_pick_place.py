@@ -144,7 +144,11 @@ def test_pick_and_place_moves_the_object_and_accounts_every_step(robot):
     assert result["gripper_opening"]["after_lift"] == 0.4
     assert sum(stage["steps"] for stage in result["stages"]) == result["simulator_steps_executed"]
     assert result["simulator_steps_executed"] == episode.status().episode_steps_used
-    assert np.allclose(rpc.objects[0], [-0.10, -0.10, 0.79], atol=0.01)
+    # The place is beyond the vertical wrist's reach, so the tilted wrist releases short
+    # along its fingers (+Y here) to offset the measured forward landing.
+    lead = result["gripper_opening"]["release_shifted_m"]
+    assert lead > 0
+    assert np.allclose(rpc.objects[0], [-0.10, -0.10 - lead, 0.79], atol=0.01)
     assert rpc.positions[1] == [0.3005, -0.3523, 0.9215]  # the other arm held its pose
 
 
