@@ -144,7 +144,7 @@ class Images:
         digest = hashlib.sha256(blob).hexdigest()
         matches = self.frames.get(digest, [])
         if at is not None:
-            matches = [m for m in matches if m["step"] <= at][-1:] or matches
+            matches = [m for m in matches if m["step"] <= at][-1:]
         frame = matches[0] if matches else {}
         key = digest[:20] + (f"-{frame['step']}" if frame else "")
         if key not in self.table:

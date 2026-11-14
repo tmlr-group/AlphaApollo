@@ -38,6 +38,7 @@ function error(message) {
   byId("error").textContent = message;
 }
 let bundle = null,
+  catalogRevision = 0,
   clips = [],
   timer = null,
   selectedCall = -1;
@@ -863,9 +864,12 @@ calls.onchange = () => toCall(Number(calls.value));
 byId("backCall").onclick = () => toCall(Number(calls.value) - 1);
 byId("nextCall").onclick = () => toCall(Number(calls.value) + 1);
 async function loadCatalog() {
+  const token = ++catalogRevision;
   try {
-    catalog = await json("catalog.json");
-    if (!catalog.length) throw new Error("catalog.json 没有回合");
+    const rows = await json("catalog.json");
+    if (token !== catalogRevision) return;
+    if (!rows.length) throw new Error("catalog.json 没有回合");
+    catalog = rows;
     byId("library").replaceChildren();
     const params = new URLSearchParams(location.hash.slice(1));
     const initial =
@@ -898,6 +902,7 @@ async function loadCatalog() {
       params.has("call") ? Number(params.get("call")) : undefined,
     );
   } catch (e) {
+    if (token !== catalogRevision) return;
     error(
       "无法打开回放包，请先运行 prepare.py 并通过 HTTP 打开输出目录。 " +
         e.message,
@@ -930,6 +935,8 @@ byId("files").onchange = async (event) => {
     return;
   }
   bundle = entries;
+  ++revision;
+  clearMedia();
   await loadCatalog();
 };
 if (location.protocol === "file:") {

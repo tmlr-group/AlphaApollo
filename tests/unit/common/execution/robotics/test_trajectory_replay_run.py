@@ -236,6 +236,19 @@ def test_planner_image_links_the_frame_at_its_call(importer, tmp_path, ffmpeg):
     assert planner["images"][seen]["step"] == 2
 
 
+def test_planner_image_is_never_linked_to_a_future_step(importer, tmp_path, ffmpeg):
+    images = importer.Images([observation(i) for i in range(3)], tmp_path / "images", ffmpeg)
+    later_frame = blob(2, "fixed_camera")
+
+    early = images.table[images.store("image/png", later_frame, at=1)]
+    actual = images.table[images.store("image/png", later_frame, at=2)]
+
+    assert "step" not in early and "camera" not in early
+    assert actual["step"] == 2
+    assert actual["camera"] == "fixed_camera"
+    assert early["src"] == actual["src"]
+
+
 def test_missing_planner_trajectory_fails(importer, tmp_path, ffmpeg):
     run = run_directory(tmp_path, edit=lambda agent: agent["trajectory"].update(turns=[]))
     output = tmp_path / "out"
