@@ -80,7 +80,7 @@ A **group** is a scene bank; a **layout** is one scene within it. Initial simula
 
 Single/Fast/Formal use standard layouts. Full Set uses **25 standard + 25 randomized episodes** per group for each of the 12 Generalization tasks, and 50 for each other task: **42 × 50 × 3 = 6,300**. [Official coverage](https://robodojo-benchmark.com/doc/usage/quick-evaluation/#complete-evaluation)
 
-With all ten Fast episodes starting together, the execution phase finishes within **100 minutes**; startup and finalization are additional. The extra 1,000 steps in Formal/Full are our custom budget, so report their results separately from Fast.
+Each Fast episode has its own **100-minute clock starting before initialization**, including simulator reset, model queueing/calls, tool execution, retries and compaction. Concurrency does not share or defer these episode clocks. Record post-episode artifact finalization and cleanup separately. The extra 1,000 steps in Formal/Full are our custom budget, so report their results separately from Fast.
 
 **Tools (9)**
 
