@@ -65,6 +65,21 @@ including initialization, model queueing, retries, tools and compaction. Budget
 exhaustion is a failure; these recipes add no episode reruns or excluded time.
 Use a new frozen configuration and run ID for every declared batch or repetition.
 
+## Model-input privacy gate
+
+Before claiming a protocol-compliant evaluation, audit the actual provider
+messages, including Pi's system prompt and terminal continuations. Legacy
+Environment feedback exposed native verdicts and raw errors; Pi also appended
+the host working directory to caller system text. The isolation fixes are
+tracked in [#728](https://github.com/tmlr-group/AlphaApollo/pull/728) and
+[#729](https://github.com/tmlr-group/AlphaApollo/pull/729).
+
+Verify that the integrated candidate includes those boundaries and that its
+actual requests contain no native scores/verdicts, private host paths or raw
+tracebacks. Until that gate passes, keep invocations as diagnostic evidence;
+do not treat successful wiring or native task outcomes as compliant research
+acceptance. Private operator audits must remain outside the agent workspace.
+
 ## Evidence and extension boundaries
 
 Record code/dependency SHAs, actual loaded model/checkpoint identities, resolved
