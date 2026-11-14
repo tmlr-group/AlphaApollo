@@ -131,6 +131,13 @@ def test_named_primitive_closes_on_selected_pose_and_holds_other_arm(dual, tool_
         {"arm": "left", "other_grippers_closed": {"right": False}},
         {"arm": "left", "hold_gripper_closed": True, "other_grippers_closed": {"left": False}},
         {"arm": "left", "hold_gripper_closed": True, "other_grippers_closed": {"right": 1}},
+        {"arm": "left", "hold_gripper_closed": True, "other_gripper_closed": "false"},
+        {
+            "arm": "left",
+            "hold_gripper_closed": True,
+            "other_gripper_closed": False,
+            "other_grippers_closed": {"right": True},
+        },
     ],
 )
 def test_bad_arm_or_unknown_other_grip_refused_before_motion(dual, arguments):
@@ -160,6 +167,21 @@ def test_policy_fraction_invalidates_all_boolean_intent_without_guessing(dual):
         distance_m=0.03,
     )
     assert response.exit_code == 0 and payload["reached"]
+
+
+@pytest.mark.parametrize("selected,opposite", [("left", "right"), ("right", "left")])
+def test_two_arm_gripper_argument_shared_with_grasp(dual, selected, opposite):
+    _, episode, tools = dual
+    response, _ = invoke(
+        tools, "set_gripper", arm=selected, open=False, steps=1, other_gripper_closed=False
+    )
+    assert response.exit_code == 0
+    assert episode.gripper_commands() == {selected: True, opposite: False}
+    for names in ((selected,), (selected, opposite, "third")):
+        assert (
+            "other_gripper_closed"
+            not in primitive_spec(MOVE_TO_SPEC, names).parameters["properties"]
+        )
 
 
 def test_noop_pose_still_sends_changed_other_gripper_and_does_not_replay(dual):

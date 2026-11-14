@@ -243,7 +243,6 @@ class GraspTools:
         cap = context.effective_max_steps(args.get("max_steps", 180))
         deadline = time.monotonic() + context.timeout_s if context.timeout_s is not None else None
         stages = []
-        other = {"right" if plan.arm == "left" else "left": args["other_gripper_closed"]}
         outcome = "retention_unverified"
         used = 0
         for attempt, c in enumerate(alternatives, 1):
@@ -255,7 +254,7 @@ class GraspTools:
                 if used >= cap or (time_left is not None and time_left <= 0):
                     outcome = "step_limit" if used >= cap else "timeout"
                     break
-                params = {"arm": plan.arm, "other_grippers_closed": other}
+                params = {"arm": plan.arm, "other_gripper_closed": args["other_gripper_closed"]}
                 if stage in ("open", "close"):
                     tool = "set_gripper"
                     params.update(open=stage == "open", steps=12)

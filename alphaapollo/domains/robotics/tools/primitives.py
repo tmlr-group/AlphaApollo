@@ -316,6 +316,13 @@ def primitive_spec(spec: ToolSpec, arm_names: tuple[str, ...]) -> ToolSpec:
             "description": "X5 absolute pose-frame directions of local +X approach and +Y jaw. "
             "Use perpendicular vectors instead of quaternion_xyzw."
         }
+    other_grip = {}
+    if len(arm_names) == 2:
+        other_grip["other_gripper_closed"] = {
+            "type": "boolean",
+            "description": "Command the opposite gripper as in execute_grasp. True closes, "
+            "false opens. Omit to keep a known command. Use only one gripper override form.",
+        }
     return ToolSpec(
         tool_id=spec.tool_id,
         description=(
@@ -330,6 +337,7 @@ def primitive_spec(spec: ToolSpec, arm_names: tuple[str, ...]) -> ToolSpec:
             {
                 **spec.parameters["properties"],
                 **axes,
+                **other_grip,
                 "arm": {"type": "string", "enum": list(arm_names)},
                 "other_grippers_closed": object_schema(
                     {name: {"type": "boolean"} for name in arm_names}
@@ -427,6 +435,10 @@ class PrimitiveTools:
         known = known if isinstance(known, Mapping) else {}
         overrides = request.arguments.get("other_grippers_closed", {})
         other_names = set(observation.arms) - {self._named_arm}
+        if "other_gripper_closed" in request.arguments:
+            if len(other_names) != 1 or "other_grippers_closed" in request.arguments:
+                raise ToolArgumentError("use one gripper override form for the opposite arm")
+            overrides = dict.fromkeys(other_names, request.arguments["other_gripper_closed"])
         if set(overrides) - other_names:
             raise ToolArgumentError("other_grippers_closed must name only non-selected arms")
         for name, state in observation.arms.items():
@@ -437,7 +449,8 @@ class PrimitiveTools:
             grip = overrides.get(name, known.get(name))
             if type(grip) is not bool:
                 raise ToolArgumentError(
-                    f"gripper command for {name!r} is unknown; specify other_grippers_closed"
+                    f"gripper command for {name!r} is unknown; specify "
+                    + ("other_gripper_closed" if len(other_names) == 1 else "other_grippers_closed")
                 )
             self._other_targets[name] = {
                 "position": list(state.end_effector_position_m),
