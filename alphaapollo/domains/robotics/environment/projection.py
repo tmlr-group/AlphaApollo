@@ -1021,6 +1021,11 @@ def region_overview_blocks(
         box = draw.textbbox(anchor, label)
         draw.rectangle((box[0] - 2, box[1] - 1, box[2] + 2, box[3] + 1), fill=(255, 0, 255))
         draw.text(anchor, label, fill=(255, 255, 255))
+    # Pi delivers tool images in a separate message, away from their text captions,
+    # so each image also says what it is.
+    canvas = _with_header(
+        canvas, "FULL VIEW: REGION POSITIONS AND IDS (do not read small symbols here)"
+    )
     buffer = io.BytesIO()
     canvas.save(buffer, format="PNG")
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
@@ -1055,6 +1060,23 @@ def region_overview_blocks(
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{closeups}"}},
         )
     return tuple(blocks)
+
+
+def _with_header(image: Any, text: str) -> Any:
+    """Return the image with a caption band on top, drawn at twice the default font size."""
+
+    from PIL import Image, ImageDraw
+
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    box = probe.textbbox((0, 0), text)
+    label = Image.new("RGB", (box[2] + 6, box[3] + 6), (0, 0, 0))
+    ImageDraw.Draw(label).text((3, 3), text, fill=(255, 255, 255))
+    label = label.resize((label.width * 2, label.height * 2), Image.Resampling.NEAREST)
+    width = max(image.width, label.width)
+    framed = Image.new("RGB", (width, image.height + label.height), (0, 0, 0))
+    framed.paste(label, (0, 0))
+    framed.paste(image, (0, label.height))
+    return framed
 
 
 _CLOSEUP_TILE_PX = 168
@@ -1120,6 +1142,7 @@ def _region_closeups(source: Any, regions: Sequence[Mapping[str, Any]]) -> str |
                 (index // columns) * (_CLOSEUP_TILE_PX + gap),
             ),
         )
+    sheet = _with_header(sheet, "CLOSE-UPS: READ WHAT EACH REGION IS HERE (label = region id)")
     buffer = io.BytesIO()
     sheet.save(buffer, format="PNG")
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")

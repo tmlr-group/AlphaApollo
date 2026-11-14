@@ -39,9 +39,10 @@ def test_regions_are_drawn_on_an_enlarged_copy_of_the_measured_view(tmp_path):
     assert "NUMBERED REGIONS" in blocks[0]["text"]
     data = base64.b64decode(blocks[1]["image_url"]["url"].split(",", 1)[1])
     with Image.open(io.BytesIO(data)) as image:
-        assert image.size == (128, 96)
-        assert image.getpixel((18, 30)) == (255, 0, 255)  # the box outline, scaled 2x
-        assert image.getpixel((100, 80)) == (10, 20, 30)  # the scene elsewhere is unchanged
+        band = image.height - 96  # the caption band drawn above the frame
+        assert band > 0 and image.width >= 128
+        assert image.getpixel((18, band + 30)) == (255, 0, 255)  # the box outline, scaled 2x
+        assert image.getpixel((100, band + 80)) == (10, 20, 30)  # the scene is unchanged
 
 
 def test_small_raised_regions_get_a_close_up_tile_each(tmp_path):
@@ -60,7 +61,10 @@ def test_small_raised_regions_get_a_close_up_tile_each(tmp_path):
     assert "CLOSE-UPS" in blocks[0]["text"] and "NUMBERED REGIONS" in blocks[2]["text"]
     data = base64.b64decode(blocks[1]["image_url"]["url"].split(",", 1)[1])
     with Image.open(io.BytesIO(data)) as image:
-        assert image.size == (2 * 168 + 4, 168)  # two tiles; the edge region is skipped
+        band = image.height - 168
+        assert band > 0  # caption band
+        assert image.getpixel((2 * 168 + 3, band + 80)) != (0, 0, 0)  # second tile present
+        assert image.width < 3 * 168 or image.getpixel((2 * 168 + 20, band + 80)) == (0, 0, 0)
 
 
 def test_other_outcomes_keep_the_ordinary_feedback_views(tmp_path):
