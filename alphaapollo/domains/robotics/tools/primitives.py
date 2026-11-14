@@ -404,6 +404,17 @@ PICK_PLACE_SPEC = ToolSpec(
                     "for a container that is its rim, so the object drops in."
                 ),
             },
+            "turn_deg": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180,
+                "description": (
+                    "Turn the held object about the vertical by this many degrees "
+                    "(counter-clockwise seen from above) between pick and place. Default 0: "
+                    "the object keeps its orientation. A far place uses a tilted wrist that "
+                    "can turn only about 40 degrees; the result reports object_turned_deg."
+                ),
+            },
             "release_height_m": {
                 "type": "number",
                 "minimum": 0.0,
@@ -1261,7 +1272,19 @@ class PrimitiveTools:
             release = surface + [0.0, 0.0, float(args.get("release_height_m", 0.02))]
             above = surface + [0.0, 0.0, max(_CARRY_CLEARANCE_M, release[2] - surface[2] + 0.04)]
             reach = math.hypot(surface[0] - home[0][0], surface[1] - home[0][1])
-            wrist = pick_wrist if tilted_pick or reach <= _TOP_DOWN_REACH_M else pitched
+            # The held object turns with the wrist, so the place wrist keeps the pick
+            # yaw plus the requested turn; a tilted wrist can only yaw a little.
+            pitched_place = tilted_pick or reach > _TOP_DOWN_REACH_M
+            held_yaw = yaw if pick is not None else 0.0
+            target_yaw = held_yaw + math.radians(float(args.get("turn_deg", 0.0)))
+            target_yaw = (target_yaw + math.pi) % (2 * math.pi) - math.pi
+            if pitched_place:
+                target_yaw = max(-_PITCHED_YAW_LIMIT_RAD, min(_PITCHED_YAW_LIMIT_RAD, target_yaw))
+            wrist = rotate_quaternion(
+                pitched if pitched_place else top_down, [0.0, 0.0, target_yaw]
+            )
+            if pick is not None:
+                opening["object_turned_deg"] = round(math.degrees(target_yaw - held_yaw), 0)
             result = servo("carry", above, wrist, 1.0)
             if halted(result):
                 return finish("interrupted")

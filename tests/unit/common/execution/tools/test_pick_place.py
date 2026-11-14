@@ -258,6 +258,22 @@ def test_measured_pad_gap_decides_whether_anything_is_held(robot):
     assert missed["gripper_opening"]["after_lift"] <= 3.0
 
 
+def test_turn_rotates_the_held_object_with_the_wrist(robot):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+
+    _, result = invoke(
+        tools,
+        arm="left",
+        pick=point(-0.20, -0.15, 0.785),
+        place=point(-0.15, -0.20, 0.77),
+        turn_deg=90,
+    )
+
+    assert result["outcome"] == "placed"
+    assert result["gripper_opening"]["object_turned_deg"] == 90
+
+
 def test_park_returns_the_arm_to_its_reset_pose(robot):
     rpc, _, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])
