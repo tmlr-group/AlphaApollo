@@ -44,6 +44,13 @@ model feedback does not alter native success criteria, step accounting, or
 success-rate grading. Agent workspaces and memory inputs must use the public
 projection, not private transition/record payloads.
 
+Raw tool errors, exception text, tracebacks and state-capture errors also stay
+private. Model feedback retains fixed failure/rejection messages, validated
+execution counters and `progress_uncertain`. Schema rejections echo only the
+submitted public arguments. Full tool responses remain in transition metadata
+and trajectory captures; internal failures additionally retain `internal_error`
+in private transition metadata and the failed event.
+
 ## Observation tool grants
 
 Opt in through an evaluation Agent runtime's existing grants:
