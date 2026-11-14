@@ -344,12 +344,14 @@ def observation_payload(
     ``result`` is None for initial observations, planner text and advisory calls.
     With a request but no result, the tool is recorded as advisory (``finish``).
     The environment fields describe the episode; ``tool`` describes only the
-    current operation.
+    current operation. ``environment_success`` is retained as an input for
+    compatibility, but task verdicts are evaluator evidence and never appear
+    in model-visible feedback, including after native termination.
     """
 
     payload: dict[str, Any] = {
         "environment_terminated": bool(environment_terminated),
-        "environment_success": (None if environment_success is None else bool(environment_success)),
+        "environment_success": None,
         "next_action_required": bool(next_action_required),
     }
     if result is not None:

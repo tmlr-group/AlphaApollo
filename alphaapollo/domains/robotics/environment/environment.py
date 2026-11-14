@@ -956,14 +956,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     ) -> EnvironmentTransition:
         payload = dict(payload)
         self._add_budget_context(payload)
-        # The payload the planner reads must agree with the transition. A budget
-        # stop arrives with the still-running verdict the observation was built
-        # from, so the terminal verdict is restated here. Every caller passes a
-        # value already normalized by ``RobotEpisodeStatus`` or a literal.
+        # The model sees that control has ended, while the task verdict stays
+        # in the private transition/recorder. Budget and native stops use the
+        # same public shape; neither publishes an evaluation label.
         payload.update(
             {
                 "environment_terminated": True,
-                "environment_success": success,
+                "environment_success": None,
                 "next_action_required": False,
             }
         )

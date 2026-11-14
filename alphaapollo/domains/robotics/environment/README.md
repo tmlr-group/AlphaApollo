@@ -30,6 +30,20 @@ feedback awaiting continuation. The Episode status owns the consumed step count
 and task verdict; over-budget execution still invalidates an otherwise successful
 backend result, while success exactly at the limit remains valid.
 
+## Private evaluation outcomes
+
+Model-facing feedback signals episode termination and whether another action is
+required. Its legacy `environment_success` key is always `null`, including after
+native termination and budget exhaustion. It does not provide a task-verdict
+query or native score. Identical public observations and step counts produce
+identical feedback when only the private task verdict changes.
+
+The authoritative three-valued success, reward and termination reason remain in
+`EnvironmentTransition`, evaluator evidence and operator-owned records. Masking
+model feedback does not alter native success criteria, step accounting, or
+success-rate grading. Agent workspaces and memory inputs must use the public
+projection, not private transition/record payloads.
+
 ## Observation tool grants
 
 Opt in through an evaluation Agent runtime's existing grants:
