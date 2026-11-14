@@ -476,3 +476,16 @@ The local-provider regression uses the real pinned CLI without a model or GPU:
 ALPHAAPOLLO_TEST_PI_CLI=/path/to/pi python -m pytest -q \
   tests/unit/reasoning/runtime/test_external_pi_compaction.py
 ```
+
+
+### Isolated Pi system prompts
+
+With discovery isolated, native tools disabled (`none` or `no_builtin`), and a
+non-empty caller system prompt, the bundled extension restores that exact text
+before each agent start. Pi's automatically appended host working directory is
+therefore absent from model input. This also applies to text-only sessions;
+the extension is loaded even without MCP, images or sampling overrides.
+
+Native-tool sessions, discovery-enabled sessions and empty caller prompts retain
+Pi's native prompt behavior. This does not sanitize caller-provided text, tool
+results, or private audit files; those remain separate data boundaries.

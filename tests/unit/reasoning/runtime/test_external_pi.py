@@ -992,6 +992,7 @@ def _supports_transform_types() -> bool:
         FIXTURES / "pi_extension_sampling_contract.mjs",
         FIXTURES / "pi_extension_context_contract.mjs",
         FIXTURES / "pi_extension_tokenize_deadline_contract.mjs",
+        FIXTURES / "pi_extension_system_prompt_contract.mjs",
     ],
 )
 def test_pi_extension_contract(contract: Path) -> None:
@@ -1280,3 +1281,31 @@ def test_incomplete_message_usage_does_not_become_a_complete_invocation(
         missing_usage,
         {"input": 10, "output": 2},
     ]
+
+
+@pytest.mark.parametrize("tool_mode", ["none", "no_builtin"])
+def test_isolated_custom_prompt_is_scoped_per_run(tmp_path, tool_mode):
+    from alphaapollo.reasoning.agents.external.agents.pi import EXACT_SYSTEM_ENV
+
+    parent = {EXACT_SYSTEM_ENV: "stale private prompt", "KEEP_ME": "yes"}
+    recorder = _Recorder()
+    session = PiSession(tool_mode=tool_mode, isolate_discovery=True, env=parent, runner=recorder)
+    task = AgentTask(task_id="exact", system="Use only public observations.", prompt="Proceed.")
+    session.run(task, workspace=tmp_path)
+    assert recorder.kwargs["env"][EXACT_SYSTEM_ENV] == task.system
+    assert parent[EXACT_SYSTEM_ENV] == "stale private prompt"
+    assert "-e" in recorder.argv
+    session.run(AgentTask(task_id="next", system="", prompt="Proceed."), workspace=tmp_path)
+    assert EXACT_SYSTEM_ENV not in recorder.kwargs["env"]
+
+
+@pytest.mark.parametrize(
+    "options", [{"tool_mode": "default"}, {"tool_mode": "none", "isolate_discovery": False}]
+)
+def test_native_or_discoverable_sessions_keep_native_prompt_behavior(tmp_path, options):
+    from alphaapollo.reasoning.agents.external.agents.pi import EXACT_SYSTEM_ENV
+
+    recorder = _Recorder()
+    session = PiSession(env={EXACT_SYSTEM_ENV: "stale"}, runner=recorder, **options)
+    session.run(_task(), workspace=tmp_path)
+    assert EXACT_SYSTEM_ENV not in recorder.kwargs["env"]
