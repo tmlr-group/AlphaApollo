@@ -86,6 +86,23 @@ try {
   turnEnd(silentTurn(), context);
   assert.equal(records().at(-1).skipped, "environment_terminated");
   assert.equal(sent.length, 3);
+
+  // A thinking-only reply whose billed output exceeds its reasoning lost its answer
+  // in transit: the follow-up says so and asks for the decided call again.
+  toolResult({ toolCallId: "f", content: state(false, 600, 1100), details: {} }, context);
+  turnEnd({ message: { role: "assistant", stopReason: "stop", content: [{ type: "thinking" }],
+    usage: { output: 7983, reasoning: 7336 } } }, context);
+  assert.equal(sent.length, 4);
+  assert.match(sent[3].content, /about 647 tokens/);
+  assert.match(sent[3].content, /Re-issue the call you had decided on/);
+  assert.equal(records().at(-1).lost_text_tokens, 647);
+
+  // A small accounting gap is not treated as a lost answer.
+  turnEnd({ message: { role: "assistant", stopReason: "stop", content: [{ type: "thinking" }],
+    usage: { output: 1010, reasoning: 1000 } } }, context);
+  assert.equal(sent.length, 5);
+  assert.match(sent[4].content, /A reply without a tool call/);
+  assert.equal(records().at(-1).lost_text_tokens, 0);
 } finally {
   process.stderr.write = originalWrite;
 }

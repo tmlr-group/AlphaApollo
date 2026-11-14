@@ -46,6 +46,8 @@ const MODEL_CALLS_ENV_KEY = "ALPHAAPOLLO_PI_REPORT_MODEL_CALLS";
 // Opt-in bound on consecutive follow-ups sent when the model ends a turn
 // without a tool call while the bridged episode is still live.
 const CONTINUE_LIMIT_ENV_KEY = "ALPHAAPOLLO_PI_CONTINUE_LIMIT";
+// Fewer missing tokens than this are treated as accounting noise, not a lost answer.
+const LOST_TEXT_MIN_TOKENS = 32;
 // Opt-in: send reasoning only for the most recent assistant messages. Earlier
 // reasoning is dropped from provider requests, never from Pi's session record.
 const REASONING_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_REASONING_HISTORY";
@@ -1006,15 +1008,26 @@ export default async function (pi: ExtensionAPI) {
   };
   if (Number.isSafeInteger(continueLimit) && continueLimit > 0) {
     pi.on("turn_end", (event, context) => {
-      const message = (event as { message?: { role?: unknown; content?: unknown; stopReason?: unknown } }).message;
+      const message = (event as {
+        message?: { role?: unknown; content?: unknown; stopReason?: unknown; usage?: { output?: unknown; reasoning?: unknown } };
+      }).message;
       if (message?.role !== "assistant") return;
       const blocks = Array.isArray(message.content) ? message.content as Array<{ type?: unknown }> : [];
       if (blocks.some((block) => block.type === "toolCall")) return;
       const stopReason = typeof message.stopReason === "string" ? message.stopReason : "unknown";
+      // Tokens the provider billed as answer text that never arrived. A streaming
+      // server can drop everything after the reasoning (observed with vLLM 0.23:
+      // usage reports text tokens, the stream ends inside the reasoning).
+      const output = Number(message.usage?.output);
+      const reasoning = Number(message.usage?.reasoning);
+      const lostTextTokens = !blocks.some((block) => block.type === "text")
+        && Number.isFinite(output) && Number.isFinite(reasoning) && output - reasoning >= LOST_TEXT_MIN_TOKENS
+        ? output - reasoning : 0;
       const record = {
         type: "alphaapollo_continuation",
         stop_reason: stopReason,
         block_types: blocks.map((block) => String(block.type)),
+        lost_text_tokens: lostTextTokens,
         episode_state: { ...episodeState },
         consecutive: consecutiveContinuations,
         total: totalContinuations,
@@ -1036,9 +1049,14 @@ export default async function (pi: ExtensionAPI) {
         const budget = episodeState.used !== undefined && episodeState.limit !== undefined
           ? ` ${episodeState.limit - episodeState.used} of ${episodeState.limit} simulator steps remain.` : "";
         pi.sendUserMessage(
-          "The episode is still running: the environment has not terminated." + budget +
-          " A reply without a tool call neither ends nor scores the episode. " +
-          "Choose the next action from the latest observation and respond with exactly one tool call.",
+          lostTextTokens > 0
+            ? `Your last reply was cut off in transmission: about ${lostTextTokens} tokens written after your ` +
+              "reasoning, including any tool call, never arrived. This was a transport fault, not a mistake in your " +
+              "reasoning. The episode is still running." + budget +
+              " Re-issue the call you had decided on now, as exactly one tool call, without deliberating again."
+            : "The episode is still running: the environment has not terminated." + budget +
+              " A reply without a tool call neither ends nor scores the episode. " +
+              "Choose the next action from the latest observation and respond with exactly one tool call.",
           { deliverAs: "followUp" },
         );
       }
