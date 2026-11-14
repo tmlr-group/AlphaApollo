@@ -33,7 +33,14 @@ class KnowledgeGraphQueryInput(BaseModel):
 class KnowledgeGraphQuery:
     """Own one admitted snapshot and a frozen candidate-to-node mapping."""
 
-    def __init__(self, snapshot, *, base: Path, candidate_nodes: Mapping[str, Sequence[str]]):
+    def __init__(
+        self,
+        snapshot,
+        *,
+        base: Path,
+        candidate_nodes: Mapping[str, Sequence[str]],
+        max_database_bytes: int = 8 * 1024**3,
+    ):
         # Keep Diana optional for Apollo users who do not enable KG tools.
         from alphadiana.bio.knowledge_graph import KnowledgeGraphSnapshot
         from alphadiana.bio.score_artifact import BoundFile
@@ -63,7 +70,11 @@ class KnowledgeGraphQuery:
             ).hexdigest()
         )
         ref = snapshot if isinstance(snapshot, BoundFile) else BoundFile.model_validate(snapshot)
-        self._snapshot = KnowledgeGraphSnapshot(ref, base=base)
+        self._snapshot = KnowledgeGraphSnapshot(
+            ref,
+            base=base,
+            max_database_bytes=max_database_bytes,
+        )
         try:
             nodes = sorted({n for values in bindings.values() for n in values})
             for offset in range(0, len(nodes), 50):
@@ -119,11 +130,15 @@ def make_kg_executor(config):
     from alphaapollo.domains.bio.tools.scientific import BioScientificToolExecutor
     from alphaapollo.tool_execution import ArtifactStore
 
-    if set(config) != {"snapshot", "candidate_nodes", "artifact_root"}:
+    required = {"snapshot", "candidate_nodes", "artifact_root"}
+    if not required <= set(config) or set(config) - required - {"max_database_bytes"}:
         raise ValueError("KG composition requires snapshot, candidate_nodes and artifact_root")
     store = ArtifactStore(config["artifact_root"])
     backend = KnowledgeGraphQuery(
-        config["snapshot"], base=Path.cwd(), candidate_nodes=config["candidate_nodes"]
+        config["snapshot"],
+        base=Path.cwd(),
+        candidate_nodes=config["candidate_nodes"],
+        max_database_bytes=config.get("max_database_bytes", 8 * 1024**3),
     )
     try:
         return BioScientificToolExecutor(

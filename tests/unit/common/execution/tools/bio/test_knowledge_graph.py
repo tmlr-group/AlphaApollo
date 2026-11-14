@@ -95,6 +95,7 @@ def test_function_call_publishes_provenance_mapping_and_artifact(tmp_path):
         {"candidate_ids": ["TASK_A"], "include_experimental_effects": True},
         {"candidate_ids": ["TASK_A"], "sql": "select * from edges"},
         {"candidate_ids": ["TASK_A"], "path": "/tmp/data"},
+        {"candidate_ids": ["TASK_A"], "max_database_bytes": 32 * 1024**3},
     ],
 )
 def test_model_cannot_expand_grants_or_query_authority(tmp_path, arguments):
@@ -133,6 +134,14 @@ def test_bridge_closes_owned_snapshot(tmp_path):
     bridge.close()
     with pytest.raises(RuntimeError, match="closed"):
         executor._knowledge_graph.query(KnowledgeGraphQueryInput(candidate_ids=["TASK_A"]))
+
+
+@pytest.mark.parametrize("budget", [0, True, 1.5, 1])
+def test_operator_database_budget_is_enforced_before_query(tmp_path, budget):
+    config = composition(tmp_path)
+    config["max_database_bytes"] = budget
+    with pytest.raises(ValueError, match="budget"):
+        make_kg_executor(config)
 
 
 def test_executor_rejects_kg_binding_to_a_different_task(tmp_path):
