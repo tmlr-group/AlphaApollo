@@ -23,6 +23,7 @@ import os
 import shutil
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,7 @@ from alphaapollo.reasoning.agents.external.agents.pi import (
     EXTENSION_PATH,
     IMAGE_HISTORY_ENV,
     INITIAL_CONTENT_ENV,
+    RUN_ID_ENV,
     SAMPLING_ENV,
     SERVERS_ENV,
     TOKENIZE_TIMEOUT_ENV,
@@ -157,12 +159,16 @@ class TestArgv:
             INITIAL_CONTENT_ENV: "stale-sidecar.json",
             IMAGE_HISTORY_ENV: "99",
             SAMPLING_ENV: '{"temperature":2}',
+            RUN_ID_ENV: "stale-run-id",
             "KEEP_ME": "yes",
         }
         plain_recorder = _Recorder()
         PiSession(env=stale, runner=plain_recorder).run(_task(), workspace=tmp_path)
 
-        assert plain_recorder.kwargs["env"] == {"KEEP_ME": "yes"}
+        current = plain_recorder.kwargs["env"]
+        assert set(current) == {"KEEP_ME", RUN_ID_ENV}
+        assert current["KEEP_ME"] == "yes"
+        assert current[RUN_ID_ENV] != "stale-run-id"
 
         bridge_recorder = _Recorder()
         servers = {"current": {"command": "python", "args": ["-m", "current"]}}
@@ -1160,7 +1166,10 @@ def test_pi_audit_survives_workspace_cleanup(tmp_path, recorded_tool_stream) -> 
     assert str(EXTENSION_PATH) in recorder.argv
     shutil.rmtree(workspace)
     assert (capture / "native-session.jsonl").read_text() == recorded_tool_stream
-    assert json.loads((capture / "task.json").read_text())["prompt"] == _task().prompt
+    task_capture = json.loads((capture / "task.json").read_text())
+    assert task_capture["prompt"] == _task().prompt
+    assert task_capture["pi_run_id"] == recorder.kwargs["env"][RUN_ID_ENV]
+    assert task_capture["pi_run_id"] == outcome.provider_metadata["pi_run_id"]
     assert outcome.provider_metadata["audit_files"]["native-session.jsonl"]["bytes"] > 0
     assert all(path.stat().st_mode & 0o077 == 0 for path in capture.iterdir())
 
@@ -1280,3 +1289,56 @@ def test_incomplete_message_usage_does_not_become_a_complete_invocation(
         missing_usage,
         {"input": 10, "output": 2},
     ]
+
+
+def test_pi_routing_id_changes_between_invocations_without_mutating_parent(
+    tmp_path, monkeypatch, recorded_tool_stream
+) -> None:
+    monkeypatch.setenv(RUN_ID_ENV, "inherited-stale-id")
+    ids = []
+
+    def capture(argv, **kwargs):
+        # A custom model file resolves this variable once for the CLI process;
+        # all requests/retries inside that process therefore share this ID.
+        run_id = kwargs["env"][RUN_ID_ENV]
+        assert len(bytes.fromhex(run_id)) == 16
+        assert kwargs["env"]["OPENAI_API_KEY"] == "test-key"
+        ids.append(run_id)
+        return CliRun(recorded_tool_stream, "", 0, timed_out=False)
+
+    original = {RUN_ID_ENV: "caller-stale-id", "OPENAI_API_KEY": "test-key"}
+    session = PiSession(env=original, runner=capture)
+    outcomes = [session.run(_task(), workspace=tmp_path) for _ in range(2)]
+    assert ids[0] != ids[1]
+    assert [outcome.provider_metadata["pi_run_id"] for outcome in outcomes] == ids
+    assert original == {RUN_ID_ENV: "caller-stale-id", "OPENAI_API_KEY": "test-key"}
+    assert os.environ[RUN_ID_ENV] == "inherited-stale-id"
+
+
+def test_concurrent_pi_invocations_have_isolated_routing_ids(
+    tmp_path, monkeypatch, recorded_tool_stream
+) -> None:
+    monkeypatch.setenv(RUN_ID_ENV, "parent-id")
+    barrier = threading.Barrier(2)
+
+    def invoke(index):
+        seen = []
+
+        def capture(argv, **kwargs):
+            value = kwargs["env"][RUN_ID_ENV]
+            barrier.wait(timeout=5)
+            assert kwargs["env"][RUN_ID_ENV] == value
+            assert os.environ[RUN_ID_ENV] == "parent-id"
+            seen.append(value)
+            return CliRun(recorded_tool_stream, "", 0, timed_out=False)
+
+        workspace = tmp_path / str(index)
+        workspace.mkdir()
+        outcome = PiSession(runner=capture).run(_task(), workspace=workspace)
+        assert outcome.provider_metadata["pi_run_id"] == seen[0]
+        return seen[0]
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        ids = list(executor.map(invoke, range(2)))
+    assert len(set(ids)) == 2
+    assert os.environ[RUN_ID_ENV] == "parent-id"
