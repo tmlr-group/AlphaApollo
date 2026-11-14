@@ -17,11 +17,18 @@ from alphaapollo.integrations.hebe.training_export import (
 
 @pytest.fixture
 def case(tmp_path, monkeypatch):
+    transformers = pytest.importorskip("transformers", reason="optional HF export profile")
+    pytest.importorskip("alphahebe", reason="optional Hebe consumer")
+    pytest.importorskip("alphadiana", reason="optional Diana training scorer")
     from alphahebe.integrations.huggingface import capture_checkpoint
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import AutoTokenizer, PreTrainedTokenizerFast
+
+    AutoTokenizer, PreTrainedTokenizerFast = (
+        transformers.AutoTokenizer,
+        transformers.PreTrainedTokenizerFast,
+    )
 
     backend = Tokenizer(
         WordLevel({"unk": 0, "user": 1, "red": 2, "assistant": 3, "blue": 4}, unk_token="unk")
