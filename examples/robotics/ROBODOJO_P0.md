@@ -11,6 +11,12 @@ They do not run the ten-episode group-1 Fast Subset or establish M2.
 | `robodojo_p0_c1_default.yaml` | Add the existing default tools; retain the C0 prompt |
 | `robodojo_p0_c2a_l0.yaml` | Change only L0 text from C1 |
 
+The P0 C0 entry is a **Pi-mediated `vla_act`-only tool ablation**. Pi still
+chooses segment lengths and consumes model time. It is distinct from the direct
+VLA controller in `configs/runs/robodojo_pi05_direct.yaml`. Retain that direct,
+native-horizon VLA-only reference for primary harness gains; use the Pi control
+to isolate the effect of adding tools. Report both when their outcomes differ.
+
 C0/C1 retain the planner text from the Claude Code recipe at main `0e654075`.
 The runtime is explicitly Pi/Qwen, so results must not be attributed to Claude
 or substituted for a historical scoreboard row. C2a gives tools equal standing,
