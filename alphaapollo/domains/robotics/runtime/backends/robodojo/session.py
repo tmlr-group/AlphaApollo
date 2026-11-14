@@ -42,6 +42,8 @@ class ManagedRoboDojoBackend:
     action_layout = ACTION_LAYOUT
 
     def __init__(self, *, worker, policy, root, artifact_root, eval_seed):
+        if type(worker.get("require_exact_layout", False)) is not bool:
+            raise TypeError("require_exact_layout must be a boolean")
         self.worker, self.policy = worker, policy
         self.root = Path(root) / "native"
         self.store = ArtifactStore(Path(artifact_root))
@@ -190,7 +192,10 @@ class ManagedRoboDojoBackend:
             except ConnectionRefusedError:
                 time.sleep(min(0.1, remaining))
         self._backend = RoboDojoBackend(
-            client=client, artifact_store=self.store, expected_harness_revision=HARNESS_REVISION
+            client=client,
+            artifact_store=self.store,
+            expected_harness_revision=HARNESS_REVISION,
+            require_exact_layout=self.worker.get("require_exact_layout", False),
         )
 
     def observe(self):
