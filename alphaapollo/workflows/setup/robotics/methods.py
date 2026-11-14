@@ -82,6 +82,7 @@ class _AgentMethodSpec:
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
     paired_action_views: bool = False
+    region_identification: Mapping[str, Any] | None = None
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -255,6 +256,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "perception",
             "image_frame",
             "paired_action_views",
+            "region_identification",
             "gpt6_review",
             "vla_review",
         },
@@ -302,6 +304,16 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
     paired_views = driver_options.get("paired_action_views", False)
     if type(paired_views) is not bool or (paired_views and not capabilities.arm_names):
         raise ConfigError("paired_action_views requires a boolean and a named-arm benchmark")
+    region_identification = driver_options.get("region_identification")
+    if region_identification is not None:
+        from alphaapollo.domains.robotics.environment.region_identity import RegionIdentifier
+
+        if not isinstance(region_identification, Mapping) or "locate_objects" not in granted:
+            raise ConfigError("region_identification requires a mapping and locate_objects")
+        try:
+            RegionIdentifier.from_options(region_identification)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
     configured_default = (
         runtime.type == "external"
         and runtime_resources._uses_pi_configured_default(runtime_options)
@@ -319,6 +331,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         vla_review=vla_review,
         image_frame=driver_options.get("image_frame"),
         paired_action_views=paired_views,
+        region_identification=region_identification,
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -899,6 +912,7 @@ def _build_robotics_workflow_method(
         ),
         image_frame=(single_agent.image_frame or "upright") if single_agent else "upright",
         paired_action_views=single_agent.paired_action_views if single_agent else False,
+        identify_regions=_region_identifier(single_agent),
         vla_review=single_agent.vla_review if single_agent else False,
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
@@ -1057,3 +1071,12 @@ def _robotics_memory_identity(memory: object) -> dict[str, Any] | None:
             json.dumps(_jsonable(memory.persistent_config), sort_keys=True).encode("utf-8")
         ).hexdigest()
     return identity
+
+
+def _region_identifier(single_agent):
+    options = single_agent.region_identification if single_agent is not None else None
+    if options is None:
+        return None
+    from alphaapollo.domains.robotics.environment.region_identity import RegionIdentifier
+
+    return RegionIdentifier.from_options(options)

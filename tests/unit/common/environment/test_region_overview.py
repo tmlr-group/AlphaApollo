@@ -67,6 +67,25 @@ def test_small_raised_regions_get_a_close_up_tile_each(tmp_path):
         assert image.width < 3 * 168 or image.getpixel((2 * 168 + 20, band + 80)) == (0, 0, 0)
 
 
+def test_fresh_identities_are_listed_for_measured_regions_only(tmp_path):
+    observation, store = _observation(tmp_path)
+    regions = [
+        {"id": 1, "bbox": [10, 12, 20, 22], "size_m": [0.04, 0.02, 0.016], "long_axis_yaw_deg": 40},
+    ]
+    seen = []
+
+    def identify(sheet):
+        seen.append(sheet)
+        return {1: "digit 1", 9: "not measured"}
+
+    blocks = region_overview_blocks(
+        observation, lambda ref: store[ref.id], _outcome(regions=regions), identify=identify
+    )
+
+    assert len(seen) == 1 and blocks[2]["type"] == "text"
+    assert "1: digit 1" in blocks[2]["text"] and "not measured" not in blocks[2]["text"]
+
+
 def test_other_outcomes_keep_the_ordinary_feedback_views(tmp_path):
     observation, store = _observation(tmp_path)
     load = lambda ref: store[ref.id]  # noqa: E731

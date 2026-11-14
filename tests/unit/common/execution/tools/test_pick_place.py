@@ -83,6 +83,9 @@ class GraspRPC(ServoRPC):
             if self.measured_fingers:
                 # Each finger travels up to 25 mm; a held object stops them part way.
                 reply["finger_joint_positions_m"] = [[0.025 * v, 0.025 * v] for v in self.opening]
+            else:
+                # Older workers report only the policy vector (normalized fallback).
+                reply.pop("finger_joint_positions_m", None)
         return reply
 
 

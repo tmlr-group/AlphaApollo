@@ -148,10 +148,12 @@ class AgentEpisodeSession:
         perception_provider_identity: Mapping[str, Any] | None = None,
         image_frame: str = "upright",
         paired_action_views: bool = False,
+        identify_regions: Callable[[str], Mapping[int, str] | None] | None = None,
         vla_review: bool = False,
         arm_names: tuple[str, ...] = (),
     ) -> None:
         self._paired_action_views = paired_action_views
+        self._identify_regions = identify_regions
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         if type(vla_review) is not bool:
             raise TypeError("vla_review must be a boolean")
@@ -550,6 +552,7 @@ class AgentEpisode:
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,
             paired_action_views=self._session._paired_action_views,
+            identify_regions=self._session._identify_regions,
             episode_execution_id=interaction.episode_execution_id,
         )
         self._evidence_environment = environment

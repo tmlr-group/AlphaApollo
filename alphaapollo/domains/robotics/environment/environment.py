@@ -193,6 +193,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         image_frame: str = "upright",
         paired_action_views: bool = False,
         episode_execution_id: str | None = None,
+        identify_regions: Callable[[str], Mapping[int, str] | None] | None = None,
     ) -> None:
         if not is_robot_episode(episode):
             raise TypeError("episode must implement RobotEpisode")
@@ -303,6 +304,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             name="max_episode_steps",
         )
         self._paired_action_views = paired_action_views
+        self._identify_regions = identify_regions
         self._deadline_monotonic = deadline_monotonic
         self._tool_timeout_s = tool_timeout_s
         self._feedback_mode = feedback_mode
@@ -956,7 +958,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         if self._load_artifact is None or self._image_frame != "upright":
             return None
         try:
-            return region_overview_blocks(observation, self._load_artifact, outcome)
+            return region_overview_blocks(
+                observation, self._load_artifact, outcome, identify=self._identify_regions
+            )
         except Exception:  # noqa: BLE001 - fall back to the ordinary feedback views
             return None
 

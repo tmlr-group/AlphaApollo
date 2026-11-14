@@ -1072,6 +1072,7 @@ def region_overview_blocks(
     observation: PublicRobotObservation,
     load_artifact: Callable[[Any], bytes],
     outcome: ToolResponse | ToolError | None,
+    identify: Callable[[str], Mapping[int, str] | None] | None = None,
 ) -> tuple[Mapping[str, Any], ...] | None:
     """Show a successful ``locate_objects`` result on the view it measured.
 
@@ -1151,6 +1152,25 @@ def region_overview_blocks(
             },
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{closeups}"}},
         )
+        labels = identify(closeups) if identify is not None else None
+        known = {region["id"] for region in regions}
+        listed = "; ".join(
+            f"{region_id}: {label}"
+            for region_id, label in sorted((labels or {}).items())
+            if region_id in known
+        )
+        if listed:
+            blocks.insert(
+                2,
+                {
+                    "type": "text",
+                    "text": (
+                        "REGION IDENTITIES, read from the close-ups by a separate fresh call "
+                        f"to the planner model (id: what it is): {listed}. Use these for what "
+                        "each region is; check a doubtful one in its close-up."
+                    ),
+                },
+            )
     return tuple(blocks)
 
 
