@@ -61,6 +61,17 @@ Codex, Pi, and Agent-only control recipes. Existing single-Agent leaves keep
 grant. Direct VLA keeps its direct-policy execution path.
 
 For a default single-Agent Workflow, the tool grant is `runtimes.<name>.options.tools`.
+
+For a single-Agent condition that must pass the original task verbatim, set
+`driver.options.require_original_vla_instruction: true`. This optional setting
+binds the episode's resolved public instruction into `vla_act`'s accepted string
+values. A rewritten subinstruction is rejected before policy inference or motion;
+it consumes a tool turn and wall time, with no automatic retry. Both native and
+external Agent runtimes receive the episode's matching tool schema. The default
+is false, preserving ordinary supplied-instruction behavior for explicit subgoal
+conditions. Reviewed VLA tools already bind the task internally. This setting
+does not change native success criteria or scoring.
+
 The native Agent leaf grants `[vla_act, finish]`; an evaluation Agent may additionally be granted
 `move_to`, `set_gripper`, `retreat`, `rotate_wrist`, `view_env_state`,
 `segment`, and `detect_objects`. An explicit grant may select any non-empty
