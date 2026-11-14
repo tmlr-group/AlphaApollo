@@ -7,6 +7,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from alphacore.identity import measure_package
 from alphadiana.benchmarks.base import BenchmarkTask
@@ -64,6 +65,17 @@ def collect(roots):
 def compare(root, sources, endpoint):
     import alphadiana
 
+    url = urlsplit(endpoint)
+    if (
+        url.scheme != "http"
+        or url.hostname not in {"127.0.0.1", "::1"}
+        or url.username is not None
+        or url.password is not None
+        or url.path != "/v1"
+        or url.query
+        or url.fragment
+    ):
+        raise ValueError("Use an explicit loopback HTTP /v1 endpoint")
     root.mkdir(mode=0o700, parents=False)
     rows = collect(sources)
     instructions = {
