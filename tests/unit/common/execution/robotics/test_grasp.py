@@ -82,21 +82,21 @@ def call(tool, name, args, cap=100):
     return json.loads(r.stdout)
 
 
-def plan(tool, rigid=True):
-    return call(
-        tool,
-        "grasp_plan",
-        {
-            "arm": "right",
-            "target_ref": {
-                "camera": "fixed_camera",
-                "episode_steps_used": tool.episode.step,
-                "pixel": {"x": 20, "y": 10},
-            },
-            "edge_pixels": [{"x": 10, "y": 10}, {"x": 30, "y": 10}],
-            "rigid": rigid,
+def target(step, rigid=True):
+    return {
+        "arm": "right",
+        "target_ref": {
+            "camera": "fixed_camera",
+            "episode_steps_used": step,
+            "pixel": {"x": 20, "y": 10},
         },
-    )["candidates"]
+        "edge_pixels": [{"x": 10, "y": 10}, {"x": 30, "y": 10}],
+        "rigid": rigid,
+    }
+
+
+def plan(tool, rigid=True):
+    return call(tool, "grasp_plan", target(tool.episode.step, rigid))["candidates"]
 
 
 def execute(tool, candidates, cap=100):
@@ -219,3 +219,39 @@ def test_rejected_edges_explain_the_failed_measurement_to_the_planner(rig, targe
     assert result["edge_check"] == check and result["candidates"] == []
     assert result["target_to_edge_midpoint_m"] == pytest.approx(abs(target - sum(edges) / 2) / 1000)
     assert rig.episode.step == 0
+
+
+def test_execute_current_target_under_one_shared_budget(rig):
+    result = call(rig, "execute_grasp", {"target": target(0), "other_gripper_closed": False}, 17)
+    assert result["simulator_steps_executed"] == rig.episode.step == 17
+    assert result["attempts"] == 2 and result["stop_reason"] == "step_limit"
+    assert result["stages"][4]["grasp_evidence"] == "empty_close"
+
+
+def test_execute_target_rejects_stale_or_ambiguous_selection_before_motion(rig):
+    candidate = plan(rig)[0]["candidate_id"]
+    both = {"candidate_id": candidate, "target": target(0), "other_gripper_closed": False}
+    assert "exactly one" in call(rig, "execute_grasp", both)["error"]
+    assert "exactly one" in call(rig, "execute_grasp", {"other_gripper_closed": False})["error"]
+    rig.episode.step = 1
+    del both["candidate_id"]
+    assert "current step" in call(rig, "execute_grasp", both)["error"]
+    assert not rig.motion.calls
+
+
+def test_rejected_direct_target_explains_geometry_without_moving(rig):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+
+    surface = target(0)
+    surface["edge_pixels"][0]["x"] = 29
+    req = ToolRequest(
+        call_id="narrow",
+        tool_id="execute_grasp",
+        arguments={"target": surface, "other_gripper_closed": False},
+    )
+    response = rig.execute(req, ExecutionContext(session_id="fixture"))
+    public = agent_tool_response_payload(response, request=req)["result"]
+    assert public["attempts"] == 0 and public["simulator_steps_executed"] == 0
+    assert public["edge_check"] == "opposing_edges_must_span_4_to_76_mm"
+    assert public["measured_span_m"] == pytest.approx(0.001)
+    assert not rig.motion.calls
