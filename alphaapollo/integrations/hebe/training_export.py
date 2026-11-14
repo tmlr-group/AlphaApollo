@@ -13,7 +13,7 @@ import os
 from dataclasses import asdict
 from pathlib import Path
 
-from alphacore.storage import read_bytes
+from alphacore.storage import read_bytes, sync_directory
 
 
 def canonical(value):
@@ -253,6 +253,8 @@ def export_authorized_sft(*, trajectories, capture, authorization, checkpoint, o
             stream.flush()
             os.fsync(stream.fileno())
         path.chmod(0o400)
+    sync_directory(output)
+    sync_directory(output.parent)
     return manifest
 
 
@@ -278,5 +280,59 @@ def read_authorized_sft(directory, *, manifest_sha256):
         or sha256(batch_bytes) != manifest["batch_sha256"]
     ):
         raise ValueError("export authorization or batch changed")
-    SFTDataset.from_dict(json.loads(batch_bytes))
+    dataset = SFTDataset.from_dict(json.loads(batch_bytes))
+    permit = json.loads(permit_bytes)
+    expected_scoring = {
+        "rule": "alphadiana.exact_match",
+        "labels": permit["labels"],
+        "provenance": permit["label_provenance"],
+    }
+    if (
+        canonical(expected_scoring) != canonical(manifest["scoring"])
+        or dataset.scoring_digest != sha256(canonical(expected_scoring))
+        or dataset.selection.policy != "all_valid"
+    ):
+        raise ValueError("training scoring projection differs from authorization")
+    projection = json.loads(_read(directory / "capture.json"))
+    if set(manifest) != {
+        "schema",
+        "authorization_sha256",
+        "source_sha256",
+        "source_capture_sha256",
+        "capture_sha256",
+        "batch_sha256",
+        "permitted_use",
+        "task_ids",
+        "tokenization",
+        "policy",
+        "scoring",
+    }:
+        raise ValueError("unsupported export manifest fields")
+    if (
+        permit["schema"] != "alphaapollo.sft-export-authorization.v1"
+        or permit["permitted_use"] != manifest["permitted_use"]
+        or permit["source_sha256"] != manifest["source_sha256"]
+        or permit["capture_sha256"] != manifest["source_capture_sha256"]
+        or permit["task_ids"] != manifest["task_ids"]
+        or canonical(permit["policy"]) != canonical(manifest["policy"])
+        or list(dataset.source.plan.task_ids) != manifest["task_ids"]
+        or canonical(asdict(dataset.source.plan.policy)) != canonical(manifest["policy"])
+    ):
+        raise ValueError("export projection disagrees with its authorization")
+    if (
+        set(projection) != {"policy", "seed", "temperature", "calls"}
+        or canonical(projection["policy"]) != canonical(manifest["policy"])
+        or projection["seed"] != dataset.source.plan.seed
+        or projection["temperature"] != dataset.source.plan.temperature
+        or len(projection["calls"]) != len(dataset.source.samples)
+    ):
+        raise ValueError("native projection disagrees with dataset")
+    for call, sample in zip(projection["calls"], dataset.source.samples, strict=True):
+        if (
+            set(call) != {"prompt_ids", "response_ids", "answer"}
+            or len(sample.turns) != 1
+            or call["prompt_ids"] != list(sample.turns[0].prompt_token_ids)
+            or call["response_ids"] != list(sample.turns[0].response_token_ids)
+        ):
+            raise ValueError("native projection tokens disagree with dataset")
     return manifest

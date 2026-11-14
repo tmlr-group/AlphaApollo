@@ -13,12 +13,14 @@ import json
 import os
 import subprocess
 import sys
+import time
+import uuid
 from pathlib import Path
 
 import psutil
 from alphacore.execution.owned_process import run_process_group
 from alphacore.process import cleanup_processes, control_directory, register_process
-from alphacore.storage import FileLease, read_bytes, sync_directory
+from alphacore.storage import FileLease, LeaseBusyError, read_bytes, sync_directory
 
 from alphaapollo.integrations.hebe.training_export import canonical, read_authorized_sft, sha256
 
@@ -99,6 +101,8 @@ def submit(request, directory):
 
 
 def _bound_request(directory):
+    if control_directory(directory, create=False) is None:
+        raise ValueError("job reservation is missing")
     content, value = _request(directory / "request.json")
     reservation = json.loads(read_bytes(directory, "reservation.json", limit=4096))
     if reservation["request_sha256"] != sha256(content):
@@ -110,23 +114,44 @@ def _bound_request(directory):
 
 def supervise(directory):
     with FileLease.acquire(directory / "owner.lock"):
-        started = directory / "started.json"
-        with started.open("xb") as stream:
+        with (directory / "started.json").open("xb") as stream:
             stream.write(canonical({"supervisor_pid": os.getpid()}))
-        content, _ = _bound_request(directory)
-        state = {"request_sha256": sha256(content)}
-        registry = control_directory(directory / "processes", create=True)
-
-        def record(pid):
-            register_process(registry, psutil.Process(pid), schema="apollo.fixed-sft.v1")
-            _write(
-                directory, "worker.json", {"pid": pid, "created": psutil.Process(pid).create_time()}
-            )
-
+        state = {"state": "failed"}
+        registry = None
         try:
+            raw = read_bytes(directory, "request.json", limit=1024 * 1024)
+            state["request_sha256"] = sha256(raw)
+            content, _ = _bound_request(directory)
+            registry = control_directory(directory / "processes", create=True)
+            launch_id = uuid.uuid4().hex
+            owner = psutil.Process()
+
+            def record(pid):
+                worker = psutil.Process(pid)
+                register_process(registry, worker, schema="apollo.fixed-sft.v1")
+                _write(
+                    directory,
+                    "worker.json",
+                    {
+                        "pid": pid,
+                        "created": worker.create_time(),
+                        "launch_id": launch_id,
+                        "supervisor_pid": owner.pid,
+                        "supervisor_created": owner.create_time(),
+                    },
+                )
+
             with (directory / "worker.log").open("xb") as log:
                 result = run_process_group(
-                    [sys.executable, "-I", str(Path(__file__).resolve()), "train", str(directory)],
+                    [
+                        sys.executable,
+                        "-I",
+                        str(Path(__file__).resolve()),
+                        "train",
+                        str(directory),
+                        "--launch-id",
+                        launch_id,
+                    ],
                     timeout=180,
                     cleanup_timeout=10,
                     stdout=log,
@@ -139,11 +164,46 @@ def supervise(directory):
             state.update(state="succeeded", trained_sha256=sha256(receipt))
         except Exception as exc:
             state.update(state="failed", error=f"{type(exc).__name__}: {exc}")
-        state["cleanup"] = cleanup_processes(registry, schema="apollo.fixed-sft.v1")
+        if registry is not None:
+            try:
+                state["cleanup"] = cleanup_processes(registry, schema="apollo.fixed-sft.v1")
+            except Exception as exc:
+                state.update(state="cleanup-failed", cleanup_error=f"{type(exc).__name__}: {exc}")
         _write(directory, "result.json", state)
 
 
-def train(directory):
+def _claim_worker(directory, launch_id):
+    if not isinstance(launch_id, str) or len(launch_id) != 32:
+        raise ValueError("training requires the supervisor's one-shot launch identity")
+    deadline = time.monotonic() + 5
+    while not (directory / "worker.json").exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    record = json.loads(read_bytes(directory, "worker.json", limit=4096))
+    worker = psutil.Process()
+    parent = worker.parent()
+    if (
+        parent is None
+        or record["launch_id"] != launch_id
+        or record["pid"] != worker.pid
+        or record["created"] != worker.create_time()
+        or record["supervisor_pid"] != parent.pid
+        or record["supervisor_created"] != parent.create_time()
+    ):
+        raise ValueError("training process is not the supervisor's owned worker")
+    try:
+        with FileLease.acquire(directory / "owner.lock"):
+            raise ValueError("training supervisor no longer owns the job")
+    except LeaseBusyError:
+        pass
+    with (directory / "worker-claimed.json").open("xb") as stream:
+        stream.write(canonical(record))
+        stream.flush()
+        os.fsync(stream.fileno())
+    sync_directory(directory)
+
+
+def train(directory, launch_id=None):
+    _claim_worker(directory, launch_id)
     _, request = _bound_request(directory)
     from alphahebe.improvement_service.api import run_apple_metal_sft
 
@@ -182,12 +242,15 @@ def main():
     parser.add_argument("operation", choices=["submit", "supervise", "train", "status", "recover"])
     parser.add_argument("directory", type=Path)
     parser.add_argument("--request", type=Path)
+    parser.add_argument("--launch-id")
     args = parser.parse_args()
     directory = args.directory.resolve()
     if args.operation == "submit":
         if args.request is None:
             parser.error("submit requires --request")
         result = submit(args.request.resolve(), directory)
+    elif args.operation == "train":
+        result = train(directory, args.launch_id)
     else:
         result = globals()[args.operation](directory)
     if result is not None:

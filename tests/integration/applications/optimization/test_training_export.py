@@ -255,7 +255,7 @@ def test_reserved_request_tamper_is_rejected_without_training(fixed, monkeypatch
     stored.write_bytes(stored.read_bytes() + b" ")
     with pytest.raises(ValueError, match="reserved request changed"):
         module.status(job)
-    with pytest.raises(ValueError, match="reserved request changed"):
+    with pytest.raises(ValueError, match="one-shot launch"):
         module.train(job)
 
 
@@ -271,3 +271,94 @@ def test_fixed_controls_are_consumed_or_rejected_before_reservation(fixed, field
     with pytest.raises(ValueError):
         module.submit(request, job)
     assert not job.exists()
+
+
+def test_public_train_without_owned_launch_never_imports_trainer(fixed, monkeypatch):
+    module, request, job = fixed
+    monkeypatch.setattr(module.subprocess, "Popen", lambda *a, **k: SimpleNamespace(pid=123))
+    module.submit(request, job)
+    with pytest.raises(ValueError, match="one-shot launch"):
+        module.train(job)
+    module._write(
+        job,
+        "worker.json",
+        {
+            "launch_id": "a" * 32,
+            "pid": 1,
+            "created": 1,
+            "supervisor_pid": 2,
+            "supervisor_created": 1,
+        },
+    )
+    with pytest.raises(ValueError, match="not the supervisor"):
+        module.train(job, "a" * 32)
+    assert not (job / "training").exists()
+    assert not (job / "worker-claimed.json").exists()
+
+
+def test_worker_launch_can_be_claimed_only_once(fixed):
+    module, _, job = fixed
+    job.mkdir(mode=0o700)
+    process = module.psutil.Process()
+    parent = process.parent()
+    module._write(
+        job,
+        "worker.json",
+        {
+            "launch_id": "a" * 32,
+            "pid": process.pid,
+            "created": process.create_time(),
+            "supervisor_pid": parent.pid,
+            "supervisor_created": parent.create_time(),
+        },
+    )
+    with module.FileLease.acquire(job / "owner.lock"):
+        module._claim_worker(job, "a" * 32)
+        with pytest.raises(FileExistsError):
+            module._claim_worker(job, "a" * 32)
+
+
+def test_cleanup_failure_cannot_publish_success(fixed, monkeypatch):
+    module, request, job = fixed
+    monkeypatch.setattr(module.subprocess, "Popen", lambda *a, **k: SimpleNamespace(pid=123))
+    module.submit(request, job)
+    monkeypatch.setattr(module, "run_process_group", lambda *a, **k: SimpleNamespace(returncode=2))
+
+    def fail(*a, **k):
+        raise RuntimeError("constructed cleanup failure")
+
+    monkeypatch.setattr(module, "cleanup_processes", fail)
+    module.supervise(job)
+    result = module.status(job)
+    assert result["state"] == "cleanup-failed"
+    assert "cleanup failure" in result["cleanup_error"]
+
+
+def test_bound_validation_failure_retains_failure_receipt(fixed, monkeypatch):
+    module, request, job = fixed
+    monkeypatch.setattr(module.subprocess, "Popen", lambda *a, **k: SimpleNamespace(pid=123))
+    module.submit(request, job)
+    path = job / "request.json"
+    path.chmod(0o600)
+    path.write_bytes(path.read_bytes() + b" ")
+    module.supervise(job)
+    result = json.loads((job / "result.json").read_bytes())
+    assert result["state"] == "failed" and "reserved request changed" in result["error"]
+    assert not (job / "training").exists()
+
+
+def test_structurally_invalid_native_projection_is_rejected_even_with_new_manifest_hash(case):
+    case.export()
+    bundle = case.root / "export"
+    capture = json.loads((bundle / "capture.json").read_bytes())
+    capture["calls"][0]["response_ids"] = [2]
+    path = bundle / "capture.json"
+    path.chmod(0o600)
+    path.write_bytes(canonical(capture))
+    manifest = json.loads((bundle / "manifest.json").read_bytes())
+    manifest["capture_sha256"] = sha256(path.read_bytes())
+    path = bundle / "manifest.json"
+    path.chmod(0o600)
+    path.write_bytes(canonical(manifest))
+    with pytest.raises(ValueError, match="tokens disagree"):
+        read_authorized_sft(bundle, manifest_sha256=sha256(path.read_bytes()))
