@@ -17,7 +17,7 @@ from alphaapollo.integrations.hebe.training_export import (
 
 @pytest.fixture
 def case(tmp_path, monkeypatch):
-    from alphahebe.artifacts.model.checkpoint import PolicyIdentity
+    from alphahebe.integrations.huggingface import capture_checkpoint
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
@@ -35,8 +35,12 @@ def case(tmp_path, monkeypatch):
         ),
     )
     monkeypatch.setattr(AutoTokenizer, "from_pretrained", lambda *a, **k: tokenizer)
-    policy = PolicyIdentity("a" * 64, "b" * 64, "c" * 64)
-    checkpoint = SimpleNamespace(policy=policy, verify=lambda: tmp_path)
+    model_root = tmp_path / "model"
+    tokenizer.save_pretrained(model_root)
+    (model_root / "config.json").write_text('{"model_type":"llama"}')
+    (model_root / "model.safetensors").write_bytes(b"unit inventory only; not actual weights")
+    checkpoint = capture_checkpoint(model_root)
+    policy = checkpoint.policy
     request = {
         "model": policy.weights_digest,
         "messages": [{"role": "user", "content": "red"}],
@@ -104,7 +108,13 @@ def case(tmp_path, monkeypatch):
 
     write()
     return SimpleNamespace(
-        root=tmp_path, row=row, capture=capture, permit=permit, write=write, export=export
+        root=tmp_path,
+        row=row,
+        capture=capture,
+        permit=permit,
+        write=write,
+        export=export,
+        checkpoint=checkpoint,
     )
 
 
@@ -199,7 +209,7 @@ def fixed(case):
         "manifest_sha256": sha256((case.root / "export/manifest.json").read_bytes()),
         "worker_sha256": sha256(path.read_bytes()),
         "training": {
-            "checkpoint": {"policy": case.permit["policy"]},
+            "checkpoint": asdict(case.checkpoint),
             "batch_path": str(case.root / "export/batch.json"),
             "batch_sha256": manifest["batch_sha256"],
             "output_dir": str(job / "training"),

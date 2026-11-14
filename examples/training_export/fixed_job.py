@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import uuid
+from dataclasses import asdict
 from pathlib import Path
 
 import psutil
@@ -72,7 +73,11 @@ def _request(path):
         or Path(training["batch_path"]) != Path(value["export"]) / "batch.json"
     ):
         raise ValueError("training request differs from the authorized export")
-    if canonical(training["checkpoint"]["policy"]) != canonical(manifest["policy"]):
+    from alphahebe.artifacts.model import ModelCheckpoint
+
+    checkpoint = ModelCheckpoint.from_dict(training["checkpoint"])
+    checkpoint.verify()
+    if canonical(asdict(checkpoint.policy)) != canonical(manifest["policy"]):
         raise ValueError("training checkpoint differs from export")
     return content, value
 

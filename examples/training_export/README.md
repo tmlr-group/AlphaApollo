@@ -48,7 +48,10 @@ python examples/training_export/fixed_job.py status fresh-job
 ```
 
 Submission reserves a new directory before launching. Every later reader/worker
-checks the exact reserved request and export bytes. Repeating a submission never
+checks the exact reserved request and export bytes. Training additionally requires
+a single-use launch token, the recorded worker and supervisor process identities,
+and the live supervisor lease; directly invoking the internal worker cannot
+start training. Repeating a submission never
 dispatches again. Missing completion remains `pending-or-uncertain`; it is not a
 success or permission to retry. Core owns the worker process group with a
 180-second execution bound and an additional 10-second cleanup bound. Exact
