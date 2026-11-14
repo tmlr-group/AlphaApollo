@@ -70,6 +70,6 @@ def test_an_object_on_a_flat_pad_is_reported_with_its_offset():
 
 
 def test_a_plain_object_has_nothing_on_top():
-    (region,) = tabletop_objects(*_view([(-0.02, -0.02, 0.02, 0.02, 0.03)]))["regions"]
+    (region,) = tabletop_objects(*_view([(-0.05, -0.05, 0.05, 0.05, 0.03)]))["regions"]
 
     assert "on_top" not in region
