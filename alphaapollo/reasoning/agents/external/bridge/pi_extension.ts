@@ -46,6 +46,9 @@ const MODEL_CALLS_ENV_KEY = "ALPHAAPOLLO_PI_REPORT_MODEL_CALLS";
 // Opt-in bound on consecutive follow-ups sent when the model ends a turn
 // without a tool call while the bridged episode is still live.
 const CONTINUE_LIMIT_ENV_KEY = "ALPHAAPOLLO_PI_CONTINUE_LIMIT";
+// Opt-in: send reasoning only for the most recent assistant messages. Earlier
+// reasoning is dropped from provider requests, never from Pi's session record.
+const REASONING_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_REASONING_HISTORY";
 const CONTINUATION_PREFIX = "ALPHAAPOLLO_PI_CONTINUATION:";
 // Shared with alphaapollo.reasoning.model_call_clock; the host pauses its budget in between.
 const MODEL_CALL_PREFIX = "ALPHAAPOLLO_MODEL_CALL:";
@@ -363,6 +366,38 @@ function windowImageHistory(messages: AgentMessage[], keep: number): AgentMessag
       windowed.push(message);
     } else {
       windowed.push(withoutImages(message));
+    }
+  }
+  windowed.reverse();
+  return windowed;
+}
+
+export function windowReasoningHistory(messages: AgentMessage[], keep: number): AgentMessage[] {
+  let remaining = keep;
+  const windowed: AgentMessage[] = [];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    const record = message as { role?: unknown; content?: unknown };
+    if (record.role !== "assistant" || !Array.isArray(record.content)) {
+      windowed.push(message);
+      continue;
+    }
+    const thinking = record.content.some(
+      (block) => block !== null && typeof block === "object" && (block as { type?: unknown }).type === "thinking",
+    );
+    if (!thinking) {
+      windowed.push(message);
+    } else if (remaining > 0) {
+      remaining -= 1;
+      windowed.push(message);
+    } else {
+      windowed.push({
+        ...(message as object),
+        content: record.content.filter(
+          (block) =>
+            !(block !== null && typeof block === "object" && (block as { type?: unknown }).type === "thinking"),
+        ),
+      } as AgentMessage);
     }
   }
   windowed.reverse();
@@ -816,6 +851,21 @@ export default async function (pi: ExtensionAPI) {
     throw new Error(`${IMAGE_HISTORY_ENV_KEY} must be a positive integer`);
   }
 
+  const reasoningHistoryRaw = process.env[REASONING_HISTORY_ENV_KEY];
+  const reasoningHistory =
+    reasoningHistoryRaw === undefined ? undefined : Number(reasoningHistoryRaw);
+  if (
+    reasoningHistory !== undefined &&
+    (!Number.isInteger(reasoningHistory) || reasoningHistory < 0)
+  ) {
+    throw new Error(`${REASONING_HISTORY_ENV_KEY} must be a non-negative integer`);
+  }
+  const withReasoningWindow = (messages: AgentMessage[]): AgentMessage[] =>
+    reasoningHistory === undefined ? messages : windowReasoningHistory(messages, reasoningHistory);
+  if (reasoningHistory !== undefined && imageHistoryMessages === undefined) {
+    pi.on("context", (event) => ({ messages: withReasoningWindow(event.messages) }));
+  }
+
   if (imageHistoryMessages !== undefined) {
     pi.on("context", (event, context) => {
       // Keep Pi's canonical JSONL state pixel-free, then restore only the
@@ -838,7 +888,9 @@ export default async function (pi: ExtensionAPI) {
           bufferedToolContent,
           imageHistoryMessages,
         );
-        return { messages: windowImageHistory(restored, imageHistoryMessages) };
+        return {
+          messages: withReasoningWindow(windowImageHistory(restored, imageHistoryMessages)),
+        };
       } catch {
         // Pi otherwise reports and ignores hook failures, which could continue
         // with unbounded, unsanitized canonical messages.
