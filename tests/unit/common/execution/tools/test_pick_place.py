@@ -41,6 +41,7 @@ class GraspRPC(ServoRPC):
         self.held: list[int | None] = [None, None]
         self.reach = 10.0
         self.slip_after_close = False
+        self.measured_fingers = False
 
     def request(self, op, **kwargs):
         if op == "eef_joint_target":
@@ -79,6 +80,9 @@ class GraspRPC(ServoRPC):
             states = np.zeros(14)
             states[6], states[13] = self.opening
             reply["states"] = states
+            if self.measured_fingers:
+                # Each finger travels up to 25 mm; a held object stops them part way.
+                reply["finger_joint_positions_m"] = [[0.025 * v, 0.025 * v] for v in self.opening]
         return reply
 
 
@@ -234,6 +238,21 @@ def test_a_long_approach_is_progress_not_a_stall(robot):
     assert approach["stage"] == "approach" and approach["stop_reason"] == "target_reached"
     assert approach["steps"] > 12  # longer than the stall window
     assert result["outcome"] == "holding"
+
+
+def test_measured_pad_gap_decides_whether_anything_is_held(robot):
+    rpc, episode, tools = robot
+    rpc.measured_fingers = True
+    rpc.objects.append([-0.20, -0.15, 0.775])
+
+    _, held = invoke(tools, arm="left", pick=point(-0.20, -0.15, 0.785))
+    rpc.objects.clear()
+    _, missed = invoke(tools, arm="right", pick=point(0.20, -0.15, 0.785))
+
+    assert held["outcome"] == "holding" and held["gripper_opening"]["unit"] == "pad_gap_mm"
+    assert held["gripper_opening"]["after_lift"] > 3.0
+    assert missed["outcome"] == "empty_grasp"
+    assert missed["gripper_opening"]["after_lift"] <= 3.0
 
 
 def test_park_returns_the_arm_to_its_reset_pose(robot):

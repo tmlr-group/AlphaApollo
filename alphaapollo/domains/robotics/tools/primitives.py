@@ -305,6 +305,10 @@ _ARM_CLEARANCE_M = 0.22
 _PLACE_REACH_M = 0.56
 _PITCHED_YAW_LIMIT_RAD = math.radians(40.0)
 _EMPTY_GRIP_OPENING = 0.05
+# Measured pad gaps: closed on nothing the X5 pads meet (about 0.8 mm), and an
+# object squeezed out while lifting lets them close by more than a few mm.
+_EMPTY_PAD_GAP_MM = 3.0
+_SLIP_PAD_GAP_MM = 4.0
 # Objects no longer than this fit between the open jaws lengthwise. Measured on the
 # X5: pinching such an object along its long axis held, across it squeezed it out.
 _LENGTHWISE_GRASP_M = 0.06
@@ -326,8 +330,10 @@ PICK_PLACE_SPEC = ToolSpec(
         "one object in a single call; give only pick to end holding the object, only place "
         "(with arm) to put down what that arm already holds, or only arm with park=true to "
         "clear the camera view. Returns every stage with "
-        "its simulator steps and stop reason, the normalized jaw opening after closing and after "
-        "lifting, and an outcome: placed, holding, parked, empty_grasp (jaws closed on nothing), "
+        "its simulator steps and stop reason, the jaw opening after closing, lifting and "
+        "carrying (the measured gap between the pads in mm when available, unit pad_gap_mm; "
+        "about 1 mm means the jaws met on nothing), and an outcome: placed, holding, parked, "
+        "empty_grasp (jaws closed on nothing), "
         "grasp_slipped (the object was squeezed out while lifting), dropped_in_transit (the "
         "jaws emptied during the carry; in these three cases the place is skipped and the "
         "object has probably moved), pick_unreachable or place_unreachable (the point is outside "
@@ -1050,6 +1056,23 @@ class PrimitiveTools:
         if budget is None:
             raise PrimitiveFault("pick_place could not resolve a step limit")
 
+        # Prefer the measured pad gap: the normalized gripper channel can echo the
+        # last command rather than the fingers (see the RoboDojo observation).
+        measured_gap = arm in jaw_openings_m(self.episode)
+
+        def jaw(_stage: str) -> float:
+            if measured_gap:
+                return round(1000.0 * float(jaw_openings_m(self.episode)[arm]), 1)
+            return round(float(self._proprio().gripper_opening), 3)
+
+        def empty(value: float) -> bool:
+            return value <= (_EMPTY_PAD_GAP_MM if measured_gap else _EMPTY_GRIP_OPENING)
+
+        def slipped(closed: float, lifted: float) -> bool:
+            if measured_gap:
+                return closed - lifted > _SLIP_PAD_GAP_MM
+            return lifted < 0.7 * closed
+
         def planar_reach(target: Mapping[str, float]) -> float:
             return math.hypot(target["x"] - home[0][0], target["y"] - home[0][1])
 
@@ -1079,7 +1102,7 @@ class PrimitiveTools:
         stages: list[dict[str, Any]] = []
         used = 0
         outcome = "holding" if pick is not None or place is not None else "parked"
-        opening: dict[str, float] = {}
+        opening: dict[str, Any] = {"unit": "pad_gap_mm"} if measured_gap else {}
 
         def run(name: str, result: dict[str, Any]) -> dict[str, Any]:
             nonlocal used
@@ -1196,7 +1219,7 @@ class PrimitiveTools:
                 "close",
                 self._hold_stage(request.tool_id, grip=1.0, steps=min(10, max(0, budget - used))),
             )
-            opening["after_close"] = round(float(self._proprio().gripper_opening), 3)
+            opening["after_close"] = jaw("after_close")
             if halted(result):
                 return finish("interrupted")
             if place is not None:
@@ -1204,10 +1227,10 @@ class PrimitiveTools:
                 hover = hover.copy()
                 hover[2] = max(hover[2], place["z"] + _CARRY_CLEARANCE_M)
             result = servo("lift", hover, pick_wrist, 1.0)
-            opening["after_lift"] = round(float(self._proprio().gripper_opening), 3)
+            opening["after_lift"] = jaw("after_lift")
             if halted(result):
                 return finish("interrupted")
-            if opening["after_lift"] < _EMPTY_GRIP_OPENING:
+            if empty(opening["after_lift"]):
                 run(
                     "open",
                     self._hold_stage(
@@ -1215,7 +1238,7 @@ class PrimitiveTools:
                     ),
                 )
                 return finish("empty_grasp")
-            if opening["after_lift"] < 0.7 * opening["after_close"]:
+            if slipped(opening["after_close"], opening["after_lift"]):
                 # The jaws kept closing while lifting: the object is being squeezed out.
                 run(
                     "open",
@@ -1235,8 +1258,8 @@ class PrimitiveTools:
                 return finish("interrupted")
             if result["stop_reason"] == "stalled" and result["error_m"] > 0.04:
                 return finish("place_unreachable")
-            opening["after_carry"] = round(float(self._proprio().gripper_opening), 3)
-            if pick is not None and opening["after_carry"] < _EMPTY_GRIP_OPENING:
+            opening["after_carry"] = jaw("after_carry")
+            if pick is not None and empty(opening["after_carry"]):
                 run(
                     "open",
                     self._hold_stage(
@@ -1251,7 +1274,7 @@ class PrimitiveTools:
                 "release",
                 self._hold_stage(request.tool_id, grip=-1.0, steps=min(8, max(0, budget - used))),
             )
-            opening["after_release"] = round(float(self._proprio().gripper_opening), 3)
+            opening["after_release"] = jaw("after_release")
             if halted(result):
                 return finish("interrupted")
             result = servo("retreat", above, wrist, -1.0)
