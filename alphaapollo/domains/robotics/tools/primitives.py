@@ -310,6 +310,7 @@ _TILTED_RELEASE_LEAD_M = 0.025
 _REACH_TOLERANCE_M = 0.02
 _GRASP_FAILURES = frozenset({"empty_grasp", "grasp_slipped", "dropped_in_transit", "pick_unreachable"})
 _REPEAT_RADIUS_M = 0.02
+_SNAP_RADIUS_M = 0.03
 _REACH_TOLERANCE_RAD = 0.2
 _CLOSE_MIN_STEPS = 10
 _CLOSE_CHUNK_STEPS = 5
@@ -368,7 +369,9 @@ PICK_PLACE_SPEC = ToolSpec(
         "episode_steps_used} from a locate_objects result of the current step: the tool "
         "measures that region again and takes its top, height, size and long axis itself "
         "(reported as measured_targets); after any motion the ids are stale (outcome "
-        "stale_region_ref, no steps) and need a new locate_objects. "
+        "stale_region_ref, no steps) and need a new locate_objects. A pick given as a point is "
+        "measured again too: it snaps to the nearest measured top within 3 cm "
+        "(measured_targets.pick.snapped_from_m) and uses that top's height, size and axis. "
         "Nearer points are taken with a vertical wrist and farther ones, including things "
         "lying inside an open container, with the wrist tilted forward. Before moving, the "
         "whole route is checked against the arm's kinematics for each candidate wrist yaw "
@@ -583,6 +586,8 @@ def _expired(deadline: float | None) -> bool:
 class PrimitiveTools:
     episode: RobotEpisode
     allow_target_ref: bool = False
+    # Granted surface measurement (locate_objects): pick points are re-measured.
+    allow_surface_snap: bool = False
     _episode_steps_before: int | None = field(default=None, init=False, repr=False)
     _action_in_flight: bool = field(default=False, init=False, repr=False)
     _semantic_pose: bool = field(default=False, init=False, repr=False)
@@ -1122,6 +1127,30 @@ class PrimitiveTools:
                     else:
                         args.pop("long_axis_yaw_deg", None)
                 measured_targets[role] = summary
+        if self.allow_surface_snap and args.get("pick") is not None and "pick" not in measured_targets:
+            # A copied pick point is snapped to the nearest freshly measured top within
+            # 3 cm, so height, size and axis come from depth, not from copied numbers.
+            snapped = self._snap_pick(args["pick"])
+            if snapped is not None:
+                item, distance = snapped
+                x, y, z = (float(v) for v in item["centre_xyz"])
+                height = float(item.get("height_above_support_m", item.get("height_m", 0.02)))
+                args["pick"] = {"x": x, "y": y, "z": z}
+                args["object_height_m"] = height
+                args["object_length_m"] = float(item["length_m"])
+                summary = {
+                    "snapped_from_m": round(distance, 3),
+                    "top_xyz": [round(x, 3), round(y, 3), round(z, 3)],
+                    "size_m": [
+                        round(float(item["length_m"]), 3), round(float(item["width_m"]), 3), round(height, 3)
+                    ],
+                }
+                if item["length_m"] >= 1.2 * max(item["width_m"], 1e-6):
+                    args["long_axis_yaw_deg"] = math.degrees(float(item["long_axis_yaw_rad"]))
+                    summary["long_axis_yaw_deg"] = round(args["long_axis_yaw_deg"])
+                else:
+                    args.pop("long_axis_yaw_deg", None)
+                measured_targets["pick"] = summary
         pick, place = args.get("pick"), args.get("place")
         park = bool(args.get("park", False))
         if pick is None and place is None and not (park and "arm" in args):
@@ -1561,6 +1590,27 @@ class PrimitiveTools:
             if pick is None and place is None:
                 outcome = "parked"
         return finish(outcome)
+
+    def _snap_pick(self, point: Mapping[str, float]) -> tuple[dict, float] | None:
+        """Nearest measured top (region or item resting on one) within 3 cm of a point."""
+
+        measure = getattr(self.episode, "surface_objects", None)
+        if not callable(measure):
+            return None
+        try:
+            surfaces = measure(camera="fixed_camera")
+        except Exception:  # noqa: BLE001 - no fresh map: keep the given point
+            return None
+        candidates = []
+        for region in surfaces.get("regions", ()):
+            # A base carrying items is not itself the thing to grasp.
+            candidates.extend(region.get("on_top") or [region])
+        best = None
+        for item in candidates:
+            distance = math.hypot(item["centre_xyz"][0] - point["x"], item["centre_xyz"][1] - point["y"])
+            if distance <= _SNAP_RADIUS_M and (best is None or distance < best[1]):
+                best = (item, distance)
+        return best
 
     def _distance(self, target: tuple[float, float, float]) -> float:
         current = self._eef_pos()

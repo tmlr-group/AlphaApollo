@@ -110,7 +110,7 @@ class GraspRPC(ServoRPC):
 
 
 @pytest.fixture
-def robot(tmp_path):
+def robot(tmp_path, request):
     rpc = GraspRPC()
     backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "artifacts"))
     episode = BackendRobotEpisode(
@@ -118,7 +118,10 @@ def robot(tmp_path):
     )
     episode.reset()
     tools = RoboticsToolExecutor(
-        build_robotics_tool_executors(episode=episode, tool_ids=("pick_place",)),
+        build_robotics_tool_executors(
+            episode=episode,
+            tool_ids=("pick_place", *getattr(request, "param", ())),
+        ),
         enforce_action_capabilities=True,
     )
     yield rpc, episode, tools
@@ -413,3 +416,30 @@ def test_repeated_failures_at_one_spot_are_reported(robot):
     assert "repeated_failure" not in first and "repeated_failure" not in elsewhere
     assert second["repeated_failure"]["earlier_failures_within_2cm"] == 1
     assert second["repeated_failure"]["earlier_outcomes"] == ["empty_grasp"]
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_copied_pick_point_snaps_to_the_fresh_measurement(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _surfaces(0))
+
+    _, result = invoke(
+        tools, pick=point(-0.21, -0.16, 0.80), object_height_m=0.05, place=point(-0.25, -0.20, 0.77)
+    )
+
+    assert result["outcome"] == "placed"
+    snapped = result["measured_targets"]["pick"]
+    assert snapped["snapped_from_m"] == 0.014 and snapped["size_m"] == [0.09, 0.03, 0.02]
+    assert snapped["top_xyz"] == [-0.2, -0.15, 0.785]
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_pick_point_far_from_any_measured_top_is_used_as_given(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([0.20, -0.15, 0.775])
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _surfaces(0))
+
+    _, result = invoke(tools, pick=point(0.20, -0.15, 0.785))
+
+    assert result["outcome"] == "holding" and "measured_targets" not in result
