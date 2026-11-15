@@ -11,7 +11,9 @@ import pytest
 
 from alphaapollo.domains.robotics.runtime import BackendRobotEpisode, EpisodeResetContext
 from alphaapollo.domains.robotics.runtime.backends.robodojo import RoboDojoBackend
+from alphaapollo.domains.robotics.runtime.pose import rotate_quaternion
 from alphaapollo.domains.robotics.tools import RoboticsToolExecutor, build_robotics_tool_executors
+from alphaapollo.domains.robotics.tools.primitives import _X5_FORWARD_QUATERNION
 from alphaapollo.tool_execution.tools import ExecutionContext, ToolRequest
 from alphaapollo.tool_execution.workspace import ArtifactStore
 from tests.unit.common.execution.robotics.test_robodojo_backend import task
@@ -45,6 +47,7 @@ class GraspRPC(ServoRPC):
         self.ik_available = True
         self.ik_blocked_calls = 0  # the first N reach checks report the grasp leg blocked
         self.ik_calls = []
+        self.miss_at_wrist = None  # a wrist quaternion (xyzw) at which the arm stops 15 mm short
 
     def request(self, op, **kwargs):
         if op == "ik_plan":
@@ -68,6 +71,11 @@ class GraspRPC(ServoRPC):
             limited = {}
             for index, name in enumerate(("left", "right")):
                 target = dict(kwargs["targets"][name])
+                w, x, y, z = target["quaternion_wxyz"]
+                if self.miss_at_wrist is not None and abs(
+                    float(np.dot([x, y, z, w], self.miss_at_wrist))
+                ) > 0.999:
+                    target["position"] = [target["position"][0] + 0.015, *target["position"][1:]]
                 home = np.array([-0.30, -0.35] if index == 0 else [0.30, -0.35])
                 offset = np.asarray(target["position"][:2]) - home
                 if np.linalg.norm(offset) > self.reach:  # An arm cannot leave its workspace.
@@ -363,6 +371,26 @@ def test_far_place_picks_the_grasp_that_lets_the_turn_fit(robot, axis, turn, tur
 
     assert result["gripper_opening"]["object_turned_deg"] == turned
     assert ("turn_limited" in result) is limited
+
+
+def test_a_centimetre_stall_tries_the_next_wrist_yaw_before_closing(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    top_down = rotate_quaternion(_X5_FORWARD_QUATERNION, [-np.pi / 2, 0.0, 0.0])
+    rpc.miss_at_wrist = rotate_quaternion(top_down, [0.0, 0.0, np.radians(45)])
+
+    _, result = invoke(
+        tools,
+        arm="left",
+        pick=point(-0.20, -0.15, 0.785),
+        long_axis_yaw_deg=45,
+        object_length_m=0.045,
+    )
+
+    approaches = [stage for stage in result["stages"] if stage["stage"] == "approach"]
+    assert approaches[0]["stop_reason"] == "stalled" and approaches[0]["error_m"] > 0.01
+    assert len(approaches) == 2 and approaches[1]["stop_reason"] == "target_reached"
+    assert result["outcome"] == "holding"
 
 
 def test_park_returns_the_arm_to_its_reset_pose(robot):

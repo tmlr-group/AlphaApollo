@@ -304,6 +304,7 @@ _PICK_REACH_M = 0.36
 _ARM_CLEARANCE_M = 0.22
 _PLACE_REACH_M = 0.56
 _PITCHED_YAW_LIMIT_RAD = math.radians(40.0)
+_RETRY_YAW_STALL_M = 0.01
 _TILTED_RELEASE_LEAD_M = 0.025
 # A predicted leg that ends farther than this from its pose counts as blocked; the
 # servo itself declares a pick unreachable at 3 cm and a carry at 4 cm.
@@ -1496,14 +1497,21 @@ class PrimitiveTools:
                 result = servo("approach", hover, pick_wrist, -1.0)
                 if halted(result):
                     return finish("interrupted")
-                if result["stop_reason"] == "stalled" and result["error_m"] > 0.03:
+                # A centimetre off at this yaw closes beside a small object; while
+                # another yaw remains, that is tried instead (measured: T3, 1.1-1.3 cm
+                # stalls at one yaw closed on nothing twice).
+                if result["stop_reason"] == "stalled" and result["error_m"] > (
+                    0.03 if last else _RETRY_YAW_STALL_M
+                ):
                     if last:
                         return finish("pick_unreachable")
                     continue
                 result = servo("descend", grasp, pick_wrist, -1.0)
                 if halted(result):
                     return finish("interrupted")
-                if result["stop_reason"] == "stalled" and result["error_m"] > 0.025:
+                if result["stop_reason"] == "stalled" and result["error_m"] > (
+                    0.025 if last else _RETRY_YAW_STALL_M
+                ):
                     result = servo("lift", hover, pick_wrist, -1.0)
                     if halted(result):
                         return finish("interrupted")
