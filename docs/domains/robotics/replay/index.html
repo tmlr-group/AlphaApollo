@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>机械臂轨迹回放 · AlphaApollo</title>
+    <link rel="stylesheet" href="viewer.css" />
+    <script defer src="viewer.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><i aria-hidden="true">Λ</i>AlphaApollo</div>
+      <span class="slash">/</span><span>Robotics</span
+      ><button class="header-end" type="button" id="openBundle">
+        打开回放目录</button
+      ><input type="file" id="files" webkitdirectory multiple hidden />
+    </header>
+    <main>
+      <div class="intro">
+        <div>
+          <div class="overline">RoboDojo <span> / </span> Episode Replay</div>
+          <h1>机械臂轨迹回放</h1>
+        </div>
+        <div class="count" id="counts"></div>
+      </div>
+      <div class="workspace">
+        <aside class="library">
+          <h2>实验回合</h2>
+          <select id="method" aria-label="选择实验方法"></select>
+          <nav aria-label="选择任务和布局" id="library"></nav>
+        </aside>
+        <div class="content">
+          <section class="casehead">
+            <div class="case-meta" id="meta"></div>
+            <h2 id="task">载入实验…</h2>
+            <p>
+              <span id="instructionLabel">任务指令</span>
+              <span id="instruction" lang="en"></span>
+            </p>
+            <p id="originalInstruction" hidden></p>
+          </section>
+          <div class="panels">
+            <section class="player">
+              <div class="panelhead">
+                <h3>同步相机</h3>
+                <label
+                  >主视角
+                  <select id="camera" aria-label="主相机视角"></select
+                ></label>
+              </div>
+              <div id="screens" aria-label="同一执行步的三个视角"></div>
+              <div class="caption">
+                <b id="frameTag"></b><span id="callPosition"></span>
+              </div>
+              <div class="transport">
+                <button type="button" id="play" aria-label="播放">
+                  ▶ 播放</button
+                ><button id="prev" aria-label="上一步">‹</button
+                ><button id="next" aria-label="下一步">›</button
+                ><button id="jumpEnd">到末步</button
+                ><output id="stepLabel"></output
+                ><select id="speed" aria-label="播放速度">
+                  <option value=".5">0.5×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="2">2×</option>
+                </select>
+              </div>
+              <input
+                type="range"
+                id="slider"
+                min="0"
+                value="0"
+                aria-label="定位执行步"
+              />
+              <div
+                id="track"
+                role="group"
+                aria-label="按工具着色的调用区间，点击定位"
+                hidden
+              ></div>
+              <div class="scale">
+                <span>初始画面</span><span id="end"></span>
+              </div>
+            </section>
+            <section class="inspect">
+              <div class="panelhead">
+                <h3>动作检查</h3>
+                <span id="stepTag"></span>
+              </div>
+              <div id="action" aria-live="off"></div>
+              <div class="motion">
+                <div>
+                  <b>末端位置变化</b
+                  ><select id="plotArm" aria-label="曲线对应的机械臂">
+                    <option value="right">右臂</option>
+                    <option value="left">左臂</option>
+                  </select>
+                </div>
+                <svg
+                  id="plot"
+                  viewBox="0 0 300 60"
+                  preserveAspectRatio="none"
+                  role="img"
+                  aria-label="全回合实测 XYZ 位置与当前步"
+                ></svg>
+                <small
+                  ><i>X</i> <i>Y</i> <i>Z</i> 各轴独立缩放 · 竖线为当前步</small
+                >
+              </div>
+              <details id="poseCommand" hidden>
+                <summary>本步位姿指令</summary>
+                <pre class="command" id="poseData"></pre>
+              </details>
+              <details id="joints">
+                <summary>关节指令与实测值</summary>
+                <div id="jointData"></div>
+              </details>
+            </section>
+          </div>
+          <section class="segments planner" id="planner" hidden>
+            <div class="panelhead">
+              <h3>Planner 时间线</h3>
+              <span id="agentInfo"></span>
+            </div>
+            <div class="plannerBody">
+              <ol id="turns" aria-label="Planner 轮次"></ol>
+              <div id="turnDetail">
+                <div class="tabs" role="tablist">
+                  <button role="tab" id="tabTurn" aria-selected="true">
+                    本轮决策</button
+                  ><button role="tab" id="tabContext" aria-selected="false">
+                    完整上下文
+                  </button>
+                </div>
+                <div id="turnView"></div>
+              </div>
+            </div>
+          </section>
+          <dialog id="lightbox">
+            <form method="dialog"><button aria-label="关闭">×</button></form>
+            <img id="lightboxImage" alt="" />
+            <p id="lightboxCaption"></p>
+          </dialog>
+          <section class="segments">
+            <div class="panelhead">
+              <h3>调用记录</h3>
+              <span id="callCount"></span>
+            </div>
+            <div class="segmentRow">
+              <button id="backCall" aria-label="上一次策略调用">‹</button
+              ><select id="call" aria-label="定位策略调用"></select
+              ><button id="nextCall" aria-label="下一次策略调用">›</button>
+            </div>
+            <p id="callInfo"></p>
+            <pre id="receipt" hidden></pre>
+          </section>
+          <section class="segments facts">
+            <div class="panelhead"><h3>回合记录</h3></div>
+            <dl id="facts"></dl>
+            <details>
+              <summary>查看数据来源与视频</summary>
+              <div id="sources"></div>
+            </details>
+          </section>
+          <p id="error" role="alert" hidden></p>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

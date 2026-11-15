@@ -1,6 +1,6 @@
 {
   "repository": "tmlr-group/AlphaCore",
-  "revision": "079d8d08fa3dea785c5587497045456336fb45a9",
+  "revision": "2df56710e42963e35b74329a8721ec66dbab0896",
   "path": ".agents/skills",
   "guide": "SKILLS.md",
   "scope": "Development guidance only; target repository policy, templates and validation commands remain local.",
@@ -13,9 +13,9 @@
     ".agents/skills/2-implement-and-deliver/agents/openai.yaml": "694dbf73c64d0b0c6e88584513d9d2e244a879323b793d1213a37b20c637269e",
     ".agents/skills/3-review-pr/SKILL.md": "8383369751bb2a70d77ad66abbb640c1c58d5541acdb77d53286b74715c7b5f2",
     ".agents/skills/3-review-pr/agents/openai.yaml": "bda7ed19fc765a494d0d3b26561853b7dd5d9f0bb375711dad36875b14a89231",
-    ".agents/skills/4-check-code-quality/SKILL.md": "b49b2d554741ee688c9e33eafef5abd56b2281c94800a9b774adbf362ef43790",
+    ".agents/skills/4-check-code-quality/SKILL.md": "5025400747418ff77b9ddec954228888be49a9e2bf3457c46c49919fd8711ab0",
     ".agents/skills/4-check-code-quality/agents/openai.yaml": "b13b1444a050732935f545a1eb69dea00f2a6374047baaa18eac8d0ee798e842",
-    ".agents/skills/4-check-code-quality/references/systematic-review.md": "53e4f2b42bc824e0425c03ddfd796f5b118fb3f263a6590612395320871f1bde",
+    ".agents/skills/4-check-code-quality/references/systematic-review.md": "2e5667527ff8187587d92b6b9ade3a52644e0edc417f97a6329c680cf58e4bc5",
     ".agents/skills/5-clean-up-backlog/SKILL.md": "6c30f52ef121eb410769c6aff9507bc357e50ad80b48d9dcaad28b768f57574f",
     ".agents/skills/5-clean-up-backlog/agents/openai.yaml": "b22c2ab13ecbb13833862c51f2b3b1b3f68a021f97faf63b79419f7fbea730fb",
     ".agents/skills/6-run-evaluation/SKILL.md": "68617ba9fde364c2b678512ffbd727131e0d49601532c7301f7820cb6eed5725",
@@ -29,7 +29,7 @@
     ".agents/skills/_shared/pr-writing.md": "ca5bc944474cccba68686ca69094152d5ca2eb1c478e1ebe68074cee539a9de4",
     ".agents/skills/_shared/review-checklist.md": "3a5b25b7dd66ba6796ae7e76e0b3ba1ebd3b43ca87006183c30524d1936043e5",
     ".agents/skills/_shared/write-clear-code.md": "96f4b0124cb23a3ddbea8f8e867a44cf79da75679efb71d6aadfca37c69afa42",
-    "SKILLS.md": "fa4ddffba95fc90c72e381e6c786cd7e89e4ce6c224e45d1d5d482a38de084d7",
+    "SKILLS.md": "387afd0c4be27f89f118fec591d96c4705da6e0bbb57a73a4aa9b601fe39f409",
     "docs/development/repositories.md": "76577e8a30059c091a3614bf3354df75337b7faff7ab3c7dd6fc607497cc961d"
   }
 }
