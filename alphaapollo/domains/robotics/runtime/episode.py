@@ -258,6 +258,19 @@ class BackendRobotEpisode:
             if arm in arms and type(value) in (float, int) and math.isfinite(value) and value >= 0
         }
 
+    def reach_check(self, *, arm: str, waypoints: Sequence[Mapping[str, Any]]) -> list[dict]:
+        """Robot-only prediction of whether bounded servo steps reach each pose.
+
+        Waypoints are end-effector poses in the same frame as ``eef_pose``
+        actions. Nothing moves and no step is spent; contact is not modelled.
+        """
+
+        self._require_active("check reach")
+        check = getattr(self._backend, "reach_check", None)
+        if not callable(check):
+            raise RuntimeError("this episode does not expose a reach check")
+        return check(arm=arm, waypoints=[dict(w) for w in waypoints])
+
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
         """Optional robot-only controller preview; the required Episode protocol is unchanged."""
         self._require_active("preview_actions")

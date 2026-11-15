@@ -42,8 +42,28 @@ class GraspRPC(ServoRPC):
         self.reach = 10.0
         self.slip_after_close = False
         self.measured_fingers = False
+        self.ik_available = True
+        self.ik_blocked_calls = 0  # the first N reach checks report the grasp leg blocked
+        self.ik_calls = []
 
     def request(self, op, **kwargs):
+        if op == "ik_plan":
+            # Same workspace rule as the motion below: the link cannot leave its disc.
+            self.ik_calls.append(kwargs)
+            if not self.ik_available:
+                return {"step_id": kwargs["step_id"], "error": "reach check failed: ValueError"}
+            index = ("left", "right").index(kwargs["arm"])
+            home = np.array([-0.30, -0.35] if index == 0 else [0.30, -0.35])
+            rows = []
+            for leg, waypoint in enumerate(kwargs["waypoints"]):
+                short = max(0.0, float(np.linalg.norm(np.asarray(waypoint["position"][:2]) - home)) - self.reach)
+                if leg == 1 and len(self.ik_calls) <= self.ik_blocked_calls:
+                    short = 0.05
+                rows.append(
+                    {"reached": short == 0.0, "position_error_m": round(short, 4),
+                     "orientation_error_rad": 0.0, "iterations": 1}
+                )
+            return {"step_id": kwargs["step_id"], "physical_steps": 0, "waypoints": rows}
         if op == "eef_joint_target":
             limited = {}
             for index, name in enumerate(("left", "right")):
@@ -178,10 +198,43 @@ def test_pick_only_then_place_only_supports_a_relay(robot):
     assert np.allclose(rpc.objects[0][:2], [0.0, -0.28], atol=0.01)
 
 
+def test_route_check_refuses_an_unreachable_place_before_moving(robot):
+    rpc, episode, tools = robot
+    rpc.objects.append([0.20, -0.15, 0.775])
+    rpc.reach = 0.35
+
+    _, result = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(0.0, 0.05, 0.84))
+
+    assert result["outcome"] == "place_unreachable" and result["stages"] == []
+    assert result["simulator_steps_executed"] == 0 == episode.status().episode_steps_used
+    assert {entry["blocked_at"] for entry in result["reach_check"]} <= {"place_above", "place_release"}
+    assert result["other_arm"] == "left" and rpc.held == [None, None]
+
+
+def test_route_check_tries_the_next_wrist_yaw_before_refusing(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    rpc.ik_blocked_calls = 1
+
+    _, result = invoke(
+        tools,
+        pick=point(-0.20, -0.15, 0.785),
+        long_axis_yaw_deg=60,
+        object_length_m=0.03,
+        place=point(-0.25, -0.20, 0.77),
+    )
+
+    assert result["outcome"] == "placed"
+    first, second = result["reach_check"]
+    assert first == {"wrist_yaw_deg": 60, "blocked_at": "pick_grasp", "short_by_m": 0.05}
+    assert second == {"wrist_yaw_deg": 30, "blocked_at": None}
+
+
 def test_unreachable_place_keeps_the_object_held(robot):
     rpc, _, tools = robot
     rpc.objects.append([0.20, -0.15, 0.775])
     rpc.reach = 0.35
+    rpc.ik_available = False  # without a prediction the carry finds the limit by stalling
 
     _, result = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(0.0, 0.05, 0.84))
 
@@ -303,3 +356,47 @@ def test_step_budget_bounds_the_whole_skill(robot):
     assert result["outcome"] == "interrupted"
     assert result["simulator_steps_executed"] <= 20
     assert episode.status().episode_steps_used == result["simulator_steps_executed"]
+
+
+def _surfaces(step):
+    return {
+        "episode_steps_used": step,
+        "support_plane_z_m": 0.765,
+        "image_size": [640, 480],
+        "regions": [
+            {"id": 3, "centre_xyz": [-0.20, -0.15, 0.785], "height_m": 0.02, "length_m": 0.09,
+             "width_m": 0.03, "long_axis_yaw_rad": 0.5},
+            {"id": 5, "centre_xyz": [-0.25, -0.20, 0.770], "height_m": 0.005, "length_m": 0.1,
+             "width_m": 0.1, "long_axis_yaw_rad": 0.0},
+        ],
+    }
+
+
+def test_region_references_take_height_and_axis_from_measurement(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _surfaces(0))
+
+    _, result = invoke(
+        tools,
+        pick_region={"id": 3, "episode_steps_used": 0},
+        place_region={"id": 5, "episode_steps_used": 0},
+    )
+
+    assert result["outcome"] == "placed"
+    assert result["measured_targets"]["pick"] == {
+        "region": 3, "top_xyz": [-0.2, -0.15, 0.785], "size_m": [0.09, 0.03, 0.02], "long_axis_yaw_deg": 29,
+    }
+    assert result["measured_targets"]["place"] == {"region": 5, "top_xyz": [-0.25, -0.2, 0.77]}
+
+
+def test_stale_region_reference_costs_no_steps(robot, monkeypatch):
+    _, episode, tools = robot
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _surfaces(0))
+
+    _, stale = invoke(tools, pick_region={"id": 3, "episode_steps_used": 7})
+    _, missing = invoke(tools, pick_region={"id": 9, "episode_steps_used": 0})
+
+    for result in (stale, missing):
+        assert result["outcome"] == "stale_region_ref" and result["simulator_steps_executed"] == 0
+    assert episode.status().episode_steps_used == 0

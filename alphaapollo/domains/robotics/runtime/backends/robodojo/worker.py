@@ -306,6 +306,20 @@ class NativeWorker:
                 if self.kinematics is None:
                     self.kinematics = DualKinematics(self.benchmark._env)
                 return self.kinematics.target(args["targets"])
+            if op == "ik_plan":
+                from alphaapollo.domains.robotics.runtime.backends.robodojo.kinematics import (
+                    DualKinematics,
+                )
+
+                # Advisory and read-only: a failure is reported, never allowed to
+                # poison the worker the way a failed motion must.
+                try:
+                    if self.kinematics is None:
+                        self.kinematics = DualKinematics(self.benchmark._env)
+                    planned = self.kinematics.plan(args["arm"], args["waypoints"])
+                except Exception as error:  # noqa: BLE001
+                    return {"step_id": self.steps, "error": f"reach check failed: {type(error).__name__}"}
+                return {"step_id": self.steps, **planned}
             if op == "finish_pilot":
                 return self._finish(args["reason"])
             raise ValueError(f"Unknown worker operation: {op}")

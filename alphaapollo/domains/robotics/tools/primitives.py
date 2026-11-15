@@ -305,6 +305,10 @@ _ARM_CLEARANCE_M = 0.22
 _PLACE_REACH_M = 0.56
 _PITCHED_YAW_LIMIT_RAD = math.radians(40.0)
 _TILTED_RELEASE_LEAD_M = 0.025
+# A predicted leg that ends farther than this from its pose counts as blocked; the
+# servo itself declares a pick unreachable at 3 cm and a carry at 4 cm.
+_REACH_TOLERANCE_M = 0.02
+_REACH_TOLERANCE_RAD = 0.2
 _CLOSE_MIN_STEPS = 10
 _CLOSE_CHUNK_STEPS = 5
 _CLOSE_MAX_STEPS = 40
@@ -321,6 +325,18 @@ _POINT = object_schema(
     {"x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}},
     required=("x", "y", "z"),
 )
+
+_REGION_REF = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "integer", "minimum": 0},
+        "episode_steps_used": {"type": "integer", "minimum": 0},
+        "on_top": {"type": "integer", "minimum": 0},
+        "camera": {"type": "string"},
+    },
+    "required": ["id", "episode_steps_used"],
+    "additionalProperties": False,
+}
 
 PICK_PLACE_SPEC = ToolSpec(
     tool_id="pick_place",
@@ -345,12 +361,17 @@ PICK_PLACE_SPEC = ToolSpec(
         "the arm stalls; a held object stays held). A pick and place costs about 100-190 "
         "simulator steps (plan with 130 per call, and two calls for an object that has to be "
         "relayed between the arms); a failed attempt still costs 30-100. "
-        "Each arm reaches its own half of the table and well past the centre line; nearer "
-        "points are taken with a vertical wrist and farther ones, including things lying "
-        "inside an open container, with the wrist tilted forward (for those pass the "
-        "object's own measured top point as pick). Do not guess reach: a request that is "
-        "clearly out of reach is refused before moving and costs no steps, so ask for the "
-        "direct move first and plan a relay only after a refusal. "
+        "Instead of copying numbers, pass pick_region (and place_region) as {id, "
+        "episode_steps_used} from a locate_objects result of the current step: the tool "
+        "measures that region again and takes its top, height, size and long axis itself "
+        "(reported as measured_targets); after any motion the ids are stale (outcome "
+        "stale_region_ref, no steps) and need a new locate_objects. "
+        "Nearer points are taken with a vertical wrist and farther ones, including things "
+        "lying inside an open container, with the wrist tilted forward. Before moving, the "
+        "whole route is checked against the arm's kinematics for each candidate wrist yaw "
+        "(reach_check); if no yaw clears it, the call ends with pick_unreachable or "
+        "place_unreachable and costs no steps, so ask for the direct move and plan a relay "
+        "only after such a refusal. Contact and collisions are not part of this check. "
         "An unreachable outcome also returns "
         "handover_point_xy, a spot both arms reach, and the other arm's name: "
         "for a far-side destination, place the object at a point both arms reach, then pick "
@@ -373,6 +394,20 @@ PICK_PLACE_SPEC = ToolSpec(
             "pick": {
                 **_POINT,
                 "description": "Top centre of the object to grasp (centre_xyz of its region).",
+            },
+            "pick_region": {
+                **_REGION_REF,
+                "description": (
+                    "Region to grasp, from locate_objects at the current step, instead of pick "
+                    "and the object size fields. on_top selects an item resting on the region."
+                ),
+            },
+            "place_region": {
+                **_REGION_REF,
+                "description": (
+                    "Region to release above (its measured top), instead of place. on_top "
+                    "selects an item resting on the region, for placing onto it."
+                ),
             },
             "object_height_m": {
                 "type": "number",
@@ -1020,7 +1055,66 @@ class PrimitiveTools:
         *,
         deadline: float | None,
     ) -> ToolResponse:
-        args = request.arguments
+        args = dict(request.arguments)
+        # A region reference is resolved by measuring the same observation again,
+        # so the pick height, size and axis come from depth rather than from
+        # numbers copied by the planner. Any motion since makes the reference stale.
+        measured_targets: dict[str, Any] = {}
+        refs = {role: args.get(f"{role}_region") for role in ("pick", "place")}
+        if any(refs.values()):
+            step = self.episode.status().episode_steps_used
+            surfaces = None
+            for role, ref in refs.items():
+                if not ref:
+                    continue
+                item = None
+                if ref.get("episode_steps_used") == step:
+                    if surfaces is None:
+                        surfaces = self.episode.surface_objects(
+                            camera=str(ref.get("camera", "fixed_camera"))
+                        )
+                    item = next((r for r in surfaces["regions"] if r["id"] == ref.get("id")), None)
+                    if item is not None and ref.get("on_top") is not None:
+                        resting = item.get("on_top") or []
+                        index = ref["on_top"]
+                        item = resting[index] if isinstance(index, int) and 0 <= index < len(resting) else None
+                if item is None:
+                    return ToolResponse(
+                        call_id=request.call_id,
+                        tool_id=request.tool_id,
+                        stdout=json.dumps(
+                            {
+                                "primitive": request.tool_id,
+                                "arm": args.get("arm"),
+                                "outcome": "stale_region_ref",
+                                "stages": [],
+                                "simulator_steps_executed": 0,
+                                "episode_steps_used": step,
+                                "stop_reason": "not_started",
+                            },
+                            sort_keys=True,
+                        ),
+                    )
+                x, y, z = (float(v) for v in item["centre_xyz"])
+                args[role] = {"x": x, "y": y, "z": z}
+                summary = {
+                    "region": ref.get("id"),
+                    **({"on_top": ref["on_top"]} if ref.get("on_top") is not None else {}),
+                    "top_xyz": [round(x, 3), round(y, 3), round(z, 3)],
+                }
+                if role == "pick":
+                    height = float(item.get("height_above_support_m", item.get("height_m", 0.02)))
+                    args["object_height_m"] = height
+                    args["object_length_m"] = float(item["length_m"])
+                    summary["size_m"] = [
+                        round(float(item["length_m"]), 3), round(float(item["width_m"]), 3), round(height, 3)
+                    ]
+                    if item["length_m"] >= 1.2 * max(item["width_m"], 1e-6):
+                        args["long_axis_yaw_deg"] = math.degrees(float(item["long_axis_yaw_rad"]))
+                        summary["long_axis_yaw_deg"] = round(args["long_axis_yaw_deg"])
+                    else:
+                        args.pop("long_axis_yaw_deg", None)
+                measured_targets[role] = summary
         pick, place = args.get("pick"), args.get("place")
         park = bool(args.get("park", False))
         if pick is None and place is None and not (park and "arm" in args):
@@ -1124,6 +1218,7 @@ class PrimitiveTools:
             if abs(wrist_yaws[-1] - fallback) > math.radians(8.0):
                 wrist_yaws.append(fallback)
         stages: list[dict[str, Any]] = []
+        reach_log: list[dict[str, Any]] = []
         used = 0
         outcome = "holding" if pick is not None or place is not None else "parked"
         opening: dict[str, Any] = {}
@@ -1162,6 +1257,10 @@ class PrimitiveTools:
                     round(sum(p[1] for p in resets) / len(resets) + 0.07, 3),
                 ]
                 hint["other_arm"] = other
+            if measured_targets:
+                hint["measured_targets"] = measured_targets
+            if reach_log:
+                hint["reach_check"] = reach_log
             return ToolResponse(
                 call_id=request.call_id,
                 tool_id=request.tool_id,
@@ -1186,6 +1285,92 @@ class PrimitiveTools:
             return finish("pick_unreachable")
         if place is not None and planar_reach(place) > _PLACE_REACH_M:
             return finish("place_unreachable")
+
+        def route(yaw: float) -> list[tuple[str, np.ndarray, Sequence[float]]]:
+            """Pad-centre waypoints the motion below will servo through for one wrist yaw."""
+
+            legs: list[tuple[str, np.ndarray, Sequence[float]]] = []
+            if pick is not None:
+                wrist = rotate_quaternion(pick_base, [0.0, 0.0, yaw])
+                top = np.array([pick["x"], pick["y"], pick["z"]], dtype=float)
+                height = float(args.get("object_height_m", 0.02))
+                above_support = max(0.003, min(0.5 * height - 0.004, 0.03))
+                hover = top + [0.0, 0.0, _PICK_HOVER_M]
+                legs += [
+                    ("pick_hover", hover, wrist),
+                    ("pick_grasp", top - [0.0, 0.0, max(height - above_support, 0.004)], wrist),
+                ]
+                if place is not None:
+                    lift = hover.copy()
+                    lift[2] = max(lift[2], place["z"] + _CARRY_CLEARANCE_M)
+                    legs.append(("lift", lift, wrist))
+            if place is not None:
+                surface = np.array([place["x"], place["y"], place["z"]], dtype=float)
+                release = surface + [0.0, 0.0, float(args.get("release_height_m", 0.02))]
+                above = surface + [0.0, 0.0, max(_CARRY_CLEARANCE_M, release[2] - surface[2] + 0.04)]
+                pitched_place = tilted_pick or (
+                    math.hypot(surface[0] - home[0][0], surface[1] - home[0][1]) > _TOP_DOWN_REACH_M
+                )
+                turned = (yaw if pick is not None else 0.0) + math.radians(float(args.get("turn_deg", 0.0)))
+                turned = (turned + math.pi) % (2 * math.pi) - math.pi
+                if pitched_place:
+                    turned = max(-_PITCHED_YAW_LIMIT_RAD, min(_PITCHED_YAW_LIMIT_RAD, turned))
+                wrist = rotate_quaternion(pitched if pitched_place else top_down, [0.0, 0.0, turned])
+                legs += [("place_above", above, wrist), ("place_release", release, wrist)]
+            return legs
+
+        # Predict the whole route before moving: an unreachable leg found by a stall
+        # costs 50-150 steps, the prediction none. A yaw that clears every leg is
+        # tried first; if none does, the call ends here with the blocked leg named.
+        check = getattr(self.episode, "reach_check", None)
+        if callable(check) and (pick is not None or place is not None):
+            clear = None
+            for yaw in wrist_yaws:
+                legs = route(yaw)
+                try:
+                    predicted = check(
+                        arm=arm,
+                        waypoints=[
+                            {
+                                "position": (
+                                    np.asarray(point) - local_to_world(_X5_PAD_CENTRE_LOCAL_M, wrist)
+                                ).tolist(),
+                                "quaternion_xyzw": list(wrist),
+                            }
+                            for _, point, wrist in legs
+                        ],
+                    )
+                except Exception:  # noqa: BLE001 - the check is advisory; motion still stalls safely
+                    reach_log.clear()
+                    break
+                blocked = next(
+                    (
+                        (name, row)
+                        for (name, _, _), row in zip(legs, predicted, strict=True)
+                        if row["position_error_m"] > _REACH_TOLERANCE_M
+                        or row["orientation_error_rad"] > _REACH_TOLERANCE_RAD
+                    ),
+                    None,
+                )
+                reach_log.append(
+                    {
+                        "wrist_yaw_deg": round(math.degrees(yaw)),
+                        "blocked_at": blocked[0] if blocked else None,
+                        **(
+                            {"short_by_m": blocked[1]["position_error_m"]} if blocked else {}
+                        ),
+                    }
+                )
+                if blocked is None:
+                    clear = yaw
+                    break
+            else:
+                pick_side = all(
+                    entry["blocked_at"] in {"pick_hover", "pick_grasp"} for entry in reach_log
+                )
+                return finish("pick_unreachable" if pick_side else "place_unreachable")
+            if clear is not None:
+                wrist_yaws = [clear] + [yaw for yaw in wrist_yaws if yaw != clear]
         # The other arm may still be raised where this one has to work (for example
         # after a handover). There is no collision avoidance, so send it home first.
         pad = np.asarray(arms[other].end_effector_position_m) + local_to_world(

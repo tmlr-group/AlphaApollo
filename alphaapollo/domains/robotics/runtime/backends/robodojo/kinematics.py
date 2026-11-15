@@ -91,6 +91,42 @@ class ArmFK:
             raise ValueError("Robot joint lies outside the bounded valid interval")
         return np.clip(joints + delta, low, high).astype(np.float32)
 
+    def plan(self, joints, limits, root, goals, *, tol_m=0.008, tol_rad=0.06, patience=12, max_iter=400):
+        """Predict where repeated bounded steps toward each goal end, without moving.
+
+        Iterates the same per-step projection the servo uses, so a goal the servo
+        would stall on (joint limit, singular wrist) also stalls here. Each goal
+        starts from the joints the previous one ended at. Contact is not modelled.
+        """
+
+        joints = np.asarray(joints, dtype=float)
+        results = []
+        for goal in goals:
+            best, last_progress = np.inf, 0
+            for iteration in range(max_iter):
+                current = root @ self.matrix(joints)
+                position_error = float(np.linalg.norm(goal[:3, 3] - current[:3, 3]))
+                orientation_error = float(
+                    Rotation.from_matrix(goal[:3, :3] @ current[:3, :3].T).magnitude()
+                )
+                if position_error <= tol_m and orientation_error <= tol_rad:
+                    break
+                normalized = position_error / tol_m + orientation_error / tol_rad
+                if np.isinf(best) or normalized < best - max(0.25, 0.02 * best):
+                    best, last_progress = normalized, iteration
+                elif iteration - last_progress >= patience:
+                    break
+                joints = self.target(joints, limits, root, goal).astype(float)
+            results.append(
+                {
+                    "reached": position_error <= tol_m and orientation_error <= tol_rad,
+                    "position_error_m": round(position_error, 4),
+                    "orientation_error_rad": round(orientation_error, 3),
+                    "iterations": iteration,
+                }
+            )
+        return results
+
 
 class DualKinematics:
     def __init__(self, env):
@@ -104,6 +140,26 @@ class DualKinematics:
             arm: ArmFK(r.urdf_path, r.arm_joints_name, r.base_link, r.ee_link_name)
             for arm, r in self.robots.items()
         }
+
+    def plan(self, arm, waypoints):
+        """Read-only reach prediction for one arm through link-tip waypoints."""
+
+        if arm not in self.robots:
+            raise ValueError("reach check requires the left or right arm")
+        robot = self.robots[arm]
+        goals = []
+        for waypoint in waypoints:
+            p = np.asarray(waypoint["position"], float)
+            q = np.asarray(waypoint["quaternion_wxyz"], float)
+            if p.shape != (3,) or q.shape != (4,) or not np.isfinite(np.r_[p, q]).all():
+                raise ValueError("reach check requires finite positions and quaternions")
+            goals.append(_transform(p, q / np.linalg.norm(q)))
+        measured_root = self.manager.get_link_pose(robot, robot.base_link, is_relative=True)[0]
+        root = _transform(measured_root[:3], measured_root[3:])
+        joints = self.manager.get_joint(robot)[0]
+        key = self.manager.robot_key[self.manager.robot_list.index(robot)]
+        limits = key.data.soft_joint_pos_limits[0, robot.arm_joint_indices].cpu().numpy()
+        return {"physical_steps": 0, "waypoints": self.fk[arm].plan(joints, limits, root, goals)}
 
     def target(self, targets):
         if set(targets) != {"left", "right"}:
