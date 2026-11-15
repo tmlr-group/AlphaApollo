@@ -438,3 +438,142 @@ def test_managed_depth_reaches_same_native_observation(setup, monkeypatch):
     managed.worker["enable_depth"] = False
     with pytest.raises(RuntimeError, match="disabled"):
         managed.back_project(camera="fixed_camera", pixel_x=1, pixel_y=0)
+
+
+class _ReplacementLayoutRPC(NativeRPC):
+    def __init__(self):
+        super().__init__()
+        self.rollout = 3
+        self.offset = 0
+
+    def request(self, op, **kwargs):
+        if op == "next_episode":
+            self.calls.append((op, kwargs))
+            return {"ready": True}
+        if op == "reset":
+            self.calls.append((op, kwargs))
+            return dict(
+                episode_id="native",
+                step_id=0,
+                instruction="build the tower",
+                metadata=dict(
+                    eval_seed=7,
+                    layout_id=kwargs["seed"] + self.offset,
+                    layout_selection="native_harness",
+                    rollout_index=self.rollout,
+                    evaluation_case={"case_id": "fixed-case", "panel_sha256": "a" * 64},
+                ),
+            )
+        reply = super().request(op, **kwargs)
+        if op == "metadata":
+            reply["max_episode_steps"] = 1050
+        return reply
+
+
+def _panel_task(rollout):
+    from dataclasses import replace
+
+    from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import PROTOCOL
+
+    return replace(
+        task(),
+        backend_metadata={
+            "native_task": "build_tower",
+            "protocol": PROTOCOL,
+            "max_episode_steps": 1050,
+            "case": {"case_id": "fixed-case", "rollout_index": rollout},
+            "panel_sha256": "a" * 64,
+        },
+    )
+
+
+@pytest.mark.parametrize(("strict", "offset"), [(False, 0), (False, 1), (True, 0), (True, 1)])
+def test_exact_layout_gate_refuses_only_requested_replacements_before_observation(
+    tmp_path, strict, offset
+):
+    rpc = _ReplacementLayoutRPC()
+    rpc.offset = offset
+    backend = RoboDojoBackend(
+        client=rpc,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        require_exact_layout=strict,
+    )
+    try:
+        if strict and offset:
+            with pytest.raises(ValueError, match="replacement layout"):
+                backend.reset(_panel_task(3), EpisodeResetContext("fixed", 3, 7))
+            assert rpc.closed and not rpc.actions
+            assert not any(op == "teacher_observation" for op, _ in rpc.calls)
+            with pytest.raises(RuntimeError, match="No valid RoboDojo observation"):
+                backend.observe()
+        else:
+            result = backend.reset(_panel_task(3), EpisodeResetContext("fixed", 3, 7))
+            assert result.info["native_reset"]["metadata"]["layout_id"] == 3 + offset
+            assert not rpc.actions
+    finally:
+        backend.close()
+
+
+def test_exact_layout_gate_survives_task_stream_advance(tmp_path):
+    rpc = _ReplacementLayoutRPC()
+    backend = RoboDojoBackend(
+        client=rpc,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        require_exact_layout=True,
+    )
+    try:
+        backend.reset(_panel_task(3), EpisodeResetContext("first", 3, 7))
+        backend.finish(reason="decision_budget")
+        backend.next_episode(case_file="next-case.json", output="next-output")
+        rpc.rollout = 4
+        rpc.offset = 1
+        with pytest.raises(ValueError, match="replacement layout"):
+            backend.reset(_panel_task(4), EpisodeResetContext("second", 4, 7))
+        assert rpc.closed and not rpc.actions
+    finally:
+        backend.close()
+
+
+@pytest.mark.parametrize("value", [None, 1, "true"])
+def test_exact_layout_option_rejects_non_boolean_before_client_use(tmp_path, value):
+    rpc = NativeRPC()
+    with pytest.raises(TypeError, match="require_exact_layout must be a boolean"):
+        RoboDojoBackend(
+            client=rpc,
+            artifact_store=ArtifactStore(tmp_path / "artifacts"),
+            require_exact_layout=value,
+        )
+    assert rpc.calls == []
+
+
+def test_external_backend_option_is_consumed_before_rpc_connection(tmp_path, monkeypatch):
+    from alphaapollo.domains.robotics.runtime.backends import robodojo
+    from alphaapollo.workflows.setup.robotics.backends import _robodojo_robot_backend
+
+    rpc = _ReplacementLayoutRPC()
+    rpc.offset = 1
+    connected = []
+
+    def connect(**kwargs):
+        connected.append(kwargs)
+        return rpc
+
+    monkeypatch.setattr(robodojo, "connect_robodojo", connect)
+    backend = _robodojo_robot_backend(
+        {
+            "type": "robodojo",
+            "options": {
+                "host": "127.0.0.1",
+                "port": 12345,
+                "require_exact_layout": True,
+            },
+        },
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+    )
+    try:
+        assert connected == [{"host": "127.0.0.1", "port": 12345, "timeout_s": 300.0}]
+        with pytest.raises(ValueError, match="replacement layout"):
+            backend.reset(_panel_task(3), EpisodeResetContext("external-fixed", 3, 7))
+        assert not rpc.actions
+    finally:
+        backend.close()

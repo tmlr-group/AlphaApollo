@@ -407,3 +407,19 @@ if p["world_xyz"][2] > 0.80:
     move_to(arm="right", target_ref=p["target_ref"], x=0, y=0, z=0.10,
             hold_gripper_closed=False, other_grippers_closed={"left": False})
 ```
+
+
+### Fixed-layout comparisons
+
+For a comparison whose manifest requires each requested layout exactly, set
+`environment.options.backend.options.require_exact_layout: true` before starting
+the batch. The default remains false, preserving the native harness stream's
+ability to skip a scene build failure into a reserve layout.
+
+When enabled, a different selected layout fails reset before the first policy or
+Agent action. The setting also survives advancement of a task worker to its next
+episode and applies to an external native RPC worker. It does not disable native
+scene construction or rewrite its artifacts. Retain the failed requested case
+and any native replacement/reset evidence; do not count the substitute as the
+requested scene, drop the case, or selectively retry it. A failed task stream
+can leave later declared cases unattempted, which must also remain in the ledger.
