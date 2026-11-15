@@ -561,6 +561,9 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
             output,
             {
                 "attempts",
+                "edge_check",
+                "target_to_edge_midpoint_m",
+                "measured_span_m",
                 "arm",
                 "stop_reason",
                 "simulator_steps_executed",

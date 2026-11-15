@@ -171,8 +171,10 @@ On the latest full view, call `inspect_image` with `operation="segment"` or
 `"detect_objects"` and a text `query`. Check the instance in the camera and use
 its `target_ref` for `grasp_plan` when the mask contains valid metric depth.
 
-Pass one returned `candidate_id` and the other arm's intended grip to
-`execute_grasp`. One model call opens the selected gripper, approaches,
+To use the first candidate immediately, call `execute_grasp` with the same
+planning arguments under `target` and supply `other_gripper_closed` alongside it.
+To choose an angle yourself, run `grasp_plan` and pass its selected `candidate_id`
+instead. Either form checks the observation before any motion. One model call opens the selected gripper, approaches,
 descends, closes and test-lifts by 5 cm. Both attempts share the step and
 time budget. Each stage reports its stop reason and acknowledged native
 steps. A terminal episode, partial arrival or uncertain execution stops the

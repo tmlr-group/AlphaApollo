@@ -69,7 +69,8 @@ EXECUTE_GRASP = ToolSpec(
     tool_id="execute_grasp",
     source=_SOURCE,
     description=(
-        "Execute a current grasp_plan candidate: open, approach, descend, close, and lift 5 cm. "
+        "Open, approach, descend, close and test-lift 5 cm. Pass either a current candidate_id "
+        "or target with the same arguments as grasp_plan to measure and use the first candidate. "
         "Returns each stage and measured jaw/depth evidence. A stationary measured rigid target "
         "with measured pad separation at most 3 mm can trigger one alternate approach. "
         "Inspect retention after lift. "
@@ -78,6 +79,7 @@ EXECUTE_GRASP = ToolSpec(
     parameters=object_schema(
         {
             "candidate_id": {"type": "string"},
+            "target": GRASP_PLAN.parameters,
             "other_gripper_closed": {
                 "type": "boolean",
                 "description": "Explicit command for the non-selected arm.",
@@ -88,7 +90,7 @@ EXECUTE_GRASP = ToolSpec(
             },
             "max_steps": {"type": "integer", "minimum": 1, "maximum": 400},
         },
-        required=("candidate_id", "other_gripper_closed"),
+        required=("other_gripper_closed",),
     ),
 )
 GRASP_SPECS = (GRASP_PLAN, EXECUTE_GRASP)
@@ -228,20 +230,27 @@ class GraspTools:
 
     def _execute(self, request, context):
         args = request.arguments
+        deadline = time.monotonic() + context.timeout_s if context.timeout_s is not None else None
+        if ("candidate_id" in args) == ("target" in args):
+            raise ToolArgumentError("provide exactly one of candidate_id or target")
+        if "target" in args:
+            planned = self._plan(args["target"])
+            if not planned["candidates"]:
+                return {**planned, "attempts": 0, "stages": [], "simulator_steps_executed": 0}
+            candidate_id = planned["candidates"][0]["candidate_id"]
+        else:
+            candidate_id = args["candidate_id"]
         plan = self.plan
         if plan is None or plan.step != self.episode.status().episode_steps_used:
             raise ToolArgumentError("plan missing or stale; measure and plan again")
         if self.episode.observe().observation_timestamp != plan.timestamp:
             raise ToolArgumentError("plan belongs to a different observation")
-        candidate = next(
-            (c for c in plan.candidates if c["candidate_id"] == args["candidate_id"]), None
-        )
+        candidate = next((c for c in plan.candidates if c["candidate_id"] == candidate_id), None)
         if candidate is None:
             raise ToolArgumentError("unknown candidate_id")
         self.plan = None  # Consume before any motion, including a partially executed attempt.
         alternatives = [candidate, *[c for c in plan.candidates if c is not candidate]]
         cap = context.effective_max_steps(args.get("max_steps", 180))
-        deadline = time.monotonic() + context.timeout_s if context.timeout_s is not None else None
         stages = []
         outcome = "retention_unverified"
         used = 0
