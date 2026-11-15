@@ -8,6 +8,7 @@ from pathlib import Path
 
 from alphaapollo.tool_execution.tools import ToolCatalog
 from alphaapollo.tool_execution.tools._bounded_write_worker import (
+    MAX_REQUEST_BYTES,
     MAX_WRITE_BYTES,
     MAX_WRITTEN_BYTES,
     MAX_WRITTEN_FILES,
@@ -126,6 +127,11 @@ class PodmanBoundedWorkspaceExecutor(PodmanReadOnlyWorkspaceExecutor):
         sizes[path] = len(content.encode("utf-8"))
         if len(sizes) > MAX_WRITTEN_FILES or sum(sizes.values()) > MAX_WRITTEN_BYTES:
             return self._error(request, "workspace_quota", "Workspace file or byte quota exceeded.")
+        if (
+            len(self._worker_payload(request.tool_id, request.arguments).encode("utf-8"))
+            > MAX_REQUEST_BYTES
+        ):
+            return self._error(request, "protocol_limit", "Encoded request exceeds its bound.")
         return None
 
     def _worker_payload(self, tool, arguments):

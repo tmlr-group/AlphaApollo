@@ -18,8 +18,9 @@ from copy import deepcopy
 
 from alphaapollo.domains.robotics.environment.environment import RobotEnvironment
 from alphaapollo.tool_execution.environments.base import EnvironmentState
+from alphaapollo.tool_execution.tools._bounded_write_worker import MAX_REQUEST_BYTES
 
-_MAX_REQUEST_BYTES = 32768
+_MAX_REQUEST_BYTES = MAX_REQUEST_BYTES
 _MAX_RESPONSE_BYTES = 65536
 
 

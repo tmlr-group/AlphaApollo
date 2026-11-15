@@ -44,7 +44,10 @@ paths, hidden names, symlinks, hard links, or special files. Each write carries
 at most 16 KiB of UTF-8 text. Writable state is limited to 32 files and 256 KiB
 for the entire episode. Replacing a file requires its current `expected_sha256`;
 omit that field only when creating a new file. A successful write returns the
-virtual path, byte count and SHA-256.
+virtual path, byte count and SHA-256. The shared JSON request limit is 112 KiB,
+including escaping and inventory; a maximum-size valid text write fits below
+Linux's 128-KiB single-argument limit. Encoded overflow is refused before
+worker dispatch and leaves the workspace available.
 
 The fixed worker verifies the complete expected writable inventory and public
 kit checksums before each operation. Writes use an opened directory capability,

@@ -226,3 +226,69 @@ def test_host_and_worker_quotas_refuse_before_any_write(tmp_path):
         os.close(fd)
     assert not (tmp_path / "notes").exists()
     w.close()
+
+
+@real
+@pytest.mark.parametrize("content", ["\n" * 16384, "\x00" * 16384])
+def test_real_maximum_escaped_utf8_write_and_cas_remain_available(tmp_path, content):
+    from alphaapollo.tool_execution.tools._bounded_write_worker import MAX_REQUEST_BYTES
+
+    w = workspace(tmp_path)
+    w.claim_environment("owner")
+    try:
+        w.prepare(CONTEXT)
+        cid = w.execution_evidence["container_id"]
+        args = {"path": "notes/escaped.txt", "content": content}
+        encoded = w._worker_payload("write", args).encode("utf-8")
+        assert 32768 < len(encoded) <= MAX_REQUEST_BYTES < 131072
+        assert w.preflight(request(args=args), CONTEXT) is None
+        result = w.execute(request(args=args), CONTEXT)
+        assert result.exit_code == 0, result.stderr
+        receipt = json.loads(result.stdout)
+        assert receipt["bytes"] == 16384
+        assert receipt["sha256"] == hashlib.sha256(content.encode()).hexdigest()
+        readback = w.execute(
+            request("read", {"path": "notes/escaped.txt"}, "escaped-read"), CONTEXT
+        )
+        assert readback.exit_code == 0 and readback.stdout.startswith(content[:10])
+        changed = w.execute(
+            request(
+                args={
+                    "path": "notes/escaped.txt",
+                    "content": "still available",
+                    "expected_sha256": receipt["sha256"],
+                },
+                call_id="escaped-cas",
+            ),
+            CONTEXT,
+        )
+        assert changed.exit_code == 0, changed.stderr
+        assert w.execution_evidence["container_id"] == cid
+    finally:
+        w.close()
+    assert w.execution_evidence["container_removed"]
+
+
+def test_encoded_protocol_refusal_is_preflight_and_keeps_workspace_open(tmp_path, monkeypatch):
+    import alphaapollo.tool_execution.tools.bounded_workspace as module
+
+    w = workspace(tmp_path)
+    w.claim_environment("owner")
+    monkeypatch.setattr(module, "MAX_REQUEST_BYTES", 1)
+    assert w.preflight(request(), CONTEXT).code == "protocol_limit"
+    assert not w._failed and not w._closed and w._seen == set()
+    w.close()
+
+
+def test_maximum_inventory_and_control_escaped_content_fit_single_argv(tmp_path):
+    from alphaapollo.tool_execution.tools._bounded_write_worker import MAX_REQUEST_BYTES
+
+    w = workspace(tmp_path)
+    w.claim_environment("owner")
+    w._written = {"scripts/" + "n" * 78 + f"{i:02d}": "a" * 64 for i in range(32)}
+    path = next(iter(w._written))
+    payload = w._worker_payload(
+        "write", {"path": path, "content": "\x00" * 16384, "expected_sha256": "a" * 64}
+    )
+    assert 98304 < len(payload.encode("utf-8")) <= MAX_REQUEST_BYTES < 131072
+    w.close()

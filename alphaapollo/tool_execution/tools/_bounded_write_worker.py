@@ -10,6 +10,9 @@ import sys
 import uuid
 
 MAX_WRITE_BYTES = 16384
+# 16 KiB may expand sixfold as JSON control escapes. Include all 32
+# path/hash entries and the envelope, staying below Linux's 128-KiB argv cap.
+MAX_REQUEST_BYTES = 114688
 MAX_WRITTEN_FILES = 32
 MAX_WRITTEN_BYTES = 262144
 _BASENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\Z")
@@ -122,7 +125,7 @@ def main():
     if not {"ro", "noexec", "nodev", "nosuid"}.issubset(mounts.get("/workspace/robokit", ())):
         raise ValueError("public robokit must remain read-only")
     facts["robokit_readonly_noexec_nodev_nosuid"] = True
-    if len(sys.argv) != 2 or len(sys.argv[1].encode("utf-8")) > 32768:
+    if len(sys.argv) != 2 or len(sys.argv[1].encode("utf-8")) > MAX_REQUEST_BYTES:
         raise ValueError("invalid fixed write protocol")
     request = json.loads(sys.argv[1])
     if not isinstance(request, dict) or set(request) != {"tool", "arguments", "written"}:
