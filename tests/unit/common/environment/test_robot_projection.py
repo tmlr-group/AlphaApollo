@@ -346,7 +346,7 @@ def test_direct_command_completion_survives_projection(tool_id):
     assert agent_tool_response_payload(response)["result"] == result
 
 
-def test_agent_tool_failures_follow_rpent_debug_contract() -> None:
+def test_agent_tool_failures_keep_exception_details_private() -> None:
     from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
 
     canary = "PRIVATE-TOOL-ERROR-CANARY"
@@ -372,13 +372,13 @@ def test_agent_tool_failures_follow_rpent_debug_contract() -> None:
         ToolError(stage="catalog", code="unknown_tool", message=canary, call_id="c2")
     )
 
-    assert canary in json.dumps({"failed": failed, "rejected": rejected}, sort_keys=True)
-    assert failed["error"] == canary
-    assert failed["traceback"] == f"trace: {canary}"
+    assert canary not in json.dumps({"failed": failed, "rejected": rejected}, sort_keys=True)
+    assert failed["error"] == "robotics tool failed"
+    assert "traceback" not in failed
     assert failed["isError"] is True
     assert unstructured["error"] == "robotics tool failed"
     assert raw_stream_canary not in json.dumps(unstructured, sort_keys=True)
-    assert rejected["error"] == canary
+    assert rejected["error"] == "unknown robotics tool: choose an available tool"
     assert rejected["isError"] is True
 
 
@@ -423,8 +423,8 @@ def test_agent_tool_payloads_preserve_the_retained_feedback_size_bound() -> None
     )
     failure = agent_tool_response_payload(oversized_failure)
     assert failure["isError"] is True
-    assert len(failure["traceback"].encode("utf-8")) <= MAX_OBSERVATION_STREAM_BYTES + 256
-    assert "truncated" in failure["traceback"]
+    assert "traceback" not in failure
+    assert failure["error"] == "robotics tool failed"
 
     oversized_arguments = {"query": "x" * 50_000}
     rejected = agent_tool_response_payload(
@@ -1110,7 +1110,10 @@ def test_geometry_allowance_does_not_unbound_other_results_or_failures(
         )
     )
     assert isinstance(payload[field], str)
-    assert "truncated" in payload[field]
+    if exit_code:
+        assert payload[field] == "robotics tool failed"
+    else:
+        assert "truncated" in payload[field]
     assert len(payload[field].encode("utf-8")) < 1500
 
 
@@ -1172,3 +1175,30 @@ def test_action_preview_preserves_pixel_coordinates_and_inspection_keeps_origina
     with Image.open(io.BytesIO(encoded)) as result:
         assert result.size == (width, height)
     assert project(False) == ("data:image/png;base64", original)
+
+
+@pytest.mark.parametrize("private_message", ["PRIVATE-RUNTIME-A", "PRIVATE-RUNTIME-B"])
+def test_runtime_failure_projection_excludes_all_private_error_fields(private_message):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+
+    response = ToolResponse(
+        call_id="same-call",
+        tool_id="vla_act",
+        exit_code=1,
+        stdout=json.dumps(
+            {
+                "error": private_message,
+                "traceback": private_message,
+                "state_capture_error": private_message,
+                "got": {"private": private_message},
+                "actions_executed": 2,
+                "simulator_steps_executed": 6,
+            }
+        ),
+    )
+    projected = agent_tool_response_payload(response)
+    assert private_message not in json.dumps(projected)
+    assert projected["error"] == "robotics tool failed"
+    assert projected["actions_executed"] == 2
+    assert projected["simulator_steps_executed"] == 6
+    assert private_message in response.stdout

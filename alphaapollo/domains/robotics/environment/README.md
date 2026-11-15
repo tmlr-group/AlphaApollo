@@ -48,6 +48,27 @@ arm pairs have no row. Net translation does not measure path length, object
 motion or grasp success. A lost backend response retains the existing
 `progress_uncertain` error without an inferred endpoint.
 
+## Private evaluation outcomes
+
+Model-facing feedback signals episode termination and whether another action is
+required. Its legacy `environment_success` key is always `null`, including after
+native termination, budget exhaustion and an accepted `finish` claim. It does not provide a task-verdict
+query or native score. Identical public observations and step counts produce
+identical feedback when only the private task verdict changes.
+
+The authoritative three-valued success, reward and termination reason remain in
+`EnvironmentTransition`, evaluator evidence and operator-owned records. Masking
+model feedback does not alter native success criteria, step accounting, or
+success-rate grading. Agent workspaces and memory inputs must use the public
+projection, not private transition/record payloads.
+
+Raw tool errors, exception text, tracebacks and state-capture errors also stay
+private. Model feedback retains fixed failure/rejection messages, validated
+execution counters and `progress_uncertain`. Schema rejections echo only the
+submitted public arguments. Full tool responses remain in transition metadata
+and trajectory captures; internal failures additionally retain `internal_error`
+in private transition metadata and the failed event.
+
 ## Observation tool grants
 
 Opt in through an evaluation Agent runtime's existing grants:
