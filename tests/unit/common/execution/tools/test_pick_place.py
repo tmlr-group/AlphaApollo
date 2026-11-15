@@ -230,7 +230,8 @@ def test_route_check_tries_the_next_wrist_yaw_before_refusing(robot):
     assert result["outcome"] == "placed"
     first, second = result["reach_check"]
     assert first == {"wrist_yaw_deg": 60, "blocked_at": "pick_grasp", "short_by_m": 0.05}
-    assert second == {"wrist_yaw_deg": 30, "blocked_at": None}
+    # A short object is next taken across its width, still fully aligned.
+    assert second == {"wrist_yaw_deg": -30, "blocked_at": None}
 
 
 def test_unreachable_place_keeps_the_object_held(robot):
@@ -332,6 +333,36 @@ def test_turn_rotates_the_held_object_with_the_wrist(robot):
 
     assert result["outcome"] == "placed"
     assert result["gripper_opening"]["object_turned_deg"] == 90
+
+
+@pytest.mark.parametrize(
+    ("axis", "turn", "turned", "limited"),
+    [
+        # Grasped along its axis (65 deg) the tilted place wrist (|yaw| <= 40) would
+        # turn it -25; grasped across (-25) it keeps its orientation.
+        (65, 0, 0, False),
+        # A quarter turn fits when grasped across the width.
+        (0, 90, 90, False),
+        # A half turn cannot fit either way and is reported.
+        (0, 180, 130, True),
+    ],
+)
+def test_far_place_picks_the_grasp_that_lets_the_turn_fit(robot, axis, turn, turned, limited):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+
+    _, result = invoke(
+        tools,
+        arm="left",
+        pick=point(-0.20, -0.15, 0.785),
+        place=point(0.0, -0.10, 0.77),
+        long_axis_yaw_deg=axis,
+        object_length_m=0.045,
+        turn_deg=turn,
+    )
+
+    assert result["gripper_opening"]["object_turned_deg"] == turned
+    assert ("turn_limited" in result) is limited
 
 
 def test_park_returns_the_arm_to_its_reset_pose(robot):

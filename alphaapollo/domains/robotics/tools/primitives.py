@@ -457,8 +457,12 @@ PICK_PLACE_SPEC = ToolSpec(
                 "description": (
                     "Turn the held object about the vertical by this many degrees "
                     "(counter-clockwise seen from above) between pick and place. Default 0: "
-                    "the object keeps its orientation. A far place uses a tilted wrist that "
-                    "can turn only about 40 degrees; the result reports object_turned_deg."
+                    "the object keeps its orientation. A place beyond about 30 cm of the arm's "
+                    "reset pose uses a tilted wrist that stays within 40 degrees of straight "
+                    "ahead, so there the object can turn even with 0; a small object is then "
+                    "grasped the other way round when that lets the turn fit. The result "
+                    "reports object_turned_deg, and turn_limited when it differs from the "
+                    "request."
                 ),
             },
             "release_height_m": {
@@ -1236,29 +1240,51 @@ class PrimitiveTools:
         tilted_pick = pick is not None and planar_reach(pick) > _PICK_REACH_M
         # Beyond the vertical wrist's reach the fingers come in tilted forward.
         pick_base = pitched if tilted_pick else top_down
-        pick_wrist = pick_base
-        closing = 0.0
-        if "long_axis_yaw_deg" in args:
-            # The jaws close along world X at zero wrist yaw.
-            closing = math.radians(float(args["long_axis_yaw_deg"]))
-            if float(args.get("object_length_m", math.inf)) > _LENGTHWISE_GRASP_M:
-                closing += math.pi / 2  # too long to span: close across the width
-            closing = (closing + math.pi / 2) % math.pi - math.pi / 2
+        turn = math.radians(float(args.get("turn_deg", 0.0)))
+        # A far place uses the tilted wrist, whose yaw is limited about straight ahead,
+        # so the object turns by (limited place yaw - grasp yaw) whatever was asked.
+        pitched_place = place is not None and (
+            tilted_pick or planar_reach(place) > _TOP_DOWN_REACH_M
+        )
+
+        def turn_error(yaw: float) -> float:
+            target = (yaw + turn + math.pi) % (2 * math.pi) - math.pi
+            if not pitched_place:
+                return 0.0
+            return abs(target - max(-_PITCHED_YAW_LIMIT_RAD, min(_PITCHED_YAW_LIMIT_RAD, target)))
+
+        def limit_pick_yaw(yaw: float) -> float:
+            yaw = (yaw + math.pi / 2) % math.pi - math.pi / 2
             if tilted_pick:
                 # Yawing a tilted wrist swings the whole forearm sideways.
-                closing = max(-_PITCHED_YAW_LIMIT_RAD, min(_PITCHED_YAW_LIMIT_RAD, closing))
-            pick_wrist = rotate_quaternion(pick_base, [0.0, 0.0, closing])
+                yaw = max(-_PITCHED_YAW_LIMIT_RAD, min(_PITCHED_YAW_LIMIT_RAD, yaw))
+            return yaw
+
+        closing = 0.0
+        grasps = [0.0]
+        if "long_axis_yaw_deg" in args:
+            # The jaws close along world X at zero wrist yaw.
+            axis = math.radians(float(args["long_axis_yaw_deg"]))
+            if float(args.get("object_length_m", math.inf)) > _LENGTHWISE_GRASP_M:
+                grasps = [limit_pick_yaw(axis + math.pi / 2)]  # too long to span: across
+            else:
+                # Short enough to span either way: a grasp across the width is the
+                # alternative when it lets the place wrist apply the requested turn.
+                grasps = [limit_pick_yaw(axis), limit_pick_yaw(axis + math.pi / 2)]
+                grasps.sort(key=turn_error)
+            closing = grasps[0]
         # A wrist yaw can run into a joint limit that depends on where the arm is.
         # A partly aligned grasp is better than none, so smaller yaws are tried next.
-        wrist_yaws = [closing]
+        wrist_yaws = list(grasps)
         for fallback in (0.5 * closing, 0.0):
-            if abs(wrist_yaws[-1] - fallback) > math.radians(8.0):
+            if all(abs(yaw - fallback) > math.radians(8.0) for yaw in wrist_yaws):
                 wrist_yaws.append(fallback)
         stages: list[dict[str, Any]] = []
         reach_log: list[dict[str, Any]] = []
         used = 0
         outcome = "holding" if pick is not None or place is not None else "parked"
         opening: dict[str, Any] = {}
+        notes: dict[str, str] = {}
 
         def run(name: str, result: dict[str, Any]) -> dict[str, Any]:
             nonlocal used
@@ -1316,6 +1342,7 @@ class PrimitiveTools:
                         ),
                     }
                 self._failed_picks.append((spot, final))
+            hint.update(notes)
             if measured_targets:
                 hint["measured_targets"] = measured_targets
             if reach_log:
@@ -1551,7 +1578,15 @@ class PrimitiveTools:
                 pitched if pitched_place else top_down, [0.0, 0.0, target_yaw]
             )
             if pick is not None:
-                opening["object_turned_deg"] = round(math.degrees(target_yaw - held_yaw), 0)
+                turned_deg = round(math.degrees(target_yaw - held_yaw), 0)
+                opening["object_turned_deg"] = turned_deg
+                requested = float(args.get("turn_deg", 0.0))
+                if abs((turned_deg - requested + 180.0) % 360.0 - 180.0) > 5.0:
+                    notes["turn_limited"] = (
+                        f"asked {requested:.0f} deg, turned {turned_deg:.0f} deg: at this place "
+                        "the tilted wrist stays within 40 deg of straight ahead. The arm whose "
+                        "reset pose is nearer the place point can turn it freely."
+                    )
             result = servo("carry", above, wrist, 1.0)
             if halted(result):
                 return finish("interrupted")
