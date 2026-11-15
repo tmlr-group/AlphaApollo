@@ -25,9 +25,18 @@ class PolicySession:
 class OpenPIBatchPolicy(PredictPolicy):
     """One loaded JAX OpenPI policy serving several independent sessions."""
 
-    def __init__(self, policy, *, max_batch: int, checkpoint_sha256: str | None = None):
+    def __init__(
+        self,
+        policy,
+        *,
+        max_batch: int,
+        checkpoint_sha256: str | None = None,
+        fixed_max_batch: bool = False,
+    ):
         if type(max_batch) is not int or max_batch < 1:
             raise ValueError("max_batch must be a positive integer")
+        if type(fixed_max_batch) is not bool:
+            raise ValueError("fixed_max_batch must be a boolean")
         if getattr(policy, "_is_pytorch_model", False):
             raise ValueError("Batch sampler requires a JAX OpenPI policy")
         if "noise" in policy._sample_kwargs:
@@ -38,7 +47,8 @@ class OpenPIBatchPolicy(PredictPolicy):
         # The harness loader consumed one warmup inference. Every session starts
         # from that RNG state, matching a newly loaded serial harness server.
         self.initial_rng = policy._rng
-        self.buckets = [1]
+        self.sampler_bucket_policy = "fixed_max_batch" if fixed_max_batch else "power_of_two"
+        self.buckets = [max_batch] if fixed_max_batch else [1]
         while self.buckets[-1] < max_batch:
             self.buckets.append(min(self.buckets[-1] * 2, max_batch))
 
@@ -94,6 +104,7 @@ class OpenPIBatchPolicy(PredictPolicy):
                     "checkpoint_sha256": self.checkpoint_sha256,
                     "inference_index": session.index,
                     "session_id": session.id,
+                    "sampler_bucket_policy": self.sampler_bucket_policy,
                 }
             result["batch_timing"] = {
                 "batch_size": count,

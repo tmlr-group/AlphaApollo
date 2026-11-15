@@ -40,11 +40,14 @@ def test_rng_and_per_sample_transforms_match_serial_across_batch_shapes(openpi_p
     )
 
 
-def test_one_model_call_per_padded_batch_and_no_session_commit_on_failure(openpi_policy):
+@pytest.mark.parametrize("fixed_max_batch", [False, True])
+def test_one_model_call_per_padded_batch_and_no_session_commit_on_failure(
+    openpi_policy, fixed_max_batch
+):
     policy = openpi_policy
     calls = []
     policy._sample_actions = lambda rng, obs, *, noise: calls.append(noise.shape) or noise
-    engine = OpenPIBatchPolicy(policy, max_batch=4)
+    engine = OpenPIBatchPolicy(policy, max_batch=4, fixed_max_batch=fixed_max_batch)
     sessions = [engine.new_session() for _ in range(3)]
     request = [(session, {"state": [0, 0]}) for session in sessions]
     assert len(engine.predict_batch(request)) == 3
@@ -62,3 +65,70 @@ def test_one_model_call_per_padded_batch_and_no_session_commit_on_failure(openpi
 def test_pytorch_is_rejected_before_jax_access():
     with pytest.raises(ValueError, match="JAX"):
         OpenPIBatchPolicy(SimpleNamespace(_is_pytorch_model=True), max_batch=2)
+
+
+@pytest.mark.parametrize(
+    "max_batch, expected", [(1, [1]), (2, [1, 2]), (3, [1, 2, 3]), (5, [1, 2, 4, 5])]
+)
+def test_omitted_and_false_preserve_default_sampler_buckets(max_batch, expected):
+    policy = SimpleNamespace(_sample_kwargs={}, _rng=None)
+    implicit = OpenPIBatchPolicy(policy, max_batch=max_batch)
+    explicit = OpenPIBatchPolicy(policy, max_batch=max_batch, fixed_max_batch=False)
+    fixed = OpenPIBatchPolicy(policy, max_batch=max_batch, fixed_max_batch=True)
+    assert implicit.buckets == explicit.buckets == expected
+    assert implicit.sampler_bucket_policy == explicit.sampler_bucket_policy == "power_of_two"
+    assert fixed.buckets == [max_batch]
+    assert fixed.sampler_bucket_policy == "fixed_max_batch"
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "false", [], {}])
+def test_fixed_max_batch_rejects_non_booleans_before_policy_access(value):
+    with pytest.raises(ValueError, match="fixed_max_batch must be a boolean"):
+        OpenPIBatchPolicy(object(), max_batch=2, fixed_max_batch=value)
+
+
+@pytest.mark.parametrize("max_batch", [2, 3, 5])
+def test_fixed_sampler_same_index_is_bitwise_identical_across_dispatch_shapes(
+    openpi_policy, max_batch
+):
+    """Real CPU JAX constructed sampler, including singleton and true batch2."""
+    assert {device.platform for device in openpi_policy.jax.devices()} == {"cpu"}
+    sampled_shapes = []
+    sample = openpi_policy._sample_actions
+
+    def record_shape(*args, noise, **kwargs):
+        sampled_shapes.append(noise.shape[0])
+        return sample(*args, noise=noise, **kwargs)
+
+    openpi_policy._sample_actions = record_shape
+    engine = OpenPIBatchPolicy(
+        openpi_policy, max_batch=max_batch, checkpoint_sha256="a" * 64, fixed_max_batch=True
+    )
+    sessions = [engine.new_session() for _ in range(5)]
+    observation = {"state": [0.25, -0.5]}
+    by_index = {0: [], 1: []}
+    dispatch_sizes = []
+    for index, order in enumerate(([0, 1, 2, 3, 4], [4, 2, 0, 3, 1])):
+        groups = [[order[0]]] + [
+            order[start : start + max_batch] for start in range(1, len(order), max_batch)
+        ]
+        for group in groups:
+            replies = engine.predict_batch([(sessions[i], observation) for i in group])
+            dispatch_sizes.append(len(group))
+            for position, reply in enumerate(replies):
+                by_index[index].append(reply["actions"].tobytes())
+                assert reply["policy_identity"] == {
+                    "checkpoint_sha256": "a" * 64,
+                    "session_id": sessions[group[position]].id,
+                    "inference_index": index,
+                    "sampler_bucket_policy": "fixed_max_batch",
+                }
+                assert reply["batch_timing"]["bucket_size"] == max_batch
+                assert reply["batch_timing"]["batch_size"] == len(group)
+    assert all(len(arrays) == 5 and len(set(arrays)) == 1 for arrays in by_index.values())
+    assert 1 in dispatch_sizes
+    if max_batch == 2:
+        assert 2 in dispatch_sizes
+    assert set(sampled_shapes) == {max_batch}
+    assert len({session.id for session in sessions}) == 5
+    assert all(session.index == 2 for session in sessions)

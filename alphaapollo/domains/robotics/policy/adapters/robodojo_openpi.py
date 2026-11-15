@@ -131,6 +131,18 @@ class RoboDojoOpenPIAdapter:
                 for value in (self._service_id, self._session_id)
             ):
                 raise ValueError("Shared RoboDojo policy requires service and session identity")
+        self._sampler_bucket_policy = metadata.get("sampler_bucket_policy")
+        self._sampler_buckets = metadata.get("sampler_buckets")
+        if self._sampler_bucket_policy is not None:
+            if self._sampler_bucket_policy not in ("power_of_two", "fixed_max_batch") or (
+                not isinstance(self._sampler_buckets, list)
+                or not self._sampler_buckets
+                or any(type(bucket) is not int or bucket < 1 for bucket in self._sampler_buckets)
+            ):
+                raise ValueError("RoboDojo sampler bucket identity is invalid")
+            self._sampler_buckets = list(self._sampler_buckets)
+        elif self._sampler_buckets is not None:
+            raise ValueError("RoboDojo sampler buckets require a sampler bucket policy")
         self._index = 0
         self._failed = False
 
@@ -176,6 +188,15 @@ class RoboDojoOpenPIAdapter:
                 or identity.get("session_id") != self._session_id
             ):
                 raise ValueError("RoboDojo response service/session identity mismatch")
+            if self._sampler_bucket_policy is not None:
+                timing = response.get("batch_timing")
+                if (
+                    identity.get("sampler_bucket_policy") != self._sampler_bucket_policy
+                    or not isinstance(timing, dict)
+                    or type(timing.get("bucket_size")) is not int
+                    or timing["bucket_size"] not in self._sampler_buckets
+                ):
+                    raise ValueError("RoboDojo response sampler bucket identity mismatch")
             actions = np.asarray(response["actions"])
             if (
                 actions.dtype.kind not in "fiu"
@@ -196,6 +217,15 @@ class RoboDojoOpenPIAdapter:
                     **(
                         {"service_id": self._service_id, "inference_session_id": self._session_id}
                         if self._service_id is not None
+                        else {}
+                    ),
+                    **(
+                        {
+                            "sampler_bucket_policy": self._sampler_bucket_policy,
+                            "sampler_buckets": list(self._sampler_buckets),
+                            "sampler_bucket_size": response["batch_timing"]["bucket_size"],
+                        }
+                        if self._sampler_bucket_policy is not None
                         else {}
                     ),
                     "checkpoint_sha256": self._digest,

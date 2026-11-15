@@ -266,6 +266,7 @@ def test_policy_images_state_quaternion_and_continuous_grippers(setup):
     assert result.actions[0].arguments["values"][6] == 0
     assert result.actions[0].arguments["values"][13] == pytest.approx(0.7)
     assert result.metadata["formal_provenance_verified"] is False
+    assert not any(key.startswith("sampler_") for key in result.metadata)
     policy.bad_sequence = True
     with pytest.raises(ValueError, match="sequence"):
         adapter.infer(observation=setup.episode.observe(), prompt="build the tower")
@@ -614,3 +615,112 @@ def test_shared_model_response_must_match_its_handshake(setup, wrong):
         adapter.infer(observation=setup.episode.observe(), prompt="tower")
     with pytest.raises(RuntimeError, match="fresh server"):
         adapter.infer(observation=setup.episode.observe(), prompt="tower")
+
+
+@pytest.mark.parametrize(
+    "policy_name, buckets", [("power_of_two", [1, 2, 3]), ("fixed_max_batch", [3])]
+)
+@pytest.mark.parametrize("wrong", [None, "policy", "bucket", "missing", "boolean_bucket"])
+def test_declared_sampler_identity_is_verified_and_retained(setup, policy_name, buckets, wrong):
+    from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import (
+        ROBODOJO_SHARED_IMPLEMENTATION,
+    )
+
+    class SharedPolicy(Policy):
+        def get_server_metadata(self):
+            return {
+                **super().get_server_metadata(),
+                "implementation": ROBODOJO_SHARED_IMPLEMENTATION,
+                "service_id": "shared",
+                "session_id": "session",
+                "sampler_bucket_policy": policy_name,
+                "sampler_buckets": buckets,
+            }
+
+        def infer(self, inputs):
+            response = super().infer(inputs)
+            response["service_id"] = "shared"
+            response["policy_identity"].update(
+                session_id="session",
+                sampler_bucket_policy="other" if wrong == "policy" else policy_name,
+            )
+            response["batch_timing"] = {
+                "bucket_size": 9 if wrong == "bucket" else True if wrong == "boolean_bucket" else 3,
+            }
+            if wrong == "missing":
+                del response["policy_identity"]["sampler_bucket_policy"]
+            return response
+
+    adapter = RoboDojoOpenPIAdapter(
+        policy=SharedPolicy(),
+        load_artifact=setup.store.get,
+        checkpoint_sha256="a" * 64,
+        implementation=ROBODOJO_SHARED_IMPLEMENTATION,
+    )
+    if wrong:
+        with pytest.raises(ValueError, match="sampler bucket identity"):
+            adapter.infer(observation=setup.episode.observe(), prompt="tower")
+        with pytest.raises(RuntimeError, match="fresh server"):
+            adapter.infer(observation=setup.episode.observe(), prompt="tower")
+    else:
+        result = adapter.infer(observation=setup.episode.observe(), prompt="tower")
+        assert result.metadata["sampler_bucket_policy"] == policy_name
+        assert result.metadata["sampler_buckets"] == buckets
+        assert result.metadata["sampler_bucket_size"] == 3
+        assert result.metadata["service_id"] == "shared"
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"sampler_bucket_policy": "unknown", "sampler_buckets": [2]},
+        {"sampler_bucket_policy": "fixed_max_batch"},
+        {"sampler_bucket_policy": "fixed_max_batch", "sampler_buckets": []},
+        {"sampler_bucket_policy": "fixed_max_batch", "sampler_buckets": [True]},
+        {"sampler_buckets": [2]},
+    ],
+)
+def test_malformed_sampler_identity_is_rejected_before_loading_images(setup, metadata):
+    peer = Policy()
+    original = peer.get_server_metadata
+    peer.get_server_metadata = lambda: {**original(), **metadata}
+    with pytest.raises(ValueError, match="sampler bucket"):
+        RoboDojoOpenPIAdapter(
+            policy=peer,
+            load_artifact=lambda _: pytest.fail("must not load"),
+            checkpoint_sha256="a" * 64,
+        )
+
+
+def test_legacy_shared_service_without_sampler_declaration_remains_compatible(setup):
+    from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import (
+        ROBODOJO_SHARED_IMPLEMENTATION,
+    )
+
+    class LegacySharedPolicy(Policy):
+        def get_server_metadata(self):
+            return {
+                **super().get_server_metadata(),
+                "implementation": ROBODOJO_SHARED_IMPLEMENTATION,
+                "service_id": "legacy-service",
+                "session_id": "legacy-session",
+            }
+
+        def infer(self, inputs):
+            response = super().infer(inputs)
+            response["service_id"] = "legacy-service"
+            response["policy_identity"]["session_id"] = "legacy-session"
+            return response
+
+    adapter = RoboDojoOpenPIAdapter(
+        policy=LegacySharedPolicy(),
+        load_artifact=setup.store.get,
+        checkpoint_sha256="a" * 64,
+        implementation=ROBODOJO_SHARED_IMPLEMENTATION,
+    )
+    for index in [0, 1]:
+        result = adapter.infer(observation=setup.episode.observe(), prompt="tower")
+        assert len(result.actions) == 50
+        assert result.metadata["inference_index"] == index
+        assert result.metadata["service_id"] == "legacy-service"
+        assert not any(key.startswith("sampler_") for key in result.metadata)

@@ -70,6 +70,7 @@ _SHARED_DEFAULTS = {
     "request_timeout_s": 300.0,
     "harness_port": None,
     "stats_output": None,
+    "fixed_max_batch": False,
 }
 
 
@@ -86,6 +87,7 @@ def serve(
     request_timeout_s: float = 300.0,
     harness_port: int | None = None,
     stats_output: Path | None = None,
+    fixed_max_batch: bool = False,
 ) -> None:
     """Serve one pinned policy with the original checkpoint and loopback restrictions.
 
@@ -96,6 +98,8 @@ def serve(
     """
     if host != "127.0.0.1":
         raise ValueError("RoboDojo policy serving requires host 127.0.0.1")
+    if type(fixed_max_batch) is not bool:
+        raise ValueError("fixed_max_batch must be a boolean")
     options = dict(
         max_batch=max_batch,
         window_ms=window_ms,
@@ -103,6 +107,7 @@ def serve(
         request_timeout_s=request_timeout_s,
         harness_port=harness_port,
         stats_output=stats_output,
+        fixed_max_batch=fixed_max_batch,
     )
     if shared:
         from .predict import validate_service_options
@@ -116,7 +121,7 @@ def serve(
             harness_port=harness_port,
         )
     elif options != _SHARED_DEFAULTS:
-        raise ValueError("Batch, harness port and statistics options require shared=True")
+        raise ValueError("Batch, sampler, harness port and statistics options require shared=True")
     identity_output = Path(identity_output)
     if identity_output.exists():
         raise ValueError("Policy identity output already exists")
@@ -139,7 +144,10 @@ def serve(
         from .openpi_batch import OpenPIBatchPolicy
 
         engine = OpenPIBatchPolicy(
-            model._policy, max_batch=max_batch, checkpoint_sha256=identity["checkpoint_sha256"]
+            model._policy,
+            max_batch=max_batch,
+            checkpoint_sha256=identity["checkpoint_sha256"],
+            fixed_max_batch=fixed_max_batch,
         )
         service = SharedPolicyService(
             engine,
@@ -147,6 +155,8 @@ def serve(
                 metadata,
                 implementation=ROBODOJO_SHARED_IMPLEMENTATION,
                 load_seconds=time.monotonic() - started,
+                sampler_bucket_policy=engine.sampler_bucket_policy,
+                sampler_buckets=list(engine.buckets),
             ),
             host=host,
             port=port,
