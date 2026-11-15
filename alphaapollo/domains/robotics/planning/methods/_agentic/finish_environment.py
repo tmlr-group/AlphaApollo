@@ -60,7 +60,7 @@ class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
         payload = deepcopy(transition.metadata["observation"])
         payload.update(
             environment_terminated=True,
-            environment_success=False,
+            environment_success=None,
             next_action_required=False,
         )
         metadata = deepcopy(transition.metadata)
