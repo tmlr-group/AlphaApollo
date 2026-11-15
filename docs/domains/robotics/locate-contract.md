@@ -40,6 +40,18 @@ new measurement; they do not authorize an action replay.
 
 Pixel uncertainty bounds both axes through the inverse intrinsic matrix; two-view
 ray allowances add. It does not include an unmeasured camera-pose error.
+Library reference methods default to `ttl_s=5.0`; this short-lived default is
+not a qualified production policy for planners that may think for minutes.
+An explicit tool binding must take lifetime policy from the operator/backend,
+not from an agent-supplied TTL. A step-locked paused simulator may permit a
+longer lifetime within the original remaining episode budget; real-time robots
+need a suitably short policy. Neither choice extends that budget or relaxes
+observation binding. The action consumer must also compare `issued_step` with
+its actual episode step and preserve episode ownership. `resolve` itself sees
+the public observation, which has no separate native-step field. Production
+wiring must test long model waits without a step change, actual stale steps,
+changed observations and expiry before advertising planner usability.
+
 Uncertainty is a disclosed sensitivity/spread allowance, not a calibrated
 statistical confidence interval. Invalid depth coverage remains explicit.
 An empty segmentation does not establish absence. Cross-frame instance numbers
