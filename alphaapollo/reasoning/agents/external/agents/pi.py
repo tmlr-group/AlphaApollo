@@ -73,6 +73,7 @@ __all__ = [
     "CONTEXT_ENV",
     "TOKENIZE_TIMEOUT_ENV",
     "AUDIT_ENV",
+    "RUN_ID_ENV",
     "SERVERS_ENV",
     "CodexViaPiSession",
     "PiConfiguredDefaultIdentity",
@@ -106,6 +107,9 @@ CONTEXT_ENV = "ALPHAAPOLLO_PI_CONTEXT_LIMIT"
 TOKENIZE_TIMEOUT_ENV = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS"
 AUDIT_ENV = "ALPHAAPOLLO_PI_AUDIT_PATH"
 EXACT_SYSTEM_ENV = "ALPHAAPOLLO_PI_EXACT_SYSTEM_PROMPT"
+
+#: Opaque per-invocation identifier available to operator-configured model headers.
+RUN_ID_ENV = "ALPHAAPOLLO_PI_RUN_ID"
 _CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:"
 _SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
 _SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:"
@@ -129,6 +133,7 @@ _SESSION_ENV_KEYS = (
     TOKENIZE_TIMEOUT_ENV,
     AUDIT_ENV,
     EXACT_SYSTEM_ENV,
+    RUN_ID_ENV,
 )
 
 
@@ -475,15 +480,18 @@ class PiSession:
             raise RuntimeError("PiSession is closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
-        settings = self._settings
+        # A session object can run several tasks. Bind routing to this CLI
+        # invocation, keeping one ID through its provider retries/compaction.
+        run_id = secrets.token_hex(16)
+        run_env = (
+            dict(self._settings.env)
+            if self._settings.env is not None
+            else _clean_session_environment(os.environ)
+        )
+        run_env[RUN_ID_ENV] = run_id
         if self._exact_system_prompt(task):
-            run_env = (
-                dict(settings.env)
-                if settings.env is not None
-                else _clean_session_environment(os.environ)
-            )
             run_env[EXACT_SYSTEM_ENV] = task.system
-            settings = replace(settings, env=run_env)
+        settings = replace(self._settings, env=run_env)
         audit = None
         if self._audit_directory is not None:
             root = _private_audit_root(self._audit_directory)
@@ -495,7 +503,13 @@ class PiSession:
             with (audit / "task.json").open("x", encoding="utf-8") as stream:
                 os.fchmod(stream.fileno(), 0o600)
                 json.dump(
-                    {"task_id": task.task_id, "system": task.system, "prompt": task.prompt}, stream
+                    {
+                        "task_id": task.task_id,
+                        "system": task.system,
+                        "prompt": task.prompt,
+                        "pi_run_id": run_id,
+                    },
+                    stream,
                 )
             run_env = (
                 dict(settings.env)
@@ -575,6 +589,9 @@ class PiSession:
                 f"multimodal observation{detail}"
             )
         outcome = parse_mode_json(run.stdout)
+        outcome = replace(
+            outcome, provider_metadata={**outcome.provider_metadata, "pi_run_id": run_id}
+        )
         if audit is not None:
             if not (audit / "events.jsonl").stat().st_size and not (
                 run.timed_out or run.cancelled or run.returncode != 0

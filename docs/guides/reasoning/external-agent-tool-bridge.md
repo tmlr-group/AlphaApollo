@@ -313,6 +313,25 @@ Configure the context window, thinking-level mapping, and compaction in Pi's
 model/settings files. They are independent from sampling; `thinking: xhigh`
 alone does not prove a provider maps that value to its wire protocol.
 
+### Pi request routing across episodes
+
+Each `PiSession.run()` exports a fresh opaque `ALPHAAPOLLO_PI_RUN_ID` to its CLI
+child. Operator-owned Pi model files can use it in a gateway header:
+
+```json
+{"headers": {"x-conversation-id": "$ALPHAAPOLLO_PI_RUN_ID"}}
+```
+
+The identifier stays fixed for requests, transient retries and compaction within
+that invocation. Reusing a session object or running independent invocations
+concurrently produces distinct IDs without modifying the parent environment.
+The outcome records `provider_metadata.pi_run_id`; private audit capture also
+records it in `task.json`. This is a client routing ID, separate from Pi's native
+session ID and the benchmark episode identity. No header is added automatically;
+the operator must configure the header their gateway accepts. Use one invocation
+per episode when the gateway routes by conversation. A process-wide fixed header
+value would group sequential episodes together even with `--no-session`.
+
 ### Other MCP servers
 
 `session.mcp_servers` is the standard `mcpServers` shape, so a third-party
