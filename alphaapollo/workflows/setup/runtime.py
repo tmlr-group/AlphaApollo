@@ -662,6 +662,13 @@ def _external_session_options(
                     "owns external-agent tools"
                 )
             session["tools"] = ()
+            if tool_ids:
+                # --safe-mode would drop the bridge; dontAsk denies anything
+                # outside the exact Environment grant approved below.
+                if session.get("safe_mode") is True:
+                    raise ConfigError(f"{where} safe_mode disables the Environment's MCP bridge")
+                session.setdefault("safe_mode", False)
+                session.setdefault("permission_mode", "dontAsk")
         elif agent in {"pi", "codex_via_pi"}:
             # The Environment owns the complete tool surface, including image
             # delivery. Native tools or extra servers would expose host access
@@ -746,7 +753,8 @@ def _external_session_options(
             raise ConfigError(f"{where} web tools: {exc}") from exc
         declared[BRIDGE_SERVER_NAME] = bridge
     if options["agent"] == "codex" or (
-        options["agent"] == "claude_code" and mode == "final_response_with_tools"
+        options["agent"] == "claude_code"
+        and (mode == "final_response_with_tools" or (environment_backed and mode == "tool_loop"))
     ):
         configured_approvals = session.get("mcp_auto_approve_tools")
         if configured_approvals is not None and not isinstance(configured_approvals, Mapping):

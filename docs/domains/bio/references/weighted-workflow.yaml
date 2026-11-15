@@ -1,0 +1,513 @@
+# Historical calibration recipe; shared settings in ../eval_setting.yaml govern new runs.
+version: 1
+kind: source_weight_adaptation_campaign
+id: k562_train_calibrated_tool_routed_fusion_v4_train50_test_direct
+lifecycle:
+  status: ready_for_live_train_pilot_then_full_campaign
+  supersedes: k562_train_calibrated_tool_routed_fusion_v2
+  completion_gate:
+  - full_train_examples_verified
+  - dynamic_tools_end_to_end_verified
+  - native_knowledge_train_crossfit_verified
+  - all_arms_protocol_and_budget_verified
+  - train_only_live_pilot_passed
+question: Does TRAIN-calibrated, sequential tool acquisition and candidate-specific
+  source weighting improve K562 hit discovery using native LM knowledge inside the
+  same episode?
+workflow: train_calibrated_tool_routed_fusion
+protocol:
+  data: official_released_tables
+  canonical_raw_ready: false
+  target: signed_mean_diff_aucell
+  higher_score: larger_signed_effect
+  test_feedback_to_solver: false
+  split_isolation:
+    solver_view: current_official_split_only
+    training_bundle_visibility: trusted_preparation_only
+    outer_agent_view: fit_group_reliability_and_held_features_without_held_labels
+    reuse_across_splits: raw_label_independent_source_cache_only
+    prompt_policy: freeze_before_real_split_fitting
+    later_label_based_prompt_development: common_train_intersection_only_new_protocol_identity
+  benchmark_alignment:
+    upstream_repository: https://github.com/snap-stanford/perturb-hd
+    upstream_revision: 36620ca45f18fb088dd894cea5336744524dff0a
+    task_data_splits_hit_rule_and_metrics: official_released_tables
+    train_examples: all_1353_current_split_train_genes_per_hallmark
+    upstream_llm_reference:
+      model: claude-opus-4-6
+      thinking_budget_tokens: 10000
+      max_output_including_thinking_tokens: 18000
+      requests_per_hallmark: 1
+      train_columns:
+      - gene
+      - effect_size
+      - is_hit
+      test_genes_visible: 502
+    this_method: custom_tool_augmented_fusion_extension
+    generation_budget_matches_upstream_llm_reference: false
+    cross_model_budget_claim: report_actual_tokens_calls_and_seconds_no_equal_budget_claim
+dataset:
+  cell: K562
+  dataset_id: replogle_k562_essential_full
+  official_splits:
+  - 1
+  - 2
+  - 3
+  hallmarks: all_50
+  archive:
+    url: https://ndownloader.figshare.com/files/64170961
+    sha256: 0942c05115461f21d1bf2ced4eafa977c5ad43f8ac371c0345cdbfab7d882954
+    member: analysis_data/mean_effects_aucell/replogle_k562_essential_full-h.all-all.pq
+    member_sha256: 04d006146364f6b07a313dbf19004ea02a5f5044d4f710613642646c27026828
+  hallmark_gmt:
+    release: MSigDB_2023.1.Hs
+    url: https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2023.1.Hs/h.all.v2023.1.Hs.symbols.gmt
+    sha256: 27e48f776cda235ad5b63acaecc3136853ee79c6447d883ce2b070a4d2d47b75
+  expected_per_split:
+    train_genes: 1353
+    val_genes: 151
+    test_genes: 502
+    hallmarks: 50
+  val_policy: held_out_audit_after_method_freeze_no_tuning
+  unassigned_rows: exclude_and_record_metadata_only
+model:
+  id: qwen3.8-27b-fp8
+  repository: Qwen/Qwen3.8-27B-FP8
+  revision: 017b9c7af6b5689d5dd426a76e0bc077eb5ca20a
+  endpoints: [] # Bind operator-provided compatible endpoints before execution.
+  reasoning_effort: xhigh
+  enable_thinking: true
+  sampling:
+    temperature: 1.0
+    top_p: 0.95
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 0.0
+    repetition_penalty: 1.0
+  generation_seeds:
+  - 42
+  concurrency: 8
+  max_inflight_per_endpoint: 4
+  logical_context_tokens: 131072
+  max_output_tokens_per_request: 65536
+  context_headroom_tokens: 1024
+  timeout_seconds: 5400
+  retries: 0
+sources:
+  database:
+    providers:
+    - pubmed
+    - opentargets
+    - string
+    - uniprot
+    - reactome
+    - go
+    - hpa
+    mode: on_demand_queries_against_versioned_curated_snapshot
+    raw_features: hashed_record_text_plus_provider_coverage_and_quality
+    text_encoder:
+      type: sklearn_HashingVectorizer
+      n_features: 1024
+      alternate_sign: false
+      norm: l2
+      lowercase: true
+      ngram_range:
+      - 1
+      - 2
+    record_order: configured_provider_order_then_captured_query_order
+    feature_width: 1045
+    quality_blocks:
+    - has_curated_record_7
+    - log1p_curated_record_count_7
+    - provider_unavailable_7
+    target_mapper: fold_local_standard_scaler_ridge
+    exclude_records: benchmark_test_outcomes_and_derived_rankings
+    required_receipts:
+    - snapshot_sha256
+    - encoder_identity
+    - query_and_record_provenance
+    - exclusion_audit
+    acquisition:
+      http_attempts_per_retrieval: 1
+      first_pass_requests_per_second_per_provider: 1.0
+      known_transient_followups_per_pair: 1
+      followup_requests_per_second_per_provider: 0.05
+      followup_initial_cooldown_seconds: 120
+      respect_retry_after: true
+      preserve_parent_snapshot_and_recovery_audit: true
+  state:
+    repository: arcinstitute/ST-HVG-Replogle
+    revision: bb6a9562cbbf1fd152df14cc53b4cc7517c77175
+    checkpoint_sha256: c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41
+    arc_state_version: 0.11.1
+    raw_features: cached_signed_predicted_expression_delta
+    target_mapper: fold_local_standard_scaler_ridge
+    required_receipts:
+    - checkpoint_sha256
+    - basal_sha256
+    - gene_mapping_sha256
+    - raw_output_sha256
+    - pretraining_overlap_audit
+  evo2:
+    model_identity: evo2_7b
+    repository: arcinstitute/evo2_7b
+    revision: bda0089f92582d5baabf0f22d9fc85f3588f6b58
+    checkpoint_sha256: c66645929dc1b9c631f5be656da8726f38946315dc9167000a615dd626fcecf4
+    raw_features: cached_sequence_embeddings
+    sequence_window_nt: 512
+    reference: GENCODE_v49_GRCh38_primary_assembly
+    window: centered_on_gene_boundary_TSS_in_transcript_orientation
+    gene_aliases: gencode_exact_then_unique_hgnc_alias_or_previous_symbol_stable_ensembl_id
+    ambiguous_gene_mapping: retain_candidate_with_missing_source_mask
+    embedding_layer: blocks.28.mlp.l3
+    pooling: mean_over_nucleotide_positions_float32
+    numerical_profile: official_7b_bfloat16_without_transformer_engine
+    official_reference_check: mean_loss_0.3476563_tolerance_0.001
+    target_mapper: fold_local_standard_scaler_ridge
+    required_receipts:
+    - model_revision
+    - sequence_reference_sha256
+    - gene_window_mapping_sha256
+    - pooling_identity
+    - embedding_sha256
+  lm:
+    role: native_knowledge_inside_tool_episode
+    standalone_capture_required: false
+    visible_inputs:
+    - current_split_train_examples
+    - candidate_ids
+    - hallmark_definition
+    - acquired_tool_responses
+    - train_reliability_and_prior
+    output: native_signed_effect_estimate_in_same_final_decision
+    target_mapper: train_crossfit_affine_calibration
+    weight_training: agent_outer_held_train_traces_generated_without_held_labels
+    existing_a800_predictions: reuse_only_as_provenance_checked_reference_no_new_inference
+training:
+  group: perturbed_gene_across_all_hallmarks
+  inner_folds: 3
+  selection_folds: 3
+  outer_folds: 3
+  fit_targets: official_train_only
+  all_target_dependent_heads_refit_inside_folds: true
+  raw_base_model_and_embedding_reuse: label_independent_only
+  selection: nested_grouped_train_validation
+  selection_unit: complete_pipeline_refit_on_selection_fit_groups_evaluated_on_selection_held_groups
+  ridge_alpha_grid:
+  - 0.1
+  - 1.0
+  - 10.0
+  weight_l2_grid:
+  - 0.0
+  - 0.01
+  - 0.1
+  selection_loss: mean_squared_error_normalized_by_fit_partition_hallmark_variance
+  weight_loss_normalization: context_variance
+  target_standard_deviation_floor: 1.0e-06
+  selection_tie_break: greater_regularization_then_greater_ridge_alpha
+  shared_source_readouts: source_alpha_selected_by_strongest_conditional_pipeline_then_shared_by_all_main_arms
+  calibrator_context: hallmark
+  min_context_groups: 32
+  fallback: global_train_fit
+  reliability_card:
+  - oof_mse
+  - bias
+  - coverage
+  - group_count
+  - residual_covariance
+  - applicability
+  fixed_gate: nonnegative_simplex_global_and_hallmark_with_global_shrinkage
+  conditional_gate:
+    type: regularized_linear_softmax
+    features:
+    - hallmark_one_hot
+    - source_masks
+    - calibrated_source_predictions
+    - pairwise_disagreement
+    - source_quality_flags
+    features_and_scalers_fit_on: inner_train_only
+    fit_data: source_oof_predictions
+    l2_grid:
+    - 0.01
+    - 0.1
+    - 1.0
+    reference: strongest_eligible_train_selected_gate
+    category_gate_also_reported: true
+  native_knowledge_traces:
+    unit: one_hallmark_and_one_outer_held_gene_fold
+    folds: 1
+    train_examples: outer_fit_genes_only
+    source_readouts: outer_fit_labels_only
+    held_labels_visible: false
+    initial_native_prior: uniform_untrained_prior_for_trace_collection_only
+    trace_output:
+    - native_signed_effect
+    - tool_calls
+    - source_logit_deltas
+    - acquired_source_masks
+    final_native_calibration_and_weights: fit_on_crossfit_train_traces_only
+    selection: fixed_regularization_after_base_crossfit_no_meta_validation_selection
+    planned_trace_episodes: 50
+    test_trace_reuse_for_training: false
+    calibration_alpha: 1.0
+    mixture_weight_l2: 0.1
+    conditional_gate_l2: 1.0
+    stack_alpha: 1.0
+    fold_assignments:
+      '1':
+        HALLMARK_ANGIOGENESIS: 0
+        HALLMARK_COMPLEMENT: 2
+        HALLMARK_ALLOGRAFT_REJECTION: 0
+        HALLMARK_MYC_TARGETS_V2: 1
+        HALLMARK_INTERFERON_ALPHA_RESPONSE: 0
+        HALLMARK_CHOLESTEROL_HOMEOSTASIS: 2
+        HALLMARK_XENOBIOTIC_METABOLISM: 1
+        HALLMARK_NOTCH_SIGNALING: 1
+        HALLMARK_APICAL_SURFACE: 0
+        HALLMARK_UNFOLDED_PROTEIN_RESPONSE: 0
+        HALLMARK_HEDGEHOG_SIGNALING: 0
+        HALLMARK_DNA_REPAIR: 2
+        HALLMARK_HEME_METABOLISM: 0
+        HALLMARK_PEROXISOME: 1
+        HALLMARK_PANCREAS_BETA_CELLS: 2
+        HALLMARK_INFLAMMATORY_RESPONSE: 2
+        HALLMARK_E2F_TARGETS: 2
+      '2':
+        HALLMARK_G2M_CHECKPOINT: 0
+        HALLMARK_WNT_BETA_CATENIN_SIGNALING: 1
+        HALLMARK_ANDROGEN_RESPONSE: 0
+        HALLMARK_APICAL_JUNCTION: 1
+        HALLMARK_IL6_JAK_STAT3_SIGNALING: 0
+        HALLMARK_UV_RESPONSE_UP: 1
+        HALLMARK_MITOTIC_SPINDLE: 1
+        HALLMARK_BILE_ACID_METABOLISM: 1
+        HALLMARK_PI3K_AKT_MTOR_SIGNALING: 0
+        HALLMARK_TNFA_SIGNALING_VIA_NFKB: 2
+        HALLMARK_FATTY_ACID_METABOLISM: 2
+        HALLMARK_KRAS_SIGNALING_DN: 1
+        HALLMARK_MYOGENESIS: 0
+        HALLMARK_MTORC1_SIGNALING: 0
+        HALLMARK_OXIDATIVE_PHOSPHORYLATION: 1
+        HALLMARK_P53_PATHWAY: 2
+        HALLMARK_INTERFERON_GAMMA_RESPONSE: 1
+      '3':
+        HALLMARK_SPERMATOGENESIS: 0
+        HALLMARK_GLYCOLYSIS: 2
+        HALLMARK_EPITHELIAL_MESENCHYMAL_TRANSITION: 0
+        HALLMARK_PROTEIN_SECRETION: 1
+        HALLMARK_ESTROGEN_RESPONSE_LATE: 2
+        HALLMARK_HYPOXIA: 2
+        HALLMARK_KRAS_SIGNALING_UP: 2
+        HALLMARK_COAGULATION: 1
+        HALLMARK_IL2_STAT5_SIGNALING: 1
+        HALLMARK_APOPTOSIS: 0
+        HALLMARK_ESTROGEN_RESPONSE_EARLY: 2
+        HALLMARK_MYC_TARGETS_V1: 2
+        HALLMARK_UV_RESPONSE_DN: 0
+        HALLMARK_REACTIVE_OXYGEN_SPECIES_PATHWAY: 0
+        HALLMARK_TGF_BETA_SIGNALING: 0
+        HALLMARK_ADIPOGENESIS: 2
+    fold_plan_sha256: c83919303ac09bfc13ac3fe5b9bd045ab56be4c1340298351abb50e294b53f71
+    fold_selection: seed42_hash_order_balanced_splits_one_hallmark_each
+    calibration_crossfit: within_observed_native_genes_per_hallmark_three_folds
+    context_sampling: one_prespecified_split_per_hallmark
+    accept_validated_native_previews: true
+    pooled_native_calibration_fallback: true
+  selection_scope: external_readout_pipeline_only_native_meta_regularization_fixed_in_advance
+adaptation:
+  base: train_selected_conditional_gate_per_candidate
+  update: normalize(mask_times_base_plus_epsilon_times_exp_delta)
+  epsilon: 0.001
+  max_abs_logit_delta: 4.0
+  no_change: zero_delta_exactly_preserves_conditional_gate_with_same_mask_and_smoothing
+  arithmetic_owner: deterministic_executor
+  agent_outputs:
+  - candidate_id
+  - native_signed_effect
+  - source_logit_deltas
+  - evidence_refs
+  - rationale
+  test_parameter_gradients: false
+  evidence: acquired_on_demand_under_identical_tool_access_and_caps
+  evidence_acquisition_during_core: true
+  in_context_examples:
+    policy: all_current_split_model_fit_train_genes
+    columns:
+    - gene
+    - effect_size
+    - is_hit
+    hit_rule: top_2_percent_largest_signed_effect_floor_min_one_threshold_ties
+    outer_validation: current_fit_fold_only_exclude_all_held_genes
+    val_test_labels_visible: false
+  tools:
+    query_database:
+      input:
+      - candidate_ids
+      - providers
+      output:
+      - curated_records
+      - provenance
+      - coverage
+      - train_calibrated_effects
+    query_state:
+      input:
+      - candidate_ids
+      output:
+      - train_calibrated_effects
+      - signed_delta_summary
+      - checkpoint_identity
+      - coverage
+    query_evo2:
+      input:
+      - candidate_ids
+      output:
+      - train_calibrated_effects
+      - embedding_identity
+      - sequence_provenance
+      - coverage
+    preview_fusion:
+      input:
+      - all_candidate_ids
+      - native_estimates
+      output:
+      - calibrated_native_estimates
+      - source_masks
+      - candidate_base_weights
+      - zero_delta_predictions
+  episode_flow:
+  - show_full_train_examples_and_all_candidate_ids_and_train_prior
+  - agent_selects_tools_and_candidate_subsets
+  - executor_returns_only_requested_versioned_source_outputs
+  - agent_may_query_again_and_update_source_weights
+  - agent_returns_own_estimate_and_weights_for_every_candidate
+  - executor_masks_unqueried_or_unavailable_sources_and_computes_final_scores
+  native_knowledge_calibration: TRAIN_crossfit_affine_mapper_applied_by_executor_before_fusion
+  tool_errors: record_unavailable_without_automatic_retry
+  unqueried_sources: masked_no_prediction_injected
+matrix:
+  deterministic:
+  - database_only
+  - state_only
+  - evo2_only
+  - lm_only
+  - train_selected_single
+  - equal_effect
+  - equal_percentile_rank
+  - train_fixed
+  - train_conditional
+  - train_category
+  - ridge_stack
+  agent:
+  - agent_locked_conditional
+  - agent_dynamic
+  - agent_direct_score
+  ablations:
+  - database_evidence_only
+  - without_lm_expert
+  - without_train_reliability_card
+  - candidate_constant_delta
+  ablation_arm: agent_dynamic
+  deterministic_repetitions: 1
+  agent_repetitions: 1
+  ablation_repetitions: 1
+  source_policy: native_lm_only_and_numeric_fusion_reuse_paired_episode_native_estimates_report_attributed_generation_cost
+  ablation_meaning:
+    database_evidence_only: keep_database_retrieval_remove_database_numeric_expert_refit_prior
+    without_lm_expert: native_knowledge_may_reason_but_no_numeric_native_source_mass_refit_prior
+    without_train_reliability_card: keep_identical_train_examples_omit_aggregate_error_card
+    candidate_constant_delta: reuse_paired_dynamic_trace_apply_one_mean_delta_across_candidates
+execution:
+  order:
+  - public_preparation
+  - three_external_source_assets
+  - external_nested_train_fit
+  - crossfit_train_tool_episodes
+  - fit_native_calibration_and_four_source_priors
+  - freeze_methods
+  - val_audit
+  - test_prediction
+  - seal_all_predictions
+  - protected_test_grade
+  first_split: 1
+  next_splits:
+  - 2
+  - 3
+  agent_candidate_batch_size: 502
+  ranking_unit: entire_502_candidate_hallmark_sequential_tool_episode
+  max_model_requests_per_episode: 16
+  max_completion_tokens_per_episode: 1048576
+  max_wall_seconds_per_episode: 28800
+  reference_arm_budgets: equal_agent_caps_record_actual_usage
+  pooled_ablation_cost: attribute_parent_generation_cost_report_zero_incremental_dispatches
+  merge: exact_candidate_axis_once_finite_signed_scores
+  missing_source: mask_and_renormalize_never_impute_zero
+  all_sources_missing: invalid_ranking_record_failure
+  retries: none_terminal_failures_remain_in_denominator
+  resume: immutable_completed_capture_cache_only_episode_resume_requires_runner_support
+  source_capture_before_fusion: database_state_evo2_label_independent_assets_only_no_standalone_lm_capture
+  production_resources: resolve_existing_assets_no_new_model_download_without_size_check
+  max_tool_calls_per_episode: 15
+  tool_call_budget_policy: each_model_turn_counts_once_multiple_calls_count_separately_final_turn_reserved
+  transport: strict_json_tool_actions_executed_sequentially_with_observation_feedback
+  database_candidates_per_query: 64
+  source_excerpts_per_gene_per_query: 1
+  source_excerpt_max_chars: 256
+  per_turn_generation_cap: min_configured_cap_remaining_episode_tokens_remaining_context
+  reuse_source_bundle_campaign_sha256: 506b2e159681f035d499e3a3396d8e5dd21615c4fd9a7909ef5a0ae52277ea78
+  prediction_partitions:
+  - test
+  recover_observed_response_errors: true
+  resume_controlled_turn_handoff: true
+  diagnose_candidate_axis_errors: true
+  compact_json_prompt: true
+  enforce_finalize_mode: true
+  require_replica_health: true
+  resume_infrastructure_stops: true
+evaluation:
+  owner: Diana_protected_evaluator
+  execution_boundary: same_host_sealed_packet
+  metric_implementation: pinned_canonical_perturbhd
+  primary:
+  - recall_at_budget_0.05
+  - recall_at_fdr_0.20
+  secondary:
+  - budget_recall_curve
+  - mse
+  - spearman
+  - coverage
+  - success_rate
+  - token_usage
+  - elapsed_seconds
+  primary_comparisons:
+  - - agent_dynamic
+    - train_fixed
+  - - agent_dynamic
+    - train_conditional
+  - - agent_dynamic
+    - agent_locked_conditional
+  - - agent_dynamic
+    - agent_direct_score
+  prediction_seal: all_core_and_ablation_arms_all_splits_before_any_test_score
+  test_claims: 3
+  claim_unit: cell_and_official_split_all_arms_and_repetitions_in_one_submission
+  worker: separate_local_CPU_process_after_prediction_seal
+  target_visibility: solver_TRAIN_only_evaluator_VAL_TEST_after_partition_seal
+  solver_and_evaluator_share_host: true
+  aggregation: equal_hallmark_then_split_then_generation_repeat_with_paired_differences
+  uncertainty: paired_gene_cluster_bootstrap_preserve_hallmarks_and_split_membership_10000_seed_42
+  generation_variation: single_generation_seed_no_between_seed_variance_estimate
+  missing_rankings: retain_denominator_report_valid_pairs_and_success_weighted_RB5_RF20_NA
+acceptance:
+  engineering: all_planned_rankings_have_traceable_terminal_status_and_exact_axes
+  scientific: compare_quality_cost_and_uncertainty_including_null_or_negative_results
+  no_required_sign_of_improvement: true
+implementation_status:
+  public_train_and_split_projection: implemented
+  complete_train_example_payload: implemented_in_shared_payload_and_reference_runner
+  dynamic_tool_episode: implemented_sequential_json_actions_and_acquired_source_masks
+  native_knowledge_crossfit: implemented_outer_held_train_traces_affine_calibration_and_fixed_regularized_mixture
+  production_dispatch: controller_requires_successful_live_train_pilot
+  state_capture: complete_1707_supported_299_missing
+  evo2_capture: complete_2005_supported_1_missing
+  database_capture: first_pass_complete_transient_recovery_running
+  grading: same_host_sealed_packet_worker_with_full_matrix_binding

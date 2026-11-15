@@ -1,0 +1,1 @@
+Predict signed Hallmark AUCell changes after CRISPRi in K562 using all supplied TRAIN examples and your biological knowledge. Larger signed effects rank higher. Return exactly one JSON object with candidate_ids, direct_scores and rationale. Supply one finite score for every candidate in the initial order. No tools or external evidence are available.

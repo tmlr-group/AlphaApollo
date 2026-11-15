@@ -901,15 +901,15 @@ class TaskService:
         try:
             self._shutdown_worker()
         finally:
-            if self.models is not None:
-                self.models.shutdown()
-            if self.monitor is not None:
+            try:
+                if self.models is not None:
+                    self.models.shutdown()
+            finally:
                 try:
-                    self.monitor.join(timeout=3)
+                    if self.monitor is not None:
+                        self.monitor.join(timeout=3)
                 finally:
                     self.lock_file.close()
-            else:
-                self.lock_file.close()
 
     def _shutdown_worker(self):
         with self.lock:

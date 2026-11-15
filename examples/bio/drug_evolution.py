@@ -353,7 +353,7 @@ def run(args: argparse.Namespace) -> Path:
         if backend_config_path
         else None
     )
-    memory_session = BioMemorySession(
+    with BioMemorySession(
         BioMemoryConfig(
             task_id=f"drug-{task.task_id}",
             run_id=run_id,
@@ -367,91 +367,93 @@ def run(args: argparse.Namespace) -> Path:
             else backend_name,
             persistent_config=backend_config,
         )
-    )
-    proposer = ExternalAgentRankingProposer(
-        runtime,
-        candidates=candidates,
-        tool_ids=_DRUG_EXPERIMENT.tool_ids,
-        task_prefix="tahoe-c32-drug-reliability",
-        prompts=_DRUG_EXPERIMENT.prompts,
-        task_context={
-            "dataset": "Tahoe-100M / ST-HVG-Tahoe",
-            "objective": "rank compound-dose conditions most likely to be STATE model failures",
-            "metric": "Recall@5%; higher is better",
-            "budget_count": budget_count,
-            "public_state_evidence": [
-                {
-                    "candidate_id": row.candidate_id,
-                    "predicted_de_count": row.predicted_de_count,
-                    "predicted_effect_rms": row.predicted_effect_rms,
-                    "predicted_effect_abs_mean": row.predicted_effect_abs_mean,
-                    "predicted_top50_abs_mean": row.predicted_top50_abs_mean,
-                }
-                for row in task.state_evidence
-            ],
-            "scientific_hint": (
-                "Treat disagreement between response magnitude, DE breadth, dose, and chemical "
-                "neighborhood as possible calibration risk; test interpretable hypotheses."
+    ) as memory_session:
+        proposer = ExternalAgentRankingProposer(
+            runtime,
+            candidates=candidates,
+            tool_ids=_DRUG_EXPERIMENT.tool_ids,
+            task_prefix="tahoe-c32-drug-reliability",
+            prompts=_DRUG_EXPERIMENT.prompts,
+            task_context={
+                "dataset": "Tahoe-100M / ST-HVG-Tahoe",
+                "objective": "rank compound-dose conditions most likely to be STATE model failures",
+                "metric": "Recall@5%; higher is better",
+                "budget_count": budget_count,
+                "public_state_evidence": [
+                    {
+                        "candidate_id": row.candidate_id,
+                        "predicted_de_count": row.predicted_de_count,
+                        "predicted_effect_rms": row.predicted_effect_rms,
+                        "predicted_effect_abs_mean": row.predicted_effect_abs_mean,
+                        "predicted_top50_abs_mean": row.predicted_top50_abs_mean,
+                    }
+                    for row in task.state_evidence
+                ],
+                "scientific_hint": (
+                    "Treat disagreement between response magnitude, DE breadth, dose, and chemical "
+                    "neighborhood as possible calibration risk; test interpretable hypotheses."
+                ),
+                "tool_policy": (
+                    "Call compound_profile or compound_similarity on task-visible candidates "
+                    "before each proposal. Hidden losses and candidate labels are unavailable."
+                ),
+            },
+            trace_sink=traces.append,
+            proposal_top_k=math.ceil(len(candidates) * task.verification_budget_fraction),
+            candidate_label="compound-dose conditions",
+            reasoning_context_provider=(
+                memory_session.recall if mode is not MemoryMode.OFF else None
             ),
-            "tool_policy": (
-                "Call compound_profile or compound_similarity on task-visible candidates before "
-                "each proposal. Hidden losses and candidate labels are unavailable."
+            scratchpad_sink=(
+                lambda content, source_event_id: memory_session.sync_scratchpad(
+                    content,
+                    source_event_id=source_event_id,
+                )
+            )
+            if mode is not MemoryMode.OFF and memory_session.config.resolved_profile.scratchpad
+            else None,
+            aggregate_history_window=(
+                memory_session.config.history_window if mode is not MemoryMode.OFF else None
             ),
-        },
-        trace_sink=traces.append,
-        proposal_top_k=math.ceil(len(candidates) * task.verification_budget_fraction),
-        candidate_label="compound-dose conditions",
-        reasoning_context_provider=(memory_session.recall if mode is not MemoryMode.OFF else None),
-        scratchpad_sink=(
-            lambda content, source_event_id: memory_session.sync_scratchpad(
-                content,
-                source_event_id=source_event_id,
+        )
+        client = SandboxedRankingClient(
+            runner=evaluator,
+            candidates=candidates,
+            phenotype=PHENOTYPE,
+            artifacts=artifacts,
+            validation_budget=grading.validation_budget(),
+        )
+        evolution = StateEvolutionRunner(
+            candidates=candidates,
+            proposer=proposer,
+            scientific_client=client,
+            event_log=args.run_dir / "trajectory.jsonl",
+            artifact_store=artifacts,
+            run_id=run_id,
+            result_observer=(memory_session.observe if mode is not MemoryMode.OFF else None),
+        )
+        ranking = tuple(
+            candidates[index]
+            for index in sorted(
+                range(len(candidates)),
+                key=lambda index: (-task.state_evidence[index].predicted_effect_rms, index),
             )
         )
-        if mode is not MemoryMode.OFF and memory_session.config.resolved_profile.scratchpad
-        else None,
-        aggregate_history_window=(
-            memory_session.config.history_window if mode is not MemoryMode.OFF else None
-        ),
-    )
-    client = SandboxedRankingClient(
-        runner=evaluator,
-        candidates=candidates,
-        phenotype=PHENOTYPE,
-        artifacts=artifacts,
-        validation_budget=grading.validation_budget(),
-    )
-    evolution = StateEvolutionRunner(
-        candidates=candidates,
-        proposer=proposer,
-        scientific_client=client,
-        event_log=args.run_dir / "trajectory.jsonl",
-        artifact_store=artifacts,
-        run_id=run_id,
-        result_observer=(memory_session.observe if mode is not MemoryMode.OFF else None),
-    )
-    ranking = tuple(
-        candidates[index]
-        for index in sorted(
-            range(len(candidates)),
-            key=lambda index: (-task.state_evidence[index].predicted_effect_rms, index),
+        seed = RankingStrategy(
+            strategy_id="vc-effect-rms-seed",
+            ranking=ranking,
+            revision=0,
+            rationale="VC-only baseline: released STATE predicted effect RMS descending.",
+            state_evidence_refs=(public_ref.id,),
         )
-    )
-    seed = RankingStrategy(
-        strategy_id="vc-effect-rms-seed",
-        ranking=ranking,
-        revision=0,
-        rationale="VC-only baseline: released STATE predicted effect RMS descending.",
-        state_evidence_refs=(public_ref.id,),
-    )
-    results = []
-    try:
-        results.append(evolution.seed(seed))
-        for _ in range(args.rounds):
-            results.append(evolution.evolve())
-        evolution.lock()
-    finally:
-        runtime.close()
+        results = []
+        try:
+            results.append(evolution.seed(seed))
+            for _ in range(args.rounds):
+                results.append(evolution.evolve())
+            evolution.lock()
+        finally:
+            runtime.close()
 
     rounds = []
     trace_by_strategy = {trace.strategy_id: trace for trace in traces}

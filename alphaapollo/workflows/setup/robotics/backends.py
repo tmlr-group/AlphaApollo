@@ -89,6 +89,7 @@ def _robodojo_options(value: object) -> dict:
                 "evaluation_panel",
                 "worker_command",
                 "startup_timeout_s",
+                "require_exact_layout",
             },
             required={"host", "port"},
             where="environment.options.backend.options",
@@ -101,6 +102,8 @@ def _robodojo_options(value: object) -> dict:
     timeout = options.setdefault("timeout_s", 300.0)
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
         raise ConfigError("RoboDojo timeout_s must be finite and positive")
+    if "require_exact_layout" in options and type(options["require_exact_layout"]) is not bool:
+        raise ConfigError("RoboDojo require_exact_layout must be a boolean")
     return options
 
 
@@ -112,11 +115,14 @@ def _robodojo_robot_backend(value: object, *, artifact_store: object) -> object:
 
     resource = _nested_resource(value, where="environment.options.backend")
     options = _robodojo_options(resource.options)
+    require_exact_layout = options.pop("require_exact_layout", False)
     if set(options) - {"host", "port", "timeout_s"}:
         raise ConfigError("Managed RoboDojo worker options require robotics_evaluation mode")
     client = connect_robodojo(**options)
     try:
-        return RoboDojoBackend(client=client, artifact_store=artifact_store)
+        return RoboDojoBackend(
+            client=client, artifact_store=artifact_store, require_exact_layout=require_exact_layout
+        )
     except BaseException:
         client.close()
         raise

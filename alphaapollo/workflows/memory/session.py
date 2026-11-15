@@ -13,6 +13,7 @@ import os
 import stat
 import threading
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 
 from alphacore.memory import (
@@ -75,6 +76,7 @@ class WorkflowMemorySession:
         )
         if not isinstance(self._adapter, WorkflowMemoryAdapter):
             raise TypeError("adapter must implement WorkflowMemoryAdapter")
+        self._owned_backend = None
         if config.mode == "persistent":
             if memory is not None:
                 raise ValueError(
@@ -83,6 +85,7 @@ class WorkflowMemorySession:
             if config.persistent_backend is None or config.persistent_config is None:
                 raise RuntimeError("validated persistent memory configuration is incomplete")
             persistent = backends.build(config.persistent_backend, config.persistent_config)
+            self._owned_backend = persistent
             self._memory = TieredMemory(
                 persistent=persistent,
                 default_tiers=self.profile.tier_names,
@@ -92,7 +95,20 @@ class WorkflowMemorySession:
         self._scratchpads: dict[tuple[str, int], str] = {}
         self._sequence = 0
         self._lock = threading.RLock()
-        self._recover_journal()
+        try:
+            self._recover_journal()
+        except BaseException:
+            with suppress(BaseException):
+                self.close()
+            raise
+
+    def close(self) -> None:
+        """Close the backend constructed for this session, if it owns one."""
+        with self._lock:
+            close = getattr(self._owned_backend, "close", None)
+            if callable(close):
+                close()
+            self._owned_backend = None
 
     def augment_prompt(
         self,

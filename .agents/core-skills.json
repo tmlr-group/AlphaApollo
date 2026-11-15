@@ -1,6 +1,6 @@
 {
   "repository": "tmlr-group/AlphaCore",
-  "revision": "add253a4df9c8ed522d8c381defa16c02ede6680",
+  "revision": "2df56710e42963e35b74329a8721ec66dbab0896",
   "path": ".agents/skills",
   "guide": "SKILLS.md",
   "scope": "Development guidance only; target repository policy, templates and validation commands remain local.",
@@ -9,13 +9,13 @@
     ".agents/skills/0-propose-action/agents/openai.yaml": "f9e8104a814095f80baeb6a2ae68a1d4a14696a2b19f96d0c067566d92842b73",
     ".agents/skills/1-raise-issue/SKILL.md": "c52f56a4526b922be743d909428ed9f077b8e3e6de959d9b0d726b8d9054ed06",
     ".agents/skills/1-raise-issue/agents/openai.yaml": "63918581f0f9fc3badee39e512d7ddc5d05c9fe3926d719059f2de1200cf54f9",
-    ".agents/skills/2-implement-and-deliver/SKILL.md": "10e55517df84449bfc501f5647f903b9c4eb8839c74ed6855521559bb7a973a9",
+    ".agents/skills/2-implement-and-deliver/SKILL.md": "0360096933357625bee02147659d28efff316fc5d6ecc25e3635acb1167c2ab4",
     ".agents/skills/2-implement-and-deliver/agents/openai.yaml": "694dbf73c64d0b0c6e88584513d9d2e244a879323b793d1213a37b20c637269e",
     ".agents/skills/3-review-pr/SKILL.md": "8383369751bb2a70d77ad66abbb640c1c58d5541acdb77d53286b74715c7b5f2",
     ".agents/skills/3-review-pr/agents/openai.yaml": "bda7ed19fc765a494d0d3b26561853b7dd5d9f0bb375711dad36875b14a89231",
-    ".agents/skills/4-check-code-quality/SKILL.md": "6701f8cf07732a1e5e0d66f5c244b3ae3493c2d7a38efa70bd3c2de9401bd50f",
+    ".agents/skills/4-check-code-quality/SKILL.md": "5025400747418ff77b9ddec954228888be49a9e2bf3457c46c49919fd8711ab0",
     ".agents/skills/4-check-code-quality/agents/openai.yaml": "b13b1444a050732935f545a1eb69dea00f2a6374047baaa18eac8d0ee798e842",
-    ".agents/skills/4-check-code-quality/references/systematic-review.md": "bf1f4baaf8342772a3bc5c183581f0a1b5cf5de13eac7748bf83c890e23605e5",
+    ".agents/skills/4-check-code-quality/references/systematic-review.md": "2e5667527ff8187587d92b6b9ade3a52644e0edc417f97a6329c680cf58e4bc5",
     ".agents/skills/5-clean-up-backlog/SKILL.md": "6c30f52ef121eb410769c6aff9507bc357e50ad80b48d9dcaad28b768f57574f",
     ".agents/skills/5-clean-up-backlog/agents/openai.yaml": "b22c2ab13ecbb13833862c51f2b3b1b3f68a021f97faf63b79419f7fbea730fb",
     ".agents/skills/6-run-evaluation/SKILL.md": "68617ba9fde364c2b678512ffbd727131e0d49601532c7301f7820cb6eed5725",
@@ -26,10 +26,10 @@
     ".agents/skills/_shared/issue-evolution.md": "2d276dae3aa6db92b0611d4b8eedafb645d84a8401b189fe923c6fcf3e4c7d9c",
     ".agents/skills/_shared/issue-writing.md": "a1e43798c4198a3f29deff7055c19edfeb25bf65c9a10dce772fdf0d2df68a42",
     ".agents/skills/_shared/post-merge-checks.md": "d5fb18c3f548123e49b50efff1d825e8aa8723dcc46306e40e7b80af7031dd1d",
-    ".agents/skills/_shared/pr-writing.md": "4abca56de779f0f1420814dab24e1d98958fd1e95d22a8f20670648f83a8fe0e",
+    ".agents/skills/_shared/pr-writing.md": "ca5bc944474cccba68686ca69094152d5ca2eb1c478e1ebe68074cee539a9de4",
     ".agents/skills/_shared/review-checklist.md": "3a5b25b7dd66ba6796ae7e76e0b3ba1ebd3b43ca87006183c30524d1936043e5",
     ".agents/skills/_shared/write-clear-code.md": "96f4b0124cb23a3ddbea8f8e867a44cf79da75679efb71d6aadfca37c69afa42",
-    "SKILLS.md": "e9b93b6ca1b9f7c12b68c8f525bc1c8983b4b00faeba986c89171bb0d58c5be7",
+    "SKILLS.md": "387afd0c4be27f89f118fec591d96c4705da6e0bbb57a73a4aa9b601fe39f409",
     "docs/development/repositories.md": "76577e8a30059c091a3614bf3354df75337b7faff7ab3c7dd6fc607497cc961d"
   }
 }

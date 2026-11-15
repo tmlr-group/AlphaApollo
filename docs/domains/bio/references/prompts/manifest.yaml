@@ -1,0 +1,13 @@
+kind: frozen_prompt_references
+scope: verified_K562_Dev10_six_method_workflow
+methods:
+  qwen_only: qwen-direct.txt
+  qwen_pi: qwen-direct.txt
+  qwen_apollo_no_vc: qwen-apollo.txt
+  qwen_apollo_vc: qwen-apollo.txt
+  qwen_pi_apollo_no_vc: qwen-pi-apollo.txt
+  qwen_pi_apollo_vc: qwen-pi-apollo.txt
+sha256:
+  qwen-direct.txt: 630473206e78ca584da48ab3d5f1e24997a9cdbf3f9d95348bf594a7f55648ad
+  qwen-apollo.txt: 9b909adde817a60efed5f4d3c661a3b72a650e94c69dcc4931b6314c7793d9c7
+  qwen-pi-apollo.txt: 477377b2c392a05bd7ba21c4743a7a51f8bcabdbc0b59e99606b4199d49d4141

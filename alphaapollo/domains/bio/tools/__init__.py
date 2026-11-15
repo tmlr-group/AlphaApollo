@@ -30,6 +30,10 @@ from alphaapollo.domains.bio.tools.evidence import (
     EvidenceArtifact,
     EvidenceEnvelope,
 )
+from alphaapollo.domains.bio.tools.knowledge_graph import (
+    KnowledgeGraphQuery,
+    KnowledgeGraphQueryInput,
+)
 from alphaapollo.domains.bio.tools.response_matrix import (
     ResponseMatrixInspectResult,
     create_response_matrix_sandbox,
@@ -79,6 +83,8 @@ from alphaapollo.domains.bio.tools.scientific import (
 )
 
 __all__ = [
+    "KnowledgeGraphQuery",
+    "KnowledgeGraphQueryInput",
     "BIO_TOOL_IDS",
     "BIO_TOOL_SOURCE",
     "BIO_TOOL_SPECS",

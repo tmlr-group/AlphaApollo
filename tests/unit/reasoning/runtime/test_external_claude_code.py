@@ -118,6 +118,80 @@ class TestArgv:
         assert recorder.kwargs["cancel"] is stop
 
 
+_PIXEL = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+)
+
+
+class TestInitialObservationImages:
+    """Print mode has no image flag, so images ride one stream-json user message."""
+
+    def _observation(self) -> list[dict[str, Any]]:
+        return [
+            {"type": "text", "text": "Robot state: ready"},
+            {"type": "image", "data": _PIXEL, "mimeType": "image/png"},
+        ]
+
+    def test_images_are_sent_as_one_stream_json_user_message(self, tmp_path: Path) -> None:
+        recorder = _Recorder()
+        session = ClaudeCodeSession(tools=[], runner=recorder)
+        prompt = session.prepare_initial_observation(
+            self._observation(), prompt="fallback", workspace=tmp_path
+        )
+        assert prompt == "Robot state: ready"
+
+        session.run(AgentTask(task_id="t", system="s", prompt=prompt), workspace=tmp_path)
+
+        argv = recorder.argv
+        assert argv[argv.index("--input-format") + 1] == "stream-json"
+        assert argv[-2:] == ["--tools", ""]  # The variadic flag stays last.
+        message = json.loads(recorder.kwargs["prompt"])
+        assert message["type"] == "user"
+        assert message["message"]["content"] == [
+            {"type": "text", "text": "Robot state: ready"},
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": _PIXEL},
+            },
+        ]
+        assert list(tmp_path.iterdir()) == []  # Nothing is staged on disk.
+
+    def test_images_do_not_leak_into_the_next_submission(self, tmp_path: Path) -> None:
+        recorder = _Recorder()
+        session = ClaudeCodeSession(runner=recorder)
+        session.prepare_initial_observation(self._observation(), prompt="p", workspace=tmp_path)
+        session.run(_task(), workspace=tmp_path)
+        session.run(_task(), workspace=tmp_path)
+
+        assert "--input-format" not in recorder.argv
+        assert recorder.kwargs["prompt"] == "print the boot id"
+
+    def test_text_only_observation_keeps_the_plain_prompt(self, tmp_path: Path) -> None:
+        recorder = _Recorder()
+        session = ClaudeCodeSession(runner=recorder)
+        prompt = session.prepare_initial_observation(
+            [{"type": "text", "text": "just text"}], prompt="p", workspace=tmp_path
+        )
+        session.run(AgentTask(task_id="t", system="s", prompt=prompt), workspace=tmp_path)
+
+        assert "--input-format" not in recorder.argv
+        assert recorder.kwargs["prompt"] == "just text"
+
+    def test_a_second_pending_observation_is_refused(self, tmp_path: Path) -> None:
+        session = ClaudeCodeSession(runner=_Recorder())
+        session.prepare_initial_observation(self._observation(), prompt="p", workspace=tmp_path)
+        with pytest.raises(RuntimeError, match="pending initial observation"):
+            session.prepare_initial_observation(self._observation(), prompt="p", workspace=tmp_path)
+
+
+def test_effort_is_passed_and_validated() -> None:
+    argv = ClaudeCodeSession(effort="xhigh").argv(_task())
+    assert argv[argv.index("--effort") + 1] == "xhigh"
+    assert "--effort" not in ClaudeCodeSession().argv(_task())
+    with pytest.raises(ValueError, match="effort"):
+        ClaudeCodeSession(effort="extreme")
+
+
 class TestConstruction:
     @pytest.mark.parametrize(
         ("kwargs", "match"),

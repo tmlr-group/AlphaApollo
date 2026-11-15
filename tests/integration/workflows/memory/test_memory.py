@@ -520,6 +520,39 @@ def test_persistent_workflow_memory_uses_registered_backend(tmp_path) -> None:
     assert len(backend.snapshot(reader=scope)) == 1
 
 
+def test_memory_constructor_failure_closes_owned_backend(tmp_path) -> None:
+    closed = []
+
+    class Backend(WorkingMemory):
+        def close(self):
+            closed.append(self)
+
+    backend = Backend()
+    registry = MemoryBackendRegistry()
+    registry.register("example", lambda _: backend)
+    path = tmp_path / "workflow-memory.jsonl"
+    path.write_text("not JSON\n{}\n")
+    with pytest.raises(RuntimeError, match="invalid workflow memory journal"):
+        WorkflowMemorySession(
+            MemoryConfig(mode="persistent", persistent_backend="example", persistent_config={}),
+            workflow_name="journal",
+            run_id="run",
+            journal_path=path,
+            backends=registry,
+        )
+    assert closed == [backend]
+
+    borrowed = WorkflowMemorySession(
+        MemoryConfig(),
+        workflow_name="journal",
+        run_id="run",
+        journal_path=tmp_path / "new.jsonl",
+        memory=TieredMemory(persistent=backend),
+    )
+    borrowed.close()
+    assert closed == [backend]
+
+
 def test_workflow_memory_skips_a_verifier_without_a_bound_candidate(tmp_path) -> None:
     session = WorkflowMemorySession(
         MemoryConfig(),

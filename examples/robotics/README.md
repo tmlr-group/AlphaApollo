@@ -1,5 +1,8 @@
 # Robotics demo
 
+For opt-in Pi/Qwen RoboDojo C0, C1 and L0-only development conditions, see
+[the P0 recipes](ROBODOJO_P0.md).
+
 For the opt-in **Apollo Agent+VLA (formerly Z-prime)** LIBERO-PRO T/S and
 RoboCasa Target50 experiments, see [the experiment recipes](APOLLO_AGENT_VLA.md).
 They use only `vla_act` and explicit extended budgets; existing recipes retain
@@ -61,6 +64,33 @@ Codex, Pi, and Agent-only control recipes. Existing single-Agent leaves keep
 grant. Direct VLA keeps its direct-policy execution path.
 
 For a default single-Agent Workflow, the tool grant is `runtimes.<name>.options.tools`.
+
+For a single-Agent condition that must pass the original task verbatim, set
+`driver.options.require_original_vla_instruction: true`. This optional setting
+binds the episode's resolved public instruction into `vla_act`'s accepted string
+values. A rewritten subinstruction is rejected before policy inference or motion;
+Environment refusals consume a tool turn and wall time, with no automatic retry.
+Pi SDK validation can reject arguments before the tool executor runs. For
+Runtime-owned robotics Environments, the Pi bridge records those refusals through
+a separate refusal-only endpoint: one tool turn, no policy inference or simulator
+steps, and no automatic retry. A subsequent model correction can continue the
+same valid trajectory. This endpoint never executes the refused action, even if
+Apollo's validator would accept it. Tools use sequential execution so a refusal
+is accounted for before a later sibling call can move the robot. Unknown/native
+tools and missing bridge records still invalidate the attempt. Both
+native and external Agent runtimes receive the episode's matching tool schema. The default
+is false, preserving ordinary supplied-instruction behavior for explicit subgoal
+conditions. Reviewed VLA tools already bind the task internally. This setting
+does not change native success criteria or scoring.
+
+Ordinary VLA Agents advertise `stop_on_gripper_change` only when the episode
+declares a native single binary gripper command. Continuous opening fractions,
+multiple native gripper channels, or unavailable capabilities do not provide
+that handoff signal. This narrows the episode's schema for both Runtime types;
+ordinary bounded VLA segments remain available. Execution still checks the
+capability contract at the recorded action boundary. Reviewed VLA tools keep
+their existing schema.
+
 The native Agent leaf grants `[vla_act, finish]`; an evaluation Agent may additionally be granted
 `move_to`, `set_gripper`, `retreat`, `rotate_wrist`, `view_env_state`,
 `segment`, and `detect_objects`. An explicit grant may select any non-empty
