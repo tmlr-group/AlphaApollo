@@ -1364,8 +1364,9 @@ class PrimitiveTools:
                             for _, point, wrist in legs
                         ],
                     )
-                except Exception:  # noqa: BLE001 - the check is advisory; motion still stalls safely
+                except Exception as error:  # noqa: BLE001 - advisory; motion still stalls safely
                     reach_log.clear()
+                    reach_log.append({"unavailable": type(error).__name__})
                     break
                 blocked = next(
                     (

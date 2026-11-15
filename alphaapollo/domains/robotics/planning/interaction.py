@@ -19,7 +19,7 @@ the reverse dependency would create a cycle at the composition boundary.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from inspect import getattr_static
 from typing import Any
@@ -584,6 +584,20 @@ class ControllerBackendProxy:
         if self.status().episode_steps_used != before.episode_steps_used:
             raise RobotProtocolError("surface map changed the episode step count")
         return {**result, "episode_steps_used": before.episode_steps_used}
+
+    def reach_check(self, *, arm: str, waypoints: Sequence[Mapping[str, Any]]) -> list[dict]:
+        """Forward the robot-only reach prediction; never steps the simulator."""
+
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        check = getattr(self._interaction._backend, "reach_check", None)
+        if not callable(check):
+            raise RuntimeError("this episode does not expose a reach check")
+        before = self.status()
+        result = check(arm=arm, waypoints=waypoints)
+        if self.status().episode_steps_used != before.episode_steps_used:
+            raise RobotProtocolError("reach check changed the episode step count")
+        return result
 
     def status(self) -> RobotEpisodeStatus:
         """Return the atomic policy-relative state for ``BackendRobotEpisode``.
