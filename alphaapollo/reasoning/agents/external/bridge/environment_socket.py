@@ -232,15 +232,10 @@ class RuntimeEnvironmentSocket:
                     if specs is None
                     else [spec.to_openai_tool() for spec in specs if spec.model_visible]
                 )
-                self._send_response(
-                    connection,
-                    {
-                        "tools": tools,
-                        "supports_tool_rejections": callable(
-                            getattr(self._environment, "reject_tool_call", None)
-                        ),
-                    },
-                )
+                payload: dict[str, Any] = {"tools": tools}
+                if callable(getattr(self._environment, "reject_tool_call", None)):
+                    payload["supports_tool_rejections"] = True
+                self._send_response(connection, payload)
                 return
             action = request.get("action")
             if not isinstance(action, Mapping):
