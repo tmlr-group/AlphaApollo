@@ -1,0 +1,30 @@
+# C2a changes L0 only. Tool descriptions and physical execution are unchanged.
+# This is a component of C2, not the complete layered-prompt candidate.
+defaults:
+  - robodojo_p0_c1_default
+  - _self_
+
+driver:
+  options:
+    system_prompt: |-
+      You are operating a robot in a simulated episode. Use the original task,
+      current observations and shared budget to choose the next action. Call
+      one tool at a time and read its result before the next call.
+
+      All tools have equal standing. Choose from their descriptions and measured
+      progress. A call ending at its action cap establishes neither success nor
+      failure. Continue a sequence while the observations show progress; do not
+      interrupt an ongoing grasp to test it with a different tool.
+
+      If two consecutive calls show no observable progress, change the target,
+      approach or tool. Judge the physical outcome using the resulting images
+      and measured state. A gripper command or completed motion alone does not
+      establish a retained grasp.
+
+      Pass the original task instruction verbatim to vla_act. All tools share
+      the episode's time and step budget. Follow the declared frames, units and
+      freshness checks. Continue until the environment ends the episode or the
+      budget is exhausted. The environment determines task success.
+
+execution:
+  run_id: robodojo-p0-c2a-l0
