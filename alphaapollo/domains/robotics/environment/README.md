@@ -66,7 +66,9 @@ translation in metres between the two endpoint observations. Named arms
 report normalized gripper opening (0 closed, 1 open); legacy single-arm
 observations report finger joint positions in metres. Gripper readings are
 ordered before/after. Missing readings are null and missing or incompatible
-arm pairs have no row. Net translation does not measure path length, object
+arm pairs have no row. When the public receipt exceeds the feedback limit,
+`measured_motion_truncated` counts the omitted trailing rows. Step counts and
+the stop reason remain available. Net translation does not measure path length, object
 motion or grasp success. A lost backend response retains the existing
 `progress_uncertain` error without an inferred endpoint.
 

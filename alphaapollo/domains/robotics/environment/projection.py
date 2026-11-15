@@ -519,6 +519,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                 for arm in output["measured_motion"]
                 if isinstance(arm, Mapping)
             ]
+            return _bound_result_rows(result, "measured_motion", MAX_OBSERVATION_STREAM_BYTES)
         return result
     if tool_id == "grasp_plan":
         result = _copy_fields(
@@ -604,7 +605,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
         if "overlay" in output:
             result["overlay"] = _copy_fields(output["overlay"], {"camera"})
             result["instances_omitted"] = output.get("instances_omitted", 0)
-        return _bound_perception_items(result)
+        return _bound_result_rows(result, "items", MAX_PERCEPTION_RESULT_BYTES)
     if tool_id == "navigate_to":
         return _copy_fields(
             output,
@@ -708,33 +709,26 @@ _BOUNDED_PAYLOAD_KEYS = (
 )
 
 
-def _bound_perception_items(result: dict[str, Any]) -> dict[str, Any]:
-    """Trim trailing perception items in place and return the same result dict.
+def _bound_result_rows(result: dict[str, Any], field: str, limit: int) -> dict[str, Any]:
+    """Keep the largest fitting prefix, preserving fixed fields and the omitted row count."""
 
-    ``count`` keeps the full provider item count and ``items_truncated`` names
-    how many items were dropped, so a cut result is always visible as such.
-    The largest fitting prefix is found by binary search: serialized size is
-    monotone in the kept-item count, and re-serializing a provider-sized
-    result once per dropped item would be quadratic.
-    """
-
-    def _size(value: Mapping[str, Any]) -> int:
+    def size(value: Mapping[str, Any]) -> int:
         return len(json.dumps(value, sort_keys=True).encode("utf-8"))
 
-    items = result["items"]
-    if _size(result) <= MAX_PERCEPTION_RESULT_BYTES:
+    rows = result[field]
+    if size(result) <= limit:
         return result
-    total = len(items)
-    low, high = 0, total
+    omitted = f"{field}_truncated"
+    low, high = 0, len(rows)
     while low < high:
         keep = (low + high + 1) // 2
-        probe = {**result, "items": items[:keep], "items_truncated": total - keep}
-        if _size(probe) <= MAX_PERCEPTION_RESULT_BYTES:
+        probe = {**result, field: rows[:keep], omitted: len(rows) - keep}
+        if size(probe) <= limit:
             low = keep
         else:
             high = keep - 1
-    result["items"] = items[:low]
-    result["items_truncated"] = total - low
+    result[field] = rows[:low]
+    result[omitted] = len(rows) - low
     return result
 
 
