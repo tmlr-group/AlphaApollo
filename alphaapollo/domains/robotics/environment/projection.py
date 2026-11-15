@@ -7,8 +7,8 @@
 
 Backend observations and robotics tool responses are rich internal records. This
 module owns the narrower, fail-closed projection sent to a planner: resolved RGB
-content, public view labels, normalized tool outcomes, authoritative episode
-truth, and budget counters. Backend state and provenance remain available to the
+content, public view labels, normalized tool outcomes, termination signals,
+and budget counters. Backend state and provenance remain available to the
 execution and trajectory layers without becoming model-visible by default.
 Initial and continuation messages are assembled here from already-loaded image
 blocks; episode state and artifact-loading failure timing remain with the caller.
@@ -287,11 +287,9 @@ def agent_tool_response_payload(
 ) -> dict[str, Any]:
     """Project a raw robotics result into the planner's explicit allowlist.
 
-    Successful results expose only tool-specific public fields.  Failures use
-    the RPent-style debugging payload produced by the robotics handlers: the
-    exception text and traceback are intentionally model-visible, but raw
-    observations, artifacts, provider responses, and successful stdout remain
-    outside the planner boundary.
+    Successful results expose only tool-specific public fields. Failures expose
+    fixed messages and validated execution counters. Raw exception messages,
+    tracebacks and provider responses remain in private execution records.
     """
 
     raw = tool_response_payload(result, request=request, feedback_mode=feedback_mode)
@@ -318,13 +316,13 @@ def agent_tool_response_payload(
             payload["isError"] = True
         return _bound_agent_payload(payload)
 
-    error = raw.get("error")
-    message = error.get("message") if isinstance(error, Mapping) else result.message
     if result.code == "invalid_arguments" and request is not None:
-        payload["error"] = f"bad arguments for {request.tool_id}: {message}"
+        payload["error"] = f"bad arguments for {request.tool_id}: check the tool schema"
         payload["got"] = deepcopy(request.arguments)
+    elif result.code == "unknown_tool":
+        payload["error"] = "unknown robotics tool: choose an available tool"
     else:
-        payload["error"] = message
+        payload["error"] = "robotics tool request rejected"
     payload["isError"] = True
     return _bound_agent_payload(payload)
 
@@ -344,12 +342,14 @@ def observation_payload(
     ``result`` is None for initial observations, planner text and advisory calls.
     With a request but no result, the tool is recorded as advisory (``finish``).
     The environment fields describe the episode; ``tool`` describes only the
-    current operation.
+    current operation. ``environment_success`` is retained as an input for
+    compatibility, but task verdicts are evaluator evidence and never appear
+    in model-visible feedback, including after native termination.
     """
 
     payload: dict[str, Any] = {
         "environment_terminated": bool(environment_terminated),
-        "environment_success": (None if environment_success is None else bool(environment_success)),
+        "environment_success": None,
         "next_action_required": bool(next_action_required),
     }
     if result is not None:
@@ -542,14 +542,10 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
 
 
 def _project_tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Select the error envelope, using a generic error when output is absent."""
+    """Retain execution evidence without exposing untrusted exception details."""
 
     raw = output if output is not None else {}
-    failure = {
-        key: deepcopy(raw[key])
-        for key in ("error", "got", "traceback", "state_capture_error")
-        if key in raw
-    }
+    failure: dict[str, Any] = {"error": "robotics tool failed"}
     progress_uncertain = raw.get("progress_uncertain") is True
     if progress_uncertain:
         # An in-flight Backend action may have moved before its response was
@@ -562,10 +558,6 @@ def _project_tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
             value = raw.get(key)
             if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                 failure[key] = value
-    if "error" not in failure:
-        # Arbitrary stdout/stderr are logs, not an Agent-facing contract. Only
-        # the structured RPent envelope above may cross the projection boundary.
-        failure["error"] = "robotics tool failed"
     return failure
 
 
