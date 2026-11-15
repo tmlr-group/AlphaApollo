@@ -421,3 +421,50 @@ def test_handler_keeps_both_gripper_override_forms_but_dual_arm_catalog_exposes_
         assert all(
             c.arguments["other_grippers_closed"] == {"left": False} for c in rig.motion.calls
         )
+
+
+@pytest.mark.parametrize(
+    "condition, hint",
+    [
+        ("missing", "Supply either a fresh target or a current candidate_id"),
+        ("both", "Remove one and retry"),
+        ("unknown", "Choose an ID from the latest grasp plan"),
+        ("stale", "Measure a fresh target"),
+    ],
+)
+def test_selection_failure_gives_public_recovery_before_motion(rig, condition, hint):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+
+    candidate = plan(rig)[0]["candidate_id"]
+    args = {"other_gripper_closed": False}
+    if condition != "missing":
+        args["candidate_id"] = "private-unknown-id" if condition == "unknown" else candidate
+    if condition == "both":
+        args["target"] = target(rig.episode.step)
+    if condition == "stale":
+        rig.episode.step += 1
+    request = ToolRequest(call_id="selection", tool_id="execute_grasp", arguments=args)
+    reply = rig.execute(request, ExecutionContext(session_id="selection"))
+    public = agent_tool_response_payload(reply, request=request)
+    assert public["isError"] and public["simulator_steps_executed"] == 0
+    assert hint in public["error"]
+    assert "private-unknown-id" not in json.dumps(public)
+    assert not rig.motion.calls
+    # The proposed recovery also works when grasp_plan is not granted.
+    repaired = call(
+        rig, "execute_grasp", {"target": target(rig.episode.step), "other_gripper_closed": False}
+    )
+    assert repaired["simulator_steps_executed"] > 0
+
+
+@pytest.mark.parametrize("code", ["private-error", {"private": "text"}])
+def test_unknown_selection_errors_remain_private(code):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+
+    response = ToolResponse(
+        call_id="private",
+        tool_id="execute_grasp",
+        exit_code=1,
+        stdout=json.dumps({"selection_error": code, "error": "private details"}),
+    )
+    assert agent_tool_response_payload(response)["error"] == "robotics tool failed"

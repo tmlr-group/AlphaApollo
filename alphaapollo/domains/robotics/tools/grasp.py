@@ -158,6 +158,11 @@ class Plan:
     geometry: ParallelJawGraspGeometry
 
 
+def _selection_failure(code: str, detail: str) -> dict:
+    # All selection checks precede the first motion command.
+    return {"selection_error": code, "error": detail, "simulator_steps_executed": 0}
+
+
 class GraspTools:
     action_requirements = GRASP_REQUIREMENTS
 
@@ -284,7 +289,8 @@ class GraspTools:
                 tool_id=request.tool_id,
                 stdout=json.dumps(payload),
                 exit_code=int(
-                    payload.get("stop_reason") in {"stage_failed", "execution_uncertain"}
+                    "selection_error" in payload
+                    or payload.get("stop_reason") in {"stage_failed", "execution_uncertain"}
                 ),
             )
         except Exception as exc:
@@ -294,7 +300,10 @@ class GraspTools:
         args = request.arguments
         deadline = time.monotonic() + context.timeout_s if context.timeout_s is not None else None
         if ("candidate_id" in args) == ("target" in args):
-            raise ToolArgumentError("provide exactly one of candidate_id or target")
+            return _selection_failure(
+                "ambiguous_target" if "target" in args else "missing_target",
+                "provide exactly one of candidate_id or target",
+            )
         if "target" in args:
             planned = self._plan(args["target"], geometry)
             if not planned["candidates"]:
@@ -304,14 +313,18 @@ class GraspTools:
             candidate_id = args["candidate_id"]
         plan = self.plan
         if plan is None or plan.step != self.episode.status().episode_steps_used:
-            raise ToolArgumentError("plan missing or stale; measure and plan again")
+            return _selection_failure(
+                "stale_candidate", "plan missing or stale; measure and plan again"
+            )
         if plan.geometry != geometry:
-            raise ToolArgumentError("grasp geometry changed; measure and plan again")
+            return _selection_failure(
+                "stale_candidate", "grasp geometry changed; measure and plan again"
+            )
         if self.episode.observe().observation_timestamp != plan.timestamp:
-            raise ToolArgumentError("plan belongs to a different observation")
+            return _selection_failure("stale_candidate", "plan belongs to a different observation")
         candidate = next((c for c in plan.candidates if c["candidate_id"] == candidate_id), None)
         if candidate is None:
-            raise ToolArgumentError("unknown candidate_id")
+            return _selection_failure("unknown_candidate", "unknown candidate_id")
         other_names = set(self.episode.observe().arms) - {plan.arm}
         holds = args.get("other_grippers_closed", {})
         if "other_gripper_closed" in args:

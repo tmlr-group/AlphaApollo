@@ -312,7 +312,7 @@ def agent_tool_response_payload(
             if public_result:
                 payload["result"] = public_result
         else:
-            payload.update(_project_tool_failure(output))
+            payload.update(_project_tool_failure(result.tool_id, output))
             if result.tool_id == "execute_grasp" and output and "stages" in output:
                 payload["result"] = _project_tool_result(result.tool_id, output)
             payload["isError"] = True
@@ -651,7 +651,20 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
     return {}
 
 
-def _project_tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
+_GRASP_SELECTION_HINTS = {
+    "missing_target": "No grasp target. Supply either a fresh target or a current candidate_id.",
+    "ambiguous_target": "Both target and candidate_id were supplied. Remove one and retry.",
+    "unknown_candidate": (
+        "Unknown candidate_id. Choose an ID from the latest grasp plan or measure a fresh target."
+    ),
+    "stale_candidate": (
+        "The grasp plan is no longer current. Measure a fresh target and submit it directly "
+        "or plan again before choosing a candidate_id."
+    ),
+}
+
+
+def _project_tool_failure(tool_id: str, output: Mapping[str, Any] | None) -> dict[str, Any]:
     """Retain execution evidence without exposing untrusted exception details."""
 
     raw = output if output is not None else {}
@@ -662,6 +675,13 @@ def _project_tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
         # lost. Exact execution counters and uncertainty are mutually exclusive.
         failure["progress_uncertain"] = True
     else:
+        selection = raw.get("selection_error")
+        if (
+            tool_id == "execute_grasp"
+            and isinstance(selection, str)
+            and selection in _GRASP_SELECTION_HINTS
+        ):
+            failure["error"] = _GRASP_SELECTION_HINTS[selection]
         # Stdout is tool-controlled data, so only non-boolean, non-negative
         # integers may cross the projection boundary as exact counters.
         for key in _EXECUTION_COUNTER_KEYS:
