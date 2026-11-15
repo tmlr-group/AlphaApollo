@@ -118,6 +118,15 @@ parallel-call aggregate is marked `synthesized: true` because its summed reward
 and last observation are a projection, while each component transition remains
 embedded unchanged.
 
+An Environment may expose `project_termination_reason(reason) -> str` to project
+the reason in that closed-environment error. The result must be nonempty text;
+a failed projection never falls back to the private reason. Robotics always
+projects `environment_terminated`, including through its evaluation adapter,
+because native verdicts are private. There is no agent or configuration override.
+Environments without this capability keep their existing reason. The Runtime
+retains the original transition and notifies its operator callback with the
+original reason; only the rejected tool response uses this public projection.
+
 For Environment-owned tool loops, Claude Code uses `tools: []`, and pi uses
 `tool_mode: no_builtin`. Native `codex exec` retains its own execution tools;
 the trajectory separates their activity from authoritative Environment transitions.

@@ -80,6 +80,9 @@ class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
             metadata=metadata,
         )
 
+    def project_termination_reason(self, reason: str) -> str:
+        return self._environment.project_termination_reason(reason)
+
     def project_response(self, response: object) -> Any:
         return self._environment.project_response(response)
 

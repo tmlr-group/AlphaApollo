@@ -833,6 +833,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     # ------------------------------------------------------------------
     # Runtime projection
     # ------------------------------------------------------------------
+    def project_termination_reason(self, _reason: str) -> str:
+        """Keep task verdicts private in external bridges after the episode ends."""
+
+        return _TERMINATION_ENVIRONMENT
+
     def project_response(self, response: object) -> Any:
         """Project a generation into the message shape ``normalize`` accepts."""
 
