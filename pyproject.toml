@@ -163,9 +163,6 @@ math-regina = ["regina>=7.4,<8"]
 # Bound must stay identical to the ``data`` extra: one version everywhere.
 data-parquet = ["pyarrow>=15,<26"]
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
-# The packaged SAM3 perception server and Robotics MCP provider adapter.
-# Model and MCP dependencies load only when the service/provider is started.
-# SAM3 requires a transformers release that ships Sam3Model/Sam3Processor.
 # Optional text-to-mask service, qualified separately from the SAM3 stack.
 robotics-grounded-sam2 = [
     "mcp>=1.27,<2",
@@ -177,6 +174,9 @@ robotics-grounded-sam2 = [
     "pillow>=10",
     "numpy>=1.24",
 ]
+# The packaged SAM3 perception server and Robotics MCP provider adapter.
+# Model and MCP dependencies load only when the service/provider is started.
+# SAM3 requires a transformers release that ships Sam3Model/Sam3Processor.
 robotics-services = [
     "alphacore-cli>=0.2.0,<0.3",
     "mcp>=1.27,<2",
@@ -204,7 +204,7 @@ alphaapollo-openpi-libero = "alphaapollo.domains.robotics.policy.serving.openpi:
 include-package-data = true
 
 [tool.setuptools.package-data]
-"alphaapollo.domains.robotics.runtime" = ["versions.json"]
+"alphaapollo.domains.robotics.runtime" = ["versions.json", "scene_ref.schema.json"]
 "alphaapollo.domains.robotics.tools.serving" = ["README.md"]
 "alphaapollo.domains.robotics.policy.serving.openpi" = ["*.sh", "README.md"]
 "alphaapollo.configs" = ["**/*.yaml", "robotics/README.md", "bio/state/public_mappings/*.json"]

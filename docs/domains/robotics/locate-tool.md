@@ -74,6 +74,7 @@ operator can launch the implementation module, for example:
 
 ```sh
 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 NUMEXPR_NUM_THREADS=2 \
+TOKENIZERS_PARALLELISM=false RAYON_NUM_THREADS=2 \
 python -m alphaapollo.domains.robotics.tools.serving.grounded_sam2 \
   --detector-path /srv/models/grounding-dino-tiny \
   --mask-path /srv/models/sam2.1-hiera-tiny \
@@ -85,7 +86,10 @@ contract and `MCPPerceptionProvider`. Configure its perception capability as
 text-only (`point_prompts: false`). Model calls are serialized; the default
 resource bounds are two Torch intra-op threads, four million input pixels, three returned
 instances and eight cached receipt entries. The CLI sets one Torch inter-op thread. Bound native library threading before
-imports as in the example and use allocated CPU affinity. Total OS thread count
+imports as in the example and verify allocated CPU affinity inside the container.
+A scheduler CPU request alone may leave a broader container affinity mask; use
+an operator-selected subset of already allocated CPUs when a strict bound is
+required. Total OS thread count
 may include transport and native-library workers. The operator still owns process
 supervision, service lifetime, RAM and optional GPU budgets. RPC timeout does not
 prove that an in-flight remote model forward was interrupted.
