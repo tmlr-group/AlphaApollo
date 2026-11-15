@@ -144,7 +144,11 @@ def tabletop_objects(
                 pixel=[int(round(cols.mean())), int(round(rows.mean()))],
                 bbox=[int(cols.min()), int(rows.min()), int(cols.max()), int(rows.max())],
                 pixels=pixels,
-                centre_xyz=[float(top_centre[0]), float(top_centre[1]), plane_z + top],
+                # A low base carrying something taller keeps its own footprint centre.
+                centre_xyz=[
+                    *(float(v) for v in (centre if on_top else top_centre)),
+                    plane_z + top,
+                ],
                 height_m=top,
                 length_m=length,
                 width_m=breadth,
