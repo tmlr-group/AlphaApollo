@@ -311,6 +311,7 @@ _REACH_TOLERANCE_M = 0.02
 _GRASP_FAILURES = frozenset({"empty_grasp", "grasp_slipped", "dropped_in_transit", "pick_unreachable"})
 _REPEAT_RADIUS_M = 0.02
 _SNAP_RADIUS_M = 0.03
+_THIN_OBJECT_M = 0.012
 _REACH_TOLERANCE_RAD = 0.2
 _CLOSE_MIN_STEPS = 10
 _CLOSE_CHUNK_STEPS = 5
@@ -1293,6 +1294,11 @@ class PrimitiveTools:
                     round(sum(p[1] for p in resets) / len(resets) + 0.07, 3),
                 ]
                 hint["other_arm"] = other
+            if pick is not None and float(args.get("object_height_m", 0.02)) < _THIN_OBJECT_M:
+                hint["thin_object"] = (
+                    "objects lower than 12 mm are often not held by a top-down pinch: the "
+                    "fingertips reach the table about 9 mm below the pad centre"
+                )
             if pick is not None and final in _GRASP_FAILURES:
                 spot = (float(pick["x"]), float(pick["y"]), float(pick["z"]))
                 earlier = [
@@ -1516,7 +1522,9 @@ class PrimitiveTools:
                         request.tool_id, grip=-1.0, steps=min(8, max(0, budget - used))
                     ),
                 )
-                return finish("empty_grasp")
+                # Jaws that stopped on something and then emptied while lifting held it
+                # and lost it; only jaws that met on nothing at once are an empty grasp.
+                return finish("empty_grasp" if empty(opening["after_close"]) else "grasp_slipped")
             if slipped(opening["after_close"], opening["after_lift"]):
                 # The jaws kept closing while lifting: the object is being squeezed out.
                 run(

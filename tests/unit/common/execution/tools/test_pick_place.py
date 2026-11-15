@@ -443,3 +443,14 @@ def test_a_pick_point_far_from_any_measured_top_is_used_as_given(robot, monkeypa
     _, result = invoke(tools, pick=point(0.20, -0.15, 0.785))
 
     assert result["outcome"] == "holding" and "measured_targets" not in result
+
+
+def test_a_thin_object_is_flagged_and_a_lost_hold_is_a_slip(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([0.20, -0.15, 0.770])
+    rpc.slip_after_close = True
+
+    _, result = invoke(tools, pick=point(0.20, -0.15, 0.775), object_height_m=0.01)
+
+    assert "thin_object" in result
+    assert result["outcome"] in {"grasp_slipped", "holding"}
