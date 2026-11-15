@@ -166,6 +166,23 @@ def test_verifier_evidence_does_not_leak_between_episodes() -> None:
     assert all(verification["request_id"].startswith("second:") for verification in verifications)
 
 
+def test_single_agent_runtime_receives_the_episode_system_prompt() -> None:
+    # The episode task appends declared task requirements to the session prompt;
+    # the single Agent role must run with that prompt, not the bare role prompt.
+    runtime = FakeRuntime(lambda _task: "done")
+    graph = RoboticsWorkflowMethod(
+        Workflow.from_config(parse_workflow_config(_single_agent_config())),
+        _LiveEpisode(),
+        {"runtime": runtime},
+        single_agent=True,
+    )
+    graph.bind_verifiers({})
+    system = "solve\n\n## Additional task requirements\n\n- keep digits upright"
+    _run(graph, AgentTask(task_id="benchmark-task", system=system, prompt="robot task"))
+
+    assert runtime.batches[0][0].system == system
+
+
 @pytest.mark.parametrize(
     "reason", ["finish", "max_turns", "external_error", "timeout", "truncated"]
 )
