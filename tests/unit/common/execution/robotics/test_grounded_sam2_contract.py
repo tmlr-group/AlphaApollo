@@ -93,3 +93,24 @@ def test_invalid_input_rejected_before_forward(tmp_path, change):
     with pytest.raises(ValueError):
         p.inspect(**kwargs)
     assert calls == []
+
+
+@pytest.mark.parametrize("producer", [None, "grounded-sam2"])
+def test_shared_renderer_records_the_actual_producer(tmp_path, monkeypatch, producer):
+    import numpy as np
+
+    from alphaapollo.domains.robotics.tools.serving.sam3 import _store_overlay
+    from alphaapollo.tool_execution.workspace import ArtifactStore
+
+    recorded = []
+    put = ArtifactStore.put
+
+    def record(self, data, **kwargs):
+        recorded.append(kwargs["created_by"])
+        return put(self, data, **kwargs)
+
+    monkeypatch.setattr(ArtifactStore, "put", record)
+    kwargs = {} if producer is None else {"created_by": producer}
+    digest = _store_overlay(np.zeros((16, 16, 3), dtype=np.uint8), [], tmp_path, **kwargs)
+    assert (tmp_path / digest[:2] / digest).exists()
+    assert recorded == ["sam3-hf" if producer is None else producer]
