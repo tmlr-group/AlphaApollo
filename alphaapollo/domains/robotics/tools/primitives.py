@@ -1611,12 +1611,16 @@ class PrimitiveTools:
                 return finish("dropped_in_transit")
             if pitched_place and pick is not None:
                 # Measured on the X5: an object let go from a forward-tilted wrist lands
-                # 2-4 cm further along the fingers, so release a little short.
+                # 2-4 cm further along the fingers, so release a little short. A flat
+                # object slides less: 1.5 cm digits released 2.5 cm short landed 1.3-1.5
+                # cm short (T3), i.e. they slid about 1.1 cm.
                 forward = np.asarray(local_to_world((1.0, 0.0, 0.0), wrist), dtype=float)[:2]
                 norm = float(np.linalg.norm(forward))
                 if norm > 1e-6:
                     lead = min(
-                        _TILTED_RELEASE_LEAD_M, 0.9 * float(args.get("object_length_m", 0.04))
+                        _TILTED_RELEASE_LEAD_M,
+                        0.9 * float(args.get("object_length_m", 0.04)),
+                        0.7 * float(args.get("object_height_m", 0.02)),
                     )
                     release = release - [*(lead * forward / norm), 0.0]
                     opening["release_shifted_m"] = round(lead, 3)

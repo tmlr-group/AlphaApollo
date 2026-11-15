@@ -183,6 +183,23 @@ def test_pick_and_place_moves_the_object_and_accounts_every_step(robot):
     assert rpc.positions[1] == [0.3005, -0.3523, 0.9215]  # the other arm held its pose
 
 
+@pytest.mark.parametrize(("height", "lead"), [(0.02, 0.014), (0.05, 0.025)])
+def test_a_flat_object_is_released_less_short(robot, height, lead):
+    rpc, _, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+
+    _, result = invoke(
+        tools,
+        arm="left",
+        pick=point(-0.20, -0.15, 0.785),
+        place=point(-0.10, -0.10, 0.77),
+        object_height_m=height,
+    )
+
+    assert result["outcome"] == "placed"
+    assert result["gripper_opening"]["release_shifted_m"] == lead
+
+
 def test_empty_grasp_skips_the_place_and_reopens(robot):
     rpc, _, tools = robot
 
