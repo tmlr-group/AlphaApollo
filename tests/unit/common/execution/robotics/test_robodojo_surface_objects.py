@@ -73,3 +73,14 @@ def test_a_plain_object_has_nothing_on_top():
     (region,) = tabletop_objects(*_view([(-0.05, -0.05, 0.05, 0.05, 0.03)]))["regions"]
 
     assert "on_top" not in region
+
+
+def test_centre_comes_from_the_crown_not_a_low_side_face():
+    # A 5 cm object with a low skirt on its -y side, as an oblique view sees the side
+    # facing the camera: the reported centre stays over the top, not the skirt.
+    (region,) = tabletop_objects(
+        *_view([(0.10, 0.02, 0.14, 0.06, 0.05), (0.10, 0.00, 0.14, 0.02, 0.01)])
+    )["regions"]
+
+    assert np.allclose(region["centre_xyz"][:2], [0.12, 0.04], atol=0.005)
+    assert abs(region["centre_xyz"][2] - (TABLE_Z + 0.05)) < 0.005

@@ -122,6 +122,12 @@ def tabletop_objects(
         points = world[rows, cols]
         heights = above[rows, cols]
         centre = points[:, :2].mean(axis=0)
+        top = float(np.percentile(heights, 95))
+        # An oblique view also sees the side facing the camera, which pulls the mean
+        # of all points towards the camera by centimetres on tall round objects.
+        # The crown (points near the top) sits over the object's own axis.
+        crown = heights >= 0.7 * top
+        top_centre = points[crown, :2].mean(axis=0) if crown.sum() >= 5 else centre
         offsets = points[:, :2] - centre
         covariance = offsets.T @ offsets / max(len(offsets) - 1, 1)
         eigenvalues, eigenvectors = np.linalg.eigh(covariance)
@@ -130,7 +136,6 @@ def tabletop_objects(
         across = offsets @ eigenvectors[:, 0]
         length = float(np.percentile(along, 98) - np.percentile(along, 2))
         breadth = float(np.percentile(across, 98) - np.percentile(across, 2))
-        top = float(np.percentile(heights, 95))
         on_top = _resting_on_top(
             member, rows, cols, points, heights, centre, plane_z, min_pixels=max(8, min_pixels // 3)
         )
@@ -139,7 +144,7 @@ def tabletop_objects(
                 pixel=[int(round(cols.mean())), int(round(rows.mean()))],
                 bbox=[int(cols.min()), int(rows.min()), int(cols.max()), int(rows.max())],
                 pixels=pixels,
-                centre_xyz=[float(centre[0]), float(centre[1]), plane_z + top],
+                centre_xyz=[float(top_centre[0]), float(top_centre[1]), plane_z + top],
                 height_m=top,
                 length_m=length,
                 width_m=breadth,
