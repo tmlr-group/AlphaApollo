@@ -1525,3 +1525,72 @@ def test_each_environment_is_built_and_driven_on_one_dedicated_thread() -> None:
 
     # Distinct slots never share a worker.
     assert {name for _, name in threads["a"]} != {name for _, name in threads["b"]}
+
+
+def test_episode_tool_schemas_do_not_expand_grants_or_mix_concurrent_slots():
+    from alphaapollo.tool_execution.tools import ToolSpec
+
+    captured = []
+
+    class Backend:
+        def generate_batch(self, requests):
+            captured.extend(requests)
+            return [_echo(r) for r in requests]
+
+    class Environment(_Environment):
+        def tool_specs(self):
+            return tuple(
+                ToolSpec(
+                    tool_id=name,
+                    source="fixture",
+                    description="public " + name,
+                    parameters={
+                        "type": "object",
+                        "properties": {"code": {"type": "string", "enum": [self.task_id]}},
+                        "required": ["code"],
+                        "additionalProperties": False,
+                    },
+                )
+                for name in ("python", "sudo")
+            )
+
+    configured = ({"type": "function", "function": {"name": "python"}},)
+    runtime = AlphaApolloAgentRuntime(
+        Backend(),
+        model="fake",
+        environment_factory=lambda task: Environment(task.task_id, [_final()], []),
+        tools=configured,
+    )
+    runtime.run_batch(
+        [
+            _task(name, tools=["python"], agent_tool_schemas_from_environment=True)
+            for name in ("first", "second")
+        ]
+    )
+    assert [
+        r.tools[0]["function"]["parameters"]["properties"]["code"]["enum"] for r in captured
+    ] == [["first"], ["second"]]
+    assert all([t["function"]["name"] for t in r.tools] == ["python"] for r in captured)
+    assert configured == ({"type": "function", "function": {"name": "python"}},)
+
+
+@pytest.mark.parametrize("declared", [None, ()])
+def test_episode_tool_schema_failure_stops_before_generation(declared):
+    backend = _Backend({"a": [_Response("unused", "never")]})
+    events = []
+
+    class Environment(_Environment):
+        def tool_specs(self):
+            return declared
+
+    env = Environment("a", [_final()], events)
+    runtime = AlphaApolloAgentRuntime(
+        backend,
+        model="fake",
+        environment_factory=lambda task: env,
+        tools=({"type": "function", "function": {"name": "python"}},),
+    )
+    with pytest.raises(ValueError, match="Environment.tool_specs|missing granted tool schemas"):
+        runtime.run(_task("a", tools=["python"], agent_tool_schemas_from_environment=True))
+    assert backend.batches == [] and env.actions == []
+    assert events[-1][1] == "close"
