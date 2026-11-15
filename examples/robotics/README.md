@@ -67,9 +67,14 @@ For a single-Agent condition that must pass the original task verbatim, set
 binds the episode's resolved public instruction into `vla_act`'s accepted string
 values. A rewritten subinstruction is rejected before policy inference or motion;
 Environment refusals consume a tool turn and wall time, with no automatic retry.
-An external SDK may reject arguments before calling the Environment; the tested
-Pi SDK then leaves unbridged tool activity and the Runtime marks the whole
-attempt invalid. Retain that attempt rather than retrying it selectively. Both
+Pi SDK validation can reject arguments before the tool executor runs. For
+Runtime-owned robotics Environments, the Pi bridge records those refusals through
+a separate refusal-only endpoint: one tool turn, no policy inference or simulator
+steps, and no automatic retry. A subsequent model correction can continue the
+same valid trajectory. This endpoint never executes the refused action, even if
+Apollo's validator would accept it. Tools use sequential execution so a refusal
+is accounted for before a later sibling call can move the robot. Unknown/native
+tools and missing bridge records still invalidate the attempt. Both
 native and external Agent runtimes receive the episode's matching tool schema. The default
 is false, preserving ordinary supplied-instruction behavior for explicit subgoal
 conditions. Reviewed VLA tools already bind the task internally. This setting

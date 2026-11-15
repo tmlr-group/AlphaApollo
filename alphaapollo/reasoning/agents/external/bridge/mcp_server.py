@@ -42,6 +42,8 @@ directly to serve one client on stdio::
 from __future__ import annotations
 
 import argparse
+import asyncio
+import functools
 import os
 import signal
 import stat
@@ -49,8 +51,10 @@ import sys
 import uuid
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from typing import Any
 
 import anyio
+from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
@@ -91,7 +95,7 @@ def build_server(
     own allowlist, which the caller is expected to set to the same ids.
     """
 
-    return build_resolved_mcp_server(
+    server = build_resolved_mcp_server(
         bridge,
         context,
         tools=_resolve_tools(
@@ -101,6 +105,55 @@ def build_server(
         failure_guidance=failure_guidance,
         tool_result_feedback=tool_result_feedback,
     )
+    if environment_owned and getattr(bridge, "supports_tool_rejections", False):
+        _register_tool_rejections(server, bridge)
+    return server
+
+
+_REJECTION_META = "alphaapollo/rejected-tool-call"
+
+
+def _register_tool_rejections(server: Server, bridge: Any) -> None:
+    """Expose a refusal-only transport, never a second execution route."""
+
+    list_tools = server.request_handlers[types.ListToolsRequest]
+    call_tool = server.request_handlers[types.CallToolRequest]
+
+    async def advertised(request):
+        result = await list_tools(request)
+        for tool in result.root.tools:
+            tool.meta = {**(tool.meta or {}), _REJECTION_META: True}
+        return result
+
+    async def dispatch(request):
+        meta = request.params.meta
+        if meta is None or meta.model_dump().get(_REJECTION_META) is not True:
+            return await call_tool(request)
+        action = {
+            "id": f"mcp-{uuid.uuid4().hex[:12]}",
+            "function": {"name": request.params.name, "arguments": request.params.arguments or {}},
+        }
+        # Use the same serial worker as ordinary calls; refusal accounting must
+        # never race a physical action or another refusal.
+        result = await asyncio.get_running_loop().run_in_executor(
+            server.request_context.lifespan_context,
+            functools.partial(bridge.reject_tool_call, action),
+        )
+        return types.ServerResult(
+            types.CallToolResult(
+                content=[
+                    types.TextContent(**block)
+                    if block["type"] == "text"
+                    else types.ImageContent(**block)
+                    for block in result.content_blocks()
+                ],
+                structuredContent=result.observation_payload(),
+                isError=True,
+            )
+        )
+
+    server.request_handlers[types.ListToolsRequest] = advertised
+    server.request_handlers[types.CallToolRequest] = dispatch
 
 
 def _resolve_tools(
@@ -242,6 +295,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             else args.max_observation_stream_bytes
         ),
     )
+    if args.environment_socket is not None and bridge.supports_tool_rejections:
+        _register_tool_rejections(server, bridge)
 
     async def serve() -> None:
         # The SDK's default pipe reader blocks an AnyIO worker on readline.

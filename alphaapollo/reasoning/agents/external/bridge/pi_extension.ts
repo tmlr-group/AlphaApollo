@@ -55,6 +55,7 @@ const MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024;
 const MAX_BUFFERED_TOOL_IMAGE_RESULTS = 128;
 const OMITTED_IMAGES_TEXT = "[earlier image content omitted]";
 const MCP_ERROR_DETAILS_KEY = "alphaapolloMcpError";
+const REJECTION_META_KEY = "alphaapollo/rejected-tool-call";
 
 /** vLLM counting follows Core's OpenAI-compatible render contract. No history trimming. */
 export async function fitContext(
@@ -549,7 +550,7 @@ class McpStdioClient {
   }
 
   async listTools(): Promise<
-    Array<{ name: string; description?: string; inputSchema: Record<string, unknown> }>
+    Array<{ name: string; description?: string; inputSchema: Record<string, unknown>; _meta?: Record<string, unknown> }>
   > {
     return (await this.request("tools/list"))?.tools ?? [];
   }
@@ -557,8 +558,12 @@ class McpStdioClient {
   callTool(
     name: string,
     args: unknown,
+    rejected = false,
   ): Promise<{ content?: McpContentBlock[]; isError?: boolean }> {
-    return this.request("tools/call", { name, arguments: args ?? {} });
+    return this.request("tools/call", {
+      name, arguments: args ?? {},
+      ...(rejected ? { _meta: { [REJECTION_META_KEY]: true } } : {}),
+    });
   }
 
   close(): void {
@@ -601,7 +606,6 @@ export default async function (pi: ExtensionAPI) {
     }
   };
   if (audit !== undefined) {
-    pi.on("message_end", (event, context) => { recordAudit(event, context); });
     pi.on("session_compact", (event, context) => { recordAudit(event, context); });
   }
   if (samplingRaw !== undefined) {
@@ -744,6 +748,37 @@ export default async function (pi: ExtensionAPI) {
   }
   const clients: McpStdioClient[] = [];
   const owners = new Map<string, string>();
+  const rejectionOwners = new Map<string, McpStdioClient>();
+  const pendingCalls = new Map<string, { name: string; args: unknown; entered: boolean }>();
+  pi.on("message_end", async (event, context) => {
+    recordAudit(event, context);
+    const message = event.message;
+    if (message.role === "assistant") {
+      for (const block of message.content) {
+        if (block.type === "toolCall" && rejectionOwners.has(block.name)) {
+          pendingCalls.set(block.id, {
+            name: block.name, args: structuredClone(block.arguments), entered: false,
+          });
+        }
+      }
+    } else if (message.role === "toolResult") {
+      const call = pendingCalls.get(message.toolCallId);
+      pendingCalls.delete(message.toolCallId);
+      if (call && !call.entered && message.isError) {
+        // Pi validates before execute() and before its tool_call/tool_result
+        // hooks. Record that refusal through the owning Environment now, not
+        // by replaying the arguments through the ordinary execution endpoint.
+        try {
+          const result = await rejectionOwners.get(call.name)!.callTool(call.name, call.args, true);
+          if (result.isError !== true) throw new Error("refusal transport returned success");
+        } catch (error) {
+          context.abort();
+          process.exitCode = 1;
+          throw error;
+        }
+      }
+    }
+  });
   let initialContent: PiContent[] | undefined;
   let initialContentRejected = false;
   let initialContentInjected = false;
@@ -916,12 +951,19 @@ export default async function (pi: ExtensionAPI) {
         throw new Error(`tool ${tool.name} is offered by both ${previous} and ${label}`);
       }
       owners.set(tool.name, label);
+      const recordsRejections = tool._meta?.[REJECTION_META_KEY] === true;
+      if (recordsRejections) rejectionOwners.set(tool.name, client);
       pi.registerTool({
         name: tool.name,
         label: tool.name,
         description: tool.description ?? tool.name,
         parameters: tool.inputSchema as any,
+        // One Environment owns physical state and accounting. A rejected call
+        // must be recorded before a later sibling is allowed to move the robot.
+        ...(recordsRejections ? { executionMode: "sequential" as const } : {}),
         async execute(_toolCallId: string, params: unknown) {
+          const call = pendingCalls.get(_toolCallId);
+          if (call) call.entered = true;
           const result = await client.callTool(tool.name, params);
           // MCP and pi use the same text/image wire shape. Keep both kinds so
           // pi can place returned camera frames in the next model request.
@@ -941,6 +983,8 @@ export default async function (pi: ExtensionAPI) {
         recordAudit({ type: "session_snapshot", entries: context.sessionManager.getEntries() }, context);
       }
     } finally {
+      pendingCalls.clear();
+      rejectionOwners.clear();
       bufferedToolContent.clear();
       seenToolCallIds.clear();
       initialContent = undefined;
