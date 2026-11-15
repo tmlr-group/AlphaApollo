@@ -821,6 +821,14 @@ export default async function (pi: ExtensionAPI) {
     // A failed native summary emits no session_compact; close it once the run ends.
     pi.on("agent_end", () => { reportModelCall("end"); });
   }
+  // Pi appends the host cwd even when --system-prompt is supplied. An isolated
+  // custom-tool agent has no native filesystem tools and must receive only the
+  // caller's declared system text, without host metadata added by the CLI.
+  const exactSystemPrompt = process.env.ALPHAAPOLLO_PI_EXACT_SYSTEM_PROMPT;
+  if (exactSystemPrompt !== undefined) {
+    pi.on("before_agent_start", () => ({ systemPrompt: exactSystemPrompt }));
+  }
+
   const clients: McpStdioClient[] = [];
   const owners = new Map<string, string>();
   let initialContent: PiContent[] | undefined;

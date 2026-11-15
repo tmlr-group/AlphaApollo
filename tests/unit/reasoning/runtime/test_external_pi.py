@@ -997,6 +997,7 @@ def _supports_transform_types() -> bool:
         FIXTURES / "pi_extension_continuation_contract.mjs",
         FIXTURES / "pi_extension_reasoning_window_contract.mjs",
         FIXTURES / "pi_extension_idle_limit_contract.mjs",
+        FIXTURES / "pi_extension_system_prompt_contract.mjs",
     ],
 )
 def test_pi_extension_contract(contract: Path) -> None:
@@ -1348,3 +1349,31 @@ def test_pi_records_preflight_argument_error_once_without_an_mcp_dispatch():
         failures = [e for e in outcome.events if e.kind == "tool_result"]
         assert len(failures) == 1 and failures[0].failed
         assert failures[0].call_id == call_id and failures[0].content == message
+
+
+@pytest.mark.parametrize("tool_mode", ["none", "no_builtin"])
+def test_isolated_custom_prompt_is_scoped_per_run(tmp_path, tool_mode):
+    from alphaapollo.reasoning.agents.external.agents.pi import EXACT_SYSTEM_ENV
+
+    parent = {EXACT_SYSTEM_ENV: "stale private prompt", "KEEP_ME": "yes"}
+    recorder = _Recorder()
+    session = PiSession(tool_mode=tool_mode, isolate_discovery=True, env=parent, runner=recorder)
+    task = AgentTask(task_id="exact", system="Use only public observations.", prompt="Proceed.")
+    session.run(task, workspace=tmp_path)
+    assert recorder.kwargs["env"][EXACT_SYSTEM_ENV] == task.system
+    assert parent[EXACT_SYSTEM_ENV] == "stale private prompt"
+    assert "-e" in recorder.argv
+    session.run(AgentTask(task_id="next", system="", prompt="Proceed."), workspace=tmp_path)
+    assert EXACT_SYSTEM_ENV not in recorder.kwargs["env"]
+
+
+@pytest.mark.parametrize(
+    "options", [{"tool_mode": "default"}, {"tool_mode": "none", "isolate_discovery": False}]
+)
+def test_native_or_discoverable_sessions_keep_native_prompt_behavior(tmp_path, options):
+    from alphaapollo.reasoning.agents.external.agents.pi import EXACT_SYSTEM_ENV
+
+    recorder = _Recorder()
+    session = PiSession(env={EXACT_SYSTEM_ENV: "stale"}, runner=recorder, **options)
+    session.run(_task(), workspace=tmp_path)
+    assert EXACT_SYSTEM_ENV not in recorder.kwargs["env"]
