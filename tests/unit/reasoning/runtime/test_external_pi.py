@@ -1377,3 +1377,29 @@ def test_native_or_discoverable_sessions_keep_native_prompt_behavior(tmp_path, o
     session = PiSession(env={EXACT_SYSTEM_ENV: "stale"}, runner=recorder, **options)
     session.run(_task(), workspace=tmp_path)
     assert EXACT_SYSTEM_ENV not in recorder.kwargs["env"]
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_idle_limit_abort_ends_the_run_like_a_final_reply(tmp_path, marked):
+    identity = {"provider": "qwen", "model": "qwen3.8-27b"}
+    stream = _stream(
+        _assistant_message(
+            [{"type": "toolCall", "id": "c1", "name": "inspect_image", "arguments": {}}],
+            stopReason="toolUse",
+            **identity,
+        ),
+        _tool_result_record("c1", "inspect_image", [{"type": "text", "text": "same view"}]),
+        _assistant_message(
+            [], stopReason="error", errorMessage="This operation was aborted", **identity
+        ),
+    )
+    stderr = 'ALPHAAPOLLO_PI_IDLE_LIMIT:{"type": "alphaapollo_idle_limit"}\n' if marked else ""
+
+    outcome = PiSession(runner=_Recorder(stream, stderr)).run(_task(), workspace=tmp_path)
+
+    if marked:
+        assert outcome.termination_reason == "final"
+        assert outcome.provider_metadata["harness_stop"] == "idle_limit"
+    else:
+        # Without the harness marker an abort stays a provider error.
+        assert outcome.termination_reason == "external_error"

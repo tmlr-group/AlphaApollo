@@ -113,6 +113,9 @@ MODEL_CALLS_ENV = "ALPHAAPOLLO_PI_REPORT_MODEL_CALLS"
 EXACT_SYSTEM_ENV = "ALPHAAPOLLO_PI_EXACT_SYSTEM_PROMPT"
 _CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:"
 _SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
+#: The bundled extension ends a run deliberately after idle tool results; Pi then
+#: reports the cut stream as an aborted provider error.
+_IDLE_LIMIT_PREFIX = "ALPHAAPOLLO_PI_IDLE_LIMIT:"
 _SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:"
 _COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:"
 _COMPACTION_RETRY_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_RETRY:"
@@ -698,6 +701,20 @@ class PiSession:
                     **({"compaction_retries": compaction_retries} if compaction_retries else {}),
                     **({"compaction_error": compaction_failure} if compaction_failure else {}),
                 },
+            )
+        if (
+            outcome.termination_reason == "external_error"
+            and outcome.provider_metadata.get("assistant_stop_reason") == "error"
+            and "aborted" in str(outcome.provider_metadata.get("provider_error", "")).lower()
+            and any(line.startswith(_IDLE_LIMIT_PREFIX) for line in run.stderr.splitlines())
+            and not (run.timed_out or run.cancelled)
+        ):
+            # The harness stopped an agent that kept calling tools without acting. That
+            # is the agent's own outcome, not a provider fault: end it like a final reply.
+            outcome = replace(
+                outcome,
+                termination_reason="final",
+                provider_metadata={**outcome.provider_metadata, "harness_stop": "idle_limit"},
             )
         if self._sampling:
             applied = 0
