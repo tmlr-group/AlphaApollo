@@ -490,6 +490,23 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         allowed_tool_ids: frozenset[str] | None = None,
         workflow_scope: Mapping[str, Any] | None = None,
     ) -> EnvironmentTransition:
+        return self._record_step(
+            action, allowed_tool_ids=allowed_tool_ids, workflow_scope=workflow_scope
+        )
+
+    def reject_tool_call(self, action: Any) -> EnvironmentTransition:
+        """Account for an external SDK refusal without entering any tool handler."""
+
+        return self._record_step(action, external_rejection=True)
+
+    def _record_step(
+        self,
+        action: Any,
+        *,
+        allowed_tool_ids: frozenset[str] | None = None,
+        workflow_scope: Mapping[str, Any] | None = None,
+        external_rejection: bool = False,
+    ) -> EnvironmentTransition:
         """Record the actual Environment invocation without changing its outcome."""
 
         session = self._require_session()
@@ -507,7 +524,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             evidence["environment_turn"] = len(self._execution_turns) + 1
             self._execution_turns.append(deepcopy(evidence))
         try:
-            transition = self._step(action, allowed_tool_ids=allowed_tool_ids, evidence=evidence)
+            transition = self._step(
+                action,
+                allowed_tool_ids=allowed_tool_ids,
+                evidence=evidence,
+                external_rejection=external_rejection,
+            )
         except BaseException as exc:
             evidence["completion"] = "raised"
             evidence["error"] = {"type": type(exc).__name__, "message": str(exc)}
@@ -546,6 +568,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         *,
         allowed_tool_ids: frozenset[str] | None,
         evidence: dict[str, Any],
+        external_rejection: bool = False,
     ) -> EnvironmentTransition:
         """Validate/dispatch, snapshot the Episode, then publish one turn.
 
@@ -613,6 +636,18 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 request = projected
                 call_id = request.call_id
                 outcome = self._tool_request_error(request, allowed_tool_ids)
+                if external_rejection:
+                    evidence["external_rejection"] = True
+                    if outcome is None:
+                        # SDK and Environment validators may differ. Never replay
+                        # an SDK-refused call as motion, even if our schema accepts it.
+                        outcome = ToolError(
+                            stage="policy",
+                            code="external_tool_rejection",
+                            message="the external agent SDK rejected this tool call",
+                            tool_id=request.tool_id,
+                            call_id=request.call_id,
+                        )
 
             if isinstance(outcome, ToolError):
                 evidence["disposition"] = "rejected"

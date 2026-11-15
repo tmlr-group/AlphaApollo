@@ -255,7 +255,7 @@ class AgentEpisodeSession:
             self.settle_episode_memory(episode_id=result.spec.episode_id, accepted=accepted)
 
     def tool_specs(self) -> tuple[Any, ...]:
-        """Return the catalog resolved once for Generation and Environment."""
+        """Return run-scoped templates; each episode may narrow its schemas."""
 
         return self._tool_specs
 
@@ -384,7 +384,9 @@ class AgentEpisode:
             "session_id": episode_id,
             "actor": "robotics-agent",
         }
-        if self._session._require_original_vla_instruction:
+        if self._session._require_original_vla_instruction or (
+            "vla_act" in self._session._tool_ids and not self._session._vla_review
+        ):
             task_metadata["agent_tool_schemas_from_environment"] = True
         # Rollouts of one benchmark task are separate prepared rows -- one per
         # initial state -- so the row id cannot key evidence between them. The
@@ -453,8 +455,9 @@ class AgentEpisode:
         interaction = self.interaction
         if self._closed:
             raise RuntimeError("Agent Environment requested outside a bound Episode")
+        backend = interaction.attach_backend()
         episode = BackendRobotEpisode(
-            backend=interaction.attach_backend(),
+            backend=backend,
             task=interaction.task,
             reset_context=interaction.reset_context,
         )
@@ -527,14 +530,29 @@ class AgentEpisode:
             allowed_tool_ids=tuple(executors),
         )
         tool_specs = list(self._session.tool_specs())
-        if self._session._require_original_vla_instruction and not self._session._vla_review:
+        if "vla_act" in self._session._tool_ids and not self._session._vla_review:
+            from alphaapollo.domains.robotics.tools import vla_act_spec
             from alphaapollo.domains.robotics.tools._shared import thaw_json
 
-            for index, spec in enumerate(tool_specs):
-                if spec.tool_id == "vla_act":
-                    parameters = thaw_json(spec.parameters)
-                    parameters["properties"]["instruction"]["enum"] = [interaction.task.instruction]
-                    tool_specs[index] = replace(spec, parameters=parameters)
+            # Discovery must not turn an optional malformed descriptor into an
+            # unrecorded execution failure. The action boundary still validates
+            # capabilities and records its refusal before any handler/motion.
+            try:
+                capabilities = interaction.action_capabilities()
+            except Exception:
+                capabilities = None
+            layout = capabilities.native_layout if capabilities is not None else None
+            narrowed = vla_act_spec(
+                max_actions_limit=self._session._max_vla_actions,
+                supports_gripper_handoff=(
+                    layout is not None and layout.binary_gripper_channel is not None
+                ),
+            )
+            if self._session._require_original_vla_instruction:
+                parameters = thaw_json(narrowed.parameters)
+                parameters["properties"]["instruction"]["enum"] = [interaction.task.instruction]
+                narrowed = replace(narrowed, parameters=parameters)
+            tool_specs = [narrowed if spec.tool_id == "vla_act" else spec for spec in tool_specs]
         environment = RobotEnvironment(
             episode=episode,
             instruction=interaction.task.instruction,

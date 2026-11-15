@@ -232,7 +232,15 @@ class RuntimeEnvironmentSocket:
                     if specs is None
                     else [spec.to_openai_tool() for spec in specs if spec.model_visible]
                 )
-                self._send_response(connection, {"tools": tools})
+                self._send_response(
+                    connection,
+                    {
+                        "tools": tools,
+                        "supports_tool_rejections": callable(
+                            getattr(self._environment, "reject_tool_call", None)
+                        ),
+                    },
+                )
                 return
             action = request.get("action")
             if not isinstance(action, Mapping):
@@ -255,8 +263,14 @@ class RuntimeEnvironmentSocket:
             # A backend may move the robot before step() or its projection
             # raises. From this point onward, any failure makes the physical
             # state uncertain and must close the action boundary.
+            if request.get("method") == "reject_tool_call":
+                execute = getattr(self._environment, "reject_tool_call", None)
+                if not callable(execute):
+                    raise TypeError("Environment does not support external tool refusals")
+            else:
+                execute = self._environment.step
             action_attempted = True
-            transition = normalize_environment_transition(self._environment.step(action))
+            transition = normalize_environment_transition(execute(action))
             with self._state_lock:
                 self._transitions.append(transition)
                 if transition.done:
@@ -366,6 +380,8 @@ class RuntimeEnvironmentSocket:
 class EnvironmentSocketToolBridge:
     """Child-process ToolBridge that carries an action over the task socket."""
 
+    supports_tool_rejections = False
+
     def __init__(self, path: Path | str, *, timeout_s: float | None = None) -> None:
         if timeout_s is not None and (
             isinstance(timeout_s, bool)
@@ -420,6 +436,7 @@ class EnvironmentSocketToolBridge:
         if "error" in response:
             raise RuntimeError("Environment tool catalog request failed")
         tools = response.get("tools")
+        self.supports_tool_rejections = response.get("supports_tool_rejections") is True
         if tools is None:
             return None  # Legacy Environments use the canonical static catalog.
         return tuple(
@@ -432,7 +449,13 @@ class EnvironmentSocketToolBridge:
         )
 
     def dispatch(self, action: Any, _context: Any) -> _RemoteToolResult:
-        response = self._request({"action": action})
+        return self._tool_result(self._request({"action": action}))
+
+    def reject_tool_call(self, action: Any) -> _RemoteToolResult:
+        return self._tool_result(self._request({"method": "reject_tool_call", "action": action}))
+
+    @staticmethod
+    def _tool_result(response: Mapping[str, Any]) -> _RemoteToolResult:
         error = response.get("error")
         if isinstance(error, Mapping):
             return _RemoteToolResult(
