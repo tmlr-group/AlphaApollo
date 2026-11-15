@@ -98,9 +98,10 @@ Scene-reference resolution retains
 admission observation before the first action; the resolver still owns its
 observation/step/deadline/uncertainty checks.
 
-The existing RoboDojo declaration supplies its qualified geometry but no servo
-profiles, home routes or measured gripper-completion provider. This change does
-not invent those qualifications. Constructed CPU single-arm OSC and named-arm
+The separate [RoboDojo declaration candidate](robodojo-motion-policy-candidate.md)
+supplies target-step profiles and explicitly reset-scoped EEF-return data in an
+isolated candidate; its new native qualification remains pending. It supplies
+no measured gripper-completion provider. Constructed CPU single-arm OSC and named-arm
 backend contracts demonstrate routing, counting and refusal behavior; they do
 not establish physical profile accuracy, home safety, grasp retention, benchmark
 benefit or completion of P1. General reachability, nearest-reachable, joint-margin

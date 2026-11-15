@@ -59,7 +59,13 @@ def policy_act_spec(spec, episode):
         properties["profile"] = {
             "type": "string",
             "enum": sorted(declaration.contract.profiles),
-            "description": "Backend-qualified target increments and stopping tolerances.",
+            "description": "Declared target increments/tolerances, not physical speed/Hz: "
+            + "; ".join(
+                f"{name}: translation<={p.translation_step_m}m, "
+                f"rotation<={p.rotation_step_rad}rad, "
+                f"arrival<={p.position_tolerance_m}m/{p.orientation_tolerance_rad}rad"
+                for name, p in sorted(declaration.contract.profiles.items())
+            ),
         }
     if declaration.contract.until_kinds:
         properties["until"] = {
@@ -76,7 +82,7 @@ def policy_act_spec(spec, episode):
         and any(p.semantic_axes is not None for p in declaration.control_points.values())
     ):
         targets = ["previous"]
-        if "eef_pose" in declaration.contract.homes:
+        if "eef_pose" in declaration.contract.homes or declaration.scoped_home_routes:
             targets.append("home")
         properties["recover"] = {
             "type": "string",
@@ -85,10 +91,24 @@ def policy_act_spec(spec, episode):
                 "Exclusive with waypoints/gripper overrides. Hold current validated raw commands. "
                 "Previous requires a positive ACK from a non-recovery admission; "
                 "home requires a backend-qualified route."
+            )
+            + " "
+            + " ".join(
+                dict.fromkeys(
+                    route.semantics for route in declaration.scoped_home_routes if route.semantics
+                )
             ),
         }
         parameters["required"] = [name for name in parameters["required"] if name != "waypoints"]
-    return replace(spec, parameters=parameters)
+    return replace(
+        spec,
+        parameters=parameters,
+        description=spec.description.replace(
+            "Profiles, non-pose completion predicates, and recovery are not enabled by this slice.",
+            "This explicit policy mode enables only backend-declared profiles, completion "
+            "conditions and scoped recovery routes.",
+        ),
+    )
 
 
 class _PolicyMotion(_GuardedMotion):
@@ -348,7 +368,11 @@ class MotionPolicyActTools(MotionIntentActTools):
         )
         if self._condition.kind != "reached" and self._limits is None:
             raise ActRefusal("profile_required")
-        if args.get("recover") == "home" and "eef_pose" not in self._declaration.contract.homes:
+        if (
+            args.get("recover") == "home"
+            and "eef_pose" not in self._declaration.contract.homes
+            and not self._declaration.scoped_home_routes
+        ):
             raise ActRefusal("unsupported_home")
         policy_spec = policy_act_spec(ACT_SPEC, self.episode)
         if "recover" in args and "recover" not in policy_spec.parameters["properties"]:
@@ -373,6 +397,7 @@ class MotionPolicyActTools(MotionIntentActTools):
         self._recovery_target = args.pop("recover", None)
         self._verified_recovery_checks = frozenset()
         self._home_qualification_id = None
+        self._home_semantics = None
         binding = self._binding(args)
         point = self._declaration.control_points.get(args["control_point"])
         if point is None or point.frame != args["frame"]:
@@ -398,9 +423,19 @@ class MotionPolicyActTools(MotionIntentActTools):
                 raise ActRefusal("conflicting_recovery_arguments")
             read = getattr(self.episode, "native_gripper_commands", None)
             known = read() if callable(read) else {}
-            home = self._declaration.contract.homes.get(binding.domain)
+            home = self._declaration.home_route(binding)
+            recovery_contract = self._declaration.contract
+            if self._recovery_target == "home" and home is not None:
+                recovery_contract = replace(
+                    recovery_contract,
+                    homes={**recovery_contract.homes, binding.domain: home},
+                )
             checks = frozenset()
-            if home is not None and self._declaration.recovery_check_reader is not None:
+            if (
+                self._recovery_target == "home"
+                and home is not None
+                and self._declaration.recovery_check_reader is not None
+            ):
                 try:
                     evidence = self._declaration.recovery_check_reader(home, self._snapshot)
                 except Exception as error:
@@ -425,7 +460,7 @@ class MotionPolicyActTools(MotionIntentActTools):
             plan = self._recovery.resolve(
                 self._recovery_target,
                 binding=binding,
-                contract=self._declaration.contract,
+                contract=recovery_contract,
                 current_gripper_commands=known,
                 budget=self._budget,
                 verified_checks=checks,
@@ -433,6 +468,8 @@ class MotionPolicyActTools(MotionIntentActTools):
             )
             self._verified_recovery_checks = plan.checked_requirements
             self._home_qualification_id = plan.qualification_id
+            if self._recovery_target == "home" and home is not None:
+                self._home_semantics = home.semantics
             args["waypoints"] = []
             for waypoint in plan.waypoints:
                 pose = waypoint[binding.effector_ids[0]]
@@ -548,6 +585,7 @@ class MotionPolicyActTools(MotionIntentActTools):
                 "recover": self._recovery_target,
                 "task_success": "unknown",
                 "recovery_qualification_id": self._home_qualification_id,
+                "recovery_semantics": self._home_semantics,
                 "verified_recovery_checks": sorted(self._verified_recovery_checks),
             }
             failed = bool(response.exit_code)

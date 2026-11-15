@@ -238,7 +238,7 @@ def test_native_grant_and_turn_limit_remain_authoritative():
         environment.close()
 
 
-def test_actual_backend_provider_declares_only_existing_geometry_and_no_motion():
+def test_actual_backend_provider_declares_target_limits_without_dispatching_motion():
     class Backend(Control):
         _episode_id = "native-episode"
 
@@ -262,8 +262,9 @@ def test_actual_backend_provider_declares_only_existing_geometry_and_no_motion()
     assert declaration.control_points["grasp_control_point"].tool_point_local_m == (
         X5_GRASP_GEOMETRY.tool_point_local_m
     )
-    assert declaration.contract.profiles == declaration.contract.homes == {}
-    assert declaration.contract.until_kinds == frozenset({"reached"})
+    assert set(declaration.contract.profiles) == {"free", "approach", "precise"}
+    assert declaration.contract.homes == {} and declaration.scoped_home_routes == ()
+    assert declaration.contract.until_kinds == frozenset({"reached", "max_steps"})
     assert backend.action_capabilities().to_dict() == before
 
 

@@ -41,7 +41,12 @@ class Control:
         return RobotActionCapabilities(ACTION_LAYOUT, frozenset(semantics))
 
     def motion_declaration(self):
-        """Reuse qualified geometry only; profiles, homes and completion stay absent."""
+        """Candidate target-step profiles and explicitly reset-scoped return routes."""
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.motion_policy import (
+            reset_return_checks,
+            reset_return_routes,
+            target_step_profiles,
+        )
         from alphaapollo.domains.robotics.runtime.motion_declaration import MotionDeclaration
         from alphaapollo.domains.robotics.runtime.motion_intent import (
             ControlPointContract,
@@ -60,10 +65,10 @@ class Control:
         )
         return MotionDeclaration(
             MotionContract(
-                geometry.profile_id + ".motion_intent.v1",
+                geometry.profile_id + ".target_step_policy.candidate.v1",
                 geometry.arm_names,
-                profiles={},
-                until_kinds=frozenset({"reached"}),
+                profiles=target_step_profiles(),
+                until_kinds=frozenset({"reached", "max_steps"}),
             ),
             {
                 name: ControlPointContract("environment_origin", name, point, axes)
@@ -76,6 +81,14 @@ class Control:
             robot_identity=geometry.profile_id,
             geometry_identity=geometry.profile_id,
             orientation_converter=geometry.orientation,
+            scoped_home_routes=reset_return_routes(getattr(self, "_motion_reset_reference", None)),
+            recovery_check_reader=lambda route, observation: reset_return_checks(
+                getattr(self, "_motion_reset_reference", None),
+                generation=self._episode_id,
+                route=route,
+                observation=observation,
+                native_step=self.steps_used,
+            ),
         )
 
     def gripper_command_specs(self):

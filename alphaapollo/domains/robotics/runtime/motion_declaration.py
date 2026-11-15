@@ -9,6 +9,7 @@ from types import MappingProxyType
 from alphaapollo.domains.robotics.runtime import read_robot_action_capabilities
 from alphaapollo.domains.robotics.runtime.motion_intent import (
     ControlPointContract,
+    HomeRoute,
     MotionContract,
     MotionIntentError,
 )
@@ -54,6 +55,7 @@ class MotionDeclaration:
     orientation_converter: Callable
     completion_reader: Callable | None = None
     recovery_check_reader: Callable | None = None
+    scoped_home_routes: tuple[HomeRoute, ...] = ()
 
     def __post_init__(self):
         if not isinstance(self.contract, MotionContract):
@@ -76,7 +78,47 @@ class MotionDeclaration:
             )
         if self.recovery_check_reader is not None and not callable(self.recovery_check_reader):
             raise MotionIntentError("invalid_motion_contract", "recovery checks must be callable")
+        routes = tuple(self.scoped_home_routes)
+        keys = set()
+        for route in routes:
+            if not isinstance(route, HomeRoute):
+                raise MotionIntentError(
+                    "invalid_motion_contract", "typed scoped home route required"
+                )
+            effectors = {name for waypoint in route.waypoints for name in waypoint}
+            key = (route.domain, route.frame, route.control_point, tuple(sorted(effectors)))
+            point = points.get(route.control_point)
+            if (
+                key in keys
+                or route.domain not in self.contract.motion_domains
+                or len(effectors) != 1
+                or effectors - set(self.contract.effector_ids)
+                or any(set(waypoint) != effectors for waypoint in route.waypoints)
+                or route.geometry_identity != self.geometry_identity
+                or point is None
+                or route.frame != point.frame
+            ):
+                raise MotionIntentError("invalid_motion_contract", "invalid scoped home binding")
+            keys.add(key)
+        object.__setattr__(self, "scoped_home_routes", routes)
         object.__setattr__(self, "control_points", MappingProxyType(points))
+
+    def home_route(self, binding):
+        """Select server-owned route data without projecting a multi-effector plan."""
+        for route in self.scoped_home_routes:
+            if (
+                route.domain,
+                route.frame,
+                route.control_point,
+                tuple(sorted(route.waypoints[0])),
+            ) == (
+                binding.domain,
+                binding.frame,
+                binding.control_point,
+                binding.effector_ids,
+            ):
+                return route
+        return self.contract.homes.get(binding.domain)
 
 
 def read_motion_declaration(episode):

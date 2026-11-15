@@ -267,6 +267,7 @@ class HomeRoute:
     geometry_identity: str
     waypoints: tuple[Mapping[str, PoseSnapshot], ...]
     required_checks: frozenset[str] = frozenset()
+    semantics: str = ""
 
     def __post_init__(self):
         _identifier(self.domain, "domain")
@@ -278,6 +279,8 @@ class HomeRoute:
             raise MotionIntentError("invalid_motion_contract", "home requires a declared route")
         object.__setattr__(self, "waypoints", tuple(_poses(p) for p in self.waypoints))
         object.__setattr__(self, "required_checks", frozenset(self.required_checks))
+        if type(self.semantics) is not str or len(self.semantics) > 512:
+            raise MotionIntentError("invalid_motion_contract", "bounded home semantics required")
 
 
 @dataclass(frozen=True)
