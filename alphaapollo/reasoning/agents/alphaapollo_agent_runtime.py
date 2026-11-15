@@ -560,7 +560,10 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 active_slots = [slot for slot in slots if slot.active]
                 current_stage = RuntimeStage.GENERATE
                 requests = [
-                    self._request_for(slot, answer_only=answer_only) for slot in active_slots
+                    self._request_for(
+                        slot, answer_only=answer_only, environment_batch=environment_batch
+                    )
+                    for slot in active_slots
                 ]
                 _validate_generation_requests(requests)
                 if self._execution_control is not None:
@@ -799,11 +802,34 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             )
         return _require_projector(environment_batch.projector(slot_index))
 
-    def _request_for(self, slot: _TrajectorySlot, *, answer_only=False) -> Any:
+    def _request_for(
+        self, slot: _TrajectorySlot, *, answer_only=False, environment_batch=None
+    ) -> Any:
         task_model = slot.task.model or self._model
         turn_index = slot.next_turn_index
+        schemas_by_name = self._tool_schemas_by_name
+        # An opt-in caller can bind public parameter values after episode init.
+        # Task tool names still come from the prevalidated Runtime role grants.
+        if (
+            not answer_only
+            and slot.task.tools
+            and slot.task.metadata.get("agent_tool_schemas_from_environment") is True
+        ):
+            if environment_batch is None:
+                raise ValueError("episode tool schemas require an initialized Environment batch")
+            environment = self._projector_for(environment_batch, slot.position)
+            describe = getattr(environment, "tool_specs", None)
+            specs = describe() if callable(describe) else None
+            if specs is None:
+                raise ValueError("episode tool schemas require Environment.tool_specs()")
+            schemas_by_name = _index_tool_schemas(
+                tuple(spec.to_openai_tool() for spec in specs if spec.model_visible)
+            )
+            missing = set(slot.task.tools) - schemas_by_name.keys()
+            if missing:
+                raise ValueError(f"Environment is missing granted tool schemas: {sorted(missing)}")
         granted_schemas = tuple(
-            copy.deepcopy(self._tool_schemas_by_name[name])
+            copy.deepcopy(schemas_by_name[name])
             for name in (() if answer_only else slot.task.tools)
         )
         provider_options = copy.deepcopy(self._provider_options)

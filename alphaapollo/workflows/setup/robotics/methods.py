@@ -79,6 +79,7 @@ class _AgentMethodSpec:
     capabilities: _AgentCapabilities
     pi_configured_default: bool
     vla_review: bool
+    require_original_vla_instruction: bool
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
     paired_action_views: bool = False
@@ -259,6 +260,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "region_identification",
             "gpt6_review",
             "vla_review",
+            "require_original_vla_instruction",
         },
         required={"runtime", "system_prompt"},
         where="driver.options",
@@ -276,6 +278,11 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         config, tools, where=f"runtime {runtime_name!r}.options.tools"
     )
     granted = capabilities.tool_ids
+    require_original = driver_options.get("require_original_vla_instruction", False)
+    if type(require_original) is not bool:
+        raise ConfigError("driver.options.require_original_vla_instruction must be a boolean")
+    if require_original and "vla_act" not in granted:
+        raise ConfigError("driver.options.require_original_vla_instruction requires vla_act")
     driver_options, runtime, vla_review = _resolve_review_policy(driver_options, runtime, granted)
     if vla_review:
         max_vla_actions = driver_options["max_vla_actions"]
@@ -329,6 +336,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         capabilities=capabilities,
         pi_configured_default=configured_default,
         vla_review=vla_review,
+        require_original_vla_instruction=require_original,
         image_frame=driver_options.get("image_frame"),
         paired_action_views=paired_views,
         region_identification=region_identification,
@@ -817,6 +825,8 @@ def _agent_method_identity(
         "sampling": sampling_identity,
         "generation_backend": generation_identity,
     }
+    if spec.require_original_vla_instruction:
+        method_identity["require_original_vla_instruction"] = True
     if spec.vla_review:
         method_identity["control_protocol"] = {
             "name": "gpt6_vla_review_v1",
@@ -914,6 +924,9 @@ def _build_robotics_workflow_method(
         paired_action_views=single_agent.paired_action_views if single_agent else False,
         identify_regions=_region_identifier(single_agent),
         vla_review=single_agent.vla_review if single_agent else False,
+        require_original_vla_instruction=(
+            single_agent.require_original_vla_instruction if single_agent else False
+        ),
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
         max_vla_actions=spec.max_vla_actions,
