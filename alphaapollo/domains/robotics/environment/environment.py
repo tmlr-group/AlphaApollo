@@ -416,6 +416,15 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                         for spec in self._catalog.list_specs(include_internal=True)
                     )
                 )
+            if "act" in {spec.tool_id for spec in self._catalog.list_specs(include_internal=True)}:
+                from alphaapollo.domains.robotics.tools.act import act_spec
+
+                self._catalog = ToolCatalog(
+                    tuple(
+                        act_spec(spec, self._episode)
+                        for spec in self._catalog.list_specs(include_internal=True)
+                    )
+                )
             self._steps_used = reset.status.episode_steps_used
             public_observation = reset.observation
             image_blocks = self._load_images(public_observation)

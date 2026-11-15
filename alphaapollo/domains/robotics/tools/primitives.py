@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -384,6 +384,7 @@ def _expired(deadline: float | None) -> bool:
 class PrimitiveTools:
     episode: RobotEpisode
     allow_target_ref: bool = False
+    cancelled: Callable[[], bool] | None = None
     _episode_steps_before: int | None = field(default=None, init=False, repr=False)
     _action_in_flight: bool = field(default=False, init=False, repr=False)
     _semantic_pose: bool = field(default=False, init=False, repr=False)
@@ -515,6 +516,8 @@ class PrimitiveTools:
         position: Sequence[float] | None = None,
         orientation: Sequence[float] | None = None,
     ) -> PublicRobotTransition:
+        if self.cancelled is not None and self.cancelled():
+            raise InterruptedError("primitive cancelled before sending an action")
         action = RobotAction(
             kind="continuous",
             arguments={"values": [float(v) for v in values]},

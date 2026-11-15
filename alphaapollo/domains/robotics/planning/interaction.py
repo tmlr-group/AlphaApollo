@@ -537,6 +537,17 @@ class ControllerBackendProxy:
         transition = self._interaction.execute_policy(action)
         return self._interaction._proxy_transition(transition)
 
+    def gripper_command_specs(self):
+        """Forward declared native command units without unrecorded robot steps."""
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        before = self.status()
+        read = getattr(self._interaction._backend, "gripper_command_specs", None)
+        result = tuple(read()) if callable(read) else ()
+        if self.status() != before:
+            raise RuntimeError("gripper capability discovery changed episode state")
+        return result
+
     def grasp_geometry(self):
         """Read optional robot facts without permitting unrecorded physical steps."""
         self._require_initialized()

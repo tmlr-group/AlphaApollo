@@ -38,6 +38,32 @@ inferred from a measured opening. All stages and the one optional empty-close
 retry share the original step and time budget. An uncertain motion acknowledgement
 consumes the plan and is never replayed.
 
+Execution receipts separate `execution_status` from `grasp_outcome.state`.
+`completed` means the motion stages completed; inspect the independent outcome
+and its evidence before continuing. Each stage records
+`requested_gripper_closed`, public `measured_before`/`measured_after` snapshots,
+and available physical `jaw_opening_m` values. Requested closure describes intent.
+An unavailable measurement stays absent or null. Policy opening fractions do not
+supply metric aperture, and a residual jaw gap does not establish obstruction.
+
+The test-lift stage reports `requested_lift_m`, `measured_lift_m` and
+`verification_lift_satisfied`. The measured value uses the backend-qualified
+local control point transformed through the actual EEF poses. The conservative
+`empty` outcome requires the existing rigid-target, measured-span, stationary-source
+and closed-metric-jaw checks, plus a measured verification lift within the
+qualified tolerance. Missing or short measured lift, partial execution, and a
+partial alternate attempt leave the outcome `uncertain`. Legacy empty-close
+retry decisions and stop reasons retain their shared budget.
+
+This stage foundation advertises `held_evidence_available: false` and
+`closure_obstructed: null`. Closure, contact, or successful motion cannot establish
+retained-object identity. A future positive held capability requires separately
+qualified public object-association and retention evidence. Hosts may bind
+`GraspTools(cancelled=...)` to their cancellation token; it is checked between
+native actions, stages and evidence samples. Cancellation and depth inspection
+use the same absolute execution deadline and native-step budget. A lost motion
+acknowledgement preserves uncertain progress instead of returning exact counters.
+
 The RoboDojo adapter owns the existing X5 pad, axes, opening and approach values.
 It advertises this capability only when the current worker reports both metric
 depth and calibration; calibration alone is insufficient. Older workers that do

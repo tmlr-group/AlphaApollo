@@ -12,26 +12,36 @@ import math
 import time
 from collections.abc import Callable, Mapping
 from copy import deepcopy
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
-from alphacore.environments.robotics.protocol import (
-    require_action_capabilities,
-)
+from alphacore.environments.robotics.protocol import require_action_capabilities
+from alphacore.environments.robotics.schemas import RobotActionRequirements
 
-from alphaapollo.domains.robotics.runtime import read_robot_action_capabilities
+from alphaapollo.domains.robotics.runtime import RobotAction, read_robot_action_capabilities
 from alphaapollo.domains.robotics.runtime.evidence import record_handler
 from alphaapollo.domains.robotics.runtime.grasp_geometry import read_grasp_geometry
+from alphaapollo.domains.robotics.runtime.gripper_commands import (
+    NUMERIC_GRIPPER_COMMAND_ACTION,
+    NUMERIC_GRIPPER_EEF_ACTION,
+    NUMERIC_GRIPPER_EEF_KIND,
+    GripperCommandResolver,
+    GripperCommandUnavailable,
+    gripper_channels,
+    gripper_command_receipt,
+)
 from alphaapollo.domains.robotics.runtime.pose import (
     local_to_world,
     quaternion,
     rotation_error,
     vector,
 )
-from alphaapollo.domains.robotics.tools._shared import object_schema
+from alphaapollo.domains.robotics.tools._shared import object_schema, thaw_json
 from alphaapollo.domains.robotics.tools.control_arm import EEF_POSE_WORLD_ACTION
 from alphaapollo.domains.robotics.tools.primitives import (
     NAMED_ARM_REQUIREMENTS,
+    PRIMITIVE_ACTION_LAYOUT,
     PRIMITIVE_ACTION_REQUIREMENTS,
     PrimitiveTools,
 )
@@ -82,6 +92,83 @@ ACT_SPEC = ToolSpec(
     ),
 )
 _CATALOG = ToolCatalog((ACT_SPEC,))
+_GRIPPER_COMMAND = object_schema(
+    {
+        "mode": {
+            "type": "string",
+            "enum": ["hold_command", "opening_fraction", "width_m", "binary_closed"],
+        },
+        "opening_fraction": {"type": "number", "minimum": 0, "maximum": 1},
+        "width_m": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Requires explicit adapter aperture calibration; otherwise unsupported.",
+        },
+        "binary_closed": {"type": "boolean"},
+    },
+    required=("mode",),
+)
+
+
+def _typed_act_spec(spec, names):
+    parameters = thaw_json(spec.parameters)
+    parameters["properties"]["gripper_commands"] = object_schema(
+        {name: deepcopy(_GRIPPER_COMMAND) for name in names},
+    )
+    parameters["properties"]["gripper_commands"]["description"] = (
+        "Named commands, mutually exclusive with legacy gripper fields. "
+        "hold_command has only mode. Other modes require exactly their same-named "
+        "typed value field. Omitted effectors hold the last acknowledged raw command; "
+        "unknown intent is refused. This does not establish a held object."
+    )
+    return replace(spec, parameters=parameters)
+
+
+def _typed_gripper_requests(commands):
+    result = {}
+    for name, command in commands.items():
+        mode = command["mode"]
+        if set(command) != ({"mode"} if mode == "hold_command" else {"mode", mode}):
+            raise ActRefusal("invalid_gripper_command")
+        result[name] = {"mode": mode}
+        if mode != "hold_command":
+            result[name]["value"] = command[mode]
+    return result
+
+
+def act_spec(spec, episode):
+    """Expose numeric input only after reset confirms explicit adapter mapping."""
+    if spec.tool_id != "act":
+        return spec
+    capabilities = read_robot_action_capabilities(episode)
+    if capabilities is None or not (
+        {NUMERIC_GRIPPER_COMMAND_ACTION, NUMERIC_GRIPPER_EEF_ACTION} & capabilities.semantic_actions
+    ):
+        return spec
+    read = getattr(episode, "gripper_command_specs", None)
+    try:
+        gripper_channels(capabilities.native_layout, tuple(read()) if callable(read) else ())
+    except (ValueError, TypeError):
+        return spec
+    return _typed_act_spec(spec, capabilities.native_layout.end_effector_ids)
+
+
+def _numeric_native_components(layout, specs):
+    """Qualify the existing OSC pose controller while using declared grip units/order."""
+    channels = gripper_channels(layout, specs)
+    if (
+        len(channels) != 1
+        or layout.action_kind != PRIMITIVE_ACTION_LAYOUT.action_kind
+        or layout.controller_type != PRIMITIVE_ACTION_LAYOUT.controller_type
+        or layout.control_mode != PRIMITIVE_ACTION_LAYOUT.control_mode
+    ):
+        raise ActRefusal("unsupported_action_capabilities")
+    grip_name = next(iter(channels.values()))[0].component_name
+    expected = {c.name: c for c in PRIMITIVE_ACTION_LAYOUT.components if c.name != "gripper"}
+    actual = {c.name: c for c in layout.components if c.name != grip_name}
+    if actual != expected:
+        raise ActRefusal("unsupported_action_capabilities")
+    return channels
 
 
 class ActResponse(ToolResponse):
@@ -107,9 +194,63 @@ class ActRefusal(ValueError):
 
 
 class _GuardedMotion(PrimitiveTools):
-    def _step(self, *args, **kwargs):
+    numeric_commands = None
+    numeric_layout = None
+    numeric_other_targets = None
+
+    def _grip_change_required(self, request):
+        if self.numeric_commands is None:
+            return super()._grip_change_required(request)
+        known = self.episode.native_gripper_commands()
+        return any(
+            known.get(name) != value for name, value in self.numeric_commands.raw_commands.items()
+        )
+
+    def _step(self, tool_id, values, *, position=None, orientation=None):
         self.guard()
-        return super()._step(*args, **kwargs)
+        if self.numeric_commands is None:
+            return super()._step(tool_id, values, position=position, orientation=orientation)
+        provenance = {
+            "provider": "primitive",
+            "primitive": tool_id,
+            "gripper_protocol": "named_gripper_command.v1",
+        }
+        if self._named_arm is not None:
+            target = {
+                "position": list(position),
+                "quaternion_xyzw": list(orientation),
+                "gripper_command": self.numeric_commands.raw_commands[self._named_arm],
+            }
+            action = RobotAction(
+                kind=NUMERIC_GRIPPER_EEF_KIND,
+                arguments={"targets": {**self.numeric_other_targets, self._named_arm: target}},
+                provenance={**provenance, "arm": self._named_arm},
+            )
+        else:
+            # Build by declared channel names, never by a guessed last index/sign.
+            pose_values = {}
+            offset = 0
+            for component in PRIMITIVE_ACTION_LAYOUT.components:
+                pose_values[component.name] = list(values[offset : offset + component.width])
+                offset += component.width
+            raw = []
+            specs = {x.component_name: x for x in self.episode.gripper_command_specs()}
+            for component in self.numeric_layout.components:
+                if component.name in specs:
+                    raw.append(
+                        self.numeric_commands.raw_commands[specs[component.name].end_effector]
+                    )
+                else:
+                    raw.extend(pose_values[component.name])
+            action = RobotAction(
+                kind=self.numeric_layout.action_kind,
+                arguments={"values": raw},
+                provenance=provenance,
+            )
+        self._action_in_flight = True
+        transition = self.episode.execute(action)
+        self._action_in_flight = False
+        return transition
 
 
 class ActTools:
@@ -137,6 +278,15 @@ class ActTools:
 
     @staticmethod
     def action_requirements(capabilities):
+        # The handler performs request-specific pose qualification. This outer
+        # gate also permits a declared numeric controller whose grip units differ
+        # from the legacy binary-only OSC layout.
+        semantics = capabilities.semantic_actions if capabilities is not None else frozenset()
+        for capability in (NUMERIC_GRIPPER_EEF_ACTION, NUMERIC_GRIPPER_COMMAND_ACTION):
+            if capability in semantics:
+                return RobotActionRequirements(
+                    source="numeric act", semantic_actions=frozenset({capability})
+                )
         return PrimitiveTools.action_requirements(capabilities)
 
     def _guard(self):
@@ -146,7 +296,31 @@ class ActTools:
             raise ActRefusal("timeout")
 
     def _admit(self, request):
-        invalid = _CATALOG.resolve(request)
+        numeric = "gripper_commands" in request.arguments
+        self.motion.numeric_commands = None
+        self.motion.numeric_layout = None
+        self.motion.numeric_other_targets = None
+        if numeric and any(
+            key in request.arguments for key in ("hold_gripper_closed", "other_grippers_closed")
+        ):
+            raise ActRefusal("conflicting_gripper_commands")
+        if numeric:
+            declared = read_robot_action_capabilities(self.episode)
+            if (
+                declared is None
+                or declared.native_layout is None
+                or not (
+                    {NUMERIC_GRIPPER_COMMAND_ACTION, NUMERIC_GRIPPER_EEF_ACTION}
+                    & declared.semantic_actions
+                )
+            ):
+                raise ActRefusal("gripper_command_unsupported")
+            catalog = ToolCatalog(
+                (_typed_act_spec(ACT_SPEC, declared.native_layout.end_effector_ids),)
+            )
+        else:
+            catalog = _CATALOG
+        invalid = catalog.resolve(request)
         if isinstance(invalid, ToolError):
             raise ActRefusal("invalid_arguments")
         args = request.arguments
@@ -154,7 +328,12 @@ class ActTools:
             raise ActRefusal("episode_terminal")
         capabilities = read_robot_action_capabilities(self.episode)
         try:
-            require_action_capabilities(self.motion.action_requirements(capabilities), capabilities)
+            if numeric:
+                require_action_capabilities(self.action_requirements(capabilities), capabilities)
+            else:
+                require_action_capabilities(
+                    self.motion.action_requirements(capabilities), capabilities
+                )
         except Exception as exc:
             raise ActRefusal("unsupported_action_capabilities") from exc
         observation = self.episode.observe()
@@ -163,7 +342,21 @@ class ActTools:
             capabilities.semantic_actions if capabilities is not None else frozenset()
         )
         try:
-            if named:
+            if numeric:
+                if named:
+                    require_action_capabilities(
+                        RobotActionRequirements(
+                            source="numeric named act",
+                            semantic_actions=frozenset({NUMERIC_GRIPPER_EEF_ACTION}),
+                        ),
+                        capabilities,
+                    )
+                else:
+                    read = getattr(self.episode, "gripper_command_specs", None)
+                    _numeric_native_components(
+                        capabilities.native_layout, tuple(read()) if callable(read) else ()
+                    )
+            elif named:
                 require_action_capabilities(NAMED_ARM_REQUIREMENTS, capabilities)
             elif EEF_POSE_WORLD_ACTION not in semantic_actions:
                 require_action_capabilities(PRIMITIVE_ACTION_REQUIREMENTS, capabilities)
@@ -200,28 +393,60 @@ class ActTools:
             except Exception as exc:
                 raise ActRefusal("unsupported_control_point") from exc
             tool_point = np.asarray(geometry.tool_point_local_m)
-        missing = []
-        if "hold_gripper_closed" not in args:
-            read = getattr(self.episode, "gripper_commands" if named else "gripper_command", None)
-            known = read() if callable(read) else None
-            selected = known.get(arm) if named and isinstance(known, Mapping) else known
-            if type(selected) is not bool:
-                missing.append("hold_gripper_closed")
-        if named:
-            read = getattr(self.episode, "gripper_commands", None)
-            known = read() if callable(read) else {}
-            known = known if isinstance(known, Mapping) else {}
-            holds = args.get("other_grippers_closed", {})
-            others = set(observation.arms) - {arm}
-            if set(holds) - others or any(type(v) is not bool for v in holds.values()):
-                raise ActRefusal("invalid_arguments")
-            if any(type(holds.get(name, known.get(name))) is not bool for name in others):
-                missing.append("other_grippers_closed")
-        if missing:
-            raise ActRefusal("gripper_command_required", required_parameters=tuple(missing))
-        if named:
-            self.motion._prepare_named_arms(request, observation)
-        grip = self.motion._grip(request)
+        if numeric:
+            try:
+                commands = GripperCommandResolver(self.episode).resolve(
+                    _typed_gripper_requests(args["gripper_commands"])
+                )
+            except GripperCommandUnavailable as exc:
+                raise ActRefusal(exc.code) from exc
+            except (ValueError, TypeError) as exc:
+                raise ActRefusal("invalid_gripper_command") from exc
+            self.motion.numeric_commands = commands
+            self.motion.numeric_layout = capabilities.native_layout
+            if named:
+                if set(observation.arms) != set(commands.raw_commands):
+                    raise ActRefusal("unsupported_action_capabilities")
+                self.motion._named_arm = arm
+                others = {}
+                for name, measured in observation.arms.items():
+                    if measured.end_effector_frame != frame:
+                        raise ActRefusal("unsupported_frame")
+                    if name != arm:
+                        others[name] = {
+                            "position": list(measured.end_effector_position_m),
+                            "quaternion_xyzw": list(measured.end_effector_quaternion_xyzw),
+                            "gripper_command": commands.raw_commands[name],
+                        }
+                self.motion.numeric_other_targets = others
+                grip = commands.raw_commands[arm]
+            else:
+                grip = next(iter(commands.raw_commands.values()))
+        else:
+            missing = []
+            if "hold_gripper_closed" not in args:
+                read = getattr(
+                    self.episode, "gripper_commands" if named else "gripper_command", None
+                )
+                known = read() if callable(read) else None
+                selected = known.get(arm) if named and isinstance(known, Mapping) else known
+                if type(selected) is not bool:
+                    missing.append("hold_gripper_closed")
+            if named:
+                read = getattr(self.episode, "gripper_commands", None)
+                known = read() if callable(read) else {}
+                known = known if isinstance(known, Mapping) else {}
+                holds = args.get("other_grippers_closed", {})
+                others = set(observation.arms) - {arm}
+                if set(holds) - others or any(type(v) is not bool for v in holds.values()):
+                    raise ActRefusal("invalid_arguments")
+                if any(type(holds.get(name, known.get(name))) is not bool for name in others):
+                    missing.append("other_grippers_closed")
+            if missing:
+                raise ActRefusal("gripper_command_required", required_parameters=tuple(missing))
+            if named:
+                self.motion._prepare_named_arms(request, observation)
+            grip = self.motion._grip(request)
         orientation = quaternion(state.end_effector_quaternion_xyzw).tolist()
         point = np.asarray(state.end_effector_position_m) + local_to_world(tool_point, orientation)
         resolved = []
@@ -297,6 +522,8 @@ class ActTools:
             )
             if "arm" in request.arguments:
                 payload["arm"] = request.arguments["arm"]
+            if motion.numeric_commands is not None:
+                payload.update(gripper_command_receipt(self.episode, motion.numeric_commands))
             if request.arguments.get("check_only", False):
                 self._guard()
                 payload.update(
@@ -323,6 +550,8 @@ class ActTools:
                 )
                 receipt = json.loads(response.stdout)
                 used += receipt["simulator_steps_executed"]
+                if motion.numeric_commands is not None:
+                    payload.update(gripper_command_receipt(self.episode, motion.numeric_commands))
                 stop = receipt["stop_reason"]
                 measured = self._measured(tool_point)
                 point_error = math.dist(target["position_m"], measured["position_m"])
@@ -370,6 +599,14 @@ class ActTools:
             if uncertain:
                 code = "execution_uncertain"
                 payload.pop("measured", None)
+                payload.pop("commanded_grippers", None)
+                payload.pop("measured_jaw_openings_m", None)
+            elif motion.numeric_commands is not None:
+                try:
+                    payload.update(gripper_command_receipt(self.episode, motion.numeric_commands))
+                except Exception:
+                    payload.pop("commanded_grippers", None)
+                    payload.pop("measured_jaw_openings_m", None)
             payload.update(stop_reason=code, code=code, reached=False)
             if isinstance(exc, ActRefusal) and exc.required_parameters:
                 payload["required_parameters"] = list(exc.required_parameters)
@@ -382,6 +619,9 @@ class ActTools:
             return ActResponse(request, payload, failed=True)
         finally:
             motion._episode_steps_before = None
+            motion.numeric_commands = None
+            motion.numeric_layout = None
+            motion.numeric_other_targets = None
             self._deadline = None
 
     def close(self):

@@ -264,17 +264,32 @@ class BackendRobotEpisode:
         return replace(geometry, camera=public)
 
     def jaw_openings_m(self) -> dict[str, float]:
-        """Return available measured pad separations on the current named arms."""
+        """Return measured pad separations for current named or explicitly mapped grippers."""
         self._require_active("read jaw openings")
         observation = self._backend.observe()
         values = observation.backend_metadata.get("jaw_openings_m", {})
         if not isinstance(values, Mapping):
             return {}
         arms = observation.state.get("arms", {})
+        names = set(arms)
+        if not names and values:
+            from alphaapollo.domains.robotics.runtime.gripper_commands import (
+                NUMERIC_GRIPPER_COMMAND_ACTION,
+                NUMERIC_GRIPPER_EEF_ACTION,
+            )
+
+            capabilities = self.action_capabilities()
+            if capabilities is not None and (
+                {NUMERIC_GRIPPER_COMMAND_ACTION, NUMERIC_GRIPPER_EEF_ACTION}
+                & capabilities.semantic_actions
+            ):
+                # A legacy single-arm observation has no named-arm map. Accept
+                # only explicit metric metadata keyed by its declared encoding.
+                names = {spec.end_effector for spec in self.gripper_command_specs()}
         return {
             arm: float(value)
             for arm, value in values.items()
-            if arm in arms and type(value) in (float, int) and math.isfinite(value) and value >= 0
+            if arm in names and type(value) in (float, int) and math.isfinite(value) and value >= 0
         }
 
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
@@ -360,6 +375,38 @@ class BackendRobotEpisode:
             self._poisoned = False
             self._last_action = action
             return public_transition
+
+    def gripper_command_specs(self):
+        """Read explicit reset-scoped native command encodings without stepping."""
+        from alphaapollo.domains.robotics.runtime.gripper_commands import gripper_channels
+
+        self._require_active("read typed gripper command specs")
+        read = getattr(self._backend, "gripper_command_specs", None)
+        if not callable(read):
+            return ()
+        before = self._backend.status()
+        specs = tuple(read())
+        if self._backend.status() != before:
+            self._poisoned = True
+            raise RuntimeError("gripper capability discovery unexpectedly changed episode state")
+        capabilities = self.action_capabilities()
+        if capabilities is None:
+            return ()
+        gripper_channels(capabilities.native_layout, specs)
+        return specs
+
+    def native_gripper_commands(self) -> dict[str, float]:
+        """Last acknowledged native scalar intent, never inferred from measured gap."""
+        from alphaapollo.domains.robotics.runtime.gripper_commands import native_gripper_commands
+
+        self._require_active("read native gripper commands")
+        capabilities = self.action_capabilities()
+        if capabilities is None:
+            return {}
+        specs = self.gripper_command_specs()
+        if not specs:
+            return {}
+        return native_gripper_commands(self._last_action, capabilities.native_layout, specs)
 
     def gripper_command(self) -> bool | None:
         """Last validated single-arm command, never inferred from finger width.
