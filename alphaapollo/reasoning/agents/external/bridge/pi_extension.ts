@@ -572,7 +572,52 @@ class McpStdioClient {
   }
 }
 
+/** Experimental one-shot continuation. Only bridge-owned public receipts update state. */
+export class PublicLifecycleContinuation {
+  private used = false;
+  private receipt: Record<string, unknown> | undefined;
+  private deadline: number | undefined;
+  constructor(raw?: string) {
+    if (raw === undefined) return;
+    const context = JSON.parse(raw);
+    if (typeof context.deadline_monotonic !== "number" || !Number.isFinite(context.deadline_monotonic)) {
+      throw new Error("public lifecycle continuation requires the original deadline");
+    }
+    this.deadline = context.deadline_monotonic;
+    this.receipt = context.receipt;
+  }
+  observe(content: McpContentBlock[] | undefined): void {
+    if (this.deadline === undefined) return;
+    // A new tool result without a public lifecycle receipt invalidates the old one.
+    this.receipt = undefined;
+    for (const block of content ?? []) {
+      if (block.type !== "text") continue;
+      try {
+        const value = JSON.parse(block.text);
+        if (value !== null && typeof value === "object" && !Array.isArray(value) &&
+            typeof value.environment_terminated === "boolean") this.receipt = value;
+      } catch { /* ordinary non-robotic tool text is not lifecycle authority */ }
+    }
+  }
+  feedback(stopReason: string | undefined, now = Number(process.hrtime.bigint()) / 1e9): string | undefined {
+    const r = this.receipt;
+    if (this.used || stopReason !== "stop" || this.deadline === undefined ||
+        this.deadline <= now || r?.environment_terminated !== false || r.next_action_required !== true ||
+        !Number.isSafeInteger(r.remaining_steps) || (r.remaining_steps as number) <= 0 ||
+        !Number.isSafeInteger(r.episode_steps_used) || (r.episode_steps_used as number) < 0 ||
+        !Number.isSafeInteger(r.max_episode_steps) ||
+        r.remaining_steps !== (r.max_episode_steps as number) - (r.episode_steps_used as number)) return;
+    this.used = true;
+    const receipt = { environment_terminated: false, next_action_required: true,
+      episode_steps_used: r.episode_steps_used, max_episode_steps: r.max_episode_steps,
+      remaining_steps: r.remaining_steps, remaining_time_s: Math.floor(this.deadline - now) };
+    return "Public environment lifecycle feedback: " + JSON.stringify(receipt) +
+      "\nThe current environment remains active. Continue this same episode using the available tools if appropriate. This feedback does not assert task success.";
+  }
+}
+
 export default async function (pi: ExtensionAPI) {
+  const lifecycle = new PublicLifecycleContinuation(process.env.ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE);
   const declared = JSON.parse(process.env[ENV_KEY] ?? "{}") as Record<string, StdioServer>;
   const initialContentPath = process.env[INITIAL_CONTENT_ENV_KEY];
   const contextRaw = process.env[CONTEXT_ENV_KEY];
@@ -605,6 +650,14 @@ export default async function (pi: ExtensionAPI) {
       throw error;
     }
   };
+  pi.on("agent_end", (event, context) => {
+    const last = [...event.messages].reverse().find((message) => message.role === "assistant");
+    const feedback = lifecycle.feedback(last?.role === "assistant" ? last.stopReason : undefined);
+    if (feedback === undefined) return;
+    recordAudit({ type: "public_lifecycle_continuation", feedback, pi_run_id: process.env.ALPHAAPOLLO_PI_RUN_ID, session_id: context.sessionManager.getSessionId() }, context);
+    // Queue within this AgentSession, preserving process, run ID, transcript and costs.
+    pi.sendUserMessage(feedback, { deliverAs: "followUp", expandPromptTemplates: false });
+  });
   if (audit !== undefined) {
     pi.on("session_compact", (event, context) => { recordAudit(event, context); });
   }
@@ -777,7 +830,9 @@ export default async function (pi: ExtensionAPI) {
         // hooks. Record that refusal through the owning Environment now, not
         // by replaying the arguments through the ordinary execution endpoint.
         try {
+          lifecycle.observe(undefined);
           const result = await rejectionOwners.get(call.name)!.callTool(call.name, call.args, true);
+          lifecycle.observe(result.content);
           if (result.isError !== true) throw new Error("refusal transport returned success");
         } catch (error) {
           context.abort();
@@ -972,7 +1027,9 @@ export default async function (pi: ExtensionAPI) {
         async execute(_toolCallId: string, params: unknown) {
           const call = pendingCalls.get(_toolCallId);
           if (call) call.entered = true;
+          lifecycle.observe(undefined);
           const result = await client.callTool(tool.name, params);
+          lifecycle.observe(result.content);
           // MCP and pi use the same text/image wire shape. Keep both kinds so
           // pi can place returned camera frames in the next model request.
           const content = (result.content ?? []).filter(isPiContent);

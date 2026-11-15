@@ -181,6 +181,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         event_sink: EnvironmentEventSink | None = None,
         max_turns: int | None = None,
         max_episode_steps: int | None = None,
+        deadline_monotonic: float | None = None,
         tool_timeout_s: float | None = None,
         feedback_mode: FeedbackMode = "differentiated",
         finish_tool_id: str | None = "finish",
@@ -293,6 +294,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._execution_lock = Lock()
         self._request_sequence = 0
         self._max_turns = _positive_int_or_none(max_turns, name="max_turns")
+        if deadline_monotonic is not None and (
+            type(deadline_monotonic) not in (int, float) or not math.isfinite(deadline_monotonic)
+        ):
+            raise ValueError("deadline_monotonic must be finite when provided")
+        self._deadline_monotonic = deadline_monotonic
         self._max_episode_steps = _positive_int_or_none(
             max_episode_steps,
             name="max_episode_steps",
@@ -438,6 +444,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 "session": session.snapshot(),
                 "task_id": self._task_id,
                 "benchmark": self._benchmark,
+                **(
+                    {"deadline_monotonic": self._deadline_monotonic}
+                    if self._deadline_monotonic is not None
+                    else {}
+                ),
                 "max_turns": self._max_turns,
                 "max_episode_steps": self._max_episode_steps,
             },
@@ -478,6 +489,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 "session": self._session.snapshot(),
                 "task_id": self._task_id,
                 "benchmark": self._benchmark,
+                **(
+                    {"deadline_monotonic": self._deadline_monotonic}
+                    if self._deadline_monotonic is not None
+                    else {}
+                ),
                 "max_turns": self._max_turns,
                 "max_episode_steps": self._max_episode_steps,
             },

@@ -999,6 +999,7 @@ def _supports_transform_types() -> bool:
         FIXTURES / "pi_extension_context_contract.mjs",
         FIXTURES / "pi_extension_tokenize_deadline_contract.mjs",
         FIXTURES / "pi_extension_system_prompt_contract.mjs",
+        FIXTURES / "pi_extension_public_lifecycle_contract.mjs",
     ],
 )
 def test_pi_extension_contract(contract: Path) -> None:
@@ -1392,3 +1393,72 @@ def test_routing_and_exact_prompt_share_one_invocation_environment(tmp_path, too
         assert env["KEEP_ME"] == "yes"
     assert len(set(ids)) == 3
     assert parent == {RUN_ID_ENV: "stale-id", EXACT_SYSTEM_ENV: "stale-prompt", "KEEP_ME": "yes"}
+
+
+@pytest.mark.parametrize("enabled", [1, "true", None])
+def test_public_lifecycle_opt_in_requires_boolean(enabled):
+    with pytest.raises(TypeError, match="must be a bool"):
+        PiSession(experimental_public_lifecycle_continuation=enabled)
+
+
+def test_public_lifecycle_requires_environment_and_original_deadline(tmp_path):
+    with pytest.raises(ValueError, match="Environment MCP bridge"):
+        PiSession(experimental_public_lifecycle_continuation=True)
+    session = PiSession(
+        experimental_public_lifecycle_continuation=True,
+        tool_mode="no_builtin",
+        mcp_servers={"environment": {"command": "unused"}},
+    )
+    with pytest.raises(ValueError, match="prepared public Environment"):
+        session.run(_task(), workspace=tmp_path)
+    with pytest.raises(ValueError, match="wall time including model calls"):
+        session.prepare_initial_observation(
+            "receipt",
+            prompt="",
+            workspace=tmp_path,
+            environment_metadata={"exclude_model_time": True, "deadline_monotonic": 1.0},
+        )
+    with pytest.raises(ValueError, match="original wall-time deadline"):
+        session.prepare_initial_observation("receipt", prompt="", workspace=tmp_path)
+
+
+def test_public_lifecycle_uses_public_receipt_and_preserves_original_deadline(tmp_path):
+    runner = _Recorder()
+    session = PiSession(
+        experimental_public_lifecycle_continuation=True,
+        tool_mode="no_builtin",
+        mcp_servers={"environment": {"command": "unused"}},
+        runner=runner,
+    )
+    receipt = {
+        "environment_terminated": False,
+        "next_action_required": True,
+        "episode_steps_used": 820,
+        "max_episode_steps": 1050,
+        "remaining_steps": 230,
+        "environment_success": None,
+    }
+    deadline = 123456.25
+    session.prepare_initial_observation(
+        "task\n\n" + json.dumps(receipt),
+        prompt="task",
+        workspace=tmp_path,
+        environment_metadata={"deadline_monotonic": deadline},
+    )
+    session.run(_task(), workspace=tmp_path)
+    effective = json.loads(runner.kwargs["env"]["ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE"])
+    assert effective["deadline_monotonic"] == deadline
+    assert effective["receipt"]["remaining_steps"] == 230
+    assert "environment_success" not in effective["receipt"]
+    with pytest.raises(ValueError, match="prepared public Environment"):
+        session.run(_task(), workspace=tmp_path)
+
+
+def test_pi_plain_environment_prompt_is_unchanged(tmp_path):
+    session = PiSession()
+    assert (
+        session.prepare_initial_observation(
+            "task\n\nplain receipt", prompt="task", workspace=tmp_path
+        )
+        == "task\n\nplain receipt"
+    )

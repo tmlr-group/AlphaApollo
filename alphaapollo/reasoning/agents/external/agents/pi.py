@@ -110,6 +110,7 @@ EXACT_SYSTEM_ENV = "ALPHAAPOLLO_PI_EXACT_SYSTEM_PROMPT"
 
 #: Opaque per-invocation identifier available to operator-configured model headers.
 RUN_ID_ENV = "ALPHAAPOLLO_PI_RUN_ID"
+_PUBLIC_LIFECYCLE_ENV = "ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE"
 _CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:"
 _SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
 _SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:"
@@ -134,6 +135,7 @@ _SESSION_ENV_KEYS = (
     AUDIT_ENV,
     EXACT_SYSTEM_ENV,
     RUN_ID_ENV,
+    _PUBLIC_LIFECYCLE_ENV,
 )
 
 
@@ -315,6 +317,7 @@ class PiSession:
         context_limit: int | None = None,
         tokenize_timeout_s: float | None = None,
         audit_directory: str | Path | None = None,
+        experimental_public_lifecycle_continuation: bool = False,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
@@ -377,7 +380,15 @@ class PiSession:
         tool_names = tuple(str(tool) for tool in tools)
         if tool_mode == "allowlist" and not tool_names:
             raise ValueError("tool_mode 'allowlist' requires at least one tool name")
+        if not isinstance(experimental_public_lifecycle_continuation, bool):
+            raise TypeError("experimental_public_lifecycle_continuation must be a bool")
+        self._public_lifecycle_enabled = experimental_public_lifecycle_continuation
+        self._public_lifecycle_context: dict[str, Any] | None = None
         servers = normalize_mcp_servers(mcp_servers)
+        if self._public_lifecycle_enabled and not servers:
+            raise ValueError(
+                "experimental_public_lifecycle_continuation requires an Environment MCP bridge"
+            )
         scoped_env = _clean_session_environment(env) if env is not None else None
         server_declaration: str | None = None
         if servers:
@@ -489,6 +500,15 @@ class PiSession:
             else _clean_session_environment(os.environ)
         )
         run_env[RUN_ID_ENV] = run_id
+        if self._public_lifecycle_enabled:
+            lifecycle = self._public_lifecycle_context
+            self._public_lifecycle_context = None
+            if lifecycle is None:
+                raise ValueError(
+                    "public lifecycle continuation requires a prepared public Environment receipt "
+                    "and original deadline"
+                )
+            run_env[_PUBLIC_LIFECYCLE_ENV] = json.dumps(lifecycle)
         if self._exact_system_prompt(task):
             run_env[EXACT_SYSTEM_ENV] = task.system
         settings = replace(self._settings, env=run_env)
@@ -751,6 +771,7 @@ class PiSession:
         *,
         prompt: str,
         workspace: Path,
+        environment_metadata: Mapping[str, Any] | None = None,
     ) -> str:
         """Stage rich Environment input for the extension's first-turn hook."""
 
@@ -763,7 +784,51 @@ class PiSession:
         if not isinstance(workspace, Path):
             raise TypeError("workspace must be a Path")
 
-        blocks = list(mcp_content_blocks(observation))
+        blocks = (
+            [{"type": "text", "text": observation}]
+            if isinstance(observation, str)
+            else list(mcp_content_blocks(observation))
+        )
+        if self._public_lifecycle_enabled:
+            metadata = environment_metadata or {}
+            if metadata.get("exclude_model_time") is True:
+                raise ValueError(
+                    "public lifecycle continuation requires wall time including model calls"
+                )
+            deadline = metadata.get("deadline_monotonic")
+            if type(deadline) not in (int, float) or not math.isfinite(deadline):
+                raise ValueError(
+                    "public lifecycle continuation requires the original wall-time deadline"
+                )
+            receipt = None
+            for block in blocks:
+                if block.get("type") != "text":
+                    continue
+                text = block["text"]
+                for candidate in (text, text[text.rfind("\n\n{") + 2 :]):
+                    try:
+                        value = json.loads(candidate)
+                    except (TypeError, ValueError):
+                        continue
+                    if (
+                        isinstance(value, dict)
+                        and type(value.get("environment_terminated")) is bool
+                    ):
+                        receipt = {
+                            key: value.get(key)
+                            for key in (
+                                "environment_terminated",
+                                "next_action_required",
+                                "episode_steps_used",
+                                "max_episode_steps",
+                                "remaining_steps",
+                            )
+                        }
+            if receipt is None:
+                raise ValueError(
+                    "public lifecycle continuation requires a public Environment lifecycle receipt"
+                )
+            self._public_lifecycle_context = {"deadline_monotonic": deadline, "receipt": receipt}
         initial_prompt = prompt
         if blocks[0]["type"] == "text" and blocks[0]["text"].strip():
             initial_prompt = blocks.pop(0)["text"]

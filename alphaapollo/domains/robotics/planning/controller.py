@@ -689,6 +689,9 @@ def _run_robot_episode(
             policy_horizon=spec.policy_horizon,
             episode_execution_id=episode_execution_id,
             execution_journal=journal,
+            deadline_monotonic=(
+                None if spec.episode_timeout_s is None else started + spec.episode_timeout_s
+            ),
         )
         phase = _MethodPhaseState()
         try:

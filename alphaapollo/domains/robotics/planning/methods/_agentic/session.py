@@ -567,6 +567,7 @@ class AgentEpisode:
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,
             episode_execution_id=interaction.episode_execution_id,
+            deadline_monotonic=interaction.deadline_monotonic,
         )
         self._evidence_environment = environment
         return environment

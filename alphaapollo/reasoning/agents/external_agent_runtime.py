@@ -311,6 +311,7 @@ def _external_initial_prompt(
     prompt: str,
     workspace: Path,
     memory_context: object = None,
+    environment_metadata: Mapping[str, Any] | None = None,
 ) -> str:
     """Project one Environment-owned initial observation for an external CLI.
 
@@ -337,14 +338,24 @@ def _external_initial_prompt(
     # evidence of evaluator-only data.  Wrapping it also keeps this second gate
     # aligned with DefaultEnvironment and RobotEnvironment.
     ensure_safe_environment_input({"model_input": {"role": "environment", "content": observation}})
-    if isinstance(observation, str):
-        return observation
     prepare = getattr(session, "prepare_initial_observation", None)
+    accepts_metadata = (
+        callable(prepare)
+        and _accepts_keyword(prepare, "environment_metadata")
+        and "environment_metadata" in inspect.signature(prepare).parameters
+    )
+    if isinstance(observation, str) and not accepts_metadata:
+        return observation
     if not callable(prepare):
         raise TypeError(
             f"{type(session).__name__} does not support a non-text Environment initial observation"
         )
-    prepared = prepare(observation, prompt=prompt, workspace=workspace)
+    prepared = prepare(
+        observation,
+        prompt=prompt,
+        workspace=workspace,
+        **({"environment_metadata": environment_metadata} if accepts_metadata else {}),
+    )
     if not isinstance(prepared, str):
         raise TypeError("prepare_initial_observation must return a string prompt")
     return prepared
@@ -1337,6 +1348,7 @@ class ExternalAgentRuntime(AgentRuntime):
                                     prompt=session_task.prompt,
                                     workspace=workspaces[index],
                                     memory_context=task.metadata.get("agent_memory_context"),
+                                    environment_metadata=environment_init.metadata,
                                 ),
                             )
                         else:

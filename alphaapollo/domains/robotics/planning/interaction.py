@@ -19,6 +19,7 @@ the reverse dependency would create a cycle at the composition boundary.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from inspect import getattr_static
@@ -145,6 +146,7 @@ class EpisodeInteraction:
         policy_horizon: int,
         episode_execution_id: str | None = None,
         execution_journal: ExecutionJournal | None = None,
+        deadline_monotonic: float | None = None,
     ) -> None:
         if not implements_robot_backend(backend):
             raise TypeError("backend must implement RobotBackend")
@@ -168,6 +170,11 @@ class EpisodeInteraction:
         if backend.termination_reason is not None:
             raise RobotProtocolError("active post-settling Backend cannot have a terminal reason")
 
+        if deadline_monotonic is not None and (
+            type(deadline_monotonic) not in (int, float) or not math.isfinite(deadline_monotonic)
+        ):
+            raise ValueError("deadline_monotonic must be finite when provided")
+        self._deadline_monotonic = deadline_monotonic
         self._execution_journal = execution_journal
         self._episode_execution_id = episode_execution_id
         self._backend = backend
@@ -183,6 +190,11 @@ class EpisodeInteraction:
         self._fatal: BaseException | None = None
         self._proxy_claimed = False
         self._proxy: ControllerBackendProxy | None = None
+
+    @property
+    def deadline_monotonic(self) -> float | None:
+        """The controller original wall deadline, never a new phase timer."""
+        return self._deadline_monotonic
 
     @property
     def supports_action_capabilities(self) -> bool:
