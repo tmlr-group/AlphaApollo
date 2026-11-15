@@ -998,6 +998,7 @@ def _supports_transform_types() -> bool:
         FIXTURES / "pi_extension_sampling_contract.mjs",
         FIXTURES / "pi_extension_context_contract.mjs",
         FIXTURES / "pi_extension_tokenize_deadline_contract.mjs",
+        FIXTURES / "pi_extension_system_prompt_contract.mjs",
     ],
 )
 def test_pi_extension_contract(contract: Path) -> None:
@@ -1291,6 +1292,34 @@ def test_incomplete_message_usage_does_not_become_a_complete_invocation(
     ]
 
 
+@pytest.mark.parametrize("tool_mode", ["none", "no_builtin"])
+def test_isolated_custom_prompt_is_scoped_per_run(tmp_path, tool_mode):
+    from alphaapollo.reasoning.agents.external.agents.pi import EXACT_SYSTEM_ENV
+
+    parent = {EXACT_SYSTEM_ENV: "stale private prompt", "KEEP_ME": "yes"}
+    recorder = _Recorder()
+    session = PiSession(tool_mode=tool_mode, isolate_discovery=True, env=parent, runner=recorder)
+    task = AgentTask(task_id="exact", system="Use only public observations.", prompt="Proceed.")
+    session.run(task, workspace=tmp_path)
+    assert recorder.kwargs["env"][EXACT_SYSTEM_ENV] == task.system
+    assert parent[EXACT_SYSTEM_ENV] == "stale private prompt"
+    assert "-e" in recorder.argv
+    session.run(AgentTask(task_id="next", system="", prompt="Proceed."), workspace=tmp_path)
+    assert EXACT_SYSTEM_ENV not in recorder.kwargs["env"]
+
+
+@pytest.mark.parametrize(
+    "options", [{"tool_mode": "default"}, {"tool_mode": "none", "isolate_discovery": False}]
+)
+def test_native_or_discoverable_sessions_keep_native_prompt_behavior(tmp_path, options):
+    from alphaapollo.reasoning.agents.external.agents.pi import EXACT_SYSTEM_ENV
+
+    recorder = _Recorder()
+    session = PiSession(env={EXACT_SYSTEM_ENV: "stale"}, runner=recorder, **options)
+    session.run(_task(), workspace=tmp_path)
+    assert EXACT_SYSTEM_ENV not in recorder.kwargs["env"]
+
+
 def test_pi_routing_id_changes_between_invocations_without_mutating_parent(
     tmp_path, monkeypatch, recorded_tool_stream
 ) -> None:
@@ -1342,3 +1371,24 @@ def test_concurrent_pi_invocations_have_isolated_routing_ids(
         ids = list(executor.map(invoke, range(2)))
     assert len(set(ids)) == 2
     assert os.environ[RUN_ID_ENV] == "parent-id"
+
+
+@pytest.mark.parametrize("tool_mode", ["none", "no_builtin"])
+def test_routing_and_exact_prompt_share_one_invocation_environment(tmp_path, tool_mode):
+    from alphaapollo.reasoning.agents.external.agents.pi import EXACT_SYSTEM_ENV
+
+    parent = {RUN_ID_ENV: "stale-id", EXACT_SYSTEM_ENV: "stale-prompt", "KEEP_ME": "yes"}
+    recorder = _Recorder()
+    session = PiSession(tool_mode=tool_mode, isolate_discovery=True, env=parent, runner=recorder)
+    ids = []
+    for index, system in enumerate(("First public prompt.", "Second public prompt.", "")):
+        outcome = session.run(
+            AgentTask(task_id=str(index), system=system, prompt="Proceed."), workspace=tmp_path
+        )
+        env = recorder.kwargs["env"]
+        ids.append(env[RUN_ID_ENV])
+        assert outcome.provider_metadata["pi_run_id"] == ids[-1]
+        assert env.get(EXACT_SYSTEM_ENV) == (system or None)
+        assert env["KEEP_ME"] == "yes"
+    assert len(set(ids)) == 3
+    assert parent == {RUN_ID_ENV: "stale-id", EXACT_SYSTEM_ENV: "stale-prompt", "KEEP_ME": "yes"}

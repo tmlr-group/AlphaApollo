@@ -106,6 +106,7 @@ SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
 CONTEXT_ENV = "ALPHAAPOLLO_PI_CONTEXT_LIMIT"
 TOKENIZE_TIMEOUT_ENV = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS"
 AUDIT_ENV = "ALPHAAPOLLO_PI_AUDIT_PATH"
+EXACT_SYSTEM_ENV = "ALPHAAPOLLO_PI_EXACT_SYSTEM_PROMPT"
 
 #: Opaque per-invocation identifier available to operator-configured model headers.
 RUN_ID_ENV = "ALPHAAPOLLO_PI_RUN_ID"
@@ -131,6 +132,7 @@ _SESSION_ENV_KEYS = (
     CONTEXT_ENV,
     TOKENIZE_TIMEOUT_ENV,
     AUDIT_ENV,
+    EXACT_SYSTEM_ENV,
     RUN_ID_ENV,
 )
 
@@ -452,6 +454,7 @@ class PiSession:
             or self._sampling
             or self._context_limit is not None
             or self._audit_directory is not None
+            or self._exact_system_prompt(task)
         ):
             # Keep robot runs deterministic: explicit extensions still load
             # with this flag, while user/project auto-discovery is disabled.
@@ -460,6 +463,11 @@ class PiSession:
             argv.append("--no-extensions")
         argv.extend(self._settings.extra_args)
         return argv
+
+    def _exact_system_prompt(self, task: AgentTask) -> bool:
+        return bool(
+            task.system and self._isolate_discovery and self._tool_mode in ("none", "no_builtin")
+        )
 
     def run(
         self,
@@ -481,6 +489,8 @@ class PiSession:
             else _clean_session_environment(os.environ)
         )
         run_env[RUN_ID_ENV] = run_id
+        if self._exact_system_prompt(task):
+            run_env[EXACT_SYSTEM_ENV] = task.system
         settings = replace(self._settings, env=run_env)
         audit = None
         if self._audit_directory is not None:
