@@ -400,3 +400,16 @@ def test_stale_region_reference_costs_no_steps(robot, monkeypatch):
     for result in (stale, missing):
         assert result["outcome"] == "stale_region_ref" and result["simulator_steps_executed"] == 0
     assert episode.status().episode_steps_used == 0
+
+
+def test_repeated_failures_at_one_spot_are_reported(robot):
+    _, _, tools = robot
+
+    _, first = invoke(tools, pick=point(0.20, -0.15, 0.785))
+    _, second = invoke(tools, pick=point(0.205, -0.15, 0.785))
+    _, elsewhere = invoke(tools, pick=point(0.10, -0.20, 0.785))
+
+    assert first["outcome"] == second["outcome"] == "empty_grasp"
+    assert "repeated_failure" not in first and "repeated_failure" not in elsewhere
+    assert second["repeated_failure"]["earlier_failures_within_2cm"] == 1
+    assert second["repeated_failure"]["earlier_outcomes"] == ["empty_grasp"]

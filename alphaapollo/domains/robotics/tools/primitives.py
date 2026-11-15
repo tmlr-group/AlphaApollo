@@ -308,6 +308,8 @@ _TILTED_RELEASE_LEAD_M = 0.025
 # A predicted leg that ends farther than this from its pose counts as blocked; the
 # servo itself declares a pick unreachable at 3 cm and a carry at 4 cm.
 _REACH_TOLERANCE_M = 0.02
+_GRASP_FAILURES = frozenset({"empty_grasp", "grasp_slipped", "dropped_in_transit", "pick_unreachable"})
+_REPEAT_RADIUS_M = 0.02
 _REACH_TOLERANCE_RAD = 0.2
 _CLOSE_MIN_STEPS = 10
 _CLOSE_CHUNK_STEPS = 5
@@ -585,6 +587,10 @@ class PrimitiveTools:
     _semantic_pose: bool = field(default=False, init=False, repr=False)
     _named_arm: str | None = field(default=None, init=False, repr=False)
     _other_targets: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
+    # Failed pick_place grasps of this episode: (pick xyz, outcome), for the repeat note.
+    _failed_picks: list[tuple[tuple[float, float, float], str]] = field(
+        default_factory=list, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         if not is_robot_episode(self.episode):
@@ -1257,6 +1263,23 @@ class PrimitiveTools:
                     round(sum(p[1] for p in resets) / len(resets) + 0.07, 3),
                 ]
                 hint["other_arm"] = other
+            if pick is not None and final in _GRASP_FAILURES:
+                spot = (float(pick["x"]), float(pick["y"]), float(pick["z"]))
+                earlier = [
+                    outcome
+                    for xyz, outcome in self._failed_picks
+                    if math.dist(xyz, spot) <= _REPEAT_RADIUS_M
+                ]
+                if earlier:
+                    hint["repeated_failure"] = {
+                        "earlier_failures_within_2cm": len(earlier),
+                        "earlier_outcomes": earlier,
+                        "note": (
+                            f"a pick within 2 cm of this point has now failed {len(earlier) + 1} "
+                            "times in this episode"
+                        ),
+                    }
+                self._failed_picks.append((spot, final))
             if measured_targets:
                 hint["measured_targets"] = measured_targets
             if reach_log:
