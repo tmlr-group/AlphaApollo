@@ -40,6 +40,44 @@ class Control:
             semantics.update({NUMERIC_GRIPPER_COMMAND_ACTION, NUMERIC_GRIPPER_EEF_ACTION})
         return RobotActionCapabilities(ACTION_LAYOUT, frozenset(semantics))
 
+    def motion_declaration(self):
+        """Reuse qualified geometry only; profiles, homes and completion stay absent."""
+        from alphaapollo.domains.robotics.runtime.motion_declaration import MotionDeclaration
+        from alphaapollo.domains.robotics.runtime.motion_intent import (
+            ControlPointContract,
+            MotionContract,
+            SemanticAxes,
+        )
+
+        geometry = self.grasp_geometry()
+        if geometry is None:
+            return None
+        axes = SemanticAxes(
+            geometry.approach_axis_local,
+            geometry.jaw_axis_local,
+            geometry.up_world,
+            geometry.preferred_forward_world,
+        )
+        return MotionDeclaration(
+            MotionContract(
+                geometry.profile_id + ".motion_intent.v1",
+                geometry.arm_names,
+                profiles={},
+                until_kinds=frozenset({"reached"}),
+            ),
+            {
+                name: ControlPointContract("environment_origin", name, point, axes)
+                for name, point in (
+                    ("eef_link", (0, 0, 0)),
+                    ("grasp_control_point", geometry.tool_point_local_m),
+                )
+            },
+            episode_generation=self._episode_id,
+            robot_identity=geometry.profile_id,
+            geometry_identity=geometry.profile_id,
+            orientation_converter=geometry.orientation,
+        )
+
     def gripper_command_specs(self):
         """ARX-X5 adapter declaration; no meter calibration is inferred from geometry."""
         self.observe()

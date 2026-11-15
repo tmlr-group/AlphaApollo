@@ -295,7 +295,7 @@ class ActTools:
         if self._deadline is not None and self.clock() >= self._deadline:
             raise ActRefusal("timeout")
 
-    def _admit(self, request):
+    def _admit(self, request, *, observation=None):
         numeric = "gripper_commands" in request.arguments
         self.motion.numeric_commands = None
         self.motion.numeric_layout = None
@@ -336,7 +336,7 @@ class ActTools:
                 )
         except Exception as exc:
             raise ActRefusal("unsupported_action_capabilities") from exc
-        observation = self.episode.observe()
+        observation = self.episode.observe() if observation is None else observation
         named = bool(observation.arms)
         semantic_actions = (
             capabilities.semantic_actions if capabilities is not None else frozenset()

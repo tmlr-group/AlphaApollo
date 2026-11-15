@@ -242,6 +242,9 @@ def build_robotics_tool_executors(
     overrides: Mapping[str, ToolExecutor] | None = None,
     act_ref_resolver=None,
     act_cancelled=None,
+    act_motion_intent: bool = False,
+    act_episode_deadline_monotonic: float | None = None,
+    act_motion_policies: bool = False,
 ) -> Mapping[str, ToolExecutor]:
     """Build only granted executable handlers, sharing each tool family's instance.
 
@@ -257,6 +260,10 @@ def build_robotics_tool_executors(
     RoboticsToolExecutor owns handler cleanup, including shared overrides.
     """
 
+    if type(act_motion_intent) is not bool:
+        raise TypeError("act_motion_intent must be boolean")
+    if type(act_motion_policies) is not bool:
+        raise TypeError("act_motion_policies must be boolean")
     executable_ids = {
         spec.tool_id for spec in (*ROBOTICS_EXECUTABLE_SPECS, *ROBOTICS_EXPERIMENTAL_SPECS)
     }
@@ -333,7 +340,28 @@ def build_robotics_tool_executors(
         primitives = PrimitiveTools(episode=episode, allow_target_ref="back_project" in granted)
         supplied.update({tool_id: primitives for tool_id in primitive_ids})
     if "act" in pending:
-        supplied["act"] = ActTools(episode, ref_resolver=act_ref_resolver, cancelled=act_cancelled)
+        if act_motion_policies:
+            from alphaapollo.domains.robotics.tools.motion_policy import MotionPolicyActTools
+
+            supplied["act"] = MotionPolicyActTools(
+                episode,
+                ref_resolver=act_ref_resolver,
+                cancelled=act_cancelled,
+                episode_deadline_monotonic=act_episode_deadline_monotonic,
+            )
+        elif act_motion_intent:
+            from alphaapollo.domains.robotics.tools.motion_act import MotionIntentActTools
+
+            supplied["act"] = MotionIntentActTools(
+                episode,
+                ref_resolver=act_ref_resolver,
+                cancelled=act_cancelled,
+                episode_deadline_monotonic=act_episode_deadline_monotonic,
+            )
+        else:
+            supplied["act"] = ActTools(
+                episode, ref_resolver=act_ref_resolver, cancelled=act_cancelled
+            )
     if "control_arm" in pending:
         supplied["control_arm"] = DirectPoseTool(episode=episode)
     if "control_body" in pending:
