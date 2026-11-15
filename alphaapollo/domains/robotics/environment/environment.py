@@ -524,7 +524,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             if field in transition.metadata:
                 evidence[field] = deepcopy(transition.metadata[field])
         if transition.termination_reason == _TERMINATION_INTERNAL:
-            evidence["error"] = deepcopy(transition.metadata["observation"].get("error"))
+            evidence["error"] = deepcopy(transition.metadata["internal_error"])
         self._publish_execution_turn(evidence)
         return replace(
             transition,
@@ -956,14 +956,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     ) -> EnvironmentTransition:
         payload = dict(payload)
         self._add_budget_context(payload)
-        # The payload the planner reads must agree with the transition. A budget
-        # stop arrives with the still-running verdict the observation was built
-        # from, so the terminal verdict is restated here. Every caller passes a
-        # value already normalized by ``RobotEpisodeStatus`` or a literal.
+        # The model sees that control has ended, while the task verdict stays
+        # in the private transition/recorder. Budget and native stops use the
+        # same public shape; neither publishes an evaluation label.
         payload.update(
             {
                 "environment_terminated": True,
-                "environment_success": success,
+                "environment_success": None,
                 "next_action_required": False,
             }
         )
@@ -999,18 +998,28 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         session.fail(_TERMINATION_INTERNAL)
         payload = _stop_payload()
         self._add_budget_context(payload)
-        payload["error"] = {
+        private_error = {
             "stage": "internal",
             "code": "environment_internal_error",
             "message": str(exc),
             "traceback": "".join(traceback.TracebackException.from_exception(exc).format()),
         }
+        payload["error"] = {
+            "stage": "internal",
+            "code": "environment_internal_error",
+            "message": "robotics environment failed; this episode has stopped",
+        }
         self._recorder.emit(
             EnvironmentEventKind.FAILED,
             session,
-            {"error_type": type(exc).__name__, "error_code": "environment_internal_error"},
+            {
+                "error_type": type(exc).__name__,
+                "error_code": "environment_internal_error",
+                "error": private_error,
+            },
         )
         metadata = self._build_metadata(payload, request=request, outcome=outcome)
+        metadata["internal_error"] = private_error
         metadata["termination_reason"] = _TERMINATION_INTERNAL
         response_format_valid, env_action_valid = _tool_result_validity(outcome)
         return EnvironmentTransition(
@@ -1050,6 +1059,6 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
 def _stop_payload() -> dict[str, Any]:
     return {
         "environment_terminated": True,
-        "environment_success": False,
+        "environment_success": None,
         "next_action_required": False,
     }
