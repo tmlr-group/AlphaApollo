@@ -16,6 +16,19 @@ Installing the base package does not install Torch or a simulator.
 | Browser workbench | `alphacore,alphacore-gui,alphaapollo` | `alphaapollo[web]` | A registered project/profile, state directory and appropriate model binding. |
 | CPU development, Learning or Robotics | The provider set for the selected environment below. | Follow the corresponding section. | Source tests, training frameworks or simulator prerequisites specific to that environment. |
 
+Current source command, test, development and Learning extras require Core CLI
+0.2.1 or newer in the supported 0.2 series. The OpenPI serving parser must retain
+explicit `--policy-seed 0` and `--policy-rng-advance`; Core CLI 0.2.0 cannot do so.
+The checked-in historical artifact combination still selects CLI 0.2.0. Keep it
+for reproduction; it does not satisfy these current source extras. Select a new
+reviewed combination with CLI 0.2.1 and a matching registry/offline bundle, as
+described in the [source profile instructions](docs/guides/environments/package-combinations.md#explicit-source-development).
+An independently built CLI candidate is not an approved provider combination.
+
+For source development, first create `ALPHA_PROVIDER_CONSTRAINTS` and export
+`PIP_CONSTRAINT` using that procedure in a fresh environment. Keep only the explicit local Apollo checkout
+outside the approved wheel constraints, then select the capability you need:
+
 The CLI row includes Core CLI explicitly. Some approved Apollo wheels delegate
 `python -m alphaapollo.workflows.main` to it. The
 [offline Quickstart](docs/guides/quickstart.md) uses the canonical installed

@@ -21,7 +21,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Interaction commands are independently installable from the inference API.
-cli = ["alphacore-cli>=0.2.0,<0.3"]
+cli = ["alphacore-cli>=0.2.1,<0.3"]
 # Prepared dataset contracts and formal integer scoring are owned by Diana.
 evaluation = ["alphadiana[data]>=0.2.0,<0.3"]
 # The public Workflow API belongs to the base package. Commands need ``cli``;
@@ -30,7 +30,7 @@ api = ["alphacore[generation]>=0.1.1,<0.2"]
 # The independent interaction package owns browser assets, transport and launcher.
 web = ["openai>=1.0", "alphacore-gui>=0.2.0,<0.3"]
 # Fast local inference development; broad CPU/domain suites keep their own extras.
-dev-light = ["alphacore-cli>=0.2.0,<0.3", "openai>=1.0", "pytest>=7.0", "ruff==0.15.6", "build>=1.2,<2", "alphacore-gui>=0.2.0,<0.3"]
+dev-light = ["alphacore-cli>=0.2.1,<0.3", "openai>=1.0", "pytest>=7.0", "ruff==0.15.6", "build>=1.2,<2", "alphacore-gui>=0.2.0,<0.3"]
 # Subscription-backed text generation uses the official Codex App Server SDK.
 # It stays separate from ``api`` because it reuses ChatGPT login and intentionally
 # does not expose OpenAI API sampling semantics.
@@ -44,7 +44,7 @@ codex-subscription = ["alphacore[codex-subscription]>=0.1.1,<0.2"]
 mcp = ["mcp>=1.27,<2", "anyio>=4.7,<5"]
 test = [
     "textgrad==0.1.8",  # Actual local improvement and failure/recovery contracts.
-    "alphacore-cli>=0.2.0,<0.3",
+    "alphacore-cli>=0.2.1,<0.3",
     "alphacore-gui>=0.2.0,<0.3",
     "alphadiana[data]>=0.2.0,<0.3",
     "alphahebe>=0.2.0,<0.3",
@@ -62,7 +62,7 @@ test = [
 ]
 dev = [
     "textgrad==0.1.8",  # The complete CPU suite executes the real optimizer.
-    "alphacore-cli>=0.2.0,<0.3",
+    "alphacore-cli>=0.2.1,<0.3",
     "alphacore-gui>=0.2.0,<0.3",
     "alphadiana[data]>=0.2.0,<0.3",
     "alphahebe>=0.2.0,<0.3",
@@ -83,7 +83,7 @@ dev = [
 ]
 learning = [
     "alphahebe>=0.2.0,<0.3",
-    "alphacore-cli[training]>=0.2.0,<0.3",
+    "alphacore-cli[training]>=0.2.1,<0.3",
     "torch>=2.1",
     "tensordict>=0.10,<=0.10.0",
     "datasets>=2.16,<6",
@@ -178,7 +178,7 @@ robotics-grounded-sam2 = [
 # Model and MCP dependencies load only when the service/provider is started.
 # SAM3 requires a transformers release that ships Sam3Model/Sam3Processor.
 robotics-services = [
-    "alphacore-cli>=0.2.0,<0.3",
+    "alphacore-cli>=0.2.1,<0.3",
     "mcp>=1.27,<2",
     "anyio>=4.7,<5",
     "torch>=2.1",
