@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from alphacore.environments.robotics.schemas import RobotActionRequirements
@@ -139,9 +139,15 @@ def _pose_step(args, observation):
     return ({"targets": commands} if dual else commands["primary"]), errors, error
 
 
+_HOLD_POSITION_M = 0.005
+_HOLD_ROTATION_RAD = 0.05
+_HOLD_NOTE_AFTER = 3
+
+
 @dataclass
 class DirectPoseTool:
     episode: RobotEpisode
+    _holds: int = field(default=0, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not is_robot_episode(self.episode):
@@ -193,6 +199,8 @@ class DirectPoseTool:
                         raise ValueError("named-arm observations require explicit targets")
                     pairs = [(args, observation.proprioception)]
                     action_arguments = {key: args[key] for key in _TARGET_FIELDS}
+                # A duration command whose targets are the current poses holds still.
+                still = not servo
                 for target, proprio in pairs:
                     if proprio is None:
                         raise ValueError("control_arm requires EEF proprioception")
@@ -217,6 +225,10 @@ class DirectPoseTool:
                         or np.linalg.norm(rotation) > 0.35 + 1e-9
                     ):
                         raise ValueError("target exceeds the 0.05 m / 0.35 rad per-call bounds")
+                    still = still and (
+                        np.linalg.norm(delta) <= _HOLD_POSITION_M
+                        and np.linalg.norm(rotation) <= _HOLD_ROTATION_RAD
+                    )
             except (ValueError, TypeError, KeyError) as exc:
                 raise ToolArgumentError(str(exc)) from exc
             limit = context.effective_max_steps(args["steps"])
@@ -267,6 +279,14 @@ class DirectPoseTool:
                     elif used - last_progress >= 20:
                         stop_reason = "stalled"
                         break
+            self._holds = self._holds + 1 if still and stop_reason != "episode_terminal" else 0
+            if self._holds >= _HOLD_NOTE_AFTER:
+                receipt["repeated_hold"] = (
+                    f"{self._holds} holds in a row while the episode continues. The environment "
+                    "ends the episode as soon as the task is achieved, so it is not achieved yet "
+                    "and holding will not change that. Measure again and fix what is not exactly "
+                    "as the task requires."
+                )
             return ToolResponse(
                 call_id=request.call_id,
                 tool_id=request.tool_id,

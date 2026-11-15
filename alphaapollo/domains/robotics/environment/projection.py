@@ -489,6 +489,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                     "episode_steps_used",
                     "stop_reason",
                     "command_completed",
+                    "repeated_hold",
                 },
             )
             if tool_id == "control_arm" and isinstance(output.get("pose_errors"), Mapping):
