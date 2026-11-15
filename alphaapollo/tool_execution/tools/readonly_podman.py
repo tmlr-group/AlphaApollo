@@ -96,6 +96,9 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
     accepted. No workspace or generic shell tools are enabled by default.
     """
 
+    _kind = "rootless_podman_readonly"
+    _writable_mounts = frozenset()
+
     def __init__(
         self,
         root,
@@ -158,7 +161,7 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
         with self._lock:
             return deepcopy(
                 {
-                    "kind": "rootless_podman_readonly",
+                    "kind": self._kind,
                     "image_id": self.image,
                     "snapshot_sha256": self._snapshot_digest,
                     "container_id": self._container,
@@ -215,6 +218,19 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
             path = normalized_path(request.arguments.get("path", "."))
         except ValueError:
             return self._error(request, "path_forbidden", "Use a registered workspace path.")
+        path_error = self._path_error(request, path)
+        if path_error is not None:
+            return path_error
+        if (
+            request.tool_id in {"grep", "find"}
+            and not 1 <= len(request.arguments["pattern"]) <= 128
+        ):
+            return self._error(
+                request, "invalid_pattern", "Use a search phrase of 1..128 characters."
+            )
+        return None
+
+    def _path_error(self, request, path):
         if (
             path != "."
             and path not in self._files
@@ -223,13 +239,6 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
             return self._error(request, "path_unavailable", "Path is not registered.")
         if request.tool_id == "read" and path not in self._files:
             return self._error(request, "path_unavailable", "Read requires a registered file.")
-        if (
-            request.tool_id in {"grep", "find"}
-            and not 1 <= len(request.arguments["pattern"]) <= 128
-        ):
-            return self._error(
-                request, "invalid_pattern", "Use a search phrase of 1..128 characters."
-            )
         return None
 
     def _run(self, arguments, deadline, *, capture=8192, cleanup=False):
@@ -259,6 +268,19 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
         if code:
             raise RuntimeError("rootless workspace engine operation failed")
         return output
+
+    def _configure_mounts(self, data, reader, metadata):
+        self._mounts = {
+            "/workspace": data,
+            "/opt/workspace-reader.py": reader,
+            "/opt/workspace-manifest.json": metadata,
+        }
+
+    def _extra_container_arguments(self):
+        return []
+
+    def _worker_payload(self, tool, arguments):
+        return json.dumps({"tool": tool, "arguments": dict(arguments)})
 
     def _prepare(self, deadline):
         if sys.platform != "linux" or os.geteuid() == 0:
@@ -296,11 +318,7 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
         metadata.write_text(json.dumps(manifest, sort_keys=True))
         reader.chmod(0o444)
         metadata.chmod(0o444)
-        self._mounts = {
-            "/workspace": data,
-            "/opt/workspace-reader.py": reader,
-            "/opt/workspace-manifest.json": metadata,
-        }
+        self._configure_mounts(data, reader, metadata)
         command = [
             "create",
             "--name",
@@ -331,8 +349,13 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
             "--workdir=/workspace",
             "--entrypoint=" + self._python,
         ]
+        command += self._extra_container_arguments()
         for target, source in self._mounts.items():
-            command += ["--volume", str(source) + ":" + target + ":ro,noexec,nosuid,nodev"]
+            mode = "rw" if target in self._writable_mounts else "ro"
+            command += [
+                "--volume",
+                str(source) + ":" + target + ":" + mode + ",noexec,nosuid,nodev",
+            ]
         command += [self.image, "-I", "-S", "-B", "-u", "-c", _IDLE]
         self._attempted_create = True
         identifier = self._checked(command, deadline)
@@ -355,7 +378,7 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
         mounts = inspected["mounts"]
         if len(mounts) != len(self._mounts) or any(
             mount["Destination"] not in self._mounts
-            or mount["RW"] is not False
+            or mount["RW"] is not (mount["Destination"] in self._writable_mounts)
             or Path(mount["Source"]) != self._mounts[mount["Destination"]]
             for mount in mounts
         ):
@@ -363,7 +386,7 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
         self._checked(["start", identifier], deadline)
 
     def _read_worker(self, tool, arguments, deadline):
-        payload = json.dumps({"tool": tool, "arguments": dict(arguments)})
+        payload = self._worker_payload(tool, arguments)
         raw = self._checked(
             [
                 "exec",
@@ -381,7 +404,11 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
         result = json.loads(raw)
         if not isinstance(result.get("stdout"), str) or len(result["stdout"].encode()) > 1024:
             raise RuntimeError("workspace returned an invalid response")
-        facts = result["kernel_facts"]
+        self._validate_kernel_facts(result["kernel_facts"])
+        self._facts = result["kernel_facts"]
+        return result["stdout"]
+
+    def _validate_kernel_facts(self, facts):
         if (
             facts["uid"] != 65532
             or facts["gid"] != 65532
@@ -392,8 +419,6 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
             or facts["network_interfaces"] != ["lo"]
         ):
             raise RuntimeError("workspace kernel isolation check failed")
-        self._facts = facts
-        return result["stdout"]
 
     def prepare(self, context):
         """Environment initialization validates the real boundary before model use."""
@@ -498,7 +523,7 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
                 raise RuntimeError("workspace container removal is unconfirmed")
         if self._temporary is not None:
             for directory in self._temporary.rglob("*"):
-                if directory.is_dir():
+                if directory.is_dir() and not directory.is_symlink():
                     directory.chmod(0o700)
             shutil.rmtree(self._temporary)
         self._files.clear()

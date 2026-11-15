@@ -113,17 +113,18 @@ def execute(files, tool, arguments):
     )
 
 
-def kernel_facts():
+def kernel_facts(*, writable=False, process_limit=True):
     import resource
 
     targets = {
         resource.RLIMIT_AS: WORKER_LIMITS["address_space"],
         resource.RLIMIT_CPU: WORKER_LIMITS["cpu_seconds"],
         resource.RLIMIT_NOFILE: WORKER_LIMITS["open_files"],
-        resource.RLIMIT_NPROC: WORKER_LIMITS["processes_per_real_uid"],
-        resource.RLIMIT_FSIZE: 0,
+        resource.RLIMIT_FSIZE: MAX_FILE_BYTES if writable else 0,
         resource.RLIMIT_CORE: 0,
     }
+    if process_limit:
+        targets[resource.RLIMIT_NPROC] = WORKER_LIMITS["processes_per_real_uid"]
     limits = {}
     for kind, target in targets.items():
         _, hard = resource.getrlimit(kind)
@@ -138,7 +139,8 @@ def kernel_facts():
         raise ValueError("workspace privilege boundary unavailable")
     with open("/proc/self/mountinfo") as handle:
         mounts = {parts[4]: parts[5].split(",") for parts in (line.split() for line in handle)}
-    if "ro" not in mounts.get("/", ()) or not {"ro", "noexec", "nodev", "nosuid"}.issubset(
+    mode = "rw" if writable else "ro"
+    if "ro" not in mounts.get("/", ()) or not {mode, "noexec", "nodev", "nosuid"}.issubset(
         mounts.get("/workspace", ())
     ):
         raise ValueError("workspace mount boundary unavailable")
@@ -150,7 +152,9 @@ def kernel_facts():
         "capabilities": 0,
         "no_new_privileges": True,
         "root_readonly": True,
-        "workspace_readonly_noexec_nodev_nosuid": True,
+        "workspace_readonly_noexec_nodev_nosuid": not writable,
+        "workspace_writable_noexec_nodev_nosuid": writable,
+        "shared_uid_nproc_changed": process_limit,
         "network_interfaces": ["lo"],
         "rlimits": limits,
         "resource_scope": "fixed worker process; not arbitrary shell or cgroup quotas",

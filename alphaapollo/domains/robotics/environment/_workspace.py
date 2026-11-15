@@ -1,4 +1,4 @@
-"""Compose the optional read-only workspace through existing Environment routes."""
+"""Compose the optional episode workspace through existing Environment routes."""
 
 from dataclasses import replace
 
@@ -53,7 +53,7 @@ class _WorkspaceRoutes(RoutedToolBridge):
 
 def workspace_routes(bridge, catalog, workspace, owner_id):
     if not isinstance(workspace, PodmanReadOnlyWorkspaceExecutor):
-        raise TypeError("readonly_workspace requires PodmanReadOnlyWorkspaceExecutor")
+        raise TypeError("workspace requires a rootless Podman workspace executor")
     native = catalog.list_specs(include_internal=True)
     readonly = workspace.catalog.list_specs()
     if {spec.tool_id for spec in native} & {spec.tool_id for spec in readonly}:

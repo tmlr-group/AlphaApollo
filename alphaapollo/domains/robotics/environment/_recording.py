@@ -163,7 +163,8 @@ class RobotEventRecorder:
                     {"sandbox": result.record.sandbox}
                     if result.record is not None
                     and result.record.sandbox
-                    and result.record.sandbox.get("kind") == "rootless_podman_readonly"
+                    and result.record.sandbox.get("kind")
+                    in {"rootless_podman_readonly", "rootless_podman_bounded_write"}
                     else {}
                 ),
             },
