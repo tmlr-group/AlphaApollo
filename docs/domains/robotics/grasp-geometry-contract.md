@@ -22,11 +22,21 @@ this Environment-owned catalog after reset. Both planning and execution check
 the capability; a cached plan also checks the current profile, observation
 identity and step count before any motion.
 
-`other_grippers_closed` explicitly names every non-selected arm. A single arm
-uses an empty map. The legacy `other_gripper_closed` boolean remains available
-for exactly two arms; mixing the two forms is rejected. All stages and the one
-optional empty-close retry share the original step and time budget. An uncertain
-motion acknowledgement consumes the plan and is never replayed.
+After reset, the model and Environment validation catalog publish one gripper
+command form for the qualified robot. Exactly two arms require the scalar
+`other_gripper_closed: boolean`; `False` is a valid explicit command that keeps
+the non-selected gripper open, and `True` commands it closed. The two-arm public
+catalog does not expose `other_grippers_closed`. Robots with more than two arms
+require `other_grippers_closed`, naming a boolean command for every non-selected
+arm. Single-arm execution may omit the override or supply an empty map. Missing
+required commands fail schema validation before the tool handler or motion.
+
+The underlying handler retains its existing scalar/map transport compatibility.
+That compatibility does not grant the map form through a two-arm public catalog;
+model and Environment validation reject it. No opposite-arm gripper command is
+inferred from a measured opening. All stages and the one optional empty-close
+retry share the original step and time budget. An uncertain motion acknowledgement
+consumes the plan and is never replayed.
 
 The RoboDojo adapter owns the existing X5 pad, axes, opening and approach values.
 It advertises this capability only when the current worker reports both metric

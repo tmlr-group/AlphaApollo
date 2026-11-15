@@ -108,17 +108,42 @@ _CATALOG = ToolCatalog(GRASP_SPECS)
 
 
 def grasp_spec(spec: ToolSpec, geometry: ParallelJawGraspGeometry) -> ToolSpec:
-    """Narrow the canonical model catalog after the episode has reset."""
+    """Narrow the model and Environment catalog after reset.
+
+    Two-arm catalogs publish the required scalar other-arm command. Larger
+    robots publish the required named map; single-arm execution needs neither.
+    The underlying handler retains both existing input forms, while the public
+    catalog exposes one unambiguous form for the qualified robot.
+    """
     parameters = thaw_json(spec.parameters)
     target = parameters if spec.tool_id == "grasp_plan" else parameters["properties"]["target"]
     target["properties"]["arm"]["enum"] = list(geometry.arm_names)
     target["properties"]["target_ref"]["properties"]["camera"]["enum"] = [geometry.camera]
     if spec.tool_id == "execute_grasp":
-        parameters["properties"]["other_grippers_closed"] = object_schema(
-            {arm: {"type": "boolean"} for arm in geometry.arm_names}, required=()
-        )
-        if len(geometry.arm_names) != 2:
+        arm_count = len(geometry.arm_names)
+        if arm_count == 2:
+            parameters["properties"]["other_gripper_closed"]["description"] = (
+                "Required explicit command for the one non-selected arm. "
+                "False commands its gripper open; true commands it closed."
+            )
+            parameters["properties"].pop("other_grippers_closed")
+            parameters.setdefault("required", []).append("other_gripper_closed")
+            override = "other_gripper_closed for the one non-selected arm"
+        else:
             parameters["properties"].pop("other_gripper_closed", None)
+            parameters["properties"]["other_grippers_closed"] = object_schema(
+                {arm: {"type": "boolean"} for arm in geometry.arm_names} if arm_count > 1 else {},
+                required=(),
+            )
+            if arm_count > 1:
+                parameters.setdefault("required", []).append("other_grippers_closed")
+            override = "other_grippers_closed for every non-selected arm"
+        if arm_count > 1:
+            return replace(
+                spec,
+                parameters=parameters,
+                description=spec.description + f" Specify {override}; false is a valid command.",
+            )
     return replace(spec, parameters=parameters)
 
 

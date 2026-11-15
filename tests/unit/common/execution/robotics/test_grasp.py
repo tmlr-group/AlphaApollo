@@ -349,3 +349,75 @@ def test_model_schema_uses_qualified_arm_and_camera(rig):
         assert tuple(p["properties"]["target_ref"]["properties"]["camera"]["enum"]) == ("overhead",)
     assert "other_gripper_closed" not in specs[1].parameters["properties"]
     assert "enum" not in GRASP_SPECS[0].parameters["properties"]["arm"]
+
+
+@pytest.mark.parametrize(
+    "arm_names, overrides, accepted",
+    [
+        (("left", "right"), {}, False),
+        (("left", "right"), {"other_gripper_closed": False}, True),
+        (("left", "right"), {"other_grippers_closed": {"left": False}}, False),
+        (("left", "right"), {"other_grippers_closed": {}}, False),
+        (
+            ("left", "right"),
+            {"other_gripper_closed": False, "other_grippers_closed": {"left": False}},
+            False,
+        ),
+        (("left", "right"), {"other_grippers_closed": {"left": "false"}}, False),
+        (("a", "b", "c"), {}, False),
+        (("a", "b", "c"), {"other_gripper_closed": False}, False),
+        (("a", "b", "c"), {"other_grippers_closed": {"b": False, "c": True}}, True),
+        (("tool",), {}, True),
+        (("tool",), {"other_grippers_closed": {}}, True),
+        (("tool",), {"other_gripper_closed": False}, False),
+    ],
+)
+def test_reset_qualified_execute_schema_requires_explicit_other_arm_gripper_commands(
+    rig, arm_names, overrides, accepted
+):
+    from dataclasses import replace
+
+    from alphaapollo.domains.robotics.tools.grasp import EXECUTE_GRASP, grasp_spec
+    from alphaapollo.tool_execution.tools.base import ToolError
+    from alphaapollo.tool_execution.tools.registry import ToolCatalog
+
+    geometry = replace(rig.episode.geometry, arm_names=arm_names)
+    spec = grasp_spec(EXECUTE_GRASP, geometry)
+    from alphaapollo.domains.robotics.tools._shared import thaw_json
+
+    assert spec.to_openai_tool()["function"]["parameters"] == thaw_json(spec.parameters)
+    if len(arm_names) == 2:
+        scalar = spec.parameters["properties"]["other_gripper_closed"]
+        assert "Legacy" not in scalar["description"]
+        assert "False commands its gripper open" in scalar["description"]
+    selected = {"candidate_id": "current-candidate", **overrides}
+    response = ToolCatalog((spec,)).resolve(
+        ToolRequest(call_id="contract", tool_id="execute_grasp", arguments=selected)
+    )
+    assert (not isinstance(response, ToolError)) is accepted
+    assert "oneOf" not in EXECUTE_GRASP.parameters
+    assert not rig.motion.calls
+    assert rig.episode.step == 0
+
+
+def test_handler_keeps_both_gripper_override_forms_but_dual_arm_catalog_exposes_scalar(rig):
+    from alphaapollo.domains.robotics.tools.grasp import EXECUTE_GRASP, grasp_spec
+    from alphaapollo.tool_execution.tools.base import ToolError
+    from alphaapollo.tool_execution.tools.registry import ToolCatalog
+
+    spec = grasp_spec(EXECUTE_GRASP, rig.episode.geometry)
+    public = spec.to_openai_tool()["function"]["parameters"]
+    from alphaapollo.domains.robotics.tools._shared import thaw_json
+
+    assert public == thaw_json(spec.parameters)
+    for overrides in ({"other_gripper_closed": False}, {"other_grippers_closed": {"left": False}}):
+        args = {"target": target(rig.episode.step, rigid=False), **overrides}
+        request = ToolRequest(call_id="corrected", tool_id="execute_grasp", arguments=args)
+        resolved = ToolCatalog((spec,)).resolve(request)
+        assert isinstance(resolved, ToolError) is ("other_grippers_closed" in overrides)
+        # The underlying handler retains its existing transport compatibility.
+        result = call(rig, "execute_grasp", args)
+        assert result["simulator_steps_executed"] == 15
+        assert all(
+            c.arguments["other_grippers_closed"] == {"left": False} for c in rig.motion.calls
+        )
