@@ -66,11 +66,22 @@ For a single-Agent condition that must pass the original task verbatim, set
 `driver.options.require_original_vla_instruction: true`. This optional setting
 binds the episode's resolved public instruction into `vla_act`'s accepted string
 values. A rewritten subinstruction is rejected before policy inference or motion;
-it consumes a tool turn and wall time, with no automatic retry. Both native and
-external Agent runtimes receive the episode's matching tool schema. The default
+Environment refusals consume a tool turn and wall time, with no automatic retry.
+An external SDK may reject arguments before calling the Environment; the tested
+Pi SDK then leaves unbridged tool activity and the Runtime marks the whole
+attempt invalid. Retain that attempt rather than retrying it selectively. Both
+native and external Agent runtimes receive the episode's matching tool schema. The default
 is false, preserving ordinary supplied-instruction behavior for explicit subgoal
 conditions. Reviewed VLA tools already bind the task internally. This setting
 does not change native success criteria or scoring.
+
+Ordinary VLA Agents advertise `stop_on_gripper_change` only when the episode
+declares a native single binary gripper command. Continuous opening fractions,
+multiple native gripper channels, or unavailable capabilities do not provide
+that handoff signal. This narrows the episode's schema for both Runtime types;
+ordinary bounded VLA segments remain available. Execution still checks the
+capability contract at the recorded action boundary. Reviewed VLA tools keep
+their existing schema.
 
 The native Agent leaf grants `[vla_act, finish]`; an evaluation Agent may additionally be granted
 `move_to`, `set_gripper`, `retreat`, `rotate_wrist`, `view_env_state`,
