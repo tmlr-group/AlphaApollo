@@ -185,6 +185,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         deadline_monotonic: float | None = None,
         tool_timeout_s: float | None = None,
         feedback_mode: FeedbackMode = "differentiated",
+        action_feedback: bool = False,
         finish_tool_id: str | None = "finish",
         load_artifact: ArtifactLoader | None = None,
         catalog: ToolCatalog | None = None,
@@ -289,6 +290,25 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._benchmark = benchmark
         self._tool_bridge = tool_bridge
         self._finish_catalog = ToolCatalog(() if finish_spec is None else (finish_spec,))
+        if type(action_feedback) is not bool:
+            raise TypeError("action_feedback must be a boolean")
+        self._action_feedback = None
+        if action_feedback:
+            from alphaapollo.domains.robotics.environment.action_feedback import (
+                ActionFeedbackLedger,
+                feedback_spec,
+            )
+
+            executable_catalog = ToolCatalog(
+                tuple(
+                    feedback_spec(spec)
+                    for spec in executable_catalog.list_specs(include_internal=True)
+                )
+            )
+            self._action_feedback = ActionFeedbackLedger()
+        self._feedback_observation = None
+        self._pending_action_feedback = None
+        self._last_action_feedback = None
         self._catalog = executable_catalog
         self._recorder = RobotEventRecorder(event_sink or NullEnvironmentEventSink())
         self._episode_execution_id = episode_execution_id
@@ -334,7 +354,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         # for the Environment/tool worker to finish.
         with self._execution_lock:
             turns = list(self._execution_turns)
-        return {
+        result = {
             "schema_version": 1,
             "episode_execution_id": self._episode_execution_id,
             "environment_execution_id": self._environment_execution_id,
@@ -347,6 +367,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             "turns": deepcopy(turns),
             "boundaries": self._boundary_journal.snapshot(),
         }
+        if self._action_feedback is not None:
+            result["action_feedback"] = self._action_feedback.snapshot()
+        return result
 
     def _publish_execution_turn(self, evidence: dict[str, Any]) -> None:
         """Replace one immutable published row at an observed boundary."""
@@ -416,6 +439,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                         for spec in self._catalog.list_specs(include_internal=True)
                     )
                 )
+            if self._action_feedback is not None:
+                self._action_feedback.reset()
+                self._feedback_observation = reset.observation
             self._steps_used = reset.status.episode_steps_used
             public_observation = reset.observation
             image_blocks = self._load_images(public_observation)
@@ -485,6 +511,20 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             feedback_mode=self._feedback_mode,
         )
         self._add_observation_context(payload, observation)
+        if self._action_feedback is not None:
+            self._feedback_observation = observation
+            if self._last_action_feedback is not None:
+                from alphaapollo.domains.robotics.environment.projection import (
+                    attach_action_feedback,
+                )
+
+                pending = self._pending_action_feedback
+                if pending is not None:
+                    request = pending["request"]
+                    payload.setdefault(
+                        "tool", {"tool_id": request.tool_id, "call_id": request.call_id}
+                    )
+                attach_action_feedback(payload, self._last_action_feedback)
         observation_text = format_observation(payload)
         image_blocks = self._load_images(observation)
         return EnvironmentInitResult(
@@ -603,6 +643,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         outcome: ToolResponse | ToolError | None = None
         call_id: str | None = None
         image_blocks: tuple[Mapping[str, Any], ...] | None = None
+        self._pending_action_feedback = None
+        self._last_action_feedback = None
         try:
             projected = project_model_action(action)
         except Exception as exc:  # noqa: BLE001 - malformed actions fail only this Episode
@@ -612,6 +654,17 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         if isinstance(projected, ToolRequest):
             # First successful normalization, before budget/catalog/grant gates.
             self._request_sequence += 1
+            if self._action_feedback is not None:
+                from alphaapollo.domains.robotics.environment.action_feedback import ACTION_TOOL_IDS
+
+                if projected.tool_id in ACTION_TOOL_IDS:
+                    self._pending_action_feedback = {
+                        "request": projected,
+                        "before": self._feedback_observation,
+                        "before_steps": self._steps_used,
+                        "dispatched": False,
+                        "recorded": False,
+                    }
             evidence.update(
                 normalization="request",
                 request_id=f"{self._environment_execution_id}/request/{self._request_sequence}",
@@ -711,6 +764,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             else:
                 try:
                     evidence["disposition"] = "dispatch_entered"
+                    if self._pending_action_feedback is not None:
+                        self._pending_action_feedback["dispatched"] = True
                     self._publish_execution_turn(evidence)
                     with execution_scope(self._boundary_journal, evidence["request_id"]):
                         outcome = self._execute_tool(request, session)
@@ -751,6 +806,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         elif self._agent_claim is not None:
             payload["agent_claim"] = self._agent_claim
         self._add_observation_context(payload, observation, request)
+        self._record_action_feedback(payload, observation)
 
         # An overrun invalidates even backend success; success exactly at the
         # limit is valid. Exhaustion stops only an otherwise live Episode.
@@ -889,7 +945,24 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             )
         catalog = self._finish_catalog if request.tool_id == self._finish_tool_id else self._catalog
         resolved = catalog.resolve(request)
-        return resolved if isinstance(resolved, ToolError) else None
+        if isinstance(resolved, ToolError):
+            return resolved
+        if self._action_feedback is not None and "expect" in request.arguments:
+            from alphaapollo.domains.robotics.environment.action_feedback import (
+                validate_expectation,
+            )
+
+            try:
+                validate_expectation(request.arguments["expect"])
+            except ValueError:
+                return ToolError(
+                    stage="policy",
+                    code="invalid_arguments",
+                    message="expect requires declared measurable fields and explicit tolerances",
+                    tool_id=request.tool_id,
+                    call_id=request.call_id,
+                )
+        return None
 
     def _execute_tool(
         self,
@@ -898,8 +971,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     ) -> ToolResponse | ToolError:
         """Dispatch a validated call and record its result without deciding the Episode."""
 
+        dispatched_request = request
+        if self._action_feedback is not None:
+            from alphaapollo.domains.robotics.environment.action_feedback import without_expect
+
+            dispatched_request = without_expect(request)
         result = self._tool_bridge.dispatch(
-            _bridge_action(request),
+            _bridge_action(dispatched_request),
             session.execution_context(
                 timeout_s=self._tool_timeout_s,
                 max_steps=self._remaining_steps(),
@@ -962,6 +1040,32 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         status = self._episode.status()
         self._steps_used = status.episode_steps_used
         return self._episode.observe(), status
+
+    def _record_action_feedback(self, payload, observation, *, uncertain=False):
+        pending = self._pending_action_feedback
+        if self._action_feedback is None:
+            return
+        if pending is not None and not pending["recorded"]:
+            from alphaapollo.domains.robotics.environment.projection import attach_action_feedback
+
+            request = pending["request"]
+            public_tool = payload.get("tool", {})
+            feedback = self._action_feedback.record(
+                request,
+                public_tool=public_tool,
+                before_observation=pending["before"],
+                after_observation=observation,
+                before_steps=pending["before_steps"],
+                after_steps=None if uncertain else self._steps_used,
+                dispatched=pending["dispatched"],
+                remaining_steps=self._remaining_steps(),
+                uncertain=uncertain,
+            )
+            pending["recorded"] = True
+            self._last_action_feedback = feedback
+            payload.setdefault("tool", {"tool_id": request.tool_id, "call_id": request.call_id})
+            attach_action_feedback(payload, feedback)
+        self._feedback_observation = observation
 
     def _add_observation_context(
         self,
@@ -1091,6 +1195,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 "error": private_error,
             },
         )
+        self._record_action_feedback(payload, None, uncertain=True)
         metadata = self._build_metadata(payload, request=request, outcome=outcome)
         metadata["internal_error"] = private_error
         metadata["termination_reason"] = _TERMINATION_INTERNAL

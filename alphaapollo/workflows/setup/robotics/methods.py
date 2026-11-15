@@ -82,6 +82,7 @@ class _AgentMethodSpec:
     require_original_vla_instruction: bool
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
+    action_feedback: bool = False
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -248,6 +249,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "gpt6_review",
             "vla_review",
             "require_original_vla_instruction",
+            "action_feedback",
         },
         required={"runtime", "system_prompt"},
         where="driver.options",
@@ -265,6 +267,9 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         config, tools, where=f"runtime {runtime_name!r}.options.tools"
     )
     granted = capabilities.tool_ids
+    action_feedback = driver_options.get("action_feedback", False)
+    if type(action_feedback) is not bool:
+        raise ConfigError("driver.options.action_feedback must be a boolean")
     require_original = driver_options.get("require_original_vla_instruction", False)
     if type(require_original) is not bool:
         raise ConfigError("driver.options.require_original_vla_instruction must be a boolean")
@@ -312,6 +317,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         vla_review=vla_review,
         require_original_vla_instruction=require_original,
         image_frame=driver_options.get("image_frame"),
+        action_feedback=action_feedback,
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -793,6 +799,8 @@ def _agent_method_identity(
         "sampling": sampling_identity,
         "generation_backend": generation_identity,
     }
+    if spec.action_feedback:
+        method_identity["action_feedback"] = {"protocol": "public_action_feedback.v1"}
     if spec.require_original_vla_instruction:
         method_identity["require_original_vla_instruction"] = True
     if spec.vla_review:
@@ -891,6 +899,7 @@ def _build_robotics_workflow_method(
         require_original_vla_instruction=(
             single_agent.require_original_vla_instruction if single_agent else False
         ),
+        action_feedback=single_agent.action_feedback if single_agent else False,
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
         max_vla_actions=spec.max_vla_actions,

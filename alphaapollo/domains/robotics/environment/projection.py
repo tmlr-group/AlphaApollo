@@ -329,6 +329,84 @@ def agent_tool_response_payload(
     return _bound_agent_payload(payload)
 
 
+def attach_action_feedback(payload: dict[str, Any], feedback: Mapping[str, Any]) -> None:
+    """Attach only the Environment-owned feedback fields, never arbitrary tool stdout."""
+    tool = payload.get("tool")
+    if not isinstance(tool, dict):
+        return
+    execution = feedback.get("execution", {})
+    outcome = feedback.get("outcome", {})
+    attempt = feedback.get("attempt", {})
+    public_outcome = _copy_fields(outcome, {"grasp", "matched", "reason", "basis"})
+    expected = outcome.get("expected")
+    public_outcome["expected"] = (
+        _copy_fields(
+            expected,
+            {
+                "description",
+                "arm",
+                "frame",
+                "position_m",
+                "position_tolerance_m",
+                "jaw_opening_m",
+                "jaw_tolerance_m",
+                "grasp",
+            },
+        )
+        if isinstance(expected, Mapping)
+        else None
+    )
+    public_outcome["checks"] = [
+        _copy_fields(
+            item, {"criterion", "matched", "position_error_m", "measured_jaw_opening_m", "observed"}
+        )
+        for item in outcome.get("checks", [])
+        if isinstance(item, Mapping)
+    ][:3]
+    public_attempt = _copy_fields(
+        attempt,
+        {
+            "sequence",
+            "fingerprint",
+            "previous_same_attempt",
+            "retained_same_attempts",
+            "retained_definite_failures",
+            "measured_pose_progress",
+            "history_evicted_groups",
+        },
+    )
+    public_attempt["recent_same_attempts"] = [
+        _copy_fields(
+            item, {"sequence", "execution", "matched", "known_incomplete_outcome", "steps_used"}
+        )
+        for item in attempt.get("recent_same_attempts", [])
+        if isinstance(item, Mapping)
+    ][-4:]
+    warning = attempt.get("warning")
+    public_attempt["warning"] = (
+        _copy_fields(warning, {"code", "previous_attempt", "definite_failures", "message"})
+        if isinstance(warning, Mapping)
+        else None
+    )
+    tool["feedback"] = {
+        "schema_version": 1,
+        "execution": _copy_fields(
+            execution,
+            {
+                "status",
+                "stop_reason",
+                "acknowledged",
+                "action_executed",
+                "steps_used",
+                "episode_steps_used",
+                "remaining_steps",
+            },
+        ),
+        "outcome": public_outcome,
+        "attempt": public_attempt,
+    }
+
+
 def observation_payload(
     result: ToolResponse | ToolError | None,
     *,
