@@ -993,6 +993,7 @@ def _supports_transform_types() -> bool:
         FIXTURES / "pi_extension_sampling_contract.mjs",
         FIXTURES / "pi_extension_context_contract.mjs",
         FIXTURES / "pi_extension_tokenize_deadline_contract.mjs",
+        FIXTURES / "pi_extension_tokenize_retry_contract.mjs",
         FIXTURES / "pi_extension_model_call_contract.mjs",
         FIXTURES / "pi_extension_continuation_contract.mjs",
         FIXTURES / "pi_extension_reasoning_window_contract.mjs",

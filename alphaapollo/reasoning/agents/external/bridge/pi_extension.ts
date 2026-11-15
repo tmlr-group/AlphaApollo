@@ -60,6 +60,8 @@ const CONTINUATION_PREFIX = "ALPHAAPOLLO_PI_CONTINUATION:";
 // Shared with alphaapollo.reasoning.model_call_clock; the host pauses its budget in between.
 const MODEL_CALL_PREFIX = "ALPHAAPOLLO_MODEL_CALL:";
 const CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:";
+const TOKENIZE_RETRY_PREFIX = "ALPHAAPOLLO_PI_TOKENIZE_RETRY:";
+const TOKENIZE_RETRIES = 3;
 const SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:";
 const SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:";
 const COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:";
@@ -121,13 +123,43 @@ export async function fitContext(
   headers.set("Content-Type", "application/json");
   if (auth.apiKey && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${auth.apiKey}`);
   const started = performance.now();
-  const deadline = AbortSignal.timeout(tokenizeTimeoutMs ?? 10000);
-  const response = await fetch(url, {
-    method: "POST", headers, body: JSON.stringify(countedPayload),
-    signal: signal === undefined ? deadline : AbortSignal.any([deadline, signal]),
-  });
-  if (!response.ok) throw new Error(`context_limit tokenize failed: HTTP ${response.status}`);
-  const counted = await response.json() as { count?: unknown; max_model_len?: unknown };
+  const body = JSON.stringify(countedPayload);
+  // A shared gateway can rate-limit or briefly fail the count. A failed count
+  // aborts the request, which the native retry does not repeat, so a transient
+  // failure is retried here a bounded number of times (the delay counts against
+  // the episode clock like any other retry).
+  let response: Response | undefined;
+  for (let attempt = 0; ; attempt++) {
+    const deadline = AbortSignal.timeout(tokenizeTimeoutMs ?? 10000);
+    let failure: string;
+    try {
+      response = await fetch(url, {
+        method: "POST", headers, body,
+        signal: signal === undefined ? deadline : AbortSignal.any([deadline, signal]),
+      });
+      if (response.ok) break;
+      failure = `HTTP ${response.status}`;
+      if (response.status !== 429 && response.status < 500) {
+        throw new Error(`context_limit tokenize failed: ${failure}`);
+      }
+    } catch (error) {
+      // The configured deadline and a cancelled session are final.
+      if (signal?.aborted || (error instanceof Error && (error.name === "TimeoutError" ||
+          error.message.startsWith("context_limit")))) {
+        throw error;
+      }
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    if (attempt >= TOKENIZE_RETRIES) throw new Error(`context_limit tokenize failed: ${failure}`);
+    const after = Number(response?.headers.get("retry-after"));
+    const delayMs = Number.isFinite(after) && after > 0
+      ? Math.min(after * 1000, 30000) : 2000 * 2 ** attempt;
+    process.stderr.write(`${TOKENIZE_RETRY_PREFIX}${JSON.stringify({ attempt: attempt + 1, failure, delay_ms: delayMs })}\n`);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    if (signal?.aborted) throw new Error("context_limit tokenize aborted");
+    response = undefined;
+  }
+  const counted = await response!.json() as { count?: unknown; max_model_len?: unknown };
   const count = counted?.count;
   const serverLimit = counted?.max_model_len;
   if (!Number.isSafeInteger(count) || (count as number) < 1 ||
