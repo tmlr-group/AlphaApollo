@@ -112,6 +112,24 @@ def test_existing_single_sample_context_is_reused_without_allocating(monkeypatch
     assert not events and not created and quality.offsamples == 4
 
 
+def test_resize_allocation_failure_restores_rgb_without_double_free(monkeypatch):
+    sim, original, quality, created, events = _renderer_fixture(monkeypatch)
+    allocation_error = RuntimeError("resized context allocation failed")
+
+    with pytest.raises(RuntimeError) as caught:
+        with observation._single_sample_depth_context(sim):
+            # Match robosuite's order: release, delete, then allocate. The
+            # replacement constructor fails before con can be assigned again.
+            created[0].free()
+            del sim._render_context_offscreen.con
+            raise allocation_error
+
+    assert caught.value is allocation_error
+    assert sim._render_context_offscreen.con is original
+    assert quality.offsamples == original.offSamples == 4
+    assert events == ["current", (1, created[0]), "free", (1, original)]
+
+
 @pytest.mark.parametrize("render_error", [False, True])
 def test_resized_depth_context_stays_single_sample_and_is_freed(monkeypatch, render_error):
     sim, original, quality, created, events = _renderer_fixture(monkeypatch)
