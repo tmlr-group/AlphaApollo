@@ -67,6 +67,27 @@ def test_small_raised_regions_get_a_close_up_tile_each(tmp_path):
         assert image.width < 3 * 168 or image.getpixel((2 * 168 + 20, band + 80)) == (0, 0, 0)
 
 
+def test_a_turned_tile_is_labelled_with_its_turn(tmp_path):
+    observation, store = _observation(tmp_path)
+    regions = [
+        {"id": 1, "bbox": [10, 12, 20, 22], "size_m": [0.04, 0.02, 0.016], "long_axis_yaw_deg": 40},
+        {"id": 2, "bbox": [30, 12, 40, 22], "size_m": [0.03, 0.03, 0.02]},
+    ]
+
+    blocks = region_overview_blocks(
+        observation, lambda ref: store[ref.id], _outcome(regions=regions)
+    )
+
+    assert "needs a turn of" in blocks[0]["text"]
+    data = base64.b64decode(blocks[1]["image_url"]["url"].split(",", 1)[1])
+    with Image.open(io.BytesIO(data)) as image:
+        band = image.height - 168
+        magenta = (255, 0, 255)
+        # "1  turned +50" draws a long label box; the unturned "2" only a short one.
+        assert image.getpixel((60, band + 3)) == magenta
+        assert image.getpixel((168 + 4 + 60, band + 3)) != magenta
+
+
 def test_fresh_identities_are_listed_for_measured_regions_only(tmp_path):
     observation, store = _observation(tmp_path)
     regions = [

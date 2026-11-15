@@ -1146,7 +1146,12 @@ def region_overview_blocks(
                 "text": (
                     "CLOSE-UPS OF SMALL REGIONS (number = region id). An elongated one is "
                     "turned so that its long axis is vertical, by the smaller of the two "
-                    "possible turns. These tiles are the evidence for what each small "
+                    "possible turns, and its label gives that turn in degrees "
+                    "(counter-clockwise seen from above, the sign convention of a place "
+                    "turn). Such a tile shows the object as it would look after that turn, "
+                    "not as it lies: a symbol that reads upright in a tile labelled turned "
+                    "+40 lies turned 40 degrees clockwise from upright and needs a turn of "
+                    "+40 to stand upright. These tiles are the evidence for what each small "
                     "thing is: read every symbol or shape here, one tile at a time. Where "
                     "a tile and your impression from a full view disagree, the tile is "
                     "right, because a turned object is easy to misread in a full view."
@@ -1231,7 +1236,9 @@ def _region_closeups(source: Any, regions: Sequence[Mapping[str, Any]]) -> str |
         inset = (full - _CLOSEUP_TILE_PX) // 2
         crop = crop.crop((inset, inset, inset + _CLOSEUP_TILE_PX, inset + _CLOSEUP_TILE_PX))
         draw = ImageDraw.Draw(crop)
-        label = str(region["id"])
+        # The tile shows the object as it would look after this turn, so the turn
+        # is part of the evidence about how the object lies.
+        label = str(region["id"]) + (f"  turned {turn:+.0f}" if abs(turn) >= 0.5 else "")
         box = draw.textbbox((3, 2), label)
         draw.rectangle((box[0] - 2, box[1] - 1, box[2] + 2, box[3] + 1), fill=(255, 0, 255))
         draw.text((3, 2), label, fill=(255, 255, 255))
