@@ -635,6 +635,7 @@ def test_declared_sampler_identity_is_verified_and_retained(setup, policy_name, 
                 "session_id": "session",
                 "sampler_bucket_policy": policy_name,
                 "sampler_buckets": buckets,
+                "max_batch": 3,
             }
 
         def infer(self, inputs):
@@ -724,3 +725,39 @@ def test_legacy_shared_service_without_sampler_declaration_remains_compatible(se
         assert result.metadata["inference_index"] == index
         assert result.metadata["service_id"] == "legacy-service"
         assert not any(key.startswith("sampler_") for key in result.metadata)
+
+
+@pytest.mark.parametrize(
+    "policy_name, buckets, max_batch",
+    [
+        ("fixed_max_batch", [1, 2], 2),
+        ("fixed_max_batch", [2, 2], 2),
+        ("fixed_max_batch", [3], 2),
+        ("fixed_max_batch", [2], None),
+        ("fixed_max_batch", [2], True),
+        ("fixed_max_batch", [2], 0),
+        ("power_of_two", [2, 1], 2),
+        ("power_of_two", [1, 2, 2], 2),
+        ("power_of_two", [1, 3], 3),
+        ("power_of_two", [1, 2, 4], 3),
+        ("power_of_two", [1, 2], 4),
+    ],
+)
+def test_contradictory_sampler_declaration_is_rejected_before_image_loading(
+    setup, policy_name, buckets, max_batch
+):
+    peer = Policy()
+    original = peer.get_server_metadata
+    peer.get_server_metadata = lambda: {
+        **original(),
+        "sampler_bucket_policy": policy_name,
+        "sampler_buckets": buckets,
+        "max_batch": max_batch,
+    }
+    with pytest.raises(ValueError, match="sampler bucket"):
+        RoboDojoOpenPIAdapter(
+            policy=peer,
+            load_artifact=lambda _: pytest.fail("must not load images"),
+            checkpoint_sha256="a" * 64,
+        )
+    assert peer.inputs is None

@@ -140,7 +140,17 @@ class RoboDojoOpenPIAdapter:
                 or any(type(bucket) is not int or bucket < 1 for bucket in self._sampler_buckets)
             ):
                 raise ValueError("RoboDojo sampler bucket identity is invalid")
-            self._sampler_buckets = list(self._sampler_buckets)
+            max_batch = metadata.get("max_batch")
+            if type(max_batch) is not int or max_batch < 1:
+                raise ValueError("RoboDojo sampler bucket identity requires a positive max_batch")
+            expected_buckets = (
+                [max_batch] if self._sampler_bucket_policy == "fixed_max_batch" else [1]
+            )
+            while expected_buckets[-1] < max_batch:
+                expected_buckets.append(min(expected_buckets[-1] * 2, max_batch))
+            if self._sampler_buckets != expected_buckets:
+                raise ValueError("RoboDojo sampler buckets contradict the policy and max_batch")
+            self._sampler_buckets = list(expected_buckets)
         elif self._sampler_buckets is not None:
             raise ValueError("RoboDojo sampler buckets require a sampler bucket policy")
         self._index = 0
