@@ -305,6 +305,11 @@ _ARM_CLEARANCE_M = 0.22
 _PLACE_REACH_M = 0.56
 _PITCHED_YAW_LIMIT_RAD = math.radians(40.0)
 _RETRY_YAW_STALL_M = 0.01
+# How far ahead of the measured pose each pick_place servo step commands. The X5 lags
+# its command (a 25-30 cm approach took about 49 steps at a 3 cm / 0.125 rad lead),
+# so a longer lead moves it faster; near the goal the command is the remaining error.
+_SERVO_LEAD_M = 0.06
+_SERVO_LEAD_RAD = 0.25
 _TILTED_RELEASE_LEAD_M = 0.025
 # A predicted leg that ends farther than this from its pose counts as blocked; the
 # servo itself declares a pick unreachable at 3 cm and a carry at 4 cm.
@@ -1032,8 +1037,8 @@ class PrimitiveTools:
             elif used - last_progress >= 12:
                 stop_reason = "stalled"
                 break
-            delta = (target - current) * min(1.0, 0.03 / max(position_error, 1e-12))
-            bounded = rotation * min(1.0, 0.125 / max(orientation_error, 1e-12))
+            delta = (target - current) * min(1.0, _SERVO_LEAD_M / max(position_error, 1e-12))
+            bounded = rotation * min(1.0, _SERVO_LEAD_RAD / max(orientation_error, 1e-12))
             transition = self._step(
                 tool_id,
                 [0.0] * 6 + [grip],

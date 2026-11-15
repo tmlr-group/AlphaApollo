@@ -317,9 +317,12 @@ def test_idle_arm_over_the_working_point_is_sent_home_first(robot):
     assert sum(stage["steps"] for stage in result["stages"]) == result["simulator_steps_executed"]
 
 
-def test_a_long_approach_is_progress_not_a_stall(robot):
+def test_a_long_approach_is_progress_not_a_stall(robot, monkeypatch):
     rpc, episode, tools = robot
     rpc.objects.append([-0.02, -0.06, 0.775])
+    # A short lead makes the approach outlast the stall window in this fake.
+    monkeypatch.setattr("alphaapollo.domains.robotics.tools.primitives._SERVO_LEAD_M", 0.03)
+    monkeypatch.setattr("alphaapollo.domains.robotics.tools.primitives._SERVO_LEAD_RAD", 0.125)
 
     _, result = invoke(tools, arm="left", pick=point(-0.02, -0.06, 0.785))
 
