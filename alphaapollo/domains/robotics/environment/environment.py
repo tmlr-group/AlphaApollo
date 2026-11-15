@@ -261,7 +261,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         # Absolute targets must use a fresh measured pose after *any* tool,
         # especially when the planner switches from a VLA chunk to direct control.
         self._direct_pose_feedback = bool(
-            {"control_arm", "control_body", "navigate_to"} & supplied_ids
+            {"act", "control_arm", "control_body", "navigate_to"} & supplied_ids
         )
         self._body_control = bool({"control_body", "navigate_to"} & supplied_ids)
         self._grasp_tools = bool({"grasp_plan", "execute_grasp"} & supplied_ids)

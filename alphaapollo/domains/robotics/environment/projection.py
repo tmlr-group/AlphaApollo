@@ -299,6 +299,14 @@ def agent_tool_response_payload(
         if key in raw
     }
     if isinstance(result, ToolResponse):
+        if result.tool_id == "act":
+            from alphaapollo.domains.robotics.tools.act import ActResponse
+
+            if isinstance(result, ActResponse):
+                payload["result"] = deepcopy(result.public_receipt)
+                if result.exit_code:
+                    payload["isError"] = True
+                return _bound_agent_payload(payload)
         # Parse the output once. Missing structured output stays distinct from
         # an empty object: a successful perception call must not invent results.
         try:
@@ -846,6 +854,9 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             and payload.get("exit_code") == 0
         ):
             limit = MAX_CAMERA_META_RESULT_BYTES
+        elif key == "result" and payload.get("tool_id") == "act":
+            # At most sixteen resolved waypoints plus their measured receipts.
+            limit = 16 * 1024
         elif key == "result" and payload.get("tool_id") in {"grasp_plan", "execute_grasp"}:
             # Two proposals or up to ten stage receipts need to stay structured.
             limit = 4096
