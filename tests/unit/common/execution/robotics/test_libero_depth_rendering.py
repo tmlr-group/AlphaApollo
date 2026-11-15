@@ -75,7 +75,7 @@ def test_depth_context_restores_native_rgb_context_and_frees_only_its_own(
 
     def render():
         with observation._single_sample_depth_context(sim):
-            assert quality.offsamples == 4
+            assert quality.offsamples == 0
             assert sim._render_context_offscreen.con is created[0]
             assert created[0].offSamples == 0
             if render_error:
@@ -110,3 +110,27 @@ def test_existing_single_sample_context_is_reused_without_allocating(monkeypatch
     with observation._single_sample_depth_context(sim):
         assert sim._render_context_offscreen.con is original
     assert not events and not created and quality.offsamples == 4
+
+
+@pytest.mark.parametrize("render_error", [False, True])
+def test_resized_depth_context_stays_single_sample_and_is_freed(monkeypatch, render_error):
+    sim, original, quality, created, events = _renderer_fixture(monkeypatch)
+    resized = SimpleNamespace(offSamples=0, free=lambda: events.append("free-resized"))
+
+    def render():
+        with observation._single_sample_depth_context(sim):
+            assert quality.offsamples == 0
+            # robosuite update_offscreen_size frees/replaces its active context.
+            created[0].free()
+            sim._render_context_offscreen.con = resized
+            if render_error:
+                raise RuntimeError("resized render failed")
+
+    if render_error:
+        with pytest.raises(RuntimeError, match="resized render failed"):
+            render()
+    else:
+        render()
+    assert sim._render_context_offscreen.con is original
+    assert quality.offsamples == original.offSamples == 4
+    assert events == ["current", (1, created[0]), "free", (1, original), "free-resized"]
