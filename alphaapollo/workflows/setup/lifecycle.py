@@ -82,6 +82,11 @@ class ExecutionResources:
     _closed: bool = False
     environment_factory: Any = None
 
+    def close_after_runtimes(self, resource: object) -> None:
+        if self._closed:
+            raise RuntimeError("workflow resources are closed")
+        self._owned = (resource, *self._owned)
+
     def close(self) -> None:
         if self._closed:
             return

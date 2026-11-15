@@ -63,6 +63,9 @@ class RoboticsEpisodeMemory:
         # episode_id -> the trajectory awaiting the evaluator's verdict.
         self._staged: dict[str, tuple[str, str, object]] = {}
 
+    def close(self) -> None:
+        self._session.close()
+
     def recall(self, *, task_key: str, instruction: str, episode_id: str) -> str:
         """Return the agent-facing context block for one episode."""
 

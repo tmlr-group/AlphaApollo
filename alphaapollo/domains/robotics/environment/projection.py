@@ -7,8 +7,8 @@
 
 Backend observations and robotics tool responses are rich internal records. This
 module owns the narrower, fail-closed projection sent to a planner: resolved RGB
-content, public view labels, normalized tool outcomes, authoritative episode
-truth, and budget counters. Backend state and provenance remain available to the
+content, public view labels, normalized tool outcomes, termination signals,
+and budget counters. Backend state and provenance remain available to the
 execution and trajectory layers without becoming model-visible by default.
 Initial and continuation messages are assembled here from already-loaded image
 blocks; episode state and artifact-loading failure timing remain with the caller.
@@ -287,11 +287,9 @@ def agent_tool_response_payload(
 ) -> dict[str, Any]:
     """Project a raw robotics result into the planner's explicit allowlist.
 
-    Successful results expose only tool-specific public fields.  Failures use
-    the RPent-style debugging payload produced by the robotics handlers: the
-    exception text and traceback are intentionally model-visible, but raw
-    observations, artifacts, provider responses, and successful stdout remain
-    outside the planner boundary.
+    Successful results expose only tool-specific public fields. Failures expose
+    fixed messages and validated execution counters. Raw exception messages,
+    tracebacks and provider responses remain in private execution records.
     """
 
     raw = tool_response_payload(result, request=request, feedback_mode=feedback_mode)
@@ -320,13 +318,13 @@ def agent_tool_response_payload(
             payload["isError"] = True
         return _bound_agent_payload(payload)
 
-    error = raw.get("error")
-    message = error.get("message") if isinstance(error, Mapping) else result.message
     if result.code == "invalid_arguments" and request is not None:
-        payload["error"] = f"bad arguments for {request.tool_id}: {message}"
+        payload["error"] = f"bad arguments for {request.tool_id}: check the tool schema"
         payload["got"] = deepcopy(request.arguments)
+    elif result.code == "unknown_tool":
+        payload["error"] = "unknown robotics tool: choose an available tool"
     else:
-        payload["error"] = message
+        payload["error"] = "robotics tool request rejected"
     payload["isError"] = True
     return _bound_agent_payload(payload)
 
@@ -346,12 +344,14 @@ def observation_payload(
     ``result`` is None for initial observations, planner text and advisory calls.
     With a request but no result, the tool is recorded as advisory (``finish``).
     The environment fields describe the episode; ``tool`` describes only the
-    current operation.
+    current operation. ``environment_success`` is retained as an input for
+    compatibility, but task verdicts are evaluator evidence and never appear
+    in model-visible feedback, including after native termination.
     """
 
     payload: dict[str, Any] = {
         "environment_terminated": bool(environment_terminated),
-        "environment_success": (None if environment_success is None else bool(environment_success)),
+        "environment_success": None,
         "next_action_required": bool(next_action_required),
     }
     if result is not None:
@@ -482,7 +482,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
         if output.get("review_protocol") == "gpt6_vla_review_v1":
             return _project_review_result(output)
         if tool_id in {"control_arm", "control_body"}:
-            result = _copy_fields(
+            return _copy_fields(
                 output,
                 {
                     "simulator_steps_executed",
@@ -491,14 +491,6 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                     "command_completed",
                 },
             )
-            if tool_id == "control_arm" and isinstance(output.get("pose_errors"), Mapping):
-                result.update(_copy_fields(output, {"reached"}))
-                result["pose_errors"] = {
-                    name: _copy_fields(errors, {"position_error_m", "orientation_error_rad"})
-                    for name, errors in output["pose_errors"].items()
-                    if isinstance(errors, Mapping)
-                }
-            return result
         result = _copy_fields(
             output,
             {
@@ -590,32 +582,19 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
             if isinstance(item, Mapping)
         ]
         return result
-    if tool_id == "inspect_image":
-        operation = output.get("operation")
-        if operation in _PERCEPTION_TOOL_IDS:
-            return _project_tool_result(operation, output)
-        if "target_ref" in output and "world_xyz" in output:
-            return _project_tool_result("back_project", output)
     if tool_id in {"inspect_image", "review_history"}:
         return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
     if tool_id in _PERCEPTION_TOOL_IDS:
         items = output.get("items")
-        public_items = []
-        for item in items if isinstance(items, list) else ():
-            if not isinstance(item, Mapping):
-                continue
-            public_item = _copy_fields(item, _PERCEPTION_ITEM_FIELDS)
-            ref = item.get("target_ref")
-            if (
-                public_item.get("grounding_valid")
-                and isinstance(ref, Mapping)
-                and isinstance(ref.get("pixel"), Mapping)
-            ):
-                public_item["target_ref"] = {
-                    **_copy_fields(ref, {"camera", "episode_steps_used"}),
-                    "pixel": _copy_fields(ref["pixel"], {"x", "y"}),
-                }
-            public_items.append(public_item)
+        public_items = (
+            [
+                _copy_fields(item, _PERCEPTION_ITEM_FIELDS)
+                for item in items
+                if isinstance(item, Mapping)
+            ]
+            if isinstance(items, list)
+            else []
+        )
         result = {
             "operation": tool_id,
             "query": deepcopy(output.get("query")),
@@ -653,17 +632,6 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
     if tool_id == "view_camera_meta":
         cameras = output.get("cameras")
         return {"cameras": _agent_camera_views(cameras) if isinstance(cameras, Mapping) else []}
-    if tool_id == "triangulate":
-        return _copy_fields(
-            output,
-            {
-                "world_xyz",
-                "frame",
-                "episode_steps_used",
-                "max_ray_angle_deg",
-                "reprojection_errors_px",
-            },
-        )
     if tool_id == "back_project":
         result = _copy_fields(output, _BACK_PROJECT_FIELDS)
         if isinstance(output.get("surface_pair"), Mapping):
@@ -684,14 +652,10 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
 
 
 def _project_tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Select the error envelope, using a generic error when output is absent."""
+    """Retain execution evidence without exposing untrusted exception details."""
 
     raw = output if output is not None else {}
-    failure = {
-        key: deepcopy(raw[key])
-        for key in ("error", "got", "traceback", "state_capture_error")
-        if key in raw
-    }
+    failure: dict[str, Any] = {"error": "robotics tool failed"}
     progress_uncertain = raw.get("progress_uncertain") is True
     if progress_uncertain:
         # An in-flight Backend action may have moved before its response was
@@ -704,10 +668,6 @@ def _project_tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
             value = raw.get(key)
             if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                 failure[key] = value
-    if "error" not in failure:
-        # Arbitrary stdout/stderr are logs, not an Agent-facing contract. Only
-        # the structured RPent envelope above may cross the projection boundary.
-        failure["error"] = "robotics tool failed"
     return failure
 
 
@@ -862,7 +822,7 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             limit = MAX_REVIEW_RESULT_BYTES
         if (
             key == "result"
-            and payload.get("tool_id") in (*_PERCEPTION_TOOL_IDS, "inspect_image")
+            and payload.get("tool_id") in _PERCEPTION_TOOL_IDS
             and payload.get("exit_code") == 0
         ):
             limit = MAX_PERCEPTION_RESULT_BYTES
@@ -944,7 +904,7 @@ def perception_overlay(outcome: ToolResponse | ToolError | None) -> Mapping[str,
 
     if (
         not isinstance(outcome, ToolResponse)
-        or outcome.tool_id not in (*_PERCEPTION_TOOL_IDS, "inspect_image")
+        or outcome.tool_id not in _PERCEPTION_TOOL_IDS
         or outcome.exit_code != 0
     ):
         return None
@@ -965,7 +925,6 @@ def load_observation_image_blocks(
     bbox: list[float] | None = None,
     overlay: Mapping[str, Any] | None = None,
     image_frame: str = "upright",
-    compact_action_view: bool = False,
 ) -> tuple[Mapping[str, Any], ...]:
     """Resolve image artifacts while the environment can isolate failures.
 
@@ -1024,10 +983,6 @@ def load_observation_image_blocks(
             data, media_type = corrected, "image/png"
         if bbox is not None:
             data, media_type = _crop_png(data, bbox), "image/png"
-        if compact_action_view and media_type == "image/png":
-            jpeg = _action_preview_jpeg(data)
-            if len(jpeg) < len(data):
-                data, media_type = jpeg, "image/jpeg"
         role_label = role.upper()
         encoded = base64.b64encode(data).decode("ascii")
         if len(encoded) > MAX_MODEL_INLINE_IMAGE_DATA_CHARS:
@@ -1048,20 +1003,6 @@ def load_observation_image_blocks(
             }
         )
     return tuple(blocks)
-
-
-def _action_preview_jpeg(data: bytes) -> bytes:
-    """Encode the action receipt at native pixel coordinates for metric tools."""
-    import io
-
-    from PIL import Image
-
-    _reject_oversized_frame(data)
-    with Image.open(io.BytesIO(data)) as image:
-        _reject_oversized_frame(data, size=image.size)
-        buffer = io.BytesIO()
-        image.convert("RGB").save(buffer, format="JPEG", quality=85, subsampling=0)
-    return buffer.getvalue()
 
 
 def _libero_policy_png(data: bytes, orientation: RobotImageOrientation | None) -> bytes:

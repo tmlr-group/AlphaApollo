@@ -89,6 +89,9 @@ class Observation:
             backend_metadata={
                 "artifact_roles": roles,
                 "jaw_openings_m": jaw_openings,
+                "metric_depth_cameras": [
+                    name for name in CAMERAS.values() if name in raw.get("metric_depth_cameras", ())
+                ],
                 "environment": {
                     "image_orientation": "upright",
                     **(

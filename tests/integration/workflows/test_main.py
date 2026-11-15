@@ -217,6 +217,43 @@ def test_other_environments_keep_the_runtime_default_budget(tmp_path: Path) -> N
     workflow_resources.validate_composition_config(parse_run_config(raw, base_dir=tmp_path))
 
 
+@pytest.mark.parametrize("failure", [False, True])
+def test_run_closes_owned_memory_on_success_and_failure(tmp_path, monkeypatch, failure):
+    from alphacore.memory import DEFAULT_MEMORY_BACKENDS, WorkingMemory
+
+    from alphaapollo.records.workflow import WorkflowInput
+    from alphaapollo.workflows.executor import WorkflowExecutor
+    from alphaapollo.workflows.run import run_workflow
+
+    closed = []
+
+    class Backend(WorkingMemory):
+        def close(self):
+            closed.append(self)
+
+    backend = Backend()
+    monkeypatch.setattr(DEFAULT_MEMORY_BACKENDS, "build", lambda *_: backend)
+    raw = _run_mapping(tmp_path)
+    raw["memory"] = {
+        "mode": "persistent",
+        "persistent_backend": "memory-test",
+        "persistent_config": {},
+    }
+    config = parse_run_config(raw, base_dir=tmp_path)
+    inputs = (WorkflowInput(input_id="test", problem="An offline example"),)
+    if failure:
+
+        def fail(*_args):
+            raise RuntimeError("workflow interrupted")
+
+        monkeypatch.setattr(WorkflowExecutor, "run_batch", fail)
+        with pytest.raises(RuntimeError, match="workflow interrupted"):
+            run_workflow(config, inputs=inputs)
+    else:
+        assert run_workflow(config, inputs=inputs)
+    assert closed == [backend]
+
+
 def test_execution_resources_preserves_the_pre_environment_factory_positional_api() -> None:
     owned = (object(),)
 

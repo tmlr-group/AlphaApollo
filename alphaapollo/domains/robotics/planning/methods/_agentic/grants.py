@@ -40,7 +40,6 @@ EVALUATION_TOOL_IDS = (
     *_PRIMITIVE_TOOL_IDS,
     _VIEW_ENV_STATE_TOOL_ID,
     "view_camera_meta",
-    "triangulate",
     "back_project",
     "grasp_plan",
     "execute_grasp",

@@ -32,7 +32,6 @@ from alphaapollo.domains.robotics.tools.executor import (
 from alphaapollo.domains.robotics.tools.inspection import (
     BACK_PROJECT_SPEC,
     INSPECTION_TOOL_SOURCE,
-    TRIANGULATE_SPEC,
     VIEW_CAMERA_META_SPEC,
     VIEW_ENV_STATE_SPEC,
     InspectionTools,
@@ -116,7 +115,6 @@ __all__ = [
     "SEGMENT_SPEC",
     "SET_GRIPPER_SPEC",
     "StreamableHTTPMCPClient",
-    "TRIANGULATE_SPEC",
     "VIEW_CAMERA_META_SPEC",
     "VIEW_ENV_STATE_SPEC",
     "VLAActTool",

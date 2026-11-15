@@ -14,6 +14,24 @@ class Scene:
         self.step = 0
         self.opening = 0.0
         self.shift = 0.0
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.grasp_geometry import (
+            X5_GRASP_GEOMETRY,
+        )
+
+        self.geometry = X5_GRASP_GEOMETRY
+
+    def grasp_geometry(self):
+        return self.geometry
+
+    def action_capabilities(self):
+        from alphacore.environments.robotics.protocol import EEF_POSE_NAMED_ARMS_ACTION
+        from alphacore.environments.robotics.schemas import RobotActionCapabilities
+
+        from alphaapollo.domains.robotics.runtime.grasp_geometry import PARALLEL_JAW_GRASP
+
+        return RobotActionCapabilities(
+            semantic_actions=frozenset({EEF_POSE_NAMED_ARMS_ACTION, PARALLEL_JAW_GRASP})
+        )
 
     def status(self):
         return SimpleNamespace(done=False, episode_steps_used=self.step)
@@ -21,7 +39,13 @@ class Scene:
     def observe(self):
         return SimpleNamespace(
             observation_timestamp=str(self.step),
-            arms={"right": SimpleNamespace(gripper_opening=self.opening)},
+            arms={
+                arm: SimpleNamespace(
+                    gripper_opening=self.opening, end_effector_frame="environment_origin"
+                )
+                for arm in self.geometry.arm_names
+            },
+            rgb_views=(SimpleNamespace(name=self.geometry.camera),),
         )
 
     def jaw_openings_m(self):
@@ -215,7 +239,7 @@ def test_rejected_edges_explain_the_failed_measurement_to_the_planner(rig, targe
     )
     reply = rig.execute(request, ExecutionContext(session_id="fixture"))
     result = agent_tool_response_payload(reply, request=request)["result"]
-    assert result["stop_reason"] == "edge_geometry_outside_x5_grasp_range"
+    assert result["stop_reason"] == "edge_geometry_outside_grasp_range"
     assert result["edge_check"] == check and result["candidates"] == []
     assert result["target_to_edge_midpoint_m"] == pytest.approx(abs(target - sum(edges) / 2) / 1000)
     assert rig.episode.step == 0
@@ -255,3 +279,73 @@ def test_rejected_direct_target_explains_geometry_without_moving(rig):
     assert public["edge_check"] == "opposing_edges_must_span_4_to_76_mm"
     assert public["measured_span_m"] == pytest.approx(0.001)
     assert not rig.motion.calls
+
+
+def test_changed_profile_invalidates_candidate_without_motion(rig):
+    from dataclasses import replace
+
+    candidates = plan(rig)
+    rig.episode.geometry = replace(rig.episode.geometry, test_lift_m=0.06)
+    assert "geometry changed" in execute(rig, candidates)["error"]
+    assert not rig.motion.calls
+
+
+@pytest.mark.parametrize(
+    "holds",
+    [
+        {},
+        {"other_grippers_closed": {"unknown": False}},
+        {"other_gripper_closed": False, "other_grippers_closed": {"left": False}},
+    ],
+)
+def test_missing_or_ambiguous_other_gripper_commands_refuse_before_motion(rig, holds):
+    c = plan(rig)[0]
+    result = call(rig, "execute_grasp", {"candidate_id": c["candidate_id"], **holds})
+    assert "error" in result
+    assert not rig.motion.calls
+
+
+def test_single_arbitrary_arm_camera_and_rotated_tool_axes(rig):
+    from dataclasses import replace
+
+    from scipy.spatial.transform import Rotation
+
+    rig.episode.geometry = replace(
+        rig.episode.geometry,
+        arm_names=("tool",),
+        camera="overhead",
+        approach_axis_local=(0, 0, 1),
+        jaw_axis_local=(1, 0, 0),
+        tool_point_local_m=(0, 0, 0.12),
+        test_lift_m=0.03,
+    )
+    t = target(0, rigid=False)
+    t["arm"] = "tool"
+    t["target_ref"]["camera"] = "overhead"
+    result = call(rig, "execute_grasp", {"target": t, "other_grippers_closed": {}})
+    assert result["attempts"] == 1
+    assert result["simulator_steps_executed"] == 15
+    assert all(
+        c.arguments["arm"] == "tool" and c.arguments["other_grippers_closed"] == {}
+        for c in rig.motion.calls
+    )
+    descend, lift = rig.motion.calls[2], rig.motion.calls[4]
+    assert descend.arguments["tool_point_local_m"] == [0, 0, 0.12]
+    assert lift.arguments["z"] - descend.arguments["z"] == pytest.approx(0.03)
+    q = Rotation.from_quat(descend.arguments["quaternion_xyzw"])
+    assert q.apply([0, 0, 1])[2] < -0.7
+
+
+def test_model_schema_uses_qualified_arm_and_camera(rig):
+    from dataclasses import replace
+
+    from alphaapollo.domains.robotics.tools.grasp import GRASP_SPECS, grasp_spec
+
+    g = replace(rig.episode.geometry, arm_names=("tool",), camera="overhead")
+    specs = [grasp_spec(s, g) for s in GRASP_SPECS]
+    for s in specs:
+        p = s.parameters if s.tool_id == "grasp_plan" else s.parameters["properties"]["target"]
+        assert tuple(p["properties"]["arm"]["enum"]) == ("tool",)
+        assert tuple(p["properties"]["target_ref"]["properties"]["camera"]["enum"]) == ("overhead",)
+    assert "other_gripper_closed" not in specs[1].parameters["properties"]
+    assert "enum" not in GRASP_SPECS[0].parameters["properties"]["arm"]

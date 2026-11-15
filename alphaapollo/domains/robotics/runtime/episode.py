@@ -244,6 +244,25 @@ class BackendRobotEpisode:
             camera_name_map=self._camera_registry(observation),
         )
 
+    def grasp_geometry(self):
+        """Translate the optional backend profile's camera through public aliases."""
+        from dataclasses import replace
+
+        from alphaapollo.domains.robotics.runtime.grasp_geometry import ParallelJawGraspGeometry
+
+        self._require_active("read grasp geometry")
+        read = getattr(self._backend, "grasp_geometry", None)
+        geometry = read() if callable(read) else None
+        if geometry is None:
+            return None
+        if not isinstance(geometry, ParallelJawGraspGeometry):
+            raise ValueError("backend grasp geometry must be ParallelJawGraspGeometry")
+        registry = self._camera_registry(self._backend.observe())
+        public = next((name for name, key in registry.items() if key == geometry.camera), None)
+        if public is None:
+            raise ValueError("grasp geometry camera is not publicly available")
+        return replace(geometry, camera=public)
+
     def jaw_openings_m(self) -> dict[str, float]:
         """Return available measured pad separations on the current named arms."""
         self._require_active("read jaw openings")

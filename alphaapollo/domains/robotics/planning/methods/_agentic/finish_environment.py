@@ -60,7 +60,7 @@ class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
         payload = deepcopy(transition.metadata["observation"])
         payload.update(
             environment_terminated=True,
-            environment_success=False,
+            environment_success=None,
             next_action_required=False,
         )
         metadata = deepcopy(transition.metadata)
@@ -79,6 +79,10 @@ class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
             termination_reason="finish",
             metadata=metadata,
         )
+
+    def reject_tool_call(self, action: Any) -> EnvironmentTransition:
+        # A rejected finish must not become an accepted stop claim.
+        return self._environment.reject_tool_call(action)
 
     def project_response(self, response: object) -> Any:
         return self._environment.project_response(response)

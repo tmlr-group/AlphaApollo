@@ -185,6 +185,7 @@ class RetrievalHttpClient:
                         )
                     return {**result, "cache_hit": False, "attempts": attempt}
                 except HTTPError as error:
+                    error.close()
                     if error.code != 429 and not 500 <= error.code <= 599:
                         raise RetrievalUnavailable(f"http_{error.code}") from None
                     delay = self._retry_after(error.headers.get("Retry-After"))

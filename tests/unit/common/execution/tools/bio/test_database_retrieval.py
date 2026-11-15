@@ -101,7 +101,11 @@ def test_rate_limit_is_shared_between_clients(tmp_path, monkeypatch):
 def test_429_respects_retry_after_and_caches_only_success(tmp_path, monkeypatch):
     headers = Message()
     headers["Retry-After"] = "2"
-    responses = [HTTPError("private", 429, "limited", headers, None), Response({"data": []})]
+    limited_body = io.BytesIO(b"rate limited")
+    responses = [
+        HTTPError("private", 429, "limited", headers, limited_body),
+        Response({"data": []}),
+    ]
     delays = []
     monkeypatch.setattr("alphaapollo.domains.bio.tools.retrieval_http.time.sleep", delays.append)
 
@@ -113,6 +117,7 @@ def test_429_respects_retry_after_and_caches_only_success(tmp_path, monkeypatch)
 
     client = RetrievalHttpClient(tmp_path, opener=opener)
     result = client.request("pubmed", "https://example.org", validate=valid)
+    assert limited_body.closed
     assert result["attempts"] == 2
     assert len(delays) == 1 and delays[0] > 1.8
     assert client.request("pubmed", "https://example.org", validate=valid)["cache_hit"]
@@ -121,15 +126,17 @@ def test_429_respects_retry_after_and_caches_only_success(tmp_path, monkeypatch)
 @pytest.mark.parametrize("code", [400, 401, 403, 404])
 def test_permanent_http_errors_are_not_retried_or_cached(tmp_path, code):
     calls = []
+    body = io.BytesIO(b"provider error")
 
     def opener(*args, **kwargs):
         calls.append(1)
-        raise HTTPError("secret-url", code, "secret-token", Message(), None)
+        raise HTTPError("secret-url", code, "secret-token", Message(), body)
 
     client = RetrievalHttpClient(tmp_path, opener=opener)
     with pytest.raises(RetrievalUnavailable, match=f"^http_{code}$"):
         client.request("pubmed", "https://example.org", validate=valid)
     assert len(calls) == 1
+    assert body.closed
     with client._connect() as db:
         assert db.execute("SELECT COUNT(*) FROM responses").fetchone()[0] == 0
 

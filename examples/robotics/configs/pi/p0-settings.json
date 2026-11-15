@@ -1,0 +1,15 @@
+{
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 32144,
+    "keepRecentTokens": 20000
+  },
+  "retry": {
+    "enabled": true,
+    "maxRetries": 3,
+    "provider": {
+      "maxRetries": 0
+    }
+  },
+  "enableInstallTelemetry": false
+}

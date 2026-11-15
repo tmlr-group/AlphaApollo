@@ -180,6 +180,26 @@ def test_timeout_discards_worker_and_never_replays_stale_output(tmp_path):
         backend.fail = False
         assert tool.execute(request=request, context=context, input_artifacts={}).exit_code != 0
         assert backend.calls == 2
+    assert backend.releases == 1
+
+
+def test_failed_lease_releases_only_once_and_preserves_the_operation_error(monkeypatch):
+    runtime, backend, _ = setup_runtime()
+    runtime.start()
+
+    def temporarily_denied():
+        backend.releases += 1
+        if backend.releases == 1:
+            raise PermissionError("cleanup denied")
+
+    monkeypatch.setattr(backend, "release", temporarily_denied)
+    with pytest.raises(RuntimeError, match="operation failed"):
+        with runtime.lease(2.5):
+            raise RuntimeError("operation failed")
+    assert backend.releases == 1
+    runtime.close()
+    runtime.close()
+    assert backend.releases == 2
 
 
 def test_readiness_rejects_identity_and_configuration_changes():

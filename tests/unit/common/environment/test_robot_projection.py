@@ -10,7 +10,6 @@ from __future__ import annotations
 import base64
 import io
 import json
-import random
 from typing import Any
 
 import pytest
@@ -20,7 +19,6 @@ from PIL import Image
 from alphaapollo.domains.robotics.environment._observation_tools import ObservationTools
 from alphaapollo.domains.robotics.environment.projection import (
     agent_tool_response_payload,
-    load_observation_image_blocks,
     project_model_action,
 )
 from alphaapollo.domains.robotics.runtime import (
@@ -346,7 +344,7 @@ def test_direct_command_completion_survives_projection(tool_id):
     assert agent_tool_response_payload(response)["result"] == result
 
 
-def test_agent_tool_failures_follow_rpent_debug_contract() -> None:
+def test_agent_tool_failures_keep_exception_details_private() -> None:
     from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
 
     canary = "PRIVATE-TOOL-ERROR-CANARY"
@@ -372,13 +370,13 @@ def test_agent_tool_failures_follow_rpent_debug_contract() -> None:
         ToolError(stage="catalog", code="unknown_tool", message=canary, call_id="c2")
     )
 
-    assert canary in json.dumps({"failed": failed, "rejected": rejected}, sort_keys=True)
-    assert failed["error"] == canary
-    assert failed["traceback"] == f"trace: {canary}"
+    assert canary not in json.dumps({"failed": failed, "rejected": rejected}, sort_keys=True)
+    assert failed["error"] == "robotics tool failed"
+    assert "traceback" not in failed
     assert failed["isError"] is True
     assert unstructured["error"] == "robotics tool failed"
     assert raw_stream_canary not in json.dumps(unstructured, sort_keys=True)
-    assert rejected["error"] == canary
+    assert rejected["error"] == "unknown robotics tool: choose an available tool"
     assert rejected["isError"] is True
 
 
@@ -423,8 +421,8 @@ def test_agent_tool_payloads_preserve_the_retained_feedback_size_bound() -> None
     )
     failure = agent_tool_response_payload(oversized_failure)
     assert failure["isError"] is True
-    assert len(failure["traceback"].encode("utf-8")) <= MAX_OBSERVATION_STREAM_BYTES + 256
-    assert "truncated" in failure["traceback"]
+    assert "traceback" not in failure
+    assert failure["error"] == "robotics tool failed"
 
     oversized_arguments = {"query": "x" * 50_000}
     rejected = agent_tool_response_payload(
@@ -1110,65 +1108,35 @@ def test_geometry_allowance_does_not_unbound_other_results_or_failures(
         )
     )
     assert isinstance(payload[field], str)
-    assert "truncated" in payload[field]
+    if exit_code:
+        assert payload[field] == "robotics tool failed"
+    else:
+        assert "truncated" in payload[field]
     assert len(payload[field].encode("utf-8")) < 1500
 
 
-def test_paired_action_views_load_before_fixed_and_only_active_wrist():
-    from dataclasses import replace
+@pytest.mark.parametrize("private_message", ["PRIVATE-RUNTIME-A", "PRIVATE-RUNTIME-B"])
+def test_runtime_failure_projection_excludes_all_private_error_fields(private_message):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
 
-    loaded = []
-
-    def load(ref):
-        loaded.append(ref.id)
-        return _png_bytes()
-
-    history = ObservationTools(load)
-    old = _history_observation()
-    history.record(old, 8)
-    views = tuple(
-        replace(
-            old.rgb_views[0],
-            name=name,
-            role=name,
-            artifact_ref=ArtifactRef(id=digit * 64, type="image/png"),
-        )
-        for name, digit in [
-            ("fixed_camera", "b"),
-            ("left_wrist_camera", "c"),
-            ("right_wrist_camera", "d"),
-        ]
+    response = ToolResponse(
+        call_id="same-call",
+        tool_id="vla_act",
+        exit_code=1,
+        stdout=json.dumps(
+            {
+                "error": private_message,
+                "traceback": private_message,
+                "state_capture_error": private_message,
+                "got": {"private": private_message},
+                "actions_executed": 2,
+                "simulator_steps_executed": 6,
+            }
+        ),
     )
-    current = replace(old, rgb_views=views)
-    request = ToolRequest(tool_id="move_to", call_id="one", arguments={"arm": "right"})
-    response = ToolResponse(tool_id="move_to", call_id="one", stdout="{}")
-    blocks = history.action_views(current, request, response, 10)
-    assert loaded == ["a" * 64, "b" * 64, "d" * 64]
-    assert [b["text"] for b in blocks if b.get("text", "").startswith(("BEFORE", "AFTER"))] == [
-        "BEFORE step 8",
-        "AFTER step 10",
-    ]
-
-
-def test_action_preview_preserves_pixel_coordinates_and_inspection_keeps_original_png():
-    width, height = 120, 80
-    pixels = random.Random(37).randbytes(width * height * 3)
-    image = Image.frombytes("RGB", (width, height), pixels)
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    original = buffer.getvalue()
-    frame = _history_observation()
-
-    def project(compact):
-        blocks = load_observation_image_blocks(
-            frame, lambda _: original, compact_action_view=compact
-        )
-        mime, data = blocks[1]["image_url"]["url"].split(",", 1)
-        return mime, base64.b64decode(data)
-
-    mime, encoded = project(True)
-    assert mime == "data:image/jpeg;base64"
-    assert len(encoded) < len(original)
-    with Image.open(io.BytesIO(encoded)) as result:
-        assert result.size == (width, height)
-    assert project(False) == ("data:image/png;base64", original)
+    projected = agent_tool_response_payload(response)
+    assert private_message not in json.dumps(projected)
+    assert projected["error"] == "robotics tool failed"
+    assert projected["actions_executed"] == 2
+    assert projected["simulator_steps_executed"] == 6
+    assert private_message in response.stdout

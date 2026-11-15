@@ -1,0 +1,64 @@
+id: perturbhd_dev10_20261112
+primary_cell: K562
+cells:
+- K562
+- RPE1
+- HepG2
+- Jurkat
+official_splits:
+- 1
+hallmarks: hallmarks.json
+selection: selection.json
+candidate_scope: complete_official_TEST_index
+icl: all_current_split_TRAIN_examples
+split1_counts:
+  K562:
+    candidates: 502
+    train_examples_per_hallmark: 1353
+    state_supported: 332
+  RPE1:
+    candidates: 547
+    train_examples_per_hallmark: 1475
+    state_supported: 371
+  HepG2:
+    candidates: 536
+    train_examples_per_hallmark: 1446
+    state_supported: 331
+  Jurkat:
+    candidates: 563
+    train_examples_per_hallmark: 1518
+    state_supported: 385
+official_archive:
+  url: https://ndownloader.figshare.com/files/64170961
+  sha256: 0942c05115461f21d1bf2ced4eafa977c5ad43f8ac371c0345cdbfab7d882954
+  bytes: 130762332
+  members:
+    K562:
+      path: analysis_data/mean_effects_aucell/replogle_k562_essential_full-h.all-all.pq
+      bytes: 2806489
+      sha256: 04d006146364f6b07a313dbf19004ea02a5f5044d4f710613642646c27026828
+    RPE1:
+      path: analysis_data/mean_effects_aucell/replogle_rpe1_essential_full-h.all-all.pq
+      bytes: 2920730
+      sha256: 812794cd9eb5a9ba8d657e1ba4b284f57987664ee152afca895fd60217c81541
+    HepG2:
+      path: analysis_data/mean_effects_aucell/nadig_hepg2_essential_full-h.all-all.pq
+      bytes: 2854343
+      sha256: 0b26c6c21a5a086d54fe85fcf315e5886c1d0dc9c0176cc6e96a0814c5825746
+    Jurkat:
+      path: analysis_data/mean_effects_aucell/nadig_jurkat_essential_full-h.all-all.pq
+      bytes: 2997945
+      sha256: 93c79e000985325d365fc06022264fe8ab9f556d6c1c020f1174b3f96dbf578c
+hallmark_gene_sets:
+  release: MSigDB_2023.1.Hs
+  url: https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2023.1.Hs/h.all.v2023.1.Hs.symbols.gmt
+  sha256: 27e48f776cda235ad5b63acaecc3136853ee79c6447d883ce2b070a4d2d47b75
+runtime_bundle: ../../artifacts/perturbhd-dev10-20261112
+large_assets: ../../artifacts/README.md
+source_workflow_commit: bff847e922e47b39cda7055801d347737cee975b
+required_external_assets:
+  database_features: release_required
+  state_predictions_and_frozen_mapper: release_required
+  evo2_features: release_required
+  TRAIN_calibration_and_source_weights: release_required
+  official_baselines_and_grader_labels: isolated_grader_only

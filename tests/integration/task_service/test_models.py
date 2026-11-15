@@ -6,6 +6,7 @@ import socket
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -139,6 +140,39 @@ def test_owned_load_unload_stable_identity_and_settings_survive_restart(manager)
         assert reloaded.entries["small"]["process"] is None
     finally:
         reloaded.shutdown()
+
+
+def test_shutdown_reaps_other_models_when_one_cleanup_fails(manager, monkeypatch):
+    owner, _, _ = manager
+    first = owner.entries["small"]
+    second = dict(first)
+    owner.entries["second"] = second
+    observed = []
+    stop = owner._stop
+
+    def stop_one(entry):
+        observed.append(entry)
+        if entry is first:
+            raise OSError("could not reap first model")
+        stop(entry)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, "_stop", stop_one)
+        with pytest.raises(OSError, match="could not reap first model"):
+            owner.shutdown()
+    assert observed == [first, second]
+
+
+def test_task_service_releases_registry_lock_if_model_shutdown_fails(service, monkeypatch):
+    def fail():
+        raise OSError("could not reap a model")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_shutdown_worker", lambda: None)
+        patch.setattr(service, "models", SimpleNamespace(shutdown=fail))
+        with pytest.raises(OSError, match="could not reap a model"):
+            service.shutdown()
+    assert service.lock_file.closed
 
 
 def test_status_does_not_wake_and_explicit_load_wakes_same_process(manager):

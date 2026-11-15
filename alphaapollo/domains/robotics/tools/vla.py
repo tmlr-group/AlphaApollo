@@ -106,27 +106,34 @@ def _positive_int(value: object, *, name: str) -> int:
     return value
 
 
-def vla_act_spec(*, max_actions_limit: int = MAX_ACTIONS_LIMIT) -> ToolSpec:
-    """Return the ``vla_act`` spec advertising a composition's real ceiling.
+def vla_act_spec(
+    *, max_actions_limit: int = MAX_ACTIONS_LIMIT, supports_gripper_handoff: bool = True
+) -> ToolSpec:
+    """Advertise the composition's action ceiling and supported command handoff.
 
-    The catalog schema is advisory -- nothing validates arguments against it --
-    so a composition that enforces a narrower ceiling must also advertise it,
-    or a model that respects the published maximum still gets an argument
-    error.
+    Handoff requires a declared single binary gripper command. Compositions
+    with measured opening fractions or multiple native gripper channels must
+    omit that option. The executor retains the same capability check.
     """
 
     limit = _positive_int(max_actions_limit, name="max_actions_limit")
     if limit > MAX_ACTIONS_LIMIT:
         raise ValueError(f"max_actions_limit must be <= {MAX_ACTIONS_LIMIT}")
-    if limit == MAX_ACTIONS_LIMIT:
+    if type(supports_gripper_handoff) is not bool:
+        raise TypeError("supports_gripper_handoff must be a boolean")
+    if limit == MAX_ACTIONS_LIMIT and supports_gripper_handoff:
         return VLA_ACT_SPEC
     parameters = thaw_json(VLA_ACT_SPEC.parameters)
-    max_actions = parameters["properties"]["max_actions"]
-    max_actions["maximum"] = limit
-    max_actions["description"] = (
-        f"Upper bound on policy actions in this call (default and maximum {limit} for this run). "
-        "The episode may terminate before this limit."
-    )
+    if not supports_gripper_handoff:
+        parameters["properties"].pop("stop_on_gripper_change")
+    if limit != MAX_ACTIONS_LIMIT:
+        max_actions = parameters["properties"]["max_actions"]
+        max_actions["maximum"] = limit
+        max_actions["description"] = (
+            "Upper bound on policy actions in this call "
+            f"(default and maximum {limit} for this run). "
+            "A shorter segment returns control sooner; the episode may end before the limit."
+        )
     return replace(VLA_ACT_SPEC, parameters=parameters)
 
 

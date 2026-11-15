@@ -79,9 +79,9 @@ class _AgentMethodSpec:
     capabilities: _AgentCapabilities
     pi_configured_default: bool
     vla_review: bool
+    require_original_vla_instruction: bool
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
-    paired_action_views: bool = False
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -156,14 +156,6 @@ def _resolve_agent_capabilities(
     if {"grasp_plan", "execute_grasp"}.intersection(granted):
         if benchmark != "robodojo" or "back_project" not in granted:
             raise ConfigError("X5 grasp tools require RoboDojo and back_project")
-        if "execute_grasp" in granted and "grasp_plan" not in granted:
-            raise ConfigError("execute_grasp requires grasp_plan")
-    if "triangulate" in granted:
-        options = config.environment.options.get("backend", {}).get("options", {})
-        if benchmark != "robodojo" or not (
-            options.get("enable_calibration") or options.get("enable_depth")
-        ):
-            raise ConfigError("triangulate requires calibrated RoboDojo RGB or RGB-D views")
     if "back_project" in granted:
         backend = config.environment.options.get("backend", {})
         if not backend.get("options", {}).get("enable_depth", False):
@@ -253,9 +245,9 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "tool_timeout_s",
             "perception",
             "image_frame",
-            "paired_action_views",
             "gpt6_review",
             "vla_review",
+            "require_original_vla_instruction",
         },
         required={"runtime", "system_prompt"},
         where="driver.options",
@@ -273,6 +265,11 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         config, tools, where=f"runtime {runtime_name!r}.options.tools"
     )
     granted = capabilities.tool_ids
+    require_original = driver_options.get("require_original_vla_instruction", False)
+    if type(require_original) is not bool:
+        raise ConfigError("driver.options.require_original_vla_instruction must be a boolean")
+    if require_original and "vla_act" not in granted:
+        raise ConfigError("driver.options.require_original_vla_instruction requires vla_act")
     driver_options, runtime, vla_review = _resolve_review_policy(driver_options, runtime, granted)
     if vla_review:
         max_vla_actions = driver_options["max_vla_actions"]
@@ -298,9 +295,6 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         "finish",
     }:
         raise ConfigError("pixel-based tools require image_frame='upright'")
-    paired_views = driver_options.get("paired_action_views", False)
-    if type(paired_views) is not bool or (paired_views and not capabilities.arm_names):
-        raise ConfigError("paired_action_views requires a boolean and a named-arm benchmark")
     configured_default = (
         runtime.type == "external"
         and runtime_resources._uses_pi_configured_default(runtime_options)
@@ -316,8 +310,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         capabilities=capabilities,
         pi_configured_default=configured_default,
         vla_review=vla_review,
+        require_original_vla_instruction=require_original,
         image_frame=driver_options.get("image_frame"),
-        paired_action_views=paired_views,
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -325,9 +319,10 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
                 "configured-default Pi robotics requires session.configured_default=true"
             )
         if not configured_default:
-            if runtime_options["agent"] not in {"codex", "codex_app_server", "pi"}:
+            if runtime_options["agent"] not in {"claude_code", "codex", "codex_app_server", "pi"}:
                 raise ConfigError(
-                    "external robotics requires agent 'codex', 'codex_app_server' or 'pi'"
+                    "external robotics requires agent 'claude_code', 'codex', "
+                    "'codex_app_server' or 'pi'"
                 )
             if config.execution.scope != "diagnostic":
                 raise ConfigError("external robotics runs are diagnostic-only")
@@ -708,6 +703,8 @@ def _agent_method_identity(
                 observation_history="episode_files_v1",
             )
             sampling_identity["reasoning"] = session["reasoning_effort"]
+        if runtime_options["agent"] == "claude_code":
+            sampling_identity["reasoning"] = session.get("effort") or "provider_default"
     else:
         generation_backend = spec.runtime_spec.backend
         assert generation_backend is not None
@@ -783,10 +780,6 @@ def _agent_method_identity(
             environment_mode=runtime_options["environment_mode"],
             tool_result_feedback=runtime_options["tool_result_feedback"],
         )
-        if "robot_planner_experiment" in runtime_options:
-            generation_identity["config"]["robot_planner_experiment"] = runtime_options[
-                "robot_planner_experiment"
-            ]
     method_identity = {
         "driver": "agent",
         "runtime_type": runtime_resource.type,
@@ -800,6 +793,8 @@ def _agent_method_identity(
         "sampling": sampling_identity,
         "generation_backend": generation_identity,
     }
+    if spec.require_original_vla_instruction:
+        method_identity["require_original_vla_instruction"] = True
     if spec.vla_review:
         method_identity["control_protocol"] = {
             "name": "gpt6_vla_review_v1",
@@ -819,8 +814,6 @@ def _agent_method_identity(
             method_identity["policy_mode"] = "gpt_direct"
     if spec.image_frame is not None:
         method_identity["image_frame"] = spec.image_frame
-    if spec.paired_action_views:
-        method_identity["paired_action_views"] = True
     if pi_configured_default:
         method_identity.update(
             agent="pi",
@@ -882,6 +875,9 @@ def _build_robotics_workflow_method(
         owned.append(perception_provider)
     single_agent = spec.single_agent
     session_type = AgentEpisodeSession if single_agent is not None else WorkflowEpisodeSession
+    memory = build_robotics_episode_memory(config, root=root)
+    if memory is not None:
+        owned.append(memory)
     session = session_type(
         adapter=adapter,
         load_artifact=load_artifact,
@@ -891,15 +887,17 @@ def _build_robotics_workflow_method(
             single_agent.system_prompt if single_agent is not None else "Robotics Workflow episode"
         ),
         image_frame=(single_agent.image_frame or "upright") if single_agent else "upright",
-        paired_action_views=single_agent.paired_action_views if single_agent else False,
         vla_review=single_agent.vla_review if single_agent else False,
+        require_original_vla_instruction=(
+            single_agent.require_original_vla_instruction if single_agent else False
+        ),
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
         max_vla_actions=spec.max_vla_actions,
         tool_timeout_s=spec.tool_timeout_s,
         runtime_max_turns=spec.max_turns,
         quarantine=None if adapter is None else adapter.quarantine,
-        memory=build_robotics_episode_memory(config, root=root),
+        memory=memory,
         tool_ids=tool_ids,
         perception_provider=perception_provider,
         perception_capabilities=(None if perception is None else perception.capabilities),

@@ -73,6 +73,7 @@ __all__ = [
     "CONTEXT_ENV",
     "TOKENIZE_TIMEOUT_ENV",
     "AUDIT_ENV",
+    "RUN_ID_ENV",
     "SERVERS_ENV",
     "CodexViaPiSession",
     "PiConfiguredDefaultIdentity",
@@ -105,6 +106,10 @@ SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
 CONTEXT_ENV = "ALPHAAPOLLO_PI_CONTEXT_LIMIT"
 TOKENIZE_TIMEOUT_ENV = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS"
 AUDIT_ENV = "ALPHAAPOLLO_PI_AUDIT_PATH"
+EXACT_SYSTEM_ENV = "ALPHAAPOLLO_PI_EXACT_SYSTEM_PROMPT"
+
+#: Opaque per-invocation identifier available to operator-configured model headers.
+RUN_ID_ENV = "ALPHAAPOLLO_PI_RUN_ID"
 _CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:"
 _SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
 _SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:"
@@ -127,6 +132,8 @@ _SESSION_ENV_KEYS = (
     CONTEXT_ENV,
     TOKENIZE_TIMEOUT_ENV,
     AUDIT_ENV,
+    EXACT_SYSTEM_ENV,
+    RUN_ID_ENV,
 )
 
 
@@ -447,6 +454,7 @@ class PiSession:
             or self._sampling
             or self._context_limit is not None
             or self._audit_directory is not None
+            or self._exact_system_prompt(task)
         ):
             # Keep robot runs deterministic: explicit extensions still load
             # with this flag, while user/project auto-discovery is disabled.
@@ -455,6 +463,11 @@ class PiSession:
             argv.append("--no-extensions")
         argv.extend(self._settings.extra_args)
         return argv
+
+    def _exact_system_prompt(self, task: AgentTask) -> bool:
+        return bool(
+            task.system and self._isolate_discovery and self._tool_mode in ("none", "no_builtin")
+        )
 
     def run(
         self,
@@ -467,7 +480,18 @@ class PiSession:
             raise RuntimeError("PiSession is closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
-        settings = self._settings
+        # A session object can run several tasks. Bind routing to this CLI
+        # invocation, keeping one ID through its provider retries/compaction.
+        run_id = secrets.token_hex(16)
+        run_env = (
+            dict(self._settings.env)
+            if self._settings.env is not None
+            else _clean_session_environment(os.environ)
+        )
+        run_env[RUN_ID_ENV] = run_id
+        if self._exact_system_prompt(task):
+            run_env[EXACT_SYSTEM_ENV] = task.system
+        settings = replace(self._settings, env=run_env)
         audit = None
         if self._audit_directory is not None:
             root = _private_audit_root(self._audit_directory)
@@ -479,7 +503,13 @@ class PiSession:
             with (audit / "task.json").open("x", encoding="utf-8") as stream:
                 os.fchmod(stream.fileno(), 0o600)
                 json.dump(
-                    {"task_id": task.task_id, "system": task.system, "prompt": task.prompt}, stream
+                    {
+                        "task_id": task.task_id,
+                        "system": task.system,
+                        "prompt": task.prompt,
+                        "pi_run_id": run_id,
+                    },
+                    stream,
                 )
             run_env = (
                 dict(settings.env)
@@ -559,6 +589,9 @@ class PiSession:
                 f"multimodal observation{detail}"
             )
         outcome = parse_mode_json(run.stdout)
+        outcome = replace(
+            outcome, provider_metadata={**outcome.provider_metadata, "pi_run_id": run_id}
+        )
         if audit is not None:
             if not (audit / "events.jsonl").stat().st_size and not (
                 run.timed_out or run.cancelled or run.returncode != 0
@@ -831,7 +864,6 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     unhandled: list[str] = []
     usage_by_message: list[Any] = []
     seen_call_ids: set[str] = set()
-    result_ids: set[str] = set()
     final_text = ""
     settled = False
     assistant_identities: list[tuple[str, str]] = []
@@ -857,22 +889,8 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
             metadata.update(session_id=record.get("id"), session_version=record.get("version"))
         elif record_type == "message_end":
             message = record.get("message")
-            # Pi may emit only a toolResult message for local schema rejection.
-            # Preserve it once so the Runtime can revalidate the rejected arguments.
-            if (
-                isinstance(message, Mapping)
-                and message.get("role") == "toolResult"
-                and message.get("isError") is True
-                and isinstance(message.get("toolCallId"), str)
-                and message["toolCallId"] in seen_call_ids
-                and message["toolCallId"] not in result_ids
-            ):
-                event = _tool_result_event(
-                    {**message, "result": {"content": message.get("content")}}
-                )
-                if event.content.startswith(f'Validation failed for tool "{event.tool_id}":'):
-                    result_ids.add(event.call_id)
-                    events.append(event)
+            # `user` and `toolResult` roles repeat input we already have; only the
+            # assistant record describes what the agent produced.
             if isinstance(message, Mapping) and message.get("role") == "assistant":
                 stop_reason = message.get("stopReason")
                 last_assistant_stop_reason = (
@@ -925,11 +943,7 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
                 seen_call_ids.add(event.tool_call.id)
                 events.append(event)
         elif record_type == "tool_execution_end":
-            event = _tool_result_event(record)
-            if event.call_id is None or event.call_id not in result_ids:
-                events.append(event)
-                if event.call_id is not None:
-                    result_ids.add(event.call_id)
+            events.append(_tool_result_event(record))
             image_isolation_error = _image_isolation_error(record, jsonl_line=number)
             if image_isolation_error is not None:
                 image_isolation_errors.append(image_isolation_error)

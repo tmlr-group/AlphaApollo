@@ -10,13 +10,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from alphacore.generation.vla.base import PublicVLAAdapter
 
 from alphaapollo.domains.robotics.environment import RobotEnvironment
 from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction, _EpisodeDeadline
-from alphaapollo.domains.robotics.tools.observations import inspect_image_spec
 from alphaapollo.domains.robotics.tools.perception import (
     PerceptionCapabilities,
     perception_tool_spec,
@@ -147,11 +147,10 @@ class AgentEpisodeSession:
         perception_capabilities: PerceptionCapabilities | None = None,
         perception_provider_identity: Mapping[str, Any] | None = None,
         image_frame: str = "upright",
-        paired_action_views: bool = False,
         vla_review: bool = False,
+        require_original_vla_instruction: bool = False,
         arm_names: tuple[str, ...] = (),
     ) -> None:
-        self._paired_action_views = paired_action_views
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         if type(vla_review) is not bool:
             raise TypeError("vla_review must be a boolean")
@@ -161,6 +160,11 @@ class AgentEpisodeSession:
         ):
             raise ValueError("VLA review requires control_arm and vla_act, optionally control_body")
         self._vla_review = vla_review
+        if type(require_original_vla_instruction) is not bool:
+            raise TypeError("require_original_vla_instruction must be a boolean")
+        if require_original_vla_instruction and "vla_act" not in self._tool_ids:
+            raise ValueError("require_original_vla_instruction requires vla_act")
+        self._require_original_vla_instruction = require_original_vla_instruction
         self._arm_names = arm_names
         self._image_frame = image_frame
         granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
@@ -251,7 +255,7 @@ class AgentEpisodeSession:
             self.settle_episode_memory(episode_id=result.spec.episode_id, accepted=accepted)
 
     def tool_specs(self) -> tuple[Any, ...]:
-        """Return the catalog resolved once for Generation and Environment."""
+        """Return run-scoped templates; each episode may narrow its schemas."""
 
         return self._tool_specs
 
@@ -293,10 +297,7 @@ class AgentEpisodeSession:
                 for spec in published
             )
         return tuple(
-            inspect_image_spec(spec, self._tool_ids)
-            if spec.tool_id == "inspect_image"
-            else perception_tool_spec(spec, self._perception_capabilities)
-            for spec in published
+            perception_tool_spec(spec, self._perception_capabilities) for spec in published
         )
 
     @contextmanager
@@ -395,6 +396,12 @@ class AgentEpisode:
             "session_id": episode_id,
             "actor": "robotics-agent",
         }
+        if (
+            self._session._require_original_vla_instruction
+            or ("vla_act" in self._session._tool_ids and not self._session._vla_review)
+            or {"grasp_plan", "execute_grasp"}.intersection(self._session._tool_ids)
+        ):
+            task_metadata["agent_tool_schemas_from_environment"] = True
         # Rollouts of one benchmark task are separate prepared rows -- one per
         # initial state -- so the row id cannot key evidence between them. The
         # task identity the evaluator schedules by is suite plus task index.
@@ -462,8 +469,9 @@ class AgentEpisode:
         interaction = self.interaction
         if self._closed:
             raise RuntimeError("Agent Environment requested outside a bound Episode")
+        backend = interaction.attach_backend()
         episode = BackendRobotEpisode(
-            backend=interaction.attach_backend(),
+            backend=backend,
             task=interaction.task,
             reset_context=interaction.reset_context,
         )
@@ -535,13 +543,37 @@ class AgentEpisode:
             ),
             allowed_tool_ids=tuple(executors),
         )
+        tool_specs = list(self._session.tool_specs())
+        if "vla_act" in self._session._tool_ids and not self._session._vla_review:
+            from alphaapollo.domains.robotics.tools import vla_act_spec
+            from alphaapollo.domains.robotics.tools._shared import thaw_json
+
+            # Discovery must not turn an optional malformed descriptor into an
+            # unrecorded execution failure. The action boundary still validates
+            # capabilities and records its refusal before any handler/motion.
+            try:
+                capabilities = interaction.action_capabilities()
+            except Exception:
+                capabilities = None
+            layout = capabilities.native_layout if capabilities is not None else None
+            narrowed = vla_act_spec(
+                max_actions_limit=self._session._max_vla_actions,
+                supports_gripper_handoff=(
+                    layout is not None and layout.binary_gripper_channel is not None
+                ),
+            )
+            if self._session._require_original_vla_instruction:
+                parameters = thaw_json(narrowed.parameters)
+                parameters["properties"]["instruction"]["enum"] = [interaction.task.instruction]
+                narrowed = replace(narrowed, parameters=parameters)
+            tool_specs = [narrowed if spec.tool_id == "vla_act" else spec for spec in tool_specs]
         environment = RobotEnvironment(
             episode=episode,
             instruction=interaction.task.instruction,
             task_id=interaction.task.task_id,
             benchmark=interaction.task.benchmark,
             tool_bridge=bridge,
-            catalog=ToolCatalog(self._session.tool_specs()),
+            catalog=ToolCatalog(tuple(tool_specs)),
             finish_tool_id="finish" if "finish" in self._session._tool_ids else None,
             max_turns=self._session._runtime_max_turns,
             max_episode_steps=interaction.policy_horizon,
@@ -549,7 +581,6 @@ class AgentEpisode:
             tool_timeout_s=self._session._tool_timeout_s,
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,
-            paired_action_views=self._session._paired_action_views,
             episode_execution_id=interaction.episode_execution_id,
         )
         self._evidence_environment = environment

@@ -1,0 +1,52 @@
+# Experimental calibrated grasp geometry
+
+`grasp_plan` and `execute_grasp` require an explicit tool grant. They are absent
+from `RobotEnvironment`'s legacy default catalog. An explicit grant on an
+unsupported episode fails initialization before the model runs; it is not
+silently removed or replaced with a robot-specific fallback.
+
+A backend advertises `grasp:calibrated_parallel_jaw.v1` alongside the named-arm
+EEF pose capability and implements the optional `grasp_geometry()` getter. The
+required Core backend/episode protocols and dependency pins are unchanged.
+`ParallelJawGraspGeometry` describes uniformly equipped, explicitly named arms,
+the calibrated camera, the local grasp control point and tool axes, and the
+qualified approach policy. Direction vectors are expressed in the named EEF
+command frame, `environment_origin`; local tool axes are expressed in the
+measured EEF pose frame. The descriptor is immutable and contains no task state,
+object truth, native scores, or success labels.
+
+The public episode translates backend camera keys into the same aliases used by
+RGB views and depth sampling. Initialization narrows the authoritative tool
+schemas to the observed arm names and calibrated camera. Agent runtimes consume
+this Environment-owned catalog after reset. Both planning and execution check
+the capability; a cached plan also checks the current profile, observation
+identity and step count before any motion.
+
+`other_grippers_closed` explicitly names every non-selected arm. A single arm
+uses an empty map. The legacy `other_gripper_closed` boolean remains available
+for exactly two arms; mixing the two forms is rejected. All stages and the one
+optional empty-close retry share the original step and time budget. An uncertain
+motion acknowledgement consumes the plan and is never replayed.
+
+The RoboDojo adapter owns the existing X5 pad, axes, opening and approach values.
+It advertises this capability only when the current worker reports both metric
+depth and calibration; calibration alone is insufficient. Older workers that do
+not report available depth do not advertise it. This does not qualify another
+robot or benchmark automatically. Native requalification of this discovery path,
+perception accuracy, and held/empty classification remain separate from CPU
+contract tests and from task-level paired effectiveness.
+
+The experimental edge-rejection stop reason is now
+`edge_geometry_outside_grasp_range`. Consumers should inspect `edge_check` and
+the measured span; the old X5-specific stop-reason spelling is replaced.
+
+An inline `execute_grasp.target` request measures and plans internally, so its
+tool grant does not require exposing `grasp_plan`. Keep `back_project` and
+calibrated depth enabled; the backend geometry and action-capability checks still
+apply. Grant `grasp_plan` as well when the agent needs to compare candidates
+before choosing a `candidate_id`.
+
+This foundation adds no planner mode, benchmark-specific prompt recipe, new scheduler,
+paired action-image encoding or RGB-only triangulation. Existing defaults remain
+unchanged. An operator can explicitly grant back_project plus execute_grasp on a
+qualified calibrated-depth backend; grasp_plan remains optional for candidate comparison.

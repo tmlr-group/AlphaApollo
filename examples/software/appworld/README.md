@@ -14,12 +14,16 @@ bundles, when reproducing the setup. The runtime version check does not pin an
 upstream Git revision. Data version `0.1.0` is incompatible with this checkout.
 
 Create the sidecar environment and install the official data outside this
-repository:
+repository. The pinned AppWorld source relies on the Pydantic schema and
+FastAPI parameter APIs available in the versions below. Use these dependency
+pins for the reproduced Mac sidecar. They apply only to its isolated virtual
+environment.
 
 ```bash
 python3.12 -m venv /absolute/path/appworld-venv
 # Use the pinned upstream checkout above, with its Git LFS bundles fetched.
-/absolute/path/appworld-venv/bin/pip install /absolute/path/appworld-source
+/absolute/path/appworld-venv/bin/pip install /absolute/path/appworld-source \
+  'pydantic==2.12.5' 'fastapi==0.128.0' 'starlette==0.50.0'
 /absolute/path/appworld-venv/bin/appworld install
 /absolute/path/appworld-venv/bin/appworld download data \
   --version 0.2.0 --root /absolute/path/appworld-root

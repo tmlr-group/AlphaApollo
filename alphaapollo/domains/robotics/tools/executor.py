@@ -285,7 +285,7 @@ def build_robotics_tool_executors(
 
     pending = (set(granted) & executable_ids) - set(supplied)
     perception_ids = pending & {"segment", "detect_objects"}
-    inspection_ids = pending & {"view_env_state", "view_camera_meta", "back_project", "triangulate"}
+    inspection_ids = pending & {"view_env_state", "view_camera_meta", "back_project"}
     primitive_ids = pending & {"set_gripper", "retreat", "move_to", "rotate_wrist"}
     # Check every missing dependency before constructing even an unrelated
     # family. The caller still owns all supplied providers on validation failure.
@@ -342,8 +342,8 @@ def build_robotics_tool_executors(
     ):
         if tool_id in bound:
             action_requirements[tool_id] = PRIMITIVE_ACTION_REQUIREMENTS
-    if "execute_grasp" in bound:
-        action_requirements["execute_grasp"] = GraspTools.action_requirements
+    for tool_id in {"grasp_plan", "execute_grasp"} & bound.keys():
+        action_requirements[tool_id] = GraspTools.action_requirements
     vla_requirements = None
     if "vla_act" in bound:
         vla_requirements = vla_action_requirements(vla_provider, source="vla_act")

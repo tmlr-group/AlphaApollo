@@ -131,6 +131,9 @@ class NativeWorker:
             observation["camera_calibration"] = {
                 name: params for name, (_, params) in self.depth_frames.items()
             }
+            observation["metric_depth_cameras"] = [
+                name for name, (depth, _) in self.depth_frames.items() if depth is not None
+            ]
         self.observation = observation
 
     def _reset(self, args):

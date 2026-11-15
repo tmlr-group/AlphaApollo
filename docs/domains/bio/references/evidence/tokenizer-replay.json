@@ -1,0 +1,675 @@
+{
+  "status": "pass",
+  "requests": 94,
+  "mismatches": 0,
+  "old_mismatches": 64,
+  "new_model_generations": 0,
+  "checkpoint": "../../artifacts/models/Qwen3.8-27B-FP8/017b9c7af6b5689d5dd426a76e0bc077eb5ca20a",
+  "packages": {
+    "transformers": "4.52.3",
+    "tokenizers": "0.21.4",
+    "jinja2": "3.1.6"
+  },
+  "rows": [
+    {
+      "request": "episodes/HALLMARK_ALLOGRAFT_REJECTION/qwen_pi/pi-call-000/request.json",
+      "actual": 22749,
+      "corrected": 22749,
+      "old_count": 22749,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_ALLOGRAFT_REJECTION/qwen_pi_apollo_no_vc/pi-call-000/request.json",
+      "actual": 23747,
+      "corrected": 23747,
+      "old_count": 23747,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_ALLOGRAFT_REJECTION/qwen_pi_apollo_no_vc/pi-call-001/request.json",
+      "actual": 41060,
+      "corrected": 41060,
+      "old_count": 32374,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_ALLOGRAFT_REJECTION/qwen_pi_apollo_no_vc/pi-call-002/request.json",
+      "actual": 90828,
+      "corrected": 90828,
+      "old_count": 75477,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_ALLOGRAFT_REJECTION/qwen_pi_apollo_vc/pi-call-000/request.json",
+      "actual": 23970,
+      "corrected": 23970,
+      "old_count": 23970,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_ALLOGRAFT_REJECTION/qwen_pi_apollo_vc/pi-call-001/request.json",
+      "actual": 39985,
+      "corrected": 39985,
+      "old_count": 32585,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_ALLOGRAFT_REJECTION/qwen_pi_apollo_vc/pi-call-002/request.json",
+      "actual": 54062,
+      "corrected": 54062,
+      "old_count": 46348,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_ALLOGRAFT_REJECTION/qwen_pi_apollo_vc/pi-call-003/request.json",
+      "actual": 114803,
+      "corrected": 114803,
+      "old_count": 97093,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEDGEHOG_SIGNALING/qwen_pi/pi-call-000/request.json",
+      "actual": 21845,
+      "corrected": 21845,
+      "old_count": 21845,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEDGEHOG_SIGNALING/qwen_pi_apollo_no_vc/pi-call-000/request.json",
+      "actual": 22830,
+      "corrected": 22830,
+      "old_count": 22830,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEDGEHOG_SIGNALING/qwen_pi_apollo_no_vc/pi-call-001/request.json",
+      "actual": 48622,
+      "corrected": 48622,
+      "old_count": 31471,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEDGEHOG_SIGNALING/qwen_pi_apollo_no_vc/pi-call-002/request.json",
+      "actual": 94555,
+      "corrected": 94555,
+      "old_count": 74617,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEDGEHOG_SIGNALING/qwen_pi_apollo_vc/pi-call-000/request.json",
+      "actual": 23044,
+      "corrected": 23044,
+      "old_count": 23044,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEDGEHOG_SIGNALING/qwen_pi_apollo_vc/pi-call-001/request.json",
+      "actual": 43541,
+      "corrected": 43541,
+      "old_count": 31800,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEDGEHOG_SIGNALING/qwen_pi_apollo_vc/pi-call-002/request.json",
+      "actual": 57986,
+      "corrected": 57986,
+      "old_count": 45926,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEDGEHOG_SIGNALING/qwen_pi_apollo_vc/pi-call-003/request.json",
+      "actual": 105106,
+      "corrected": 105106,
+      "old_count": 87179,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEME_METABOLISM/qwen_pi/pi-call-000/request.json",
+      "actual": 22853,
+      "corrected": 22853,
+      "old_count": 22853,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEME_METABOLISM/qwen_pi_apollo_no_vc/pi-call-000/request.json",
+      "actual": 23844,
+      "corrected": 23844,
+      "old_count": 23844,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEME_METABOLISM/qwen_pi_apollo_no_vc/pi-call-001/request.json",
+      "actual": 51669,
+      "corrected": 51669,
+      "old_count": 32156,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEME_METABOLISM/qwen_pi_apollo_no_vc/pi-call-002/request.json",
+      "actual": 106478,
+      "corrected": 106478,
+      "old_count": 73981,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEME_METABOLISM/qwen_pi_apollo_vc/pi-call-000/request.json",
+      "actual": 24064,
+      "corrected": 24064,
+      "old_count": 24064,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEME_METABOLISM/qwen_pi_apollo_vc/pi-call-001/request.json",
+      "actual": 59381,
+      "corrected": 59381,
+      "old_count": 31587,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEME_METABOLISM/qwen_pi_apollo_vc/pi-call-002/request.json",
+      "actual": 73070,
+      "corrected": 73070,
+      "old_count": 44987,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HEME_METABOLISM/qwen_pi_apollo_vc/pi-call-003/request.json",
+      "actual": 115908,
+      "corrected": 115908,
+      "old_count": 85209,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HYPOXIA/qwen_pi/pi-call-000/request.json",
+      "actual": 22714,
+      "corrected": 22714,
+      "old_count": 22714,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HYPOXIA/qwen_pi_apollo_no_vc/pi-call-000/request.json",
+      "actual": 23717,
+      "corrected": 23717,
+      "old_count": 23717,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HYPOXIA/qwen_pi_apollo_no_vc/pi-call-001/request.json",
+      "actual": 40893,
+      "corrected": 40893,
+      "old_count": 32475,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HYPOXIA/qwen_pi_apollo_no_vc/pi-call-002/request.json",
+      "actual": 65905,
+      "corrected": 65905,
+      "old_count": 40770,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HYPOXIA/qwen_pi_apollo_no_vc/pi-call-003/request.json",
+      "actual": 141882,
+      "corrected": 141882,
+      "old_count": 85665,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HYPOXIA/qwen_pi_apollo_no_vc/pi-call-004/request.json",
+      "actual": 155056,
+      "corrected": 155056,
+      "old_count": 91676,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HYPOXIA/qwen_pi_apollo_vc/pi-call-000/request.json",
+      "actual": 23934,
+      "corrected": 23934,
+      "old_count": 23934,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HYPOXIA/qwen_pi_apollo_vc/pi-call-001/request.json",
+      "actual": 41734,
+      "corrected": 41734,
+      "old_count": 32679,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HYPOXIA/qwen_pi_apollo_vc/pi-call-002/request.json",
+      "actual": 55907,
+      "corrected": 55907,
+      "old_count": 46625,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_HYPOXIA/qwen_pi_apollo_vc/pi-call-003/request.json",
+      "actual": 108386,
+      "corrected": 108386,
+      "old_count": 97485,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_INFLAMMATORY_RESPONSE/qwen_pi/pi-call-000/request.json",
+      "actual": 22656,
+      "corrected": 22656,
+      "old_count": 22656,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_INFLAMMATORY_RESPONSE/qwen_pi_apollo_no_vc/pi-call-000/request.json",
+      "actual": 23837,
+      "corrected": 23837,
+      "old_count": 23837,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_INFLAMMATORY_RESPONSE/qwen_pi_apollo_no_vc/pi-call-001/request.json",
+      "actual": 44427,
+      "corrected": 44427,
+      "old_count": 32406,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_INFLAMMATORY_RESPONSE/qwen_pi_apollo_no_vc/pi-call-002/request.json",
+      "actual": 90095,
+      "corrected": 90095,
+      "old_count": 74693,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_INFLAMMATORY_RESPONSE/qwen_pi_apollo_vc/pi-call-000/request.json",
+      "actual": 24109,
+      "corrected": 24109,
+      "old_count": 24109,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_INFLAMMATORY_RESPONSE/qwen_pi_apollo_vc/pi-call-001/request.json",
+      "actual": 44382,
+      "corrected": 44382,
+      "old_count": 34507,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_INFLAMMATORY_RESPONSE/qwen_pi_apollo_vc/pi-call-002/request.json",
+      "actual": 52190,
+      "corrected": 52190,
+      "old_count": 40841,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_INFLAMMATORY_RESPONSE/qwen_pi_apollo_vc/pi-call-003/request.json",
+      "actual": 70093,
+      "corrected": 70093,
+      "old_count": 54579,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_INFLAMMATORY_RESPONSE/qwen_pi_apollo_vc/pi-call-004/request.json",
+      "actual": 130093,
+      "corrected": 130093,
+      "old_count": 104618,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_INFLAMMATORY_RESPONSE/qwen_pi_apollo_vc/pi-call-005/request.json",
+      "actual": 144260,
+      "corrected": 144260,
+      "old_count": 110953,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MITOTIC_SPINDLE/qwen_pi/pi-call-000/request.json",
+      "actual": 22702,
+      "corrected": 22702,
+      "old_count": 22702,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MITOTIC_SPINDLE/qwen_pi_apollo_no_vc/pi-call-000/request.json",
+      "actual": 23703,
+      "corrected": 23703,
+      "old_count": 23703,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MITOTIC_SPINDLE/qwen_pi_apollo_no_vc/pi-call-001/request.json",
+      "actual": 44337,
+      "corrected": 44337,
+      "old_count": 32338,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MITOTIC_SPINDLE/qwen_pi_apollo_no_vc/pi-call-002/request.json",
+      "actual": 76982,
+      "corrected": 76982,
+      "old_count": 41727,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MITOTIC_SPINDLE/qwen_pi_apollo_no_vc/pi-call-003/request.json",
+      "actual": 94733,
+      "corrected": 94733,
+      "old_count": 52843,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MITOTIC_SPINDLE/qwen_pi_apollo_no_vc/pi-call-004/request.json",
+      "actual": 143728,
+      "corrected": 143728,
+      "old_count": 101163,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MITOTIC_SPINDLE/qwen_pi_apollo_vc/pi-call-000/request.json",
+      "actual": 23911,
+      "corrected": 23911,
+      "old_count": 23911,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MITOTIC_SPINDLE/qwen_pi_apollo_vc/pi-call-001/request.json",
+      "actual": 39155,
+      "corrected": 39155,
+      "old_count": 32576,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MITOTIC_SPINDLE/qwen_pi_apollo_vc/pi-call-002/request.json",
+      "actual": 53292,
+      "corrected": 53292,
+      "old_count": 46482,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MITOTIC_SPINDLE/qwen_pi_apollo_vc/pi-call-003/request.json",
+      "actual": 104822,
+      "corrected": 104822,
+      "old_count": 87389,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MYC_TARGETS_V1/qwen_pi/pi-call-000/request.json",
+      "actual": 22926,
+      "corrected": 22926,
+      "old_count": 22926,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MYC_TARGETS_V1/qwen_pi_apollo_no_vc/pi-call-000/request.json",
+      "actual": 23912,
+      "corrected": 23912,
+      "old_count": 23912,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MYC_TARGETS_V1/qwen_pi_apollo_no_vc/pi-call-001/request.json",
+      "actual": 39509,
+      "corrected": 39509,
+      "old_count": 32011,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MYC_TARGETS_V1/qwen_pi_apollo_no_vc/pi-call-002/request.json",
+      "actual": 81195,
+      "corrected": 81195,
+      "old_count": 41485,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MYC_TARGETS_V1/qwen_pi_apollo_no_vc/pi-call-003/request.json",
+      "actual": 117297,
+      "corrected": 117297,
+      "old_count": 58608,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MYC_TARGETS_V1/qwen_pi_apollo_no_vc/pi-call-004/request.json",
+      "actual": 134966,
+      "corrected": 134966,
+      "old_count": 75706,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MYC_TARGETS_V1/qwen_pi_apollo_no_vc/pi-call-005/request.json",
+      "actual": 152762,
+      "corrected": 152762,
+      "old_count": 92804,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MYC_TARGETS_V1/qwen_pi_apollo_no_vc/pi-call-006/request.json",
+      "actual": 170403,
+      "corrected": 170403,
+      "old_count": 109902,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MYC_TARGETS_V1/qwen_pi_apollo_no_vc/pi-call-007/request.json",
+      "actual": 187778,
+      "corrected": 187778,
+      "old_count": 126981,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MYC_TARGETS_V1/qwen_pi_apollo_vc/pi-call-000/request.json",
+      "actual": 24122,
+      "corrected": 24122,
+      "old_count": 24122,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MYC_TARGETS_V1/qwen_pi_apollo_vc/pi-call-001/request.json",
+      "actual": 36344,
+      "corrected": 36344,
+      "old_count": 31375,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MYC_TARGETS_V1/qwen_pi_apollo_vc/pi-call-002/request.json",
+      "actual": 49371,
+      "corrected": 49371,
+      "old_count": 44276,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_MYC_TARGETS_V1/qwen_pi_apollo_vc/pi-call-003/request.json",
+      "actual": 95875,
+      "corrected": 95875,
+      "old_count": 83829,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_NOTCH_SIGNALING/qwen_pi/pi-call-000/request.json",
+      "actual": 21791,
+      "corrected": 21791,
+      "old_count": 21791,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_NOTCH_SIGNALING/qwen_pi_apollo_no_vc/pi-call-000/request.json",
+      "actual": 22778,
+      "corrected": 22778,
+      "old_count": 22778,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_NOTCH_SIGNALING/qwen_pi_apollo_no_vc/pi-call-001/request.json",
+      "actual": 40078,
+      "corrected": 40078,
+      "old_count": 25110,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_NOTCH_SIGNALING/qwen_pi_apollo_no_vc/pi-call-002/request.json",
+      "actual": 49389,
+      "corrected": 49389,
+      "old_count": 33915,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_NOTCH_SIGNALING/qwen_pi_apollo_no_vc/pi-call-003/request.json",
+      "actual": 91914,
+      "corrected": 91914,
+      "old_count": 67205,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_NOTCH_SIGNALING/qwen_pi_apollo_vc/pi-call-000/request.json",
+      "actual": 22985,
+      "corrected": 22985,
+      "old_count": 22985,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_NOTCH_SIGNALING/qwen_pi_apollo_vc/pi-call-001/request.json",
+      "actual": 40414,
+      "corrected": 40414,
+      "old_count": 31710,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_NOTCH_SIGNALING/qwen_pi_apollo_vc/pi-call-002/request.json",
+      "actual": 54727,
+      "corrected": 54727,
+      "old_count": 45805,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_NOTCH_SIGNALING/qwen_pi_apollo_vc/pi-call-003/request.json",
+      "actual": 123410,
+      "corrected": 123410,
+      "old_count": 87134,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PANCREAS_BETA_CELLS/qwen_pi/pi-call-000/request.json",
+      "actual": 22218,
+      "corrected": 22218,
+      "old_count": 22218,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PANCREAS_BETA_CELLS/qwen_pi_apollo_no_vc/pi-call-000/request.json",
+      "actual": 23218,
+      "corrected": 23218,
+      "old_count": 23218,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PANCREAS_BETA_CELLS/qwen_pi_apollo_no_vc/pi-call-001/request.json",
+      "actual": 40402,
+      "corrected": 40402,
+      "old_count": 31751,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PANCREAS_BETA_CELLS/qwen_pi_apollo_no_vc/pi-call-002/request.json",
+      "actual": 57902,
+      "corrected": 57902,
+      "old_count": 34056,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PANCREAS_BETA_CELLS/qwen_pi_apollo_no_vc/pi-call-003/request.json",
+      "actual": 109201,
+      "corrected": 109201,
+      "old_count": 76713,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PANCREAS_BETA_CELLS/qwen_pi_apollo_vc/pi-call-000/request.json",
+      "actual": 23432,
+      "corrected": 23432,
+      "old_count": 23432,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PANCREAS_BETA_CELLS/qwen_pi_apollo_vc/pi-call-001/request.json",
+      "actual": 42004,
+      "corrected": 42004,
+      "old_count": 32030,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PANCREAS_BETA_CELLS/qwen_pi_apollo_vc/pi-call-002/request.json",
+      "actual": 55946,
+      "corrected": 55946,
+      "old_count": 45689,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PANCREAS_BETA_CELLS/qwen_pi_apollo_vc/pi-call-003/request.json",
+      "actual": 99999,
+      "corrected": 99999,
+      "old_count": 86332,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PANCREAS_BETA_CELLS/qwen_pi_apollo_vc/pi-call-004/request.json",
+      "actual": 110316,
+      "corrected": 110316,
+      "old_count": 92263,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PEROXISOME/qwen_pi/pi-call-000/request.json",
+      "actual": 22393,
+      "corrected": 22393,
+      "old_count": 22393,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PEROXISOME/qwen_pi_apollo_no_vc/pi-call-000/request.json",
+      "actual": 23383,
+      "corrected": 23383,
+      "old_count": 23383,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PEROXISOME/qwen_pi_apollo_no_vc/pi-call-001/request.json",
+      "actual": 42328,
+      "corrected": 42328,
+      "old_count": 31982,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PEROXISOME/qwen_pi_apollo_no_vc/pi-call-002/request.json",
+      "actual": 94614,
+      "corrected": 94614,
+      "old_count": 74883,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PEROXISOME/qwen_pi_apollo_vc/pi-call-000/request.json",
+      "actual": 23615,
+      "corrected": 23615,
+      "old_count": 23615,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PEROXISOME/qwen_pi_apollo_vc/pi-call-001/request.json",
+      "actual": 39588,
+      "corrected": 39588,
+      "old_count": 31210,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PEROXISOME/qwen_pi_apollo_vc/pi-call-002/request.json",
+      "actual": 53607,
+      "corrected": 53607,
+      "old_count": 44957,
+      "match": true
+    },
+    {
+      "request": "episodes/HALLMARK_PEROXISOME/qwen_pi_apollo_vc/pi-call-003/request.json",
+      "actual": 97490,
+      "corrected": 97490,
+      "old_count": 85724,
+      "match": true
+    }
+  ],
+  "checkpoint_repository": "Qwen/Qwen3.8-27B-FP8",
+  "checkpoint_revision": "017b9c7af6b5689d5dd426a76e0bc077eb5ca20a"
+}

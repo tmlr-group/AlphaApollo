@@ -245,7 +245,7 @@ def peers(monkeypatch):
                     instruction="build the tower",
                     metadata=dict(
                         eval_seed=0,
-                        layout_id=kwargs["seed"],
+                        layout_id=kwargs["seed"] + getattr(state, "layout_offset", 0),
                         evaluation_case=self.case["identity"],
                         layout_selection="native_harness",
                         rollout_index=self.case["case"]["rollout_index"],
@@ -669,53 +669,16 @@ def test_agent_recipe_publishes_dual_arm_tools_and_rejects_single_arm_review(pre
         validate_composition_config(parse_run_config(raw))
 
 
-@pytest.mark.parametrize("depth", [False, True])
-def test_progress_recipe_grants_match_observation_condition(prepared, monkeypatch, depth):
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
-    name = "robodojo_progress_depth" if depth else "robodojo_progress"
-    raw = compose_config_mapping(Path("examples/robotics/configs/runs") / f"{name}.yaml")
-    validate_composition_config(parse_run_config(raw))
-    tools = raw["runtimes"]["robot_agent"]["options"]["tools"]
-    assert set(tools) == {"inspect_image", "move_to", "control_arm", "set_gripper", "vla_act"} | (
-        {"back_project"} if depth else set()
+def test_claude_code_recipe_grants_the_robodojo_default_tool_set(prepared):
+    raw = compose_config_mapping(
+        Path("examples/robotics/configs/runs/robodojo_claude_code_agentic.yaml")
     )
-    if depth:
-        raw["environment"]["options"]["backend"]["options"]["enable_depth"] = False
-        with pytest.raises(ConfigError, match="enable_depth"):
-            validate_composition_config(parse_run_config(raw))
-
-
-def test_sam3_grasp_recipe_adds_visual_search_to_same_grasp_condition(prepared, monkeypatch):
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
-    monkeypatch.setenv("ALPHAAPOLLO_SAM3_ENDPOINT", "http://localhost:8003/mcp")
-    recipes = Path("examples/robotics/configs/runs")
-    base = compose_config_mapping(recipes / "robodojo_grasp.yaml")
-    raw = compose_config_mapping(recipes / "robodojo_grasp_sam3.yaml")
     validate_composition_config(parse_run_config(raw))
-    tools = raw["runtimes"]["robot_agent"]["options"]["tools"]
-    assert set(tools) == set(base["runtimes"]["robot_agent"]["options"]["tools"]) | {
-        "segment",
-        "detect_objects",
-    }
-    assert raw["driver"]["options"]["system_prompt"] == base["driver"]["options"]["system_prompt"]
-    assert raw["environment"] == base["environment"]
-
-
-def test_rgb_triangulation_requires_calibration_and_no_depth_grant(prepared, monkeypatch):
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
-    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_progress.yaml"))
-    raw["runtimes"]["robot_agent"]["options"]["tools"].append("triangulate")
-    backend = raw["environment"]["options"]["backend"]["options"]
-    with pytest.raises(ConfigError, match="calibrated RoboDojo"):
-        validate_composition_config(parse_run_config(raw))
-    backend["enable_calibration"] = True
-    validate_composition_config(parse_run_config(raw))
-    raw["runtimes"]["robot_agent"]["options"]["tools"].append("back_project")
-    with pytest.raises(ConfigError, match="enable_depth"):
-        validate_composition_config(parse_run_config(raw))
+    runtime = raw["runtimes"]["robot_agent"]["options"]
+    assert runtime["agent"] == "claude_code"
+    assert runtime["session"]["effort"] == "xhigh"
+    assert len(runtime["tools"]) == 9 and "finish" not in runtime["tools"]
+    assert raw["driver"]["options"]["max_vla_actions"] == 50
 
 
 def test_next_episode_can_reuse_a_retired_worker_port(prepared, peers):
@@ -931,3 +894,35 @@ def test_legacy_worker_is_rejected_before_native_reset(prepared, peers, monkeypa
     assert any("Apollo harness worker" in json.dumps(row) for row in result_rows(config))
     # Once a stream fails, later episodes must not silently restart it.
     assert len(peers.workers) == 1
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_exact_layout_configuration_reaches_managed_worker_before_any_policy_action(
+    prepared, peers, strict
+):
+    peers.layout_offset = 1
+    prepared.raw["environment"]["options"]["backend"]["options"]["require_exact_layout"] = strict
+    config = parse_run_config(prepared.raw)
+    if strict:
+        with pytest.raises(FatalRoboticsEvaluationError) as caught:
+            run_robotics_evaluation(config)
+        assert "replacement layout" in str(caught.value.__cause__)
+        rows = result_rows(config)
+        assert len(rows) == 1
+        assert rows[0]["result"]["failure_stage"] == "reset"
+        assert rows[0]["result"]["outcome"] is None
+        assert all(w.tick == 0 and w.closed for w in peers.workers)
+        assert all(p.index == 0 and p.closed for p in peers.policies)
+    else:
+        report = run_robotics_evaluation(config)
+        assert report["coverage"]["valid_success"] == 2
+    assert all(w.closed for w in peers.workers)
+    assert all(p.closed for p in peers.policies)
+
+
+@pytest.mark.parametrize("value", [None, 1, "true"])
+def test_exact_layout_configuration_rejects_non_boolean_before_launch(prepared, peers, value):
+    prepared.raw["environment"]["options"]["backend"]["options"]["require_exact_layout"] = value
+    with pytest.raises(ValueError, match="require_exact_layout must be a boolean"):
+        run_robotics_evaluation(parse_run_config(prepared.raw))
+    assert not peers.launched

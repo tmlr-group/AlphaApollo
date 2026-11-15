@@ -1,8 +1,5 @@
 """Schemas for tools owned by RobotEnvironment's public observation history."""
 
-from collections.abc import Collection
-from dataclasses import replace
-
 from alphaapollo.domains.robotics.tools._shared import object_schema
 from alphaapollo.tool_execution.tools.base import ToolSpec
 
@@ -14,13 +11,11 @@ INSPECT_IMAGE_SPEC = ToolSpec(
         "[left, top, right, bottom] in normalized 0..1 coordinates of that observation, "
         "not pixels or coordinates from another frame. Omit bbox for the whole view. "
         "Crops are resized to a 512-pixel long edge; this adds no real detail. Costs a turn, "
-        "zero simulator steps. Supply compare_to to see an earlier observation with the "
-        "same crop first."
+        "zero simulator steps. Use review_history to discover retained observation IDs."
     ),
     parameters=object_schema(
         {
             "observation_id": {"type": "integer", "minimum": 0},
-            "compare_to": {"type": "integer", "minimum": 0},
             "camera": {"type": "string"},
             "bbox": {
                 "type": "array",
@@ -59,32 +54,3 @@ REVIEW_HISTORY_SPEC = ToolSpec(
 )
 
 OBSERVATION_TOOL_SPECS = (INSPECT_IMAGE_SPEC, REVIEW_HISTORY_SPEC)
-
-
-def inspect_image_spec(spec: ToolSpec, grants: Collection[str]) -> ToolSpec:
-    """Offer live perception operations only when their underlying tools are granted."""
-    from alphaapollo.domains.robotics.tools.inspection import BACK_PROJECT_SPEC
-
-    operations = sorted(set(grants) & {"segment", "detect_objects", "back_project"})
-    if not operations:
-        return spec
-    props = dict(spec.parameters["properties"])
-    props["operation"] = {"type": "string", "enum": operations}
-    if "back_project" in operations:
-        props["pixel"] = BACK_PROJECT_SPEC.parameters["properties"]["pixel"]
-    if set(operations) & {"segment", "detect_objects"}:
-        props["query"] = {"type": "string", "minLength": 1}
-    return replace(
-        spec,
-        parameters=object_schema(props, required=("observation_id", "camera")),
-        description=spec.description
-        + " On the latest full view choose an operation: "
-        + ", ".join(operations)
-        + ". Supply pixel for depth measurement or query for visual search. "
-        + (
-            "Visual search returns a target_ref for a mask with valid metric depth. "
-            if "detect_objects" in operations
-            else "Segmentation returns a target_ref when a mask has valid metric depth. "
-        )
-        + "Each costs one turn.",
-    )

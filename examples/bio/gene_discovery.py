@@ -1121,7 +1121,7 @@ def _run_prepared_demo(
     run_id = f"gene-state-{uuid.uuid4().hex[:10]}"
     budget_count = math.ceil(grading.metrics.budget_fraction * len(prepared.candidates))
     mode = MemoryMode(memory_mode)
-    memory_session = BioMemorySession(
+    with BioMemorySession(
         BioMemoryConfig(
             task_id=_memory_task_id(
                 "gene",
@@ -1140,85 +1140,74 @@ def _run_prepared_demo(
             else memory_backend,
             persistent_config=memory_backend_config,
         )
-    )
-    proposer = ExternalAgentRankingProposer(
-        runtime,
-        candidates=prepared.candidates,
-        tool_ids=tool_ids,
-        task_prefix=f"perturbhd-{prepared.dataset_id}-state",
-        prompts=prompts,
-        task_context={
-            "dataset": prepared.dataset_id,
-            "phenotype": PHENOTYPE,
-            "objective": "rank genes likely to be PerturbHD hits",
-            "metric": "Recall@Budget=5%, with Recall@FDR=20% as guardrail",
-            "discovery_budget_count": budget_count,
-            "only_tool": "state_predict",
-            "tool_policy": prompts.fixed_tool_instruction,
-            "tool_call_example": {
-                "candidate_ids": list(prepared.candidates),
+    ) as memory_session:
+        proposer = ExternalAgentRankingProposer(
+            runtime,
+            candidates=prepared.candidates,
+            tool_ids=tool_ids,
+            task_prefix=f"perturbhd-{prepared.dataset_id}-state",
+            prompts=prompts,
+            task_context={
+                "dataset": prepared.dataset_id,
+                "phenotype": PHENOTYPE,
+                "objective": "rank genes likely to be PerturbHD hits",
+                "metric": "Recall@Budget=5%, with Recall@FDR=20% as guardrail",
+                "discovery_budget_count": budget_count,
+                "only_tool": "state_predict",
+                "tool_policy": prompts.fixed_tool_instruction,
+                "tool_call_example": {
+                    "candidate_ids": list(prepared.candidates),
+                },
+                "effect_direction": "larger predicted pathway change is stronger evidence",
+                "benchmark_scope": (
+                    "compatibility-filtered real validation slice; not leaderboard-comparable"
+                ),
             },
-            "effect_direction": "larger predicted pathway change is stronger evidence",
-            "benchmark_scope": (
-                "compatibility-filtered real validation slice; not leaderboard-comparable"
+            trace_sink=traces.append,
+            proposal_top_k=min(10, len(prepared.candidates)),
+            reasoning_context_provider=(
+                memory_session.recall if mode is not MemoryMode.OFF else None
             ),
-        },
-        trace_sink=traces.append,
-        proposal_top_k=min(10, len(prepared.candidates)),
-        reasoning_context_provider=(memory_session.recall if mode is not MemoryMode.OFF else None),
-        scratchpad_sink=(
-            lambda content, source_event_id: memory_session.sync_scratchpad(
-                content,
-                source_event_id=source_event_id,
+            scratchpad_sink=(
+                lambda content, source_event_id: memory_session.sync_scratchpad(
+                    content,
+                    source_event_id=source_event_id,
+                )
             )
+            if mode is not MemoryMode.OFF and memory_session.config.resolved_profile.scratchpad
+            else None,
+            aggregate_history_window=(
+                memory_session.config.history_window if mode is not MemoryMode.OFF else None
+            ),
         )
-        if mode is not MemoryMode.OFF and memory_session.config.resolved_profile.scratchpad
-        else None,
-        aggregate_history_window=(
-            memory_session.config.history_window if mode is not MemoryMode.OFF else None
-        ),
-    )
-    client = SandboxedRankingClient(
-        runner=evaluator,
-        candidates=prepared.candidates,
-        phenotype=PHENOTYPE,
-        artifacts=artifacts,
-        validation_budget=grading.validation_budget(),
-    )
-    evolution = StateEvolutionRunner(
-        candidates=prepared.candidates,
-        proposer=proposer,
-        scientific_client=client,
-        event_log=run_dir / "trajectory.jsonl",
-        artifact_store=artifacts,
-        run_id=run_id,
-        result_observer=(memory_session.observe if mode is not MemoryMode.OFF else None),
-    )
-    vc_seed = rank_vc_effects(prepared.candidates, prepared.effects)
-    seed = RankingStrategy(
-        strategy_id="vc-ridge-seed",
-        ranking=vc_seed.ranking,
-        revision=0,
-        rationale=(
-            "VC-only Ridge baseline: calibrated predicted mean difference descending, "
-            "candidate id ascending for ties."
-        ),
-        state_evidence_refs=(seed_evidence.id,),
-    )
-    results = [evolution.seed(seed)]
-    _write_demo_view(
-        run_dir,
-        prepared,
-        evolution,
-        results,
-        traces,
-        model,
-        thinking,
-        tool_ids=tool_ids,
-        config_digest=config_digest,
-    )
-    for _ in range(rounds):
-        results.append(evolution.evolve())
+        client = SandboxedRankingClient(
+            runner=evaluator,
+            candidates=prepared.candidates,
+            phenotype=PHENOTYPE,
+            artifacts=artifacts,
+            validation_budget=grading.validation_budget(),
+        )
+        evolution = StateEvolutionRunner(
+            candidates=prepared.candidates,
+            proposer=proposer,
+            scientific_client=client,
+            event_log=run_dir / "trajectory.jsonl",
+            artifact_store=artifacts,
+            run_id=run_id,
+            result_observer=(memory_session.observe if mode is not MemoryMode.OFF else None),
+        )
+        vc_seed = rank_vc_effects(prepared.candidates, prepared.effects)
+        seed = RankingStrategy(
+            strategy_id="vc-ridge-seed",
+            ranking=vc_seed.ranking,
+            revision=0,
+            rationale=(
+                "VC-only Ridge baseline: calibrated predicted mean difference descending, "
+                "candidate id ascending for ties."
+            ),
+            state_evidence_refs=(seed_evidence.id,),
+        )
+        results = [evolution.seed(seed)]
         _write_demo_view(
             run_dir,
             prepared,
@@ -1230,23 +1219,36 @@ def _run_prepared_demo(
             tool_ids=tool_ids,
             config_digest=config_digest,
         )
-    if not any(result.candidate is not None for result in results[1:]):
-        raise RuntimeError(
-            "all ranking proposals failed before scientific evaluation; "
-            "inspect the external-Agent and MCP configuration"
+        for _ in range(rounds):
+            results.append(evolution.evolve())
+            _write_demo_view(
+                run_dir,
+                prepared,
+                evolution,
+                results,
+                traces,
+                model,
+                thinking,
+                tool_ids=tool_ids,
+                config_digest=config_digest,
+            )
+        if not any(result.candidate is not None for result in results[1:]):
+            raise RuntimeError(
+                "all ranking proposals failed before scientific evaluation; "
+                "inspect the external-Agent and MCP configuration"
+            )
+        evolution.lock()
+        return _write_demo_view(
+            run_dir,
+            prepared,
+            evolution,
+            results,
+            traces,
+            model,
+            thinking,
+            tool_ids=tool_ids,
+            config_digest=config_digest,
         )
-    evolution.lock()
-    return _write_demo_view(
-        run_dir,
-        prepared,
-        evolution,
-        results,
-        traces,
-        model,
-        thinking,
-        tool_ids=tool_ids,
-        config_digest=config_digest,
-    )
 
 
 def _memory_task_id(

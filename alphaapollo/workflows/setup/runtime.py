@@ -381,19 +381,10 @@ def _validate_external_runtime_resource(
             "tool_result_feedback",
             "max_observation_stream_bytes",
             "environment_mode",
-            "robot_planner_experiment",
         },
         required={"agent", "model"},
         where=f"{where}.options",
     )
-    if "robot_planner_experiment" in options and (
-        options["robot_planner_experiment"] not in ("background", "policy")
-        or options.get("agent") != "pi"
-        or options.get("environment_mode", "tool_loop") != "tool_loop"
-    ):
-        raise ConfigError(
-            "robot_planner_experiment requires a Pi tool loop with background or policy mode"
-        )
     agent = _non_empty_string(options["agent"], f"{where}.options.agent")
     if agent not in _external_agents():
         raise ConfigError(
@@ -671,6 +662,13 @@ def _external_session_options(
                     "owns external-agent tools"
                 )
             session["tools"] = ()
+            if tool_ids:
+                # --safe-mode would drop the bridge; dontAsk denies anything
+                # outside the exact Environment grant approved below.
+                if session.get("safe_mode") is True:
+                    raise ConfigError(f"{where} safe_mode disables the Environment's MCP bridge")
+                session.setdefault("safe_mode", False)
+                session.setdefault("permission_mode", "dontAsk")
         elif agent in {"pi", "codex_via_pi"}:
             # The Environment owns the complete tool surface, including image
             # delivery. Native tools or extra servers would expose host access
@@ -707,16 +705,6 @@ def _external_session_options(
             raise ConfigError(
                 f"{where} agent {agent!r} has no verified exclusive Environment tool mode"
             )
-    experiment = options.get("robot_planner_experiment")
-    if experiment:
-        from alphaapollo.reasoning.agents.external.bridge.robot_planner import validate_robot_grant
-
-        if not environment_backed:
-            raise ConfigError("robot_planner_experiment requires an episode-owned tool grant")
-        try:
-            validate_robot_grant(tool_ids)
-        except ValueError as exc:
-            raise ConfigError(str(exc)) from exc
     if not tool_ids:
         return session
     declared = dict(session.get("mcp_servers") or {})
@@ -743,8 +731,6 @@ def _external_session_options(
             environment_socket=ENVIRONMENT_SOCKET_NAME,
             tool_result_feedback=tool_result_feedback,
         )
-        if experiment:
-            declared[BRIDGE_SERVER_NAME]["args"].extend(("--robot-planner-experiment", experiment))
     else:
         from alphaapollo.domains.math.tools import math_bridge_limits
         from alphaapollo.tool_execution.tools.web import web_environment
@@ -767,7 +753,8 @@ def _external_session_options(
             raise ConfigError(f"{where} web tools: {exc}") from exc
         declared[BRIDGE_SERVER_NAME] = bridge
     if options["agent"] == "codex" or (
-        options["agent"] == "claude_code" and mode == "final_response_with_tools"
+        options["agent"] == "claude_code"
+        and (mode == "final_response_with_tools" or (environment_backed and mode == "tool_loop"))
     ):
         configured_approvals = session.get("mcp_auto_approve_tools")
         if configured_approvals is not None and not isinstance(configured_approvals, Mapping):
@@ -1131,7 +1118,6 @@ def _build_external_runtime(
         reuse_session=options["reuse_session"],
         environment_mode=options["environment_mode"],
         tool_bridge_factory=tool_factory,
-        robot_planner_experiment=options.get("robot_planner_experiment"),
     )
 
 

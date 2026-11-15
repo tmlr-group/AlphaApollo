@@ -537,6 +537,16 @@ class ControllerBackendProxy:
         transition = self._interaction.execute_policy(action)
         return self._interaction._proxy_transition(transition)
 
+    def grasp_geometry(self):
+        """Read optional robot facts without permitting unrecorded physical steps."""
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        self.status()
+        read = getattr(self._interaction._backend, "grasp_geometry", None)
+        result = read() if callable(read) else None
+        self.status()
+        return result
+
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
         """Forward optional controller geometry without spending policy steps."""
         self._require_initialized()

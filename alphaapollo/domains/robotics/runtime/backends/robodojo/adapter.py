@@ -20,7 +20,12 @@ from alphaapollo.domains.robotics.runtime.backends.robodojo.rpc import _PROTOCOL
 
 
 class RoboDojoBackend(Control, Observation):
-    def __init__(self, *, client, artifact_store, expected_harness_revision=None):
+    def __init__(
+        self, *, client, artifact_store, expected_harness_revision=None, require_exact_layout=False
+    ):
+        if type(require_exact_layout) is not bool:
+            raise TypeError("require_exact_layout must be a boolean")
+        self._require_exact_layout = require_exact_layout
         self._expected_harness_revision = expected_harness_revision
         self._client = client
         self._store = artifact_store
@@ -60,6 +65,7 @@ class RoboDojoBackend(Control, Observation):
             client=self._client,
             artifact_store=self._store,
             expected_harness_revision=self._expected_harness_revision,
+            require_exact_layout=self._require_exact_layout,
         )
 
     def reset(self, task: RobotTask, context: EpisodeResetContext) -> RobotResetResult:
@@ -125,6 +131,11 @@ class RoboDojoBackend(Control, Observation):
                 )
             if reset_meta.get("eval_seed") != context.simulator_seed or not layout_matches:
                 raise ValueError("RoboDojo eval_seed/layout_id differs from the prepared task")
+            if self._require_exact_layout and (
+                type(reset_meta.get("layout_id")) is not int
+                or reset_meta["layout_id"] != context.initial_state_index
+            ):
+                raise ValueError("RoboDojo selected a replacement layout; exact layout required")
             raw = self._active_request("teacher_observation")
             if not isinstance(raw["instruction"], str) or not raw["instruction"].strip():
                 raise ValueError("RoboDojo requires a native task instruction")

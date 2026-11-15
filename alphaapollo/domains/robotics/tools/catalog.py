@@ -5,7 +5,6 @@ from alphaapollo.domains.robotics.tools.control_body import CONTROL_BODY_SPEC
 from alphaapollo.domains.robotics.tools.grasp import GRASP_SPECS
 from alphaapollo.domains.robotics.tools.inspection import (
     BACK_PROJECT_SPEC,
-    TRIANGULATE_SPEC,
     VIEW_CAMERA_META_SPEC,
     VIEW_ENV_STATE_SPEC,
 )
@@ -56,7 +55,6 @@ ROBOTICS_EXECUTABLE_SPECS = (
     SEGMENT_SPEC,
     DETECT_OBJECTS_SPEC,
     VIEW_ENV_STATE_SPEC,
-    TRIANGULATE_SPEC,
     VIEW_CAMERA_META_SPEC,
     BACK_PROJECT_SPEC,
     SET_GRIPPER_SPEC,

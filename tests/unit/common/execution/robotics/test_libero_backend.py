@@ -443,7 +443,7 @@ def test_metric_depth_back_projection_uses_current_camera_geometry(monkeypatch, 
         assert not reset.observation.backend_metadata.get("depth_warnings")
         point = backend.back_project(camera="fixed_camera", pixel_x=0, pixel_y=0)
         assert point.depth_m == 2.0
-        assert point.world_xyz == (0.0, 2.0, 2.0)
+        assert point.world_xyz == (1.0, 3.0, 2.0)
         assert point.steps_used == 0
         assert (point.image_width, point.image_height) == (2, 2)
         environment.include_depth = False
@@ -826,7 +826,10 @@ def test_rgb_only_harness_depth_follows_live_state_and_image_convention(
             return np.zeros((2, 2, 3), dtype=np.uint8), depth
 
     environment = RGBOnlyEnv(succeeds_after=None)
-    environment.sim = SimpleNamespace(render=environment.render)
+    environment.sim = SimpleNamespace(
+        render=environment.render,
+        _render_context_offscreen=SimpleNamespace(con=SimpleNamespace(offSamples=0)),
+    )
     backend = _backend(
         environment,
         tmp_path / "artifacts",
