@@ -44,6 +44,11 @@ from alphaapollo.domains.robotics.environment._recording import (
     capture_tool_request,
     capture_tool_response,
 )
+from alphaapollo.domains.robotics.environment.feedback_budget import (
+    READ_FEEDBACK_SPEC,
+    FeedbackBudget,
+    PublicFeedbackArtifacts,
+)
 from alphaapollo.domains.robotics.environment.projection import (
     continuation_from_response,
     direct_pose_proprioception,
@@ -191,6 +196,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         catalog: ToolCatalog | None = None,
         image_frame: str = "upright",
         episode_execution_id: str | None = None,
+        feedback_budget: FeedbackBudget | None = None,
+        feedback_artifact_store: Any = None,
     ) -> None:
         if not is_robot_episode(episode):
             raise TypeError("episode must implement RobotEpisode")
@@ -246,6 +253,32 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             )
         )
         supplied_specs = supplied.list_specs(include_internal=True)
+        if feedback_budget is not None:
+            if not isinstance(feedback_budget, FeedbackBudget):
+                raise TypeError("feedback_budget must be a FeedbackBudget")
+            ids = {spec.tool_id for spec in supplied_specs}
+            if not {"inspect_image", "review_history"} <= ids:
+                raise ValueError("feedback_budget requires inspect_image and review_history grants")
+            if READ_FEEDBACK_SPEC.tool_id in ids:
+                raise ValueError("read_feedback is owned by the feedback budget")
+            if image_frame != "upright":
+                raise ValueError("feedback_budget requires upright images")
+            from alphaapollo.domains.robotics.tools._shared import thaw_json
+
+            guarded_specs = []
+            for spec in supplied_specs:
+                if spec.tool_id == "inspect_image":
+                    parameters = thaw_json(spec.parameters)
+                    parameters["properties"]["artifact_id"] = {
+                        "type": "string",
+                        "description": "Expected image ID from this episode image_references.",
+                    }
+                    spec = replace(spec, parameters=parameters)
+                guarded_specs.append(spec)
+            supplied = ToolCatalog((*guarded_specs, READ_FEEDBACK_SPEC))
+            supplied_specs = supplied.list_specs(include_internal=True)
+        elif feedback_artifact_store is not None:
+            raise ValueError("feedback_artifact_store requires feedback_budget")
         if image_frame not in {"upright", "libero_policy"}:
             raise ValueError("image_frame must be 'upright' or 'libero_policy'")
         if image_frame == "libero_policy" and benchmark not in {"libero", "liberopro"}:
@@ -327,6 +360,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._feedback_mode = feedback_mode
         self._finish_tool_id = finish_tool_id
         self._load_artifact = load_artifact
+        self._feedback_budget = feedback_budget
+        self._feedback_artifacts = (
+            PublicFeedbackArtifacts(feedback_budget, feedback_artifact_store)
+            if feedback_budget is not None
+            else None
+        )
         observation_ids = {spec.tool_id for spec in OBSERVATION_TOOL_SPECS}
         self._observation_tool_ids = observation_ids.intersection(
             spec.tool_id for spec in supplied_specs
@@ -452,6 +491,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 environment_success=None,
                 next_action_required=True,
                 feedback_mode=self._feedback_mode,
+                externalize_public_result=(
+                    self._feedback_artifacts.externalize
+                    if self._feedback_artifacts is not None
+                    else None
+                ),
             )
             self._add_observation_context(initial_observation, public_observation)
             observation_text = format_observation(initial_observation)
@@ -509,6 +553,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             environment_success=None,
             next_action_required=True,
             feedback_mode=self._feedback_mode,
+            externalize_public_result=(
+                self._feedback_artifacts.externalize
+                if self._feedback_artifacts is not None
+                else None
+            ),
         )
         self._add_observation_context(payload, observation)
         if self._action_feedback is not None:
@@ -735,6 +784,28 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 evidence["disposition"] = "finish_claim"
                 self._publish_execution_turn(evidence)
                 self._recorder.record_finish_claim(session, request)
+            elif request.tool_id == "read_feedback" and self._feedback_artifacts is not None:
+                from alphaapollo.domains.robotics.tools._shared import runtime_failure
+
+                evidence["disposition"] = "local_handler"
+                self._publish_execution_turn(evidence)
+                try:
+                    outcome = self._feedback_artifacts.read(request)
+                except Exception as exc:
+                    outcome = runtime_failure(request, exc)
+                self._recorder.record_tool_result(
+                    session,
+                    ToolBridgeResult(
+                        request=request,
+                        response=outcome,
+                        record=ToolCallRecord(
+                            tool_id=request.tool_id,
+                            args=request.arguments,
+                            stdout=outcome.stdout,
+                            exit_code=outcome.exit_code,
+                        ),
+                    ),
+                )
             elif request.tool_id in self._observation_tool_ids:
                 evidence["disposition"] = "local_handler"
                 evidence["local_handler"] = {
@@ -788,7 +859,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             if status.done or budget_overrun or steps_exhausted or proposal_only:
                 image_blocks = ()
             elif image_blocks is None:
-                image_blocks = self._load_images(observation, overlay=perception_overlay(outcome))
+                image_blocks = self._load_images(
+                    observation, overlay=perception_overlay(outcome), request=request
+                )
         except Exception as exc:  # noqa: BLE001 - observation faults end only this Episode
             return self._fail_episode(exc, request=request, outcome=outcome)
 
@@ -800,6 +873,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             environment_success=status.success,
             next_action_required=not status.done,
             feedback_mode=self._feedback_mode,
+            externalize_public_result=(
+                self._feedback_artifacts.externalize
+                if self._feedback_artifacts is not None
+                else None
+            ),
         )
         if projected is None:
             payload["planner_text"] = capture_model_action(action)
@@ -861,6 +939,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._closed = True
         if self._observation_tools is not None:
             self._observation_tools.close()
+        if self._feedback_artifacts is not None:
+            self._feedback_artifacts.close()
         session = self._session
         cleanup_errors = session.cleanup_errors if session is not None else []
         try:
@@ -1022,6 +1102,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self,
         observation: PublicRobotObservation,
         overlay: Mapping[str, Any] | None = None,
+        request: ToolRequest | None = None,
     ) -> tuple[Mapping[str, Any], ...]:
         if self._load_artifact is None:
             if observation.rgb_views:
@@ -1030,6 +1111,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     "loader is configured"
                 )
             return ()
+        if self._feedback_budget is not None:
+            observation = self._feedback_budget.views(observation, request)
+            # An overlay is included only when its source view was selected.
+            if overlay is not None and not any(
+                v.name == overlay.get("camera") for v in observation.rgb_views
+            ):
+                overlay = None
         return load_observation_image_blocks(
             observation, self._load_artifact, overlay=overlay, image_frame=self._image_frame
         )
@@ -1082,6 +1170,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 self._steps_used,
                 request,
             )
+            if self._feedback_budget is not None:
+                selected = self._feedback_budget.views(observation, request)
+                payload["observation"]["visible_views"] = [v.name for v in selected.rgb_views]
+                payload["observation"]["image_references"] = self._feedback_budget.references(
+                    observation, payload["observation_id"]
+                )
 
     def _add_budget_context(self, payload: dict[str, Any]) -> None:
         """Publish the same counters that enforce this Environment's budgets."""
