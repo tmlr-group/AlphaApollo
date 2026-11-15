@@ -84,6 +84,7 @@ class _AgentMethodSpec:
     image_frame: str | None
     paired_action_views: bool = False
     region_identification: Mapping[str, Any] | None = None
+    task_requirements: Mapping[str, tuple[str, ...]] | None = None
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -261,6 +262,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "gpt6_review",
             "vla_review",
             "require_original_vla_instruction",
+            "task_requirements",
         },
         required={"runtime", "system_prompt"},
         where="driver.options",
@@ -321,6 +323,19 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             RegionIdentifier.from_options(region_identification)
         except ValueError as exc:
             raise ConfigError(str(exc)) from exc
+    task_requirements = driver_options.get("task_requirements")
+    if task_requirements is not None:
+        if not isinstance(task_requirements, Mapping) or not all(
+            isinstance(name, str)
+            and name
+            and isinstance(lines, list)
+            and all(isinstance(line, str) and line.strip() for line in lines)
+            for name, lines in task_requirements.items()
+        ):
+            raise ConfigError(
+                "driver.options.task_requirements must map task names to lists of non-empty strings"
+            )
+        task_requirements = {name: tuple(lines) for name, lines in task_requirements.items()}
     configured_default = (
         runtime.type == "external"
         and runtime_resources._uses_pi_configured_default(runtime_options)
@@ -340,6 +355,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         image_frame=driver_options.get("image_frame"),
         paired_action_views=paired_views,
         region_identification=region_identification,
+        task_requirements=task_requirements,
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -827,6 +843,10 @@ def _agent_method_identity(
     }
     if spec.require_original_vla_instruction:
         method_identity["require_original_vla_instruction"] = True
+    if spec.task_requirements:
+        method_identity["task_requirements"] = {
+            name: list(lines) for name, lines in spec.task_requirements.items()
+        }
     if spec.vla_review:
         method_identity["control_protocol"] = {
             "name": "gpt6_vla_review_v1",
@@ -927,6 +947,7 @@ def _build_robotics_workflow_method(
         require_original_vla_instruction=(
             single_agent.require_original_vla_instruction if single_agent else False
         ),
+        task_requirements=single_agent.task_requirements if single_agent else None,
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
         max_vla_actions=spec.max_vla_actions,

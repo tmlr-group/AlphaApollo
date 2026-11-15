@@ -153,7 +153,15 @@ class AgentEpisodeSession:
         vla_review: bool = False,
         require_original_vla_instruction: bool = False,
         arm_names: tuple[str, ...] = (),
+        task_requirements: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
+        # Declared per-task requirement lines (by native task name), appended to the
+        # system prompt as their own section. An opt-in observation condition: the
+        # lines are public-language clarifications, recorded in method identity.
+        self._task_requirements = {
+            str(name): tuple(str(line) for line in lines)
+            for name, lines in (task_requirements or {}).items()
+        }
         self._paired_action_views = paired_action_views
         self._identify_regions = identify_regions
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
@@ -425,9 +433,17 @@ class AgentEpisode:
             if recalled:
                 task_metadata["agent_memory_context"] = recalled
 
+        system = self._session._system_prompt
+        requirements = self._session._task_requirements.get(str(metadata.get("task_name", "")))
+        if requirements:
+            system += (
+                "\n\n## Additional task requirements\n\n"
+                "These clarify the task instruction.\n\n"
+                + "\n".join(f"- {line}" for line in requirements)
+            )
         self.task = AgentTask(
             task_id=task.task_id,
-            system=self._session._system_prompt,
+            system=system,
             prompt=task.instruction,
             tools=self._session._tool_ids,
             # Carries session_id and actor, plus recalled memory when a
