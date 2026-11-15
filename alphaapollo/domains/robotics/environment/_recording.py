@@ -159,6 +159,13 @@ class RobotEventRecorder:
                 "ok": result.response.exit_code == 0,
                 "attempted": True,
                 "exit_code": result.response.exit_code,
+                **(
+                    {"sandbox": result.record.sandbox}
+                    if result.record is not None
+                    and result.record.sandbox
+                    and result.record.sandbox.get("kind") == "rootless_podman_readonly"
+                    else {}
+                ),
             },
             capture=EnvironmentCapture(
                 kind=EnvironmentCaptureKind.TOOL_RESPONSE,
