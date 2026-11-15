@@ -195,20 +195,7 @@ class LocateService:
         )
         if observation_digest(self.episode.observe()) != observation_digest(observation):
             raise ValueError("observation changed during segmentation")
-        expected = {
-            "source_artifact_id": view.artifact_ref.id,
-            "camera": camera,
-            "pixel_frame": "planner_visible",
-            "input_transform": planner_image_transform(view.orientation).value,
-        }
-        if any(result.metadata.get(name) != value for name, value in expected.items()):
-            raise ValueError("mask provider did not bind the requested image/camera/pixel frame")
-        dimensions = self.episode.camera_metadata()[camera]
-        if result.metadata.get("frame") != {
-            "width": dimensions["width"],
-            "height": dimensions["height"],
-        }:
-            raise ValueError("mask dimensions do not match the calibrated public image")
+        self._validate_segment_result(observation, result, camera)
         grounded = []
         for item in result.items:
             pixels = item.get("grounding_pixels")
@@ -238,6 +225,25 @@ class LocateService:
             }
             grounded.append(measurement)
         return grounded
+
+    def _validate_segment_result(self, observation, result, camera):
+        view = next((v for v in observation.rgb_views if v.name == camera), None)
+        if view is None:
+            raise ValueError("camera must be a current public view")
+        expected = {
+            "source_artifact_id": view.artifact_ref.id,
+            "camera": camera,
+            "pixel_frame": "planner_visible",
+            "input_transform": planner_image_transform(view.orientation).value,
+        }
+        if any(result.metadata.get(name) != value for name, value in expected.items()):
+            raise ValueError("mask provider did not bind the requested image/camera/pixel frame")
+        dimensions = self.episode.camera_metadata()[camera]
+        if result.metadata.get("frame") != {
+            "width": dimensions["width"],
+            "height": dimensions["height"],
+        }:
+            raise ValueError("mask dimensions do not match the calibrated public image")
 
     def two_view(
         self,

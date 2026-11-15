@@ -166,6 +166,17 @@ search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
 # The packaged SAM3 perception server and Robotics MCP provider adapter.
 # Model and MCP dependencies load only when the service/provider is started.
 # SAM3 requires a transformers release that ships Sam3Model/Sam3Processor.
+# Optional text-to-mask service, qualified separately from the SAM3 stack.
+robotics-grounded-sam2 = [
+    "mcp>=1.27,<2",
+    "anyio>=4.7,<5",
+    "torch>=2.6,<3",
+    "transformers==4.57.3",
+    "tokenizers==0.22.1",
+    "imageio>=2.31",
+    "pillow>=10",
+    "numpy>=1.24",
+]
 robotics-services = [
     "alphacore-cli>=0.2.0,<0.3",
     "mcp>=1.27,<2",

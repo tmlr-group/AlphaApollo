@@ -127,11 +127,19 @@ class ActTools:
         ref_resolver=None,
         cancelled: Callable[[], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        episode_deadline_monotonic: float | None = None,
     ):
         self.episode = episode
         self.ref_resolver = ref_resolver
         self.cancelled = cancelled or (lambda: False)
         self.clock = clock
+        if episode_deadline_monotonic is not None and (
+            isinstance(episode_deadline_monotonic, bool)
+            or not isinstance(episode_deadline_monotonic, (int, float))
+            or not math.isfinite(episode_deadline_monotonic)
+        ):
+            raise ValueError("episode deadline must be finite when declared")
+        self.episode_deadline_monotonic = episode_deadline_monotonic
         self.motion = _GuardedMotion(episode)
         self._deadline = None
 
@@ -280,6 +288,12 @@ class ActTools:
             motion._episode_steps_before = before
             timeout = context.effective_timeout_s()
             self._deadline = None if timeout is None else self.clock() + timeout
+            if self.episode_deadline_monotonic is not None:
+                self._deadline = (
+                    self.episode_deadline_monotonic
+                    if self._deadline is None
+                    else min(self._deadline, self.episode_deadline_monotonic)
+                )
             motion.guard = self._guard
             self._guard()
             resolved, tool_point, grip = self._admit(request)

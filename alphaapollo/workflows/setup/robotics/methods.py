@@ -19,7 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,7 @@ from alphaapollo.domains.robotics.planning.methods.agentic import (
     PERCEPTION_TOOL_IDS,
     validate_evaluation_tool_ids,
 )
+from alphaapollo.domains.robotics.tools.locate_tool import LocatePolicy
 from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
 from alphaapollo.domains.robotics.tools.vla import MAX_ACTIONS_LIMIT
 from alphaapollo.records.values import _thaw_json
@@ -68,6 +69,7 @@ class _AgentCapabilities:
     tool_ids: tuple[str, ...]
     perception: providers._PerceptionSpec | None
     arm_names: tuple[str, ...]
+    locate_policy: LocatePolicy | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,7 +158,7 @@ def _resolve_agent_capabilities(
     if {"grasp_plan", "execute_grasp"}.intersection(granted):
         if benchmark != "robodojo" or "back_project" not in granted:
             raise ConfigError("X5 grasp tools require RoboDojo and back_project")
-    if "back_project" in granted:
+    if "back_project" in granted or "locate" in granted:
         backend = config.environment.options.get("backend", {})
         if not backend.get("options", {}).get("enable_depth", False):
             raise ConfigError(
@@ -167,13 +169,27 @@ def _resolve_agent_capabilities(
             raise ConfigError("granting vla_act requires deployment or policy")
         if "max_vla_actions" in config.driver.options:
             raise ConfigError("driver.options.max_vla_actions requires deployment or policy")
+    policy_data = config.driver.options.get("locate_policy")
+    if ("locate" in granted) != (policy_data is not None):
+        raise ConfigError(
+            "locate grant requires explicit driver.options.locate_policy and vice versa"
+        )
+    locate_policy = None
+    if policy_data is not None:
+        if not isinstance(policy_data, Mapping):
+            raise ConfigError("driver.options.locate_policy must be an operator mapping")
+        try:
+            locate_policy = LocatePolicy(**dict(policy_data))
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"invalid driver.options.locate_policy: {exc}") from exc
+    locate_segment = locate_policy is not None and "segment" in locate_policy.methods
     perception = config.driver.options.get("perception")
     granted_perception = sorted(set(granted).intersection(PERCEPTION_TOOL_IDS))
-    if granted_perception and perception is None:
+    if (granted_perception or locate_segment) and perception is None:
         raise ConfigError(
             f"{where} grants {granted_perception}, which requires driver.options.perception"
         )
-    if perception is not None and not granted_perception:
+    if perception is not None and not (granted_perception or locate_segment):
         raise ConfigError(
             "driver.options.perception is configured but no perception tool is granted; "
             f"add one of {sorted(PERCEPTION_TOOL_IDS)} to {where} or remove the provider"
@@ -188,9 +204,19 @@ def _resolve_agent_capabilities(
         if perception is not None
         else None
     )
+    if (
+        locate_policy is not None
+        and perception_spec is not None
+        and (
+            not perception_spec.capabilities.metric_depth
+            or not perception_spec.capabilities.camera_calibration
+        )
+    ):
+        raise ConfigError("locate requires authorized metric depth and calibration")
     return _AgentCapabilities(
         tool_ids=granted,
         perception=perception_spec,
+        locate_policy=locate_policy,
         arm_names=("left", "right") if benchmark == "robodojo" else (),
     )
 
@@ -244,6 +270,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "max_vla_actions",
             "tool_timeout_s",
             "perception",
+            "locate_policy",
             "image_frame",
             "gpt6_review",
             "vla_review",
@@ -437,7 +464,7 @@ def _validate_robotics_workflow_options(
     assert config.workflow is not None and config.driver is not None
     options = _closed_options(
         config.driver.options,
-        allowed={"max_turns", "max_vla_actions", "tool_timeout_s", "perception"},
+        allowed={"max_turns", "max_vla_actions", "tool_timeout_s", "perception", "locate_policy"},
         required={"max_turns"},
         where="driver.options",
     )
@@ -832,6 +859,8 @@ def _agent_method_identity(
     # only in which service answered are not the same method. Recorded
     # location- and credential-free: the endpoint says where the run
     # happened, not what it was.
+    if spec.capabilities.locate_policy is not None:
+        method_identity["locate_policy"] = asdict(spec.capabilities.locate_policy)
     perception = spec.capabilities.perception
     perception_identity = perception.identity() if perception is not None else None
     if perception_identity is not None:
@@ -903,6 +932,7 @@ def _build_robotics_workflow_method(
         perception_capabilities=(None if perception is None else perception.capabilities),
         perception_provider_identity=(None if perception is None else perception.identity()),
         arm_names=capabilities.arm_names,
+        locate_policy=capabilities.locate_policy,
     )
     specs = {spec.tool_id: spec for spec in session.tool_specs()}
     runtimes: dict[str, Any] = {}
@@ -1004,6 +1034,8 @@ def _build_robotics_workflow_method(
         "tool_timeout_s": spec.tool_timeout_s,
         "tools": list(tool_ids),
     }
+    if capabilities.locate_policy is not None:
+        method_identity["locate_policy"] = asdict(capabilities.locate_policy)
     perception_identity = perception.identity() if perception is not None else None
     if perception_identity is not None:
         method_identity["perception"] = perception_identity

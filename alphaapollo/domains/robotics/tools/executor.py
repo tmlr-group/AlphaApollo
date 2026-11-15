@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any
@@ -35,6 +36,7 @@ from alphaapollo.domains.robotics.tools.control_body import (
 )
 from alphaapollo.domains.robotics.tools.grasp import GraspTools
 from alphaapollo.domains.robotics.tools.inspection import InspectionTools
+from alphaapollo.domains.robotics.tools.locate_tool import LocatePolicy, LocateTools
 from alphaapollo.domains.robotics.tools.navigation import NavigateToTool
 from alphaapollo.domains.robotics.tools.perception import (
     PerceptionCapabilities,
@@ -242,6 +244,9 @@ def build_robotics_tool_executors(
     overrides: Mapping[str, ToolExecutor] | None = None,
     act_ref_resolver=None,
     act_cancelled=None,
+    locate_policy: LocatePolicy | None = None,
+    episode_deadline_monotonic: float | None = None,
+    clock=None,
 ) -> Mapping[str, ToolExecutor]:
     """Build only granted executable handlers, sharing each tool family's instance.
 
@@ -294,6 +299,11 @@ def build_robotics_tool_executors(
     if not isinstance(perception_capabilities, PerceptionCapabilities):
         raise TypeError("perception_capabilities must be PerceptionCapabilities")
 
+    if locate_policy is not None and "locate" not in granted:
+        raise ValueError("locate policy requires an explicit locate grant")
+    if clock is not None and not callable(clock):
+        raise TypeError("clock must be callable")
+    clock = time.monotonic if clock is None else clock
     pending = (set(granted) & executable_ids) - set(supplied)
     perception_ids = pending & {"segment", "detect_objects"}
     inspection_ids = pending & {"view_env_state", "view_camera_meta", "back_project"}
@@ -307,6 +317,36 @@ def build_robotics_tool_executors(
             "perception tools require perception_provider implementing PerceptionProvider"
         )
 
+    if "locate" in supplied:
+        raise ValueError("locate requires the builder-owned episode reference authority")
+    locate = None
+    if "locate" in pending:
+        if not isinstance(locate_policy, LocatePolicy):
+            raise TypeError("locate requires an explicit operator LocatePolicy")
+        if (
+            not perception_capabilities.metric_depth
+            or not perception_capabilities.camera_calibration
+        ):
+            raise ValueError("locate requires authorized metric depth and camera calibration")
+        if "segment" in locate_policy.methods and not isinstance(
+            perception_provider, PerceptionProvider
+        ):
+            raise TypeError("locate segment requires a perception provider")
+        if "act" in granted and (act_ref_resolver is not None or "act" in supplied):
+            raise ValueError("locate and act must share the builder-owned reference authority")
+        locate = LocateTools(
+            episode,
+            policy=locate_policy,
+            deadline_monotonic=episode_deadline_monotonic,
+            provider=perception_provider,
+            capabilities=perception_capabilities,
+            clock=clock,
+            cancelled=act_cancelled,
+            owns_provider=False,
+        )
+        supplied["locate"] = locate
+        if "act" in pending:
+            act_ref_resolver = locate.resolve
     if "vla_act" in pending:
         supplied["vla_act"] = VLAActTool(
             provider=vla_provider,
@@ -333,7 +373,13 @@ def build_robotics_tool_executors(
         primitives = PrimitiveTools(episode=episode, allow_target_ref="back_project" in granted)
         supplied.update({tool_id: primitives for tool_id in primitive_ids})
     if "act" in pending:
-        supplied["act"] = ActTools(episode, ref_resolver=act_ref_resolver, cancelled=act_cancelled)
+        supplied["act"] = ActTools(
+            episode,
+            ref_resolver=act_ref_resolver,
+            cancelled=act_cancelled,
+            clock=clock,
+            episode_deadline_monotonic=episode_deadline_monotonic,
+        )
     if "control_arm" in pending:
         supplied["control_arm"] = DirectPoseTool(episode=episode)
     if "control_body" in pending:
@@ -376,6 +422,8 @@ def build_robotics_tool_executors(
                 source="reviewed control_arm",
             )
         action_requirements["control_arm"] = requirements
+    if locate is not None:
+        locate.owns_provider = not bool(perception_ids)
     return _RoboticsToolBindings(
         bound,
         episode=episode,
