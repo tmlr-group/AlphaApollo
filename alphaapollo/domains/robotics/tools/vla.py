@@ -84,6 +84,16 @@ VLA_ACT_SPEC = ToolSpec(
                     "verify physical grasp or release; a command alone cannot establish either."
                 ),
             },
+            "stop_when_object_lifted": {
+                "type": "boolean",
+                "description": (
+                    "Return as soon as an arm holds something lifted: its measured jaw gap has "
+                    "stopped between empty and open while the hand rose at least 4 cm since "
+                    "closing (stop reason object_lifted, with holding_arm). The held object can "
+                    "then be identified and put down with a scripted place. Needs measured jaw "
+                    "gaps; the policy is not told about this condition."
+                ),
+            },
             "max_actions": {
                 "type": "integer",
                 "minimum": 1,
@@ -134,6 +144,33 @@ def vla_act_spec(
             "The episode may terminate before this limit."
         )
     return replace(VLA_ACT_SPEC, parameters=parameters)
+
+
+# Measured X5 pad gaps: below this the jaws met on nothing, above it they are open.
+_HELD_GAP_MIN_M = 0.003
+_HELD_GAP_MAX_M = 0.080
+_LIFT_RISE_M = 0.04
+
+
+def _lifted_arm(gaps, observation, closing_z: dict[str, float]) -> str | None:
+    """Arm whose jaws hold something that has risen since they closed, if any.
+
+    ``closing_z`` keeps, per arm, the lowest hand height seen while the jaws were
+    closed on something; it is reset whenever they open or close on nothing.
+    """
+
+    for name, gap in sorted(gaps.items()):
+        state = observation.arms.get(name) if hasattr(observation, "arms") else None
+        if state is None:
+            continue
+        z = float(state.end_effector_position_m[2])
+        if _HELD_GAP_MIN_M < gap < _HELD_GAP_MAX_M:
+            closing_z[name] = min(closing_z.get(name, z), z)
+            if z - closing_z[name] >= _LIFT_RISE_M:
+                return name
+        else:
+            closing_z.pop(name, None)
+    return None
 
 
 class PolicyPredictionError(RuntimeError):
@@ -295,6 +332,11 @@ class VLAActTool:
                 previous_grip = read_grip()
                 desired_grip = grip_event == "open_to_closed"
             handoff = False
+            lift_watch = request.arguments.get("stop_when_object_lifted") is True
+            lifted_arm: str | None = None
+            closing_z: dict[str, float] = {}
+            if lift_watch and not jaw_openings_m(self.episode):
+                raise ToolArgumentError("stop_when_object_lifted needs measured jaw gaps")
             # Re-predict between chunks until the action budget is spent or the
             # episode ends: one call completes a whole closed-loop skill
             # segment, so task progress does not depend on how often the
@@ -388,6 +430,12 @@ class VLAActTool:
                     action_in_flight = False
                     if transition.done:
                         break
+                    if lift_watch:
+                        lifted_arm = _lifted_arm(
+                            jaw_openings_m(self.episode), transition.observation, closing_z
+                        )
+                        if lifted_arm is not None:
+                            break
                     if grip_event is not None:
                         current_grip = read_grip()
                         handoff = (
@@ -397,7 +445,7 @@ class VLAActTool:
                         if handoff:
                             break
                 assert transition is not None
-                if transition.done or handoff:
+                if transition.done or handoff or lifted_arm is not None:
                     break
             assert (
                 transition is not None and prediction is not None and first_observation is not None
@@ -424,6 +472,9 @@ class VLAActTool:
                 reason = "episode_terminal"
             elif handoff:
                 reason = grip_event
+            elif lifted_arm is not None:
+                reason = "object_lifted"
+                payload["holding_arm"] = lifted_arm
             elif actions_executed < action_limit:
                 reason = "timeout"
             else:

@@ -509,6 +509,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                 "requested_max_actions",
                 "effective_max_actions",
                 "episode_steps_before",
+                "holding_arm",
             },
         )
         if isinstance(output.get("measured_motion"), list):
