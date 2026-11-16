@@ -20,6 +20,7 @@ from alphaapollo.domains.robotics.runtime.grasp_geometry import (
 from alphaapollo.domains.robotics.runtime.pose import local_to_world
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
+    back_project_pixel,
     jaw_openings_m,
     object_schema,
     runtime_failure,
@@ -185,9 +186,7 @@ class GraspTools:
     def _sample(self, pixel, geometry):
         if self.cancelled():
             raise InterruptedError("grasp cancelled before reading evidence")
-        return self.episode.back_project(
-            camera=geometry.camera, pixel_x=pixel["x"], pixel_y=pixel["y"]
-        )
+        return back_project_pixel(self.episode, geometry.camera, pixel)
 
     def _plan(self, args, geometry):
         self.plan = None
@@ -197,8 +196,9 @@ class GraspTools:
         step = self.episode.status().episode_steps_used
         if ref["episode_steps_used"] != step:
             raise ToolArgumentError("target_ref must come from the current step")
-        point = self._sample(ref["pixel"], geometry)
-        samples = [point, *[self._sample(p, geometry) for p in args.get("edge_pixels", [])]]
+        pixels = [ref["pixel"], *args.get("edge_pixels", [])]
+        samples = [self._sample(pixel, geometry) for pixel in pixels]
+        point = samples[0]
         if any(
             (p.steps_used, p.observation_timestamp) != (step, point.observation_timestamp)
             for p in samples
@@ -300,7 +300,8 @@ class GraspTools:
                 stdout=json.dumps(payload),
                 exit_code=int(
                     "selection_error" in payload
-                    or payload.get("stop_reason") in {"stage_failed", "execution_uncertain"}
+                    or payload.get("stop_reason")
+                    in {"stage_failed", "execution_uncertain", "status_read_failed"}
                 ),
             )
         except Exception as exc:
@@ -343,12 +344,12 @@ class GraspTools:
             holds = dict.fromkeys(other_names, args["other_gripper_closed"])
         if set(holds) != other_names or any(type(v) is not bool for v in holds.values()):
             raise ToolArgumentError("specify gripper commands for every non-selected arm")
-        self.plan = None  # Consume before any motion, including a partially executed attempt.
         alternatives = [candidate, *[c for c in plan.candidates if c is not candidate]]
-        cap = context.effective_max_steps(args.get("max_steps", 180))
+        cap = context.effective_max_steps(int(args.get("max_steps", 180)))
         stages = []
         outcome = "retention_unverified"
         used = 0
+        attempts = 0
         for attempt, c in enumerate(alternatives, 1):
             pose = dict(
                 tool_point_local_m=list(geometry.tool_point_local_m),
@@ -387,10 +388,13 @@ class GraspTools:
                 sub = ToolRequest(
                     call_id=f"{request.call_id}-{attempt}-{stage}", tool_id=tool, arguments=params
                 )
-                before = self._measured_state(plan)
-                response = self.motion.execute(
-                    sub, replace(context, max_steps=cap - used, timeout_s=time_left)
-                )
+                before = self._measured_state(plan, plan.step + used)
+                stage_context = replace(context, max_steps=cap - used, timeout_s=time_left)
+                if not stages:
+                    # Dispatch can move the robot even if its acknowledgement is lost.
+                    self.plan = None
+                attempts = attempt
+                response = self.motion.execute(sub, stage_context)
                 receipt = json.loads(response.stdout)
                 uncertain = bool(receipt.get("progress_uncertain"))
                 used += receipt.get("simulator_steps_executed", 0)
@@ -400,7 +404,9 @@ class GraspTools:
                         "stage": stage,
                         "requested_gripper_closed": stage in {"close", "test_lift"},
                         "measured_before": before,
-                        "measured_after": {} if uncertain else self._measured_state(plan),
+                        "measured_after": {}
+                        if uncertain
+                        else self._measured_state(plan, plan.step + used),
                         **{
                             k: receipt[k]
                             for k in (
@@ -437,18 +443,22 @@ class GraspTools:
                         "execution_status": "uncertain",
                         "grasp_outcome": self._outcome("execution_uncertain"),
                         "stages": stages,
-                        "attempts": attempt,
+                        "attempts": attempts,
                         "arm": plan.arm,
                         "error": "motion acknowledgement lost during " + stage,
                         "progress_uncertain": True,
                         "stop_reason": "execution_uncertain",
                     }
-                if response.exit_code or self.episode.status().done or not receipt.get("reached"):
-                    outcome = (
-                        "cancelled"
-                        if self.cancelled()
-                        else ("stage_failed" if response.exit_code else receipt["stop_reason"])
-                    )
+                if response.exit_code:
+                    outcome = "cancelled" if self.cancelled() else "stage_failed"
+                    break
+                try:
+                    done = self.episode.status().done
+                except Exception:  # noqa: BLE001 - this stage already acknowledged its motion
+                    outcome = "status_read_failed"
+                    break
+                if done or not receipt.get("reached"):
+                    outcome = "cancelled" if self.cancelled() else receipt["stop_reason"]
                     break
             else:
                 if self.cancelled() or (deadline is not None and time.monotonic() >= deadline):
@@ -463,7 +473,7 @@ class GraspTools:
             "arm": plan.arm,
             "stages": stages,
             "stop_reason": outcome,
-            "attempts": attempt,
+            "attempts": attempts,
             "execution_status": "completed"
             if outcome in {"empty_close", "retention_unverified"}
             else "interrupted",
@@ -488,18 +498,18 @@ class GraspTools:
             "closure_obstructed": None,
         }
 
-    def _measured_state(self, plan):
+    def _measured_state(self, plan, confirmed_step):
         try:
-            return self._read_measured_state(plan)
-        except (AttributeError, KeyError, ValueError, RuntimeError):
+            return self._read_measured_state(plan, confirmed_step)
+        except Exception:  # noqa: BLE001 - optional stage telemetry
             # An optional observation failure does not undo an acknowledged action.
             return {}
 
-    def _read_measured_state(self, plan):
+    def _read_measured_state(self, plan, confirmed_step):
         observation = self.episode.observe()
         arm = observation.arms[plan.arm]
         result = {
-            "episode_steps_used": self.episode.status().episode_steps_used,
+            "episode_steps_used": confirmed_step,
             "observation_timestamp": observation.observation_timestamp,
             "jaw_opening_m": self._metric_gap(plan.arm),
         }
@@ -544,7 +554,7 @@ class GraspTools:
                 drift.append(math.dist(old.world_xyz, point.world_xyz))
         except InterruptedError:
             return "cancelled"
-        except (ValueError, RuntimeError):
+        except Exception:  # noqa: BLE001 - optional evidence after acknowledged motion
             return "retention_unverified"
         receipt["source_surface_displacement_m"] = drift
         width = math.dist(plan.samples[1].world_xyz, plan.samples[2].world_xyz)

@@ -110,8 +110,8 @@ class NumericRPC(ServoRPC):
         return super().request(op, **kwargs)
 
 
-def dual(tmp_path):
-    rpc = NumericRPC()
+def dual(tmp_path, *, metric_depth=False):
+    rpc = NumericRPC(metric_depth=metric_depth)
     store = ArtifactStore(tmp_path / "artifacts")
     backend = RoboDojoBackend(client=rpc, artifact_store=store)
     episode = BackendRobotEpisode(
@@ -144,8 +144,11 @@ def holds():
     return {a: {"mode": "hold_command"} for a in ("left", "right")}
 
 
-def test_named_waypoints_preserve_both_fractional_commands_without_boolean_rpc(tmp_path):
-    rpc, episode = dual(tmp_path)
+@pytest.mark.parametrize("metric_depth", [False, True])
+def test_named_waypoints_preserve_both_fractional_commands_without_boolean_rpc(
+    tmp_path, metric_depth
+):
+    rpc, episode = dual(tmp_path, metric_depth=metric_depth)
     values = [0.0] * 14
     values[6] = 0.99867
     values[13] = 1.0
@@ -175,7 +178,13 @@ def test_named_waypoints_preserve_both_fractional_commands_without_boolean_rpc(t
         assert item["targets"]["right"]["position"] == list(other.end_effector_position_m)
         assert "gripper_closed" not in json.dumps(item)
     assert out["commanded_grippers"]["left"]["raw_command"] == 0.99867
-    assert out["measured_jaw_openings_m"]["left"] == pytest.approx(0.021807)
+    if metric_depth:
+        assert out["measured_jaw_openings_m"]["left"] == pytest.approx(0.021807)
+    else:
+        # Even an older peer that sends the internal slider extension cannot expose it in RGB.
+        assert episode.grasp_geometry() is None and episode.motion_declaration() is None
+        assert out["measured_jaw_openings_m"] == {"left": None, "right": None}
+    assert not any(op == "depth_sample" for op, _ in rpc.calls)
 
 
 @pytest.mark.parametrize("reordered", [False, True])

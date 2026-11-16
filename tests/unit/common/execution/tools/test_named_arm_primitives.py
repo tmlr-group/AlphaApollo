@@ -26,8 +26,9 @@ from tests.unit.common.execution.robotics.test_robodojo_backend import NativeRPC
 
 
 class ServoRPC(NativeRPC):
-    def __init__(self):
+    def __init__(self, *, metric_depth=False):
         super().__init__()
+        self.metric_depth = metric_depth
         self.quaternions = [[1.0, 0.0, 0.0, 0.0] for _ in range(2)]
         self.pending = None
 
@@ -39,6 +40,10 @@ class ServoRPC(NativeRPC):
         reply = super().request(op, **kwargs)
         if op == "teacher_observation":
             reply["eef_quaternions_wxyz"] = np.asarray(self.quaternions)
+            if self.metric_depth:
+                reply.update(
+                    metric_depth_cameras=["fixed_camera"], camera_calibration={"fixed_camera": {}}
+                )
             reply["finger_joint_positions_m"] = [[0.01, 0.011], [0.024, 0.025]]
         if op == "chunk_step":
             # Only acknowledged physical motion updates the measured pose.
@@ -55,7 +60,7 @@ class ServoRPC(NativeRPC):
 def dual(request, tmp_path):
     # A back_project grant selects the grounded-grasp ablation primitive contract.
     grounded = getattr(request, "param", False)
-    rpc = ServoRPC()
+    rpc = ServoRPC(metric_depth=grounded)
     backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "artifacts"))
     episode = BackendRobotEpisode(
         backend=backend, task=task(), reset_context=EpisodeResetContext("apollo", 3, 7)
@@ -274,7 +279,8 @@ def test_specialized_schema_rejects_missing_arm_and_keeps_single_arm_schema():
     assert isinstance(error, ToolError) and "arm" in error.message
 
 
-def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(tmp_path):
+@pytest.mark.parametrize("coordinate_type", [int, float])
+def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(tmp_path, coordinate_type):
     calibration = dict(
         width=3,
         height=2,
@@ -313,8 +319,17 @@ def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(tmp_path)
             tools, "back_project", camera="fixed_camera", pixel={"x": 1, "y": 1}
         )
         assert response.exit_code == 0
-        response, plan = invoke(tools, "grasp_plan", arm="right", target_ref=point["target_ref"])
+        ref = point["target_ref"]
+        ref["pixel"] = {axis: coordinate_type(value) for axis, value in ref["pixel"].items()}
+        response, plan = invoke(
+            tools,
+            "grasp_plan",
+            arm="right",
+            target_ref=ref,
+            edge_pixels=[{"x": coordinate_type(x), "y": ref["pixel"]["y"]} for x in (0, 2)],
+        )
         assert response.exit_code == 0 and rpc.tick == 0
+        assert plan["measured_span_m"] == pytest.approx(0.04)
         response, done = invoke(
             tools,
             "execute_grasp",

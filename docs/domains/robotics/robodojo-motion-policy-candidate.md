@@ -5,6 +5,8 @@ This candidate adds actual RoboDojo declarations consumed by the existing explic
 foundation. Physical qualification of these new declarations is pending a new
 bounded native component; previous CPU or native results are not its evidence.
 
+Plain `act` with `eef_link` can execute with RGB and standard robot state. In this revision, named target-step profiles and reset-return routes require the adapter’s calibrated grasp geometry, which is declared only in the simulator-depth diagnostic. The pose checks use robot state. A formal RGB-only configuration would need a separately verified motion declaration independent of the depth flag.
+
 The profile names describe target-step policy, not velocity, physical frequency,
 contact sensing or collision avoidance:
 

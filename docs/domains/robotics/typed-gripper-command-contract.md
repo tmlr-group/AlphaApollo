@@ -50,6 +50,8 @@ Both the selected and other gripper commands are resolved once before dispatch, 
 
 Receipts distinguish requested command, last acknowledged command, and measured aperture. After an uncertain dispatch they omit command and measured receipts that could incorrectly imply a fresh acknowledgement. A single-arm adapter's metric metadata is available only under the explicit numeric mapping; unsupported legacy adapters retain their previous projection.
 
+For RoboDojo RGB and calibrated RGB runs, the receipt reports physical jaw aperture as unknown. The native standard gripper channel carries the previous control command. The extra finger-slider measurements are available only in the calibrated simulator-depth diagnostic.
+
 Pi's argument normalization is an additional boundary: the installed SDK can coerce JSON booleans to numeric values for number fields (for example `true` to `1`). The Python handler rejects direct boolean values for fractional requests, but this does not imply strict rejection of the original JSON type across every SDK path. A fractional history value such as `0.99867` is never inferred to be a binary command. Explicit binary commands still use the adapter's declared endpoints.
 
 CPU tests cover the combined Environment/catalog/executor/controller path. Separate physical component checks of numeric commands and measured-pose `act` do not establish that this combined candidate has passed a new physical run; that requires its own frozen source and bounded integration validation.
