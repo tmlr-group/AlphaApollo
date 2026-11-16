@@ -274,7 +274,8 @@ def test_specialized_schema_rejects_missing_arm_and_keeps_single_arm_schema():
     assert isinstance(error, ToolError) and "arm" in error.message
 
 
-def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(tmp_path):
+@pytest.mark.parametrize("coordinate_type", [int, float])
+def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(tmp_path, coordinate_type):
     calibration = dict(
         width=3,
         height=2,
@@ -313,8 +314,17 @@ def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(tmp_path)
             tools, "back_project", camera="fixed_camera", pixel={"x": 1, "y": 1}
         )
         assert response.exit_code == 0
-        response, plan = invoke(tools, "grasp_plan", arm="right", target_ref=point["target_ref"])
+        ref = point["target_ref"]
+        ref["pixel"] = {axis: coordinate_type(value) for axis, value in ref["pixel"].items()}
+        response, plan = invoke(
+            tools,
+            "grasp_plan",
+            arm="right",
+            target_ref=ref,
+            edge_pixels=[{"x": coordinate_type(x), "y": ref["pixel"]["y"]} for x in (0, 2)],
+        )
         assert response.exit_code == 0 and rpc.tick == 0
+        assert plan["measured_span_m"] == pytest.approx(0.04)
         response, done = invoke(
             tools,
             "execute_grasp",

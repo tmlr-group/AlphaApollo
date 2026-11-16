@@ -54,6 +54,7 @@ from alphaapollo.domains.robotics.runtime.pose import (
 from alphaapollo.domains.robotics.tools._shared import (
     GripperCommandPreconditionResponse,
     ToolArgumentError,
+    back_project_pixel,
     jaw_openings_m,
     last_gripper_command,
     object_schema,
@@ -989,9 +990,7 @@ class PrimitiveTools:
                         raise ToolArgumentError(
                             "target_ref requires a calibrated depth observation"
                         )
-                    point = self.episode.back_project(
-                        camera=ref["camera"], pixel_x=ref["pixel"]["x"], pixel_y=ref["pixel"]["y"]
-                    )
+                    point = back_project_pixel(self.episode, ref["camera"], ref["pixel"])
                     if point.steps_used != initial_status.episode_steps_used:
                         raise ToolArgumentError("stale measured target")
                     target += point.world_xyz

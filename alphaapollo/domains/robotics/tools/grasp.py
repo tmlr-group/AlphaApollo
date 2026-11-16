@@ -18,6 +18,7 @@ from alphaapollo.domains.robotics.runtime.grasp_geometry import (
 )
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
+    back_project_pixel,
     jaw_openings_m,
     object_schema,
     runtime_failure,
@@ -177,11 +178,6 @@ class GraspTools:
     def close(self):
         self.plan = None
 
-    def _sample(self, pixel, geometry):
-        return self.episode.back_project(
-            camera=geometry.camera, pixel_x=pixel["x"], pixel_y=pixel["y"]
-        )
-
     def _plan(self, args, geometry):
         self.plan = None
         ref = args["target_ref"]
@@ -190,8 +186,9 @@ class GraspTools:
         step = self.episode.status().episode_steps_used
         if ref["episode_steps_used"] != step:
             raise ToolArgumentError("target_ref must come from the current step")
-        point = self._sample(ref["pixel"], geometry)
-        samples = [point, *[self._sample(p, geometry) for p in args.get("edge_pixels", [])]]
+        pixels = [ref["pixel"], *args.get("edge_pixels", [])]
+        samples = [back_project_pixel(self.episode, geometry.camera, pixel) for pixel in pixels]
+        point = samples[0]
         if any(
             (p.steps_used, p.observation_timestamp) != (step, point.observation_timestamp)
             for p in samples
@@ -448,7 +445,9 @@ class GraspTools:
             drift = [
                 math.dist(
                     old.world_xyz,
-                    self._sample({"x": old.pixel_x, "y": old.pixel_y}, plan.geometry).world_xyz,
+                    self.episode.back_project(
+                        camera=plan.geometry.camera, pixel_x=old.pixel_x, pixel_y=old.pixel_y
+                    ).world_xyz,
                 )
                 for old in plan.samples
             ]
