@@ -279,8 +279,8 @@ def test_specialized_schema_rejects_missing_arm_and_keeps_single_arm_schema():
     assert isinstance(error, ToolError) and "arm" in error.message
 
 
-@pytest.mark.parametrize("coordinate_type", [int, float])
-def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(tmp_path, coordinate_type):
+@pytest.fixture
+def depth_grasp(tmp_path):
     calibration = dict(
         width=3,
         height=2,
@@ -312,37 +312,114 @@ def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(tmp_path,
         ),
         enforce_action_capabilities=True,
     )
-    try:
-        response, meta = invoke(tools, "view_camera_meta", camera="fixed_camera")
-        assert response.exit_code == 0 and meta["cameras"]["fixed_camera"] == calibration
-        response, point = invoke(
-            tools, "back_project", camera="fixed_camera", pixel={"x": 1, "y": 1}
+    yield rpc, episode, tools, calibration
+    tools.close()
+    episode.close()
+
+
+@pytest.mark.parametrize("coordinate_type", [int, float])
+def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(
+    depth_grasp, coordinate_type
+):
+    rpc, _, tools, calibration = depth_grasp
+    response, meta = invoke(tools, "view_camera_meta", camera="fixed_camera")
+    assert response.exit_code == 0 and meta["cameras"]["fixed_camera"] == calibration
+    response, point = invoke(tools, "back_project", camera="fixed_camera", pixel={"x": 1, "y": 1})
+    assert response.exit_code == 0
+    ref = point["target_ref"]
+    ref["pixel"] = {axis: coordinate_type(value) for axis, value in ref["pixel"].items()}
+    response, plan = invoke(
+        tools,
+        "grasp_plan",
+        arm="right",
+        target_ref=ref,
+        edge_pixels=[{"x": coordinate_type(x), "y": ref["pixel"]["y"]} for x in (0, 2)],
+    )
+    assert response.exit_code == 0 and rpc.tick == 0
+    assert plan["measured_span_m"] == pytest.approx(0.04)
+    response, done = invoke(
+        tools,
+        "execute_grasp",
+        candidate_id=plan["candidates"][0]["candidate_id"],
+        other_gripper_closed=False,
+    )
+    assert response.exit_code == 0
+    assert done["stop_reason"] == "retention_unverified"
+    assert done["simulator_steps_executed"] == rpc.tick
+    assert len(done["stages"]) == 5
+
+
+@pytest.mark.parametrize(
+    "delay_at,expected_steps",
+    [("primitive_entry", 0), ("gripper_read", 0), ("first_step", 0), ("second_step", 1)],
+)
+def test_grasp_deadline_reaches_native_dispatch(depth_grasp, monkeypatch, delay_at, expected_steps):
+    from types import SimpleNamespace
+
+    from alphaapollo.domains.robotics.tools import grasp, primitives
+
+    rpc, episode, tools, _ = depth_grasp
+    _, point = invoke(tools, "back_project", camera="fixed_camera", pixel={"x": 1, "y": 1})
+    _, plan = invoke(tools, "grasp_plan", arm="right", target_ref=point["target_ref"])
+    args = dict(candidate_id=plan["candidates"][0]["candidate_id"], other_gripper_closed=False)
+    clock = SimpleNamespace(now=0.0)
+    with monkeypatch.context() as patch:
+        patch.setattr(grasp, "time", SimpleNamespace(monotonic=lambda: clock.now))
+        patch.setattr(primitives, "_monotonic", lambda: clock.now)
+        if delay_at == "primitive_entry":
+            execute = primitives.PrimitiveTools.execute
+
+            def delayed_entry(self, *args, **kwargs):
+                clock.now = 2.0
+                return execute(self, *args, **kwargs)
+
+            patch.setattr(primitives.PrimitiveTools, "execute", delayed_entry)
+        elif delay_at == "gripper_read":
+            read = type(episode).gripper_commands
+
+            def slow_read(self):
+                clock.now = 2.0
+                return read(self)
+
+            patch.setattr(type(episode), "gripper_commands", slow_read)
+        else:
+            step = primitives.PrimitiveTools._step
+
+            def delayed_step(self, *args, **kwargs):
+                if rpc.tick == expected_steps:
+                    clock.now = 2.0
+                return step(self, *args, **kwargs)
+
+            patch.setattr(primitives.PrimitiveTools, "_step", delayed_step)
+        _, receipt = invoke(
+            tools, "execute_grasp", context=ExecutionContext(session_id="slow", timeout_s=1), **args
         )
-        assert response.exit_code == 0
-        ref = point["target_ref"]
-        ref["pixel"] = {axis: coordinate_type(value) for axis, value in ref["pixel"].items()}
-        response, plan = invoke(
-            tools,
-            "grasp_plan",
-            arm="right",
-            target_ref=ref,
-            edge_pixels=[{"x": coordinate_type(x), "y": ref["pixel"]["y"]} for x in (0, 2)],
-        )
-        assert response.exit_code == 0 and rpc.tick == 0
-        assert plan["measured_span_m"] == pytest.approx(0.04)
-        response, done = invoke(
-            tools,
-            "execute_grasp",
-            candidate_id=plan["candidates"][0]["candidate_id"],
-            other_gripper_closed=False,
-        )
-        assert response.exit_code == 0
-        assert done["stop_reason"] == "retention_unverified"
-        assert done["simulator_steps_executed"] == rpc.tick
-        assert len(done["stages"]) == 5
-    finally:
-        tools.close()
-        episode.close()
+    assert receipt["stop_reason"] == "timeout"
+    assert rpc.tick == receipt["simulator_steps_executed"] == expected_steps
+    assert len(rpc.actions) == expected_steps
+    assert len([op for op, _ in rpc.calls if op == "eef_joint_target"]) == expected_steps
+    assert receipt["attempts"] == (1 if expected_steps else 0)
+    assert [s["stage"] for s in receipt["stages"]] == (["open"] if expected_steps else [])
+    response, retried = invoke(tools, "execute_grasp", **args)
+    if expected_steps:
+        assert response.exit_code and retried["selection_error"] == "stale_candidate"
+    else:
+        assert response.exit_code == 0 and rpc.tick == retried["simulator_steps_executed"] > 0
+
+
+def test_grasp_lost_native_ack_counts_dispatch_without_replaying(depth_grasp):
+    rpc, _, tools, _ = depth_grasp
+    _, point = invoke(tools, "back_project", camera="fixed_camera", pixel={"x": 1, "y": 1})
+    _, plan = invoke(tools, "grasp_plan", arm="right", target_ref=point["target_ref"])
+    args = dict(candidate_id=plan["candidates"][0]["candidate_id"], other_gripper_closed=False)
+    rpc.fail_step = True
+    response, receipt = invoke(tools, "execute_grasp", **args)
+    assert response.exit_code and receipt["progress_uncertain"]
+    assert receipt["attempts"] == 1 and receipt["stop_reason"] == "execution_uncertain"
+    assert "simulator_steps_executed" not in receipt
+    assert len(rpc.actions) == 1
+    response, _ = invoke(tools, "execute_grasp", **args)
+    assert response.exit_code and len(rpc.actions) == 1
 
 
 @pytest.mark.parametrize("profile,limit", [("standard", 0.03), ("precision", 0.01)])

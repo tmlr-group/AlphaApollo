@@ -399,12 +399,22 @@ class GraspTools:
                     outcome = "timeout"
                     break
                 stage_context = replace(context, max_steps=cap - used, timeout_s=time_left)
-                if not stages:
-                    # Dispatch can move the robot even if its acknowledgement is lost.
+                dispatched = False
+
+                def on_first_dispatch(attempt_number=attempt):
+                    nonlocal attempts, dispatched
+                    # A lost acknowledgement cannot make a dispatched candidate reusable.
                     self.plan = None
-                attempts = attempt
-                response = self.motion.execute(sub, stage_context)
+                    attempts = attempt_number
+                    dispatched = True
+
+                response = self.motion.execute(
+                    sub, stage_context, deadline=deadline, on_first_dispatch=on_first_dispatch
+                )
                 receipt = json.loads(response.stdout)
+                if not dispatched and deadline is not None and time.monotonic() >= deadline:
+                    outcome = "timeout"
+                    break
                 uncertain = bool(receipt.get("progress_uncertain"))
                 used += receipt.get("simulator_steps_executed", 0)
                 stages.append(

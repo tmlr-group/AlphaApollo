@@ -73,7 +73,8 @@ class Motion:
         self.calls = []
         self.lose_ack = False
 
-    def execute(self, request, context):
+    def execute(self, request, context, *, deadline, on_first_dispatch):
+        on_first_dispatch()
         self.calls.append(request)
         if self.lose_ack:
             return ToolResponse(
@@ -695,8 +696,8 @@ def test_expired_shared_deadline_cannot_start_lift(rig, monkeypatch):
     monkeypatch.setattr("alphaapollo.domains.robotics.tools.grasp.time.monotonic", lambda: clock[0])
     original = rig.motion.execute
 
-    def execute(request, context):
-        response = original(request, context)
+    def execute(request, context, **options):
+        response = original(request, context, **options)
         if rig.episode.step >= 12:
             clock[0] = 2.0
         return response
