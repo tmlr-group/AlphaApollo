@@ -29,6 +29,7 @@ def normalized_path(value):
         return "."
     if value.startswith("/workspace/"):
         value = value[len("/workspace/") :]
+    value = value.removesuffix("/")  # "obs/" names the directory obs.
     if value.startswith("/") or any(x in ("", ".", "..") for x in value.split("/")):
         raise ValueError("path must remain in the registered workspace")
     return value

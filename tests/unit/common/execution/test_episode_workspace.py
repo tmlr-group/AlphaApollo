@@ -65,8 +65,11 @@ def test_old_observations_are_evicted_first(tmp_path, monkeypatch):
     area.put("receipts.jsonl", b"{}\n")
     for call in range(1, 5):
         area.put(f"obs/call_{call:04d}/head.jpg", b"x" * 10)
+        area.append("obs/index.jsonl", {"seq": call, "dir": f"obs/call_{call:04d}"})
     assert area.evicted_calls == [1, 2]
-    assert sorted(p for p in area.manifest() if p.startswith("obs/")) == [
+    index = [json.loads(line)["dir"] for line in area.read("obs/index.jsonl").splitlines()]
+    assert index == ["obs/call_0003", "obs/call_0004"]
+    assert sorted(p for p in area.manifest() if p.startswith("obs/call_")) == [
         "obs/call_0003/head.jpg",
         "obs/call_0004/head.jpg",
     ]
@@ -95,6 +98,15 @@ def workspace(tmp_path, **options):
 def call(w, tool, call_id, **arguments):
     response = w.execute(ToolRequest(call_id=call_id, tool_id=tool, arguments=arguments), CONTEXT)
     return response.exit_code, response.stdout or response.stderr
+
+
+def test_directory_paths_may_end_with_a_slash():
+    from alphaapollo.tool_execution.tools._readonly_worker import normalized_path
+
+    assert normalized_path("/workspace/obs/") == normalized_path("obs/") == "obs"
+    for path in ["obs//", "/", "//", "obs/../"]:
+        with pytest.raises(ValueError):
+            normalized_path(path)
 
 
 def test_catalog_and_preflight_without_engine(tmp_path):
@@ -127,6 +139,7 @@ def test_real_harness_files_are_readable_but_not_writable_by_the_agent(tmp_path)
             "CONTEXT.md\nnotes/\nobs/\nreceipts.jsonl\nrobokit/\nscripts/",
         )
         assert call(w, "ls", "c2", path="obs/call_0003") == (0, "head.jpg\nstate.json")
+        assert call(w, "ls", "c2s", path="/workspace/obs/") == (0, "call_0003/")
         code, text = call(w, "read", "c3", path="receipts.jsonl", offset=2, limit=1)
         assert code == 0 and json.loads(text.splitlines()[0])["seq"] == 2
         assert "next offset: 3" in text

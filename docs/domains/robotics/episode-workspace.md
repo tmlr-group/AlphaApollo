@@ -85,7 +85,7 @@ of the last step stay in the planner's image history instead of being repeated.
 | Item | Bound |
 |---|---|
 | Harness area | 128 MiB in total |
-| `obs/` | above 96 MiB, the oldest `call_N/` directories are removed and listed in `evicted_observation_calls` |
+| `obs/` | above 96 MiB, the oldest `call_N/` directories are removed, dropped from `obs/index.jsonl` and listed in `evicted_observation_calls` |
 | One text file | 4 MiB; one `.jsonl` line 16 KiB |
 | One frame | 2 MiB |
 

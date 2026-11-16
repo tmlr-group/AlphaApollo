@@ -136,6 +136,7 @@ class HarnessArea:
     def _evict(self, incoming: int) -> None:
         # Drop the oldest observation directories first; text files stay.
         calls = self._obs_bytes()
+        evicted: set[str] = set()
         while calls and sum(calls.values()) + incoming > OBS_EVICT_BYTES:
             oldest = min(calls)
             for path in [p for p in self._files if p.startswith(f"obs/call_{oldest:04d}/")]:
@@ -146,6 +147,16 @@ class HarnessArea:
                 directory.rmdir()
             del calls[oldest]
             self._evicted.append(oldest)
+            evicted.add(f"obs/call_{oldest:04d}")
+        if evicted and "obs/index.jsonl" in self._files:
+            # The index lists only directories that still exist.
+            lines = self.read("obs/index.jsonl").splitlines(keepends=True)
+            kept = b"".join(line for line in lines if json.loads(line).get("dir") not in evicted)
+            self._write("obs/index.jsonl", kept)
+            self._files["obs/index.jsonl"] = {
+                "sha256": hashlib.sha256(kept).hexdigest(),
+                "bytes": len(kept),
+            }
 
     def _write(self, path: str, data: bytes) -> None:
         target = self.root / path
