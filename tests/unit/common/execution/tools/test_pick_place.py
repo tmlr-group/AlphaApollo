@@ -693,3 +693,15 @@ def test_a_descent_stopped_far_above_the_grasp_is_reported_without_another_yaw(r
     assert names == ["approach", "descend", "lift"]
     assert result["stages"][1]["stop_reason"] == "stalled" and result["stages"][1]["error_m"] > 0.05
     assert episode.status().episode_steps_used == result["simulator_steps_executed"]
+
+
+def test_the_planner_sees_the_landed_report_and_stale_reference_note():
+    from alphaapollo.domains.robotics.environment.projection import _project_tool_result
+
+    landed = {"seen": True, "top_xyz": [-0.1, -0.04, 0.785], "offset_from_place_m": 0.06,
+              "off_target": True, "region_ref": {"id": 2, "episode_steps_used": 40, "camera": "fixed_camera"}}
+    shown = _project_tool_result(
+        "pick_place", {"outcome": "placed", "landed": landed, "note": "n", "internal": 1}
+    )
+
+    assert shown == {"outcome": "placed", "landed": landed, "note": "n"}
