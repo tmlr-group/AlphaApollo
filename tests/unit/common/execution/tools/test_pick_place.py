@@ -511,6 +511,25 @@ def test_far_place_picks_the_grasp_that_lets_the_turn_fit(robot, axis, turn, tur
     assert ("turn_limited" in result) is limited
 
 
+def test_without_a_requested_turn_a_far_place_keeps_the_across_width_grasp(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+
+    _, result = invoke(
+        tools,
+        arm="left",
+        pick=point(-0.20, -0.15, 0.785),
+        place=point(0.0, -0.10, 0.77),
+        long_axis_yaw_deg=0,
+        object_length_m=0.045,
+    )
+
+    # Along the axis (0 deg) would keep the orientation, as turn_deg=0 asks; unasked,
+    # the across-width grasp (90 deg) is kept and the tilted place wrist turns it.
+    assert abs(result["reach_check"][0]["wrist_yaw_deg"]) == 90
+    assert result["outcome"] == "placed" and "turn_limited" not in result
+
+
 def test_a_centimetre_stall_tries_the_next_wrist_yaw_before_closing(robot):
     rpc, _, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])

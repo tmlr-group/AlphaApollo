@@ -459,13 +459,15 @@ _MOVE_PROPERTIES: dict[str, Any] = {
         "maximum": 180,
         "description": (
             "Turn the held object about the vertical by this many degrees "
-            "(counter-clockwise seen from above) between pick and place. Default 0: "
-            "the object keeps its orientation. A place beyond about 30 cm of the arm's "
-            "reset pose uses a tilted wrist that stays within 40 degrees of straight "
-            "ahead, so there the object can turn even with 0; a small object is then "
-            "grasped the other way round when that lets the turn fit. The result "
-            "reports object_turned_deg, and turn_limited when it differs from the "
-            "request."
+            "(counter-clockwise seen from above) between pick and place; pass 0 to keep "
+            "its orientation. Omit it when the orientation does not matter (into a "
+            "basket, for example): a small object is then pinched across its width, "
+            "the grip that slips least, and may turn at a far place. A place beyond "
+            "about 30 cm of the arm's reset pose uses a tilted wrist that stays within 40 "
+            "degrees of straight ahead, so there the object can turn even with 0; with "
+            "turn_deg given, a small object is grasped the way round that lets the turn "
+            "fit. The result reports object_turned_deg, and turn_limited when it differs "
+            "from a requested turn."
         ),
     },
     "release_height_m": {
@@ -1813,7 +1815,9 @@ class PrimitiveTools:
 
         def turn_error(yaw: float) -> float:
             target = (yaw + turn + math.pi) % (2 * math.pi) - math.pi
-            if not pitched_place:
+            # Without a requested turn the orientation is free: the grasp that holds
+            # best (across the width) is kept even if a tilted place wrist turns it.
+            if not pitched_place or "turn_deg" not in args:
                 return 0.0
             return abs(target - max(-_PITCHED_YAW_LIMIT_RAD, min(_PITCHED_YAW_LIMIT_RAD, target)))
 
@@ -2251,7 +2255,7 @@ class PrimitiveTools:
                 turned_deg = round(math.degrees(target_yaw - held_yaw), 0)
                 opening["object_turned_deg"] = turned_deg
                 requested = float(args.get("turn_deg", 0.0))
-                if abs((turned_deg - requested + 180.0) % 360.0 - 180.0) > 5.0:
+                if "turn_deg" in args and abs((turned_deg - requested + 180.0) % 360.0 - 180.0) > 5.0:
                     notes["turn_limited"] = (
                         f"asked {requested:.0f} deg, turned {turned_deg:.0f} deg: at this place "
                         "the tilted wrist stays within 40 deg of straight ahead. The arm whose "
