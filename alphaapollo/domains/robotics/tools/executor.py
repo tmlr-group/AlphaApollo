@@ -321,14 +321,19 @@ def build_robotics_tool_executors(
     if grasp_ids:
         grasp = GraspTools(episode)
         supplied.update({tool_id: grasp for tool_id in grasp_ids})
+    # Surface maps shown by locate_objects, so pick_place honours only ids it handed out.
+    published_maps: dict[str, tuple[int, frozenset]] | None = (
+        {} if "locate_objects" in inspection_ids and "pick_place" in primitive_ids else None
+    )
     if inspection_ids:
-        inspection = InspectionTools(episode=episode)
+        inspection = InspectionTools(episode=episode, published_maps=published_maps)
         supplied.update({tool_id: inspection for tool_id in inspection_ids})
     if primitive_ids:
         primitives = PrimitiveTools(
             episode=episode,
             allow_target_ref="back_project" in granted,
             allow_surface_snap="locate_objects" in granted,
+            published_maps=published_maps,
         )
         supplied.update({tool_id: primitives for tool_id in primitive_ids})
     if "control_arm" in pending:

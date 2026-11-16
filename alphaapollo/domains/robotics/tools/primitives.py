@@ -383,8 +383,9 @@ PICK_PLACE_SPEC = ToolSpec(
         "Instead of copying numbers, pass pick_region (and place_region) as {id, "
         "episode_steps_used} from a locate_objects result of the current step: the tool "
         "measures that region again and takes its top, height, size and long axis itself "
-        "(reported as measured_targets); after any motion the ids are stale (outcome "
-        "stale_region_ref, no steps) and need a new locate_objects. After a pick and place, "
+        "(reported as measured_targets). Ids are renumbered on every measurement: after any "
+        "motion, or for an id from an older map, the outcome is stale_region_ref (no steps) "
+        "and a new locate_objects is needed. After a pick and place, "
         "the place area is measured again at no step cost and reported as landed: the "
         "nearest raised top within 12 cm (top_xyz), offset_from_place_m, off_target (more "
         "than 2.5 cm away) and a region_ref valid as pick_region right now; seen false when "
@@ -614,6 +615,9 @@ class PrimitiveTools:
     allow_target_ref: bool = False
     # Granted surface measurement (locate_objects): pick points are re-measured.
     allow_surface_snap: bool = False
+    # Camera -> (step, ids) of the last surface map shown to the planner (locate_objects,
+    # or the one region of a landed report). Ids are renumbered per map.
+    published_maps: dict[str, tuple[int, frozenset]] | None = None
     _episode_steps_before: int | None = field(default=None, init=False, repr=False)
     _action_in_flight: bool = field(default=False, init=False, repr=False)
     _semantic_pose: bool = field(default=False, init=False, repr=False)
@@ -1106,17 +1110,24 @@ class PrimitiveTools:
                 if not ref:
                     continue
                 item = None
-                if ref.get("episode_steps_used") == step:
+                camera = str(ref.get("camera", "fixed_camera"))
+                shown = None if self.published_maps is None else self.published_maps.get(camera)
+                if ref.get("episode_steps_used") == step and (
+                    self.published_maps is None
+                    or (shown is not None and shown[0] == step and ref.get("id") in shown[1])
+                ):
                     if surfaces is None:
-                        surfaces = self.episode.surface_objects(
-                            camera=str(ref.get("camera", "fixed_camera"))
-                        )
+                        surfaces = self.episode.surface_objects(camera=camera)
                     item = next((r for r in surfaces["regions"] if r["id"] == ref.get("id")), None)
                     if item is not None and ref.get("on_top") is not None:
                         resting = item.get("on_top") or []
                         index = ref["on_top"]
                         item = resting[index] if isinstance(index, int) and 0 <= index < len(resting) else None
                 if item is None:
+                    if shown is None:
+                        note = f"no {camera} surface map has been shown this episode"
+                    else:
+                        note = f"the latest {camera} surface map shown is from step {shown[0]}"
                     return ToolResponse(
                         call_id=request.call_id,
                         tool_id=request.tool_id,
@@ -1125,6 +1136,11 @@ class PrimitiveTools:
                                 "primitive": request.tool_id,
                                 "arm": args.get("arm"),
                                 "outcome": "stale_region_ref",
+                                "note": (
+                                    f"{role}_region {ref.get('id')} does not name a region of "
+                                    f"a map measured at step {step}: {note}. Ids are renumbered "
+                                    "on every measurement; call locate_objects and use its ids"
+                                ),
                                 "stages": [],
                                 "simulator_steps_executed": 0,
                                 "episode_steps_used": step,
@@ -1747,6 +1763,8 @@ class PrimitiveTools:
             }
         offset, item, region_id, index = best
         x, y, z = (float(v) for v in item["centre_xyz"])
+        if self.published_maps is not None:
+            self.published_maps["fixed_camera"] = (step, frozenset({region_id}))
         ref = {"id": region_id, "episode_steps_used": step, "camera": "fixed_camera"}
         if index is not None:
             ref["on_top"] = index

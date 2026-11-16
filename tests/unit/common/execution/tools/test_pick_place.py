@@ -612,3 +612,65 @@ def test_no_landing_report_without_measurement(robot):
     _, result = invoke(tools, pick=point(-0.20, -0.15, 0.785), place=point(-0.10, -0.10, 0.77))
 
     assert result["outcome"] == "placed" and "landed" not in result
+
+
+def _shown(step):
+    surfaces = _surfaces(step)
+    for region in surfaces["regions"]:
+        region.update(pixel=[320, 240], bbox=[300, 220, 340, 260])
+    return surfaces
+
+
+def locate(tools):
+    response = tools.execute(
+        ToolRequest(call_id="locate", tool_id="locate_objects", arguments={}),
+        ExecutionContext(session_id="test"),
+    )
+    return json.loads(response.stdout)
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_region_ids_count_only_from_a_map_the_planner_was_shown(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    monkeypatch.setattr(
+        type(episode), "surface_objects",
+        lambda self, camera: _shown(self.status().episode_steps_used),
+    )
+
+    _, unseen = invoke(tools, pick_region={"id": 3, "episode_steps_used": 0})
+    assert unseen["outcome"] == "stale_region_ref" and unseen["simulator_steps_executed"] == 0
+    assert "no fixed_camera surface map has been shown" in unseen["note"]
+
+    locate(tools)
+    _, placed = invoke(
+        tools, pick_region={"id": 3, "episode_steps_used": 0}, place=point(-0.10, -0.10, 0.77)
+    )
+    assert placed["outcome"] == "placed"
+
+    # The landed report shows only region 3 at the new step; region 5 from the step-0
+    # map relabelled with the new step is refused.
+    steps = episode.status().episode_steps_used
+    assert placed["landed"]["region_ref"] == {"id": 3, "episode_steps_used": steps, "camera": "fixed_camera"}
+    _, relabelled = invoke(tools, pick_region={"id": 5, "episode_steps_used": steps})
+    assert relabelled["outcome"] == "stale_region_ref"
+    assert f"latest fixed_camera surface map shown is from step {steps}" in relabelled["note"]
+    assert episode.status().episode_steps_used == steps
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_landed_region_ref_can_be_picked_again(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    monkeypatch.setattr(
+        type(episode), "surface_objects",
+        lambda self, camera: _landing_surfaces(self.status().episode_steps_used),
+    )
+
+    _, first = invoke(
+        tools, pick=point(-0.20, -0.15, 0.785), object_height_m=0.02, place=point(-0.10, -0.10, 0.77)
+    )
+    _, again = invoke(tools, pick_region=first["landed"]["region_ref"], place=point(-0.10, -0.10, 0.77))
+
+    assert again["outcome"] != "stale_region_ref"
+    assert again["measured_targets"]["pick"]["region"] == first["landed"]["region_ref"]["id"]

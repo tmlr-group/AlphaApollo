@@ -219,6 +219,9 @@ def _resting_payload(item: dict[str, Any]) -> dict[str, Any]:
 @dataclass
 class InspectionTools:
     episode: RobotEpisode
+    # Camera -> (episode step, region ids) of the last locate_objects result shown to
+    # the planner, shared with pick_place so it honours only ids it handed out.
+    published_maps: dict[str, tuple[int, frozenset]] | None = None
 
     def __post_init__(self) -> None:
         if not is_robot_episode(self.episode):
@@ -261,6 +264,11 @@ class InspectionTools:
                     "image_size": measured["image_size"],
                     "regions": [_region_payload(region) for region in measured["regions"]],
                 }
+                if self.published_maps is not None:
+                    self.published_maps[selected] = (
+                        int(measured["episode_steps_used"]),
+                        frozenset(region["id"] for region in measured["regions"]),
+                    )
             elif request.tool_id == TRIANGULATE_SPEC.tool_id:
                 from alphaapollo.domains.robotics.tools.triangulation import triangulate_pixels
 
