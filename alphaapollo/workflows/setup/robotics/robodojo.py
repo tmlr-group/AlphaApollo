@@ -142,6 +142,7 @@ def validate_config(config):
             "grasp_plan",
             "execute_grasp",
             "review_history",
+            "read_robotics_skill",
             "set_gripper",
             "retreat",
             "move_to",

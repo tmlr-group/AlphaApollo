@@ -48,6 +48,7 @@ EVALUATION_TOOL_IDS = (
     "inspect_image",
     "review_history",
     *_PERCEPTION_TOOL_IDS,
+    "read_robotics_skill",
     _FINISH_TOOL_ID,
 )
 # A runner built without an explicit grant keeps the minimal one, so widening
