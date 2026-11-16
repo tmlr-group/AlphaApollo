@@ -332,10 +332,11 @@ def build_robotics_tool_executors(
         if not isinstance(locate_policy, LocatePolicy):
             raise TypeError("locate requires an explicit operator LocatePolicy")
         if (
-            not perception_capabilities.metric_depth
-            or not perception_capabilities.camera_calibration
-        ):
-            raise ValueError("locate requires authorized metric depth and camera calibration")
+            locate_policy.requires_metric_depth and not perception_capabilities.metric_depth
+        ) or not perception_capabilities.camera_calibration:
+            raise ValueError(
+                "locate requires camera calibration and authorized depth for single-view methods"
+            )
         if "segment" in locate_policy.methods and not isinstance(
             perception_provider, PerceptionProvider
         ):

@@ -25,8 +25,9 @@ driver:
 ```
 
 The runtime's explicit tools must include `locate`, and may include `act` to
-consume references. The environment backend must enable metric depth and serve
-qualified calibration/back-projection. These are backend declarations to verify,
+consume references. For RGB-only localization, grant only the `two_view` method and enable camera
+calibration. It triangulates two corresponding RGB pixels without reading depth.
+Point, box and mask methods require metric depth and calibrated back-projection. These are backend declarations to verify,
 not facts inferred from a benchmark name. Add `segment` to the policy methods
 only with a real configured perception provider; point input or a rectangle alone
 is never described as a completed segmentation. `two_view` requires explicitly

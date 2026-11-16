@@ -163,7 +163,7 @@ def _resolve_agent_capabilities(
     if {"grasp_plan", "execute_grasp"}.intersection(granted):
         if benchmark != "robodojo" or "back_project" not in granted:
             raise ConfigError("X5 grasp tools require RoboDojo and back_project")
-    if "back_project" in granted or "locate" in granted:
+    if "back_project" in granted:
         backend = config.environment.options.get("backend", {})
         if not backend.get("options", {}).get("enable_depth", False):
             raise ConfigError(
@@ -187,6 +187,15 @@ def _resolve_agent_capabilities(
             locate_policy = LocatePolicy(**dict(policy_data))
         except (TypeError, ValueError) as exc:
             raise ConfigError(f"invalid driver.options.locate_policy: {exc}") from exc
+    if locate_policy is not None:
+        backend = config.environment.options.get("backend", {})
+        options = backend.get("options", {})
+        if locate_policy.requires_metric_depth and not options.get("enable_depth", False):
+            raise ConfigError("single-view locate methods require backend.options.enable_depth")
+        if benchmark == "robodojo" and not (
+            options.get("enable_depth", False) or options.get("enable_calibration", False)
+        ):
+            raise ConfigError("RoboDojo locate requires camera calibration")
     locate_segment = locate_policy is not None and "segment" in locate_policy.methods
     perception = config.driver.options.get("perception")
     granted_perception = sorted(set(granted).intersection(PERCEPTION_TOOL_IDS))
@@ -213,7 +222,7 @@ def _resolve_agent_capabilities(
         locate_policy is not None
         and perception_spec is not None
         and (
-            not perception_spec.capabilities.metric_depth
+            (locate_policy.requires_metric_depth and not perception_spec.capabilities.metric_depth)
             or not perception_spec.capabilities.camera_calibration
         )
     ):
