@@ -16,7 +16,8 @@ rewritten digest or automatic replay.
 | Tasks, conversations, approvals, events and recovery | `alphaapollo.task_service` |
 | Agent loops and external agent adapters | `alphaapollo.reasoning.agents` |
 | Model clients and Apollo generation policy | `alphaapollo.reasoning.agents.model` |
-| Generic search, verification, selection | `alphaapollo.reasoning.search`, `verification`, `selection` |
+| Generic search and verification | `alphaapollo.reasoning.search`, `alphaapollo.reasoning.verification` |
+| Workflow output selection and voting | `alphaapollo.workflows.selection` |
 | Workflow composition and resource binding | `alphaapollo.workflows.setup` |
 | Scoped memory policy and workflow journal binding | `alphaapollo.workflows.memory` |
 | Tool grants, sessions and environment bindings | `alphaapollo.tool_execution` |

@@ -84,6 +84,9 @@ class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
         # A rejected finish must not become an accepted stop claim.
         return self._environment.reject_tool_call(action)
 
+    def project_termination_reason(self, reason: str) -> str:
+        return self._environment.project_termination_reason(reason)
+
     def project_response(self, response: object) -> Any:
         return self._environment.project_response(response)
 
