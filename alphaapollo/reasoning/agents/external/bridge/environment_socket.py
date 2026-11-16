@@ -97,7 +97,11 @@ class RuntimeEnvironmentSocket:
         self._server.settimeout(0.1)
         host, port = self._server.getsockname()
         try:
-            descriptor = json.dumps({"host": host, "port": port, "token": self._token})
+            endpoint: dict[str, Any] = {"host": host, "port": port, "token": self._token}
+            if getattr(environment, "records_compaction_summary", False) is True:
+                # Tells the Pi extension to send compaction summaries; others never do.
+                endpoint["compaction_summary"] = True
+            descriptor = json.dumps(endpoint)
             file_descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(file_descriptor, "w", encoding="utf-8") as endpoint_file:
                 endpoint_file.write(descriptor)

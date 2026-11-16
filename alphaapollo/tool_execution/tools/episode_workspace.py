@@ -15,7 +15,10 @@ the host, which owns them, and returned through :meth:`take_image`.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 
 from alphaapollo.tool_execution.tools import ToolCatalog
@@ -86,14 +89,29 @@ WORKSPACE_README = """# Episode workspace
 
 - CONTEXT.md: the task.
 - receipts.jsonl: one line per tool call, with its arguments and the result you received.
+  It stops growing at 4 MiB.
 - obs/index.jsonl: one line per new observation. obs/call_N/ holds that step's camera
-  images (as you saw them) and state.json.
+  images (as you saw them) and state.json. The oldest obs/call_N/ directories are
+  removed when space runs out; the index lists only those that remain.
 - summary.md: your own context summary, written after a context compaction.
 
 You may write text to notes/<name> and scripts/<name> with `write`; scripts are never run.
 Page long files with `read` offset. Reading obs/call_N/<camera>.png attaches the image.
 Everything here is discarded when the episode ends.
 """
+
+
+def interface_sha256(tool_ids: Iterable[str]) -> str:
+    """Digest of what the agent is told: the README and the granted tool specs."""
+
+    granted = set(tool_ids)
+    tools = [spec.to_openai_tool() for spec in EPISODE_SPECS if spec.tool_id in granted]
+    contract = {"readme": WORKSPACE_README, "tools": tools}
+    return hashlib.sha256(
+        json.dumps(contract, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 _WORKER = Path(__file__).with_name("_episode_worker.py")
 _BOUNDED_CORE = Path(__file__).with_name("_bounded_write_worker.py")
 
@@ -237,11 +255,16 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
 
     def execute(self, request, context):
         request = self._relative_write(request)
-        self._current_call = request.call_id
+        # Name the call only while holding the lock; a concurrent call that is
+        # refused as busy must not redirect an attached image.
+        if not self._lock.acquire(blocking=False):
+            return super().execute(request, context)
         try:
+            self._current_call = request.call_id
             return super().execute(request, context)
         finally:
             self._current_call = None
+            self._lock.release()
 
     def _read_worker(self, tool, arguments, deadline):
         if tool == "read" and self._harness is not None:

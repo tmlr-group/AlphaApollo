@@ -2,8 +2,10 @@
 
 The directory is mounted read-only into the episode container, so the agent
 can read these files but never change them. Paths come from a fixed layout;
-no caller-supplied path escapes it. Writes are atomic (temporary file, then
-rename) so a reader never observes a partial file.
+no caller-supplied path escapes it. Whole-file writes are atomic (temporary
+file, then rename); jsonl lines are appended in place so a long episode does
+not rewrite its receipts on every call. The executor serializes both with the
+agent's worker calls, so a reader never observes a partial file or line.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import re
 import shutil
 import threading
 from pathlib import Path
+from typing import Any
 
 TEXT_FILES = frozenset(
     {"CONTEXT.md", "receipts.jsonl", "entities.jsonl", "summary.md", "obs/index.jsonl"}
@@ -27,6 +30,10 @@ MAX_OBS_FILE_BYTES = 2 * 1024 * 1024
 MAX_LINE_BYTES = 16 * 1024
 MAX_HARNESS_BYTES = 128 * 1024 * 1024
 OBS_EVICT_BYTES = 96 * 1024 * 1024
+# Observation files kept at once. Small JPEG frames reach this before the byte
+# bound; it keeps the harness well below the worker's 4096-entry walk bound,
+# past which every workspace call would fail.
+MAX_OBS_FILES = 2048
 
 
 def harness_path(path: str) -> str:
@@ -53,6 +60,8 @@ class HarnessArea:
         (self.root / "obs").mkdir(mode=0o700)
         self._lock = threading.RLock()
         self._files: dict[str, dict[str, object]] = {}
+        # Running digests of jsonl files, extended by each appended line.
+        self._digests: dict[str, Any] = {}
         self._evicted: list[int] = []
 
     def manifest(self) -> dict[str, dict[str, object]]:
@@ -90,8 +99,7 @@ class HarnessArea:
                 if self.total_bytes() - previous + len(data) > MAX_HARNESS_BYTES:
                     raise ValueError("harness area exceeds its total bound")
             self._write(path, data)
-            record = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
-            self._files[path] = record
+            record = self._record(path, data)
             if path.startswith("obs/call_"):
                 self._evict(0)
             return dict(record)
@@ -106,9 +114,23 @@ class HarnessArea:
         encoded = line.encode("utf-8")
         if len(encoded) > MAX_LINE_BYTES or "\n" in line:
             raise ValueError(f"{path} line exceeds {MAX_LINE_BYTES} bytes")
+        data = encoded + b"\n"
         with self._lock:
-            current = self.read(path) if path in self._files else b""
-            return self.put(path, current + encoded + b"\n")
+            if path not in self._files:
+                return self.put(path, data)
+            if self.total_bytes() + len(data) > MAX_HARNESS_BYTES:
+                self._evict(len(data))
+                if self.total_bytes() + len(data) > MAX_HARNESS_BYTES:
+                    raise ValueError("harness area exceeds its total bound")
+            # Read after any eviction: it may have rewritten obs/index.jsonl.
+            previous = int(self._files[path]["bytes"])
+            if previous + len(data) > MAX_TEXT_BYTES:
+                raise ValueError(f"{path} exceeds its {MAX_TEXT_BYTES}-byte bound")
+            self._append(path, data, previous)
+            digest = self._digests[path]
+            digest.update(data)
+            self._files[path] = {"sha256": digest.hexdigest(), "bytes": previous + len(data)}
+            return dict(self._files[path])
 
     def export(self, destination: Path) -> str:
         """Copy every harness file to ``destination``; return the manifest digest."""
@@ -124,20 +146,33 @@ class HarnessArea:
                 json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
             ).hexdigest()
 
-    def _obs_bytes(self) -> dict[int, int]:
-        calls: dict[int, int] = {}
+    def _record(self, path: str, data: bytes) -> dict[str, object]:
+        digest = hashlib.sha256(data)
+        if path.endswith(".jsonl"):
+            self._digests[path] = digest
+        self._files[path] = {"sha256": digest.hexdigest(), "bytes": len(data)}
+        return self._files[path]
+
+    def _obs_usage(self) -> dict[int, tuple[int, int]]:
+        """Bytes and file count of each ``obs/call_N`` directory."""
+
+        calls: dict[int, tuple[int, int]] = {}
         for path, record in self._files.items():
             match = OBS_FILE.fullmatch(path)
             if match:
                 call = int(match.group(1))
-                calls[call] = calls.get(call, 0) + int(record["bytes"])
+                size, count = calls.get(call, (0, 0))
+                calls[call] = (size + int(record["bytes"]), count + 1)
         return calls
 
     def _evict(self, incoming: int) -> None:
         # Drop the oldest observation directories first; text files stay.
-        calls = self._obs_bytes()
+        calls = self._obs_usage()
         evicted: set[str] = set()
-        while calls and sum(calls.values()) + incoming > OBS_EVICT_BYTES:
+        while calls and (
+            sum(size for size, _ in calls.values()) + incoming > OBS_EVICT_BYTES
+            or sum(count for _, count in calls.values()) > MAX_OBS_FILES
+        ):
             oldest = min(calls)
             for path in [p for p in self._files if p.startswith(f"obs/call_{oldest:04d}/")]:
                 (self.root / path).unlink(missing_ok=True)
@@ -153,10 +188,28 @@ class HarnessArea:
             lines = self.read("obs/index.jsonl").splitlines(keepends=True)
             kept = b"".join(line for line in lines if json.loads(line).get("dir") not in evicted)
             self._write("obs/index.jsonl", kept)
-            self._files["obs/index.jsonl"] = {
-                "sha256": hashlib.sha256(kept).hexdigest(),
-                "bytes": len(kept),
-            }
+            self._record("obs/index.jsonl", kept)
+
+    def _append(self, path: str, data: bytes, previous: int) -> None:
+        target = self.root / path
+        directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            descriptor = os.open(
+                target.name, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW, dir_fd=directory
+            )
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(descriptor, view) :]
+                os.fsync(descriptor)
+            except BaseException:
+                # Keep the file equal to its manifest record if the line is cut short.
+                os.ftruncate(descriptor, previous)
+                raise
+            finally:
+                os.close(descriptor)
+        finally:
+            os.close(directory)
 
     def _write(self, path: str, data: bytes) -> None:
         target = self.root / path

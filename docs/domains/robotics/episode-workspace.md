@@ -31,7 +31,9 @@ episode.
 
 The kernel enforces the harness area as read-only; a write from inside the
 container fails with `EROFS`. The harness replaces files atomically (temporary
-file, then rename), so a read never sees a partial file.
+file, then rename) and appends `.jsonl` lines in place, so a long episode does
+not rewrite `receipts.jsonl` on every call. Harness writes and agent calls are
+serialized by the workspace lock, so a read never sees a partial file or line.
 
 `N` in `obs/call_NNNN` is the call's `seq` in `receipts.jsonl`. Only calls that
 advance the simulator (and therefore produce a new observation) get a
@@ -56,7 +58,10 @@ no information channel:
   the Environment through the existing environment socket
   (`record_compaction_summary`) when `session_compact` fires, for both Pi's
   native compaction and Apollo-handled compaction. It is not a tool call and
-  consumes no turn or simulator step.
+  consumes no turn or simulator step. The extension sends it only when the
+  endpoint file advertises `compaction_summary: true`, which the socket writes
+  only for an Environment with an episode workspace; other runs make no extra
+  connection.
 
 No reward, score, success verdict or simulator state is read. Harness write
 failures are recorded in `execution_evidence["workspace"]["harness_errors"]`
@@ -75,10 +80,13 @@ and never end the episode.
 Mistakes such as a missing path, a write outside `notes/` and `scripts/`, or
 a replacement without the current SHA-256 are refused with a fixed message and
 leave the workspace usable. Workspace output and refusals reach the model as
-text (`result.text` / `error`). Up to 256 workspace calls are allowed per episode.
+text (`result.text` / `error`). A preflight refusal passes its message through
+only for a reviewed list of workspace error codes; any other rejection keeps
+the generic message. Up to 256 workspace calls are allowed per episode.
 
 A workspace call does not move the robot, so its result carries no camera
-frames; only a `read` of an image under `obs/` attaches that image. The frames
+frames, including a call the schema rejects; only a `read` of an image under
+`obs/` attaches that image. The frames
 of the last step stay in the planner's image history instead of being repeated.
 
 ## Limits
@@ -86,8 +94,8 @@ of the last step stay in the planner's image history instead of being repeated.
 | Item | Bound |
 |---|---|
 | Harness area | 128 MiB in total |
-| `obs/` | above 96 MiB, the oldest `call_N/` directories are removed, dropped from `obs/index.jsonl` and listed in `evicted_observation_calls` |
-| One text file | 4 MiB; one `.jsonl` line 16 KiB |
+| `obs/` | above 96 MiB or 2048 files, the oldest `call_N/` directories are removed, dropped from `obs/index.jsonl` and listed in `evicted_observation_calls`; the file bound keeps the harness below the worker's 4096-entry walk bound |
+| One text file | 4 MiB; one `.jsonl` line 16 KiB. `receipts.jsonl` stops growing at 4 MiB and later failures are listed in `harness_errors` |
 | One frame | 2 MiB |
 
 ## Enabling it
@@ -113,8 +121,10 @@ runtimes:
 
 Granting a workspace tool without the option, or the option without a tool, is
 a configuration error. The method identity records the layout version, the
-image ID and the granted workspace tools; the archive and interpreter paths
-are locations and stay out of it.
+image ID, the granted workspace tools and `interface_sha256`, a digest of the
+workspace README and the granted tool specs, so a change to what the agent is
+told changes the identity. The archive and interpreter paths are locations and
+stay out of it.
 
 With `archive_dir`, the Environment copies the harness files and agent notes to
 `<archive_dir>/<environment_execution_id>/` just before the workspace is

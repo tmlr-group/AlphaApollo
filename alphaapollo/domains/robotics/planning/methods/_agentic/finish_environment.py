@@ -84,6 +84,10 @@ class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
         # A rejected finish must not become an accepted stop claim.
         return self._environment.reject_tool_call(action)
 
+    @property
+    def records_compaction_summary(self) -> bool:
+        return getattr(self._environment, "records_compaction_summary", False) is True
+
     def record_compaction_summary(self, summary: str) -> bool:
         return self._environment.record_compaction_summary(summary)
 

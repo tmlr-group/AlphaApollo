@@ -42,9 +42,14 @@ try {
   await compact({compactionEntry: {summary: "unsent"}}, {});
   assert.equal(received.length, 0);
 
-  writeFileSync(".alphaapollo-environment.json", JSON.stringify({
-    host: "127.0.0.1", port: server.address().port, token: "episode-token",
-  }));
+  // An Environment without an episode workspace does not advertise summaries,
+  // so no connection is made.
+  const endpoint = {host: "127.0.0.1", port: server.address().port, token: "episode-token"};
+  writeFileSync(".alphaapollo-environment.json", JSON.stringify(endpoint));
+  await compact({compactionEntry: {summary: "not recorded here"}}, {});
+  assert.equal(received.length, 0);
+
+  writeFileSync(".alphaapollo-environment.json", JSON.stringify({...endpoint, compaction_summary: true}));
   await compact({compactionEntry: {summary: "## Done\nlocated the basket"}}, {});
   assert.deepEqual(received, [{
     token: "episode-token", method: "record_compaction_summary",
@@ -55,7 +60,9 @@ try {
   await compact({}, {});
   assert.equal(received.length, 1);
   // An unreachable Environment never blocks compaction.
-  writeFileSync(".alphaapollo-environment.json", JSON.stringify({host: "127.0.0.1", port: 1, token: "t"}));
+  writeFileSync(".alphaapollo-environment.json", JSON.stringify({
+    host: "127.0.0.1", port: 1, token: "t", compaction_summary: true,
+  }));
   await compact({compactionEntry: {summary: "lost"}}, {});
 } finally {
   process.chdir(original);

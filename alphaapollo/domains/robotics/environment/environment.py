@@ -727,6 +727,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 self._recorder.record_tool_rejection(session, outcome)
                 if request is not None and request.tool_id in self._observation_tool_ids:
                     image_blocks = ()
+                elif request is not None and self._harness is not None:
+                    # A rejected workspace call moves nothing either, so it
+                    # carries no frames; robot tools keep ``None``.
+                    image_blocks = self._harness.image_blocks(request)
             elif request.tool_id == self._finish_tool_id:
                 claim = request.arguments.get("status")
                 self._agent_claim = claim if isinstance(claim, str) and claim.strip() else None
@@ -852,6 +856,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         if session is not None and session.state is EnvironmentState.ACTIVE:
             session.terminate(reason)
             self._recorder.emit(EnvironmentEventKind.TERMINATED, session, {"reason": reason})
+
+    @property
+    def records_compaction_summary(self) -> bool:
+        """Whether this Environment keeps a workspace that stores summaries."""
+
+        return self._harness is not None
 
     def record_compaction_summary(self, summary: str) -> bool:
         """Write the agent's context-compaction summary to the workspace."""

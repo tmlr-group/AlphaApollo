@@ -44,20 +44,24 @@ const COMPACTION_SUMMARY_MAX_CHARS = 65536;
 
 // Send the compaction summary to the Environment, which writes it to the
 // episode workspace's summary.md. Best effort: it never blocks compaction.
+// Only an endpoint that advertises `compaction_summary` is contacted, so runs
+// without an episode workspace make no extra connection.
 function sendCompactionSummary(summary: string): Promise<void> {
   return new Promise((done) => {
-    let endpoint: { host?: unknown; port?: unknown; token?: unknown };
+    let endpoint: { host?: unknown; port?: unknown; token?: unknown; compaction_summary?: unknown };
     try {
       endpoint = JSON.parse(readFileSync(resolve(process.cwd(), ENVIRONMENT_ENDPOINT), "utf8"));
     } catch {
       done();
       return;
     }
-    const { host, port, token } = endpoint ?? {};
-    if (host !== "127.0.0.1" || !Number.isInteger(port) || typeof token !== "string") {
+    const { host, port, token, compaction_summary: accepted } = endpoint ?? {};
+    if (accepted !== true || host !== "127.0.0.1" || !Number.isInteger(port) || typeof token !== "string") {
       done();
       return;
     }
+    // Cut by code point so a surrogate pair is never split into invalid UTF-8.
+    const text = Array.from(summary).slice(0, COMPACTION_SUMMARY_MAX_CHARS).join("");
     const socket = connect({ host, port: port as number });
     const finish = () => { socket.destroy(); done(); };
     socket.setTimeout(5000, finish);
@@ -65,7 +69,7 @@ function sendCompactionSummary(summary: string): Promise<void> {
     socket.on("data", (chunk) => { if (chunk.includes(10)) finish(); });
     socket.on("connect", () => {
       socket.write(`${JSON.stringify({
-        token, method: "record_compaction_summary", summary: summary.slice(0, COMPACTION_SUMMARY_MAX_CHARS),
+        token, method: "record_compaction_summary", summary: text,
       })}\n`);
     });
   });

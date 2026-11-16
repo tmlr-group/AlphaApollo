@@ -37,7 +37,13 @@ from alphaapollo.domains.robotics.tools.grasp import GROUNDED_TOOL_IDS
 from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
 from alphaapollo.domains.robotics.tools.vla import MAX_ACTIONS_LIMIT
 from alphaapollo.records.values import _thaw_json
-from alphaapollo.tool_execution.tools.episode_workspace import EPISODE_SPECS, WORKSPACE_TOOL_IDS
+from alphaapollo.tool_execution.tools.episode_workspace import (
+    EPISODE_SPECS,
+    WORKSPACE_TOOL_IDS,
+)
+from alphaapollo.tool_execution.tools.episode_workspace import (
+    interface_sha256 as workspace_interface_sha256,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     MemoryConfig,
@@ -901,10 +907,12 @@ def _agent_method_identity(
     if spec.workspace is not None:
         # What the agent can read and write changes the method. Locations
         # (archive, interpreter path) do not; the image ID pins the interpreter.
+        # The interface digest changes whenever the README or a tool spec does.
         method_identity["workspace"] = {
             "layout": "episode_workspace_v1",
             "image": spec.workspace["image"],
             "tools": list(spec.capabilities.workspace_tool_ids),
+            "interface_sha256": workspace_interface_sha256(spec.capabilities.workspace_tool_ids),
         }
     if pi_configured_default:
         method_identity.update(

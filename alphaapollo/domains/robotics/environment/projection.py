@@ -339,9 +339,14 @@ def agent_tool_response_payload(
         payload["got"] = deepcopy(request.arguments)
     elif result.code == "unknown_tool":
         payload["error"] = "unknown robotics tool: choose an available tool"
-    elif result.stage == "policy" and result.tool_id in _WORKSPACE_TOOL_IDS:
+    elif (
+        result.stage == "policy"
+        and result.tool_id in _WORKSPACE_TOOL_IDS
+        and result.code in _WORKSPACE_REFUSAL_CODES
+    ):
         # Workspace refusals are fixed, task-independent text the agent can act
         # on (for example a missing current SHA-256 when replacing a note).
+        # Listed by code so a new policy message is never forwarded unreviewed.
         payload["error"] = result.message
     else:
         payload["error"] = "robotics tool request rejected"
@@ -411,6 +416,23 @@ MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
 # Episode-workspace pages are at most 8 KiB of UTF-8 text; the bound is measured on that text.
 MAX_WORKSPACE_RESULT_BYTES = 16 * 1024
 _WORKSPACE_TOOL_IDS = frozenset({"read", "ls", "grep", "find", "write"})
+# Workspace executor preflight codes whose messages are fixed strings.
+_WORKSPACE_REFUSAL_CODES = frozenset(
+    {
+        "content_limit",
+        "duplicate_call",
+        "invalid_arguments",
+        "invalid_content",
+        "invalid_pattern",
+        "path_forbidden",
+        "path_unavailable",
+        "protocol_limit",
+        "snapshot_mismatch",
+        "tool_call_limit",
+        "workspace_busy",
+        "workspace_quota",
+    }
+)
 # Three full-precision camera calibrations need about 2 KiB. Keep their matrices
 # structured within 8 KiB; a single back-projected point fits the shared 1 KiB.
 MAX_CAMERA_META_RESULT_BYTES = 8 * 1024

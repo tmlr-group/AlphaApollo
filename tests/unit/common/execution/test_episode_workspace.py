@@ -77,6 +77,59 @@ def test_old_observations_are_evicted_first(tmp_path, monkeypatch):
     assert "receipts.jsonl" in area.manifest()
 
 
+def test_observations_are_also_evicted_by_file_count(tmp_path, monkeypatch):
+    from alphaapollo.tool_execution.tools._episode_worker import MAX_HARNESS_ENTRIES
+
+    # Every harness file must stay within the worker's directory-walk bound.
+    assert _harness_area.MAX_OBS_FILES + len(_harness_area.TEXT_FILES) < MAX_HARNESS_ENTRIES
+    monkeypatch.setattr(_harness_area, "MAX_OBS_FILES", 4)
+    area = HarnessArea(tmp_path / "harness")
+    for call in range(1, 4):
+        area.put(f"obs/call_{call:04d}/head.jpg", b"x")
+        area.put(f"obs/call_{call:04d}/state.json", b"{}")
+    assert area.evicted_calls == [1]
+    assert sorted({p.split("/")[1] for p in area.manifest() if p.startswith("obs/")}) == [
+        "call_0002",
+        "call_0003",
+    ]
+
+
+def test_appended_lines_keep_the_manifest_equal_to_the_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(_harness_area, "OBS_EVICT_BYTES", 15)
+    area = HarnessArea(tmp_path / "harness")
+
+    def matches(path):
+        data = (area.root / path).read_bytes()
+        return area.manifest()[path] == {
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "bytes": len(data),
+        }
+
+    for seq in range(1, 4):
+        area.append("receipts.jsonl", {"seq": seq, "text": "红色方块"})
+        area.put(f"obs/call_{seq:04d}/head.jpg", b"x" * 10)
+        area.append("obs/index.jsonl", {"seq": seq, "dir": f"obs/call_{seq:04d}"})
+        assert matches("receipts.jsonl") and matches("obs/index.jsonl")
+    # Eviction rewrote the index; later appends extend the rewritten file.
+    index = [json.loads(line)["seq"] for line in area.read("obs/index.jsonl").splitlines()]
+    assert index == [3]
+    area.put("receipts.jsonl", b"")  # Replacing a jsonl file restarts its digest.
+    area.append("receipts.jsonl", {"seq": 4})
+    assert area.read("receipts.jsonl") == b'{"seq": 4}\n' and matches("receipts.jsonl")
+    monkeypatch.setattr(_harness_area, "MAX_TEXT_BYTES", len(b'{"seq": 4}\n') + 5)
+    with pytest.raises(ValueError):
+        area.append("receipts.jsonl", {"seq": 5})
+    assert area.read("receipts.jsonl") == b'{"seq": 4}\n' and matches("receipts.jsonl")
+
+
+def test_interface_digest_follows_the_granted_contract():
+    from alphaapollo.tool_execution.tools import episode_workspace
+
+    digest = episode_workspace.interface_sha256(("read", "ls"))
+    assert digest == episode_workspace.interface_sha256(["ls", "read"])
+    assert digest != episode_workspace.interface_sha256(("read", "ls", "write"))
+
+
 real = pytest.mark.skipif(
     os.getenv("ALPHAAPOLLO_RUN_REAL_PODMAN") != "1", reason="explicit real Podman opt-in required"
 )
@@ -222,6 +275,9 @@ def test_workspace_text_and_refusals_reach_the_model():
     assert agent_tool_response_payload(rejected)["error"] == message
     robot = ToolError("policy", "busy", "private detail", "c6", "vla_act")
     assert agent_tool_response_payload(robot)["error"] == "robotics tool request rejected"
+    # Only reviewed workspace refusal codes pass their message through.
+    unlisted = ToolError("policy", "budget_exhausted", "private detail", "c7", "read")
+    assert agent_tool_response_payload(unlisted)["error"] == "robotics tool request rejected"
     # Robot tools keep their allowlisted JSON projection.
     robot = agent_tool_response_payload(
         ToolResponse(call_id="c3", tool_id="vla_act", stdout='{"secret": 1}')
