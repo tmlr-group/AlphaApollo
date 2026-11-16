@@ -41,6 +41,46 @@ __all__ = [
 ]
 
 
+def validate_parallel_graph(steps, roles, inputs, output_step_id, error_type):
+    """Require a finite DAG whose every node contributes to one terminal join."""
+    if set(inputs) != set(steps):
+        raise error_type("parallel.inputs must cover exactly the configured steps")
+    for step_id, step in steps.items():
+        if step.kind != "agent" or step.candidate_from is not None:
+            raise error_type("parallel DAG currently requires agent nodes without candidate_from")
+        for source in inputs[step_id].values():
+            if source not in steps or source == step_id:
+                raise error_type("parallel input references an unknown node or itself")
+        template = step.input_template
+        if template is None:
+            template = roles[step.role].input_template
+        if inputs[step_id] and template is not None:
+            from string import Formatter
+
+            if "inputs" not in {field for _, field, _, _ in Formatter().parse(template)}:
+                raise error_type("a parallel join template must include {inputs}")
+    pending = set(steps)
+    done = set()
+    ordered = []
+    while pending:
+        ready = {name for name in pending if set(inputs[name].values()) <= done}
+        if not ready:
+            raise error_type("parallel workflow contains a cycle")
+        pending -= ready
+        done |= ready
+        ordered.extend(name for name in steps if name in ready)
+    ancestors = {output_step_id}
+    pending = [output_step_id]
+    while pending:
+        for source in inputs[pending.pop()].values():
+            if source not in ancestors:
+                ancestors.add(source)
+                pending.append(source)
+    if ancestors != set(steps):
+        raise error_type("every parallel node must contribute to the output node")
+    return tuple(ordered)
+
+
 def condition_matches(condition: str, outcome: str) -> bool:
     """Return whether a typed step outcome selects a transition condition."""
 

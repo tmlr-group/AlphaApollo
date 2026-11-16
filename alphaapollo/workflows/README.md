@@ -1,5 +1,9 @@
 # Workflows
 
+Explicit [parallel role DAGs and named joins](../../docs/architecture/parallel-workflow-roles.md)
+are available through `workflow.parallel` with a shared generation/role binding.
+Ordinary ordered workflows keep their existing defaults and execution path.
+
 This package owns configuration-driven orchestration above Reasoning. A
 `WorkflowConfig` defines roles, steps, and transitions; a `RunConfig` binds that
 preset to prepared data, runtimes, verifiers, an Environment, and persistence.

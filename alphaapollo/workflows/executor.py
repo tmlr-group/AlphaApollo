@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
@@ -70,6 +71,7 @@ class _ExecutionSlot:
     output: WorkflowStepOutput | None = None
     completed: bool = False
     stopped_early: bool = False
+    named_inputs: dict[str, AgentResult] | None = None
 
     @property
     def key(self) -> tuple[int, int]:
@@ -113,6 +115,8 @@ class WorkflowExecutor:
         *,
         stop_condition: Callable[[], bool] | None = None,
         branch_index: int | None = None,
+        role_binding=None,
+        execution_control=None,
     ) -> None:
         if not isinstance(workflow, WorkflowPlan):
             raise TypeError("workflow must be a Workflow")
@@ -134,6 +138,18 @@ class WorkflowExecutor:
         if step_observer is not None and not callable(step_observer):
             raise TypeError("step_observer must be callable when provided")
         self._step_observer = step_observer
+        self._role_binding = role_binding
+        self._execution_control = execution_control
+        self._parallel_session = None
+        self._parallel_lock = threading.Lock()
+        if workflow.config.parallel is not None:
+            if memory is not None or stop_condition is not None or branch_index is not None:
+                raise ValueError(
+                    "parallel workflow does not support memory, stop_condition or replicas"
+                )
+            from alphaapollo.workflows.parallel import validate_role_binding
+
+            validate_role_binding(role_binding, self._runtimes, execution_control)
         self._validate_targets()
 
     def run(self, workflow_input: WorkflowInput) -> WorkflowResult:
@@ -143,9 +159,40 @@ class WorkflowExecutor:
             raise TypeError("workflow_input must be a WorkflowInput")
         return self.run_batch((workflow_input,))[0]
 
+    @property
+    def parallel_cleanup_report(self):
+        return None if self._parallel_session is None else self._parallel_session.report()
+
+    @property
+    def parallel_step_results(self):
+        session = self._parallel_session
+        if session is None:
+            return ()
+        with session.lock:
+            return tuple(value for _, value in sorted(session.observed.items()))
+
+    def close(self, timeout=1.0):
+        """Bound waiting for owned DAG work; do not close borrowed runtime/resources."""
+        import math
+
+        if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("timeout must be finite and nonnegative")
+        session = self._parallel_session
+        if session is None:
+            return None
+        if not session.finished.is_set():
+            session.parent.cancel()
+            session.scope.cancel("Workflow closed")
+        session.finished.wait(timeout)
+        return session.report()
+
     def run_batch(self, inputs: Sequence[WorkflowInput]) -> list[WorkflowResult]:
         """Execute inputs while batching slots at identical Workflow steps."""
 
+        if self.workflow.config.parallel is not None:
+            from alphaapollo.workflows.parallel import run_parallel
+
+            return run_parallel(self, inputs)
         materialized = _coerce_inputs(inputs)
         if not materialized:
             return []
@@ -275,7 +322,11 @@ class WorkflowExecutor:
         if template is None:
             template = role.input_template
         if template is None:
-            template = "{problem}"
+            template = (
+                "{problem}\n\nRequired branch outputs (JSON):\n{inputs}"
+                if slot.named_inputs
+                else "{problem}"
+            )
         rendered_prompt = _render_template(
             template,
             slot=slot,
@@ -290,6 +341,12 @@ class WorkflowExecutor:
         # the public task instruction (for example Robotics) must still see
         # the unaugmented prompt when they initialize their episode.
         metadata["environment_user_prompt"] = rendered_prompt
+        if slot.named_inputs is not None:
+            metadata["session_id"] = task_id
+            metadata["workflow_join_inputs"] = {
+                name: {"task_id": value.task_id, "text": value.final_text}
+                for name, value in slot.named_inputs.items()
+            }
         if self._memory is not None:
             memory_context = self._memory.render_context(
                 slot.workflow_input,
@@ -342,7 +399,11 @@ class WorkflowExecutor:
             tools=role.tools,
             metadata=metadata,
             task_payload=_thaw_json(slot.workflow_input.task_payload),
-            branch_id=f"branch-{slot.branch_index}",
+            branch_id=(
+                f"role-{step.id}"
+                if slot.named_inputs is not None
+                else f"branch-{slot.branch_index}"
+            ),
             round_index=iteration - 1,
             sample_id=slot.branch_index,
         )
@@ -824,6 +885,11 @@ def _render_template(
 ) -> str:
     previous = slot.history[-1].output if slot.history else None
     values = {
+        "inputs": json.dumps(
+            {name: value.final_text for name, value in (slot.named_inputs or {}).items()},
+            ensure_ascii=False,
+            sort_keys=True,
+        ),
         "branch_index": str(slot.branch_index),
         "candidate": _candidate_text(slot, candidate_from),
         "feedback": _latest_feedback(slot),

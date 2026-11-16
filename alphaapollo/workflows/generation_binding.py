@@ -27,6 +27,7 @@ class WorkflowGenerationBinding:
     owner: ResourceOwner
     runtimes: Mapping[str, str]
     scheduling: Mapping[str, NativeSchedulingOptions] = field(default_factory=dict)
+    role_resource: str | None = None
 
     def __post_init__(self):
         try:
@@ -49,6 +50,15 @@ class WorkflowGenerationBinding:
             except ValueError as error:
                 raise ConfigError(str(error)) from error
         object.__setattr__(self, "runtimes", MappingProxyType(copied))
+        if self.role_resource is not None:
+            try:
+                self.owner.resource_limits(self.role_resource)
+            except ValueError as error:
+                raise ConfigError(str(error)) from error
+            if self.role_resource in copied.values():
+                raise ConfigError(
+                    "role and generation resources must be distinct to avoid deadlock"
+                )
         if not isinstance(self.scheduling, Mapping):
             raise ConfigError("generation binding scheduling must be a runtime/options mapping")
         scheduling = dict(self.scheduling)
@@ -62,6 +72,23 @@ class WorkflowGenerationBinding:
         native = {
             name for name, spec in resolved_runtimes.items() if spec.resource.type == "alphaapollo"
         }
+        if config.workflow.parallel is not None:
+            if self.role_resource is None:
+                raise ConfigError("parallel workflow requires a shared role_resource")
+            self.owner.resource_limits(self.role_resource)
+            if self.role_resource in self.runtimes.values():
+                raise ConfigError(
+                    "role and generation resources must be distinct to avoid deadlock"
+                )
+            if any(spec.resource.type != "alphaapollo" for spec in resolved_runtimes.values()):
+                raise ConfigError("parallel workflow currently requires Native runtimes")
+            if any(
+                self.scheduling.get(name, NativeSchedulingOptions()).mode != "independent"
+                for name in native
+            ):
+                raise ConfigError("parallel workflow requires independent Native scheduling")
+            if config.memory is not None:
+                raise ConfigError("parallel workflow requires isolated fresh state without memory")
         if set(self.runtimes) != native:
             raise ConfigError(
                 "generation binding must cover exactly the referenced Native runtimes"
@@ -151,7 +178,17 @@ class _GenerationSession:
             owns_backend=True,
         )
         bound = _ApolloGenerationBackend(
-            dispatcher, self.execution_control, scheduling=self.binding.scheduling.get(name)
+            dispatcher,
+            self.execution_control,
+            scheduling=self.binding.scheduling.get(name),
+            role_identity=(
+                None
+                if self.binding.role_resource is None
+                else {
+                    "resource": self.binding.role_resource,
+                    **asdict(self.binding.owner.resource_limits(self.binding.role_resource)),
+                }
+            ),
         )
         return bound
 
@@ -168,11 +205,12 @@ class _GenerationSession:
 
 
 class _ApolloGenerationBackend:
-    def __init__(self, dispatcher, execution_control, *, scheduling=None):
+    def __init__(self, dispatcher, execution_control, *, scheduling=None, role_identity=None):
         self.dispatcher = dispatcher
         self.backend = dispatcher.backend
         self.control = execution_control
         self.scheduling = scheduling
+        self.role_identity = role_identity
 
     @property
     def capabilities(self):
@@ -183,6 +221,8 @@ class _ApolloGenerationBackend:
         identity = self.backend.run_identity
         if self.scheduling is not None:
             identity = {**identity, "native_scheduling": asdict(self.scheduling)}
+        if self.role_identity is not None:
+            identity = {**identity, "workflow_role_admission": dict(self.role_identity)}
         return identity
 
     def generate(self, request):
