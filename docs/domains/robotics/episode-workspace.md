@@ -64,8 +64,20 @@ no information channel:
   connection.
 
 No reward, score, success verdict or simulator state is read. Harness write
-failures are recorded in `execution_evidence["workspace"]["harness_errors"]`
-and never end the episode.
+failures never end the episode. They are reported in
+`execution_evidence["workspace"]`:
+
+- `harness_errors`: one `{"error", "count"}` entry per kind of failure. The
+  per-call `call_N` is normalized, so a failure that repeats on every call
+  (for example a full `receipts.jsonl`) is one entry with a count. At most 32
+  kinds are kept; further kinds are counted under one entry.
+- `harness_complete`: `false` as soon as any receipt, frame or summary could
+  not be written.
+
+Each kind is logged with its traceback once, and closing the Environment logs
+one warning that summarizes an incomplete record. A frame that fails is skipped
+on its own: the other cameras, `state.json` and the call's receipt are still
+written.
 
 ## Agent tools
 
@@ -95,7 +107,7 @@ of the last step stay in the planner's image history instead of being repeated.
 |---|---|
 | Harness area | 128 MiB in total |
 | `obs/` | above 96 MiB or 2048 files, the oldest `call_N/` directories are removed, dropped from `obs/index.jsonl` and listed in `evicted_observation_calls`; the file bound keeps the harness below the worker's 4096-entry walk bound |
-| One text file | 4 MiB; one `.jsonl` line 16 KiB. `receipts.jsonl` stops growing at 4 MiB and later failures are listed in `harness_errors` |
+| One text file | 4 MiB; one `.jsonl` line 16 KiB. `receipts.jsonl` stops growing at 4 MiB; later receipts are counted in `harness_errors` |
 | One frame | 2 MiB |
 
 ## Enabling it

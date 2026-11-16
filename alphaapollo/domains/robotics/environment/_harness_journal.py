@@ -29,6 +29,9 @@ _MAX_ARGS_BYTES = 4 * 1024
 _MAX_RESULT_BYTES = 8 * 1024
 _MAX_SUMMARY_BYTES = 256 * 1024
 _CAMERA = re.compile(r"[^a-z0-9_.-]+")
+_CALL_DIR = re.compile(r"call_\d+")
+# Distinct error kinds kept in evidence; repeats only raise a count.
+_MAX_ERROR_KINDS = 32
 _EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png"}
 
 
@@ -106,13 +109,31 @@ class HarnessJournal:
         self._load_artifact = load_artifact
         self._image_frame = image_frame
         self._last_obs: str | None = None
-        self.errors: list[str] = []
+        # Error text -> occurrences. A full receipts file fails on every later
+        # call, so repeats are counted rather than listed or logged again.
+        self._errors: dict[str, int] = {}
+
+    @property
+    def errors(self) -> list[dict[str, Any]]:
+        """Distinct write failures with their counts; empty when the record is complete."""
+
+        return [{"error": error, "count": count} for error, count in self._errors.items()]
 
     def start(self, *, instruction: str, payload: Mapping[str, Any], observation: Any) -> None:
         self._guard(self._start, instruction, payload, observation)
 
     def turn(self, evidence: Mapping[str, Any], transition: Any, observation: Any) -> None:
         self._guard(self._turn, evidence, transition, observation)
+
+    def report_incomplete(self) -> None:
+        """Log once, at the end of the episode, that the record has gaps."""
+
+        if self._errors:
+            logger.warning(
+                "episode workspace record is incomplete (%d write failures): %s",
+                sum(self._errors.values()),
+                "; ".join(f"{error} x{count}" for error, count in self._errors.items()),
+            )
 
     def summary(self, text: str) -> bool:
         if not isinstance(text, str) or not text.strip():
@@ -159,7 +180,11 @@ class HarnessJournal:
         obs_before, obs_after = self._last_obs, None
         moved = isinstance(before, int) and isinstance(after, int) and after > before
         if moved and observation is not None and not transition.done:
-            obs_after = self._write_observation(sequence, after, payload, observation)
+            # A failed frame write must not also lose this call's receipt.
+            try:
+                obs_after = self._write_observation(sequence, after, payload, observation)
+            except Exception as exc:  # noqa: BLE001 - the workspace is an auxiliary record
+                self._record_error(exc)
         request = evidence.get("request", {})
         self._workspace.append(
             "receipts.jsonl",
@@ -189,7 +214,11 @@ class HarnessJournal:
         )
         for camera, media, data in _frames(observation, blocks):
             name = f"{camera}.{_EXTENSIONS.get(media, 'png')}"
-            self._workspace.put(f"{directory}/{name}", data)
+            try:
+                self._workspace.put(f"{directory}/{name}", data)
+            except Exception as exc:  # noqa: BLE001 - keep the other cameras
+                self._record_error(exc)
+                continue
             files.append(name)
         # Exactly the observation fields the model received with this step.
         state = {key: value for key, value in payload.items() if key != "tool"}
@@ -209,7 +238,16 @@ class HarnessJournal:
         try:
             result = function(*args)
         except Exception as exc:  # noqa: BLE001 - the workspace is an auxiliary record
-            self.errors.append(f"{type(exc).__name__}: {exc}"[:500])
-            logger.exception("episode workspace write failed")
+            self._record_error(exc)
             return None
         return True if result is None else result
+
+    def _record_error(self, exc: Exception) -> None:
+        # Per-call paths differ only in N; count them as one kind of failure.
+        error = _CALL_DIR.sub("call_N", f"{type(exc).__name__}: {exc}")[:500]
+        if error not in self._errors and len(self._errors) >= _MAX_ERROR_KINDS:
+            error = "further distinct harness write failures"
+        first = error not in self._errors
+        self._errors[error] = self._errors.get(error, 0) + 1
+        if first:
+            logger.exception("episode workspace write failed; repeats are only counted")

@@ -378,7 +378,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         if self._readonly_workspace is not None:
             evidence[self._workspace_evidence_key] = self._readonly_workspace.execution_evidence
         if self._harness is not None:
-            evidence[self._workspace_evidence_key]["harness_errors"] = list(self._harness.errors)
+            workspace_evidence = evidence[self._workspace_evidence_key]
+            workspace_evidence["harness_errors"] = self._harness.errors
+            # False when any receipt, frame or summary could not be written.
+            workspace_evidence["harness_complete"] = not workspace_evidence["harness_errors"]
         return evidence
 
     def _publish_execution_turn(self, evidence: dict[str, Any]) -> None:
@@ -888,6 +891,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
 
             target = Path(self._workspace_archive_dir) / self._environment_execution_id
             self._harness.export(target)
+        if self._harness is not None:
+            self._harness.report_incomplete()
         try:
             close = getattr(self._tool_bridge, "close", None)
             if callable(close):
