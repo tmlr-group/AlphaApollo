@@ -338,6 +338,15 @@ _GRASP_FAILURES = frozenset(
 )
 _REPEAT_RADIUS_M = 0.02
 _SNAP_RADIUS_M = 0.03
+# One retry follows an empty or slipped grasp inside the same call: a new model turn
+# costs minutes of the episode clock, a retry about 60-130 steps. The object is looked
+# for again within this radius of the failed pick, among tops of a similar size.
+_RETRIED_GRASPS = frozenset({"empty_grasp", "grasp_slipped"})
+_RETRY_RADIUS_M = 0.05
+_RETRY_MIN_STEPS = 60
+# After a slip the retry pinches lower (fraction of the object's height above its base;
+# the first attempt uses about half). Measured slips were 4-5 cm tall rounded objects.
+_SLIP_RETRY_PINCH = 0.3
 _THIN_OBJECT_M = 0.012
 _REACH_TOLERANCE_RAD = 0.2
 _CLOSE_MIN_STEPS = 10
@@ -504,7 +513,11 @@ PICK_PLACE_SPEC = ToolSpec(
         "A call that moved the robot also returns the fixed_camera map measured after "
         "its last motion, as locate_objects returns it (camera, table_z_m, regions, with "
         "the numbered view and close-ups): its ids are valid as pick_region / "
-        "place_region in the next call, so no separate locate_objects is needed. A pick given as a point is "
+        "place_region in the next call, so no separate locate_objects is needed. "
+        "After an empty or slipped grasp the tool retries once by itself on the object "
+        "measured again within 5 cm of the failed pick (pinching lower after a slip), when "
+        "at least 60 of the call's steps remain; retry reports the first outcome and the "
+        "steps include both attempts. A pick given as a point is "
         "measured again too: it snaps to the nearest measured top within 3 cm "
         "(measured_targets.pick.snapped_from_m) and uses that top's height, size and axis. "
         "Nearer points are taken with a vertical wrist and farther ones, including things "
@@ -1286,7 +1299,7 @@ class PrimitiveTools:
                 self._named_arm, self._other_targets = None, {}
             if limit is not None:
                 move["max_steps"] = min(int(move.get("max_steps", 260)), limit - used)
-            response = self._pick_place(
+            response = self._pick_place_retrying(
                 ToolRequest(call_id=request.call_id, tool_id=request.tool_id, arguments=move),
                 context,
                 observation,
@@ -1301,7 +1314,7 @@ class PrimitiveTools:
                     "simulator_steps_executed": last.get("simulator_steps_executed", 0),
                     **{
                         key: last[key]
-                        for key in ("landed", "measured_targets", "place_shift", "turn_limited")
+                        for key in ("landed", "measured_targets", "place_shift", "turn_limited", "retry")
                         if key in last
                     },
                     **(
@@ -1325,6 +1338,93 @@ class PrimitiveTools:
             call_id=request.call_id,
             tool_id=request.tool_id,
             stdout=json.dumps(payload, sort_keys=True),
+        )
+
+    def _pick_place_retrying(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+        observation: PublicRobotObservation,
+        *,
+        deadline: float | None,
+    ) -> ToolResponse:
+        """One pick and place; after an empty or slipped grasp, one bounded retry on the
+        object measured again near the failed pick (pinching lower after a slip)."""
+
+        response = self._pick_place(request, context, observation, deadline=deadline)
+        first = json.loads(response.stdout)
+        if first.get("outcome") not in _RETRIED_GRASPS or self.episode.status().done:
+            return response
+        failed = (first.get("measured_targets") or {}).get("pick", {}).get("top_xyz")
+        if failed is None and isinstance(request.arguments.get("pick"), Mapping):
+            given = request.arguments["pick"]
+            failed = [given["x"], given["y"], given["z"]]
+        surfaces = self._fresh_map()
+        limit = int(request.arguments.get("max_steps", 260)) - int(first.get("simulator_steps_executed", 0))
+        target = None
+        if failed is not None and surfaces is not None and limit >= _RETRY_MIN_STEPS:
+            size = (first.get("measured_targets") or {}).get("pick", {}).get("size_m")
+            for region in surfaces.get("regions", ()):
+                for item in region.get("on_top") or [region]:
+                    distance = math.hypot(
+                        item["centre_xyz"][0] - failed[0], item["centre_xyz"][1] - failed[1]
+                    )
+                    similar = size is None or (
+                        float(item["length_m"]) <= 2.0 * max(size[0], 0.01)
+                        and float(item.get("height_above_support_m", item.get("height_m", 0.0)))
+                        <= size[2] + 0.02
+                    )
+                    # An empty grasp at a point measured again in the same place would fail again.
+                    moved = first["outcome"] != "empty_grasp" or distance > 0.01
+                    if distance <= _RETRY_RADIUS_M and similar and moved and (target is None or distance < target[1]):
+                        target = (item, distance)
+        if target is None:
+            first["retry"] = {
+                "attempted": False,
+                "note": "no similar top measured within 5 cm of the failed pick (or none moved after an empty grasp)",
+            }
+            return ToolResponse(
+                call_id=response.call_id, tool_id=response.tool_id, stdout=json.dumps(first, sort_keys=True)
+            )
+        item, _ = target
+        x, y, z = (float(v) for v in item["centre_xyz"])
+        arguments = {
+            key: value
+            for key, value in request.arguments.items()
+            if key not in {"pick_region", "pick", "object_height_m", "object_length_m", "long_axis_yaw_deg", "then"}
+        }
+        arguments.update(
+            pick={"x": x, "y": y, "z": z},
+            object_height_m=float(item.get("height_above_support_m", item.get("height_m", 0.02))),
+            object_length_m=float(item["length_m"]),
+            max_steps=limit,
+        )
+        if float(item["length_m"]) >= 1.2 * max(float(item["width_m"]), 1e-6):
+            arguments["long_axis_yaw_deg"] = math.degrees(float(item["long_axis_yaw_rad"]))
+        if first["outcome"] == "grasp_slipped":
+            arguments["_pinch_fraction"] = _SLIP_RETRY_PINCH
+        second = json.loads(
+            self._pick_place(
+                ToolRequest(call_id=request.call_id, tool_id=request.tool_id, arguments=arguments),
+                context,
+                self.episode.observe(),
+                deadline=deadline,
+            ).stdout
+        )
+        second["retry"] = {
+            "attempted": True,
+            "first_outcome": first["outcome"],
+            "first_steps": first.get("simulator_steps_executed", 0),
+            "lower_pinch": first["outcome"] == "grasp_slipped",
+        }
+        second["simulator_steps_executed"] = int(first.get("simulator_steps_executed", 0)) + int(
+            second.get("simulator_steps_executed", 0)
+        )
+        for key in ("measured_targets",):
+            if key in first and key not in second:
+                second[key] = first[key]
+        return ToolResponse(
+            call_id=response.call_id, tool_id=response.tool_id, stdout=json.dumps(second, sort_keys=True)
         )
 
     def _pick_place(
@@ -1445,7 +1545,8 @@ class PrimitiveTools:
         def above_support() -> float:
             """Pad-centre height above the object's base at the grasp."""
             height = float(args.get("object_height_m", 0.02))
-            return max(0.003, min(0.5 * height - 0.004, 0.03))
+            pinch = float(args.get("_pinch_fraction", 0.5))
+            return max(0.003, min(pinch * height - 0.004, 0.03))
 
         def release_height() -> float:
             if "release_height_m" in args:
@@ -2078,7 +2179,11 @@ class PrimitiveTools:
                 if observation is None or not observation.arms:
                     raise PrimitiveFault("pick_place requires named-arm pose control")
                 timeout_s = context.effective_timeout_s()
-                run = self._pick_place_sequence if request.arguments.get("then") else self._pick_place
+                run = (
+                    self._pick_place_sequence
+                    if request.arguments.get("then")
+                    else self._pick_place_retrying
+                )
                 return run(
                     request,
                     context,

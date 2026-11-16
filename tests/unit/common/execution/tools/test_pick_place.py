@@ -872,3 +872,51 @@ def test_a_further_move_may_carry_a_reason_like_the_first():
 
     move = PICK_PLACE_SPEC.parameters["properties"]["then"]["items"]
     assert "reason" in move["properties"] and move.get("additionalProperties") is False
+
+
+def _offset_then_true(step):
+    # At step 0 the region centre is measured 4 cm beside the object; afterwards, on it.
+    x = -0.16 if step == 0 else -0.20
+    return {
+        "episode_steps_used": step,
+        "support_plane_z_m": 0.765,
+        "image_size": [640, 480],
+        "regions": [
+            {"id": 3, "centre_xyz": [x, -0.15, 0.785], "height_m": 0.02, "length_m": 0.03,
+             "width_m": 0.03, "long_axis_yaw_rad": 0.0, "pixel": [320, 240], "bbox": [300, 220, 340, 260]},
+        ],
+    }
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_an_empty_grasp_is_retried_once_on_the_object_measured_again(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    monkeypatch.setattr(
+        type(episode), "surface_objects",
+        lambda self, camera: _offset_then_true(self.status().episode_steps_used),
+    )
+    locate(tools)
+
+    _, result = invoke(
+        tools, arm="left", pick_region={"id": 3, "episode_steps_used": 0}, place=point(-0.10, -0.10, 0.77)
+    )
+
+    assert result["retry"]["attempted"] and result["retry"]["first_outcome"] == "empty_grasp"
+    assert result["outcome"] == "placed"
+    assert episode.status().episode_steps_used == result["simulator_steps_executed"]
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_no_retry_without_a_similar_top_nearby(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.30, -0.25, 0.775])  # nothing where the region was measured
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _offset_then_true(0))
+    locate(tools)
+
+    _, result = invoke(
+        tools, arm="left", pick_region={"id": 3, "episode_steps_used": 0}, place=point(-0.10, -0.10, 0.77)
+    )
+
+    assert result["outcome"] == "empty_grasp"
+    assert result["retry"]["attempted"] is False

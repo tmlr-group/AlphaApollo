@@ -680,6 +680,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                 "landed",
                 "note",
                 "place_shift",
+                "retry",
                 "camera",
                 "table_z_m",
                 "image_size",
