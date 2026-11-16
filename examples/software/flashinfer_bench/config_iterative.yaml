@@ -59,6 +59,10 @@ workflow:
       and edit that file. Follow the task interface exactly. Official evaluation consumes
       a frozen snapshot of main.py, not your final reply. Do not access benchmark
       files, optimized solutions, evaluator artifacts or run GPU timing yourself.
+      Your file and shell tools run in a CPU-only sandbox. CUDA devices are deliberately
+      unavailable there; do not probe devices, use sudo, install GPU packages, or try
+      to change the sandbox. Write the kernel without local GPU execution and submit
+      it for the external official GPU evaluator; its feedback arrives between revisions.
       Leave the complete source in main.py and reply with a brief status.
   - id: verifier
     target: benchmark
