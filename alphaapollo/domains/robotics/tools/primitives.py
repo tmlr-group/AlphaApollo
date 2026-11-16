@@ -500,7 +500,11 @@ PICK_PLACE_SPEC = ToolSpec(
         "before moving on. A place_region larger than the object (a basket, a tray) "
         "whose centre is out of this arm's reach is entered off-centre instead: points "
         "toward the arm that keep the object inside the region are tried first, reported "
-        "as place_shift, so a relay is needed only when none of them is reachable. A pick given as a point is "
+        "as place_shift, so a relay is needed only when none of them is reachable. "
+        "A call that moved the robot also returns the fixed_camera map measured after "
+        "its last motion, as locate_objects returns it (camera, table_z_m, regions, with "
+        "the numbered view and close-ups): its ids are valid as pick_region / "
+        "place_region in the next call, so no separate locate_objects is needed. A pick given as a point is "
         "measured again too: it snaps to the nearest measured top within 3 cm "
         "(measured_targets.pick.snapped_from_m) and uses that top's height, size and axis. "
         "Nearer points are taken with a vertical wrist and farther ones, including things "
@@ -694,6 +698,8 @@ class PrimitiveTools:
     _failed_picks: list[tuple[tuple[float, float, float], str]] = field(
         default_factory=list, init=False, repr=False
     )
+    # (episode step, surface map) of the last fixed_camera measurement this tool made.
+    _map_cache: tuple[int, dict[str, Any]] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not is_robot_episode(self.episode):
@@ -1552,6 +1558,33 @@ class PrimitiveTools:
                 hint["landed"] = landed
             if place_shift:
                 hint["place_shift"] = place_shift
+            if (
+                (pick is not None or place is not None)
+                and used > 0
+                and final != "interrupted"
+                and self.published_maps is not None
+                and not status.done
+            ):
+                # The scene after the last motion, measured as locate_objects would, so
+                # the next call can name regions without a separate measuring turn.
+                surfaces = self._fresh_map()
+                try:
+                    if surfaces is not None:
+                        from alphaapollo.domains.robotics.tools.inspection import _region_payload
+
+                        hint.update(
+                            camera="fixed_camera",
+                            table_z_m=round(float(surfaces["support_plane_z_m"]), 3),
+                            image_size=surfaces["image_size"],
+                            regions=[_region_payload(region) for region in surfaces["regions"]],
+                        )
+                        self.published_maps["fixed_camera"] = (
+                            status.episode_steps_used,
+                            frozenset(region["id"] for region in surfaces["regions"]),
+                        )
+                except (KeyError, TypeError, ValueError):  # an incomplete map is left out
+                    for key in ("camera", "table_z_m", "image_size", "regions"):
+                        hint.pop(key, None)
             if measured_targets:
                 hint["measured_targets"] = measured_targets
             if reach_log:
@@ -1911,6 +1944,23 @@ class PrimitiveTools:
                 best = (item, distance)
         return best
 
+    def _fresh_map(self) -> dict[str, Any] | None:
+        """The fixed_camera surface map of the current step (measured once per step), or
+        None when surface measurement is not granted or fails. Costs no simulator steps."""
+
+        measure = getattr(self.episode, "surface_objects", None)
+        if not self.allow_surface_snap or not callable(measure):
+            return None
+        step = self.episode.status().episode_steps_used
+        if self._map_cache is not None and self._map_cache[0] == step:
+            return self._map_cache[1]
+        try:
+            surfaces = measure(camera="fixed_camera")
+        except Exception:  # noqa: BLE001 - no fresh map: report nothing
+            return None
+        self._map_cache = (step, surfaces)
+        return surfaces
+
     def _landing(self, place: Mapping[str, float], height: float) -> dict[str, Any]:
         """Where the released object was measured, relative to the place point.
 
@@ -1918,12 +1968,8 @@ class PrimitiveTools:
         above the place point count, so an empty pad or table is not taken for it;
         taller things (a raised gripper) are left out.
         """
-        measure = getattr(self.episode, "surface_objects", None)
-        if not self.allow_surface_snap or not callable(measure):
-            return {}
-        try:
-            surfaces = measure(camera="fixed_camera")
-        except Exception:  # noqa: BLE001 - no fresh map: report nothing
+        surfaces = self._fresh_map()
+        if surfaces is None:
             return {}
         step = self.episode.status().episode_steps_used
         best = None

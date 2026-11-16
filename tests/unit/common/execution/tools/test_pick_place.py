@@ -566,9 +566,9 @@ def _landing_surfaces(step):
         "regions": [
             # The empty target pad is not taken for the object.
             {"id": 1, "centre_xyz": [-0.10, -0.10, 0.770], "height_m": 0.005, "length_m": 0.07,
-             "width_m": 0.07, "long_axis_yaw_rad": 0.0},
+             "width_m": 0.07, "long_axis_yaw_rad": 0.0, "pixel": [300, 260], "bbox": [280, 240, 320, 280]},
             {"id": 2, "centre_xyz": [-0.10, -0.04, 0.785], "height_m": 0.02, "length_m": 0.05,
-             "width_m": 0.03, "long_axis_yaw_rad": 0.0},
+             "width_m": 0.03, "long_axis_yaw_rad": 0.0, "pixel": [300, 220], "bbox": [290, 210, 310, 230]},
         ],
     }
 
@@ -653,13 +653,12 @@ def test_region_ids_count_only_from_a_map_the_planner_was_shown(robot, monkeypat
     )
     assert placed["outcome"] == "placed"
 
-    # The landed report shows only region 3 at the new step; region 5 from the step-0
-    # map relabelled with the new step is refused.
+    # The move returned the map measured after it; an id from the step-0 map is stale.
     steps = episode.status().episode_steps_used
     assert placed["landed"]["region_ref"] == {"id": 3, "episode_steps_used": steps, "camera": "fixed_camera"}
-    _, relabelled = invoke(tools, pick_region={"id": 5, "episode_steps_used": steps})
-    assert relabelled["outcome"] == "stale_region_ref"
-    assert f"latest fixed_camera surface map shown is from step {steps}" in relabelled["note"]
+    _, old = invoke(tools, pick_region={"id": 5, "episode_steps_used": 0})
+    assert old["outcome"] == "stale_region_ref"
+    assert f"latest fixed_camera surface map shown is from step {steps}" in old["note"]
     assert episode.status().episode_steps_used == steps
 
 
@@ -830,3 +829,37 @@ def test_a_small_out_of_reach_region_still_needs_a_relay(robot, monkeypatch):
 
     assert result["outcome"] == "place_unreachable" and result["simulator_steps_executed"] == 0
     assert "place_shift" not in result
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_move_returns_the_fresh_map_whose_ids_the_next_call_can_use(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    monkeypatch.setattr(
+        type(episode), "surface_objects",
+        lambda self, camera: _landing_surfaces(self.status().episode_steps_used),
+    )
+
+    _, first = invoke(
+        tools, pick=point(-0.20, -0.15, 0.785), object_height_m=0.02, place=point(-0.10, -0.10, 0.77)
+    )
+    steps = episode.status().episode_steps_used
+
+    assert first["camera"] == "fixed_camera" and first["table_z_m"] == 0.765
+    assert [region["id"] for region in first["regions"]] == [1, 2]
+    assert first["regions"][1]["centre_xyz"] == [-0.1, -0.04, 0.785]
+    # Region 1 was not the landed object, yet its id is valid now without locate_objects.
+    _, again = invoke(
+        tools, pick_region={"id": 2, "episode_steps_used": steps},
+        place_region={"id": 1, "episode_steps_used": steps},
+    )
+    assert again["outcome"] != "stale_region_ref"
+
+
+def test_no_map_is_attached_without_surface_measurement(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+
+    _, result = invoke(tools, pick=point(-0.20, -0.15, 0.785), place=point(-0.10, -0.10, 0.77))
+
+    assert result["outcome"] == "placed" and "regions" not in result

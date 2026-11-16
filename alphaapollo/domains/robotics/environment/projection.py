@@ -680,6 +680,10 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                 "landed",
                 "note",
                 "place_shift",
+                "camera",
+                "table_z_m",
+                "image_size",
+                "regions",
                 "moves",
                 "not_attempted",
                 "simulator_steps_executed",
@@ -1098,7 +1102,7 @@ def region_overview_blocks(
 
     if (
         not isinstance(outcome, ToolResponse)
-        or outcome.tool_id != "locate_objects"
+        or outcome.tool_id not in {"locate_objects", "pick_place"}
         or outcome.exit_code != 0
     ):
         return None

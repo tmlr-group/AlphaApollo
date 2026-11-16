@@ -115,3 +115,16 @@ def test_other_outcomes_keep_the_ordinary_feedback_views(tmp_path):
     assert region_overview_blocks(observation, load, _outcome(tool_id="back_project")) is None
     assert region_overview_blocks(observation, load, _outcome(exit_code=1)) is None
     assert region_overview_blocks(observation, load, None) is None
+
+
+def test_a_pick_place_result_carrying_a_fresh_map_is_shown_the_same_way(tmp_path):
+    observation, store = _observation(tmp_path)
+    region = {"id": 3, "bbox": [10, 12, 20, 22], "size_m": [0.08, 0.08, 0.005]}
+
+    blocks = region_overview_blocks(
+        observation, lambda ref: store[ref.id], _outcome(tool_id="pick_place", regions=[region])
+    )
+
+    assert blocks is not None and "NUMBERED REGIONS" in blocks[0]["text"]
+    # A pick_place result without a map keeps the ordinary feedback views.
+    assert region_overview_blocks(observation, lambda ref: store[ref.id], _outcome(tool_id="pick_place")) is None
