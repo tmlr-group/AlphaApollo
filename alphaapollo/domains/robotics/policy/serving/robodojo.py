@@ -84,6 +84,9 @@ class RoboDojoPolicy:
             ],
         )
         self._require_running()
+        self._connect()
+
+    def _connect(self):
         self._client = connect_robodojo_policy(
             host="127.0.0.1",
             port=self.options["port"],
