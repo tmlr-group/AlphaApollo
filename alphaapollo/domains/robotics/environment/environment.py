@@ -194,6 +194,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         original_time_budget_s=None,
         original_deadline_monotonic=None,
         vla_public_facts=None,
+        readonly_workspace: Any | None = None,
+        workspace: Any | None = None,
     ) -> None:
         if not is_robot_episode(episode):
             raise TypeError("episode must implement RobotEpisode")
@@ -301,6 +303,21 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._recorder = RobotEventRecorder(event_sink or NullEnvironmentEventSink())
         self._episode_execution_id = episode_execution_id
         self._environment_execution_id = str(uuid4())
+        if readonly_workspace is not None and workspace is not None:
+            raise ValueError("supply only one episode workspace")
+        self._workspace_evidence_key = (
+            "workspace" if workspace is not None else "readonly_workspace"
+        )
+        self._readonly_workspace = readonly_workspace if workspace is None else workspace
+        if self._readonly_workspace is not None:
+            from alphaapollo.domains.robotics.environment._workspace import workspace_routes
+
+            self._tool_bridge, self._catalog = workspace_routes(
+                self._tool_bridge,
+                self._catalog,
+                self._readonly_workspace,
+                self._environment_execution_id,
+            )
         self._boundary_journal = ExecutionJournal(self._environment_execution_id)
         self._execution_turns: list[dict[str, Any]] = []
         self._execution_lock = Lock()
@@ -360,7 +377,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         # for the Environment/tool worker to finish.
         with self._execution_lock:
             turns = list(self._execution_turns)
-        return {
+        evidence = {
             "schema_version": 1,
             "episode_execution_id": self._episode_execution_id,
             "environment_execution_id": self._environment_execution_id,
@@ -373,6 +390,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             "turns": deepcopy(turns),
             "boundaries": self._boundary_journal.snapshot(),
         }
+        if self._readonly_workspace is not None:
+            evidence[self._workspace_evidence_key] = self._readonly_workspace.execution_evidence
+        return evidence
 
     def _publish_execution_turn(self, evidence: dict[str, Any]) -> None:
         """Replace one immutable published row at an observed boundary."""
@@ -420,6 +440,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         session.activate()
         self._session = session
         try:
+            if self._readonly_workspace is not None:
+                self._readonly_workspace.prepare(
+                    session.execution_context(timeout_s=self._tool_timeout_s)
+                )
             reset = self._episode.reset()
             if self._receipt_hints is not None:
                 self._receipt_hints.reset()
@@ -495,6 +519,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             input_content = {"role": "environment", "content": model_content}
             ensure_safe_environment_input({"model_input": input_content})
         except Exception as exc:
+            if self._readonly_workspace is not None:
+                try:
+                    self._readonly_workspace.close()
+                except Exception as cleanup_error:
+                    session.cleanup_errors.append(str(cleanup_error))
             session.fail(_TERMINATION_INTERNAL)
             self._recorder.emit(
                 EnvironmentEventKind.FAILED,
@@ -899,6 +928,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
 
     def close(self) -> None:
         if self._closed:
+            if self._readonly_workspace is not None:
+                # A failed engine cleanup stays visible and can be retried even
+                # after the native episode/session have already closed.
+                self._readonly_workspace.close()
             return
         self._closed = True
         if self._observation_tools is not None:
@@ -927,6 +960,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             {
                 "cleanup_errors": list(cleanup_errors),
                 "event_errors": list(session.event_errors) if session is not None else [],
+                **(
+                    {self._workspace_evidence_key: self._readonly_workspace.execution_evidence}
+                    if self._readonly_workspace is not None
+                    else {}
+                ),
             },
         )
 
