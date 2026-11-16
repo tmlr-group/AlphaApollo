@@ -353,6 +353,8 @@ class PiSession:
         self._continuation = continuation
         self._conversation_id = str(uuid.uuid4()) if continuation else None
         self._conversation_workspace: Path | None = None
+        self._conversation_directory: Path | None = None
+        self._conversation_temporary: tempfile.TemporaryDirectory | None = None
         self._conversation_system: str | None = None
         self._conversation_started = False
         self._run_lock = threading.Lock()
@@ -466,7 +468,7 @@ class PiSession:
                     "--session-id",
                     self._conversation_id,
                     "--session-dir",
-                    str(self._conversation_workspace / ".alphaapollo-pi-sessions"),
+                    str(self._conversation_directory),
                 )
             )
         else:
@@ -526,6 +528,26 @@ class PiSession:
                 if self._conversation_workspace is None:
                     self._conversation_workspace = resolved
                     self._conversation_system = task.system
+                    # Native state belongs to the runtime, not the editable project.
+                    # Agents legitimately clean project files during a task.
+                    if self._audit_directory is not None:
+                        if self._audit_directory.is_relative_to(resolved):
+                            raise ValueError(
+                                "continuation audit_directory must be outside workspace"
+                            )
+                        self._conversation_directory = Path(
+                            tempfile.mkdtemp(prefix="pi-conversation-", dir=self._audit_directory)
+                        )
+                    else:
+                        self._conversation_temporary = tempfile.TemporaryDirectory(
+                            prefix="alphaapollo-pi-conversation-"
+                        )
+                        self._conversation_directory = Path(self._conversation_temporary.name)
+                        if self._conversation_directory.resolve().is_relative_to(resolved):
+                            self._conversation_temporary.cleanup()
+                            raise ValueError(
+                                "continuation temporary directory must be outside workspace"
+                            )
                 elif (
                     resolved != self._conversation_workspace
                     or task.system != self._conversation_system
@@ -555,7 +577,9 @@ class PiSession:
             self._run_lock.release()
 
     def _check_conversation_file(self) -> None:
-        directory = self._conversation_workspace / ".alphaapollo-pi-sessions"
+        directory = self._conversation_directory
+        if directory is None or directory.is_symlink() or not directory.is_dir():
+            raise RuntimeError("Pi conversation directory is missing or replaced")
         matches = []
         for path in directory.glob("*.jsonl"):
             if path.is_symlink() or not path.is_file():
@@ -908,6 +932,9 @@ class PiSession:
         if self._initial_content_path is not None:
             self._initial_content_path.unlink(missing_ok=True)
             self._initial_content_path = None
+        if self._conversation_temporary is not None:
+            self._conversation_temporary.cleanup()
+            self._conversation_temporary = None
         self._closed = True
 
 
