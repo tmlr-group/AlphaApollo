@@ -91,9 +91,23 @@ def execute(files, tool, arguments):
             raise ValueError("invalid line limit")
         lines = files[path].splitlines()
         end = min(len(lines), offset - 1 + limit)
-        output = "\n".join(lines[offset - 1 : end])
-        if end < len(lines):
-            output += f"\n[More lines available; next offset: {end + 1}.]"
+        # Stop at a line boundary within the output bound so the continuation
+        # offset survives; generic truncation would cut it off mid-line.
+        budget, shown, used = MAX_OUTPUT_BYTES - 80, [], 0
+        for line in lines[offset - 1 : end]:
+            size = len(line.encode("utf-8")) + (1 if shown else 0)
+            if used + size > budget:
+                break
+            shown.append(line)
+            used += size
+        following = offset + len(shown)
+        if not shown and offset <= end:
+            # One line longer than the bound: show its prefix and move past it.
+            prefix = lines[offset - 1].encode("utf-8")[:budget].decode("utf-8", "ignore")
+            shown, following = [prefix + " [line truncated]"], offset + 1
+        output = "\n".join(shown)
+        if following <= len(lines):
+            output += f"\n[More lines available; next offset: {following}.]"
         return bounded_output(output)
     pattern = arguments.get("pattern")
     if not isinstance(pattern, str) or not 1 <= len(pattern) <= 128:

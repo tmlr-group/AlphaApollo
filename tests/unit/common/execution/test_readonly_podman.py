@@ -156,6 +156,27 @@ def test_fixed_reader_queries_are_data_and_bounded():
             execute(files, tool, args)
 
 
+def test_bounded_read_pages_at_line_boundaries_with_a_continuation_offset():
+    text = "".join(f"line {index:03d} " + "x" * 50 + "\n" for index in range(40))
+    files = {"robokit/robot.md": text}
+    lines = text.splitlines()
+    offset, seen = 1, []
+    while True:
+        output = execute(files, "read", {"path": "robokit/robot.md", "offset": offset})
+        assert len(output.encode()) <= 1024 and "[Output truncated" not in output
+        body, _, note = output.partition("\n[More lines available; next offset: ")
+        seen += body.split("\n")
+        if not note:
+            break
+        offset = int(note.removesuffix(".]"))
+    assert seen == lines  # Every line exactly once, none cut mid-line.
+    long = {"long": "a" * 3000 + "\nnext"}
+    first = execute(long, "read", {"path": "long"})
+    assert len(first.encode()) <= 1024 and "[line truncated]" in first
+    assert first.endswith("next offset: 2.]")
+    assert execute(long, "read", {"path": "long", "offset": 2}) == "next"
+
+
 def test_empty_native_catalog_keeps_close_ownership_and_retry(tmp_path):
     from alphaapollo.domains.robotics.environment._workspace import workspace_routes
     from alphaapollo.tool_execution.tools import ToolCatalog
