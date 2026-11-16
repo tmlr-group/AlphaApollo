@@ -1,0 +1,180 @@
+"""Write an episode's public record into its workspace as the episode runs.
+
+Everything written here is something the model already received: the task
+text, the formatted tool response and the camera frames as projected for the
+planner. Nothing private (scores, success, simulator state) is read, so the
+workspace cannot become a side channel.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import re
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from alphaapollo.domains.robotics.environment.projection import load_observation_image_blocks
+
+logger = logging.getLogger(__name__)
+
+_MAX_RESULT_CHARS = 8000
+_MAX_SUMMARY_BYTES = 256 * 1024
+_CAMERA = re.compile(r"[^a-z0-9_.-]+")
+_EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png"}
+
+
+def public_payload(observation_text: object) -> dict[str, Any]:
+    """Decode the JSON body of a model-visible tool response."""
+
+    if not isinstance(observation_text, str):
+        return {}
+    text = observation_text.strip()
+    for prefix, suffix in (("<tool_response>", "</tool_response>"),):
+        if text.startswith(prefix) and text.endswith(suffix):
+            text = text[len(prefix) : -len(suffix)].strip()
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {"text": text[:_MAX_RESULT_CHARS]}
+    return value if isinstance(value, dict) else {"value": value}
+
+
+def _bounded(value: Any) -> Any:
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    if len(encoded) <= _MAX_RESULT_CHARS:
+        return value
+    return {"truncated": True, "chars": len(encoded), "text": encoded[:_MAX_RESULT_CHARS]}
+
+
+def _frames(
+    observation: Any, blocks: tuple[Mapping[str, Any], ...]
+) -> list[tuple[str, str, bytes]]:
+    """Pair each projected image block with its camera, in view order."""
+
+    images = [block for block in blocks if block.get("type") == "image_url"]
+    frames = []
+    for view, block in zip(observation.rgb_views, images, strict=False):
+        header, _, data = block["image_url"]["url"].partition(",")
+        media = header.removeprefix("data:").removesuffix(";base64")
+        name = _CAMERA.sub("_", str(view.name).lower()).strip("_.") or "camera"
+        frames.append((name, media, base64.b64decode(data)))
+    return frames
+
+
+class HarnessJournal:
+    """Fixed-layout writes for one RobotEnvironment; failures never end the episode."""
+
+    def __init__(
+        self,
+        workspace: Any,
+        *,
+        load_artifact: Callable[[Any], bytes] | None,
+        image_frame: str,
+    ) -> None:
+        self._workspace = workspace
+        self._load_artifact = load_artifact
+        self._image_frame = image_frame
+        self._last_obs: str | None = None
+        self.errors: list[str] = []
+
+    def start(self, *, instruction: str, payload: Mapping[str, Any], observation: Any) -> None:
+        self._guard(self._start, instruction, payload, observation)
+
+    def turn(self, evidence: Mapping[str, Any], transition: Any, observation: Any) -> None:
+        self._guard(self._turn, evidence, transition, observation)
+
+    def summary(self, text: str) -> bool:
+        if not isinstance(text, str) or not text.strip():
+            return False
+        data = text.encode("utf-8")[:_MAX_SUMMARY_BYTES]
+        return self._guard(self._workspace.put, "summary.md", data) is not None
+
+    def image_blocks(self, call_id: str | None) -> tuple[Mapping[str, Any], ...] | None:
+        if call_id is None:
+            return None
+        attached = self._workspace.take_image(call_id)
+        if attached is None:
+            return None
+        media, data = attached
+        return (
+            {"type": "text", "text": "workspace image"},
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{media};base64,{base64.b64encode(data).decode()}"},
+            },
+        )
+
+    def export(self, destination: Path) -> str | None:
+        return self._guard(self._workspace.export, destination)
+
+    # -- writers ---------------------------------------------------------
+    def _start(self, instruction: str, payload: Mapping[str, Any], observation: Any) -> None:
+        self._workspace.put("CONTEXT.md", f"## Task\n\n{instruction.strip()}\n".encode())
+        self._write_observation(0, 0, payload, observation)
+
+    def _turn(self, evidence: Mapping[str, Any], transition: Any, observation: Any) -> None:
+        sequence = evidence.get("request_sequence")
+        if not isinstance(sequence, int):
+            return  # Prose and malformed turns have no tool call to record.
+        payload = public_payload(transition.observation)
+        before, after = evidence.get("episode_steps_before"), evidence.get("episode_steps_after")
+        obs_before, obs_after = self._last_obs, None
+        moved = isinstance(before, int) and isinstance(after, int) and after > before
+        if moved and observation is not None and not transition.done:
+            obs_after = self._write_observation(sequence, after, payload, observation)
+        request = evidence.get("request", {})
+        self._workspace.append(
+            "receipts.jsonl",
+            {
+                "seq": sequence,
+                "sim_step": after,
+                "call_id": request.get("call_id"),
+                "tool": request.get("tool_id"),
+                "args": _bounded(request.get("arguments", {})),
+                "disposition": evidence.get("disposition"),
+                "result": _bounded(payload.get("tool", payload)),
+                "done": bool(transition.done),
+                "obs_before": obs_before,
+                "obs_after": obs_after,
+            },
+        )
+
+    def _write_observation(
+        self, sequence: int, sim_step: Any, payload: Mapping[str, Any], observation: Any
+    ) -> str | None:
+        if self._load_artifact is None or not getattr(observation, "rgb_views", None):
+            return None
+        directory = f"obs/call_{sequence:04d}"
+        files = []
+        blocks = load_observation_image_blocks(
+            observation, self._load_artifact, image_frame=self._image_frame
+        )
+        for camera, media, data in _frames(observation, blocks):
+            name = f"{camera}.{_EXTENSIONS.get(media, 'png')}"
+            self._workspace.put(f"{directory}/{name}", data)
+            files.append(name)
+        # Exactly the observation fields the model received with this step.
+        state = {key: value for key, value in payload.items() if key != "tool"}
+        self._workspace.put(
+            f"{directory}/state.json",
+            json.dumps(_bounded(state), ensure_ascii=False, sort_keys=True).encode(),
+        )
+        files.append("state.json")
+        self._workspace.append(
+            "obs/index.jsonl",
+            {"seq": sequence, "sim_step": sim_step, "dir": directory, "files": files},
+        )
+        self._last_obs = directory
+        return directory
+
+    def _guard(self, function: Callable[..., Any], *args: Any) -> Any:
+        try:
+            result = function(*args)
+        except Exception as exc:  # noqa: BLE001 - the workspace is an auxiliary record
+            self.errors.append(f"{type(exc).__name__}: {exc}"[:500])
+            logger.exception("episode workspace write failed")
+            return None
+        return True if result is None else result

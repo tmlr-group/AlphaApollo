@@ -190,6 +190,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         episode_execution_id: str | None = None,
         readonly_workspace: Any | None = None,
         workspace: Any | None = None,
+        workspace_archive_dir: str | None = None,
     ) -> None:
         if not is_robot_episode(episode):
             raise TypeError("episode must implement RobotEpisode")
@@ -305,6 +306,16 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 self._readonly_workspace,
                 self._environment_execution_id,
             )
+        self._harness = None
+        self._harness_observation: Any = None
+        self._workspace_archive_dir = workspace_archive_dir
+        if callable(getattr(workspace, "append", None)):
+            from alphaapollo.domains.robotics.environment._harness_journal import HarnessJournal
+
+            # Harness-written episode files (receipts, frames, summary) in the workspace.
+            self._harness = HarnessJournal(
+                workspace, load_artifact=load_artifact, image_frame=image_frame
+            )
         self._boundary_journal = ExecutionJournal(self._environment_execution_id)
         self._execution_turns: list[dict[str, Any]] = []
         self._execution_lock = Lock()
@@ -360,6 +371,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         }
         if self._readonly_workspace is not None:
             evidence[self._workspace_evidence_key] = self._readonly_workspace.execution_evidence
+        if self._harness is not None:
+            evidence[self._workspace_evidence_key]["harness_errors"] = list(self._harness.errors)
         return evidence
 
     def _publish_execution_turn(self, evidence: dict[str, Any]) -> None:
@@ -433,6 +446,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 feedback_mode=self._feedback_mode,
             )
             self._add_observation_context(initial_observation, public_observation)
+            if self._harness is not None:
+                self._harness.start(
+                    instruction=self._instruction,
+                    payload=initial_observation,
+                    observation=public_observation,
+                )
             observation_text = format_observation(initial_observation)
             model_content = initial_model_content(
                 instruction=self._instruction,
@@ -576,6 +595,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 evidence[field] = deepcopy(transition.metadata[field])
         if transition.termination_reason == _TERMINATION_INTERNAL:
             evidence["error"] = deepcopy(transition.metadata["internal_error"])
+        if self._harness is not None:
+            self._harness.turn(evidence, transition, self._harness_observation)
+            self._harness_observation = None
         self._publish_execution_turn(evidence)
         return replace(
             transition,
@@ -724,6 +746,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     self._publish_execution_turn(evidence)
                     with execution_scope(self._boundary_journal, evidence["request_id"]):
                         outcome = self._execute_tool(request, session)
+                    if self._harness is not None and request.tool_id == "read":
+                        image_blocks = self._harness.image_blocks(request.call_id)
                     evidence["disposition"] = "dispatch_returned"
                     self._publish_execution_turn(evidence)
                 except Exception as exc:  # noqa: BLE001 - dispatch faults end only this Episode
@@ -793,6 +817,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             )
         else:
             transition = self._build_running_transition(payload, request=request, outcome=outcome)
+        self._harness_observation = observation
         self._feedback = _TurnFeedback(
             request=request,
             outcome=outcome,
@@ -809,6 +834,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             session.terminate(reason)
             self._recorder.emit(EnvironmentEventKind.TERMINATED, session, {"reason": reason})
 
+    def record_compaction_summary(self, summary: str) -> bool:
+        """Write the agent's context-compaction summary to the workspace."""
+
+        if self._harness is None or self._closed:
+            return False
+        return self._harness.summary(summary)
+
     def close(self) -> None:
         if self._closed:
             if self._readonly_workspace is not None:
@@ -821,6 +853,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             self._observation_tools.close()
         session = self._session
         cleanup_errors = session.cleanup_errors if session is not None else []
+        if self._harness is not None and self._workspace_archive_dir is not None:
+            # Archive before the workspace container and its files are removed.
+            from pathlib import Path
+
+            target = Path(self._workspace_archive_dir) / self._environment_execution_id
+            self._harness.export(target)
         try:
             close = getattr(self._tool_bridge, "close", None)
             if callable(close):

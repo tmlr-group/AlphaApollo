@@ -202,3 +202,12 @@ def test_workspace_text_and_refusals_reach_the_model():
         ToolResponse(call_id="c3", tool_id="vla_act", stdout='{"secret": 1}')
     )
     assert "result" not in robot
+
+
+def test_journal_decodes_the_model_visible_payload():
+    from alphaapollo.domains.robotics.environment._harness_journal import public_payload
+
+    assert public_payload('{"tool": {"ok": true}}') == {"tool": {"ok": True}}
+    assert public_payload('<tool_response>\n{"a": 1}\n</tool_response>') == {"a": 1}
+    assert public_payload("plain prose") == {"text": "plain prose"}
+    assert public_payload(None) == {}
