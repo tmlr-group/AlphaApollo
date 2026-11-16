@@ -60,6 +60,12 @@ _MISSING = object()
 _HORIZON_REASON = "policy_horizon_exhausted"
 
 
+class _EpisodeDeadline(BaseException):
+    """Only the controller scores wall time. An agent may attach its partial evidence."""
+
+    evidence: dict[str, object] | None = None
+
+
 def _non_negative_int(value: object, *, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{name} must be a non-negative integer")
@@ -145,6 +151,7 @@ class EpisodeInteraction:
         policy_horizon: int,
         episode_execution_id: str | None = None,
         execution_journal: ExecutionJournal | None = None,
+        deadline_monotonic: float | None = None,
     ) -> None:
         if not implements_robot_backend(backend):
             raise TypeError("backend must implement RobotBackend")
@@ -175,6 +182,7 @@ class EpisodeInteraction:
         self._reset_context = reset_context
         self._reset = reset
         self._observation = observation
+        self.deadline_monotonic = deadline_monotonic
         self._policy_horizon = _positive_int(policy_horizon, name="policy_horizon")
         self._raw_step_origin = raw_step_origin
         self._policy_steps = 0
@@ -528,6 +536,16 @@ class ControllerBackendProxy:
         self._require_initialized()
         transition = self._interaction.execute_policy(action)
         return self._interaction._proxy_transition(transition)
+
+    def grasp_geometry(self):
+        """Read optional robot facts without permitting unrecorded physical steps."""
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        self.status()
+        read = getattr(self._interaction._backend, "grasp_geometry", None)
+        result = read() if callable(read) else None
+        self.status()
+        return result
 
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
         """Forward optional controller geometry without spending policy steps."""

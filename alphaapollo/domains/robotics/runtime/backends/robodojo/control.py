@@ -24,8 +24,23 @@ def _array(value, shape, name):
 
 class Control:
     def action_capabilities(self):
-        self.observe()
-        return RobotActionCapabilities(ACTION_LAYOUT, frozenset({EEF_POSE_NAMED_ARMS_ACTION}))
+        from alphaapollo.domains.robotics.runtime.grasp_geometry import PARALLEL_JAW_GRASP
+
+        semantics = {EEF_POSE_NAMED_ARMS_ACTION}
+        if self.grasp_geometry() is not None:
+            semantics.add(PARALLEL_JAW_GRASP)
+        return RobotActionCapabilities(ACTION_LAYOUT, frozenset(semantics))
+
+    def grasp_geometry(self):
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.grasp_geometry import (
+            X5_GRASP_GEOMETRY,
+        )
+
+        metadata = self.observe().backend_metadata
+        cameras = metadata.get("environment", {}).get("cameras", {})
+        if "fixed_camera" in cameras and "fixed_camera" in metadata.get("metric_depth_cameras", ()):
+            return X5_GRASP_GEOMETRY
+        return None
 
     def execute(self, action: RobotAction) -> RobotTransition:
         self.observe()

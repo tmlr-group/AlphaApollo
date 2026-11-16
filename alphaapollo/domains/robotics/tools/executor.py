@@ -20,6 +20,7 @@ from alphaapollo.domains.robotics.runtime import (
 )
 from alphaapollo.domains.robotics.tools._shared import runtime_failure
 from alphaapollo.domains.robotics.tools.catalog import (
+    DEFAULT_ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_TOOL_SPECS,
 )
@@ -31,6 +32,7 @@ from alphaapollo.domains.robotics.tools.control_body import (
     CONTROL_BODY_ACTION_REQUIREMENTS,
     DirectBodyTool,
 )
+from alphaapollo.domains.robotics.tools.grasp import GROUNDED_TOOL_IDS, GraspTools
 from alphaapollo.domains.robotics.tools.inspection import InspectionTools
 from alphaapollo.domains.robotics.tools.navigation import NavigateToTool
 from alphaapollo.domains.robotics.tools.perception import (
@@ -253,7 +255,7 @@ def build_robotics_tool_executors(
 
     executable_ids = {spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS}
     if tool_ids is None:
-        granted = tuple(spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS)
+        granted = tuple(spec.tool_id for spec in DEFAULT_ROBOTICS_EXECUTABLE_SPECS)
     else:
         if isinstance(tool_ids, (str, bytes)) or not isinstance(tool_ids, Sequence):
             raise TypeError("tool_ids must be a sequence of tool IDs")
@@ -296,6 +298,9 @@ def build_robotics_tool_executors(
             "perception tools require perception_provider implementing PerceptionProvider"
         )
 
+    # back_project and the grasp tools need simulator depth; their grant selects
+    # the grounded-grasp ablation contract for primitives and VLA receipts.
+    grounded = tool_ids is not None and bool(GROUNDED_TOOL_IDS.intersection(granted))
     if "vla_act" in pending:
         supplied["vla_act"] = VLAActTool(
             provider=vla_provider,
@@ -303,6 +308,7 @@ def build_robotics_tool_executors(
             default_max_actions=vla_default_max_actions,
             max_actions_limit=vla_max_actions_limit,
             action_receipts=vla_action_receipts,
+            measured_jaw_openings=grounded,
         )
     if perception_ids:
         perception = PerceptionTools(
@@ -312,11 +318,19 @@ def build_robotics_tool_executors(
             provider_config_identity=perception_provider_identity,
         )
         supplied.update({tool_id: perception for tool_id in perception_ids})
+    grasp_ids = pending & {"grasp_plan", "execute_grasp"}
+    if grasp_ids:
+        grasp = GraspTools(episode)
+        supplied.update({tool_id: grasp for tool_id in grasp_ids})
     if inspection_ids:
         inspection = InspectionTools(episode=episode)
         supplied.update({tool_id: inspection for tool_id in inspection_ids})
     if primitive_ids:
-        primitives = PrimitiveTools(episode=episode)
+        primitives = PrimitiveTools(
+            episode=episode,
+            allow_target_ref=grounded and "back_project" in granted,
+            grounded=grounded,
+        )
         supplied.update({tool_id: primitives for tool_id in primitive_ids})
     if "control_arm" in pending:
         supplied["control_arm"] = DirectPoseTool(episode=episode)
@@ -339,6 +353,8 @@ def build_robotics_tool_executors(
     ):
         if tool_id in bound:
             action_requirements[tool_id] = PRIMITIVE_ACTION_REQUIREMENTS
+    for tool_id in {"grasp_plan", "execute_grasp"} & bound.keys():
+        action_requirements[tool_id] = GraspTools.action_requirements
     vla_requirements = None
     if "vla_act" in bound:
         vla_requirements = vla_action_requirements(vla_provider, source="vla_act")

@@ -33,6 +33,7 @@ from alphaapollo.domains.robotics.runtime.evidence import (
 )
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
+    jaw_openings_m,
     json_mapping,
     object_schema,
     public_observation_payload,
@@ -98,6 +99,25 @@ VLA_ACT_SPEC = ToolSpec(
 )
 
 
+def _receipt_vla_act_spec() -> ToolSpec:
+    """Describe the opt-in receipt so the model reads an action cap as a decision point."""
+    parameters = thaw_json(VLA_ACT_SPEC.parameters)
+    parameters["properties"]["max_actions"]["description"] = (
+        "Maximum policy actions before returning control. Omit to use the configured "
+        "default. Reaching this limit indicates neither success nor failure."
+    )
+    return replace(
+        VLA_ACT_SPEC,
+        description=(
+            "Execute a bounded segment of the learned robot policy from the current observation. "
+            "The policy receives the supplied language instruction and re-predicts between "
+            "action chunks. Returns steps, stop reason and available measured motion. An action "
+            "cap is a decision point."
+        ),
+        parameters=parameters,
+    )
+
+
 def _positive_int(value: object, *, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"{name} must be a positive integer")
@@ -105,13 +125,18 @@ def _positive_int(value: object, *, name: str) -> int:
 
 
 def vla_act_spec(
-    *, max_actions_limit: int = MAX_ACTIONS_LIMIT, supports_gripper_handoff: bool = True
+    *,
+    max_actions_limit: int = MAX_ACTIONS_LIMIT,
+    supports_gripper_handoff: bool = True,
+    action_receipts: bool = False,
 ) -> ToolSpec:
     """Advertise the composition's action ceiling and supported command handoff.
 
     Handoff requires a declared single binary gripper command. Compositions
     with measured opening fractions or multiple native gripper channels must
     omit that option. The executor retains the same capability check.
+    ``action_receipts`` describes the opt-in receipt returned by
+    ``VLAActTool(action_receipts=True)``.
     """
 
     limit = _positive_int(max_actions_limit, name="max_actions_limit")
@@ -119,9 +144,12 @@ def vla_act_spec(
         raise ValueError(f"max_actions_limit must be <= {MAX_ACTIONS_LIMIT}")
     if type(supports_gripper_handoff) is not bool:
         raise TypeError("supports_gripper_handoff must be a boolean")
+    if type(action_receipts) is not bool:
+        raise TypeError("action_receipts must be a boolean")
+    base = _receipt_vla_act_spec() if action_receipts else VLA_ACT_SPEC
     if limit == MAX_ACTIONS_LIMIT and supports_gripper_handoff:
-        return VLA_ACT_SPEC
-    parameters = thaw_json(VLA_ACT_SPEC.parameters)
+        return base
+    parameters = thaw_json(base.parameters)
     if not supports_gripper_handoff:
         parameters["properties"].pop("stop_on_gripper_change")
     if limit != MAX_ACTIONS_LIMIT:
@@ -132,7 +160,7 @@ def vla_act_spec(
             f"(default and maximum {limit} for this run). "
             "A shorter segment returns control sooner; the episode may end before the limit."
         )
-    return replace(VLA_ACT_SPEC, parameters=parameters)
+    return replace(base, parameters=parameters)
 
 
 class PolicyPredictionError(RuntimeError):
@@ -226,6 +254,7 @@ class VLAActTool:
     default_max_actions: int = 25
     max_actions_limit: int = MAX_ACTIONS_LIMIT
     action_receipts: bool = False
+    measured_jaw_openings: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.provider, VLAProvider):
@@ -246,6 +275,8 @@ class VLAActTool:
             raise ValueError("default_max_actions must be <= max_actions_limit")
         if type(self.action_receipts) is not bool:
             raise TypeError("action_receipts must be a boolean")
+        if type(self.measured_jaw_openings) is not bool:
+            raise TypeError("measured_jaw_openings must be a boolean")
 
     @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
@@ -309,6 +340,9 @@ class VLAActTool:
             # re-prediction, not a fresh allowance per iteration.
             total_timeout = context.effective_timeout_s()
             deadline = None if total_timeout is None else _monotonic() + total_timeout
+            # Physical pad separation is part of the grounded-grasp ablation only.
+            measure_jaws = self.action_receipts and self.measured_jaw_openings
+            initial_gaps = jaw_openings_m(self.episode) if measure_jaws else {}
             first_observation = None
             transition = None
             prediction = None
@@ -443,9 +477,13 @@ class VLAActTool:
                 # Motion is descriptive only: an unreadable endpoint pair must
                 # not turn an executed segment into a failed call.
                 try:
-                    payload["measured_motion"] = _measured_motion(
-                        first_observation, transition.observation
-                    )
+                    motion = _measured_motion(first_observation, transition.observation)
+                    final_gaps = jaw_openings_m(self.episode) if measure_jaws else {}
+                    for arm in motion:
+                        name = arm["arm"]
+                        if name in initial_gaps and name in final_gaps:
+                            arm["jaw_opening_m"] = [initial_gaps[name], final_gaps[name]]
+                    payload["measured_motion"] = motion
                 except Exception:  # noqa: BLE001 - omit the optional receipt row set
                     pass
             elif grip_event is not None:

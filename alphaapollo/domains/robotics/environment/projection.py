@@ -37,6 +37,7 @@ from alphaapollo.domains.robotics.runtime import (
     RobotImageOrientation,
     planner_image_transform,
 )
+from alphaapollo.domains.robotics.tools._shared import GripperCommandPreconditionResponse
 from alphaapollo.tool_execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.environments.default.projection import (
     MAX_OBSERVATION_STREAM_BYTES,
@@ -321,7 +322,15 @@ def agent_tool_response_payload(
             if public_result:
                 payload["result"] = public_result
         else:
-            payload.update(_project_tool_failure(output))
+            payload.update(_project_tool_failure(result.tool_id, output))
+            if isinstance(result, GripperCommandPreconditionResponse):
+                payload.update(
+                    error="Explicit gripper commands are required before this action.",
+                    code="gripper_command_required",
+                    required_parameters=list(result.required_parameters),
+                )
+            if result.tool_id == "execute_grasp" and output and "stages" in output:
+                payload["result"] = _project_tool_result(result.tool_id, output)
             payload["isError"] = True
         return _bound_agent_payload(payload)
 
@@ -449,6 +458,10 @@ _PERCEPTION_ITEM_FIELDS = frozenset(
 _CAMERA_FIELDS = frozenset({"width", "height", "intrinsics", "extrinsics"})
 _PRIMITIVE_RESULT_FIELDS = frozenset(
     {
+        "profile",
+        "arm",
+        "gripper_opening_normalized",
+        "jaw_opening_m",
         "stop_reason",
         "episode_steps_used",
         "error_unit",
@@ -463,11 +476,14 @@ _PRIMITIVE_RESULT_FIELDS = frozenset(
         "gripper",
         "target",
         "final_eef_pos",
+        "initial_eef_pos",
+        "eef_delta_m",
         "final_yaw_rad",
     }
 )
 _BACK_PROJECT_FIELDS = frozenset(
     {
+        "offset_target_world_xyz",
         "camera",
         "pixel",
         "image_size",
@@ -520,12 +536,75 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                         "eef_delta_m",
                         "gripper_joint_positions_m",
                         "gripper_opening_normalized",
+                        "jaw_opening_m",
                     },
                 )
                 for arm in output["measured_motion"]
                 if isinstance(arm, Mapping)
             ]
             return _bound_result_rows(result, "measured_motion", MAX_OBSERVATION_STREAM_BYTES)
+        return result
+    if tool_id == "grasp_plan":
+        result = _copy_fields(
+            output,
+            {
+                "arm",
+                "frame",
+                "pose_point",
+                "measured_span_m",
+                "stop_reason",
+                "edge_check",
+                "target_to_edge_midpoint_m",
+            },
+        )
+        result["candidates"] = [
+            _copy_fields(
+                item,
+                {
+                    "candidate_id",
+                    "pregrasp_position_m",
+                    "grasp_position_m",
+                    "quaternion_xyzw",
+                    "jaw_width_m",
+                },
+            )
+            for item in output.get("candidates", [])
+            if isinstance(item, Mapping)
+        ]
+        return result
+    if tool_id == "execute_grasp":
+        result = _copy_fields(
+            output,
+            {
+                "attempts",
+                "edge_check",
+                "target_to_edge_midpoint_m",
+                "measured_span_m",
+                "arm",
+                "stop_reason",
+                "simulator_steps_executed",
+                "episode_steps_used",
+                "progress_uncertain",
+            },
+        )
+        result["stages"] = [
+            _copy_fields(
+                item,
+                {
+                    "attempt",
+                    "stage",
+                    "stop_reason",
+                    "reached",
+                    "simulator_steps_executed",
+                    "position_error_m",
+                    "jaw_opening_m",
+                    "source_surface_displacement_m",
+                    "grasp_evidence",
+                },
+            )
+            for item in output.get("stages", [])
+            if isinstance(item, Mapping)
+        ]
         return result
     if tool_id in {"inspect_image", "review_history"}:
         return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
@@ -578,11 +657,38 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
         cameras = output.get("cameras")
         return {"cameras": _agent_camera_views(cameras) if isinstance(cameras, Mapping) else []}
     if tool_id == "back_project":
-        return _copy_fields(output, _BACK_PROJECT_FIELDS)
+        result = _copy_fields(output, _BACK_PROJECT_FIELDS)
+        if isinstance(output.get("surface_pair"), Mapping):
+            result["surface_pair"] = _copy_fields(
+                output["surface_pair"],
+                {
+                    "second_pixel",
+                    "second_world_xyz",
+                    "midpoint_world_xyz",
+                    "span_m",
+                    "unit_direction_world",
+                },
+            )
+        if "target_ref" in output:
+            result["target_ref"] = _copy_fields(result, {"camera", "pixel", "episode_steps_used"})
+        return result
     return {}
 
 
-def _project_tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
+_GRASP_SELECTION_HINTS = {
+    "missing_target": "No grasp target. Supply either a fresh target or a current candidate_id.",
+    "ambiguous_target": "Both target and candidate_id were supplied. Remove one and retry.",
+    "unknown_candidate": (
+        "Unknown candidate_id. Choose an ID from the latest grasp plan or measure a fresh target."
+    ),
+    "stale_candidate": (
+        "The grasp plan is no longer current. Measure a fresh target and submit it directly "
+        "or plan again before choosing a candidate_id."
+    ),
+}
+
+
+def _project_tool_failure(tool_id: str, output: Mapping[str, Any] | None) -> dict[str, Any]:
     """Retain execution evidence without exposing untrusted exception details."""
 
     raw = output if output is not None else {}
@@ -593,6 +699,15 @@ def _project_tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
         # lost. Exact execution counters and uncertainty are mutually exclusive.
         failure["progress_uncertain"] = True
     else:
+        selection = raw.get("selection_error")
+        if (
+            tool_id == "execute_grasp"
+            and isinstance(selection, str)
+            and selection in _GRASP_SELECTION_HINTS
+        ):
+            failure["error"] = _GRASP_SELECTION_HINTS[selection]
+        elif tool_id == "execute_grasp" and raw.get("stop_reason") == "status_read_failed":
+            failure["error"] = "Could not read episode status after the confirmed grasp stage."
         # Stdout is tool-controlled data, so only non-boolean, non-negative
         # integers may cross the projection boundary as exact counters.
         for key in _EXECUTION_COUNTER_KEYS:
@@ -767,6 +882,9 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 # ASCII-escaped JSON instead would cut a non-ASCII page and
                 # lose its next-offset marker.
                 text = value["text"]
+        elif key == "result" and payload.get("tool_id") in {"grasp_plan", "execute_grasp"}:
+            # Two proposals or up to ten stage receipts need to stay structured.
+            limit = 4096
         if len(text.encode("utf-8")) <= limit:
             continue
         if key in _EXECUTION_COUNTER_KEYS:

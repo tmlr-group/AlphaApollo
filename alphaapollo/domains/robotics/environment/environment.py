@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 import traceback
 from collections.abc import Callable, Mapping
 from copy import deepcopy
@@ -181,6 +182,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         event_sink: EnvironmentEventSink | None = None,
         max_turns: int | None = None,
         max_episode_steps: int | None = None,
+        deadline_monotonic: float | None = None,
         tool_timeout_s: float | None = None,
         feedback_mode: FeedbackMode = "differentiated",
         finish_tool_id: str | None = "finish",
@@ -241,7 +243,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             tuple(
                 spec
                 for spec in ROBOTICS_EXECUTABLE_SPECS
-                if spec.tool_id not in {"control_arm", "control_body", "navigate_to"}
+                if spec.tool_id
+                not in {"control_arm", "control_body", "navigate_to", "grasp_plan", "execute_grasp"}
             )
         )
         supplied_specs = supplied.list_specs(include_internal=True)
@@ -264,6 +267,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             {"control_arm", "control_body", "navigate_to"} & supplied_ids
         )
         self._body_control = bool({"control_body", "navigate_to"} & supplied_ids)
+        self._grasp_tools = bool({"grasp_plan", "execute_grasp"} & supplied_ids)
+        self._direct_pose_feedback = self._direct_pose_feedback or self._grasp_tools
         shadowed = next(
             (spec for spec in supplied_specs if spec.tool_id == finish_tool_id),
             None,
@@ -325,6 +330,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             max_episode_steps,
             name="max_episode_steps",
         )
+        self._deadline_monotonic = deadline_monotonic
         self._tool_timeout_s = tool_timeout_s
         self._feedback_mode = feedback_mode
         self._finish_tool_id = finish_tool_id
@@ -433,6 +439,19 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 require_action_capabilities(
                     CONTROL_BODY_ACTION_REQUIREMENTS,
                     read_robot_action_capabilities(self._episode),
+                )
+            if self._grasp_tools:
+                from alphaapollo.domains.robotics.runtime.grasp_geometry import read_grasp_geometry
+                from alphaapollo.domains.robotics.tools.grasp import grasp_spec
+
+                geometry = read_grasp_geometry(self._episode, observation=reset.observation)
+                self._catalog = ToolCatalog(
+                    tuple(
+                        grasp_spec(spec, geometry)
+                        if spec.tool_id in {"grasp_plan", "execute_grasp"}
+                        else spec
+                        for spec in self._catalog.list_specs(include_internal=True)
+                    )
                 )
             self._steps_used = reset.status.episode_steps_used
             public_observation = reset.observation
@@ -934,6 +953,21 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 tool_id=request.tool_id,
                 call_id=request.call_id,
             )
+        if (
+            allowed_tool_ids is not None
+            and (
+                request.tool_id == "grasp_plan"
+                or (request.tool_id == "move_to" and "target_ref" in request.arguments)
+            )
+            and "back_project" not in allowed_tool_ids
+        ):
+            return ToolError(
+                stage="policy",
+                code="tool_not_allowed",
+                message=f"{request.tool_id} with target_ref requires the back_project grant",
+                tool_id=request.tool_id,
+                call_id=request.call_id,
+            )
         catalog = self._finish_catalog if request.tool_id == self._finish_tool_id else self._catalog
         resolved = catalog.resolve(request)
         return resolved if isinstance(resolved, ToolError) else None
@@ -1032,6 +1066,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         payload["episode_steps_used"] = self._steps_used
         payload["max_episode_steps"] = self._max_episode_steps
         payload["remaining_steps"] = self._remaining_steps()
+        if self._deadline_monotonic is not None:
+            payload["remaining_time_s"] = max(
+                0, math.ceil(self._deadline_monotonic - time.monotonic())
+            )
         # Structured decisions include rejected calls and finish claims, but
         # exclude planner prose; this is not a Workflow or Runtime turn budget.
         payload["turns_used"] = self._turns_used

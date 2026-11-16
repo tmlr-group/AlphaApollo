@@ -15,6 +15,7 @@ import json
 import traceback
 from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import fields
 from typing import Any
 
 from alphacore.artifacts.schemas import require_json_value
@@ -23,6 +24,8 @@ from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
     PublicRobotProprioception,
     RobotEpisode,
+    RobotGroundedPoint,
+    RobotInspectionEpisode,
 )
 from alphaapollo.tool_execution.tools.base import ToolRequest, ToolResponse
 
@@ -34,6 +37,7 @@ _EXECUTION_COUNTER_KEYS = (
 
 __all__ = [
     "ToolArgumentError",
+    "back_project_pixel",
     "json_mapping",
     "last_gripper_command",
     "object_schema",
@@ -53,6 +57,39 @@ class ToolArgumentError(ValueError):
     envelope; any other exception — including a ``TypeError`` raised inside a
     provider or backend — is a runtime fault and keeps its traceback.
     """
+
+
+class GripperCommandPreconditionResponse(ToolResponse):
+    """Trusted in-process failure carrying only allowlisted public parameter names.
+
+    It remains a normal ToolResponse snapshot: private stdout is unchanged and
+    the extra typed attribute is consumed before external MCP serialization.
+    An arbitrary stdout mapping can never opt into this projection.
+    """
+
+    __slots__ = ("required_parameters",)
+
+    def __init__(self, response: ToolResponse, *, required_parameters: tuple[str, ...]) -> None:
+        allowed = {"hold_gripper_closed", "other_gripper_closed", "other_grippers_closed"}
+        if (
+            type(required_parameters) is not tuple
+            or not 1 <= len(required_parameters) <= 2
+            or any(type(name) is not str or name not in allowed for name in required_parameters)
+            or len(set(required_parameters)) != len(required_parameters)
+            or response.exit_code == 0
+        ):
+            raise ValueError("invalid gripper-command precondition response")
+        super().__init__(
+            **{field.name: getattr(response, field.name) for field in fields(ToolResponse)}
+        )
+        object.__setattr__(self, "required_parameters", required_parameters)
+
+
+def back_project_pixel(
+    episode: RobotInspectionEpisode, camera: str, pixel: Mapping[str, int | float]
+) -> RobotGroundedPoint:
+    """Pass schema-validated JSON pixel coordinates to the episode as integer indices."""
+    return episode.back_project(camera=camera, pixel_x=int(pixel["x"]), pixel_y=int(pixel["y"]))
 
 
 def last_gripper_command(episode: RobotEpisode) -> bool | None:
@@ -221,3 +258,14 @@ def thaw_json(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [thaw_json(item) for item in value]
     return value
+
+
+def jaw_openings_m(episode) -> dict[str, float]:
+    """Read optional measured apertures without requiring a new Episode protocol."""
+    read = getattr(episode, "jaw_openings_m", None)
+    if not callable(read):
+        return {}
+    try:
+        return read()
+    except Exception:  # noqa: BLE001 - optional telemetry must not invalidate confirmed actions
+        return {}
