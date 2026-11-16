@@ -127,14 +127,21 @@ class SceneRefRegistry:
         if len(names) != (2 if method == "two_view" else 1):
             raise ValueError("measurement method and camera count disagree")
         now = _finite(self._clock(), "monotonic clock")
-        self._refs = {key: ref for key, ref in self._refs.items() if ref.expires_at_monotonic > now}
+        digest = observation_digest(observation)
+        self._refs = {
+            key: ref
+            for key, ref in self._refs.items()
+            if ref.expires_at_monotonic > now
+            and ref.issued_step == issued_step
+            and ref.observation_digest == digest
+        }
         if len(self._refs) >= self._max_refs:
             raise RuntimeError("SceneRef capacity reached; consume a fresh bounded measurement")
         ref = SceneRef(
             ref_id=secrets.token_urlsafe(24),
             frame=frame,
             point_m=point,
-            observation_digest=observation_digest(observation),
+            observation_digest=digest,
             observation_timestamp=observation.observation_timestamp,
             issued_step=issued_step,
             uncertainty_m=uncertainty,
