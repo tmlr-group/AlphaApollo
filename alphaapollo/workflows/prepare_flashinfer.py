@@ -65,7 +65,9 @@ def prepare(config_path, output):
     runtime["options"]["workspace_root"] = str(output / "workspaces")
     # Pi audit events are retained independently of the workspace candidate.
     if runtime["options"]["agent"] == "pi":
-        runtime["options"].setdefault("session", {})["audit_directory"] = str(output / "pi-audit")
+        audit = output / "pi-audit"
+        audit.mkdir(mode=0o700)
+        runtime["options"].setdefault("session", {})["audit_directory"] = str(audit)
     parse_run_config(raw, base_dir=output)
     destination = output / "run.yaml"
     destination.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")

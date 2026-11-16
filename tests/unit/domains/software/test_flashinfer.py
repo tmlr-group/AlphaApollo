@@ -276,3 +276,14 @@ def test_no_official_evaluation_cannot_finish(prepared, runtime):
                 bad, request_id="finish", metadata={**bad.metadata, "workflow_step_id": "finish"}
             )
         )
+
+
+def test_prepared_pi_audit_root_is_private_and_constructible(prepared):
+    from alphaapollo.reasoning.agents.external.agents.pi import PiSession
+
+    options = prepared[0]["runtimes"]["solver"]["options"]
+    audit = Path(options["session"]["audit_directory"])
+    assert audit.is_dir() and audit.stat().st_mode & 0o777 == 0o700
+    session = PiSession(model=options["model"], continuation=True, **options["session"])
+    assert session.supports_continuation
+    session.close()
