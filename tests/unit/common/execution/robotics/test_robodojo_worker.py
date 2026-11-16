@@ -258,3 +258,26 @@ def test_reused_worker_can_restore_native_budget_after_an_explicit_extension(wor
     value.dispatch("reset", {"seed": 1})
     assert worker.test_env.step_lim == value.metadata["max_episode_steps"] == 1050
     assert "extra_episode_steps" not in value.metadata
+
+
+def test_depth_audit_keeps_the_measured_frame_on_the_evaluator_side_only(worker):
+    worker.dispatch("reset", {"seed": 0})
+    depth = np.full((24, 32), 0.8, dtype=np.float32)
+    depth[8:12, 10:16] = 0.75
+    calibration = dict(
+        width=32,
+        height=24,
+        intrinsics=[[30.0, 0, 15.5], [0, 30.0, 11.5], [0, 0, 1]],
+        extrinsics=[[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0.8], [0, 0, 0, 1]],
+    )
+    worker.depth_frames = {"fixed_camera": (depth, calibration)}
+    worker.observation["cam_high"] = np.zeros((24, 32, 3), dtype=np.uint8)
+    plain = active(worker, "surface_objects", camera="fixed_camera")
+    assert not (worker.output / "depth-audit").exists()
+    worker.depth_audit = True
+    audited = active(worker, "surface_objects", camera="fixed_camera")
+    assert audited == plain  # the reply is unchanged
+    (saved,) = (worker.output / "depth-audit").iterdir()
+    frame = np.load(saved)
+    np.testing.assert_array_equal(frame["depth"], depth)
+    assert frame["rgb"].shape == (24, 32, 3) and frame["eef_positions"].shape == (2, 3)

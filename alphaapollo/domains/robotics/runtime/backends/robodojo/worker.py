@@ -34,7 +34,10 @@ def _write(path, value):
 class NativeWorker:
     """Preserve one benchmark's layout cursor across independently recorded episodes."""
 
-    def __init__(self, benchmark, panel, case_file, output, resume_layout_cursor=None):
+    def __init__(
+        self, benchmark, panel, case_file, output, resume_layout_cursor=None, depth_audit=False
+    ):
+        self.depth_audit = depth_audit
         self.benchmark, self.panel = benchmark, panel
         self.resume_layout_cursor = resume_layout_cursor
         self.case = None
@@ -132,6 +135,26 @@ class NativeWorker:
                 name: params for name, (_, params) in self.depth_frames.items()
             }
         self.observation = observation
+
+    def _save_depth_audit(self, camera, frame):
+        """Development label only: the frame a surface map was measured on, kept on the
+        evaluator side for offline checks of RGB-only estimators; never sent to the agent."""
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.observation import CAMERAS
+
+        native = {public: name for name, public in CAMERAS.items()}[camera]
+        depth, calibration = frame
+        folder = self.output / "depth-audit"
+        folder.mkdir(exist_ok=True)
+        np.savez_compressed(
+            folder / f"{self.episode_id}-s{self.steps:04d}-{camera}.npz",
+            rgb=np.asarray(self.observation[native]),
+            depth=np.asarray(depth, dtype=np.float32),
+            intrinsics=np.asarray(calibration["intrinsics"]),
+            extrinsics=np.asarray(calibration["extrinsics"]),
+            eef_positions=np.asarray(self.observation["eef_positions"]),
+            eef_quaternions_wxyz=np.asarray(self.observation["eef_quaternions_wxyz"]),
+            states=np.asarray(self.observation["states"]),
+        )
 
     def _reset(self, args):
         if self.episode_id is not None or args["seed"] != self.case["layout_id"]:
@@ -295,6 +318,8 @@ class NativeWorker:
                 frame = self.depth_frames.get(args["camera"])
                 if frame is None:
                     return {"error": "calibrated depth unavailable in this view"}
+                if self.depth_audit:
+                    self._save_depth_audit(args["camera"], frame)
                 return {"step_id": self.steps, **tabletop_objects(*frame)}
             if op == "chunk_step":
                 return self._step(args)
@@ -358,6 +383,7 @@ def main():
     parser.add_argument("--resume-layout-cursor", type=int)
     parser.add_argument("--enable-depth", action="store_true")
     parser.add_argument("--enable-calibration", action="store_true")
+    parser.add_argument("--depth-audit", action="store_true")
     args = parser.parse_args()
     panel = native_panel(
         native_checkout=args.native_checkout,
@@ -369,7 +395,12 @@ def main():
     benchmark = benchmark_type(root=args.native_checkout, tasks=[args.task], seed=args.eval_seed)
     try:
         worker = NativeWorker(
-            benchmark, panel, args.case_file, args.output, args.resume_layout_cursor
+            benchmark,
+            panel,
+            args.case_file,
+            args.output,
+            args.resume_layout_cursor,
+            depth_audit=args.depth_audit,
         )
         if worker.case["runtime_task"] != args.task:
             raise ValueError("Worker task differs from frozen case")
