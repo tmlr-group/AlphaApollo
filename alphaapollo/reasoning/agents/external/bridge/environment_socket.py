@@ -65,7 +65,11 @@ class RuntimeEnvironmentSocket:
             raise TypeError("Environment must expose step()")
         if on_terminal is not None and not callable(on_terminal):
             raise TypeError("on_terminal must be callable when provided")
+        project_reason = getattr(environment, "project_termination_reason", None)
+        if project_reason is not None and not callable(project_reason):
+            raise TypeError("Environment project_termination_reason must be callable")
         self._environment = environment
+        self._project_termination_reason = project_reason
         self._path = path
         self._on_terminal = on_terminal
         self._token = secrets.token_urlsafe(32)
@@ -232,15 +236,10 @@ class RuntimeEnvironmentSocket:
                     if specs is None
                     else [spec.to_openai_tool() for spec in specs if spec.model_visible]
                 )
-                self._send_response(
-                    connection,
-                    {
-                        "tools": tools,
-                        "supports_tool_rejections": callable(
-                            getattr(self._environment, "reject_tool_call", None)
-                        ),
-                    },
-                )
+                payload: dict[str, Any] = {"tools": tools}
+                if callable(getattr(self._environment, "reject_tool_call", None)):
+                    payload["supports_tool_rejections"] = True
+                self._send_response(connection, payload)
                 return
             action = request.get("action")
             if not isinstance(action, Mapping):
@@ -250,13 +249,20 @@ class RuntimeEnvironmentSocket:
                 if terminal_reason is not None:
                     self._rejected_post_termination_calls += 1
             if terminal_reason is not None:
+                public_reason = terminal_reason
+                if self._project_termination_reason is not None:
+                    public_reason = self._project_termination_reason(terminal_reason)
+                    if not isinstance(public_reason, str) or not public_reason.strip():
+                        raise TypeError(
+                            "Environment public termination reason must be nonempty text"
+                        )
                 self._send_response(
                     connection,
                     _error_response(
                         "environment_terminated",
                         _TERMINATED_GUIDANCE,
                         retryable=False,
-                        termination_reason=terminal_reason,
+                        termination_reason=public_reason,
                     ),
                 )
                 return

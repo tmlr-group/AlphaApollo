@@ -185,7 +185,7 @@ Verifier or rebuild the CGAL MCP wiring.
 
 The reviewed parameter semantics, receipt behavior, cleanup, licensing, and
 historical evidence are frozen in Weikai's
-[CGAL interface handoff](https://github.com/tmlr-group/AlphaApollo/blob/a09d9fd039c0ece89014268bda9a144c68df710a/docs/archive/research/math-hebe-handoff-20260911/CGAL.md).
+[CGAL interface handoff](https://github.com/tmlr-group/AlphaApollo/blob/a09d9fd039c0ece89014268bda9a144c68df710a/docs/research/math-hebe-handoff-20260911/CGAL.md).
 The canonical `ToolSpec` now exposes its load-bearing `focus`, `batch_faces`,
 `target_edge_scale`, output-replacement, workspace, four-call-budget, and
 Verifier-ownership meanings directly to the Agent.
