@@ -118,6 +118,15 @@ parallel-call aggregate is marked `synthesized: true` because its summed reward
 and last observation are a projection, while each component transition remains
 embedded unchanged.
 
+An Environment may expose `project_termination_reason(reason) -> str` to project
+the reason in that closed-environment error. The result must be nonempty text;
+a failed projection never falls back to the private reason. Robotics always
+projects `environment_terminated`, including through its evaluation adapter,
+because native verdicts are private. There is no agent or configuration override.
+Environments without this capability keep their existing reason. The Runtime
+retains the original transition and notifies its operator callback with the
+original reason; only the rejected tool response uses this public projection.
+
 For Environment-owned tool loops, Claude Code uses `tools: []`, and pi uses
 `tool_mode: no_builtin`. Native `codex exec` retains its own execution tools;
 the trajectory separates their activity from authoritative Environment transitions.
@@ -458,6 +467,15 @@ compaction counting; the outer session deadline and cancellation still apply.
 Explicit deadlines and measured counting durations appear in `context_budgets`
 as `tokenize_timeout_ms` and `tokenize_elapsed_ms`. A counting timeout still stops
 before generation without trimming history or changing the output-token budget.
+
+A `429` from `/tokenize` receives at most three retries with exponential backoff
+and jitter. `Retry-After` seconds and dates are respected within the same original
+counting deadline; waiting does not reset it or the outer session deadline.
+Cancellation interrupts both requests and waits. Other counting errors fail
+immediately, and this recovery never replays chat generation. Retried counts add
+`tokenize_attempts` and `tokenize_retry_wait_ms` to `context_budgets`; numeric
+attempt/wait diagnostics also appear in native stderr, without request bodies,
+headers, credentials or endpoint URLs.
 
 An explicit `session.timeout_s: null` removes the native CLI wall deadline; omission
 retains the 600-second default. Use it when the owning episode supplies its own
