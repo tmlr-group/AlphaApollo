@@ -280,7 +280,7 @@ def test_specialized_schema_rejects_missing_arm_and_keeps_single_arm_schema():
 
 
 @pytest.fixture
-def depth_grasp(tmp_path):
+def depth_grasp(tmp_path, request):
     calibration = dict(
         width=3,
         height=2,
@@ -299,11 +299,24 @@ def depth_grasp(tmp_path):
             return reply
 
     rpc = DepthServo()
-    episode = BackendRobotEpisode(
-        backend=RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path)),
-        task=task(),
-        reset_context=EpisodeResetContext("apollo", 3, 7),
-    )
+    raw = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path))
+    robot_task = task()
+    context = EpisodeResetContext("apollo", 3, 7)
+    backend = raw
+    if getattr(request, "param", None) == "controller":
+        from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction
+
+        reset = raw.reset(robot_task, context)
+        interaction = EpisodeInteraction(
+            backend=raw,
+            task=robot_task,
+            reset_context=context,
+            reset=reset,
+            observation=raw.observe(),
+            policy_horizon=500,
+        )
+        backend = interaction.attach_backend()
+    episode = BackendRobotEpisode(backend=backend, task=robot_task, reset_context=context)
     episode.reset()
     tools = RoboticsToolExecutor(
         build_robotics_tool_executors(
@@ -315,6 +328,8 @@ def depth_grasp(tmp_path):
     yield rpc, episode, tools, calibration
     tools.close()
     episode.close()
+    if backend is not raw:
+        raw.close()
 
 
 @pytest.mark.parametrize("coordinate_type", [int, float])
@@ -407,7 +422,11 @@ def test_grasp_deadline_reaches_native_dispatch(depth_grasp, monkeypatch, delay_
         assert response.exit_code == 0 and rpc.tick == retried["simulator_steps_executed"] > 0
 
 
-@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize(
+    "depth_grasp,managed",
+    [("direct", False), ("direct", True), ("controller", False)],
+    indirect=["depth_grasp"],
+)
 @pytest.mark.parametrize(
     "delay,previous_steps,stage_steps",
     [
@@ -476,6 +495,15 @@ def test_grasp_deadline_at_chunk_send(
     assert [stage["simulator_steps_executed"] for stage in receipt["stages"]] == stage_steps
     if managed:
         assert not wrapper._broken and wrapper.fatal_error is None
+    interaction = getattr(episode._backend, "_interaction", None)
+    if interaction is not None:
+        assert interaction.fatal_error is None
+        assert (
+            interaction.policy_steps
+            == len(interaction.actions)
+            == len(interaction.action_attempts)
+            == rpc.tick
+        )
     response, retried = invoke(tools, "execute_grasp", **args)
     if stage_steps:
         assert response.exit_code and retried["selection_error"] == "stale_candidate"
@@ -484,6 +512,7 @@ def test_grasp_deadline_at_chunk_send(
         assert response.exit_code == 0 and rpc.tick == retried["simulator_steps_executed"] > 0
 
 
+@pytest.mark.parametrize("depth_grasp", ["direct", "controller"], indirect=True)
 def test_grasp_lost_native_ack_counts_dispatch_without_replaying(depth_grasp):
     rpc, _, tools, _ = depth_grasp
     _, point = invoke(tools, "back_project", camera="fixed_camera", pixel={"x": 1, "y": 1})
