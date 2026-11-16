@@ -201,7 +201,6 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         act_motion_intent: bool = False,
         act_motion_policies: bool = False,
         prompt_layers=None,
-        public_task_uid=None,
         original_time_budget_s=None,
         vla_public_facts=None,
         readonly_workspace: Any | None = None,
@@ -428,7 +427,6 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             check_skill_grant(self._prompt_layers, (spec.tool_id for spec in self.tool_specs()))
             if enabled(self._prompt_layers, "L5"):
                 self._receipt_hints = PublicReceiptHints()
-        self._public_task_uid = public_task_uid
         self._original_time_budget_s = original_time_budget_s
         self._vla_public_facts = vla_public_facts
         self._feedback: _TurnFeedback | None = None
@@ -591,7 +589,6 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     enabled,
                     robot_card,
                     skills,
-                    task_requirements,
                 )
 
                 context_layers = {"version": VERSION, "levels": self._prompt_layers["levels"]}
@@ -603,9 +600,6 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 if enabled(self._prompt_layers, "L2"):
                     context_layers["task_requirements"] = {
                         "instruction": self._instruction,
-                        "public_requirements": task_requirements(
-                            self._prompt_layers, self._public_task_uid, self._instruction
-                        ),
                         "max_episode_steps": self._max_episode_steps
                         if self._max_episode_steps is not None
                         else UNKNOWN,

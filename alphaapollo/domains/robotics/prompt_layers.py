@@ -15,7 +15,6 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.domains.robotics.robodojo_requirements import DETAIL_DESCRIPTION_SHA256
 from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
     read_robot_action_capabilities,
@@ -91,18 +90,14 @@ _SKILLS = {
     ),
 }
 
-_OFFICIAL_SHA256 = frozenset(DETAIL_DESCRIPTION_SHA256.values())
-
 
 def normalize(options):
     if options is None:
         return None
-    if not isinstance(options, Mapping) or set(options) - {
-        "version",
-        "levels",
-        "public_requirements",
-    }:
-        raise ValueError("prompt_layers requires version, levels and optional public_requirements")
+    if not isinstance(options, Mapping) or set(options) != {"version", "levels"}:
+        raise ValueError(
+            "prompt_layers accepts only version and levels; task text is evaluator-owned"
+        )
     if options.get("version") != VERSION:
         raise ValueError("unsupported prompt layer version")
     levels = options.get("levels")
@@ -113,54 +108,7 @@ def normalize(options):
         or set(levels) - {f"L{i}" for i in range(6)}
     ):
         raise ValueError("prompt layers must be distinct L0..L5 values")
-    result = {"version": VERSION, "levels": sorted(levels)}
-    if "public_requirements" in options:
-        rows = options["public_requirements"]
-        if "L2" not in levels or not isinstance(rows, (list, tuple)) or not 1 <= len(rows) <= 256:
-            raise ValueError(
-                "public requirements require L2 and bounded task/instruction-scoped declarations"
-            )
-        result["public_requirements"] = []
-        seen = set()
-        for value in rows:
-            if not isinstance(value, Mapping) or set(value) != {
-                "task_uid",
-                "instruction_sha256",
-                "text",
-                "source_sha256",
-            }:
-                raise ValueError(
-                    "public requirement fields require actual task/instruction "
-                    "and public source binding"
-                )
-            if not isinstance(value["task_uid"], str) or not 1 <= len(value["task_uid"]) <= 512:
-                raise ValueError("public requirement task_uid must be bounded")
-            if not isinstance(value["text"], str) or not 1 <= len(value["text"]) <= 2048:
-                raise ValueError("public requirement text must be bounded")
-            for key in ("source_sha256", "instruction_sha256"):
-                sha = value[key]
-                if (
-                    not isinstance(sha, str)
-                    or len(sha) != 64
-                    or any(c not in "0123456789abcdef" for c in sha)
-                ):
-                    raise ValueError(
-                        "public requirements need task instruction and declared source SHA256"
-                    )
-            if hashlib.sha256(value["text"].encode("utf-8")).hexdigest() != value["source_sha256"]:
-                raise ValueError("public requirement text does not match its source_sha256")
-            if value["source_sha256"] not in _OFFICIAL_SHA256:
-                raise ValueError(
-                    "public requirement source_sha256 is not an official RoboDojo Detail "
-                    "Description; render it with robodojo_requirements.render_requirement"
-                )
-            selection = (value["task_uid"], value["instruction_sha256"])
-            if selection in seen:
-                raise ValueError("duplicate public task requirement selection")
-            seen.add(selection)
-            result["public_requirements"].append(dict(value))
-
-    return result
+    return {"version": VERSION, "levels": sorted(levels)}
 
 
 def enabled(options, level):
@@ -234,18 +182,6 @@ def system_prompt(original, options, granted):
         + "\n".join(f"{name}: {doc['summary']}" for name, doc in catalog.items())
         if catalog
         else ""
-    )
-
-
-def task_requirements(options, task_uid, instruction):
-    digest = hashlib.sha256(instruction.encode()).hexdigest()
-    return next(
-        (
-            row["text"]
-            for row in options.get("public_requirements", ())
-            if row["task_uid"] == task_uid and row["instruction_sha256"] == digest
-        ),
-        UNKNOWN,
     )
 
 

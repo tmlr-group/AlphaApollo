@@ -928,6 +928,13 @@ def _agent_method_identity(
         "sampling": sampling_identity,
         "generation_backend": generation_identity,
     }
+    if config.evaluation_profile.benchmark == "robodojo":
+        from alphaapollo.domains.robotics.robodojo_requirements import RETRIEVED
+
+        method_identity["planner_task_text"] = {
+            "source": "official_detailed_instruction",
+            "fallback_snapshot": RETRIEVED,
+        }
     if spec.action_feedback:
         method_identity["action_feedback"] = {"protocol": "public_action_feedback.v1"}
     if spec.prompt_layers is not None:
@@ -936,6 +943,8 @@ def _agent_method_identity(
         method_identity["prompt_layers"] = identity(spec.prompt_layers)
     if spec.require_original_vla_instruction:
         method_identity["require_original_vla_instruction"] = True
+        if config.evaluation_profile.benchmark == "robodojo":
+            method_identity["vla_task_text"] = "native_short_instruction_diagnostic"
     if spec.act_motion_policies:
         method_identity["act_motion_policies"] = True
     if spec.vla_action_receipts:

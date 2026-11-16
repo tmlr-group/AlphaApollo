@@ -1,16 +1,12 @@
-"""SHA256 manifest of official RoboDojo leaderboard Detail Descriptions.
-
-Only digests are stored; the description texts are not part of this repository.
-Each digest is ``sha256(render_requirement(description, scoring).encode("utf-8"))``
-of one task's official description and scoring bullets, copied verbatim from
-``SOURCE_URL`` on ``RETRIEVED``. ``prompt_layers.normalize`` accepts a public
-requirement only when its text hashes to its declared ``source_sha256`` and that
-digest is listed here.
-"""
+"""Verified English task inputs from the official RoboDojo Detail Description page."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Sequence
+from functools import lru_cache
+from importlib.resources import files
 
 SOURCE_URL = "https://robodojo-benchmark.com/leaderboard/detail-description"
 RETRIEVED = "2026-11-16"
@@ -74,3 +70,31 @@ DETAIL_DESCRIPTION_SHA256 = {
     "swap_blocks": "2f864af8f0bde9666b25f69554ff3d9cb720033fb67c80dd37c39ccdb0a3919a",
     "sweep_blocks": "e8c56632a8e3a99b5164dfa3c55542d9a81a4c51f3ca9d75cbb2bb0be4ca3818",
 }
+
+
+@lru_cache(maxsize=1)
+def _snapshot() -> dict[str, str]:
+    resource = files("alphaapollo.domains.robotics").joinpath("robodojo_detail_descriptions.json")
+    descriptions = json.loads(resource.read_text(encoding="utf-8"))
+    if {
+        name: hashlib.sha256(text.encode()).hexdigest() for name, text in descriptions.items()
+    } != DETAIL_DESCRIPTION_SHA256:
+        raise ValueError("RoboDojo Detail Description snapshot does not match its manifest")
+    return descriptions
+
+
+def planner_instruction(native_task: str, detailed_instruction: str | None) -> str:
+    """Prefer the current official observation, including its randomized variant."""
+    if detailed_instruction is not None:
+        if not isinstance(detailed_instruction, str) or not detailed_instruction.strip():
+            raise ValueError("invalid official RoboDojo detailed_instruction")
+        return detailed_instruction
+    descriptions = _snapshot()
+    if native_task in descriptions:
+        return descriptions[native_task]
+    if isinstance(native_task, str) and native_task.endswith("_random"):
+        text = descriptions.get(native_task.removesuffix("_random"), "")
+        # Only variants explicitly covered by the published English specification.
+        if native_task in text:
+            return text
+    raise ValueError("no verified RoboDojo Detail Description for the active task")

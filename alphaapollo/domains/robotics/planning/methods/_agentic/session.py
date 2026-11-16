@@ -453,10 +453,18 @@ class AgentEpisode:
         interaction = self.interaction
 
         task = interaction.task
+        instruction = task.instruction
+        if task.benchmark == "robodojo":
+            from alphaapollo.domains.robotics.robodojo_requirements import planner_instruction
+
+            instruction = planner_instruction(
+                task.backend_metadata.get("native_task"),
+                interaction.observation.backend_metadata.get("detailed_instruction"),
+            )
         metadata = dict(task.backend_metadata)
         metadata.pop("initial_state_index", None)
         payload = {
-            "instruction": task.instruction,
+            "instruction": instruction,
             "benchmark": task.benchmark,
             "environment_version": task.environment_version,
             "backend_metadata": metadata,
@@ -485,7 +493,7 @@ class AgentEpisode:
             # content and the Environment never sees it.
             recalled = self._session._memory.recall(
                 task_key=self._task_key,
-                instruction=task.instruction,
+                instruction=instruction,
                 episode_id=episode_id,
             )
             if recalled:
@@ -494,7 +502,7 @@ class AgentEpisode:
         self.task = AgentTask(
             task_id=task.task_id,
             system=self._session._system_prompt,
-            prompt=task.instruction,
+            prompt=instruction,
             tools=self._session._tool_ids,
             # Carries session_id and actor, plus recalled memory when a
             # session is configured; built before the call so the
@@ -558,6 +566,12 @@ class AgentEpisode:
             if self._session._adapter is None
             else AgenticVLAProvider(
                 adapter=self._session._adapter,
+                fixed_native_instruction=(
+                    interaction.task.instruction
+                    if interaction.task.benchmark == "robodojo"
+                    and self._session._require_original_vla_instruction
+                    else None
+                ),
                 prediction_horizon=self._session._prediction_horizon,
                 replan_steps=(
                     self._session._prediction_horizon
@@ -642,12 +656,12 @@ class AgentEpisode:
             )
             if self._session._require_original_vla_instruction:
                 parameters = thaw_json(narrowed.parameters)
-                parameters["properties"]["instruction"]["enum"] = [interaction.task.instruction]
+                parameters["properties"]["instruction"]["enum"] = [self.task.prompt]
                 narrowed = replace(narrowed, parameters=parameters)
             tool_specs = [narrowed if spec.tool_id == "vla_act" else spec for spec in tool_specs]
         environment = RobotEnvironment(
             episode=episode,
-            instruction=interaction.task.instruction,
+            instruction=self.task.prompt,
             task_id=interaction.task.task_id,
             benchmark=interaction.task.benchmark,
             tool_bridge=bridge,
@@ -667,7 +681,6 @@ class AgentEpisode:
             **(
                 {
                     "prompt_layers": self._session._prompt_layers,
-                    "public_task_uid": interaction.public_task_uid,
                     "original_time_budget_s": interaction.public_time_budget_s,
                     "vla_public_facts": {
                         "prediction_horizon": self._session._prediction_horizon,

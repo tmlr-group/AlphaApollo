@@ -1,5 +1,6 @@
 """Actual production configuration validation, before acquiring any provider."""
 
+import copy
 from dataclasses import asdict
 
 import pytest
@@ -10,6 +11,8 @@ from alphaapollo.workflows.setup.robotics.methods import (
     _agent_method_identity,
     _validate_agent_method_options,
 )
+from alphaapollo.workflows.setup.robotics.robodojo import validate_config
+from tests.integration.workflows.test_robodojo_evaluation import prepared as prepared
 from tests.integration.workflows.test_robotics_resources import _agent_raw_config
 
 
@@ -72,3 +75,23 @@ def test_two_view_uses_calibration_without_metric_depth(tmp_path):
     config["driver"]["options"]["locate_policy"]["methods"] = ["two_view"]
     spec = _validate_agent_method_options(parse_robotics_run_config(config))
     assert not spec.capabilities.locate_policy.requires_metric_depth
+
+
+@pytest.mark.parametrize("calibration", [False, True])
+def test_managed_robodojo_two_view_requires_only_calibrated_rgb(prepared, tmp_path, calibration):
+    config = copy.deepcopy(prepared.raw)
+    agent = raw(tmp_path)
+    config["driver"], config["runtimes"] = agent["driver"], agent["runtimes"]
+    config["driver"]["options"]["locate_policy"]["methods"] = ["two_view"]
+    config["execution"]["resume"] = False
+    config["environment"]["options"]["backend"]["options"].update(
+        enable_calibration=calibration, enable_depth=False
+    )
+    parsed = parse_robotics_run_config(config)
+    if not calibration:
+        with pytest.raises(ConfigError, match="requires camera calibration"):
+            validate_config(parsed)
+        return
+    worker, _, spec = validate_config(parsed)
+    assert worker["enable_calibration"] and not worker["enable_depth"]
+    assert spec.capabilities.locate_policy.methods == ("two_view",)

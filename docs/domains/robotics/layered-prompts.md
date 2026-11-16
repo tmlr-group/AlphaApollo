@@ -30,19 +30,14 @@ to skills relevant to the other granted tool families.
   calibration and actual configured VLA execution facts. Undeclared frequency,
   workspace, bases, table height and metric gripper range remain `UNKNOWN`.
   A normalized opening is never relabeled as metres or a native command.
-- L2 preserves the original task instruction and shows the actual step/call and
-  original time budget. Optional public requirements must be operator-declared
-  with exact task UID, instruction SHA256, text and source SHA256. The text must
-  be an official RoboDojo Detail Description: its UTF-8 SHA256 must equal
-  `source_sha256`, and that digest must be listed in
-  `alphaapollo/domains/robotics/robodojo_requirements.py` (digests only, from
-  <https://robodojo-benchmark.com/leaderboard/detail-description>, retrieved
-  2026-11-16). Any other text is rejected at configuration time. The canonical
-  text is `render_requirement(description, scoring)`: the verbatim description,
-  then, if scoring bullets exist, `"\n\nScoring:\n"` and one `"- " + bullet`
-  line per bullet joined by `"\n"`, with no trailing newline. Only the matching
-  text is shown to the model; a missing match is `UNKNOWN`. Benchmark/task
-  implementation code and private predicates are never consulted.
+- L2 reports the current instruction and declared step, call and wall budgets.
+  Every RoboDojo Agent receives the official Detail Description even with L2
+  disabled. The current episode's official `extra_info.detailed_instruction`
+  takes precedence. Older native releases use the frozen English snapshot for
+  the actual native task and its published randomized variant. Each of the 42
+  entries is checked against its SHA256 manifest. Operator-supplied
+  `public_requirements` are rejected. Source: [official task specifications](https://robodojo-benchmark.com/leaderboard/detail-description).
+  Direct VLA and diagnostic fixed-native VLA use their original policy input.
 - L3 renders neutral tool descriptions and numeric bounds/defaults/choices from
   each run's final granted schema. Parameters and handlers stay unchanged. No
   simulation frequency or duration is inferred from a step count.
