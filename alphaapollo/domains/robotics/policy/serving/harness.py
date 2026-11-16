@@ -1,4 +1,4 @@
-"""Shared RoboDojo policy service on the pinned harness dispatcher.
+"""Shared VLA policy service on the pinned harness dispatcher.
 
 The model owns tensors and session RNG. The harness ``PredictModelServer`` owns
 request collection, batch dispatch and the native harness protocol. The OpenPI
@@ -16,8 +16,10 @@ import threading
 import time
 import uuid
 from collections import Counter
+from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
+from typing import Any, Literal
 from weakref import WeakKeyDictionary
 
 from alphaapollo.domains.robotics.runtime.backends.harness import resolve
@@ -27,6 +29,19 @@ from .predict import prediction_callable, validate_batch_options, validate_servi
 PredictModelServer = resolve("vla_eval.model_servers.predict", "PredictModelServer")
 _PendingRequest = resolve("vla_eval.model_servers.predict", "_PendingRequest")
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _SessionBinding:
+    model_session: Any
+    scope: Literal["task", "context"]
+
+
+@dataclass(frozen=True)
+class _TaskStream:
+    task_uid: str
+    last_rollout: int
+    binding: _SessionBinding
 
 
 class _Ticket:
@@ -57,7 +72,7 @@ class _Admitted:
 
 
 class HarnessPolicyServer(PredictModelServer):
-    """Give every connection its own policy session; latch the first failure."""
+    """Bind isolated context or explicitly ordered task sessions; latch failure."""
 
     def __init__(
         self,
@@ -73,9 +88,10 @@ class HarnessPolicyServer(PredictModelServer):
         self._predict = prediction_callable(policy, max_batch)
         super().__init__(chunk_size=None, max_batch_size=max_batch, max_wait_time=window_ms / 1000)
         self.policy = policy
-        # The upstream server creates one context per connection, so every
-        # connection gets a fresh policy session and never shares RNG state.
+        # Contexts own independent sessions unless the benchmark explicitly
+        # binds ordered episodes on one connection to the same task RNG stream.
         self._sessions = WeakKeyDictionary()
+        self._task_streams = WeakKeyDictionary()
         self._batches = Counter()
         self._model_seconds = 0.0
         self._failed = False
@@ -92,11 +108,39 @@ class HarnessPolicyServer(PredictModelServer):
     def failed(self):
         return self._failed
 
+    async def on_episode_start(self, config, context):
+        await super().on_episode_start(config, context)
+        # At the pinned revision only this callback is stable for the life of
+        # the socket. Contexts are per episode and recording can override IDs.
+        connection = context._send_action_fn
+        task = config.get("task", {})
+        if not isinstance(task, dict) or "alphaapollo_policy_task" not in task:
+            if connection is not None:
+                self._task_streams.pop(connection, None)
+            return
+        # The pinned transport may deliver an observation after rejecting
+        # EPISODE_START. Do not fall back to a fresh episode session in that case.
+        self._sessions[context] = None
+        task_uid, rollout = task["alphaapollo_policy_task"], task.get("rollout_index")
+        if not isinstance(task_uid, str) or not task_uid or type(rollout) is not int or rollout < 0:
+            raise ValueError("Task policy sessions require a task ID and nonnegative rollout index")
+        previous = self._task_streams.get(connection)
+        if rollout == 0:
+            binding = _SessionBinding(self.policy.new_session(), "task")
+        elif previous and previous.task_uid == task_uid and previous.last_rollout + 1 == rollout:
+            binding = previous.binding
+        else:
+            raise ValueError("Cannot continue a missing or out-of-order task policy stream")
+        self._task_streams[connection] = _TaskStream(task_uid, rollout, binding)
+        self._sessions[context] = binding
+
     async def on_observation(self, observation, context):
         import anyio
 
         if self._failed:
             raise RuntimeError("Shared policy is quarantined after a failed inference")
+        if context in self._sessions and self._sessions[context] is None:
+            raise ValueError("Task policy session did not start")
         with self._capacity:
             if self._accepted >= self._max_pending:
                 raise RuntimeError("Policy service has reached max_pending")
@@ -119,7 +163,10 @@ class HarnessPolicyServer(PredictModelServer):
         try:
             self._task_group().start_soon(watch_deadline)
             with anyio.fail_after(self._timeout):
-                await super().on_observation(admitted, context)
+                if self.max_batch_size == 1:
+                    await self._observe_single(admitted, context)
+                else:
+                    await super().on_observation(admitted, context)
         except TimeoutError:
             self._failed = True
             raise
@@ -130,6 +177,33 @@ class HarnessPolicyServer(PredictModelServer):
             if not ticket.enqueued:
                 # Never reached the dispatcher, so no model call will settle it.
                 ticket.release()
+
+    async def _observe_single(self, admitted, context):
+        """Keep the model lock and ticket owned after a singleton waiter disconnects."""
+        import anyio
+
+        done = anyio.Event()
+        result = error = None
+
+        async def dispatch():
+            nonlocal result, error
+            try:
+                async with self._predict_lock:
+                    result = await anyio.to_thread.run_sync(
+                        self.predict, admitted, context, limiter=self._thread_limiter
+                    )
+            except Exception as exc:
+                error = exc
+            finally:
+                admitted.ticket.release()
+                done.set()
+
+        self._task_group().start_soon(dispatch)
+        admitted.ticket.enqueued = True
+        await done.wait()
+        if error is not None:
+            raise error
+        await self._process_and_send(self._normalize_result(result, context), context)
 
     async def _dispatch_batched(self, obs, ctx):
         """Upstream enqueue made atomic: a request is either queued (and later run) or not."""
@@ -145,10 +219,16 @@ class HarnessPolicyServer(PredictModelServer):
             raise RuntimeError("Policy dispatcher did not accept the request")
         return await request.wait()
 
-    def session(self, context):
+    def _binding(self, context) -> _SessionBinding:
         if context not in self._sessions:
-            self._sessions[context] = self.policy.new_session()
-        return self._sessions[context]
+            self._sessions[context] = _SessionBinding(self.policy.new_session(), "context")
+        binding = self._sessions[context]
+        if binding is None:
+            raise ValueError("Task policy session did not start")
+        return binding
+
+    def session(self, context):
+        return self._binding(context).model_session
 
     def predict(self, observation, context):
         return self.predict_batch([observation], [context])[0]
@@ -195,7 +275,16 @@ class HarnessPolicyServer(PredictModelServer):
             self._model_seconds += time.monotonic() - started
         self._batches[len(requests)] += 1
         if self.service_id is not None:
-            results = [{**result, "service_id": self.service_id} for result in results]
+            results = [
+                {
+                    **result,
+                    "service_id": self.service_id,
+                    "alphaapollo_harness_service_id": self.service_id,
+                    "alphaapollo_policy_session_id": self.session(context).id,
+                    "alphaapollo_policy_scope": self._binding(context).scope,
+                }
+                for result, context in zip(results, contexts, strict=True)
+            ]
         return results
 
     def snapshot(self):
@@ -210,7 +299,7 @@ class HarnessPolicyServer(PredictModelServer):
 
 
 class SharedPolicyService:
-    """One policy process shared by concurrent clients; the operator owns its lifetime.
+    """One policy process shared by concurrent clients; its creator owns its lifetime.
 
     The OpenPI endpoint on ``port`` and the native harness endpoint on
     ``harness_port`` feed one dispatcher. ``GET /healthz`` on the OpenPI port
@@ -252,12 +341,17 @@ class SharedPolicyService:
         self.metadata = {
             **metadata,
             "service_id": self.service_id,
+            "alphaapollo": {
+                **metadata.get("alphaapollo", {}),
+                "harness_service_id": self.service_id,
+            },
             "max_batch": max_batch,
             "window_ms": window_ms,
             "max_pending": max_pending,
             "request_timeout_s": request_timeout_s,
             "harness_port": harness_port,
         }
+        self.harness_service_id = self.service_id
         self.server = None
 
     def snapshot(self):

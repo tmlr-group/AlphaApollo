@@ -63,16 +63,12 @@ def validate_batch_options(
 def validate_service_options(
     *, max_batch, window_ms, max_pending, request_timeout_s, port, harness_port
 ) -> None:
-    """Reject a shared service that could fall back to the single-request path.
+    """Validate both protocol endpoints before loading a model or opening sockets.
 
-    With ``max_batch == 1`` the upstream dispatcher serves requests under one
-    lock; a cancelled request releases that lock while its model thread keeps
-    running, and no deadline is enforced. ``max_batch >= 2`` keeps every request
-    on the upstream batched dispatch path.
+    The service owns singleton dispatch until computation settles, so batch 1
+    has the same bounded cancellation/deadline contract as the batched path.
     """
     validate_batch_options(max_batch, window_ms, max_pending, request_timeout_s)
-    if max_batch < 2:
-        raise ValueError("shared policy service requires max_batch >= 2")
     for name, value in (("port", port), ("harness_port", harness_port)):
         if type(value) is not int or not 1 <= value <= 65535:
             raise ValueError(f"shared policy service requires a valid {name} in [1, 65535]")

@@ -120,6 +120,8 @@ def serve(
             port=port,
             harness_port=harness_port,
         )
+        if max_batch < 2:
+            raise ValueError("shared RoboDojo policy requires max_batch >= 2")
     elif options != _SHARED_DEFAULTS:
         raise ValueError("Batch, sampler, harness port and statistics options require shared=True")
     identity_output = Path(identity_output)

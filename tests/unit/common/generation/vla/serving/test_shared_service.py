@@ -20,15 +20,11 @@ from alphaapollo.domains.robotics.policy.serving.predict import (
 def harness(monkeypatch):
     """Load the service against the installed pinned harness checkout."""
     vla_eval = pytest.importorskip("vla_eval")
-    from alphacore.environments.robotics.protocol import RobotEvidenceError
 
     root = Path(vla_eval.__file__).resolve().parents[2]
     if root.name == "vla-evaluation-harness":
         monkeypatch.setenv("ALPHAAPOLLO_ROBOTICS_SOURCES", str(root.parent))
-    try:
-        return importlib.import_module("alphaapollo.domains.robotics.policy.serving.harness")
-    except (RobotEvidenceError, RuntimeError) as exc:
-        pytest.skip(f"pinned harness checkout unavailable: {exc}")
+    return importlib.import_module("alphaapollo.domains.robotics.policy.serving.harness")
 
 
 class Model(PredictPolicy):
@@ -68,13 +64,14 @@ def free_ports(count):
             item.close()
 
 
-def test_service_options_reject_the_single_request_path():
+def test_service_options_validate_ports_and_capacity():
     good = dict(
         max_batch=2, window_ms=10.0, max_pending=4, request_timeout_s=1.0, port=1, harness_port=2
     )
     validate_service_options(**good)
+    validate_service_options(**{**good, "max_batch": 1})
     for change, message in (
-        ({"max_batch": 1}, "max_batch >= 2"),
+        ({"max_batch": 0}, "max_batch"),
         ({"harness_port": None}, "harness_port"),
         ({"harness_port": 1}, "differ"),
         ({"max_pending": 1}, "max_pending"),
@@ -148,7 +145,8 @@ async def _serve(server, scenario):
             group.cancel_scope.cancel()
 
 
-def test_cancelled_request_does_not_overlap_the_next_model_call(harness):
+@pytest.mark.parametrize("batch", [1, 2])
+def test_cancelled_request_does_not_overlap_the_next_model_call(harness, batch):
     """The #628 defect: on max_batch=1 a cancelled request leaves its model call running."""
     model = Model(delay=0.5)
     first, second = contexts(2)
@@ -160,7 +158,7 @@ def test_cancelled_request_does_not_overlap_the_next_model_call(harness):
         await asyncio.gather(request, return_exceptions=True)
         await server.on_observation({"value": 2}, second)
 
-    server = harness.HarnessPolicyServer(model, max_batch=2, window_ms=10.0)
+    server = harness.HarnessPolicyServer(model, max_batch=batch, window_ms=10.0)
     asyncio.run(_serve(server, scenario))
     assert model.peak == 1
     assert second.received and not server.failed
@@ -219,7 +217,8 @@ def test_a_disconnected_queued_request_is_counted_until_discarded(harness):
     assert sum(model.calls) == 2  # first and later; abandoned work consumes no RNG
 
 
-def test_request_past_the_deadline_fails_and_latches(harness):
+@pytest.mark.parametrize("batch", [1, 2])
+def test_request_past_the_deadline_fails_and_latches(harness, batch):
     model = Model(delay=0.4)
     (context,) = contexts(1)
 
@@ -230,7 +229,7 @@ def test_request_past_the_deadline_fails_and_latches(harness):
         with pytest.raises(RuntimeError, match="quarantined"):
             await server.on_observation({"value": 1}, context)
 
-    server = harness.HarnessPolicyServer(model, max_batch=2, request_timeout_s=0.05)
+    server = harness.HarnessPolicyServer(model, max_batch=batch, request_timeout_s=0.05)
     asyncio.run(_serve(server, scenario))
     assert server.failed and server.snapshot()["failed"]
 
@@ -386,10 +385,11 @@ def test_latched_failure_reports_unhealthy_and_stops_the_service(harness):
     assert service.snapshot()["failed"]
 
 
-def test_disconnected_running_request_still_has_a_service_deadline(harness):
+@pytest.mark.parametrize("batch", [1, 2])
+def test_disconnected_running_request_still_has_a_service_deadline(harness, batch):
     model = Model(delay=0.4)
     first, second = contexts(2)
-    server = harness.HarnessPolicyServer(model, max_batch=2, request_timeout_s=0.15)
+    server = harness.HarnessPolicyServer(model, max_batch=batch, request_timeout_s=0.15)
 
     async def scenario():
         request = asyncio.create_task(server.on_observation({"value": 1}, first))

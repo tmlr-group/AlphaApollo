@@ -132,3 +132,30 @@ def test_fixed_sampler_same_index_is_bitwise_identical_across_dispatch_shapes(
     assert set(sampled_shapes) == {max_batch}
     assert len({session.id for session in sessions}) == 5
     assert all(session.index == 2 for session in sessions)
+
+
+@pytest.mark.parametrize("canonical, legacy", [(False, True), (True, False)])
+def test_conflicting_fixed_options_fail_before_policy_access(canonical, legacy):
+    with pytest.raises(ValueError, match="conflicts"):
+        OpenPIBatchPolicy(
+            SimpleNamespace(_sample_kwargs={}),
+            max_batch=4,
+            fixed_max_batch=canonical,
+            fixed_batch=legacy,
+        )
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_existing_fixed_alias_matches_the_shared_sampler(openpi_policy, fixed):
+    canonical = OpenPIBatchPolicy(openpi_policy, max_batch=3, fixed_max_batch=fixed)
+    legacy = OpenPIBatchPolicy(openpi_policy, max_batch=3, fixed_batch=fixed)
+    observation = {"state": [0, 1]}
+    left, right = canonical.new_session(), legacy.new_session()
+    for _ in range(3):
+        expected = canonical.predict_batch([(left, observation)])[0]
+        actual = legacy.predict_batch([(right, observation)])[0]
+        assert actual["actions"].tobytes() == expected["actions"].tobytes()
+        assert actual["batch_timing"]["batch_size"] == expected["batch_timing"]["batch_size"]
+        assert actual["batch_timing"]["bucket_size"] == expected["batch_timing"]["bucket_size"]
+    assert left.index == right.index == 3
+    assert canonical.buckets == legacy.buckets

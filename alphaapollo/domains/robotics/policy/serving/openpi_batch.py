@@ -14,6 +14,8 @@ from typing import Any
 
 from .predict import PredictPolicy
 
+_UNSET = object()
+
 
 @dataclass
 class PolicySession:
@@ -31,12 +33,24 @@ class OpenPIBatchPolicy(PredictPolicy):
         *,
         max_batch: int,
         checkpoint_sha256: str | None = None,
-        fixed_max_batch: bool = False,
+        fixed_max_batch=_UNSET,
+        fixed_batch=_UNSET,
     ):
         if type(max_batch) is not int or max_batch < 1:
             raise ValueError("max_batch must be a positive integer")
-        if type(fixed_max_batch) is not bool:
-            raise ValueError("fixed_max_batch must be a boolean")
+        for name, value in (
+            ("fixed_max_batch", fixed_max_batch),
+            ("fixed_batch", fixed_batch),
+        ):
+            if value is not _UNSET and type(value) is not bool:
+                raise ValueError(f"{name} must be a boolean")
+        if fixed_max_batch is not _UNSET and fixed_batch is not _UNSET:
+            if fixed_max_batch != fixed_batch:
+                raise ValueError("fixed_batch conflicts with fixed_max_batch")
+        fixed = fixed_max_batch if fixed_max_batch is not _UNSET else fixed_batch
+        fixed = False if fixed is _UNSET else fixed
+        self.fixed_batch = fixed
+        self.sampler_bucket_policy = "fixed_max_batch" if fixed else "power_of_two"
         if getattr(policy, "_is_pytorch_model", False):
             raise ValueError("Batch sampler requires a JAX OpenPI policy")
         if "noise" in policy._sample_kwargs:
@@ -47,8 +61,7 @@ class OpenPIBatchPolicy(PredictPolicy):
         # The harness loader consumed one warmup inference. Every session starts
         # from that RNG state, matching a newly loaded serial harness server.
         self.initial_rng = policy._rng
-        self.sampler_bucket_policy = "fixed_max_batch" if fixed_max_batch else "power_of_two"
-        self.buckets = [max_batch] if fixed_max_batch else [1]
+        self.buckets = [max_batch] if self.fixed_batch else [1]
         while self.buckets[-1] < max_batch:
             self.buckets.append(min(self.buckets[-1] * 2, max_batch))
 
@@ -106,6 +119,14 @@ class OpenPIBatchPolicy(PredictPolicy):
                     "session_id": session.id,
                     "sampler_bucket_policy": self.sampler_bucket_policy,
                 }
+            result["alphaapollo_inference"] = {
+                "schema_version": 1,
+                "id": str(uuid.uuid4()),
+                "producer": "alphaapollo.openpi",
+                "boundary": "server_policy_infer",
+                "status": "returned",
+                "reported_wall_seconds": time.monotonic() - started,
+            }
             result["batch_timing"] = {
                 "batch_size": count,
                 "bucket_size": size,
