@@ -70,11 +70,12 @@ and never end the episode.
 | `ls` | Direct children of a directory; directories end with `/`. |
 | `grep` | Literal search over text files (path:line:text). |
 | `find` | Glob over workspace paths. |
-| `write` | `notes/<name>` or `scripts/<name>`, at most 16 KiB per write, 32 files and 256 KiB per episode; replacing a file needs its current SHA-256. |
+| `write` | `notes/<name>` or `scripts/<name>` (a `/workspace/` prefix is accepted), at most 16 KiB per write, 32 files and 256 KiB per episode; replacing a file needs its current SHA-256. |
 
-Mistakes such as a missing path are refused with a message and leave the
-workspace usable. Workspace output and refusals reach the model as text
-(`result.text` / `error`). Up to 256 workspace calls are allowed per episode.
+Mistakes such as a missing path, a write outside `notes/` and `scripts/`, or
+a replacement without the current SHA-256 are refused with a fixed message and
+leave the workspace usable. Workspace output and refusals reach the model as
+text (`result.text` / `error`). Up to 256 workspace calls are allowed per episode.
 
 A workspace call does not move the robot, so its result carries no camera
 frames; only a `read` of an image under `obs/` attaches that image. The frames

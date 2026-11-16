@@ -14,6 +14,7 @@ the host, which owns them, and returned through :meth:`take_image`.
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 from pathlib import Path
 
@@ -221,7 +222,21 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             return super()._path_error(request, path)
         return None  # Existence is checked inside the worker and refused there.
 
+    @staticmethod
+    def _relative_write(request):
+        """Let ``write`` take /workspace/notes/name like the other workspace tools."""
+
+        path = request.arguments.get("path") if request.tool_id == "write" else None
+        if isinstance(path, str) and path.startswith("/workspace/"):
+            arguments = {**request.arguments, "path": path[len("/workspace/") :]}
+            return dataclasses.replace(request, arguments=arguments)
+        return request
+
+    def preflight(self, request, context):
+        return super().preflight(self._relative_write(request), context)
+
     def execute(self, request, context):
+        request = self._relative_write(request)
         self._current_call = request.call_id
         try:
             return super().execute(request, context)

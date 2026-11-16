@@ -118,6 +118,10 @@ def test_catalog_and_preflight_without_engine(tmp_path):
             call_id="w", tool_id="write", arguments={"path": path, "content": "x"}
         )
         assert w.preflight(request, CONTEXT).code == "path_forbidden"
+    request = ToolRequest(
+        call_id="w", tool_id="write", arguments={"path": "/workspace/notes/a.md", "content": "x"}
+    )
+    assert w.preflight(request, CONTEXT) is None  # Same file as notes/a.md.
     with pytest.raises(RuntimeError):
         w.put("CONTEXT.md", b"x")  # Not prepared yet.
     w.close()
@@ -148,6 +152,7 @@ def test_real_harness_files_are_readable_but_not_writable_by_the_agent(tmp_path)
         assert w.take_image("c4") == ("image/jpeg", b"\xff\xd8\xff\xe0fake-jpeg")
         assert w.take_image("c4") is None
         assert call(w, "write", "c5", path="notes/plan.md", content="try left arm")[0] == 0
+        assert call(w, "write", "c5a", path="/workspace/notes/abs.md", content="x")[0] == 0
         assert call(w, "grep", "c6", pattern="left arm") == (0, "notes/plan.md:1:try left arm")
         assert call(w, "grep", "c7", pattern="red block") == (
             0,
@@ -210,6 +215,13 @@ def test_workspace_text_and_refusals_reach_the_model():
         ToolResponse(call_id="c2", tool_id="read", stderr="No such file: notes/x.md", exit_code=1)
     )
     assert refused["error"] == "No such file: notes/x.md" and refused["isError"] is True
+    from alphaapollo.tool_execution import ToolError
+
+    message = "Use the current file SHA-256 to replace it."
+    rejected = ToolError("policy", "snapshot_mismatch", message, "c5", "write")
+    assert agent_tool_response_payload(rejected)["error"] == message
+    robot = ToolError("policy", "busy", "private detail", "c6", "vla_act")
+    assert agent_tool_response_payload(robot)["error"] == "robotics tool request rejected"
     # Robot tools keep their allowlisted JSON projection.
     robot = agent_tool_response_payload(
         ToolResponse(call_id="c3", tool_id="vla_act", stdout='{"secret": 1}')

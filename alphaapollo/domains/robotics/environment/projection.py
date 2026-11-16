@@ -330,6 +330,10 @@ def agent_tool_response_payload(
         payload["got"] = deepcopy(request.arguments)
     elif result.code == "unknown_tool":
         payload["error"] = "unknown robotics tool: choose an available tool"
+    elif result.stage == "policy" and result.tool_id in _WORKSPACE_TOOL_IDS:
+        # Workspace refusals are fixed, task-independent text the agent can act
+        # on (for example a missing current SHA-256 when replacing a note).
+        payload["error"] = result.message
     else:
         payload["error"] = "robotics tool request rejected"
     payload["isError"] = True
