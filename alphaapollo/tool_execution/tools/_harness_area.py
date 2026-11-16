@@ -1,0 +1,175 @@
+"""Host-owned files of an episode workspace, written only by the harness.
+
+The directory is mounted read-only into the episode container, so the agent
+can read these files but never change them. Paths come from a fixed layout;
+no caller-supplied path escapes it. Writes are atomic (temporary file, then
+rename) so a reader never observes a partial file.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import threading
+from pathlib import Path
+
+TEXT_FILES = frozenset(
+    {"CONTEXT.md", "receipts.jsonl", "entities.jsonl", "summary.md", "obs/index.jsonl"}
+)
+MOUNT_POINTS = ("notes", "scripts", "robokit", "skills", "memory")
+OBS_FILE = re.compile(r"obs/call_(\d{4,6})/([a-z0-9][a-z0-9_.-]{0,63}\.(?:jpg|jpeg|png|json))\Z")
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
+MAX_TEXT_BYTES = 4 * 1024 * 1024
+MAX_OBS_FILE_BYTES = 2 * 1024 * 1024
+MAX_LINE_BYTES = 16 * 1024
+MAX_HARNESS_BYTES = 128 * 1024 * 1024
+OBS_EVICT_BYTES = 96 * 1024 * 1024
+
+
+def harness_path(path: str) -> str:
+    """Return ``path`` if the harness may write it, otherwise raise."""
+
+    if isinstance(path, str) and (path in TEXT_FILES or OBS_FILE.fullmatch(path)):
+        return path
+    raise ValueError(f"harness path is outside the fixed layout: {path!r}")
+
+
+def is_image(path: str) -> bool:
+    return path.endswith(IMAGE_SUFFIXES)
+
+
+class HarnessArea:
+    """Fixed-layout, append-or-replace files owned by one episode."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+        self.root.mkdir(mode=0o700, exist_ok=False)
+        for name in MOUNT_POINTS:
+            # Empty directories that the agent and public mounts attach to.
+            (self.root / name).mkdir(mode=0o700)
+        (self.root / "obs").mkdir(mode=0o700)
+        self._lock = threading.RLock()
+        self._files: dict[str, dict[str, object]] = {}
+        self._evicted: list[int] = []
+
+    def manifest(self) -> dict[str, dict[str, object]]:
+        with self._lock:
+            return {path: dict(record) for path, record in self._files.items()}
+
+    @property
+    def evicted_calls(self) -> list[int]:
+        with self._lock:
+            return list(self._evicted)
+
+    def total_bytes(self) -> int:
+        with self._lock:
+            return sum(int(record["bytes"]) for record in self._files.values())
+
+    def read(self, path: str) -> bytes:
+        with self._lock:
+            if path not in self._files:
+                raise KeyError(path)
+            return (self.root / path).read_bytes()
+
+    def put(self, path: str, data: bytes) -> dict[str, object]:
+        path = harness_path(path)
+        if not isinstance(data, bytes):
+            raise TypeError("harness data must be bytes")
+        limit = MAX_TEXT_BYTES if path in TEXT_FILES else MAX_OBS_FILE_BYTES
+        if len(data) > limit:
+            raise ValueError(f"{path} exceeds its {limit}-byte bound")
+        if path in TEXT_FILES or path.endswith(".json"):
+            data.decode("utf-8")
+        with self._lock:
+            previous = int(self._files.get(path, {}).get("bytes", 0))
+            if self.total_bytes() - previous + len(data) > MAX_HARNESS_BYTES:
+                self._evict(len(data) - previous)
+                if self.total_bytes() - previous + len(data) > MAX_HARNESS_BYTES:
+                    raise ValueError("harness area exceeds its total bound")
+            self._write(path, data)
+            record = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+            self._files[path] = record
+            if path.startswith("obs/call_"):
+                self._evict(0)
+            return dict(record)
+
+    def append(self, path: str, record: object) -> dict[str, object]:
+        """Append one JSON line to a ``*.jsonl`` harness file."""
+
+        path = harness_path(path)
+        if not path.endswith(".jsonl"):
+            raise ValueError("append is only for .jsonl harness files")
+        line = json.dumps(record, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        encoded = line.encode("utf-8")
+        if len(encoded) > MAX_LINE_BYTES or "\n" in line:
+            raise ValueError(f"{path} line exceeds {MAX_LINE_BYTES} bytes")
+        with self._lock:
+            current = self.read(path) if path in self._files else b""
+            return self.put(path, current + encoded + b"\n")
+
+    def export(self, destination: Path) -> str:
+        """Copy every harness file to ``destination``; return the manifest digest."""
+
+        destination = Path(destination)
+        with self._lock:
+            manifest = self.manifest()
+            for path in sorted(manifest):
+                target = destination / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(self.root / path, target)
+            return hashlib.sha256(
+                json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+
+    def _obs_bytes(self) -> dict[int, int]:
+        calls: dict[int, int] = {}
+        for path, record in self._files.items():
+            match = OBS_FILE.fullmatch(path)
+            if match:
+                call = int(match.group(1))
+                calls[call] = calls.get(call, 0) + int(record["bytes"])
+        return calls
+
+    def _evict(self, incoming: int) -> None:
+        # Drop the oldest observation directories first; text files stay.
+        calls = self._obs_bytes()
+        while calls and sum(calls.values()) + incoming > OBS_EVICT_BYTES:
+            oldest = min(calls)
+            for path in [p for p in self._files if p.startswith(f"obs/call_{oldest:04d}/")]:
+                (self.root / path).unlink(missing_ok=True)
+                del self._files[path]
+            directory = self.root / f"obs/call_{oldest:04d}"
+            if directory.is_dir() and not any(directory.iterdir()):
+                directory.rmdir()
+            del calls[oldest]
+            self._evicted.append(oldest)
+
+    def _write(self, path: str, data: bytes) -> None:
+        target = self.root / path
+        parent = target.parent
+        if not parent.exists():
+            parent.mkdir(mode=0o700, parents=True)
+        directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        temporary = f".harness-{os.getpid()}-{threading.get_ident()}.tmp"
+        try:
+            descriptor = os.open(
+                temporary,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=directory,
+            )
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, target.name, src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+            os.close(directory)

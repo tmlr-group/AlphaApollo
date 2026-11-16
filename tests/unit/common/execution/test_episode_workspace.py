@@ -1,0 +1,186 @@
+"""Episode workspace: harness-owned files, agent notes and public snapshots."""
+
+import hashlib
+import json
+import os
+import subprocess
+
+import pytest
+
+from alphaapollo.tool_execution.tools import _harness_area
+from alphaapollo.tool_execution.tools._harness_area import HarnessArea, harness_path
+from alphaapollo.tool_execution.tools.base import ExecutionContext, ToolRequest
+from alphaapollo.tool_execution.tools.episode_workspace import PodmanEpisodeWorkspaceExecutor
+
+CONTEXT = ExecutionContext(session_id="s", actor="solver")
+
+
+def test_harness_paths_follow_the_fixed_layout():
+    for path in ["CONTEXT.md", "receipts.jsonl", "obs/index.jsonl", "obs/call_0017/head.jpg"]:
+        assert harness_path(path) == path
+    for path in [
+        "notes/a.md",
+        "../x",
+        "obs/call_17/head.jpg",
+        "obs/call_0017/../x.jpg",
+        "obs/call_0017/run.sh",
+        "obs/call_0017/sub/x.jpg",
+        "/workspace/CONTEXT.md",
+    ]:
+        with pytest.raises(ValueError):
+            harness_path(path)
+
+
+def test_put_append_manifest_and_export(tmp_path):
+    area = HarnessArea(tmp_path / "harness")
+    assert {p.name for p in area.root.iterdir()} == {
+        "notes", "scripts", "robokit", "skills", "memory", "obs",
+    }  # fmt: skip
+    area.put("CONTEXT.md", b"## Task\nsort the blocks\n")
+    area.append("receipts.jsonl", {"seq": 1, "tool": "act"})
+    area.append("receipts.jsonl", {"seq": 2, "tool": "read"})
+    area.put("obs/call_0001/head.jpg", b"\xff\xd8jpeg")
+    lines = area.read("receipts.jsonl").decode().splitlines()
+    assert [json.loads(line)["seq"] for line in lines] == [1, 2]
+    manifest = area.manifest()
+    assert manifest["obs/call_0001/head.jpg"] == {
+        "sha256": hashlib.sha256(b"\xff\xd8jpeg").hexdigest(),
+        "bytes": 6,
+    }
+    digest = area.export(tmp_path / "archive")
+    assert (tmp_path / "archive/obs/call_0001/head.jpg").read_bytes() == b"\xff\xd8jpeg"
+    assert digest == area.export(tmp_path / "archive2")
+    with pytest.raises(ValueError):
+        area.append("CONTEXT.md", {"x": 1})
+    with pytest.raises(ValueError):
+        area.append("receipts.jsonl", {"x": "y" * 20000})
+    with pytest.raises(UnicodeDecodeError):
+        area.put("summary.md", b"\xff")
+    assert not list(area.root.glob("**/.harness-*"))  # No temporary file survives.
+
+
+def test_old_observations_are_evicted_first(tmp_path, monkeypatch):
+    monkeypatch.setattr(_harness_area, "OBS_EVICT_BYTES", 25)
+    area = HarnessArea(tmp_path / "harness")
+    area.put("receipts.jsonl", b"{}\n")
+    for call in range(1, 5):
+        area.put(f"obs/call_{call:04d}/head.jpg", b"x" * 10)
+    assert area.evicted_calls == [1, 2]
+    assert sorted(p for p in area.manifest() if p.startswith("obs/")) == [
+        "obs/call_0003/head.jpg",
+        "obs/call_0004/head.jpg",
+    ]
+    assert not (area.root / "obs/call_0001").exists()
+    assert "receipts.jsonl" in area.manifest()
+
+
+real = pytest.mark.skipif(
+    os.getenv("ALPHAAPOLLO_RUN_REAL_PODMAN") != "1", reason="explicit real Podman opt-in required"
+)
+
+
+def workspace(tmp_path, **options):
+    (tmp_path / "robokit").mkdir(parents=True)
+    (tmp_path / "robokit/robot.md").write_text("public robot card")
+    return PodmanEpisodeWorkspaceExecutor(
+        str(tmp_path),
+        {"robokit/robot.md": hashlib.sha256(b"public robot card").hexdigest()},
+        image=os.environ.get("ALPHAAPOLLO_READONLY_PODMAN_IMAGE", "sha256:" + "a" * 64),
+        python_executable=os.getenv("ALPHAAPOLLO_READONLY_PODMAN_PYTHON", "/usr/bin/python3"),
+        timeout_s=20,
+        **options,
+    )
+
+
+def call(w, tool, call_id, **arguments):
+    response = w.execute(ToolRequest(call_id=call_id, tool_id=tool, arguments=arguments), CONTEXT)
+    return response.exit_code, response.stdout or response.stderr
+
+
+def test_catalog_and_preflight_without_engine(tmp_path):
+    w = workspace(tmp_path)
+    w.claim_environment("env")
+    assert {s.tool_id for s in w.catalog.list_specs()} == {"read", "ls", "grep", "find", "write"}
+    for path in ["receipts.jsonl", "CONTEXT.md", "/workspace/summary.md"]:
+        request = ToolRequest(
+            call_id="w", tool_id="write", arguments={"path": path, "content": "x"}
+        )
+        assert w.preflight(request, CONTEXT).code == "path_forbidden"
+    with pytest.raises(RuntimeError):
+        w.put("CONTEXT.md", b"x")  # Not prepared yet.
+    w.close()
+
+
+@real
+def test_real_harness_files_are_readable_but_not_writable_by_the_agent(tmp_path):
+    w = workspace(tmp_path)
+    w.claim_environment("env")
+    try:
+        w.prepare(CONTEXT)
+        w.put("CONTEXT.md", b"## Task\nput the red block in the basket\n")
+        for seq in range(1, 4):
+            w.append("receipts.jsonl", {"seq": seq, "tool": "act", "verdict": "moved"})
+        w.put("obs/call_0003/head.jpg", b"\xff\xd8\xff\xe0fake-jpeg")
+        w.put("obs/call_0003/state.json", b'{"gripper": 0.02}')
+        assert call(w, "ls", "c1") == (
+            0,
+            "CONTEXT.md\nnotes/\nobs/\nreceipts.jsonl\nrobokit/\nscripts/",
+        )
+        assert call(w, "ls", "c2", path="obs/call_0003") == (0, "head.jpg\nstate.json")
+        code, text = call(w, "read", "c3", path="receipts.jsonl", offset=2, limit=1)
+        assert code == 0 and json.loads(text.splitlines()[0])["seq"] == 2
+        assert "next offset: 3" in text
+        code, text = call(w, "read", "c4", path="obs/call_0003/head.jpg")
+        assert code == 0 and "Attached image" in text
+        assert w.take_image("c4") == ("image/jpeg", b"\xff\xd8\xff\xe0fake-jpeg")
+        assert w.take_image("c4") is None
+        assert call(w, "write", "c5", path="notes/plan.md", content="try left arm")[0] == 0
+        assert call(w, "grep", "c6", pattern="left arm") == (0, "notes/plan.md:1:try left arm")
+        assert call(w, "grep", "c7", pattern="red block") == (
+            0,
+            "CONTEXT.md:2:put the red block in the basket",
+        )
+        assert call(w, "find", "c8", pattern="obs/*/*.json") == (0, "obs/call_0003/state.json")
+        # Mistakes are refused without closing the workspace.
+        assert call(w, "read", "c9", path="summary.md") == (1, "No such file: summary.md")
+        assert call(w, "read", "c10", path="obs/call_0009/head.jpg")[0] == 1
+        # Harness updates are visible to the next call.
+        w.put("summary.md", b"## Done\nlocated basket\n")
+        assert call(w, "read", "c11", path="summary.md") == (0, "## Done\nlocated basket")
+        cid = w.execution_evidence["container_id"]
+        # The kernel refuses container writes to the harness area.
+        probe = subprocess.run(
+            ["podman", "--remote=false", "exec", cid, "/bin/sh", "-c",
+             "echo x > /workspace/receipts.jsonl; echo x > /workspace/new.txt"],
+            capture_output=True, text=True, timeout=20,
+        )  # fmt: skip
+        assert probe.returncode != 0 and "Read-only file system" in probe.stderr
+        assert w.manifest()["receipts.jsonl"]["bytes"] > 0
+        evidence = w.execution_evidence
+        assert evidence["kind"] == "rootless_podman_episode_workspace"
+        assert evidence["harness_files"] == 5 and evidence["written_files"]
+        digest = w.export(tmp_path / "archive")
+        assert (tmp_path / "archive/harness/summary.md").exists()
+        assert (tmp_path / "archive/agent/notes/plan.md").read_text() == "try left arm"
+        assert w.execution_evidence["export_sha256"] == digest
+    finally:
+        w.close()
+    assert w.execution_evidence["container_removed"] is True
+
+
+@real
+def test_real_concurrent_episode_workspaces_are_isolated(tmp_path):
+    first, second = workspace(tmp_path / "a"), workspace(tmp_path / "b")
+    first.claim_environment("a")
+    second.claim_environment("b")
+    try:
+        first.prepare(CONTEXT)
+        second.prepare(ExecutionContext(session_id="other", actor="solver"))
+        first.put("summary.md", b"episode a only")
+        assert call(first, "write", "w", path="notes/a.md", content="secret a")[0] == 0
+        other = second.execute(ToolRequest(call_id="r", tool_id="grep", arguments={"pattern": "a"}),
+                               ExecutionContext(session_id="other", actor="solver"))  # fmt: skip
+        assert "episode a only" not in other.stdout and "secret a" not in other.stdout
+    finally:
+        first.close()
+        second.close()
