@@ -277,18 +277,6 @@ the agent. [Tool grants and sessions](alphaapollo/tool_execution/) ·
 | **Biology** | Public biological evidence, semantic gene and pathway tools, and optional STATE perturbation inference with a bound checkpoint. | Candidate rankings, response-analysis artifacts, and the STATE call ledger for configured PerturbHD runs. [Bio recipes](examples/bio/README.md) · [Tool catalog](docs/guides/bio/tool-catalog.md) |
 | **Robotics** | Typed observations and actions in a bounded episode. Recipes can compose a reasoning agent with controller, planning, perception, and OpenPI policy components. | Episode outcomes, actions, and environment evidence. The LIBERO examples include direct-policy and agent-driven evaluation. [Robotics recipes](examples/robotics/README.md) |
 
-### Experimental robotics prompt layers
-
-Robotics Agent and supported public Workflow recipes can explicitly opt in to
-[versioned L0–L5 prompt layers](docs/domains/robotics/layered-prompts.md): a generic
-loop, a public robot card, original task requirements and budgets, descriptions
-from actual tool schemas, named on-demand skills, and advisory execution feedback.
-The default is off; missing facts stay `UNKNOWN`. L4 additionally requires the
-explicit `read_robotics_skill` tool grant. All actions and reads share the original
-episode budget, including across Workflow stages. RoboDojo's native evaluation
-panel still accepts only Direct or single-Agent recipes, not Workflow graphs.
-CPU checks cover integration and compatibility, not task-performance gains.
-
 ## Repository layout
 
 ```text
