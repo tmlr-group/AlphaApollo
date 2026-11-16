@@ -171,9 +171,11 @@ def _resolve_agent_capabilities(
     depth_tools = sorted({"back_project", "locate_objects"}.intersection(granted))
     if depth_tools:
         backend = config.environment.options.get("backend", {})
-        if not backend.get("options", {}).get("enable_depth", False):
+        backend_options = backend.get("options", {})
+        if not (backend_options.get("enable_depth") or backend_options.get("monocular_depth")):
             raise ConfigError(
                 f"{depth_tools[0]} requires environment.options.backend.options.enable_depth"
+                " or monocular_depth"
             )
     if config.deployment is None and config.policy is None:
         if "vla_act" in granted:

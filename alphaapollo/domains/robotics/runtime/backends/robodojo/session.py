@@ -156,6 +156,7 @@ class ManagedRoboDojoBackend:
             self.worker["worker_command"]
             + (["--enable-depth"] if self.worker.get("enable_depth") else [])
             + (["--enable-calibration"] if self.worker.get("enable_calibration") else [])
+            + self._monocular_args()
             + [
                 "--task",
                 case["runtime_task"],
@@ -211,13 +212,29 @@ class ManagedRoboDojoBackend:
             self._fatal_error = error
             raise
 
+    def _monocular_args(self):
+        monocular = self.worker.get("monocular_depth")
+        if not monocular:
+            return []
+        return [
+            "--monocular-depth-code",
+            monocular["code"],
+            "--monocular-depth-weights",
+            monocular["weights"],
+            "--monocular-depth-encoder",
+            monocular.get("encoder", "vits"),
+        ]
+
+    def _has_depth(self):
+        return bool(self.worker.get("enable_depth") or self.worker.get("monocular_depth"))
+
     def back_project(self, *, camera, pixel_x, pixel_y):
-        if not self.worker.get("enable_depth"):
+        if not self._has_depth():
             raise RuntimeError("RoboDojo metric depth is disabled")
         return self._backend.back_project(camera=camera, pixel_x=pixel_x, pixel_y=pixel_y)
 
     def surface_objects(self, *, camera):
-        if not self.worker.get("enable_depth"):
+        if not self._has_depth():
             raise RuntimeError("RoboDojo metric depth is disabled")
         return self._backend.surface_objects(camera=camera)
 

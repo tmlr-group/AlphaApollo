@@ -90,6 +90,7 @@ def _robodojo_options(value: object) -> dict:
                 "worker_command",
                 "enable_depth",
                 "enable_calibration",
+                "monocular_depth",
                 "startup_timeout_s",
                 "require_exact_layout",
             },
@@ -101,6 +102,23 @@ def _robodojo_options(value: object) -> dict:
     for option in ("enable_depth", "enable_calibration"):
         if type(options.get(option, False)) is not bool:
             raise ConfigError(f"RoboDojo {option} must be boolean")
+    monocular = options.get("monocular_depth")
+    if monocular is not None:
+        # RGB + calibration setting: depth is estimated from the image, never rendered.
+        if (
+            not isinstance(monocular, dict)
+            or set(monocular) - {"code", "weights", "encoder"}
+            or not all(
+                isinstance(monocular.get(key), str) and monocular[key]
+                for key in ("code", "weights")
+            )
+            or not isinstance(monocular.get("encoder", "vits"), str)
+        ):
+            raise ConfigError("RoboDojo monocular_depth needs code and weights paths")
+        if options.get("enable_depth") or not options.get("enable_calibration"):
+            raise ConfigError(
+                "RoboDojo monocular_depth needs enable_calibration without enable_depth"
+            )
     port = options["port"]
     if type(port) is not int or not 1 <= port <= 65535:
         raise ConfigError("RoboDojo port must be an integer in [1,65535]")

@@ -281,3 +281,30 @@ def test_depth_audit_keeps_the_measured_frame_on_the_evaluator_side_only(worker)
     frame = np.load(saved)
     np.testing.assert_array_equal(frame["depth"], depth)
     assert frame["rgb"].shape == (24, 32, 3) and frame["eef_positions"].shape == (2, 3)
+
+
+def test_monocular_worker_measures_surfaces_on_estimated_depth(worker):
+    worker.dispatch("reset", {"seed": 0})
+    calibration = dict(
+        width=32,
+        height=24,
+        intrinsics=[[30.0, 0, 15.5], [0, 30.0, 11.5], [0, 0, 1]],
+        extrinsics=[[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0.8], [0, 0, 0, 1]],
+    )
+    estimated = np.full((24, 32), 0.8)
+    estimated[8:16, 10:20] = 0.75
+    calls = []
+
+    class Estimator:
+        def depth(self, key, rgb, calibration, eef_positions):
+            calls.append((key, rgb.shape, np.shape(eef_positions)))
+            return estimated
+
+    worker.depth_frames = {"fixed_camera": (None, calibration)}  # calibration-only capture
+    worker.observation["cam_high"] = np.zeros((24, 32, 3), dtype=np.uint8)
+    assert "error" in active(worker, "surface_objects", camera="fixed_camera")
+    worker.monocular = Estimator()
+    reply = active(worker, "surface_objects", camera="fixed_camera")
+    (region,) = reply["regions"]
+    assert abs(region["height_m"] - 0.05) < 0.005
+    assert calls == [(("fixed_camera", worker.steps), (24, 32, 3), (2, 3))]

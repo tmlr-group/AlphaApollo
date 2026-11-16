@@ -35,9 +35,18 @@ class NativeWorker:
     """Preserve one benchmark's layout cursor across independently recorded episodes."""
 
     def __init__(
-        self, benchmark, panel, case_file, output, resume_layout_cursor=None, depth_audit=False
+        self,
+        benchmark,
+        panel,
+        case_file,
+        output,
+        resume_layout_cursor=None,
+        depth_audit=False,
+        monocular=None,
     ):
         self.depth_audit = depth_audit
+        # RGB + calibration setting: depth comes from a monocular estimator, not the renderer.
+        self.monocular = monocular
         self.benchmark, self.panel = benchmark, panel
         self.resume_layout_cursor = resume_layout_cursor
         self.case = None
@@ -135,6 +144,23 @@ class NativeWorker:
                 name: params for name, (_, params) in self.depth_frames.items()
             }
         self.observation = observation
+
+    def _depth_frame(self, camera):
+        """(depth, calibration) for a public camera: rendered depth, or estimated from RGB."""
+        frame = self.depth_frames.get(camera)
+        if frame is None or self.monocular is None:
+            return frame
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.observation import CAMERAS
+
+        native = {public: name for name, public in CAMERAS.items()}[camera]
+        _, calibration = frame
+        depth = self.monocular.depth(
+            (camera, self.steps),
+            self.observation[native],
+            calibration,
+            self.observation["eef_positions"],
+        )
+        return depth, calibration
 
     def _save_depth_audit(self, camera, frame):
         """Development label only: the frame a surface map was measured on, kept on the
@@ -294,7 +320,7 @@ class NativeWorker:
             if op == "teacher_observation":
                 return self.observation
             if op == "depth_sample":
-                frame = self.depth_frames.get(args["camera"])
+                frame = self._depth_frame(args["camera"])
                 if frame is None or frame[0] is None:
                     return {"error": "calibrated depth unavailable in this view"}
                 depth, calibration = frame
@@ -315,8 +341,8 @@ class NativeWorker:
                     tabletop_objects,
                 )
 
-                frame = self.depth_frames.get(args["camera"])
-                if frame is None:
+                frame = self._depth_frame(args["camera"])
+                if frame is None or frame[0] is None:
                     return {"error": "calibrated depth unavailable in this view"}
                 if self.depth_audit:
                     self._save_depth_audit(args["camera"], frame)
@@ -384,7 +410,25 @@ def main():
     parser.add_argument("--enable-depth", action="store_true")
     parser.add_argument("--enable-calibration", action="store_true")
     parser.add_argument("--depth-audit", action="store_true")
+    parser.add_argument("--monocular-depth-code")
+    parser.add_argument("--monocular-depth-weights")
+    parser.add_argument("--monocular-depth-encoder", default="vits")
     args = parser.parse_args()
+    monocular = None
+    if args.monocular_depth_weights:
+        if args.enable_depth or not args.enable_calibration or not args.monocular_depth_code:
+            raise ValueError(
+                "monocular depth needs calibration, its code path and no rendered depth"
+            )
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.monocular import (
+            MonocularDepth,
+        )
+
+        monocular = MonocularDepth(
+            code=args.monocular_depth_code,
+            weights=args.monocular_depth_weights,
+            encoder=args.monocular_depth_encoder,
+        )
     panel = native_panel(
         native_checkout=args.native_checkout,
         eval_seed=args.eval_seed,
@@ -401,6 +445,7 @@ def main():
             args.output,
             args.resume_layout_cursor,
             depth_audit=args.depth_audit,
+            monocular=monocular,
         )
         if worker.case["runtime_task"] != args.task:
             raise ValueError("Worker task differs from frozen case")
