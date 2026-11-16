@@ -77,6 +77,10 @@ class IdleFallbackEnvironment(BaseEnvironment[str, Any]):
     the Episode terminates (native terminal or step limit), the deadline has
     passed, or a chunk makes no progress. The Agent's triggering turn is then
     returned as terminal, so no further Agent turn is taken.
+
+    The same handoff runs from :meth:`agent_exited` when the Agent's run ends
+    while the Episode is still live, for example after a final turn with no
+    tool call, so that early exit does not leave the native Episode unfinished.
     """
 
     def __init__(
@@ -101,6 +105,7 @@ class IdleFallbackEnvironment(BaseEnvironment[str, Any]):
         self._clock = clock
         self._agent_turns = 0
         self._idle_turns = 0
+        self._done = False
         self._audit: dict[str, Any] = {"taken": False}
 
     @property
@@ -122,6 +127,7 @@ class IdleFallbackEnvironment(BaseEnvironment[str, Any]):
     def _agent_turn(self, transition: EnvironmentTransition) -> EnvironmentTransition:
         self._agent_turns += 1
         if transition.done or self._audit["taken"]:
+            self._done = self._done or transition.done
             return transition
         if steps_advanced(transition) < self._policy.min_steps_per_turn:
             self._idle_turns += 1
@@ -130,6 +136,34 @@ class IdleFallbackEnvironment(BaseEnvironment[str, Any]):
         if self._idle_turns < self._policy.max_idle_turns:
             return transition
         return self._hand_off(transition)
+
+    def agent_exited(self, reason: str) -> EnvironmentTransition | None:
+        """Run the handoff when the Agent's run ends before the Episode does.
+
+        Called by the Runtime once the Agent process has returned. Nothing runs
+        when the Episode already ended, a handoff already ran, or the deadline
+        has passed; the last case is recorded in the audit.
+        """
+
+        if self._done or self._audit["taken"]:
+            return None
+        trigger = {"trigger": "agent_exit", "agent_exit_reason": reason}
+        if self._deadline is not None and self._clock() >= self._deadline:
+            self._audit = {"taken": False, **trigger, "skipped": "deadline"}
+            return None
+        audit: dict[str, Any] = {
+            "taken": True,
+            **trigger,
+            "agent_turn": self._agent_turns,
+            "idle_turns": self._idle_turns,
+            "episode_steps_at_handoff": None,
+            "chunks": 0,
+            "chunk_max_actions": self._max_actions,
+        }
+        self._audit = audit
+        last, reason_end = self._drive(audit)
+        audit["termination_reason"] = reason_end
+        return last
 
     def _chunk_action(self, index: int) -> dict[str, Any]:
         arguments = {"instruction": self._instruction, "max_actions": self._max_actions}
@@ -148,6 +182,7 @@ class IdleFallbackEnvironment(BaseEnvironment[str, Any]):
         _, handoff_steps = _turn_steps(transition)
         audit: dict[str, Any] = {
             "taken": True,
+            "trigger": "idle_turns",
             "agent_turn": self._agent_turns,
             "idle_turns": self._idle_turns,
             "episode_steps_at_handoff": handoff_steps,
@@ -155,24 +190,38 @@ class IdleFallbackEnvironment(BaseEnvironment[str, Any]):
             "chunk_max_actions": self._max_actions,
         }
         self._audit = audit
-        last = transition
+        last, reason = self._drive(audit, transition)
+        audit["termination_reason"] = reason
+        return self._terminal(transition, last, audit, reason)
+
+    def _drive(
+        self,
+        audit: dict[str, Any],
+        start: EnvironmentTransition | None = None,
+    ) -> tuple[EnvironmentTransition | None, str | None]:
+        """Step VLA chunks until the Episode ends; end it if a chunk cannot."""
+
+        last = start
         stop = "episode_end"
-        while not last.done:
+        while last is None or not last.done:
             if self._deadline is not None and self._clock() >= self._deadline:
                 stop = "deadline"
                 break
             audit["chunks"] += 1
             last = self._environment.step(self._chunk_action(audit["chunks"]))
+            if audit["episode_steps_at_handoff"] is None:
+                audit["episode_steps_at_handoff"] = _turn_steps(last)[0]
             if not last.done and steps_advanced(last) < 1:
                 stop = "no_progress"
                 break
-        audit["episode_steps_end"] = _turn_steps(last)[1]
+        audit["episode_steps_end"] = None if last is None else _turn_steps(last)[1]
         audit["stop"] = stop
-        reason = last.termination_reason if last.done else f"idle_fallback_{stop}"
-        if not last.done:
+        done = last is not None and last.done
+        reason = last.termination_reason if done else f"idle_fallback_{stop}"
+        if not done:
             self._environment.terminate(reason)
-        audit["termination_reason"] = reason
-        return self._terminal(transition, last, audit, reason)
+        self._done = True
+        return last, reason
 
     def _terminal(
         self,

@@ -104,9 +104,12 @@ advances no step (stop `idle_fallback_no_progress`). The Agent's triggering
 turn is returned as terminal, so no further Agent turn runs, and the episode
 evidence records `idle_fallback` (Agent turn index, steps at handoff, chunks,
 final steps and stop). Each chunk is an Environment turn and counts toward
-`max_turns` when one is configured. Both options are recorded in method
-identity only when set; without them tool schemas, results, evidence and
-identity are unchanged.
+`max_turns` when one is configured. The same handoff also runs when an external
+Agent's run ends while the Episode is still live (for example, a final turn
+with no tool call) and the deadline has not passed; its audit then records
+`trigger: agent_exit` with the Agent's exit reason, or `skipped: deadline`.
+Both options are recorded in method identity only when set; without them tool
+schemas, results, evidence and identity are unchanged.
 
 ## Observation tool grants
 

@@ -652,6 +652,14 @@ def _continuation_messages(draft: _TurnDraft) -> list[dict[str, Any]]:
     return messages
 
 
+def _notify_agent_exit(environment: Any, reason: str) -> None:
+    """Tell an Environment with an ``agent_exited(reason)`` hook that the Agent run ended."""
+
+    hook = getattr(environment, "agent_exited", None)
+    if callable(hook):
+        hook(reason)
+
+
 def _environment_outcome(outcome: ExternalRunOutcome) -> ExternalRunOutcome:
     """Keep Codex-owned tools in metadata, outside the Environment step sequence."""
 
@@ -1455,6 +1463,12 @@ class ExternalAgentRuntime(AgentRuntime):
                                     environment.step(action)
                                 )
                             )
+                        if not transitions or not transitions[-1].done:
+                            # An Environment may finish a still-live Episode itself
+                            # once the Agent has exited. Its own evidence records
+                            # what it did; the Agent trajectory is unchanged.
+                            exit_reason = outcome.termination_reason
+                            environment.submit(lambda raw: _notify_agent_exit(raw, exit_reason))
                     result = project_outcome(
                         session_task,
                         outcome,
