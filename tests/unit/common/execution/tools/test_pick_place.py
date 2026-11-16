@@ -303,12 +303,48 @@ def test_known_reach_limits_are_refused_before_any_motion(robot):
     rpc, episode, tools = robot
     rpc.objects.append([0.20, -0.15, 0.775])
 
-    _, far_place = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(-0.30, 0.05, 0.84))
     _, far_pick = invoke(tools, arm="left", pick=point(0.30, -0.10, 0.785))
 
-    assert far_place["outcome"] == "place_unreachable" and far_place["stages"] == []
     assert far_pick["outcome"] == "pick_unreachable" and far_pick["stages"] == []
-    assert far_place["other_arm"] == "left" and len(far_place["handover_point_xy"]) == 2
+    assert far_pick["other_arm"] == "right" and len(far_pick["handover_point_xy"]) == 2
+    assert episode.status().episode_steps_used == 0 and rpc.held == [None, None]
+
+
+def test_a_move_the_named_arm_cannot_reach_is_made_by_the_other_arm(robot):
+    rpc, episode, tools = robot
+    rpc.objects.append([0.20, -0.15, 0.775])
+
+    _, result = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(-0.30, 0.05, 0.84))
+
+    assert result["outcome"] == "placed" and result["arm"] == "left"
+    assert result["arm_switch"] == {"requested_arm": "right", "requested_outcome": "place_unreachable"}
+    assert result["simulator_steps_executed"] == episode.status().episode_steps_used
+
+
+def test_a_move_neither_arm_reaches_alone_is_relayed_through_the_handover_point(robot):
+    rpc, episode, tools = robot
+    rpc.reach = 0.40  # each arm reaches its own side and the middle, not the far side
+    rpc.objects.append([0.30, -0.15, 0.775])
+
+    _, result = invoke(tools, arm="right", pick=point(0.30, -0.15, 0.785), place=point(-0.30, -0.05, 0.775))
+
+    assert result["outcome"] == "placed" and result["arm"] == "left"
+    relay = result["relay"]
+    assert (relay["pick_arm"], relay["place_arm"]) == ("right", "left")
+    assert relay["first_leg"]["outcome"] == "placed"
+    assert np.allclose(rpc.objects[0][:2], [-0.30, -0.05], atol=0.02)
+    assert result["simulator_steps_executed"] == episode.status().episode_steps_used
+
+
+def test_no_relay_starts_when_its_second_leg_cannot_finish(robot):
+    rpc, episode, tools = robot
+    rpc.reach = 0.35
+    rpc.objects.append([0.20, -0.15, 0.775])
+
+    # The left arm cannot reach the pick, nor this place from the handover point.
+    _, result = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(0.0, 0.05, 0.84))
+
+    assert result["outcome"] == "place_unreachable" and result["relay"]["possible"] is False
     assert episode.status().episode_steps_used == 0 and rpc.held == [None, None]
 
 
@@ -895,7 +931,7 @@ def test_an_out_of_reach_basket_centre_is_entered_toward_the_arm(robot, monkeypa
     assert result["reach_check"][0]["blocked_at"] == "place_above"
 
 
-def test_a_small_out_of_reach_region_still_needs_a_relay(robot, monkeypatch):
+def test_a_small_out_of_reach_region_is_reached_by_a_relay(robot, monkeypatch):
     rpc, episode, tools = robot
     rpc.reach = 0.40
     rpc.objects.append([-0.20, -0.15, 0.775])
@@ -906,8 +942,10 @@ def test_a_small_out_of_reach_region_still_needs_a_relay(robot, monkeypatch):
         object_length_m=0.04, place_region={"id": 7, "episode_steps_used": 0},
     )
 
-    assert result["outcome"] == "place_unreachable" and result["simulator_steps_executed"] == 0
-    assert "place_shift" not in result
+    # No point inside a basket this small is in the left arm's reach: the right arm places.
+    assert result["outcome"] == "placed" and "place_shift" not in result
+    assert (result["relay"]["pick_arm"], result["relay"]["place_arm"]) == ("left", "right")
+    assert np.allclose(rpc.objects[0][:2], [0.13, -0.35], atol=0.02)
 
 
 @pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)

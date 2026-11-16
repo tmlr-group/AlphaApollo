@@ -536,13 +536,16 @@ PICK_PLACE_SPEC = ToolSpec(
         "Nearer points are taken with a vertical wrist and farther ones, including things "
         "lying inside an open container, with the wrist tilted forward. Before moving, the "
         "whole route is checked against the arm's kinematics for each candidate wrist yaw "
-        "(reach_check); if no yaw clears it, the call ends with pick_unreachable or "
-        "place_unreachable and costs no steps, so ask for the direct move and plan a relay "
-        "only after such a refusal. Contact and collisions are not part of this check. "
-        "An unreachable outcome also returns "
-        "handover_point_xy, a spot both arms reach, and the other arm's name: "
-        "for a far-side destination, place the object at a point both arms reach, then pick "
-        "it with the other arm. An idle arm raised over the working point is sent back to its "
+        "(reach_check), at no step cost. If the named arm's route is blocked the other arm "
+        "makes the move (arm_switch). If one arm reaches only the pick and the other only "
+        "the place, the call relays the object by itself: the first arm puts it down at a "
+        "handover point both arms reach, the other picks it up there (measured again) and "
+        "places it (relay, with the first leg's outcome; a relay may use up to twice "
+        "max_steps). So ask for the direct move with either arm. Only when neither arm nor a "
+        "relay can make it does the call end with pick_unreachable or place_unreachable, "
+        "still at no step cost, with handover_point_xy (a spot both arms reach) and the "
+        "other arm's name. Contact and collisions are not part of this check. "
+        "An idle arm raised over the working point is sent back to its "
         "reset pose first (stage clear_other_arm). There is no other collision avoidance, the "
         "jaw reading is evidence "
         "of an object between the fingers and not proof of a stable grasp, and task success "
@@ -1382,7 +1385,7 @@ class PrimitiveTools:
                 self._named_arm, self._other_targets = None, {}
             if limit is not None:
                 move["max_steps"] = min(int(move.get("max_steps", 260)), limit - used)
-            response = self._pick_place_retrying(
+            response = self._pick_place_reaching(
                 ToolRequest(call_id=request.call_id, tool_id=request.tool_id, arguments=move),
                 context,
                 observation,
@@ -1397,7 +1400,10 @@ class PrimitiveTools:
                     "simulator_steps_executed": last.get("simulator_steps_executed", 0),
                     **{
                         key: last[key]
-                        for key in ("landed", "measured_targets", "place_shift", "turn_limited", "retry")
+                        for key in (
+                            "landed", "measured_targets", "place_shift", "turn_limited", "retry",
+                            "arm_switch", "relay",
+                        )
                         if key in last
                     },
                     **(
@@ -1422,6 +1428,137 @@ class PrimitiveTools:
             tool_id=request.tool_id,
             stdout=json.dumps(payload, sort_keys=True),
         )
+
+    def _pick_place_reaching(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+        observation: PublicRobotObservation,
+        *,
+        deadline: float | None,
+    ) -> ToolResponse:
+        """One move by whichever arm can make it, or by a relay between the arms.
+
+        Unreachable routes are refused before any motion, so trying the other arm
+        costs no steps. When one arm reaches only the pick and the other only the
+        place, the first puts the object down at the handover point and the second
+        picks it up there (measured again) and places it.
+        """
+
+        resolved = self._resolve_regions(request, dict(request.arguments))
+        if isinstance(resolved, ToolResponse):
+            return resolved
+        args, measured = resolved
+
+        def attempt(arguments: dict[str, Any]) -> dict[str, Any]:
+            result = json.loads(
+                self._pick_place_retrying(
+                    ToolRequest(call_id=request.call_id, tool_id=request.tool_id, arguments=arguments),
+                    context,
+                    self.episode.observe(),
+                    deadline=deadline,
+                ).stdout
+            )
+            for role, summary in measured.items():
+                targets = result.setdefault("measured_targets", {})
+                targets[role] = {**summary, **targets.get(role, {})}
+            return result
+
+        def refused(result: dict[str, Any]) -> bool:
+            return (
+                result.get("outcome") in {"pick_unreachable", "place_unreachable"}
+                and int(result.get("simulator_steps_executed", 0)) == 0
+            )
+
+        def reply(result: dict[str, Any]) -> ToolResponse:
+            return ToolResponse(
+                call_id=request.call_id, tool_id=request.tool_id, stdout=json.dumps(result, sort_keys=True)
+            )
+
+        first = attempt(args)
+        if not refused(first) or args.get("pick") is None or args.get("place") is None:
+            return reply(first)
+        arm = first["arm"]
+        other = first.get("other_arm") or ("right" if arm == "left" else "left")
+        second = attempt({**args, "arm": other})
+        if not refused(second):
+            second["arm_switch"] = {"requested_arm": arm, "requested_outcome": first["outcome"]}
+            return reply(second)
+        outcomes = {arm: first["outcome"], other: second["outcome"]}
+        pickers = [name for name, outcome in outcomes.items() if outcome == "place_unreachable"]
+        placers = [name for name, outcome in outcomes.items() if outcome == "pick_unreachable"]
+        if len(pickers) != 1 or len(placers) != 1:
+            first["arm_switch"] = {"tried": other, "outcome": second["outcome"]}
+            return reply(first)
+        picker, placer = pickers[0], placers[0]
+        # The handover point rests on the table next to the place region's support.
+        surfaces = self._fresh_map()
+        height = float(args.get("object_height_m", 0.02))
+        table_z = (
+            float(surfaces["support_plane_z_m"])
+            if surfaces is not None and "support_plane_z_m" in surfaces
+            else float(args["pick"]["z"]) - height
+        )
+        x, y = first.get("handover_point_xy") or second["handover_point_xy"]
+        handover = {"x": float(x), "y": float(y), "z": table_z}
+        budget = int(args.get("max_steps", 260))
+        place_keys = {"place", "_place_footprint", "turn_deg", "release_height_m", "park"}
+        pick_keys = {"pick", "object_height_m", "object_length_m", "long_axis_yaw_deg", "_pinch_fraction"}
+        first_leg = {key: value for key, value in args.items() if key not in place_keys} | {
+            "arm": picker,
+            "place": handover,
+        }
+        second_leg = {key: value for key, value in args.items() if key not in pick_keys} | {
+            "arm": placer,
+            "pick": {**handover, "z": table_z + height},
+        }
+        # Both legs' routes are checked before either moves: an object left at the
+        # handover point by a relay that cannot finish would be worse than a refusal.
+        probes = [attempt({**leg_args, "_route_only": True}) for leg_args in (first_leg, second_leg)]
+        if any(probe.get("outcome") != "route_clear" for probe in probes):
+            first["arm_switch"] = {"tried": other, "outcome": second["outcome"]}
+            first["relay"] = {
+                "possible": False,
+                "blocked_leg": next(
+                    name
+                    for name, probe in zip(("first", "second"), probes, strict=True)
+                    if probe.get("outcome") != "route_clear"
+                ),
+            }
+            return reply(first)
+        leg = attempt(first_leg)
+        relay = {
+            "pick_arm": picker,
+            "place_arm": placer,
+            "handover_xyz": [round(handover[axis], 3) for axis in "xyz"],
+            "first_leg": {
+                key: leg[key]
+                for key in ("outcome", "simulator_steps_executed", "landed", "retry")
+                if key in leg
+            },
+        }
+        if leg.get("outcome") != "placed" or self.episode.status().done:
+            leg["relay"] = relay
+            return reply(leg)
+        landed = leg.get("landed") or {}
+        top = (
+            landed["top_xyz"]
+            if landed.get("seen") and landed.get("top_xyz")
+            else [handover["x"], handover["y"], table_z + height]
+        )
+        remaining = context.effective_max_steps(budget)
+        final = attempt(
+            second_leg
+            | {
+                "pick": {"x": float(top[0]), "y": float(top[1]), "z": float(top[2])},
+                **({"max_steps": remaining} if remaining is not None else {}),
+            }
+        )
+        final["relay"] = relay
+        final["simulator_steps_executed"] = int(leg.get("simulator_steps_executed", 0)) + int(
+            final.get("simulator_steps_executed", 0)
+        )
+        return reply(final)
 
     def _pick_place_retrying(
         self,
@@ -1763,7 +1900,7 @@ class PrimitiveTools:
                     "objects lower than 12 mm are often not held by a top-down pinch: the "
                     "fingertips reach the table about 9 mm below the pad centre"
                 )
-            if pick is not None and final in _GRASP_FAILURES:
+            if pick is not None and final in _GRASP_FAILURES and not args.get("_route_only"):
                 spot = (float(pick["x"]), float(pick["y"]), float(pick["z"]))
                 earlier = [
                     outcome
@@ -1953,6 +2090,8 @@ class PrimitiveTools:
         if verdict == "place":
             place = centre
             return finish("place_unreachable")
+        if args.get("_route_only"):
+            return finish("route_clear")
         if place is not centre and place is not None:
             place_shift.update(
                 shift_m=round(place["shift_m"], 3),
@@ -2315,7 +2454,7 @@ class PrimitiveTools:
                 run = (
                     self._pick_place_sequence
                     if request.arguments.get("then")
-                    else self._pick_place_retrying
+                    else self._pick_place_reaching
                 )
                 return run(
                     request,
