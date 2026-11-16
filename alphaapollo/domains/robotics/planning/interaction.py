@@ -413,6 +413,7 @@ class EpisodeInteraction:
                 if journal is not None:
                     journal.update(
                         occurrence_id,
+                        kind="native_dispatch_refusal",
                         status="raised",
                         failure_stage="pre_dispatch",
                         steps_after=after,
