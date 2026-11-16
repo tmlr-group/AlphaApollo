@@ -309,6 +309,13 @@ _RETRY_YAW_STALL_M = 0.01
 # gripper (measured: T5, 11 cm above a "top" that was the other arm's base); another
 # wrist yaw lands on the same thing.
 _BLOCKED_DESCEND_M = 0.05
+# A large place region (a basket) may be entered off-centre, toward the arm, when its
+# centre is out of reach (measured: T5 a right arm 3.4 cm short of a basket centre).
+# The object, taken as a disc of half its length, keeps this margin from the edge.
+_INSIDE_MARGIN_M = 0.02
+_SHIFT_STEP_M = 0.02
+# Assumed length of an object put down without a measured pick in the same call.
+_UNMEASURED_PLACED_LENGTH_M = 0.06
 # How far ahead of the measured pose each pick_place servo step commands. The X5 lags
 # its command (a 25-30 cm approach took about 49 steps at a 3 cm / 0.125 rad lead),
 # so a longer lead moves it faster; near the goal the command is the remaining error.
@@ -490,7 +497,10 @@ PICK_PLACE_SPEC = ToolSpec(
         "nearest raised top within 12 cm (top_xyz), offset_from_place_m, off_target (more "
         "than 2.5 cm away) and a region_ref valid as pick_region right now; seen false when "
         "nothing raised was found there. A released object can slide, so check landed "
-        "before moving on. A pick given as a point is "
+        "before moving on. A place_region larger than the object (a basket, a tray) "
+        "whose centre is out of this arm's reach is entered off-centre instead: points "
+        "toward the arm that keep the object inside the region are tried first, reported "
+        "as place_shift, so a relay is needed only when none of them is reachable. A pick given as a point is "
         "measured again too: it snaps to the nearest measured top within 3 cm "
         "(measured_targets.pick.snapped_from_m) and uses that top's height, size and axis. "
         "Nearer points are taken with a vertical wrist and farther ones, including things "
@@ -631,6 +641,35 @@ def _yaw_from_quat(quat: Sequence[float]) -> float:
 
 
 _monotonic = time.monotonic
+
+
+def _inside_shifts(
+    place: Mapping[str, float], footprint: Sequence[float], base: Sequence[float], half: float
+) -> list[dict[str, float]]:
+    """Place points moved from the region centre toward the arm base, every 2 cm up to
+    the farthest that keeps an object of this half length inside the footprint
+    [length, width, long_axis_yaw_rad]."""
+    length, width, yaw = (float(v) for v in footprint)
+    dx, dy = base[0] - place["x"], base[1] - place["y"]
+    norm = math.hypot(dx, dy)
+    if norm < 1e-6:
+        return []
+    ux, uy = dx / norm, dy / norm
+    along = abs(ux * math.cos(yaw) + uy * math.sin(yaw))
+    across = abs(-ux * math.sin(yaw) + uy * math.cos(yaw))
+    room = [
+        (0.5 * extent - half - _INSIDE_MARGIN_M) / component
+        for extent, component in ((length, along), (width, across))
+        if component > 1e-6
+    ]
+    farthest = min(room) if room else 0.0
+    shifts = [_SHIFT_STEP_M * k for k in range(1, int(farthest / _SHIFT_STEP_M + 1e-9) + 1)]
+    if farthest >= 0.5 * _SHIFT_STEP_M and (not shifts or farthest - shifts[-1] > 0.005):
+        shifts.append(farthest)
+    return [
+        {"x": place["x"] + ux * k, "y": place["y"] + uy * k, "z": place["z"], "shift_m": k}
+        for k in shifts
+    ]
 
 
 def _expired(deadline: float | None) -> bool:
@@ -1193,6 +1232,13 @@ class PrimitiveTools:
                         summary["long_axis_yaw_deg"] = round(args["long_axis_yaw_deg"])
                     else:
                         args.pop("long_axis_yaw_deg", None)
+                elif ref.get("on_top") is None:
+                    # The measured footprint lets an out-of-reach centre be entered off-centre.
+                    args["_place_footprint"] = [
+                        float(item["length_m"]),
+                        float(item["width_m"]),
+                        float(item.get("long_axis_yaw_rad", 0.0)),
+                    ]
                 measured_targets[role] = summary
         return args, measured_targets
 
@@ -1443,6 +1489,7 @@ class PrimitiveTools:
         opening: dict[str, Any] = {}
         notes: dict[str, str] = {}
         landed: dict[str, Any] = {}
+        place_shift: dict[str, Any] = {}
 
         def run(name: str, result: dict[str, Any]) -> dict[str, Any]:
             nonlocal used
@@ -1503,6 +1550,8 @@ class PrimitiveTools:
             hint.update(notes)
             if landed:
                 hint["landed"] = landed
+            if place_shift:
+                hint["place_shift"] = place_shift
             if measured_targets:
                 hint["measured_targets"] = measured_targets
             if reach_log:
@@ -1529,8 +1578,14 @@ class PrimitiveTools:
         # Known reach limits cost nothing to check; a stall would cost steps.
         if pick is not None and planar_reach(pick) > _PLACE_REACH_M:
             return finish("pick_unreachable")
-        if place is not None and planar_reach(place) > _PLACE_REACH_M:
-            return finish("place_unreachable")
+        # A large measured place region (a basket, a tray) need not be entered at its
+        # centre: when the centre is out of this arm's reach, points shifted toward the
+        # arm that keep the object inside the region are tried before giving up.
+        centre = place
+        place_points = [place]
+        if place is not None and args.get("_place_footprint") is not None:
+            half = 0.5 * float(args.get("object_length_m", _UNMEASURED_PLACED_LENGTH_M))
+            place_points += _inside_shifts(place, args["_place_footprint"], home[0], half)
 
         def route(yaw: float) -> list[tuple[str, np.ndarray, Sequence[float]]]:
             """Pad-centre waypoints the motion below will servo through for one wrist yaw."""
@@ -1568,8 +1623,12 @@ class PrimitiveTools:
         # costs 50-150 steps, the prediction none. A yaw that clears every leg is
         # tried first; if none does, the call ends here with the blocked leg named.
         check = getattr(self.episode, "reach_check", None)
-        if callable(check) and (pick is not None or place is not None):
-            clear = None
+
+        def predict() -> str:
+            """'clear', the side ('pick' / 'place') that blocks every wrist yaw, or
+            'unknown' when the reach check is unavailable."""
+            nonlocal wrist_yaws
+            entries_before = len(reach_log)
             for yaw in wrist_yaws:
                 legs = route(yaw)
                 try:
@@ -1588,7 +1647,7 @@ class PrimitiveTools:
                 except Exception as error:  # noqa: BLE001 - advisory; motion still stalls safely
                     reach_log.clear()
                     reach_log.append({"unavailable": type(error).__name__})
-                    break
+                    return "unknown"
                 blocked = next(
                     (
                         (name, row)
@@ -1601,6 +1660,7 @@ class PrimitiveTools:
                 reach_log.append(
                     {
                         "wrist_yaw_deg": round(math.degrees(yaw)),
+                        **({"place_shift_m": round(place["shift_m"], 3)} if place and "shift_m" in place else {}),
                         "blocked_at": blocked[0] if blocked else None,
                         **(
                             {"short_by_m": blocked[1]["position_error_m"]} if blocked else {}
@@ -1608,15 +1668,37 @@ class PrimitiveTools:
                     }
                 )
                 if blocked is None:
-                    clear = yaw
-                    break
-            else:
-                pick_side = all(
-                    entry["blocked_at"] in {"pick_hover", "pick_grasp"} for entry in reach_log
-                )
-                return finish("pick_unreachable" if pick_side else "place_unreachable")
-            if clear is not None:
-                wrist_yaws = [clear] + [yaw for yaw in wrist_yaws if yaw != clear]
+                    wrist_yaws = [yaw] + [other_yaw for other_yaw in wrist_yaws if other_yaw != yaw]
+                    return "clear"
+            pick_side = all(
+                entry["blocked_at"] in {"pick_hover", "pick_grasp"}
+                for entry in reach_log[entries_before:]
+            )
+            return "pick" if pick_side else "place"
+
+        verdict = "clear"
+        for point in place_points:
+            place = point
+            if place is not None and planar_reach(place) > _PLACE_REACH_M:
+                verdict = "place"
+                continue
+            verdict = (
+                predict() if callable(check) and (pick is not None or place is not None) else "clear"
+            )
+            if verdict != "place":
+                break
+        if verdict == "pick":
+            place = centre
+            return finish("pick_unreachable")
+        if verdict == "place":
+            place = centre
+            return finish("place_unreachable")
+        if place is not centre and place is not None:
+            place_shift.update(
+                shift_m=round(place["shift_m"], 3),
+                place_xyz=[round(place["x"], 3), round(place["y"], 3), round(place["z"], 3)],
+                note="the region centre is out of this arm's reach; placed toward the arm inside the region",
+            )
         # The other arm may still be raised where this one has to work (for example
         # after a handover). There is no collision avoidance, so send it home first.
         pad = np.asarray(arms[other].end_effector_position_m) + local_to_world(

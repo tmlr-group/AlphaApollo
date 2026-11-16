@@ -786,3 +786,47 @@ def test_a_stale_reference_anywhere_in_a_sequence_refuses_the_call(robot, monkey
 
     assert result["outcome"] == "stale_region_ref" and result["simulator_steps_executed"] == 0
     assert episode.status().episode_steps_used == 0
+
+
+def _basket_surfaces(step, size):
+    return {
+        "episode_steps_used": step,
+        "support_plane_z_m": 0.765,
+        "image_size": [640, 480],
+        "regions": [
+            {"id": 7, "centre_xyz": [0.13, -0.35, 0.80], "height_m": 0.035, "length_m": size,
+             "width_m": size, "long_axis_yaw_rad": 0.0},
+        ],
+    }
+
+
+def test_an_out_of_reach_basket_centre_is_entered_toward_the_arm(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.reach = 0.40  # the left arm's base is at x -0.30: the basket centre is 3 cm too far
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _basket_surfaces(0, 0.20))
+
+    _, result = invoke(
+        tools, arm="left", pick=point(-0.20, -0.15, 0.785), object_height_m=0.02,
+        object_length_m=0.04, place_region={"id": 7, "episode_steps_used": 0},
+    )
+
+    assert result["outcome"] == "placed"
+    assert result["place_shift"]["shift_m"] in (0.04, 0.06)
+    assert result["place_shift"]["place_xyz"][0] < 0.13
+    assert result["reach_check"][0]["blocked_at"] == "place_above"
+
+
+def test_a_small_out_of_reach_region_still_needs_a_relay(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.reach = 0.40
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _basket_surfaces(0, 0.07))
+
+    _, result = invoke(
+        tools, arm="left", pick=point(-0.20, -0.15, 0.785), object_height_m=0.02,
+        object_length_m=0.04, place_region={"id": 7, "episode_steps_used": 0},
+    )
+
+    assert result["outcome"] == "place_unreachable" and result["simulator_steps_executed"] == 0
+    assert "place_shift" not in result
