@@ -40,6 +40,8 @@ __all__ = [
     "RuntimeStageEvent",
     "AlphaApolloAgentRuntime",
     "EnvironmentProjector",
+    "NativeSchedulingOptions",
+    "NativeCleanupError",
     *sorted(_EXTERNAL_EXPORTS),
 ]
 
@@ -47,6 +49,10 @@ __all__ = [
 def __getattr__(name: str) -> Any:
     """Keep pure Runtime contracts importable without loading Common integrations."""
 
+    if name in {"NativeSchedulingOptions", "NativeCleanupError"}:
+        from alphaapollo.reasoning.agents import native_scheduling
+
+        return getattr(native_scheduling, name)
     if name in {"AlphaApolloAgentRuntime", "EnvironmentProjector"}:
         from alphaapollo.reasoning.agents.alphaapollo_agent_runtime import (
             AlphaApolloAgentRuntime,

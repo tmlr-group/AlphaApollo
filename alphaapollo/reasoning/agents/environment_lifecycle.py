@@ -68,12 +68,16 @@ def invoke_environment_init(
     task: AgentTask,
     *,
     seed: int | None,
+    execution_control=None,
 ) -> Any:
     """Invoke ``Environment.init`` without conflating startup with validation."""
 
     init = getattr(environment, "init", None)
     if not callable(init):
         raise TypeError("Environment must expose init()")
+    bind = getattr(environment, "bind_execution_control", None)
+    if execution_control is not None and callable(bind):
+        bind(execution_control)
     try:
         signature = inspect.signature(init)
         required = [

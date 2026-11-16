@@ -11,6 +11,9 @@ reasoning/
 ├── agents/                       # AgentTask, AgentResult, runtimes and external agents
 │   ├── agent_runtime.py
 │   ├── alphaapollo_agent_runtime.py
+│   ├── native_scheduling.py       # Explicit batch_rounds/independent policy
+│   ├── independent_rollout.py     # Bounded per-trajectory progression and drain
+│   ├── slot_environment.py        # Core-owned operations on per-slot workers
 │   ├── external_agent_runtime.py
 │   ├── environment_episode.py
 │   ├── observation_history.py
@@ -32,6 +35,16 @@ execution and generation mechanisms are owned by Core. Neither the old
 `reasoning.runtime` nor `reasoning.robotics` forwarding package is shipped.
 Use [canonical ownership](../../docs/architecture/layout.md) and the
 [breaking migration guide](../../docs/migrations/canonical-only-4.0.md).
+
+Native environments can opt into [parallel tool turns](../../docs/architecture/native-parallel-tools.md)
+through explicit trusted execution bindings. This composes with independent
+trajectory scheduling and retains per-call audit and physical-settlement checks.
+
+Native defaults remain batch rounds. Explicit `NativeSchedulingOptions` and a
+Core GenerationDispatcher enable independent trajectory advancement, including
+an asynchronous `arun_batch` entry point. See
+[independent Native scheduling](../../docs/architecture/native-independent-scheduling.md)
+for affinity, lifecycle, evidence and recovery limits.
 
 `agents/external/` is the registry the composition root selects a vendor
 through: `cli.py` owns spawning, timeouts, and process groups for print-mode

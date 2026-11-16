@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from collections.abc import Callable
@@ -59,6 +60,18 @@ def _tool_artifact_flags(result: ToolBridgeResult) -> tuple[str, ...]:
     return tuple(
         sorted({flag for ref in result.response.artifacts for flag in ref.contamination_flags})
     )
+
+
+def _sanitized_tool_payload(result, feedback_mode, max_stream_bytes):
+    payload, flags, _ = sanitize_capture_value(
+        result.observation_payload(feedback_mode=feedback_mode, max_stream_bytes=max_stream_bytes)
+    )
+    if not isinstance(payload, dict):
+        raise TypeError("sanitized tool observation payload must remain an object")
+    flags = tuple(sorted(set(flags).union(_tool_artifact_flags(result))))
+    if flags:
+        payload["contamination_flags"] = list(flags)
+    return payload, flags
 
 
 # Environment lifecycle ------------------------------------------------------
@@ -274,8 +287,11 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             )
         except Exception as exc:
             from alphaapollo.tool_execution.control import StopRequested
+            from alphaapollo.tool_execution.environments.default.turn import (
+                ToolTurnExecutionError,
+            )
 
-            if isinstance(exc, StopRequested):
+            if isinstance(exc, (StopRequested, ToolTurnExecutionError)):
                 raise
             return self._internal_failure(exc)
         if not isinstance(result, ToolBridgeResult):
@@ -330,6 +346,8 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         self._emit(EnvironmentEventKind.TERMINATED, {"reason": reason})
 
     def close(self) -> None:
+        if getattr(self._tool_bridge, "parallel_tool_turns", False):
+            self._tool_bridge.close()
         if self._session is None:
             close = getattr(self._tool_bridge, "close", None)
             if callable(close):
@@ -414,6 +432,12 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             )
 
     def _emit_tool_result(self, result: ToolBridgeResult) -> None:
+        from alphaapollo.tool_execution.environments.default.turn import ToolTurnResult
+
+        if isinstance(result, ToolTurnResult):
+            for invocation in result.invocations:
+                self._emit_tool_result(invocation)
+            return
         if result.refused:
             self._emit(
                 EnvironmentEventKind.TOOL_REFUSED,
@@ -540,6 +564,35 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         )
 
     def _tool_observation(self, result: ToolBridgeResult) -> EnvironmentObservation:
+        from alphaapollo.tool_execution.environments.default.turn import ToolTurnResult
+
+        if isinstance(result, ToolTurnResult):
+            payload = result.observation_payload(
+                feedback_mode=self._feedback_mode,
+                max_stream_bytes=self._max_observation_stream_bytes,
+            )
+            # Reuse singular redaction and artifact flags for every model-visible row.
+            rows = [
+                _sanitized_tool_payload(
+                    item,
+                    self._feedback_mode,
+                    min(self._max_observation_stream_bytes, result.stream_limit),
+                )
+                for item in result.invocations
+            ]
+            payload["tool_invocations"] = [row for row, _ in rows]
+            if len(json.dumps(payload).encode()) > result.observation_limit:
+                from alphaapollo.tool_execution.environments.default.turn import (
+                    ToolTurnExecutionError,
+                )
+
+                raise ToolTurnExecutionError("sanitized tool turn exceeds observation budget")
+            return EnvironmentObservation(
+                kind="tool_response",
+                content=ToolBridgeResult.format_observation(payload),
+                attempted=result.attempted,
+                contamination_flags=tuple(sorted({flag for _, flags in rows for flag in flags})),
+            )
         call_id = result.request.call_id if result.request else None
         tool_id = result.request.tool_id if result.request else None
         if isinstance(result.error, ToolError):
@@ -555,19 +608,9 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             failure = _execution_failure(result.response.exit_code)
             if failure is not None:
                 error_stage, error_code = failure
-        sanitized_payload, contamination_flags, _ = sanitize_capture_value(
-            result.observation_payload(
-                feedback_mode=self._feedback_mode,
-                max_stream_bytes=self._max_observation_stream_bytes,
-            )
+        sanitized_payload, contamination_flags = _sanitized_tool_payload(
+            result, self._feedback_mode, self._max_observation_stream_bytes
         )
-        if not isinstance(sanitized_payload, dict):
-            raise TypeError("sanitized tool observation payload must remain an object")
-        contamination_flags = tuple(
-            sorted(set(contamination_flags).union(_tool_artifact_flags(result)))
-        )
-        if contamination_flags:
-            sanitized_payload["contamination_flags"] = list(contamination_flags)
         return EnvironmentObservation(
             kind=(
                 "tool_refusal"
@@ -647,6 +690,15 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         }
         if tool_result is not None:
             metadata.update(_runtime_tool_metadata(tool_result))
+            if metadata.get("tool_invocations_schema_version") == 2:
+                for row, item in zip(
+                    metadata["tool_invocations"], tool_result.invocations, strict=True
+                ):
+                    row["observation"] = _sanitized_tool_payload(
+                        item,
+                        self._feedback_mode,
+                        min(self._max_observation_stream_bytes, tool_result.stream_limit),
+                    )[0]
         session = self._require_session()
         response_format_valid, env_action_valid = _tool_validity(tool_result)
         return EnvironmentTransition(

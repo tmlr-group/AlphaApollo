@@ -12,13 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Batched AlphaApollo model-to-Environment trajectory runtime.
+"""AlphaApollo model-to-Environment trajectory runtime.
 
 One turn is exactly one ``GenerationBackend.generate_batch`` call for the
 currently active slots, followed by one masked Environment batch step.  The
 requests are Common's canonical :class:`GenerationRequest`/
 :class:`SamplingOptions` records, so a strict Common backend never receives a
 private duck type.
+
+Explicit independent scheduling instead advances one trajectory at a time
+through Core's GenerationDispatcher and a per-slot owned Environment driver.
+It preserves the synchronous result contract and also exposes arun_batch.
 
 Generation responses are deliberately opaque to action projection.  An
 Environment-owned :class:`EnvironmentProjector` converts a response to an
@@ -34,6 +38,8 @@ import copy
 import hashlib
 import json
 import math
+import os
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, is_dataclass
@@ -54,6 +60,7 @@ from alphaapollo.reasoning.agents.environment_lifecycle import (
     invoke_environment_init,
     normalize_environment_init,
 )
+from alphaapollo.reasoning.agents.native_scheduling import NativeSchedulingOptions
 from alphaapollo.reasoning.agents.trajectory_slot import _TrajectorySlot
 from alphaapollo.records.runtime_events import (
     RuntimeObserver,
@@ -61,7 +68,7 @@ from alphaapollo.records.runtime_events import (
     RuntimeStageEvent,
 )
 
-__all__ = ["AlphaApolloAgentRuntime", "EnvironmentProjector"]
+__all__ = ["AlphaApolloAgentRuntime", "EnvironmentProjector", "NativeSchedulingOptions"]
 
 # Preserve the existing private test/debugging name while shared lifecycle code
 # owns the implementation.
@@ -244,11 +251,13 @@ class _PerSlotEnvironmentBatch:
         factory: Callable[[AgentTask], Any],
         *,
         seed: int | None,
+        execution_control=None,
     ) -> None:
         self._tasks = tuple(tasks)
         self._environments: list[Any] = [None] * len(tasks)
         self._initialized = [False] * len(tasks)
         self._seed = seed
+        self._execution_control = execution_control
         # One single-worker executor per slot, and the Environment is built on
         # the worker that will drive it. A slot's Environment may own resources
         # that are legal only on the thread that created them -- an offscreen
@@ -297,7 +306,13 @@ class _PerSlotEnvironmentBatch:
         if tuple(tasks) != self._tasks:
             raise RuntimeError("Environment batch initialized with different tasks")
         futures = [
-            executor.submit(invoke_environment_init, environment, task, seed=self._seed)
+            executor.submit(
+                invoke_environment_init,
+                environment,
+                task,
+                seed=self._seed,
+                execution_control=self._execution_control,
+            )
             for executor, task, environment in zip(
                 self._executors, tasks, self._environments, strict=True
             )
@@ -420,6 +435,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         observer: RuntimeObserver | None = None,
         event_observer: Callable[[dict], None] | None = None,
         execution_control=None,
+        scheduling: NativeSchedulingOptions | None = None,
+        generation_dispatcher=None,
     ) -> None:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be non-empty")
@@ -464,6 +481,36 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         if environment_projector is not None:
             _require_projector(environment_projector)
 
+        scheduling = NativeSchedulingOptions() if scheduling is None else scheduling
+        if not isinstance(scheduling, NativeSchedulingOptions):
+            raise TypeError("scheduling must be NativeSchedulingOptions")
+        if scheduling.mode == "independent":
+            from alphacore.generation.dispatch import GenerationDispatcher
+
+            if not isinstance(generation_dispatcher, GenerationDispatcher):
+                raise TypeError("independent scheduling requires GenerationDispatcher")
+            bound = generation_dispatcher.backend
+            if backend is not bound and not (
+                getattr(backend, "dispatcher", None) is generation_dispatcher
+                and getattr(backend, "backend", None) is bound
+            ):
+                raise ValueError("backend must be the injected dispatcher's bound facade")
+            if environment_batch_factory is not None or environment_projector is not None:
+                raise ValueError("independent scheduling requires per-slot Environment ownership")
+            if execution_control is not None and not callable(
+                getattr(execution_control, "add_callback", None)
+            ):
+                raise TypeError("independent scheduling requires a subscribable execution control")
+        elif generation_dispatcher is not None:
+            raise ValueError("generation_dispatcher requires independent scheduling")
+
+        self._scheduling = scheduling
+        self._independent_pid = os.getpid()
+        self._generation_dispatcher = generation_dispatcher
+        self._rollout_lock = threading.Lock()
+        self._rollout_session = None
+        self._last_rollout_turns = ()
+
         self._generation: _GenerationBatch = backend
         self._model = model
         self._environment_batch_factory = environment_batch_factory
@@ -490,6 +537,12 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             self._provider_options["seed"] = seed
 
     def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+        if self._scheduling.mode == "independent":
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return asyncio.run(self.arun_batch(tasks))
+            raise RuntimeError("Await arun_batch() for independent scheduling inside an event loop")
         tasks = _validate_tasks(tasks)
         if not tasks:
             return []
@@ -689,6 +742,61 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 if primary_error is None:
                     raise
 
+    async def arun_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+        """Advance independent trajectories; generation stays on Core's owner loop."""
+        if self._scheduling.mode != "independent":
+            raise RuntimeError("arun_batch requires independent scheduling")
+        from alphaapollo.reasoning.agents.independent_rollout import run_independent
+
+        return await run_independent(self, tasks)
+
+    @property
+    def last_rollout_turns(self):
+        """Immutable turn facts retained after an independent batch, including failure."""
+        return self._last_rollout_turns
+
+    def terminate(self, reason="workflow_shutdown"):
+        if self._rollout_session is not None:
+            if os.getpid() != self._independent_pid:
+                raise RuntimeError("Create an independent Native runtime in each process")
+            self._rollout_session.request_stop(reason)
+
+    def close(self, timeout=1.0):
+        """Wait boundedly for this runtime's independent environments; borrow generation."""
+        if self._rollout_session is None:
+            return None
+        if os.getpid() != self._independent_pid:
+            raise RuntimeError("Create an independent Native runtime in each process")
+        from alphaapollo.reasoning.agents.native_scheduling import NativeCleanupError
+
+        report = self._rollout_session.close(timeout)
+        if not report.closed:
+            raise NativeCleanupError(report)
+        return report
+
+    @property
+    def cleanup_report(self):
+        return None if self._rollout_session is None else self._rollout_session.report()
+
+    def reconcile_environment_cleanup(self, proof):
+        """Supply explicit external proof for a failed Environment close, never active work."""
+        if os.getpid() != self._independent_pid:
+            raise RuntimeError("Create an independent Native runtime in each process")
+        if self._rollout_session is None:
+            raise RuntimeError("No independent rollout owns an Environment cleanup")
+        self._rollout_session.driver.reconcile_cleanup(proof)
+
+    async def aclose(self, timeout=1.0):
+        if self._rollout_session is None:
+            return None
+        from alphaapollo.reasoning.agents.native_scheduling import NativeCleanupError
+
+        self.terminate()
+        report = await self._rollout_session.wait_cleanup(timeout)
+        if not report.closed:
+            raise NativeCleanupError(report)
+        return report
+
     def _emit_event(self, event):
         try:
             self._event_observer(event)
@@ -785,7 +893,12 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 )
             return batch
         assert self._environment_factory is not None
-        return _PerSlotEnvironmentBatch(tasks, self._environment_factory, seed=self._seed)
+        return _PerSlotEnvironmentBatch(
+            tasks,
+            self._environment_factory,
+            seed=self._seed,
+            execution_control=self._execution_control,
+        )
 
     def _projector_for(
         self, environment_batch: _EnvironmentBatch, slot_index: int

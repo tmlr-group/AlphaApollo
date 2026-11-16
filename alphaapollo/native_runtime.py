@@ -15,6 +15,8 @@ _EXPORTS = {
     "AgentTask": "alphaapollo.reasoning.agents",
     "AgentResult": "alphaapollo.reasoning.agents",
     "AlphaApolloAgentRuntime": "alphaapollo.reasoning.agents",
+    "NativeSchedulingOptions": "alphaapollo.reasoning.agents.native_scheduling",
+    "NativeCleanupError": "alphaapollo.reasoning.agents.native_scheduling",
     "EnvironmentProvider": "alphaapollo.tool_execution.environments.provider",
     "make_environment_provider": "alphaapollo.tool_execution.environments.provider",
     "GenerationResponse": "alphacore.generation.base",

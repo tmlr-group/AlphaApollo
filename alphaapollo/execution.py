@@ -19,6 +19,7 @@ from alphaapollo.records.persistence import workflow_result_record
 from alphaapollo.records.workflow import WorkflowInput, WorkflowResult
 from alphaapollo.tool_execution.control import RunControl
 from alphaapollo.workflows.config import ConfigError, RunConfig, load_run_config
+from alphaapollo.workflows.generation_binding import WorkflowGenerationBinding
 from alphaapollo.workflows.run import run_workflow
 
 EXECUTION_API_VERSION = 1
@@ -65,6 +66,7 @@ def execute_problem(
     output_dir: Path,
     control: RunControl | None = None,
     event_observer: Callable | None = None,
+    generation_binding: WorkflowGenerationBinding | None = None,
 ) -> ExecutionResult:
     """Execute one public problem, persist evidence, and release owned resources.
 
@@ -106,6 +108,7 @@ def execute_problem(
         inputs=(item,),
         event_observer=event_observer,
         execution_control=execution_control,
+        **({"generation_binding": generation_binding} if generation_binding is not None else {}),
     )
     if len(results) != 1 or results[0].input_id != task_id:
         raise RuntimeError("Workflow did not return exactly the requested public problem")

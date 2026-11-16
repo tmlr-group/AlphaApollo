@@ -63,6 +63,7 @@ from alphaapollo.workflows.report import (
 )
 from alphaapollo.workflows.setup.composition import (
     WorkflowEnvironmentBinding,
+    WorkflowGenerationBinding,
     WorkflowWorkspaceBinding,
     compose_resources,
     validate_composition_config,
@@ -192,6 +193,7 @@ def run_workflow(
     execution_control=None,
     environment_binding: WorkflowEnvironmentBinding | None = None,
     workspace_binding: WorkflowWorkspaceBinding | None = None,
+    generation_binding: WorkflowGenerationBinding | None = None,
 ) -> list[WorkflowResult]:
     """Compose, execute, persist, and clean up one validated Workflow run."""
 
@@ -202,6 +204,8 @@ def run_workflow(
     )
     if workspace_binding is not None:
         binding_options["workspace_binding"] = workspace_binding
+    if generation_binding is not None:
+        binding_options["generation_binding"] = generation_binding
     materialized_inputs = None
     if environment_binding is not None or workspace_binding is not None:
         if inputs is None:

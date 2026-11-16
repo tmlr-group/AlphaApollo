@@ -227,6 +227,10 @@ def _default_continuation_messages(
     assistant = _generation_response_message(response)
     calls = assistant.get("tool_calls", [])
     metadata = getattr(transition, "metadata", {}) or {}
+    if metadata.get("tool_invocations_schema_version") == 2:
+        from alphaapollo.tool_execution.environments.default.turn import turn_continuation
+
+        return turn_continuation(assistant, transition)
     request = metadata.get("tool_request") if isinstance(metadata, Mapping) else None
     call_id = request.get("call_id") if isinstance(request, Mapping) else None
     matching = [call for call in calls if call.get("id") == call_id]
