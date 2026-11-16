@@ -47,6 +47,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -292,7 +293,7 @@ def probe_pi_configured_default(cli: str = "pi") -> PiConfiguredDefaultIdentity:
 
 
 class PiSession:
-    """One headless ``pi -p --mode json`` invocation per task."""
+    """Headless Pi invocations, optionally bound to one persistent conversation."""
 
     # Constructor and composition share the defaults recorded in run identity.
     CONFIG_DEFAULTS = {"timeout_s": 600}
@@ -301,6 +302,7 @@ class PiSession:
         self,
         *,
         cli: str = "pi",
+        continuation: bool = False,
         model: str | None = None,
         provider: str | None = None,
         thinking: str | None = None,
@@ -333,6 +335,27 @@ class PiSession:
             raise ValueError(
                 "configured_default cannot be combined with explicit model or request options"
             )
+        if not isinstance(continuation, bool):
+            raise TypeError("continuation must be a bool")
+        session_flags = {
+            "--session",
+            "--session-id",
+            "--session-dir",
+            "--no-session",
+            "--continue",
+            "-c",
+            "--resume",
+            "-r",
+            "--fork",
+        }
+        if continuation and any(str(arg).split("=", 1)[0] in session_flags for arg in extra_args):
+            raise ValueError("continuation owns Pi session arguments")
+        self._continuation = continuation
+        self._conversation_id = str(uuid.uuid4()) if continuation else None
+        self._conversation_workspace: Path | None = None
+        self._conversation_system: str | None = None
+        self._conversation_started = False
+        self._run_lock = threading.Lock()
         self._sampling = _normalize_sampling(sampling)
         if context_limit is not None:
             if type(context_limit) is not int or not 1 <= context_limit <= 2**53 - 1:
@@ -427,10 +450,27 @@ class PiSession:
         self._closed = False
         self._initial_content_path: Path | None = None
 
+    @property
+    def supports_continuation(self) -> bool:
+        return self._continuation
+
     def argv(self, task: AgentTask) -> list[str]:
         """Build the exact command line, exposed so tests can assert isolation."""
 
-        argv = [self._settings.cli, "-p", "--mode", "json", "--no-session", "--no-approve"]
+        argv = [self._settings.cli, "-p", "--mode", "json", "--no-approve"]
+        if self._continuation:
+            if self._conversation_workspace is None:
+                raise RuntimeError("continued Pi argv requires a bound workspace")
+            argv.extend(
+                (
+                    "--session-id",
+                    self._conversation_id,
+                    "--session-dir",
+                    str(self._conversation_workspace / ".alphaapollo-pi-sessions"),
+                )
+            )
+        else:
+            argv.append("--no-session")
         if self._isolate_discovery:
             argv.extend(("--no-skills", "--no-prompt-templates", "--no-context-files"))
         if task.system:
@@ -470,6 +510,70 @@ class PiSession:
         )
 
     def run(
+        self,
+        task: AgentTask,
+        *,
+        workspace: Path,
+        cancel: threading.Event | None = None,
+    ) -> ExternalRunOutcome:
+        if not self._run_lock.acquire(blocking=False):
+            raise RuntimeError("one Pi conversation cannot run concurrently")
+        try:
+            if self._continuation:
+                if not isinstance(task, AgentTask):
+                    raise TypeError("task must be an AgentTask")
+                resolved = workspace.resolve()
+                if self._conversation_workspace is None:
+                    self._conversation_workspace = resolved
+                    self._conversation_system = task.system
+                elif (
+                    resolved != self._conversation_workspace
+                    or task.system != self._conversation_system
+                ):
+                    raise ValueError("continued Pi conversation cannot change workspace or system")
+                if self._conversation_started:
+                    self._check_conversation_file()
+            outcome = self._run(task, workspace=workspace, cancel=cancel)
+            if self._continuation:
+                if outcome.provider_metadata.get("session_id") != self._conversation_id:
+                    raise RuntimeError("Pi did not acknowledge the owned conversation ID")
+                self._check_conversation_file()
+                outcome = replace(
+                    outcome,
+                    provider_metadata={
+                        **outcome.provider_metadata,
+                        "conversation_continued": self._conversation_started,
+                    },
+                )
+                self._conversation_started = True
+            return outcome
+        except BaseException:
+            if self._continuation:
+                self._closed = True
+            raise
+        finally:
+            self._run_lock.release()
+
+    def _check_conversation_file(self) -> None:
+        directory = self._conversation_workspace / ".alphaapollo-pi-sessions"
+        matches = []
+        for path in directory.glob("*.jsonl"):
+            if path.is_symlink() or not path.is_file():
+                raise RuntimeError("Pi conversation must be a regular file")
+            with path.open(encoding="utf-8") as stream:
+                header = json.loads(stream.readline())
+            if header.get("id") == self._conversation_id:
+                if header.get("type") != "session" or header.get("cwd") != str(
+                    self._conversation_workspace
+                ):
+                    raise RuntimeError("Pi conversation header does not match its workspace")
+                matches.append(path)
+        if len(matches) != 1:
+            raise RuntimeError(
+                "Pi conversation was not persisted uniquely; refusing fresh fallback"
+            )
+
+    def _run(
         self,
         task: AgentTask,
         *,
