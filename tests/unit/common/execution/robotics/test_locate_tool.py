@@ -260,3 +260,55 @@ def test_calibrated_two_view_never_reads_simulator_depth(monkeypatch):
     )
     assert response.exit_code == 0
     assert receipt["reference"]["point_m"] == pytest.approx([0, 0, 2])
+
+
+def test_locate_issues_refs_across_more_than_128_observations():
+    tool, episode, _ = setup_tool()
+    for i in range(129):
+        episode.current = observation(str(i))
+        response, result = call(tool)
+        assert response.exit_code == 0, (i, result)
+    assert tool.resolve(result["reference"]["ref_id"], episode.current)["issued_step"] == 0
+
+
+@pytest.mark.parametrize(
+    "method,coordinates",
+    [
+        ("point", {"pixel": [50, 40]}),
+        ("box", {"box": [49, 39, 51, 41]}),
+        ("two_view", {"pixel": [55, 40], "second_pixel": [45, 40]}),
+        ("segment", {"instance_index": 1}),
+    ],
+)
+def test_locate_integer_arguments_follow_json_schema(method, coordinates):
+    if method == "segment":
+        tool, _ = mask_tool(2)
+        args = {"query": "visible shape"}
+    else:
+        tool, _, _ = setup_tool()
+        args = {"second_camera": "b"} if method == "two_view" else {}
+
+    def measure(fields):
+        response = tool.execute(
+            ToolRequest(
+                call_id="coords",
+                tool_id="locate",
+                arguments={"method": method, "camera": "a", **args, **fields},
+            ),
+            ExecutionContext(session_id="coords"),
+        )
+        return response.exit_code, json.loads(response.stdout)
+
+    code, baseline = measure(coordinates)
+    assert code == 0
+    integral = {
+        key: [float(v) for v in value] if isinstance(value, list) else float(value)
+        for key, value in coordinates.items()
+    }
+    code, receipt = measure(integral)
+    assert code == 0, receipt
+    assert receipt["reference"]["point_m"] == baseline["reference"]["point_m"]
+    for key, value in integral.items():
+        fractional = [value[0] + 0.5, *value[1:]] if isinstance(value, list) else value + 0.5
+        code, receipt = measure({**integral, key: fractional})
+        assert code and receipt["code"] == "invalid_arguments"

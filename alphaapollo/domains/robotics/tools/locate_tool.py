@@ -319,15 +319,19 @@ class LocateTools:
                 else self.references.deadline - self.clock()
             )
             if method == "point":
-                result = service.point(camera=args["camera"], pixel=tuple(args["pixel"]), ttl_s=ttl)
+                result = service.point(
+                    camera=args["camera"], pixel=tuple(map(int, args["pixel"])), ttl_s=ttl
+                )
             elif method == "box":
-                result = service.box(camera=args["camera"], box=tuple(args["box"]), ttl_s=ttl)
+                result = service.box(
+                    camera=args["camera"], box=tuple(map(int, args["box"])), ttl_s=ttl
+                )
             elif method == "two_view":
                 result = service.two_view(
                     first_camera=args["camera"],
-                    first_pixel=tuple(args["pixel"]),
+                    first_pixel=tuple(map(int, args["pixel"])),
                     second_camera=args["second_camera"],
-                    second_pixel=tuple(args["second_pixel"]),
+                    second_pixel=tuple(map(int, args["second_pixel"])),
                     ttl_s=ttl,
                 )
             else:
@@ -381,7 +385,7 @@ class LocateTools:
                     return self._reply(
                         request, {"status": "ambiguous", "reference": None, "matches": matches}
                     )
-                index = args.get("instance_index", 0)
+                index = int(args.get("instance_index", 0))
                 if index >= len(matches):
                     raise ValueError("instance_index_out_of_range")
                 selected = replace(inspected, items=(inspected.items[index],))

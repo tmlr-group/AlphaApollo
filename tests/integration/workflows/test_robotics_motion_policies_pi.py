@@ -141,6 +141,7 @@ def test_standard_dojo_cli_pi_consumes_explicit_motion_policy_mode(
     raw = copy.deepcopy(prepared.raw)
     raw["output"]["directory"] = str(tmp_path / "output")
     raw["execution"].update(resume=False, run_id="CPU-motion-policies")
+    raw["environment"]["options"]["backend"]["options"]["enable_depth"] = enabled is True
     raw["execution"]["coverage"]["rollouts"] = [0]
     raw["evaluation_profile"]["episode_timeout_s"] = 40
     raw["driver"] = {
@@ -222,11 +223,12 @@ def test_standard_dojo_cli_pi_consumes_explicit_motion_policy_mode(
                 }
             result = super().request(op, **arguments)
             if op == "teacher_observation":
-                result.update(
-                    instruction=task.instruction,
-                    camera_calibration={"fixed_camera": {}},
-                    metric_depth_cameras=["fixed_camera"],
-                )
+                result["instruction"] = task.instruction
+                if enabled:
+                    result.update(
+                        camera_calibration={"fixed_camera": {}},
+                        metric_depth_cameras=["fixed_camera"],
+                    )
             return result
 
     def bind(_config, *, services, root, owned):

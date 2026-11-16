@@ -14,6 +14,8 @@ class Scene:
         self.step = 0
         self.opening = 0.0
         self.shift = 0.0
+        self.report_pose = True
+        self.position = (0.0, 0.0, 0.8)
         from alphaapollo.domains.robotics.runtime.backends.robodojo.grasp_geometry import (
             X5_GRASP_GEOMETRY,
         )
@@ -41,7 +43,10 @@ class Scene:
             observation_timestamp=str(self.step),
             arms={
                 arm: SimpleNamespace(
-                    gripper_opening=self.opening, end_effector_frame="environment_origin"
+                    gripper_opening=self.opening,
+                    end_effector_frame="environment_origin",
+                    end_effector_position_m=self.position if self.report_pose else None,
+                    end_effector_quaternion_xyzw=(0, 0, 0, 1),
                 )
                 for arm in self.geometry.arm_names
             },
@@ -68,7 +73,8 @@ class Motion:
         self.calls = []
         self.lose_ack = False
 
-    def execute(self, request, context):
+    def execute(self, request, context, *, deadline, on_first_dispatch):
+        on_first_dispatch()
         self.calls.append(request)
         if self.lose_ack:
             return ToolResponse(
@@ -79,6 +85,8 @@ class Motion:
             )
         steps = min(context.max_steps, 3)
         self.scene.step += steps
+        if steps == 3 and request.tool_id == "move_to":
+            self.scene.position = tuple(request.arguments[axis] for axis in ("x", "y", "z"))
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,
@@ -166,6 +174,141 @@ def test_missing_physical_aperture_never_retries_on_policy_state(rig):
     assert result["attempts"] == 1 and result["stop_reason"] == "retention_unverified"
 
 
+@pytest.mark.parametrize("sensor", ["jaw_openings_m", "back_project"])
+def test_lift_read_failure_preserves_public_receipt_without_retry(rig, monkeypatch, sensor):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+
+    args = {"candidate_id": plan(rig)[0]["candidate_id"], "other_gripper_closed": False}
+
+    def unavailable(**kwargs):
+        assert rig.episode.step == 15
+        raise OSError("sensor unavailable")
+
+    monkeypatch.setattr(rig.episode, sensor, unavailable)
+    request = ToolRequest(call_id="lift", tool_id="execute_grasp", arguments=args)
+    response = rig.execute(request, ExecutionContext(session_id="fixture"))
+    public = agent_tool_response_payload(response, request=request)
+    assert rig.episode.step == 15 and len(rig.motion.calls) == 5
+    assert response.exit_code == 0, public
+    result = public["result"]
+    assert result["attempts"] == 1 and result["stop_reason"] == "retention_unverified"
+    assert result["simulator_steps_executed"] == result["episode_steps_used"] == 15
+    assert [s["stage"] for s in result["stages"]] == [
+        "open",
+        "approach",
+        "descend",
+        "close",
+        "test_lift",
+    ]
+    assert result["stages"][-1]["grasp_evidence"] == "retention_unverified"
+
+
+def test_integral_json_budget_executes_the_current_plan(rig):
+    args = {"candidate_id": plan(rig)[0]["candidate_id"], "other_gripper_closed": False}
+    invalid = call(rig, "execute_grasp", {**args, "max_steps": 17.5})
+    assert "error" in invalid and not rig.motion.calls
+    result = call(rig, "execute_grasp", {**args, "max_steps": 17.0})
+    assert rig.episode.step == 17, result
+    assert result["simulator_steps_executed"] == 17 and result["stop_reason"] == "step_limit"
+
+
+def test_deadline_before_first_motion_preserves_candidate(rig, monkeypatch):
+    import alphaapollo.domains.robotics.tools.grasp as grasp
+
+    args = {
+        "candidate_id": plan(rig, rigid=False)[0]["candidate_id"],
+        "other_gripper_closed": False,
+    }
+    with monkeypatch.context() as clock:
+        clock.setattr(grasp, "time", SimpleNamespace(monotonic=iter([0.0, 2.0]).__next__))
+        request = ToolRequest(call_id="timeout", tool_id="execute_grasp", arguments=args)
+        response = rig.execute(request, ExecutionContext(session_id="fixture", timeout_s=1))
+    receipt = json.loads(response.stdout)
+    assert receipt["stop_reason"] == "timeout"
+    assert receipt["stages"] == [] and receipt["simulator_steps_executed"] == 0
+    assert receipt["attempts"] == 0
+    assert not rig.motion.calls
+    result = call(rig, "execute_grasp", args)
+    assert result.get("simulator_steps_executed") == 15, result
+
+
+def test_slow_pre_dispatch_measurement_preserves_candidate(rig, monkeypatch):
+    candidate = plan(rig, rigid=False)
+    clock = SimpleNamespace(now=0.0)
+    measure = rig._measured_state
+
+    def slow_measure(*args):
+        clock.now = 2.0
+        return measure(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "alphaapollo.domains.robotics.tools.grasp.time",
+            SimpleNamespace(monotonic=lambda: clock.now),
+        )
+        patch.setattr(rig, "_measured_state", slow_measure)
+        request = ToolRequest(
+            call_id="slow",
+            tool_id="execute_grasp",
+            arguments={"candidate_id": candidate[0]["candidate_id"], "other_gripper_closed": False},
+        )
+        response = rig.execute(request, ExecutionContext(session_id="fixture", timeout_s=1))
+    receipt = json.loads(response.stdout)
+    assert receipt["stop_reason"] == "timeout"
+    assert receipt["attempts"] == receipt["simulator_steps_executed"] == rig.episode.step == 0
+    assert not receipt["stages"] and not rig.motion.calls
+    assert execute(rig, candidate)["simulator_steps_executed"] == 15
+
+
+@pytest.mark.parametrize("acknowledged_steps, attempts", [(3, 1), (18, 2)])
+def test_status_failure_after_ack_preserves_confirmed_stages(
+    rig, monkeypatch, acknowledged_steps, attempts
+):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+
+    start = rig.episode.step = 7
+    candidate = plan(rig)[0]["candidate_id"]
+    status = rig.episode.status
+    failed = False
+
+    def fail_once_after_ack():
+        nonlocal failed
+        if not failed and rig.episode.step == start + acknowledged_steps:
+            failed = True
+            raise OSError("private status backend details")
+        return status()
+
+    monkeypatch.setattr(rig.episode, "status", fail_once_after_ack)
+    request = ToolRequest(
+        call_id="status-read",
+        tool_id="execute_grasp",
+        arguments={"candidate_id": candidate, "other_gripper_closed": False},
+    )
+    response = rig.execute(request, ExecutionContext(session_id="fixture"))
+    public = agent_tool_response_payload(response, request=request)
+    assert failed and rig.episode.status().episode_steps_used == start + acknowledged_steps
+    assert response.exit_code != 0 and public["isError"]
+    assert "episode status" in public["error"]
+    assert "private status backend details" not in json.dumps(public)
+    assert public.get("simulator_steps_executed") == acknowledged_steps, public
+    result = public["result"]
+    assert result["stop_reason"] == "status_read_failed"
+    assert result["attempts"] == attempts
+    assert result["episode_steps_used"] == start + acknowledged_steps
+    assert len(result["stages"]) == len(rig.motion.calls) == acknowledged_steps // 3
+    assert sum(s["simulator_steps_executed"] for s in result["stages"]) == acknowledged_steps
+    assert result["stages"][-1]["stage"] == "open" and result["stages"][-1]["reached"]
+    assert "progress_uncertain" not in public
+
+
+def test_empty_close_at_budget_limit_does_not_count_undispatched_retry(rig):
+    result = execute(rig, plan(rig), cap=15)
+    assert result["simulator_steps_executed"] == rig.episode.step == 15
+    assert result["stages"][-1]["grasp_evidence"] == "empty_close"
+    assert result["stop_reason"] == "step_limit"
+    assert result["attempts"] == 1 and len(rig.motion.calls) == 5
+
+
 def test_shared_budget_cannot_restart_for_retry(rig):
     result = execute(rig, plan(rig), cap=17)
     assert result["simulator_steps_executed"] == rig.episode.step == 17
@@ -174,8 +317,10 @@ def test_shared_budget_cannot_restart_for_retry(rig):
 
 def test_uncertain_execution_never_replays_or_reports_exact_progress(rig):
     rig.motion.lose_ack = True
-    result = execute(rig, plan(rig))
+    candidates = plan(rig)
+    result = execute(rig, candidates)
     assert result["progress_uncertain"] and "simulator_steps_executed" not in result
+    assert execute(rig, candidates)["selection_error"] == "stale_candidate"
     assert len(rig.motion.calls) == 1
 
 
@@ -472,17 +617,10 @@ def test_unknown_selection_errors_remain_private(code):
 
 
 def test_stage_receipt_separates_command_measurement_and_outcome(rig):
-    candidates = plan(rig)
-    result = call(
-        rig,
-        "execute_grasp",
-        {
-            "candidate_id": candidates[0]["candidate_id"],
-            "other_gripper_closed": False,
-            "retry_empty": False,
-        },
-        cap=15,
-    )
+    rig.episode.report_pose = False
+    result = execute(rig, plan(rig))
+    assert result["attempts"] == 1 and rig.episode.step == 15
+    assert result["stop_reason"] == "retention_unverified"
     assert result["execution_status"] == "completed"
     assert result["grasp_outcome"]["state"] == "uncertain"
     assert result["grasp_outcome"]["held_evidence_available"] is False
@@ -505,8 +643,12 @@ def test_measured_lift_uses_rotated_control_point_not_requested_target(rig):
         return observation
 
     rig.episode.observe = observe
-    result = execute(rig, plan(rig, rigid=False))
+    result = execute(rig, plan(rig))
     lift = result["stages"][4]
+    assert result["attempts"] == 1 and rig.episode.step == 15
+    assert result["stop_reason"] == lift["grasp_evidence"] == "retention_unverified"
+    assert not lift["verification_lift_satisfied"]
+    assert rig.motion.calls[-1].arguments["hold_gripper_closed"]
     assert lift["measured_lift_m"] == pytest.approx(0.003)
     assert lift["requested_lift_m"] == rig.episode.geometry.test_lift_m
     assert result["grasp_outcome"]["state"] == "uncertain"
@@ -554,8 +696,8 @@ def test_expired_shared_deadline_cannot_start_lift(rig, monkeypatch):
     monkeypatch.setattr("alphaapollo.domains.robotics.tools.grasp.time.monotonic", lambda: clock[0])
     original = rig.motion.execute
 
-    def execute(request, context):
-        response = original(request, context)
+    def execute(request, context, **options):
+        response = original(request, context, **options)
         if rig.episode.step >= 12:
             clock[0] = 2.0
         return response
