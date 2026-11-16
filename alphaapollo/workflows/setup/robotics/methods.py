@@ -85,6 +85,7 @@ class _AgentMethodSpec:
     paired_action_views: bool = False
     region_identification: Mapping[str, Any] | None = None
     task_requirements: Mapping[str, tuple[str, ...]] | None = None
+    task_descriptions: Mapping[str, str] | None = None
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -263,6 +264,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "vla_review",
             "require_original_vla_instruction",
             "task_requirements",
+            "task_descriptions",
         },
         required={"runtime", "system_prompt"},
         where="driver.options",
@@ -336,6 +338,16 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
                 "driver.options.task_requirements must map task names to lists of non-empty strings"
             )
         task_requirements = {name: tuple(lines) for name, lines in task_requirements.items()}
+    task_descriptions = driver_options.get("task_descriptions")
+    if task_descriptions is not None:
+        if not isinstance(task_descriptions, Mapping) or not all(
+            isinstance(name, str) and name and isinstance(text, str) and text.strip()
+            for name, text in task_descriptions.items()
+        ):
+            raise ConfigError(
+                "driver.options.task_descriptions must map task names to non-empty strings"
+            )
+        task_descriptions = dict(task_descriptions)
     configured_default = (
         runtime.type == "external"
         and runtime_resources._uses_pi_configured_default(runtime_options)
@@ -356,6 +368,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         paired_action_views=paired_views,
         region_identification=region_identification,
         task_requirements=task_requirements,
+        task_descriptions=task_descriptions,
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -847,6 +860,8 @@ def _agent_method_identity(
         method_identity["task_requirements"] = {
             name: list(lines) for name, lines in spec.task_requirements.items()
         }
+    if spec.task_descriptions:
+        method_identity["task_descriptions"] = dict(spec.task_descriptions)
     if spec.vla_review:
         method_identity["control_protocol"] = {
             "name": "gpt6_vla_review_v1",
@@ -948,6 +963,7 @@ def _build_robotics_workflow_method(
             single_agent.require_original_vla_instruction if single_agent else False
         ),
         task_requirements=single_agent.task_requirements if single_agent else None,
+        task_descriptions=single_agent.task_descriptions if single_agent else None,
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
         max_vla_actions=spec.max_vla_actions,

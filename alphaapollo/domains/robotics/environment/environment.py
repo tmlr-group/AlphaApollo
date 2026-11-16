@@ -194,6 +194,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         paired_action_views: bool = False,
         episode_execution_id: str | None = None,
         identify_regions: Callable[[str], Mapping[int, str] | None] | None = None,
+        task_description: str | None = None,
     ) -> None:
         if not is_robot_episode(episode):
             raise TypeError("episode must implement RobotEpisode")
@@ -286,6 +287,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         )
         self._episode = episode
         self._instruction = instruction
+        self._task_description = task_description
         self._task_id = task_id
         self._benchmark = benchmark
         self._tool_bridge = tool_bridge
@@ -425,6 +427,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 instruction=self._instruction,
                 observation_text=observation_text,
                 image_blocks=image_blocks,
+                task_description=self._task_description,
             )
             input_content = {"role": "environment", "content": model_content}
             ensure_safe_environment_input({"model_input": input_content})
@@ -484,6 +487,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 instruction=self._instruction,
                 observation_text=observation_text,
                 image_blocks=image_blocks,
+                task_description=self._task_description,
             ),
             metadata={
                 "session": self._session.snapshot(),

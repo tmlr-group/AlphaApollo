@@ -154,6 +154,7 @@ class AgentEpisodeSession:
         require_original_vla_instruction: bool = False,
         arm_names: tuple[str, ...] = (),
         task_requirements: Mapping[str, Sequence[str]] | None = None,
+        task_descriptions: Mapping[str, str] | None = None,
     ) -> None:
         # Declared per-task requirement lines (by native task name), appended to the
         # system prompt as their own section. An opt-in observation condition: the
@@ -161,6 +162,12 @@ class AgentEpisodeSession:
         self._task_requirements = {
             str(name): tuple(str(line) for line in lines)
             for name, lines in (task_requirements or {}).items()
+        }
+        # Declared official task descriptions (by native task name), given to the
+        # model verbatim after the episode instruction; the system prompt stays
+        # identical across tasks. Recorded in method identity.
+        self._task_descriptions = {
+            str(name): str(text) for name, text in (task_descriptions or {}).items()
         }
         self._paired_action_views = paired_action_views
         self._identify_regions = identify_regions
@@ -606,6 +613,9 @@ class AgentEpisode:
             paired_action_views=self._session._paired_action_views,
             identify_regions=self._session._identify_regions,
             episode_execution_id=interaction.episode_execution_id,
+            task_description=self._session._task_descriptions.get(
+                str(interaction.task.backend_metadata.get("task_name", ""))
+            ),
         )
         self._evidence_environment = environment
         return environment

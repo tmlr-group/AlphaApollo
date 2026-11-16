@@ -80,9 +80,15 @@ def initial_model_content(
     instruction: str,
     observation_text: str,
     image_blocks: tuple[Mapping[str, Any], ...],
+    task_description: str | None = None,
 ) -> str | list[dict[str, Any]]:
-    """Combine the public instruction, observation text and already-loaded images."""
+    """Combine the public instruction, observation text and already-loaded images.
 
+    A declared official task description follows the instruction verbatim.
+    """
+
+    if task_description:
+        instruction = f"{instruction}\n\nTask description:\n{task_description}"
     if not image_blocks:
         return f"{instruction}\n\n{observation_text}"
     return [
