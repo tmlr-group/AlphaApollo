@@ -15,6 +15,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.domains.robotics.robodojo_requirements import DETAIL_DESCRIPTION_SHA256
 from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
     read_robot_action_capabilities,
@@ -90,6 +91,8 @@ _SKILLS = {
     ),
 }
 
+_OFFICIAL_SHA256 = frozenset(DETAIL_DESCRIPTION_SHA256.values())
+
 
 def normalize(options):
     if options is None:
@@ -144,6 +147,13 @@ def normalize(options):
                     raise ValueError(
                         "public requirements need task instruction and declared source SHA256"
                     )
+            if hashlib.sha256(value["text"].encode("utf-8")).hexdigest() != value["source_sha256"]:
+                raise ValueError("public requirement text does not match its source_sha256")
+            if value["source_sha256"] not in _OFFICIAL_SHA256:
+                raise ValueError(
+                    "public requirement source_sha256 is not an official RoboDojo Detail "
+                    "Description; render it with robodojo_requirements.render_requirement"
+                )
             selection = (value["task_uid"], value["instruction_sha256"])
             if selection in seen:
                 raise ValueError("duplicate public task requirement selection")
@@ -182,7 +192,23 @@ def skills(granted):
     return {name: {"summary": _SKILLS[name][0], "document": _SKILLS[name][1]} for name in names}
 
 
+def check_skill_grant(options, granted):
+    """Fail closed unless L4 and the read_robotics_skill grant agree.
+
+    An L4 grant whose other tools select no skill would publish an empty enum.
+    """
+
+    granted = tuple(granted)
+    if enabled(options, "L4") != ("read_robotics_skill" in granted):
+        raise ValueError("L4 requires exactly the explicit read_robotics_skill grant")
+    if enabled(options, "L4") and not skills(granted):
+        raise ValueError("L4 requires granted tools that select at least one robotics skill")
+
+
 def skill_spec(granted):
+    names = list(skills(granted))
+    if not names:
+        raise ValueError("L4 requires granted tools that select at least one robotics skill")
     return ToolSpec(
         tool_id="read_robotics_skill",
         source="Versioned server-owned public robotics skills",
@@ -192,7 +218,7 @@ def skill_spec(granted):
         ),
         parameters={
             "type": "object",
-            "properties": {"name": {"type": "string", "enum": list(skills(granted))}},
+            "properties": {"name": {"type": "string", "enum": names}},
             "required": ["name"],
             "additionalProperties": False,
         },
@@ -215,7 +241,7 @@ def task_requirements(options, task_uid, instruction):
     digest = hashlib.sha256(instruction.encode()).hexdigest()
     return next(
         (
-            dict(row)
+            row["text"]
             for row in options.get("public_requirements", ())
             if row["task_uid"] == task_uid and row["instruction_sha256"] == digest
         ),

@@ -331,15 +331,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         if prompt_layers is not None:
             from alphaapollo.domains.robotics.prompt_layers import (
                 PublicReceiptHints,
+                check_skill_grant,
                 enabled,
                 normalize,
             )
 
             self._prompt_layers = normalize(prompt_layers)
-            if enabled(self._prompt_layers, "L4") != any(
-                spec.tool_id == "read_robotics_skill" for spec in self.tool_specs()
-            ):
-                raise ValueError("L4 requires exactly the explicit read_robotics_skill grant")
+            check_skill_grant(self._prompt_layers, (spec.tool_id for spec in self.tool_specs()))
             if enabled(self._prompt_layers, "L5"):
                 self._receipt_hints = PublicReceiptHints()
         self._public_task_uid = public_task_uid

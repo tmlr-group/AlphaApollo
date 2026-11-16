@@ -155,12 +155,11 @@ class AgentEpisodeSession:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         self._prompt_layers = None
         if prompt_layers is not None:
-            from alphaapollo.domains.robotics.prompt_layers import enabled, normalize
+            from alphaapollo.domains.robotics.prompt_layers import check_skill_grant, normalize
             from alphaapollo.domains.robotics.prompt_layers import system_prompt as layered_system
 
             self._prompt_layers = normalize(prompt_layers)
-            if enabled(self._prompt_layers, "L4") != ("read_robotics_skill" in self._tool_ids):
-                raise ValueError("L4 requires exactly the explicit read_robotics_skill grant")
+            check_skill_grant(self._prompt_layers, self._tool_ids)
             system_prompt = layered_system(system_prompt, self._prompt_layers, self._tool_ids)
         elif "read_robotics_skill" in self._tool_ids:
             raise ValueError("read_robotics_skill requires opt-in L4")

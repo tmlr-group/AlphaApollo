@@ -307,14 +307,17 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
     prompt_layers = None
     effective_system_prompt = driver_options["system_prompt"]
     if "prompt_layers" in driver_options:
-        from alphaapollo.domains.robotics.prompt_layers import enabled, normalize, system_prompt
+        from alphaapollo.domains.robotics.prompt_layers import (
+            check_skill_grant,
+            normalize,
+            system_prompt,
+        )
 
         try:
             prompt_layers = normalize(driver_options["prompt_layers"])
+            check_skill_grant(prompt_layers, granted)
         except (ValueError, TypeError) as exc:
             raise ConfigError(str(exc)) from exc
-        if enabled(prompt_layers, "L4") != ("read_robotics_skill" in granted):
-            raise ConfigError("L4 requires exactly the explicit read_robotics_skill grant")
         effective_system_prompt = system_prompt(effective_system_prompt, prompt_layers, granted)
     elif "read_robotics_skill" in granted:
         raise ConfigError("read_robotics_skill requires opt-in L4")
@@ -487,14 +490,18 @@ def _validate_robotics_workflow_options(
     )
     prompt_layers = None
     if "prompt_layers" in options:
-        from alphaapollo.domains.robotics.prompt_layers import enabled, normalize, system_prompt
+        from alphaapollo.domains.robotics.prompt_layers import (
+            check_skill_grant,
+            enabled,
+            normalize,
+            system_prompt,
+        )
 
         try:
             prompt_layers = normalize(options["prompt_layers"])
+            check_skill_grant(prompt_layers, capabilities.tool_ids)
         except (ValueError, TypeError) as exc:
             raise ConfigError(str(exc)) from exc
-        if enabled(prompt_layers, "L4") != ("read_robotics_skill" in capabilities.tool_ids):
-            raise ConfigError("L4 requires exactly the explicit read_robotics_skill grant")
         if enabled(prompt_layers, "L0"):
             effective = Workflow.from_config(
                 replace(

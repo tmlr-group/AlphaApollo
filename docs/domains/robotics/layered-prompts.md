@@ -17,7 +17,8 @@ driver:
 ```
 
 L4 additionally requires the explicit `read_robotics_skill` runtime tool grant.
-Without that layer the grant is rejected. This tool reads only named,
+Without that layer the grant is rejected, as is an L4 grant whose other tools
+select no skill (it would publish an empty skill choice). This tool reads only named,
 server-owned generic documents, consumes the ordinary call/time budget, and
 executes zero simulator steps. It never accepts a path. Its catalog is limited
 to skills relevant to the other granted tool families.
@@ -31,10 +32,17 @@ to skills relevant to the other granted tool families.
   A normalized opening is never relabeled as metres or a native command.
 - L2 preserves the original task instruction and shows the actual step/call and
   original time budget. Optional public requirements must be operator-declared
-  with exact task UID, instruction SHA256 and public source SHA256. A missing
-  match is `UNKNOWN`; benchmark/task implementation code and private predicates
-  are never consulted. Source SHA is a declaration requiring external review,
-  not independent proof that arbitrary supplied text is public.
+  with exact task UID, instruction SHA256, text and source SHA256. The text must
+  be an official RoboDojo Detail Description: its UTF-8 SHA256 must equal
+  `source_sha256`, and that digest must be listed in
+  `alphaapollo/domains/robotics/robodojo_requirements.py` (digests only, from
+  <https://robodojo-benchmark.com/leaderboard/detail-description>, retrieved
+  2026-11-16). Any other text is rejected at configuration time. The canonical
+  text is `render_requirement(description, scoring)`: the verbatim description,
+  then, if scoring bullets exist, `"\n\nScoring:\n"` and one `"- " + bullet`
+  line per bullet joined by `"\n"`, with no trailing newline. Only the matching
+  text is shown to the model; a missing match is `UNKNOWN`. Benchmark/task
+  implementation code and private predicates are never consulted.
 - L3 renders neutral tool descriptions and numeric bounds/defaults/choices from
   each run's final granted schema. Parameters and handlers stay unchanged. No
   simulation frequency or duration is inferred from a step count.
