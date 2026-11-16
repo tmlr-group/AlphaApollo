@@ -237,6 +237,11 @@ def test_typed_hint_does_not_publish_raw_exception_or_guessed_state():
 
 
 def test_schema_explains_boolean_unknown_after_continuous_policy_commands():
+    for grounded in (False, True):
+        spec = primitive_spec(MOVE_TO_SPEC, ("alpha", "beta"), grounded=grounded)
+        description = spec.parameters["properties"]["hold_gripper_closed"]["description"]
+        assert "continuous-opening policy command" in description
+        assert "does not establish that boolean" in description
     schema = primitive_spec(MOVE_TO_SPEC, ("alpha", "beta"), grounded=True)
     properties = schema.parameters["properties"]
     assert "continuous-opening" in properties["other_gripper_closed"]["description"]

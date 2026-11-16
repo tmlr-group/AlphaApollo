@@ -127,7 +127,8 @@ _HOLD_GRIPPER = {
         "type": "boolean",
         "description": (
             "True commands closed, false commands open. Omit to preserve the last "
-            "validated gripper command from any tool or policy. If unknown, specify "
+            "validated boolean gripper command. A continuous-opening policy command "
+            "does not establish that boolean. If unknown, specify "
             "this explicitly or call set_gripper first. This is not grasp verification."
         ),
     }

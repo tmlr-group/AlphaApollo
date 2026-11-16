@@ -367,7 +367,7 @@ def test_precision_uses_five_mm_default_and_rejects_contact_profile(dual):
     assert precise["reached"] and precise["simulator_steps_executed"] == 1
 
 
-def test_default_grants_keep_pre_grounded_tool_schemas():
+def test_default_grants_keep_grounded_parameters_opt_in():
     """Default-off grounded actions publish the exact schemas of the #697 base.
 
     The digest covers every non-grounded catalog spec, named-arm primitive
@@ -400,4 +400,6 @@ def test_default_grants_keep_pre_grounded_tool_schemas():
         for handoff in (True, False)
     ]
     digest = hashlib.sha256(json.dumps(specs, sort_keys=True).encode()).hexdigest()
-    assert digest == "fd34966ce5d8bf950cf6117da9ef02ef76a13905df014f6ee7263c4ce9acc9ef"
+    # Default descriptions clarify boolean gripper-command provenance; grounded
+    # parameters remain opt-in. Pin both the descriptions and parameter schemas.
+    assert digest == "5d1b80f31ddfe29a88fa2923fcdb82a23cd0b4793f18407f09c633cd9822c384"
