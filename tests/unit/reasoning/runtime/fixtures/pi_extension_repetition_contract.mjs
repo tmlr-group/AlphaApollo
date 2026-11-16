@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import loadExtension, { isRepetitionLoop } from "../../../../../alphaapollo/reasoning/agents/external/bridge/pi_extension.ts";
+import loadExtension, { isRepetitionLoop, repeatsVerbatim } from "../../../../../alphaapollo/reasoning/agents/external/bridge/pi_extension.ts";
 
 for (const key of [
   "ALPHAAPOLLO_INITIAL_CONTENT_PATH",
@@ -21,6 +21,13 @@ const loop = "Let me reconsider the plan for the watch and the basket again. ".r
 assert.equal(isRepetitionLoop(varied), false);
 assert.equal(isRepetitionLoop(loop), true);
 assert.equal(isRepetitionLoop("short text ".repeat(10)), false);
+// A loop with a long period: each pass is varied, the passes are identical.
+const passage = Array.from({ length: 700 }, (_, i) => `w${i}`).join(" ") + " ";
+const longLoop = passage.repeat(5);
+assert.equal(isRepetitionLoop(longLoop), false);
+assert.equal(repeatsVerbatim(longLoop), true);
+assert.equal(repeatsVerbatim(varied), false);
+assert.equal(repeatsVerbatim(passage.repeat(2)), false);
 
 const writes = [];
 const originalWrite = process.stderr.write.bind(process.stderr);
@@ -70,9 +77,16 @@ try {
   assert.match(sent[0].content, /repeating the same text/);
   assert.match(sent[0].content, /700 of 1100 simulator steps remain/);
 
+  // A long-period loop is stopped too.
+  handlers.get("message_start")({}, context);
+  for (let i = 0; i < longLoop.length; i += 500) handlers.get("message_update")(delta(longLoop.slice(i, i + 500)), context);
+  assert.equal(aborts, 2);
+  handlers.get("agent_end")({ messages: [] }, context);
+  assert.equal(sent.length, 2);
+
   // An ordinary run end without a stopped loop queues nothing.
   handlers.get("agent_end")({ messages: [] }, context);
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 2);
 } finally {
   process.stderr.write = originalWrite;
 }

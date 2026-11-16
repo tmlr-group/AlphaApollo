@@ -422,6 +422,26 @@ function windowImageHistory(messages: AgentMessage[], keep: number): AgentMessag
  * than 20k characters, replies that went on to a tool call had a median ratio of
  * 0.90 (1-2 of 92 below 0.12); thinking-only and length-capped replies, 0.19.
  */
+/**
+ * True when the last `tail` characters of a reasoning text already occur verbatim at
+ * least `times` times earlier in it: a loop whose period is too long for the n-gram
+ * check (recorded Qwen3.8 RoboDojo replies cycled through ~4.5k-character passages
+ * at a constant 0.375 distinct 12-gram ratio for 140k characters). On recorded
+ * replies longer than 20k characters this flagged 161 of 175 that ended without a
+ * tool call and 38 of 279 that ended with one, most of those after long loops.
+ */
+export function repeatsVerbatim(text: string, tail = 1500, times = 2): boolean {
+  if (text.length < tail * (times + 1)) return false;
+  const needle = text.slice(-tail);
+  const earlier = text.slice(0, -tail);
+  let count = 0;
+  for (let index = earlier.indexOf(needle); index >= 0; index = earlier.indexOf(needle, index + 1)) {
+    count += 1;
+    if (count >= times) return true;
+  }
+  return false;
+}
+
 export function isRepetitionLoop(text: string, window = 12000): boolean {
   const words = text.slice(-window).split(/\s+/).filter(Boolean);
   const n = 12;
@@ -1075,20 +1095,23 @@ export default async function (pi: ExtensionAPI) {
     let reasoningChars = 0;
     let nextCheck = repetitionGuard;
     let reasoningTail = "";
+    let reasoningText = "";
     let stoppedLoop: { reasoning_chars: number } | undefined;
     pi.on("message_start", () => {
       reasoningChars = 0;
       nextCheck = repetitionGuard;
       reasoningTail = "";
+      reasoningText = "";
     });
     pi.on("message_update", (event, context) => {
       const update = (event as { assistantMessageEvent?: { type?: unknown; delta?: unknown } }).assistantMessageEvent;
       if (update?.type !== "thinking_delta" || typeof update.delta !== "string") return;
       reasoningChars += update.delta.length;
       reasoningTail = (reasoningTail + update.delta).slice(-12000);
+      reasoningText += update.delta;
       if (reasoningChars < nextCheck || stoppedLoop !== undefined) return;
       nextCheck = reasoningChars + 4000;
-      if (!isRepetitionLoop(reasoningTail)) return;
+      if (!isRepetitionLoop(reasoningTail) && !repeatsVerbatim(reasoningText)) return;
       stoppedLoop = { reasoning_chars: reasoningChars };
       const record = { type: "alphaapollo_repetition_stop", ...stoppedLoop, episode_state: { ...episodeState } };
       process.stderr.write(`${REPETITION_PREFIX}${JSON.stringify(record)}\n`);
