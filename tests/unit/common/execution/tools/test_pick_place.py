@@ -48,6 +48,7 @@ class GraspRPC(ServoRPC):
         self.ik_blocked_calls = 0  # the first N reach checks report the grasp leg blocked
         self.ik_calls = []
         self.miss_at_wrist = None  # a wrist quaternion (xyzw) at which the arm stops 15 mm short
+        self.floor_z = None  # something solid: the pad centre cannot go below this height
 
     def request(self, op, **kwargs):
         if op == "ik_plan":
@@ -76,6 +77,10 @@ class GraspRPC(ServoRPC):
                     float(np.dot([x, y, z, w], self.miss_at_wrist))
                 ) > 0.999:
                     target["position"] = [target["position"][0] + 0.015, *target["position"][1:]]
+                if self.floor_z is not None:
+                    below = self.floor_z - float(_pad_centre(target)[2])
+                    if below > 0:
+                        target["position"] = [*target["position"][:2], target["position"][2] + below]
                 home = np.array([-0.30, -0.35] if index == 0 else [0.30, -0.35])
                 offset = np.asarray(target["position"][:2]) - home
                 if np.linalg.norm(offset) > self.reach:  # An arm cannot leave its workspace.
@@ -674,3 +679,17 @@ def test_a_landed_region_ref_can_be_picked_again(robot, monkeypatch):
 
     assert again["outcome"] != "stale_region_ref"
     assert again["measured_targets"]["pick"]["region"] == first["landed"]["region_ref"]["id"]
+
+
+def test_a_descent_stopped_far_above_the_grasp_is_reported_without_another_yaw(robot):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    rpc.floor_z = 0.85  # below the hover, 8 cm above the grasp
+
+    _, result = invoke(tools, arm="left", pick=point(-0.20, -0.15, 0.785), place=point(-0.10, -0.10, 0.77))
+
+    assert result["outcome"] == "pick_blocked"
+    names = [stage["stage"] for stage in result["stages"]]
+    assert names == ["approach", "descend", "lift"]
+    assert result["stages"][1]["stop_reason"] == "stalled" and result["stages"][1]["error_m"] > 0.05
+    assert episode.status().episode_steps_used == result["simulator_steps_executed"]

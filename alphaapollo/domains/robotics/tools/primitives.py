@@ -305,6 +305,10 @@ _ARM_CLEARANCE_M = 0.22
 _PLACE_REACH_M = 0.56
 _PITCHED_YAW_LIMIT_RAD = math.radians(40.0)
 _RETRY_YAW_STALL_M = 0.01
+# A descent that stops this far above the grasp point met something solid under the
+# gripper (measured: T5, 11 cm above a "top" that was the other arm's base); another
+# wrist yaw lands on the same thing.
+_BLOCKED_DESCEND_M = 0.05
 # How far ahead of the measured pose each pick_place servo step commands. The X5 lags
 # its command (a 25-30 cm approach took about 49 steps at a 3 cm / 0.125 rad lead),
 # so a longer lead moves it faster; near the goal the command is the remaining error.
@@ -322,7 +326,9 @@ _OFF_TARGET_M = 0.025
 # A predicted leg that ends farther than this from its pose counts as blocked; the
 # servo itself declares a pick unreachable at 3 cm and a carry at 4 cm.
 _REACH_TOLERANCE_M = 0.02
-_GRASP_FAILURES = frozenset({"empty_grasp", "grasp_slipped", "dropped_in_transit", "pick_unreachable"})
+_GRASP_FAILURES = frozenset(
+    {"empty_grasp", "grasp_slipped", "dropped_in_transit", "pick_unreachable", "pick_blocked"}
+)
 _REPEAT_RADIUS_M = 0.02
 _SNAP_RADIUS_M = 0.03
 _THIN_OBJECT_M = 0.012
@@ -377,7 +383,9 @@ PICK_PLACE_SPEC = ToolSpec(
         "jaws emptied during the carry; in these three cases the place is skipped and the "
         "object has probably moved), pick_unreachable or place_unreachable (the point is outside "
         "this arm's reach, reported before moving when that is already known, otherwise after "
-        "the arm stalls; a held object stays held). A pick and place costs about 100-190 "
+        "the arm stalls; a held object stays held), pick_blocked (the descent stopped more "
+        "than 5 cm above the grasp point on something solid, so the measured top is probably "
+        "not the object, e.g. an arm or merged regions: measure again before another try). A pick and place costs about 100-190 "
         "simulator steps (plan with 130 per call, and two calls for an object that has to be "
         "relayed between the arms); a failed attempt still costs 30-100. "
         "Instead of copying numbers, pass pick_region (and place_region) as {id, "
@@ -1565,9 +1573,12 @@ class PrimitiveTools:
                 if result["stop_reason"] == "stalled" and result["error_m"] > (
                     0.025 if last else _RETRY_YAW_STALL_M
                 ):
+                    blocked = result["error_m"] > _BLOCKED_DESCEND_M
                     result = servo("lift", hover, pick_wrist, -1.0)
                     if halted(result):
                         return finish("interrupted")
+                    if blocked:
+                        return finish("pick_blocked")
                     if last:
                         return finish("pick_unreachable")
                     continue
