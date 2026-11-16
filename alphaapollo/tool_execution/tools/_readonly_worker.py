@@ -57,16 +57,16 @@ def read_registered(root, name):
         os.close(directory)
 
 
-def bounded_output(value):
+def bounded_output(value, output_bytes=MAX_OUTPUT_BYTES):
     data = value.encode("utf-8")
-    if len(data) > MAX_OUTPUT_BYTES:
-        return data[: MAX_OUTPUT_BYTES - 80].decode("utf-8", "ignore") + (
+    if len(data) > output_bytes:
+        return data[: output_bytes - 80].decode("utf-8", "ignore") + (
             "\n[Output truncated; narrow the query or use read offset/limit.]"
         )
     return value
 
 
-def execute(files, tool, arguments):
+def execute(files, tool, arguments, output_bytes=MAX_OUTPUT_BYTES):
     allowed = {
         "ls": {"path"},
         "read": {"path", "offset", "limit"},
@@ -80,7 +80,7 @@ def execute(files, tool, arguments):
     if not names:
         raise ValueError("path is not registered")
     if tool == "ls":
-        return bounded_output("\n".join(names))
+        return bounded_output("\n".join(names), output_bytes)
     if tool == "read":
         if path not in files:
             raise ValueError("read requires a registered file")
@@ -93,7 +93,7 @@ def execute(files, tool, arguments):
         end = min(len(lines), offset - 1 + limit)
         # Stop at a line boundary within the output bound so the continuation
         # offset survives; generic truncation would cut it off mid-line.
-        budget, shown, used = MAX_OUTPUT_BYTES - 80, [], 0
+        budget, shown, used = output_bytes - 80, [], 0
         for line in lines[offset - 1 : end]:
             size = len(line.encode("utf-8")) + (1 if shown else 0)
             if used + size > budget:
@@ -108,13 +108,14 @@ def execute(files, tool, arguments):
         output = "\n".join(shown)
         if following <= len(lines):
             output += f"\n[More lines available; next offset: {following}.]"
-        return bounded_output(output)
+        return bounded_output(output, output_bytes)
     pattern = arguments.get("pattern")
     if not isinstance(pattern, str) or not 1 <= len(pattern) <= 128:
         raise ValueError("invalid search pattern")
     if tool == "find":
         return bounded_output(
-            "\n".join(name for name in names if fnmatch.fnmatchcase(name, pattern))
+            "\n".join(name for name in names if fnmatch.fnmatchcase(name, pattern)),
+            output_bytes,
         )
     return bounded_output(
         "\n".join(
@@ -123,11 +124,12 @@ def execute(files, tool, arguments):
             for index, line in enumerate(files[name].splitlines(), 1)
             if pattern in line
         )
-        or "No literal matches in approved files."
+        or "No literal matches in approved files.",
+        output_bytes,
     )
 
 
-def kernel_facts(*, writable=False, process_limit=True):
+def kernel_facts(*, writable=False, process_limit=True, root_mode=None):
     import resource
 
     targets = {
@@ -153,7 +155,7 @@ def kernel_facts(*, writable=False, process_limit=True):
         raise ValueError("workspace privilege boundary unavailable")
     with open("/proc/self/mountinfo") as handle:
         mounts = {parts[4]: parts[5].split(",") for parts in (line.split() for line in handle)}
-    mode = "rw" if writable else "ro"
+    mode = root_mode or ("rw" if writable else "ro")
     if "ro" not in mounts.get("/", ()) or not {mode, "noexec", "nodev", "nosuid"}.issubset(
         mounts.get("/workspace", ())
     ):
