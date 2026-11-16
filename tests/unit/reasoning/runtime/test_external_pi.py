@@ -999,6 +999,7 @@ def _supports_transform_types() -> bool:
         FIXTURES / "pi_extension_reasoning_window_contract.mjs",
         FIXTURES / "pi_extension_idle_limit_contract.mjs",
         FIXTURES / "pi_extension_repetition_contract.mjs",
+        FIXTURES / "pi_extension_timing_contract.mjs",
         FIXTURES / "pi_extension_system_prompt_contract.mjs",
     ],
 )

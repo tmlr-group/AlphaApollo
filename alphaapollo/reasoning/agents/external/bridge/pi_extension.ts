@@ -51,6 +51,10 @@ const CONTINUE_LIMIT_ENV_KEY = "ALPHAAPOLLO_PI_CONTINUE_LIMIT";
 // continuation bound, followed by a text-only request for a decision.
 const REPETITION_GUARD_ENV_KEY = "ALPHAAPOLLO_PI_REPETITION_GUARD";
 const REPETITION_PREFIX = "ALPHAAPOLLO_PI_REPETITION:";
+// Opt-in: add wall-clock timing records to the audit file (request sent, first
+// streamed delta, reply complete, tool result), so episode time can be split
+// into model waiting, model generation and tool execution.
+const AUDIT_TIMING_ENV_KEY = "ALPHAAPOLLO_PI_AUDIT_TIMING";
 // Fewer missing tokens than this are treated as accounting noise, not a lost answer.
 const LOST_TEXT_MIN_TOKENS = 32;
 // Opt-in: send reasoning only for the most recent assistant messages. Earlier
@@ -740,6 +744,28 @@ export default async function (pi: ExtensionAPI) {
   if (audit !== undefined) {
     pi.on("session_compact", (event, context) => { recordAudit(event, context); });
   }
+  const auditTiming = audit !== undefined && process.env[AUDIT_TIMING_ENV_KEY] === "1";
+  const recordTiming = (point: string, context: { abort(): void }, extra: Record<string, unknown> = {}): void => {
+    if (auditTiming) recordAudit({ type: "alphaapollo_timing", point, at_ms: Date.now(), ...extra }, context);
+  };
+  if (auditTiming) {
+    let streaming = false;
+    pi.on("message_start", (event) => {
+      if ((event as { message?: { role?: unknown } }).message?.role === "assistant") streaming = false;
+    });
+    pi.on("message_update", (_event, context) => {
+      if (streaming) return;
+      streaming = true;
+      recordTiming("first_delta", context);
+    });
+    pi.on("message_end", (event, context) => {
+      const role = (event as { message?: { role?: unknown } }).message?.role;
+      if (role === "assistant") recordTiming("reply_end", context);
+    });
+    pi.on("tool_result", (event, context) => {
+      recordTiming("tool_result", context, { toolCallId: (event as { toolCallId?: unknown }).toolCallId });
+    });
+  }
   if (samplingRaw !== undefined) {
     try {
       sampling = JSON.parse(samplingRaw);
@@ -779,6 +805,7 @@ export default async function (pi: ExtensionAPI) {
       const result = applySampling(payload);
       const finish = (ready: Record<string, unknown>, budget?: Record<string, unknown>) => {
         recordAudit({ type: "provider_request", kind, payload: ready, ...(budget ? { budget } : {}) }, context);
+        recordTiming("request_sent", context, { kind });
         if (budget !== undefined) process.stderr.write(`${CONTEXT_BUDGET_PREFIX}${JSON.stringify(budget)}\n`);
         return ready;
       };
