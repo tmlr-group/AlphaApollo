@@ -746,8 +746,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     self._publish_execution_turn(evidence)
                     with execution_scope(self._boundary_journal, evidence["request_id"]):
                         outcome = self._execute_tool(request, session)
-                    if self._harness is not None and request.tool_id == "read":
-                        image_blocks = self._harness.image_blocks(request.call_id)
+                    if self._harness is not None:
+                        image_blocks = self._harness.image_blocks(request)
                     evidence["disposition"] = "dispatch_returned"
                     self._publish_execution_turn(evidence)
                 except Exception as exc:  # noqa: BLE001 - dispatch faults end only this Episode

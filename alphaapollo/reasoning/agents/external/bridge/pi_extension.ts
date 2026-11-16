@@ -679,8 +679,6 @@ export default async function (pi: ExtensionAPI) {
       throw error;
     }
   };
-  if (audit !== undefined) {
-  }
   // Both native and Apollo-handled compaction end with session_compact.
   pi.on("session_compact", async (event, context) => {
     if (audit !== undefined) recordAudit(event, context);

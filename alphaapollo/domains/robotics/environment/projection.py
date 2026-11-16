@@ -395,7 +395,7 @@ _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 # result. Camera calibration and proposal review have separate budgets below;
 # errors and ordinary tool results retain the shared 1 KiB stream limit.
 MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
-# Episode-workspace pages are at most 8 KiB of text; JSON escaping needs headroom.
+# Episode-workspace pages are at most 8 KiB of UTF-8 text; the bound is measured on that text.
 MAX_WORKSPACE_RESULT_BYTES = 16 * 1024
 _WORKSPACE_TOOL_IDS = frozenset({"read", "ls", "grep", "find", "write"})
 # Three full-precision camera calibrations need about 2 KiB. Keep their matrices
@@ -740,6 +740,11 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             and payload.get("exit_code") == 0
         ):
             limit = MAX_WORKSPACE_RESULT_BYTES
+            if isinstance(value, Mapping) and isinstance(value.get("text"), str):
+                # The worker bounds a page in UTF-8 bytes. Measuring its
+                # ASCII-escaped JSON instead would cut a non-ASCII page and
+                # lose its next-offset marker.
+                text = value["text"]
         if len(text.encode("utf-8")) <= limit:
             continue
         if key in _EXECUTION_COUNTER_KEYS:

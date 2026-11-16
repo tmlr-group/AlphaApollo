@@ -39,7 +39,7 @@ EPISODE_SPECS = (
             "type": "object",
             "properties": {
                 "path": _PATH,
-                "offset": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "offset": {"type": "integer", "minimum": 1, "maximum": 65536},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100},
             },
             "required": ["path"],

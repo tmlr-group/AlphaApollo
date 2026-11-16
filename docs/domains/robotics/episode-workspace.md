@@ -46,8 +46,10 @@ no information channel:
 - `CONTEXT.md`: `## Task` and the instruction given to the planner.
 - `receipts.jsonl`: `seq`, `sim_step` (cumulative simulator steps after the
   call), `call_id`, `tool`, `args`, `disposition`, `result` (the public tool
-  projection the model saw), `done`, `obs_before`, `obs_after`. Long fields are
-  truncated with a marker.
+  projection the model saw), `done`, `obs_before`, `obs_after`. For workspace
+  tools, `result` keeps the byte count and SHA-256 of the returned text instead
+  of the text, which is already in the workspace. `args` is bounded at 4 KiB and
+  `result` at 8 KiB of UTF-8; a longer field becomes a marked prefix.
 - `obs/call_N/`: the projected camera frames (upright orientation, as shown to
   the planner) and the public observation fields.
 - `summary.md`: Pi's compaction summary. The bundled Pi extension sends it to
@@ -73,6 +75,10 @@ and never end the episode.
 Mistakes such as a missing path are refused with a message and leave the
 workspace usable. Workspace output and refusals reach the model as text
 (`result.text` / `error`). Up to 256 workspace calls are allowed per episode.
+
+A workspace call does not move the robot, so its result carries no camera
+frames; only a `read` of an image under `obs/` attaches that image. The frames
+of the last step stay in the planner's image history instead of being repeated.
 
 ## Limits
 

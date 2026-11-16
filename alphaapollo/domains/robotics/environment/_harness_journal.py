@@ -9,6 +9,7 @@ workspace cannot become a side channel.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -17,10 +18,15 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.domains.robotics.environment.projection import load_observation_image_blocks
+from alphaapollo.tool_execution.tools.episode_workspace import WORKSPACE_TOOL_IDS
 
 logger = logging.getLogger(__name__)
 
 _MAX_RESULT_CHARS = 8000
+# Receipt fields are bounded in UTF-8 bytes so one receipt always fits a 16 KiB
+# jsonl line, whatever the language of the text.
+_MAX_ARGS_BYTES = 4 * 1024
+_MAX_RESULT_BYTES = 8 * 1024
 _MAX_SUMMARY_BYTES = 256 * 1024
 _CAMERA = re.compile(r"[^a-z0-9_.-]+")
 _EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png"}
@@ -42,11 +48,33 @@ def public_payload(observation_text: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {"value": value}
 
 
-def _bounded(value: Any) -> Any:
-    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
-    if len(encoded) <= _MAX_RESULT_CHARS:
+def _json_bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str).encode())
+
+
+def _bounded(value: Any, limit: int = _MAX_RESULT_BYTES) -> Any:
+    """Return ``value``, or a marked prefix of its JSON, within ``limit`` bytes as JSON."""
+
+    if _json_bytes(value) <= limit:
         return value
-    return {"truncated": True, "chars": len(encoded), "text": encoded[:_MAX_RESULT_CHARS]}
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    # The prefix is escaped again when stored, so measure it as stored.
+    text, budget = encoded, limit - 64
+    while (size := _json_bytes(text)) > budget:
+        text = text[: min(len(text) - 1, len(text) * budget // size)]
+    return {"truncated": True, "bytes": len(encoded.encode()), "text": text}
+
+
+def _receipt_result(tool: object, result: Any) -> Any:
+    """Workspace text is already in the workspace; record its digest, not a copy."""
+
+    inner = result.get("result") if isinstance(result, dict) else None
+    text = inner.get("text") if isinstance(inner, dict) else None
+    if tool not in WORKSPACE_TOOL_IDS or not isinstance(text, str):
+        return _bounded(result)
+    data = text.encode("utf-8")
+    digest = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    return _bounded({**result, "result": digest})
 
 
 def _frames(
@@ -92,12 +120,19 @@ class HarnessJournal:
         data = text.encode("utf-8")[:_MAX_SUMMARY_BYTES]
         return self._guard(self._workspace.put, "summary.md", data) is not None
 
-    def image_blocks(self, call_id: str | None) -> tuple[Mapping[str, Any], ...] | None:
-        if call_id is None:
+    def image_blocks(self, request: Any) -> tuple[Mapping[str, Any], ...] | None:
+        """Images for a workspace call: only an image it read, never the frames again.
+
+        A workspace call moves nothing, so re-attaching the unchanged camera
+        frames would only repeat them and push earlier frames out of the
+        planner's image history. ``None`` leaves other tools unchanged.
+        """
+
+        if request.tool_id not in WORKSPACE_TOOL_IDS:
             return None
-        attached = self._workspace.take_image(call_id)
+        attached = self._workspace.take_image(request.call_id)
         if attached is None:
-            return None
+            return ()
         media, data = attached
         return (
             {"type": "text", "text": "workspace image"},
@@ -133,9 +168,9 @@ class HarnessJournal:
                 "sim_step": after,
                 "call_id": request.get("call_id"),
                 "tool": request.get("tool_id"),
-                "args": _bounded(request.get("arguments", {})),
+                "args": _bounded(request.get("arguments", {}), _MAX_ARGS_BYTES),
                 "disposition": evidence.get("disposition"),
-                "result": _bounded(payload.get("tool", payload)),
+                "result": _receipt_result(request.get("tool_id"), payload.get("tool", payload)),
                 "done": bool(transition.done),
                 "obs_before": obs_before,
                 "obs_after": obs_after,
