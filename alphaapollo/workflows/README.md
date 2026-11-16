@@ -204,17 +204,21 @@ The resulting payload uses dedicated `WorkflowInput`, `AgentTask`, and
 `EnvironmentContext` fields; it is excluded from prompts, attribution, reprs,
 and persisted Workflow results.
 
+## AIME 2026 scored runs
+
 Run the no-tool AIME 2026 baseline from the repository root:
 
 ```bash
-bash examples/math/aime/run_aime26_vanilla.sh
+bash examples/math/aime/run_aime26_vanilla.sh --set execution.limit=1
 ```
 
-The shell file is only a convenience wrapper for the canonical entry point:
+The launcher prepares the dataset before running the Workflow. If the dataset
+is already prepared, invoke the canonical entry point directly:
 
 ```bash
 python -m alphaapollo.workflows.main \
-  --config examples/math/aime/configs/aime26_vanilla.yaml
+  --config examples/math/aime/configs/aime26_vanilla.yaml \
+  --set execution.limit=1
 ```
 
 Two real-endpoint variants exercise the canonical tool-capable Environment. They
@@ -259,6 +263,23 @@ unified runner executes a Workflow once by default; `execution` adds repeated
 samples, concurrency, limits, and resume policy, while optional `scoring` joins
 private gold only after execution. Repeated runs write isolated per-cell
 trajectories/results plus aggregate JSON and Markdown reports.
+
+The AIME launcher prepares `data/aime2026_30/v1/` with model-visible
+`public/train.parquet`, private answers and grader configuration in
+`private/train.parquet`, and source and build digests in `manifest.json`.
+`alphacore_cli.evaluation.data_prepare_aime` applies the AIME row conventions.
+For a different task family, `alphacore_cli.evaluation.data_prepare_custom_data`
+takes explicit question, answer and grader fields. The `data` and `cli` extras
+supply the Diana and Core CLI dependencies for these commands.
+
+The dataset's `grader_id` selects the offline grader. An extracted answer and
+its correctness are separate fields. A missing answer is recorded as absent
+and contributes conservatively to the aggregate. In the AIME presets, the
+LLM-verifier verdict guides the workflow and is retained in the trajectory.
+A scored row carries a verdict only when it binds to that row's exact output.
+Check evidence completeness before interpreting token totals or any paired
+comparison in the aggregate. See the [reasoning contracts](../reasoning/README.md)
+for the witness requirement for certification.
 
 If a later Workflow step fails, the cell recovers token and tool counts from
 validated completed-step checkpoints in its current `canonical/` directory.

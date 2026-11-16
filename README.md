@@ -1,415 +1,391 @@
-# AlphaApollo v3
+<h1 align="center">
+  <img src="docs/assets/alphaapollo-logo.png" alt="AlphaApollo logo" width="160"><br>
+  AlphaApollo v3
+</h1>
 
-Development and contributions follow [DEVELOPMENT.md](DEVELOPMENT.md), with
-[local validation commands](docs/development/validation.md) and the
-repository's [development skills guide](SKILLS.md).
+<p align="center"><strong>Deep agentic reasoning for math, software, biology, and robotics.</strong></p>
 
-AlphaApollo v3 is a research harness for **verified reasoning under a fixed
-compute budget**. The question it is built around is not "can a model produce an
-answer" but "how many answers can we *confirm* are right, for a budget fixed in
-advance."
+<p align="center">
+  <a href="#how-it-fits-together">Architecture</a> ·
+  <a href="#domain-systems">Domains</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="docs/README.md">Documentation</a> ·
+  <a href="https://alphaapollo.org/">Website</a> ·
+  <a href="https://arxiv.org/abs/2510.06261v2">Paper</a>
+</p>
 
-That objective is stated exactly:
+AlphaApollo runs **multi-turn agents inside configurable reasoning workflows**.
+A solver can run code, inspect a repository, query a biological tool, or act in
+a robot environment. Its observations inform the next model turn. The workflow
+can then send the resulting candidate to a verifier, ask for a revision, or
+select from several samples. The run records the answer and the execution that
+produced it, so you can inspect a failure, compare configurations, or export
+eligible evidence for training.
 
-> **Maximize verified solves under a fixed compute budget.** Given a fixed
-> compute budget `B`, solve as many problems *correctly* — verifier-confirmed —
-> as possible.
+For example, a Circle Packing workflow proposes a candidate construction,
+evaluates its geometry, and feeds the evaluation back into further search. An
+AIME workflow solves a public problem under configured budgets, then
+grades the selected answer against a private reference. The same orchestration
+lets experiments vary the solver, tool access, number of samples, and
+verification policy independently. [Circle Packing](examples/math/circle_packing/README.md) ·
+[AIME](alphaapollo/workflows/README.md#aime-2026-scored-runs)
 
-The budget is a hard constraint; the verifier-confirmed solve count is the
-objective. Deliberately *not* the objective: tokens per second, number of agents,
-number of branches, raw model calls, or cost minimization. Cost is measured so
-the constraint can be enforced, never as the thing to drive down.
+## How it fits together
 
-That is the target the design aims at. This repository is an early
-implementation of it, and the two halves are not the same size yet —
-[Status](#status) is the honest inventory of which parts exist today. Everything
-below describes what is in this tree; where something is a goal, it says so.
+| Goal | Repositories | What the run produces |
+| --- | --- | --- |
+| [Answer one question](#answer-one-question) | AlphaApollo + AlphaCore | A task answer, status, and trajectory. |
+| [Run a benchmark](#run-a-benchmark) | AlphaApollo + AlphaCore + AlphaDiana | Per-case grades, trajectories, and an aggregate report. |
+| [Improve a harness or model](#improve-a-harness-or-model) | AlphaApollo + AlphaCore + AlphaDiana + AlphaHebe | A measured harness candidate or a new model checkpoint, with run lineage. |
 
-## The ideas this is built on
+Solid arrows show requests or data handoffs. The dashed arrow points to
+AlphaCore, the shared runtime foundation.
 
-**Verifier-first, not answer-first.** Models generate candidates; verifiers
-decide what counts as progress. This is structural here, not rhetorical: a
-verifier step is a first-class node in the workflow graph, its verdict picks the
-outgoing transition (finalize vs. revise), and in the ensemble preset a branch
-whose verdict is not `pass` is excluded from the vote.
+### Answer one question
 
-**Passing is not certifying.** The two are separate states, and the gap between
-them is enforced in code. `VerificationResult.certified` requires all of: a
-`pass` verdict, `trust_level >= 2`, `false_positive_risk == 0`, and a witness.
-`__post_init__` raises on any other combination, so an optimistic verifier
-cannot quietly mint trust. An LLM judge is structurally incapable of certifying.
+Submit an individual question or workspace task as you would to a coding
+assistant. The AlphaCore CLI's `alpha run` invokes AlphaApollo's
+`execute_problem()` once. The Workbench uses AlphaApollo's task service for
+conversations, progress, and approvals. AlphaApollo checks tool grants and
+routes allowed calls to the configured executor.
+[Single-task CLI](https://github.com/tmlr-group/AlphaCore/tree/main/apps/cli) ·
+[Python API](alphaapollo/execution.py) · [Workbench](docs/guides/environments/alpha-workbench.md) ·
+[Tool execution boundary](#tool-execution-boundary)
 
-**Witness-oriented generation.** A claim worth trusting should leave behind
-something checkable. Certification requires a witness that is bound to the
-candidate it came from — results carry a `candidate_sha256`, and batch
-validation re-derives the request fingerprint and rejects a certified result
-whose witness no longer matches. Evidence that has drifted from its claim fails
-closed.
+```mermaid
+---
+config:
+  flowchart:
+    rankSpacing: 34
+    nodeSpacing: 30
+    padding: 12
+    wrappingWidth: 210
+---
+flowchart TB
+    accTitle: Individual task with AlphaApollo and AlphaCore
+    accDescr: AlphaApollo answers an individual question or workspace task and records a trajectory. AlphaCore supplies model adapters, sandboxing, and shared execution.
 
-**Cheap filters before expensive truth.** The intended ordering is LLM critique,
-then executable checks, then formal verification. Both ends exist in this tree —
-an LLM judge and a Lean 4 kernel checker, behind one batch interface — but the
-cascade that escalates between them does not. See [Status](#status).
+    REQUEST["Question or workspace task"]
+    APOLLO["<b>AlphaApollo</b><br/>Run the model and tool loop<br/>Return answer and trajectory"]
+    CORE["<b>AlphaCore</b><br/>Model adapters, sandbox, and shared execution"]
 
-**Program-first, not chat-first.** A run is a *configuration*, not a script. You
-prepare a dataset into a stable on-disk build, point a composed YAML config at
-it, and execute it through a single entry point. Nothing about a run is
-expressed as imperative glue you have to re-read to know what happened.
+    REQUEST --> APOLLO
+    APOLLO -.-> CORE
 
-**Gold answers are structurally out of reach.** Prepared data keeps the gold
-answer on a private side the model never sees; `workflows/executor.py` is handed
-only public `WorkflowInput` values, and scoring joins the private side back in
-only after execution has returned. Leakage is prevented by the shape of the
-pipeline rather than by discipline.
+    classDef application fill:#edf3fb,stroke:#6882a5,color:#192d49
+    classDef foundation fill:#efeef2,stroke:#766e81,color:#292332,stroke-width:2px
+    class APOLLO application
+    class CORE foundation
+```
 
-## Status
+Start with the [offline CLI Quickstart](#quickstart) to inspect one task and
+its files. For a live model or a persistent conversation, use
+[small local inference](examples/basic/local_inference/README.md) or
+[Workbench setup](docs/guides/environments/alpha-workbench.md).
 
-This is a working repository, not a release. Package-level `README.md` files are
-the authoritative documentation for each component; this page is the map, the
-quickstart, and the honest summary.
+### Run a benchmark
 
-| Capability | State |
-| --- | --- |
-| Config-composed runs over prepared datasets, resumable per cell | Works |
-| Deterministic grading, aggregate JSON/Markdown reports, paired significance test between the tool and no-tool arms | Works |
-| An LLM-judge verifier wired end to end, steering control flow and ensemble vote eligibility | Works |
-| A Lean 4 kernel checker implemented against the same batch contract | Implemented, not reachable from the packaged config group |
-| Certification (`pass` + `trust_level >= 2` + zero false-positive risk + witness) | Invariant enforced; **no configured run can currently produce it** |
-| Verifier verdicts reaching the per-problem scored rows | **Not working today** — see [Verification](#verification) |
-| A compute budget enforced as a constraint over a run | Not implemented. Compute is bounded by static per-run caps |
-| Adaptive allocation: branch scheduling, progress estimation, marginal-value spend | Not implemented — goal |
-| Training / learning runtime | Partially built — see [Learning](#learning) |
+In scored AIME 2026, AlphaDiana prepares the benchmark split and supplies the
+deterministic grader. AlphaApollo runs the solver and any configured verifier
+with AlphaCore, then passes selected answers to the grader. Private references
+stay on the grading side. AlphaApollo writes per-case evidence and the
+aggregate report. [AIME workflow](alphaapollo/workflows/README.md#aime-2026-scored-runs) ·
+[Math information flow](docs/guides/reasoning/math-information-flow.md)
 
-The last three rows are the largest gap between the design target and the code.
-There is no budget allocator, no branch scheduler, and no progress estimator in
-the evaluation path; total compute is a static product of problems, samples,
-ensemble replicas, turn caps, and token caps, fixed before the run starts.
-Notably, the `vanilla_ensemble` preset is a fixed-N majority vote with no early
-stopping — that is, it is the blind best-of-N *baseline* the design intends to
-beat, not an implementation of adaptive scaling.
+```mermaid
+---
+config:
+  flowchart:
+    rankSpacing: 34
+    nodeSpacing: 30
+    padding: 12
+    wrappingWidth: 200
+---
+flowchart TB
+    accTitle: Benchmark with AlphaApollo, AlphaDiana, and AlphaCore
+    accDescr: AlphaDiana supplies public tasks to AlphaApollo. AlphaApollo returns selected answers for grading and writes the report using the grades. Private reference answers stay on the AlphaDiana grading side. AlphaCore is the shared runtime foundation.
+
+    subgraph WORKLOAD["Benchmark workflow"]
+        direction LR
+        DIANA["<b>AlphaDiana</b><br/>Prepare cases<br/>Grade with private answers"]
+        APOLLO["<b>AlphaApollo</b><br/>Run benchmark cases<br/>Write results and report"]
+        DIANA -->|Public cases, grades| APOLLO
+        APOLLO -->|Selected answers| DIANA
+    end
+    CORE["<b>AlphaCore</b><br/>Shared execution and runtime contracts"]
+
+    WORKLOAD -.-> CORE
+
+    classDef application fill:#edf3fb,stroke:#6882a5,color:#192d49
+    classDef evaluation fill:#edf5ef,stroke:#658770,color:#1a3524
+    classDef foundation fill:#efeef2,stroke:#766e81,color:#292332,stroke-width:2px
+    class APOLLO application
+    class DIANA evaluation
+    class CORE foundation
+    style WORKLOAD fill:transparent,stroke:#8893a1,stroke-width:1px
+```
+
+Use the [scored AIME installation profile](INSTALL.md#choose-an-installation),
+the prepared dataset, and a compatible model endpoint. Run the
+[one-case check](docs/guides/quickstart.md#run-one-scored-aime-task) first. For the
+full selected split, run the same launcher with a fresh `--workdir` and omit
+the one-case `execution.limit=1` override. Check the dataset manifest,
+per-case grades and failures, and `report.json` before interpreting aggregate
+scores.
+
+### Improve a harness or model
+
+Choose what can change and record the baseline, evaluation inputs, and
+budgets. Harness search changes a versioned prompt or supported workflow
+artifact. Model training updates a checkpoint using authorized training
+data. Measure improvement by comparing the candidate and baseline on the
+same held-out cases with AlphaDiana.
+
+```mermaid
+---
+config:
+  flowchart:
+    rankSpacing: 34
+    nodeSpacing: 30
+    padding: 12
+    wrappingWidth: 185
+---
+flowchart TB
+    accTitle: Harness and model improvement with all four Alpha systems
+    accDescr: AlphaHebe supplies candidates for testing. AlphaApollo runs the trials, sends answers to AlphaDiana for grading, and returns search feedback or an authorized SFT batch to AlphaHebe. AlphaHebe searches harness variants or trains a checkpoint. AlphaCore is the shared runtime foundation.
+
+    subgraph WORKLOAD["Improvement workflow"]
+        direction LR
+        HEBE["<b>AlphaHebe</b><br/>Search harness variants<br/>or train a checkpoint"]
+        APOLLO["<b>AlphaApollo</b><br/>Run trials<br/>Export authorized SFT data"]
+        DIANA["<b>AlphaDiana</b><br/>Grade trial outputs"]
+
+        HEBE -->|Candidate| APOLLO
+        APOLLO -->|Feedback or SFT batch| HEBE
+        APOLLO -->|Answers| DIANA
+        DIANA -->|Scores| APOLLO
+    end
+    CORE["<b>AlphaCore</b><br/>Shared execution and runtime contracts"]
+
+    WORKLOAD -.-> CORE
+
+    classDef application fill:#edf3fb,stroke:#6882a5,color:#192d49
+    classDef evaluation fill:#edf5ef,stroke:#658770,color:#1a3524
+    classDef improvement fill:#f1ebf8,stroke:#856a9b,color:#362344
+    classDef foundation fill:#efeef2,stroke:#766e81,color:#292332,stroke-width:2px
+    class APOLLO application
+    class DIANA evaluation
+    class HEBE improvement
+    class CORE foundation
+    style WORKLOAD fill:transparent,stroke:#8893a1,stroke-width:1px
+```
+
+- **Harness.** AlphaApollo provides prompt and workflow adapters. To score prompt
+  candidates with AlphaDiana, supply a AlphaDiana-backed `search_score_result` and a
+  separate `promotion_evidence_builder` through the Python API. The checked-in
+  Circle Packing prompt recipe uses the environment's terminal score. The
+  AFlow workflow adapter is available programmatically. [AlphaApollo–AlphaHebe adapter guide](alphaapollo/integrations/hebe/README.md) ·
+  [Evaluator hooks](alphaapollo/integrations/hebe/main.py) ·
+  [Circle Packing example](examples/math/circle_packing/configs/optimization_gepa.yaml)
+- **Model.** In the SFT walkthrough, AlphaApollo binds selected trajectory IDs,
+  exact native token capture, authorization, and checkpoint identity. It
+  calls AlphaDiana's exact-match scorer and exports the eligible batch. AlphaHebe
+  returns a training receipt and a checkpoint. The published smoke run
+  verifies checkpoint reload and generation. Run a separate held-out
+  evaluation to measure model quality.
+  [AlphaApollo → AlphaDiana → AlphaHebe walkthrough](docs/guides/integrations/hebe/trajectory-to-sft.md) ·
+  [SFT validation record](docs/validation/2026-11-14-authorized-sft-export.md)
+
+<a name="inside-an-apollo-run"></a>
+
+## Inside an AlphaApollo run
+
+### 1. Compose the run
+
+- **Entry points.** Python callers use the versioned `execute_problem()` API
+  for one public task and a fresh output directory. `alpha-workflow` accepts
+  explicit inputs or prepared benchmark data. The task service launches the
+  same workflow engine for persistent tasks and exposes task state, progress,
+  approvals, and interruption to AlphaCore clients. [Python API](alphaapollo/execution.py) ·
+  [Workbench](docs/guides/environments/alpha-workbench.md)
+- **Topology and bindings.** `WorkflowConfig` defines roles, agent and verifier
+  steps, and conditional routes. `RunConfig` binds the topology to models,
+  environments, tools, inputs, budgets, and output storage. Hydra presets cover
+  single-solver, tool-using, and ensemble runs. The graph validates branch
+  targets and requires bounded cycles before execution. [Workflow reference](alphaapollo/workflows/README.md) ·
+  [Presets](alphaapollo/configs/preset/)
+
+### 2. Execute a role turn by turn
+
+- **Native runtime.** `AlphaApolloAgentRuntime` batches the active slots,
+  tracks each slot's message history and limits, and passes tool calls to the
+  environment. It records generation requests, responses, and the resulting
+  environment transitions. Native token and log-probability fields are
+  retained when provided by the backend. [Runtime contract](docs/guides/reasoning/runtime-and-workflows.md#runtime-contract)
+- **External runtimes.** Configured integrations such as Codex and Pi delegate
+  the model loop to another agent. Profiles can use the agent's own tools or
+  give it access to AlphaApollo tools through an explicit bridge. The integration
+  records external-session evidence with its own provenance. [External runtimes](docs/guides/reasoning/runtime-and-workflows.md#external-agent-runtimes) ·
+  [Tool bridge](docs/guides/reasoning/external-agent-tool-bridge.md)
+
+#### Tool execution boundary
+
+For calls routed through AlphaApollo, the configured tool grant determines what
+the agent may call. AlphaApollo checks the grant and handles operator decisions in
+the task service when a Workbench task requests approval. An allowed call
+reaches its registered executor, and AlphaApollo returns the output or error to
+the agent. [Tool grants and sessions](alphaapollo/tool_execution/) ·
+[Workbench permissions](docs/guides/environments/mac-stop-permissions.md)
+
+| Tool | Who grants access | Who implements the executor | Where the work happens |
+| --- | --- | --- | --- |
+| `bash` | AlphaApollo's configured workspace tool grant. | AlphaCore's `BashTool` dispatches the command to the sandbox backend bound to the task. | The shell command runs in that sandbox. [AlphaCore Bash executor](https://github.com/tmlr-group/AlphaCore/blob/main/src/alphacore/execution/tools/builtins/_shell/bash.py) |
+| CGAL (`cgal_surface_remesh`) | AlphaApollo's configured math tool grant. | AlphaApollo's `CgalSurfaceRemeshTool` launches the configured Podman container and checks the output. | CGAL remeshes the surface inside the container. [CGAL executor](alphaapollo/domains/math/tools/cgal.py) |
+| `control_arm` | AlphaApollo's configured robotics tool grant for the active episode. | AlphaApollo's `DirectPoseTool` validates the target pose and calls `episode.execute(RobotAction(...))`. | The selected simulator or robot service applies the action. With AlphaCore's remote backend, AlphaCore sends the `robot.execute` RPC. [Arm executor](alphaapollo/domains/robotics/tools/control_arm.py) · [AlphaCore remote backend](https://github.com/tmlr-group/AlphaCore/blob/main/src/alphacore/environments/robotics/remote.py) |
+
+### 3. Verify, revise, and select
+
+- **Verification inside the run.** Agent feedback can route a candidate to
+  revision. A deterministic verifier can certify a claim when a trusted
+  checker validates a witness bound to the exact candidate. Selection can
+  return one candidate or use an ensemble policy such as majority vote. Math
+  search recipes can also retain and evolve a population of candidates.
+  [Verification contract](alphaapollo/reasoning/README.md#the-invariant-that-matters) ·
+  [Math search recipes](examples/math/README.md#iterative-workflows)
+- **Evaluation after the run.** In scored AIME runs, the agent sees the public
+  problem and the grader joins the private reference only after execution. A
+  verifier verdict, workflow completion, and benchmark score answer different
+  questions. The scored-run report keeps them distinct. [Math information flow](docs/guides/reasoning/math-information-flow.md) ·
+  [Scored AIME runs](alphaapollo/workflows/README.md#aime-2026-scored-runs)
+
+### 4. Inspect and reuse the evidence
+
+- **Results and trajectories.** A workflow result identifies the selected
+  output, execution status, and trajectory. AlphaApollo records runtime events as
+  the run proceeds and checkpoints completed workflow steps. The
+  Workbench can inspect saved runs. Use workflow resume for a resumable
+  workflow and task-service recovery for persistent Workbench tasks.
+  [Replay a recorded run](examples/basic/replay/README.md) ·
+  [Workbench recovery](docs/guides/environments/mac-recovery-resume.md)
+
+## Domain systems
+
+| Domain | What the agent works with | What you can inspect |
+| --- | --- | --- |
+| **Math** | Problem text, scientific computation tools, and evaluators for iterative construction and search. | Candidate constructions and their geometric scores, or answers and deterministic grades in scored AIME. [Math recipes](examples/math/README.md) |
+| **Software** | A task workspace, approved file and command operations, and executable repair checks. | The repair artifact and the checks run against it. [Native repair example](examples/basic/standalone_domains/README.md) · [Software recipes](examples/software/README.md) |
+| **Biology** | Public biological evidence, semantic gene and pathway tools, and optional STATE perturbation inference with a bound checkpoint. | Candidate rankings, response-analysis artifacts, and the STATE call ledger for configured PerturbHD runs. [Bio recipes](examples/bio/README.md) · [Tool catalog](docs/guides/bio/tool-catalog.md) |
+| **Robotics** | Typed observations and actions in a bounded episode. Recipes can compose a reasoning agent with controller, planning, perception, and OpenPI policy components. | Episode outcomes, actions, and environment evidence. The LIBERO examples include direct-policy and agent-driven evaluation. [Robotics recipes](examples/robotics/README.md) |
+
+## Repository layout
+
+```text
+.
+├── alphaapollo/          Python package and installed configuration
+├── examples/
+│   ├── basic/            Local inference, tools, standalone tasks, and replay
+│   ├── math/             Solver, search, and benchmark workflows
+│   ├── software/         Workspace tasks and executable repair
+│   ├── bio/              Scientific tools, PerturbHD, and STATE workflows
+│   ├── robotics/         Planning, policy, and simulator recipes
+│   ├── integrations/     Optional provider compositions
+│   └── training_export/  Authorized native-token capture and SFT handoff
+├── config/               Checkout-side validation profiles
+├── install/              Environment and robotics image setup
+├── scripts/              Wheel, workbench, model, and domain validation
+├── tests/                Unit, contract, and integration tests
+├── artifacts/            Wheel manifests and registry settings
+├── third_party/          Pinned upstream sources, adaptations, and notices
+├── docs/                 Guides, validation records, migrations, and archive
+├── .agents/              Shared development workflow bindings
+├── .github/              CI and artifact publication
+└── pyproject.toml        Build settings, dependencies, and extras
+```
+
+### Inside `alphaapollo/`
+
+| Layer | Module | Responsibility |
+| --- | --- | --- |
+| Public interfaces | [`execution.py`](alphaapollo/execution.py) · [`native_runtime.py`](alphaapollo/native_runtime.py) | Versioned single-problem API and native execution interface for consumers such as AlphaHebe. |
+| Task operations | [`task_service/`](alphaapollo/task_service/) | Persistent tasks, conversations, model bindings, progress, approvals, recovery, and artifact checks. |
+| Workflow orchestration | [`workflows/`](alphaapollo/workflows/README.md) | Config validation, graph execution, resource lifecycle, data binding, memory policy, selection, scoring, and reporting. |
+| Agent and verifier logic | [`reasoning/`](alphaapollo/reasoning/README.md) | Native and external agent loops, population search, verifier contracts, and witness checks. |
+| Tool access | [`tool_execution/`](alphaapollo/tool_execution/) | Tool grants, task and workspace scope, and adaptation to AlphaCore's execution mechanisms. |
+| Records | [`records/`](alphaapollo/records/) | Schemas and durable writes for trajectories, workflow results, environment records, and step checkpoints. |
+| Domain implementations | [`domains/`](alphaapollo/domains/) | Math tools and answer checks, software repair contracts, biological operations, and robot planning and control. |
+| Provider integration | [`integrations/`](alphaapollo/integrations/) | Optional AlphaDiana evaluation and AlphaHebe integrations, including the authorized SFT exporter. |
+| Configuration | [`configs/`](alphaapollo/configs/) · [`prompts/`](alphaapollo/prompts/) | Installed Hydra groups and role templates. [`configs/workflow.yaml`](alphaapollo/configs/workflow.yaml) is the workflow composition root. |
+
+Use the [implementation ownership map](docs/architecture/layout.md) to trace a
+boundary into the source. Use the [4.0 migration guide](docs/migrations/canonical-only-4.0.md)
+when updating an older import or command path.
 
 ## Install
 
-Requires Python >= 3.10. Select and verify the approved private provider wheel
-paths described in [INSTALL.md](INSTALL.md) before resolving editable extras.
-The base profile needs only Core; data/development profiles add their owners.
-
-```bash
-python -m pip install --force-reinstall --no-deps "$CORE_WHEEL"
-python -m pip install -e .          # core: hydra-core, omegaconf, pydantic, numpy, pyyaml
-python -m pip install -e ".[api]"   # OpenAI-compatible model transport
-python -m pip install --force-reinstall --no-deps "$DIANA_WHEEL"
-python -m pip install -e ".[data]"  # dataset preparation (datasets, pyarrow)
-python -m pip install --force-reinstall --no-deps "$CLI_WHEEL" "$GUI_WHEEL" "$HEBE_WHEEL"
-python -m pip install -e ".[dev]"   # shared test tools and lint; domain extras are separate
-```
-
-The core install has no eager torch, Ray, verl, vLLM, or SGLang dependency.
-Other extras declared in `pyproject.toml`: `mcp`, `test`, `learning`, `math`,
-`data-parquet`, `environments`, `search-retriever`, `sokoban`.
-[`INSTALL.md`](INSTALL.md) covers CPU validation, separate domain environments,
-and the pinned verl submodule. For [`install/setup.sh`](install/setup.sh), see
-its current validation boundary in the installation guide.
-
-### Environment notes
-
-**`python3 -m venv` is not always available.** Some Linux distributions ship
-`python3` without `ensurepip`, so creating a virtualenv fails until the
-`python3-venv` system package is installed — on Debian and Ubuntu that is
-`apt install python3-venv`, which needs administrator rights.
-`install/setup.sh` checks for this up front and stops with an actionable message
-rather than leaving a half-made virtualenv behind. If you cannot install system
-packages, any self-contained Python >= 3.10 distribution that bundles pip works
-instead.
-
-**Scripts invoke `python`, not `python3`.** The shipped run scripts call bare
-`python`, so run them with your environment activated. A system that only
-provides `python3` on `PATH` will not resolve them.
-
-**SOCKS proxy.** If your shell exports a SOCKS proxy (`ALL_PROXY=socks5h://...`),
-the OpenAI client's `httpx` transport needs the SOCKS extra or every model call
-fails at connection setup:
-
-```bash
-python -m pip install "httpx[socks]"
-```
-
-**Hugging Face mirror.** Where `huggingface.co` is unreachable, dataset
-preparation needs a mirror endpoint:
-
-```bash
-export HF_ENDPOINT=https://hf-mirror.com
-```
-
-Note that `examples/math/aime/_aime26_common.sh` deliberately *unsets* inherited
-proxies when the endpoint is loopback, and leaves them intact when
-`ALPHAAPOLLO_BASE_URL` names a remote service — so the SOCKS extra matters
-exactly in the remote-endpoint case.
-
-## Ordinary standalone tasks
-
-The [four installed recipes](examples/basic/standalone_domains/README.md) exercise Math,
-public chemistry, a caller-owned MuJoCo scene and executable software repair with
-Apollo and Core only. They use explicit ordinary inputs, not benchmark datasets.
-Their versioned measured scope and remaining final/server gates are recorded in
-[the implementation ledger](docs/refactor/652/README.md).
+Choose the [installation profile](INSTALL.md#choose-an-installation) for
+Python, the CLI, live inference, a scored workload, or the browser. The base
+runtime needs Python 3.10+ and AlphaCore. The offline CLI example uses the approved
+AlphaCore, AlphaCore CLI, and AlphaApollo wheels. Follow the [clean environment recipe](INSTALL.md#create-a-clean-quickstart-environment)
+to verify that wheel set and activate it.
 
 ## Quickstart
 
-Build the prepared AIME 2026 dataset, then run the no-tool baseline over one
-problem against an OpenAI-compatible server.
+Run one public arithmetic task from the checkout with the offline CLI
+environment active. AlphaApollo's scripted backend supplies the response, so you
+can inspect workflow output without model credentials, a dataset download, or
+a simulator.
 
-```bash
-# 1. Prepare data. Writes data/aime2026_30/v1/{public,private}/ + manifest.json
-python -m alphacore_cli.evaluation.data_prepare_aime \
-  --data-source MathArena/aime_2026 \
-  --dataset-name aime2026_30 \
-  --output-root data
-
-# 2. Run one problem through the vanilla solver-and-verifier workflow.
-ALPHAAPOLLO_BASE_URL=http://127.0.0.1:8001/v1 \
-ALPHAAPOLLO_MODEL=your-served-model \
-OPENAI_API_KEY=EMPTY \
-python -m alphaapollo.workflows.main \
-  --config examples/math/aime/configs/aime26_vanilla.yaml \
-  --set execution.limit=1
+```sh
+run_dir="$(mktemp -d)/apollo"
+alpha-workflow \
+  --config examples/basic/local_inference/workflow.yaml \
+  --set 'runtimes.solver.options.backend={type: fake, options: {text: "5"}}' \
+  --workdir "$run_dir" &&
+python -I examples/basic/local_inference/inspect_results.py "$run_dir" \
+  --inputs examples/basic/local_inference/single.jsonl
 ```
 
-`ALPHAAPOLLO_BASE_URL` and `ALPHAAPOLLO_MODEL` are read by the example config
-through OmegaConf env interpolation, so they point the run at any
-OpenAI-compatible endpoint — local or remote — without editing YAML. Set them to
-whatever serves your model; the values above assume a server on loopback port
-8001. Drop `--set execution.limit=1` to run the full 30-problem set.
+The inspector should report one result, one trajectory, one exact text match,
+and an empty `execution_issues` list. The result row should be `completed`
+with final text `5`.
 
-`bash examples/math/aime/run_aime26_vanilla.sh` is a convenience wrapper that does
-both steps: it pins the repository root, handles the loopback-endpoint proxy
-case, builds the dataset, and then invokes exactly the command above. It forwards
-any extra arguments through, so `--set ...` works on the wrapper too.
-
-## Architecture
-
-```
-                         Workflow Orchestration (top layer)
-                                       │
-                                       ▼
-                          AgentRuntime (common protocol)
-                                       │
-                  ┌────────────────────┴────────────────────┐
-                  ▼                                         ▼
-   AlphaApolloAgentRuntime                   ExternalAgentRuntime (Codex/pi)
-              │                              │              │           │
-              └──────────────┬───────────────┘              │           │
-                             ▼                              ▼           ▼
-                     Environment (required for       Agent-native    Optional MCP/
-                     AlphaApollo runtime; optional       Tools       runtime bridge
-                       for external runtime)                            │
-                                 │                                      │
-                                 └──────────────────┬───────────────────┘
-                                                    ▼
-                             AlphaApollo Tool Executor / Sandbox
-                                        (lower layer)
-```
-
-Task and conversation state is owned by `alphaapollo/task_service/`; Workflow
-orchestration and resource composition live in `workflows/` and `workflows/setup/`.
-The `AgentRuntime` ABC and implementations are in `reasoning/agents/`, with native
-vendor adapters and executable bridges under `agents/external/`. Apollo retains
-model projection, tool policy and domain composition. Core owns shared lifecycle,
-atomic tool dispatch, sandbox/workspace, generation and storage mechanisms.
-Apollo 4.0 removes the historical forwarding namespaces. See the
-[current ownership map](docs/architecture/layout.md) and
-[breaking migration guide](docs/migrations/canonical-only-4.0.md).
-
-## Package layout
-
-```text
-alphaapollo/
-├── task_service/    # tasks, conversations, approvals, progress and recovery
-├── workflows/       # graph execution, setup/, and application memory policy
-├── reasoning/       # agents/, generic search, verification and selection
-├── domains/         # ordinary Math, Bio, robotics and executable software repair
-├── records/         # trajectory, Workflow results and checkpoint persistence
-├── integrations/    # explicit optional Diana/Hebe composition and schemas
-├── tool_execution/  # Apollo tool grants, sessions and environment bindings
-├── prompts/         # packaged role and environment templates
-└── configs/         # packaged Hydra composition groups
-```
-
-The component guides describe the current implementation owners:
-
-| Package | Covers |
+| File in the run directory | What it shows |
 | --- | --- |
-| [Implementation layout](docs/architecture/layout.md) | canonical ownership and removed Python namespaces |
-| [`alphaapollo/reasoning/README.md`](alphaapollo/reasoning/README.md) | the agents/verification split and the external-agent vendor registry |
-| [`alphaapollo/workflows/README.md`](alphaapollo/workflows/README.md) | the run pipeline, reserved config fields, and the example invocations |
-| [Diana dataset preparation](https://github.com/tmlr-group/AlphaDiana/tree/main/alphadiana/data_preprocess) | dataset preparation, flags and output layout |
-| [Hebe](https://github.com/tmlr-group/AlphaHebe) | improvement and training ownership |
-| [`examples/README.md`](examples/README.md) | what each example directory is for |
+| `workflow_results.jsonl` | The result for `arithmetic-001` and its trajectory reference. |
+| `trajectories.jsonl` | The generation request and response from the scripted backend. |
+| `workflow-step-000001.json` | The completed solver step and its persisted output. |
 
-## Configuration
+The [full Quickstart](docs/guides/quickstart.md) covers troubleshooting and
+the next runs with a real local model, a scored AIME task, or the browser
+Workbench. The [example catalog](examples/README.md) links domain recipes and
+their prerequisites.
 
-`alphaapollo/configs/workflow.yaml` is the packaged Hydra composition root. It
-selects one option from each config group:
+## Develop and validate
 
-```yaml
-defaults:
-  - preset@workflow: vanilla_reasoning
-  - dataset: default
-  - runtime@runtimes.solver: alphaapollo
-  - runtime@runtimes.verifier_runtime: alphaapollo_verifier
-  - verifier@verifiers.verifier: agent
-  - environment: default
-  - _self_
+Start with the [development policy](DEVELOPMENT.md), [development skills](SKILLS.md),
+and [test map](tests/README.md). Use the [validation matrix](docs/development/validation.md)
+for the affected interfaces and the [documentation index](docs/README.md) to
+find current guides, measured acceptance records, and historical material.
+
+## Citation
+
+Cite [AlphaApollo: A System for Deep Agentic Reasoning](https://arxiv.org/abs/2510.06261v2)
+when using AlphaApollo in research.
+
+```bibtex
+@misc{zhou2026alphaapollodeepagenticreasoning,
+  title = {{AlphaApollo}: A System for Deep Agentic Reasoning},
+  author = {Zhanke Zhou and Chentao Cao and Xiao Feng and Xuan Li and
+            Zongze Li and Xiangyu Lu and Jiangchao Yao and Weikai Huang and
+            Tian Cheng and Jianghangfan Zhang and Tangyu Jiang and
+            Linrui Xu and Yiming Zheng and Brando Miranda and
+            Tongliang Liu and Sanmi Koyejo and Masashi Sugiyama and Bo Han},
+  year = {2026},
+  eprint = {2510.06261},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.AI},
+  url = {https://arxiv.org/abs/2510.06261v2}
+}
 ```
 
-The groups available on disk are `dataset/` (`default`), `environment/`
-(`default`, `none`), `preset/` (`vanilla_reasoning`, `vanilla_ensemble`,
-`python_code_reasoning`, `bash_reasoning`), `runtime/` (`alphaapollo`,
-`alphaapollo_verifier`, `external`), and `verifier/` (`agent`).
-
-A runnable config inherits that root and overrides only what differs — its
-dataset, model, tools, scoring, and output directory. Composition is resolved
-before strict `RunConfig` validation. Standalone JSON/YAML recipes are also
-accepted by `--config`.
-
-`python -m alphaapollo.workflows.main` accepts `--config` (required), `--set`
-for dotted-path overrides (repeatable), `--workdir`, `--no-resume`, `--quiet`,
-`--shard I/N` (zero-based `I`), and `--reverse`. In repeated runs, `--shard`
-assigns cells using their canonical order and `--reverse` processes the
-selected cells tail-first. Flag abbreviations are disabled, so spell each one out.
-
-What actually bounds the compute a run spends: `execution.samples` (seeds per
-problem), `execution.limit` (problems), `execution.concurrency` (workers, not a
-spend cap), the preset's `ensemble.replicas` and per-transition
-`max_iterations`, and per-runtime `sampling.max_tokens`, `max_turns`, and
-backend timeout and retry counts. These are static caps chosen up front, not a
-budget the runtime allocates.
-
-A repeated run with `--shard I/N` and more than one shard keeps its
-partial JSON and Markdown reports under `<workdir>/<condition>/shards/I-of-N/`.
-Shards with no cells return successfully without writing report files.
-To summarize the full matrix, run without `--shard` in the same working
-directory. Resume reuses valid per-cell results by default.
-
-### Runnable recipes
-
-`examples/math/aime/` holds the recipes the repository's own tests exercise. The
-three AIME 2026 configs differ only in what the solver may use, and in the
-solver role prompts that say so — a tool grant alone does not reach the model's
-instructions:
-
-| Config | Tools |
-| --- | --- |
-| `examples/math/aime/configs/aime26_vanilla.yaml` | none |
-| `examples/math/aime/configs/aime26_tool.yaml` | internal `<python_code>` text protocol |
-| `examples/math/aime/configs/aime26_cli.yaml` | `bash`, via standard OpenAI tool calls |
-
-The `cli` variant requires an endpoint that exposes OpenAI-compatible tool calls
-with the model's matching tool-call parser. `examples/math/aime/configs/external_*.yaml`
-are single-problem smoke recipes for the external agent runtimes (Claude Code,
-Codex, and a fake stand-in).
-
-## Data pipeline
-
-The preparers share one build pipeline in `data_preprocess/core.py` and produce
-the same layout:
-
-- `python -m alphacore_cli.evaluation.data_prepare_aime` — AIME row conventions
-  compiled in. Enforces an integer answer in `[0, 999]`, sets
-  `answer_type="integer"` and `grader_id="integer_answer"`.
-- `python -m alphacore_cli.evaluation.data_prepare_custom_data` — knows nothing
-  about your data. You state `--question-key`, `--answer-key`, `--id-key`,
-  `--metadata-keys`, and `--grader-id`.
-
-Both take a Hub repo id or a local `.parquet` / `.jsonl` / `.json` path
-via `--data-source`. Output is **Parquet by default**; `--format jsonl` and
-`--format json` are supported. A build lands under `$ALPHAAPOLLO_DATA_DIR` (or
-`~/.alphadiana/data_preprocess`) unless `--output-root` says otherwise:
-
-```text
-aime2026_30/v1/
-├── public/train.parquet     # model-visible inputs only
-├── private/train.parquet    # gold answer, grader config, provenance
-└── manifest.json            # source revision, build fingerprint, row counts, digests
-```
-
-The public/private split is the point, as described above. Private gold for
-ordinary scored evaluation is joined by the scoring layer only after
-`run_workflow()` returns. An opt-in Environment-only channel can instead load
-`env_payload` from one explicitly selected `private/<split>.<suffix>` file; that
-payload stays outside prompts and result metadata. See
-`alphaapollo/workflows/README.md` for the split, format, and `direct` envelope
-contract. Existing outputs are reused when the manifest's build fingerprint
-matches; `--if-exists refresh` rebuilds, `--if-exists error` fails if the
-directory exists.
-
-## Scoring
-
-**Correctness is decided by a deterministic grader, not by the verifier.**
-`alphaapollo/reasoning/verification/answers/` holds policy-free answer normalization and
-deterministic grading. Every prepared row carries a `grader_id` on its private
-side naming the grader an evaluation run should score it with. Registered ids
-are `exact_match`, `integer_answer`, and `math_expression` — the last is
-registered lazily because it needs the optional `math` extra; sympy is imported
-only when an expression is actually graded, not when the grader is looked up or
-constructed. Nothing validates the id at preparation time, so a typo surfaces
-only when a run tries to grade.
-
-An answer that cannot be extracted is recorded as absent rather than wrong, and
-counts conservatively. Repeated runs write per-cell trajectories and results plus
-an aggregate JSON and Markdown report covering accuracy, `pass@k`, token and
-wall-clock totals with an explicit evidence-completeness status, ensemble
-consensus, and an exact paired McNemar test when both the `python_code` and
-`no_tool` arms are present in the same report.
-
-## Verification
-
-`alphaapollo/reasoning/verification/` provides one batch-first `Verifier`
-contract with two implementations: `AgentVerifier`, an LLM judge whose reply is
-strictly parsed into `pass` / `fail` / `inconclusive`, and `Lean4Verifier`, which
-splices a candidate proof into a trusted theorem template and runs the Lean 4
-toolchain in a container sandbox. Results are bound to the candidate they judge
-by `candidate_sha256`, and batch validation rejects any result that does not
-match its request.
-
-Be precise about what this currently certifies, because the answer is nothing:
-
-- **`AgentVerifier` never certifies, by construction.** It sets no trust level,
-  no false-positive risk, and no witness, so the certification invariant cannot
-  be satisfied. It is the verifier every packaged config selects.
-- **`Lean4Verifier` can certify in principle but not in practice.** It needs a
-  witness store that the workflow composition root never supplies, and no
-  shipped YAML selects it. No config-driven run can currently emit
-  `certified: true`.
-- **Verdicts do not reach the per-problem scored rows.** A verdict is only
-  carried onto a scored row when the run's final output is the exact candidate
-  the verifier judged. Every shipped preset ends with a `finalizer` step that
-  re-emits the answer under a new task identity, which deliberately breaks that
-  binding — so scored rows record `verdict: inconclusive` and
-  `certified: false` regardless of what the verifier said.
-
-The verdict is not lost: it drives control flow (finalize vs. revise), gates
-ensemble vote eligibility, and is written in full to the trajectory. But **this
-repository does not report verified-solve rates today**, and no number it
-produces should be read as one. Reaching the north star metric requires closing
-that reporting gap first.
-
-## Learning
-
-Learning algorithms and trainer lifecycle belong to AlphaHebe. Use its canonical
-method/backend packages through the separately installed Core CLI. Apollo's
-`native_runtime` API remains version 1; `integrations/hebe` owns Apollo artifact
-and Workflow composition. The old `alphaapollo.learning` tree is removed.
-See the [breaking migration guide](docs/migrations/canonical-only-4.0.md).
-Native GPU training and scientific outcomes require their separate acceptance.
-
-## Tests
-
-Follow [CPU development and validation](INSTALL.md#cpu-development-and-validation)
-for the Python 3.10/3.13 environment, dependency installation, and check commands.
-Learning contracts and real Robotics integration use separate environments;
-`.[dev]` alone does not install every optional test dependency.
-
-## License
-
-Apache License 2.0 — see [`LICENSE`](LICENSE) and [`Notice.txt`](Notice.txt).
+[Apache 2.0 license](LICENSE) · [Notices](Notice.txt)
