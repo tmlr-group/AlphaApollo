@@ -139,6 +139,7 @@ def validate_config(config):
             "view_camera_meta",
             "inspect_image",
             "back_project",
+            "locate",
             "grasp_plan",
             "execute_grasp",
             "review_history",

@@ -64,3 +64,11 @@ def test_invalid_declarations_fail_before_provider_creation(tmp_path, mutation):
         config["driver"]["options"]["locate_policy"]["agent_ttl_override"] = 900
     with pytest.raises(ConfigError):
         _validate_agent_method_options(parse_robotics_run_config(config))
+
+
+def test_two_view_uses_calibration_without_metric_depth(tmp_path):
+    config = raw(tmp_path)
+    config["environment"]["options"]["backend"]["options"]["enable_depth"] = False
+    config["driver"]["options"]["locate_policy"]["methods"] = ["two_view"]
+    spec = _validate_agent_method_options(parse_robotics_run_config(config))
+    assert not spec.capabilities.locate_policy.requires_metric_depth
