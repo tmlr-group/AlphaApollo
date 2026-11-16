@@ -33,7 +33,7 @@ from alphaapollo.domains.robotics.tools.control_body import (
     CONTROL_BODY_ACTION_REQUIREMENTS,
     DirectBodyTool,
 )
-from alphaapollo.domains.robotics.tools.grasp import GraspTools
+from alphaapollo.domains.robotics.tools.grasp import GROUNDED_TOOL_IDS, GraspTools
 from alphaapollo.domains.robotics.tools.inspection import InspectionTools
 from alphaapollo.domains.robotics.tools.navigation import NavigateToTool
 from alphaapollo.domains.robotics.tools.perception import (
@@ -239,6 +239,7 @@ def build_robotics_tool_executors(
     perception_provider_identity: Mapping[str, Any] | None = None,
     vla_default_max_actions: int = 25,
     vla_max_actions_limit: int = MAX_ACTIONS_LIMIT,
+    vla_action_receipts: bool = False,
     overrides: Mapping[str, ToolExecutor] | None = None,
     act_ref_resolver=None,
     act_cancelled=None,
@@ -314,12 +315,17 @@ def build_robotics_tool_executors(
             "perception tools require perception_provider implementing PerceptionProvider"
         )
 
+    # back_project and the grasp tools need simulator depth; their grant selects
+    # the grounded-grasp ablation contract for primitives and VLA receipts.
+    grounded = bool(GROUNDED_TOOL_IDS.intersection(granted))
     if "vla_act" in pending:
         supplied["vla_act"] = VLAActTool(
             provider=vla_provider,
             episode=episode,
             default_max_actions=vla_default_max_actions,
             max_actions_limit=vla_max_actions_limit,
+            action_receipts=vla_action_receipts,
+            measured_jaw_openings=grounded,
         )
     if perception_ids:
         perception = PerceptionTools(
@@ -337,7 +343,9 @@ def build_robotics_tool_executors(
         inspection = InspectionTools(episode=episode)
         supplied.update({tool_id: inspection for tool_id in inspection_ids})
     if primitive_ids:
-        primitives = PrimitiveTools(episode=episode, allow_target_ref="back_project" in granted)
+        primitives = PrimitiveTools(
+            episode=episode, allow_target_ref="back_project" in granted, grounded=grounded
+        )
         supplied.update({tool_id: primitives for tool_id in primitive_ids})
     if "act" in pending:
         if act_motion_policies:

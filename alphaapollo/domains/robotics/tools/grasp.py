@@ -107,6 +107,9 @@ EXECUTE_GRASP = ToolSpec(
     ),
 )
 GRASP_SPECS = (GRASP_PLAN, EXECUTE_GRASP)
+# Grants that need simulator metric depth. They form an ablation outside the
+# compliant RGB-only main setting and select the grounded primitive contract.
+GROUNDED_TOOL_IDS = frozenset({"back_project", "grasp_plan", "execute_grasp"})
 _CATALOG = ToolCatalog(GRASP_SPECS)
 
 
@@ -172,7 +175,7 @@ class GraspTools:
     def __init__(self, episode, *, cancelled: Callable[[], bool] | None = None):
         self.episode = episode
         self.cancelled = cancelled or (lambda: False)
-        self.motion = PrimitiveTools(episode)
+        self.motion = PrimitiveTools(episode, grounded=True)
         self.motion.cancelled = self.cancelled
         self.plan = None
 
