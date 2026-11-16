@@ -577,6 +577,7 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
             output,
             {
                 "attempts",
+                "execution_status",
                 "edge_check",
                 "target_to_edge_midpoint_m",
                 "measured_span_m",
@@ -600,11 +601,37 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                     "jaw_opening_m",
                     "source_surface_displacement_m",
                     "grasp_evidence",
+                    "requested_gripper_closed",
+                    "requested_lift_m",
+                    "measured_lift_m",
+                    "verification_lift_satisfied",
                 },
             )
             for item in output.get("stages", [])
             if isinstance(item, Mapping)
         ]
+        outcome = output.get("grasp_outcome")
+        if isinstance(outcome, Mapping):
+            result["grasp_outcome"] = _copy_fields(
+                outcome, {"state", "evidence", "held_evidence_available", "closure_obstructed"}
+            )
+        for raw, stage in zip(
+            (item for item in output.get("stages", []) if isinstance(item, Mapping)),
+            result["stages"],
+            strict=True,
+        ):
+            for key in ("measured_before", "measured_after"):
+                measured = raw.get(key)
+                if isinstance(measured, Mapping):
+                    stage[key] = _copy_fields(
+                        measured,
+                        {
+                            "episode_steps_used",
+                            "observation_timestamp",
+                            "jaw_opening_m",
+                            "tool_point_position_m",
+                        },
+                    )
         return result
     if tool_id in {"inspect_image", "review_history"}:
         return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
@@ -874,7 +901,7 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             limit = 16 * 1024
         elif key == "result" and payload.get("tool_id") in {"grasp_plan", "execute_grasp"}:
             # Two proposals or up to ten stage receipts need to stay structured.
-            limit = 4096
+            limit = 8192 if payload.get("tool_id") == "execute_grasp" else 4096
         if len(text.encode("utf-8")) <= limit:
             continue
         if key in _EXECUTION_COUNTER_KEYS:

@@ -27,10 +27,10 @@ from alphaapollo.reasoning.agents.external.bridge.environment_socket import Runt
 from alphaapollo.tool_execution.environments.base import EnvironmentContext
 from alphaapollo.tool_execution.environments.default import ExecutorToolBridge
 from alphaapollo.tool_execution.tools import ToolCatalog
-from tests.unit.common.execution.tools.test_robotics_primitive_control import NativeServo
+from tests.unit.common.execution.tools.test_motion_act_consumer import DeclaredServo
 
 
-class CalibratedServo(NativeServo):
+class CalibratedServo(DeclaredServo):
     def observe(self):
         o = super().observe()
         return replace(
@@ -78,7 +78,7 @@ def policy():
     )
 
 
-def environment(tmp_path, *, max_turns=5, grants=("locate", "act")):
+def environment(tmp_path, *, max_turns=5, grants=("locate", "act"), motion_policies=False):
     backend = CalibratedServo()
     episode = BackendRobotEpisode(
         backend=backend,
@@ -98,6 +98,7 @@ def environment(tmp_path, *, max_turns=5, grants=("locate", "act")):
         tool_ids=grants,
         locate_policy=policy() if "locate" in grants else None,
         episode_deadline_monotonic=deadline,
+        act_motion_policies=motion_policies,
     )
     specs = tuple(s for s in (locate_spec(policy()), ACT_SPEC) if s.tool_id in grants)
     png = BytesIO()
@@ -116,6 +117,7 @@ def environment(tmp_path, *, max_turns=5, grants=("locate", "act")):
         max_turns=max_turns,
         max_episode_steps=50,
         deadline_monotonic=deadline,
+        act_motion_policies=motion_policies,
         load_artifact=lambda ref: png.getvalue(),
     )
     env.init(
@@ -166,8 +168,9 @@ def act_args(ref):
     )
 
 
-def test_actual_stdio_mcp_locate_reference_act_and_stale_refusal(tmp_path):
-    env, backend, handlers = environment(tmp_path)
+@pytest.mark.parametrize("motion_policies", [False, True])
+def test_actual_stdio_mcp_locate_reference_act_and_stale_refusal(tmp_path, motion_policies):
+    env, backend, handlers = environment(tmp_path, motion_policies=motion_policies)
     socket = RuntimeEnvironmentSocket(env, tmp_path / "endpoint.json")
     process = subprocess.Popen(
         [

@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -447,6 +447,7 @@ def _expired(deadline: float | None) -> bool:
 class PrimitiveTools:
     episode: RobotEpisode
     allow_target_ref: bool = False
+    cancelled: Callable[[], bool] | None = None
     # Grounded-grasp ablation contract: extended move_to/set_gripper schemas and
     # measured arm, aperture and displacement fields in primitive results.
     grounded: bool = False
@@ -600,6 +601,8 @@ class PrimitiveTools:
         position: Sequence[float] | None = None,
         orientation: Sequence[float] | None = None,
     ) -> PublicRobotTransition:
+        if self.cancelled is not None and self.cancelled():
+            raise InterruptedError("primitive cancelled before sending an action")
         action = RobotAction(
             kind="continuous",
             arguments={"values": [float(v) for v in values]},

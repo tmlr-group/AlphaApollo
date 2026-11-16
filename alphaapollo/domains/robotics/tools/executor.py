@@ -248,6 +248,9 @@ def build_robotics_tool_executors(
     locate_policy: LocatePolicy | None = None,
     episode_deadline_monotonic: float | None = None,
     clock=None,
+    act_motion_intent: bool = False,
+    act_episode_deadline_monotonic: float | None = None,
+    act_motion_policies: bool = False,
 ) -> Mapping[str, ToolExecutor]:
     """Build only granted executable handlers, sharing each tool family's instance.
 
@@ -263,6 +266,10 @@ def build_robotics_tool_executors(
     RoboticsToolExecutor owns handler cleanup, including shared overrides.
     """
 
+    if type(act_motion_intent) is not bool:
+        raise TypeError("act_motion_intent must be boolean")
+    if type(act_motion_policies) is not bool:
+        raise TypeError("act_motion_policies must be boolean")
     executable_ids = {
         spec.tool_id for spec in (*ROBOTICS_EXECUTABLE_SPECS, *ROBOTICS_EXPERIMENTAL_SPECS)
     }
@@ -382,12 +389,32 @@ def build_robotics_tool_executors(
         )
         supplied.update({tool_id: primitives for tool_id in primitive_ids})
     if "act" in pending:
-        supplied["act"] = ActTools(
+        if act_motion_policies:
+            from alphaapollo.domains.robotics.tools.motion_policy import MotionPolicyActTools
+
+            act_handler = MotionPolicyActTools
+        elif act_motion_intent:
+            from alphaapollo.domains.robotics.tools.motion_act import MotionIntentActTools
+
+            act_handler = MotionIntentActTools
+        else:
+            act_handler = ActTools
+        if (
+            act_episode_deadline_monotonic is not None
+            and episode_deadline_monotonic is not None
+            and act_episode_deadline_monotonic != episode_deadline_monotonic
+        ):
+            raise ValueError("locate and act require the same original episode deadline")
+        supplied["act"] = act_handler(
             episode,
             ref_resolver=act_ref_resolver,
             cancelled=act_cancelled,
             clock=clock,
-            episode_deadline_monotonic=episode_deadline_monotonic,
+            episode_deadline_monotonic=(
+                episode_deadline_monotonic
+                if act_episode_deadline_monotonic is None
+                else act_episode_deadline_monotonic
+            ),
         )
     if "control_arm" in pending:
         supplied["control_arm"] = DirectPoseTool(episode=episode)

@@ -221,6 +221,12 @@ class ManagedRoboDojoBackend:
             return None
         return self._backend.grasp_geometry()
 
+    def gripper_command_specs(self):
+        return self._backend.gripper_command_specs()
+
+    def motion_declaration(self):
+        return self._backend.motion_declaration()
+
     def action_capabilities(self):
         return self._backend.action_capabilities()
 

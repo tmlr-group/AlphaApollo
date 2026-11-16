@@ -150,6 +150,7 @@ class AgentEpisodeSession:
         image_frame: str = "upright",
         vla_review: bool = False,
         require_original_vla_instruction: bool = False,
+        act_motion_policies: bool = False,
         vla_action_receipts: bool = False,
         public_time_budget: bool = False,
         arm_names: tuple[str, ...] = (),
@@ -169,6 +170,11 @@ class AgentEpisodeSession:
         if require_original_vla_instruction and "vla_act" not in self._tool_ids:
             raise ValueError("require_original_vla_instruction requires vla_act")
         self._require_original_vla_instruction = require_original_vla_instruction
+        if type(act_motion_policies) is not bool:
+            raise TypeError("act_motion_policies must be a boolean")
+        if act_motion_policies and "act" not in self._tool_ids:
+            raise ValueError("act_motion_policies requires an explicit act grant")
+        self._act_motion_policies = act_motion_policies
         if type(vla_action_receipts) is not bool:
             raise TypeError("vla_action_receipts must be a boolean")
         if vla_action_receipts and ("vla_act" not in self._tool_ids or vla_review):
@@ -575,6 +581,8 @@ class AgentEpisode:
             overrides=overrides,
             locate_policy=self._session._locate_policy,
             episode_deadline_monotonic=interaction.deadline_monotonic,
+            act_motion_policies=self._session._act_motion_policies,
+            act_episode_deadline_monotonic=interaction.deadline_monotonic,
         )
 
         bridge = ExecutorToolBridge(
@@ -625,6 +633,7 @@ class AgentEpisode:
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,
             episode_execution_id=interaction.episode_execution_id,
+            act_motion_policies=self._session._act_motion_policies,
         )
         self._evidence_environment = environment
         return environment

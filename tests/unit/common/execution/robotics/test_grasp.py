@@ -469,3 +469,163 @@ def test_unknown_selection_errors_remain_private(code):
         stdout=json.dumps({"selection_error": code, "error": "private details"}),
     )
     assert agent_tool_response_payload(response)["error"] == "robotics tool failed"
+
+
+def test_stage_receipt_separates_command_measurement_and_outcome(rig):
+    candidates = plan(rig)
+    result = call(
+        rig,
+        "execute_grasp",
+        {
+            "candidate_id": candidates[0]["candidate_id"],
+            "other_gripper_closed": False,
+            "retry_empty": False,
+        },
+        cap=15,
+    )
+    assert result["execution_status"] == "completed"
+    assert result["grasp_outcome"]["state"] == "uncertain"
+    assert result["grasp_outcome"]["held_evidence_available"] is False
+    assert result["grasp_outcome"]["closure_obstructed"] is None
+    close = result["stages"][3]
+    assert close["requested_gripper_closed"] is True
+    assert close["measured_after"]["jaw_opening_m"] == 0.0
+    assert close["measured_after"]["episode_steps_used"] == 12
+    assert result["stages"][4]["measured_lift_m"] is None
+
+
+def test_measured_lift_uses_rotated_control_point_not_requested_target(rig):
+    original = rig.episode.observe
+
+    def observe():
+        observation = original()
+        for arm in observation.arms.values():
+            arm.end_effector_position_m = (0.0, 0.0, rig.episode.step * 0.001)
+            arm.end_effector_quaternion_xyzw = (0, 0, 0, 1)
+        return observation
+
+    rig.episode.observe = observe
+    result = execute(rig, plan(rig, rigid=False))
+    lift = result["stages"][4]
+    assert lift["measured_lift_m"] == pytest.approx(0.003)
+    assert lift["requested_lift_m"] == rig.episode.geometry.test_lift_m
+    assert result["grasp_outcome"]["state"] == "uncertain"
+
+
+def test_cancel_before_verification_lift_spends_no_extra_steps(rig):
+    candidates = plan(rig)
+    rig.cancelled = lambda: rig.episode.step >= 12
+    result = execute(rig, candidates)
+    assert result["stop_reason"] == "cancelled"
+    assert result["execution_status"] == "interrupted"
+    assert result["grasp_outcome"]["state"] == "uncertain"
+    assert result["simulator_steps_executed"] == 12
+    assert [s["stage"] for s in result["stages"]] == ["open", "approach", "descend", "close"]
+
+
+def test_partial_retry_does_not_reuse_empty_outcome(rig):
+    result = execute(rig, plan(rig), cap=17)
+    assert result["stop_reason"] == "step_limit"
+    assert result["grasp_outcome"]["state"] == "uncertain"
+
+
+def test_public_grasp_projection_keeps_stage_measurements(rig):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+
+    candidates = plan(rig, rigid=False)
+    request = ToolRequest(
+        call_id="public",
+        tool_id="execute_grasp",
+        arguments={
+            "candidate_id": candidates[0]["candidate_id"],
+            "other_gripper_closed": False,
+        },
+    )
+    reply = rig.execute(request, ExecutionContext(session_id="public", max_steps=15))
+    public = agent_tool_response_payload(reply, request=request)["result"]
+    assert isinstance(public, dict)
+    assert public["grasp_outcome"]["state"] == "uncertain"
+    assert public["stages"][3]["requested_gripper_closed"] is True
+    assert public["stages"][3]["measured_after"]["jaw_opening_m"] == 0.0
+
+
+def test_expired_shared_deadline_cannot_start_lift(rig, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("alphaapollo.domains.robotics.tools.grasp.time.monotonic", lambda: clock[0])
+    original = rig.motion.execute
+
+    def execute(request, context):
+        response = original(request, context)
+        if rig.episode.step >= 12:
+            clock[0] = 2.0
+        return response
+
+    rig.motion.execute = execute
+    response = rig.execute(
+        ToolRequest(
+            call_id="timeout",
+            tool_id="execute_grasp",
+            arguments={
+                "target": target(0),
+                "other_gripper_closed": False,
+            },
+        ),
+        ExecutionContext(session_id="timeout", max_steps=100, timeout_s=1.0),
+    )
+    result = json.loads(response.stdout)
+    assert result["stop_reason"] == "timeout"
+    assert result["simulator_steps_executed"] == 12
+    assert len(rig.motion.calls) == 4
+
+
+@pytest.mark.parametrize("gap", [float("nan"), float("inf"), -0.1, True])
+def test_nonmetric_or_nonfinite_aperture_cannot_prove_empty(rig, gap):
+    rig.episode.jaw_openings_m = lambda: {"right": gap}
+    result = execute(rig, plan(rig))
+    assert result["grasp_outcome"]["state"] == "uncertain"
+    assert result["attempts"] == 1
+
+
+def test_changed_depth_observation_during_empty_check_stays_uncertain(rig):
+    original = rig.episode.back_project
+
+    def stale(**kwargs):
+        point = original(**kwargs)
+        if rig.episode.step:
+            point.observation_timestamp = "previous-observation"
+        return point
+
+    rig.episode.back_project = stale
+    result = execute(rig, plan(rig))
+    assert result["grasp_outcome"]["state"] == "uncertain"
+    assert result["attempts"] == 1
+
+
+def test_empty_state_requires_acknowledged_measured_verification_lift(rig):
+    original = rig.episode.observe
+
+    def observe():
+        observation = original()
+        for arm in observation.arms.values():
+            arm.end_effector_position_m = (
+                0.0,
+                0.0,
+                0.8 + (rig.episode.geometry.test_lift_m if rig.episode.step >= 15 else 0.0),
+            )
+            arm.end_effector_quaternion_xyzw = (0, 0, 0, 1)
+        return observation
+
+    rig.episode.observe = observe
+    candidates = plan(rig)
+    result = call(
+        rig,
+        "execute_grasp",
+        {
+            "candidate_id": candidates[0]["candidate_id"],
+            "other_gripper_closed": False,
+            "retry_empty": False,
+        },
+        cap=15,
+    )
+    assert result["grasp_outcome"]["state"] == "empty"
+    assert result["stages"][-1]["verification_lift_satisfied"] is True
