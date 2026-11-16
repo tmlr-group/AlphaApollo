@@ -135,7 +135,7 @@ def skills(granted):
         names += ["recovery.md"]
     if "vla_act" in granted:
         names += ["using-vla.md"]
-    if granted & {"segment", "detect_objects", "back_project", "inspect_image"}:
+    if granted & {"locate", "segment", "detect_objects", "back_project", "inspect_image"}:
         names += ["locating.md"]
     return {name: {"summary": _SKILLS[name][0], "document": _SKILLS[name][1]} for name in names}
 
