@@ -18,11 +18,12 @@ Missing native capture is rejected rather than replaced with re-tokenized output
 Diana's existing exact-match scorer supplies training verdicts. Valid wrong
 responses remain zero-score training rows under the explicit all-valid selection.
 
-Install independent compatible Apollo, Core, Diana and Hebe wheels, plus the
-existing Hebe Apple Metal SFT dependencies. Use a fresh output directory and the
-selected environment's Python. `checkpoint.json` is the serialized result of
-Hebe `capture_checkpoint`; the profile rejects more than 100,000 parameters.
-No model or dependency download occurs in collection/training.
+Follow the [cross-repository guide](../../docs/guides/integrations/hebe/trajectory-to-sft.md)
+for the exact Core, Diana and Hebe profile, the editable Apollo installation and
+a synthetic checkpoint generator. The Apollo wheel in `mac-metal-20261113`
+predates this exporter. Use a fresh output directory and the selected
+environment's Python. `checkpoint.json` serializes Hebe's checkpoint identity.
+The collector accepts up to 100,000 parameters and uses local model files.
 
 ```sh
 python examples/training_export/collect.py checkpoint.json fresh-collection
