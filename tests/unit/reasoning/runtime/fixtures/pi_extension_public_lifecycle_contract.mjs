@@ -12,4 +12,8 @@ assert.doesNotMatch(text,/native_success|score|ground_truth|deadline_monotonic/)
 const error=make();error.observe([{type:"text",text:JSON.stringify({...receipt,tool:{ok:false}})}]);assert.ok(error.feedback("stop",10));
 const done=make();done.observe([{type:"text",text:JSON.stringify({...receipt,environment_terminated:true})}]);assert.equal(done.feedback("stop",10),undefined);
 const stale=make();stale.observe([{type:"text",text:"ordinary text"}]);assert.equal(stale.feedback("stop",10),undefined);
+const {remaining_steps, ...counters} = receipt;
+const wrapped=make();wrapped.observe([{type:"text",text:JSON.stringify({content:JSON.stringify(counters)})}]);assert.match(wrapped.feedback("stop",10),/"remaining_steps":230/);
+const wrappedDone=make();wrappedDone.observe([{type:"text",text:JSON.stringify({content:JSON.stringify({...counters,environment_terminated:true})})}]);assert.equal(wrappedDone.feedback("stop",10),undefined);
+const derived=make(counters);assert.match(derived.feedback("stop",10),/"remaining_steps":230/);
 console.log("public lifecycle contract PASS");
