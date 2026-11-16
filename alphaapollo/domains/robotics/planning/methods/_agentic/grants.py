@@ -42,6 +42,7 @@ EVALUATION_TOOL_IDS = (
     _VIEW_ENV_STATE_TOOL_ID,
     "view_camera_meta",
     "back_project",
+    "locate",
     "grasp_plan",
     "execute_grasp",
     "inspect_image",

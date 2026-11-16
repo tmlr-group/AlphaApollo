@@ -9,6 +9,7 @@ from alphaapollo.domains.robotics.tools.inspection import (
     VIEW_CAMERA_META_SPEC,
     VIEW_ENV_STATE_SPEC,
 )
+from alphaapollo.domains.robotics.tools.locate_tool import LOCATE_SPEC
 from alphaapollo.domains.robotics.tools.navigation import NAVIGATE_TO_SPEC
 from alphaapollo.domains.robotics.tools.observations import OBSERVATION_TOOL_SPECS
 from alphaapollo.domains.robotics.tools.perception import DETECT_OBJECTS_SPEC, SEGMENT_SPEC
@@ -48,7 +49,7 @@ FINISH_SPEC = ToolSpec(
     adaptations=("Handled by RobotEnvironment, not by a model provider.",),
 )
 
-ROBOTICS_EXPERIMENTAL_SPECS = (ACT_SPEC,)
+ROBOTICS_EXPERIMENTAL_SPECS = (ACT_SPEC, LOCATE_SPEC)
 
 DEFAULT_ROBOTICS_EXECUTABLE_SPECS = (
     CONTROL_ARM_SPEC,

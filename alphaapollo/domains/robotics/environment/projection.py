@@ -300,6 +300,14 @@ def agent_tool_response_payload(
         if key in raw
     }
     if isinstance(result, ToolResponse):
+        if result.tool_id == "locate":
+            from alphaapollo.domains.robotics.tools.locate_tool import LocateResponse
+
+            if isinstance(result, LocateResponse):
+                payload["result"] = deepcopy(result.public_receipt)
+                if result.exit_code:
+                    payload["isError"] = True
+                return _bound_agent_payload(payload)
         if result.tool_id == "act":
             from alphaapollo.domains.robotics.tools.act import ActResponse
 
