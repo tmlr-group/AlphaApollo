@@ -753,7 +753,7 @@ class AgentEpisode:
         if self._session._memory is not None:
             self._session._memory.stage(
                 task_key=self._task_key,
-                instruction=interaction.task.instruction,
+                instruction=self.task.prompt,
                 episode_id=interaction.reset_context.episode_id,
                 result=result,
             )

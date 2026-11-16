@@ -304,6 +304,10 @@ def test_standard_dojo_cli_pi_consumes_explicit_motion_policy_mode(
     assert json.dumps(expected_instruction, ensure_ascii=False)[1:-1] in json.dumps(
         requests[0]["messages"], ensure_ascii=False
     )
+    for request in requests:
+        messages = json.dumps(request["messages"])
+        for private_field in ("simulator_seed", "layout_id", "panel_sha256", "native_success"):
+            assert private_field not in messages
     published = {t["function"]["name"]: t["function"] for t in requests[0]["tools"]}
     assert set(published) == {"act", "finish"}
     properties = published["act"]["parameters"]["properties"]
