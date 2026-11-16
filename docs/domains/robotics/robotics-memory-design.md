@@ -71,6 +71,8 @@
 
 ### M0 回合工作区（最先做，收益最确定）
 
+实现与接口见 [episode-workspace.md](episode-workspace.md)（`driver.options.workspace`）。
+
 ```
 /workspace/
   CONTEXT.md            # L1 机器人卡片 + L2 官方 Detail Description 原文，自动加载

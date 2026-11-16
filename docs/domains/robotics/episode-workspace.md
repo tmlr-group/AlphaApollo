@@ -1,0 +1,123 @@
+# Episode workspace (harness-written, opt-in)
+
+This implements M0 of the [memory design](robotics-memory-design.md) on top of
+the [bounded workspace](bounded-workspace-write.md). Each episode gets its own
+rootless Podman workspace. The harness records the episode's public history
+there as files, and the agent reads them with ordinary file tools. The
+workspace is destroyed when the episode ends; nothing carries over to another
+episode.
+
+## Layout and ownership
+
+```
+/workspace/                 harness area, mounted read-only into the container
+  CONTEXT.md                task text, written once at init
+  receipts.jsonl            one line per tool call
+  summary.md                the agent's context summary, after each compaction
+  entities.jsonl            reserved for the object registry (written by locate, not yet wired)
+  obs/index.jsonl           one line per new observation
+  obs/call_NNNN/            frames of the call that produced a new observation
+    <camera>.png|jpg        the frames exactly as the planner received them
+    state.json              the observation fields the planner received
+  notes/  scripts/          agent area: writable through `write`; scripts are never run
+  robokit/                  public, read-only: robokit/README.md describes this layout
+```
+
+| Area | Writer | Agent access | Mount |
+|---|---|---|---|
+| Harness files | the harness, from the host | read | read-only |
+| `notes/`, `scripts/` | the agent, through `write` | read and write | read-write, `noexec` |
+| `robokit/` (also `skills/`, `memory/` when registered) | registered before the episode | read | read-only |
+
+The kernel enforces the harness area as read-only; a write from inside the
+container fails with `EROFS`. The harness replaces files atomically (temporary
+file, then rename), so a read never sees a partial file.
+
+`N` in `obs/call_NNNN` is the call's `seq` in `receipts.jsonl`. Only calls that
+advance the simulator (and therefore produce a new observation) get a
+directory; file tools and rejected calls do not. The initial observation is
+`obs/call_0000`.
+
+## What is written
+
+Everything comes from what the model already received, so the workspace adds
+no information channel:
+
+- `CONTEXT.md`: `## Task` and the instruction given to the planner.
+- `receipts.jsonl`: `seq`, `sim_step` (cumulative simulator steps after the
+  call), `call_id`, `tool`, `args`, `disposition`, `result` (the public tool
+  projection the model saw), `done`, `obs_before`, `obs_after`. Long fields are
+  truncated with a marker.
+- `obs/call_N/`: the projected camera frames (upright orientation, as shown to
+  the planner) and the public observation fields.
+- `summary.md`: Pi's compaction summary. The bundled Pi extension sends it to
+  the Environment through the existing environment socket
+  (`record_compaction_summary`) when `session_compact` fires, for both Pi's
+  native compaction and Apollo-handled compaction. It is not a tool call and
+  consumes no turn or simulator step.
+
+No reward, score, success verdict or simulator state is read. Harness write
+failures are recorded in `execution_evidence["workspace"]["harness_errors"]`
+and never end the episode.
+
+## Agent tools
+
+| Tool | Behavior |
+|---|---|
+| `read` | Text: at most 8 KiB per call, paged at line boundaries with the next offset. An image under `obs/` is attached to the tool result instead. |
+| `ls` | Direct children of a directory; directories end with `/`. |
+| `grep` | Literal search over text files (path:line:text). |
+| `find` | Glob over workspace paths. |
+| `write` | `notes/<name>` or `scripts/<name>`, at most 16 KiB per write, 32 files and 256 KiB per episode; replacing a file needs its current SHA-256. |
+
+Mistakes such as a missing path are refused with a message and leave the
+workspace usable. Workspace output and refusals reach the model as text
+(`result.text` / `error`). Up to 256 workspace calls are allowed per episode.
+
+## Limits
+
+| Item | Bound |
+|---|---|
+| Harness area | 128 MiB in total |
+| `obs/` | above 96 MiB, the oldest `call_N/` directories are removed and listed in `evicted_observation_calls` |
+| One text file | 4 MiB; one `.jsonl` line 16 KiB |
+| One frame | 2 MiB |
+
+## Enabling it
+
+The workspace currently requires the external Pi runtime. Grant the file tools
+to the runtime and add `driver.options.workspace`:
+
+```yaml
+driver:
+  type: agent
+  options:
+    runtime: robot_agent
+    workspace:
+      image: sha256:<locally installed image with Python>
+      python: /usr/local/bin/python   # or /usr/bin/python3
+      timeout_s: 20
+      archive_dir: /abs/path/archive  # optional: copy each episode before removal
+runtimes:
+  robot_agent:
+    options:
+      tools: [vla_act, ..., read, ls, grep, find, write]
+```
+
+Granting a workspace tool without the option, or the option without a tool, is
+a configuration error. The method identity records the layout version, the
+image ID and the granted workspace tools; the archive and interpreter paths
+are locations and stay out of it.
+
+With `archive_dir`, the Environment copies the harness files and agent notes to
+`<archive_dir>/<environment_execution_id>/` just before the workspace is
+removed. These archives are the M1 episode records of the memory design.
+
+## Compliance
+
+The layout follows the Agent Track constraints in the
+[compliance review](robodojo-agent-track-compliance.md): one fresh workspace per
+episode with no sharing between concurrent episodes, only model-visible content,
+and `robokit/README.md` identical for every task. `CONTEXT.md` contains exactly
+the instruction the planner receives; switching that instruction to the official
+Detail Description is tracked separately.
