@@ -362,6 +362,96 @@ _REGION_REF = {
     "additionalProperties": False,
 }
 
+_MAX_FURTHER_MOVES = 4
+_MOVE_PROPERTIES: dict[str, Any] = {
+    "arm": {
+        "type": "string",
+        "enum": ["left", "right"],
+        "description": (
+            "Arm to use. Default: the arm whose gripper is nearest to the pick point. "
+            "Required when pick is omitted."
+        ),
+    },
+    "pick": {
+        **_POINT,
+        "description": "Top centre of the object to grasp (centre_xyz of its region).",
+    },
+    "pick_region": {
+        **_REGION_REF,
+        "description": (
+            "Region to grasp, from locate_objects at the current step, instead of pick "
+            "and the object size fields. on_top selects an item resting on the region."
+        ),
+    },
+    "place_region": {
+        **_REGION_REF,
+        "description": (
+            "Region to release above (its measured top), instead of place. on_top "
+            "selects an item resting on the region, for placing onto it."
+        ),
+    },
+    "object_height_m": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 0.3,
+        "description": (
+            "Height of the object above the table (size_m[2]). Sets how far below "
+            "its top the fingertips close. Default 0.02."
+        ),
+    },
+    "long_axis_yaw_deg": {
+        "type": "number",
+        "minimum": -180,
+        "maximum": 180,
+        "description": (
+            "Yaw of the object's long axis (long_axis_yaw_deg of its region), used to "
+            "align the jaws. Pass it whenever the region reports one."
+        ),
+    },
+    "object_length_m": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1.0,
+        "description": (
+            "Length of the object along that axis (size_m[0]). Short objects are "
+            "pinched lengthwise, longer ones across their width."
+        ),
+    },
+    "place": {
+        **_POINT,
+        "description": (
+            "Point to release above. A region's centre_xyz can be passed as measured: "
+            "for a container that is its rim, so the object drops in."
+        ),
+    },
+    "turn_deg": {
+        "type": "number",
+        "minimum": -180,
+        "maximum": 180,
+        "description": (
+            "Turn the held object about the vertical by this many degrees "
+            "(counter-clockwise seen from above) between pick and place. Default 0: "
+            "the object keeps its orientation. A place beyond about 30 cm of the arm's "
+            "reset pose uses a tilted wrist that stays within 40 degrees of straight "
+            "ahead, so there the object can turn even with 0; a small object is then "
+            "grasped the other way round when that lets the turn fit. The result "
+            "reports object_turned_deg, and turn_limited when it differs from the "
+            "request."
+        ),
+    },
+    "release_height_m": {
+        "type": "number",
+        "minimum": 0.0,
+        "maximum": 0.2,
+        "description": (
+            "Height of the gripper pad centre above the place point at release. "
+            "Default: when this call also picks, low enough that the object's base "
+            "is about 6 mm above the point (at least 0.012); otherwise 0.02. A "
+            "higher release lets a light object bounce or slide away from a flat target."
+        ),
+    },
+}
+
 PICK_PLACE_SPEC = ToolSpec(
     tool_id="pick_place",
     description=(
@@ -387,7 +477,9 @@ PICK_PLACE_SPEC = ToolSpec(
         "than 5 cm above the grasp point on something solid, so the measured top is probably "
         "not the object, e.g. an arm or merged regions: measure again before another try). A pick and place costs about 100-190 "
         "simulator steps (plan with 130 per call, and two calls for an object that has to be "
-        "relayed between the arms); a failed attempt still costs 30-100. "
+        "relayed between the arms); a failed attempt still costs 30-100. Moves that do not "
+        "depend on each other's result can go in one call with then: each costs the same steps "
+        "but the call saves a turn per move, and moves lists every move's outcome. "
         "Instead of copying numbers, pass pick_region (and place_region) as {id, "
         "episode_steps_used} from a locate_objects result of the current step: the tool "
         "measures that region again and takes its top, height, size and long axis itself "
@@ -418,90 +510,18 @@ PICK_PLACE_SPEC = ToolSpec(
     ),
     parameters=object_schema(
         {
-            "arm": {
-                "type": "string",
-                "enum": ["left", "right"],
+            **_MOVE_PROPERTIES,
+            "then": {
+                "type": "array",
+                "maxItems": _MAX_FURTHER_MOVES,
+                "items": object_schema(_MOVE_PROPERTIES),
                 "description": (
-                    "Arm to use. Default: the arm whose gripper is nearest to the pick point. "
-                    "Required when pick is omitted."
-                ),
-            },
-            "pick": {
-                **_POINT,
-                "description": "Top centre of the object to grasp (centre_xyz of its region).",
-            },
-            "pick_region": {
-                **_REGION_REF,
-                "description": (
-                    "Region to grasp, from locate_objects at the current step, instead of pick "
-                    "and the object size fields. on_top selects an item resting on the region."
-                ),
-            },
-            "place_region": {
-                **_REGION_REF,
-                "description": (
-                    "Region to release above (its measured top), instead of place. on_top "
-                    "selects an item resting on the region, for placing onto it."
-                ),
-            },
-            "object_height_m": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 0.3,
-                "description": (
-                    "Height of the object above the table (size_m[2]). Sets how far below "
-                    "its top the fingertips close. Default 0.02."
-                ),
-            },
-            "long_axis_yaw_deg": {
-                "type": "number",
-                "minimum": -180,
-                "maximum": 180,
-                "description": (
-                    "Yaw of the object's long axis (long_axis_yaw_deg of its region), used to "
-                    "align the jaws. Pass it whenever the region reports one."
-                ),
-            },
-            "object_length_m": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1.0,
-                "description": (
-                    "Length of the object along that axis (size_m[0]). Short objects are "
-                    "pinched lengthwise, longer ones across their width."
-                ),
-            },
-            "place": {
-                **_POINT,
-                "description": (
-                    "Point to release above. A region's centre_xyz can be passed as measured: "
-                    "for a container that is its rim, so the object drops in."
-                ),
-            },
-            "turn_deg": {
-                "type": "number",
-                "minimum": -180,
-                "maximum": 180,
-                "description": (
-                    "Turn the held object about the vertical by this many degrees "
-                    "(counter-clockwise seen from above) between pick and place. Default 0: "
-                    "the object keeps its orientation. A place beyond about 30 cm of the arm's "
-                    "reset pose uses a tilted wrist that stays within 40 degrees of straight "
-                    "ahead, so there the object can turn even with 0; a small object is then "
-                    "grasped the other way round when that lets the turn fit. The result "
-                    "reports object_turned_deg, and turn_limited when it differs from the "
-                    "request."
-                ),
-            },
-            "release_height_m": {
-                "type": "number",
-                "minimum": 0.0,
-                "maximum": 0.2,
-                "description": (
-                    "Height of the gripper pad centre above the place point at release. "
-                    "Default: when this call also picks, low enough that the object's base "
-                    "is about 6 mm above the point (at least 0.012); otherwise 0.02. A "
-                    "higher release lets a light object bounce or slide away from a flat target."
+                    "Further moves run in this same call, in order, after the first one "
+                    "succeeds; each takes the fields of a single pick and place. Region "
+                    "references in them name regions of the same locate_objects result as "
+                    "this call; each later pick is measured again (snapped within 3 cm) "
+                    "before it starts. The sequence stops at the first move that does not end "
+                    "placed."
                 ),
             },
             "park": {
@@ -1097,20 +1117,17 @@ class PrimitiveTools:
                 break
         return {"steps": used, "stop_reason": stop_reason}
 
-    def _pick_place(
-        self,
-        request: ToolRequest,
-        context: ExecutionContext,
-        observation: PublicRobotObservation,
-        *,
-        deadline: float | None,
-    ) -> ToolResponse:
-        args = dict(request.arguments)
-        # A region reference is resolved by measuring the same observation again,
-        # so the pick height, size and axis come from depth rather than from
-        # numbers copied by the planner. Any motion since makes the reference stale.
+    def _resolve_regions(
+        self, request: ToolRequest, args: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any]] | ToolResponse:
+        """Replace pick_region / place_region with their measured points and sizes.
+
+        A region reference is resolved by measuring the same observation again,
+        so the pick height, size and axis come from depth rather than from
+        numbers copied by the planner. Any motion since makes the reference stale.
+        """
         measured_targets: dict[str, Any] = {}
-        refs = {role: args.get(f"{role}_region") for role in ("pick", "place")}
+        refs = {role: args.pop(f"{role}_region", None) for role in ("pick", "place")}
         if any(refs.values()):
             step = self.episode.status().episode_steps_used
             surfaces = None
@@ -1177,6 +1194,85 @@ class PrimitiveTools:
                     else:
                         args.pop("long_axis_yaw_deg", None)
                 measured_targets[role] = summary
+        return args, measured_targets
+
+    def _pick_place_sequence(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+        observation: PublicRobotObservation,
+        *,
+        deadline: float | None,
+    ) -> ToolResponse:
+        """Run the first move, then each further one while the previous ended placed.
+
+        Every region reference names the map shown with this call, so all of them are
+        resolved to measured points before the first move renumbers the regions; a later
+        pick point is snapped to a fresh measurement when its move starts.
+        """
+        first = {key: value for key, value in request.arguments.items() if key != "then"}
+        moves = []
+        for move in [first, *request.arguments.get("then", ())]:
+            resolved = self._resolve_regions(request, dict(move))
+            if isinstance(resolved, ToolResponse):
+                return resolved
+            moves.append(resolved[0])
+        limit = context.effective_max_steps(int(first.get("max_steps", 260)) * len(moves))
+        summaries: list[dict[str, Any]] = []
+        used = 0
+        last: dict[str, Any] = {}
+        for index, move in enumerate(moves):
+            if index:
+                if self.episode.status().done or (limit is not None and limit - used < 20):
+                    break
+                observation = self.episode.observe()
+                self._named_arm, self._other_targets = None, {}
+            if limit is not None:
+                move["max_steps"] = min(int(move.get("max_steps", 260)), limit - used)
+            response = self._pick_place(
+                ToolRequest(call_id=request.call_id, tool_id=request.tool_id, arguments=move),
+                context,
+                observation,
+                deadline=deadline,
+            )
+            last = json.loads(response.stdout)
+            used += int(last.get("simulator_steps_executed", 0))
+            summaries.append(
+                {
+                    "move": index,
+                    "outcome": last.get("outcome"),
+                    "simulator_steps_executed": last.get("simulator_steps_executed", 0),
+                    **{key: last[key] for key in ("landed", "measured_targets") if key in last},
+                }
+            )
+            if last.get("outcome") != "placed":
+                break
+        payload = {
+            **last,
+            "moves": summaries,
+            "simulator_steps_executed": used,
+            "episode_steps_used": self.episode.status().episode_steps_used,
+        }
+        if len(summaries) < len(moves):
+            payload["not_attempted"] = list(range(len(summaries), len(moves)))
+        return ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout=json.dumps(payload, sort_keys=True),
+        )
+
+    def _pick_place(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+        observation: PublicRobotObservation,
+        *,
+        deadline: float | None,
+    ) -> ToolResponse:
+        resolved = self._resolve_regions(request, dict(request.arguments))
+        if isinstance(resolved, ToolResponse):
+            return resolved
+        args, measured_targets = resolved
         if self.allow_surface_snap and args.get("pick") is not None and "pick" not in measured_targets:
             # A copied pick point is snapped to the nearest freshly measured top within
             # 3 cm, so height, size and axis come from depth, not from copied numbers.
@@ -1840,7 +1936,8 @@ class PrimitiveTools:
                 if observation is None or not observation.arms:
                     raise PrimitiveFault("pick_place requires named-arm pose control")
                 timeout_s = context.effective_timeout_s()
-                return self._pick_place(
+                run = self._pick_place_sequence if request.arguments.get("then") else self._pick_place
+                return run(
                     request,
                     context,
                     observation,

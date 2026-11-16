@@ -705,3 +705,84 @@ def test_the_planner_sees_the_landed_report_and_stale_reference_note():
     )
 
     assert shown == {"outcome": "placed", "landed": landed, "note": "n"}
+
+
+def _two_objects(step):
+    region = dict(pixel=[320, 240], bbox=[300, 220, 340, 260], height_m=0.02, length_m=0.03,
+                  width_m=0.03, long_axis_yaw_rad=0.0)
+    return {
+        "episode_steps_used": step,
+        "support_plane_z_m": 0.765,
+        "image_size": [640, 480],
+        "regions": [
+            {**region, "id": 3, "centre_xyz": [-0.20, -0.15, 0.785]},
+            {**region, "id": 4, "centre_xyz": [-0.10, -0.20, 0.785]},
+            {**region, "id": 5, "centre_xyz": [-0.25, -0.05, 0.770], "height_m": 0.005,
+             "length_m": 0.1, "width_m": 0.1},
+        ],
+    }
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_further_moves_run_in_one_call_from_one_shown_map(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.extend([[-0.20, -0.15, 0.775], [-0.10, -0.20, 0.775]])
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _two_objects(0))
+    locate(tools)
+
+    _, result = invoke(
+        tools,
+        arm="left",
+        pick_region={"id": 3, "episode_steps_used": 0},
+        place_region={"id": 5, "episode_steps_used": 0},
+        then=[{"arm": "left", "pick_region": {"id": 4, "episode_steps_used": 0},
+               "place_region": {"id": 5, "episode_steps_used": 0}}],
+    )
+
+    assert [move["outcome"] for move in result["moves"]] == ["placed", "placed"]
+    assert result["simulator_steps_executed"] == sum(m["simulator_steps_executed"] for m in result["moves"])
+    assert episode.status().episode_steps_used == result["simulator_steps_executed"]
+    assert "not_attempted" not in result
+    assert np.allclose(rpc.objects[1][:2], [-0.25, -0.05], atol=0.02)
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_sequence_stops_at_the_first_move_that_is_not_placed(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])  # nothing at the second pick point
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _two_objects(0))
+    locate(tools)
+    place = {"x": -0.25, "y": -0.05, "z": 0.77}
+
+    _, result = invoke(
+        tools,
+        arm="left",
+        pick_region={"id": 3, "episode_steps_used": 0},
+        place=place,
+        then=[{"arm": "left", "pick_region": {"id": 4, "episode_steps_used": 0}, "place": place},
+              {"arm": "left", "pick_region": {"id": 3, "episode_steps_used": 0}, "place": place}],
+    )
+
+    assert [move["outcome"] for move in result["moves"]] == ["placed", "empty_grasp"]
+    assert result["outcome"] == "empty_grasp" and result["not_attempted"] == [2]
+    assert episode.status().episode_steps_used == result["simulator_steps_executed"]
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_stale_reference_anywhere_in_a_sequence_refuses_the_call(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _two_objects(0))
+    locate(tools)
+
+    _, result = invoke(
+        tools,
+        arm="left",
+        pick_region={"id": 3, "episode_steps_used": 0},
+        place={"x": -0.25, "y": -0.05, "z": 0.77},
+        then=[{"arm": "left", "pick_region": {"id": 9, "episode_steps_used": 0},
+               "place": {"x": -0.25, "y": -0.05, "z": 0.77}}],
+    )
+
+    assert result["outcome"] == "stale_region_ref" and result["simulator_steps_executed"] == 0
+    assert episode.status().episode_steps_used == 0

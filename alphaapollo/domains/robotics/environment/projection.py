@@ -679,6 +679,8 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                 "turn_limited",
                 "landed",
                 "note",
+                "moves",
+                "not_attempted",
                 "simulator_steps_executed",
                 "episode_steps_used",
                 "stop_reason",
