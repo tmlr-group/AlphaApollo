@@ -284,6 +284,9 @@ class GraspTools:
     @record_handler
     def execute(self, request, context):
         try:
+            deadline = (
+                time.monotonic() + context.timeout_s if context.timeout_s is not None else None
+            )
             invalid = _CATALOG.resolve(request)
             if isinstance(invalid, ToolError):
                 raise ToolArgumentError(invalid.message)
@@ -293,7 +296,7 @@ class GraspTools:
             if request.tool_id == GRASP_PLAN.tool_id:
                 payload = self._plan(request.arguments, geometry)
             else:
-                payload = self._execute(request, context, geometry)
+                payload = self._execute(request, context, geometry, deadline)
             return ToolResponse(
                 call_id=request.call_id,
                 tool_id=request.tool_id,
@@ -307,9 +310,8 @@ class GraspTools:
         except Exception as exc:
             return runtime_failure(request, exc)
 
-    def _execute(self, request, context, geometry):
+    def _execute(self, request, context, geometry, deadline):
         args = request.arguments
-        deadline = time.monotonic() + context.timeout_s if context.timeout_s is not None else None
         if ("candidate_id" in args) == ("target" in args):
             return _selection_failure(
                 "ambiguous_target" if "target" in args else "missing_target",
@@ -389,6 +391,13 @@ class GraspTools:
                     call_id=f"{request.call_id}-{attempt}-{stage}", tool_id=tool, arguments=params
                 )
                 before = self._measured_state(plan, plan.step + used)
+                if self.cancelled():
+                    outcome = "cancelled"
+                    break
+                time_left = None if deadline is None else deadline - time.monotonic()
+                if time_left is not None and time_left <= 0:
+                    outcome = "timeout"
+                    break
                 stage_context = replace(context, max_steps=cap - used, timeout_s=time_left)
                 if not stages:
                     # Dispatch can move the robot even if its acknowledgement is lost.
@@ -432,7 +441,6 @@ class GraspTools:
                         if start is not None and end is not None
                         else None
                     )
-                if stage == "test_lift":
                     measured = stages[-1]["measured_lift_m"]
                     stages[-1]["verification_lift_satisfied"] = (
                         measured is not None
@@ -477,7 +485,7 @@ class GraspTools:
             "execution_status": "completed"
             if outcome in {"empty_close", "retention_unverified"}
             else "interrupted",
-            "grasp_outcome": self._outcome(outcome, stages),
+            "grasp_outcome": self._outcome(outcome),
         }
         if outcome == "stage_failed":
             payload["error"] = str(receipt.get("error", f"{stage} failed"))
@@ -485,12 +493,9 @@ class GraspTools:
         return payload
 
     @staticmethod
-    def _outcome(reason, stages=()):
-        lifts = [stage for stage in stages if stage["stage"] == "test_lift"]
-        verified = bool(lifts and lifts[-1].get("verification_lift_satisfied"))
-        empty = reason == "empty_close" and verified
+    def _outcome(reason):
         return {
-            "state": "empty" if empty else "uncertain",
+            "state": "empty" if reason == "empty_close" else "uncertain",
             "evidence": "rigid_source_stationary_with_closed_metric_jaw"
             if reason == "empty_close"
             else reason,
@@ -533,6 +538,8 @@ class GraspTools:
     def _lift_evidence(self, plan, receipt, *, deadline=None):
         # Thin material can be retained at an apparently closed jaw. Check only
         # a rigid, measured span and require three stationary calibrated-camera samples.
+        if not receipt["verification_lift_satisfied"]:
+            return "retention_unverified"
         gap = self._metric_gap(plan.arm)
         if gap is None:
             return "retention_unverified"

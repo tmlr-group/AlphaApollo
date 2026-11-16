@@ -512,7 +512,7 @@ class ActTools:
             motion.guard = self._guard
             self._guard()
             resolved, tool_point, grip = self._admit(request)
-            limit = context.effective_max_steps(request.arguments["max_steps"])
+            limit = context.effective_max_steps(int(request.arguments["max_steps"]))
             if limit is None or limit <= 0:
                 raise ActRefusal("step_limit")
             payload.update(

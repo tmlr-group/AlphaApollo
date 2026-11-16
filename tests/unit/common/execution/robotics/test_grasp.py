@@ -14,6 +14,8 @@ class Scene:
         self.step = 0
         self.opening = 0.0
         self.shift = 0.0
+        self.report_pose = True
+        self.position = (0.0, 0.0, 0.8)
         from alphaapollo.domains.robotics.runtime.backends.robodojo.grasp_geometry import (
             X5_GRASP_GEOMETRY,
         )
@@ -41,7 +43,10 @@ class Scene:
             observation_timestamp=str(self.step),
             arms={
                 arm: SimpleNamespace(
-                    gripper_opening=self.opening, end_effector_frame="environment_origin"
+                    gripper_opening=self.opening,
+                    end_effector_frame="environment_origin",
+                    end_effector_position_m=self.position if self.report_pose else None,
+                    end_effector_quaternion_xyzw=(0, 0, 0, 1),
                 )
                 for arm in self.geometry.arm_names
             },
@@ -79,6 +84,8 @@ class Motion:
             )
         steps = min(context.max_steps, 3)
         self.scene.step += steps
+        if steps == 3 and request.tool_id == "move_to":
+            self.scene.position = tuple(request.arguments[axis] for axis in ("x", "y", "z"))
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,
@@ -222,6 +229,34 @@ def test_deadline_before_first_motion_preserves_candidate(rig, monkeypatch):
     assert not rig.motion.calls
     result = call(rig, "execute_grasp", args)
     assert result.get("simulator_steps_executed") == 15, result
+
+
+def test_slow_pre_dispatch_measurement_preserves_candidate(rig, monkeypatch):
+    candidate = plan(rig, rigid=False)
+    clock = SimpleNamespace(now=0.0)
+    measure = rig._measured_state
+
+    def slow_measure(*args):
+        clock.now = 2.0
+        return measure(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "alphaapollo.domains.robotics.tools.grasp.time",
+            SimpleNamespace(monotonic=lambda: clock.now),
+        )
+        patch.setattr(rig, "_measured_state", slow_measure)
+        request = ToolRequest(
+            call_id="slow",
+            tool_id="execute_grasp",
+            arguments={"candidate_id": candidate[0]["candidate_id"], "other_gripper_closed": False},
+        )
+        response = rig.execute(request, ExecutionContext(session_id="fixture", timeout_s=1))
+    receipt = json.loads(response.stdout)
+    assert receipt["stop_reason"] == "timeout"
+    assert receipt["attempts"] == receipt["simulator_steps_executed"] == rig.episode.step == 0
+    assert not receipt["stages"] and not rig.motion.calls
+    assert execute(rig, candidate)["simulator_steps_executed"] == 15
 
 
 @pytest.mark.parametrize("acknowledged_steps, attempts", [(3, 1), (18, 2)])
@@ -581,17 +616,10 @@ def test_unknown_selection_errors_remain_private(code):
 
 
 def test_stage_receipt_separates_command_measurement_and_outcome(rig):
-    candidates = plan(rig)
-    result = call(
-        rig,
-        "execute_grasp",
-        {
-            "candidate_id": candidates[0]["candidate_id"],
-            "other_gripper_closed": False,
-            "retry_empty": False,
-        },
-        cap=15,
-    )
+    rig.episode.report_pose = False
+    result = execute(rig, plan(rig))
+    assert result["attempts"] == 1 and rig.episode.step == 15
+    assert result["stop_reason"] == "retention_unverified"
     assert result["execution_status"] == "completed"
     assert result["grasp_outcome"]["state"] == "uncertain"
     assert result["grasp_outcome"]["held_evidence_available"] is False
@@ -614,8 +642,12 @@ def test_measured_lift_uses_rotated_control_point_not_requested_target(rig):
         return observation
 
     rig.episode.observe = observe
-    result = execute(rig, plan(rig, rigid=False))
+    result = execute(rig, plan(rig))
     lift = result["stages"][4]
+    assert result["attempts"] == 1 and rig.episode.step == 15
+    assert result["stop_reason"] == lift["grasp_evidence"] == "retention_unverified"
+    assert not lift["verification_lift_satisfied"]
+    assert rig.motion.calls[-1].arguments["hold_gripper_closed"]
     assert lift["measured_lift_m"] == pytest.approx(0.003)
     assert lift["requested_lift_m"] == rig.episode.geometry.test_lift_m
     assert result["grasp_outcome"]["state"] == "uncertain"
