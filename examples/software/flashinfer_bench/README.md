@@ -21,10 +21,13 @@ workloads to make the run appear complete. `smoke10` selects ten definitions;
 
 Configure the Pi provider in a dedicated `PI_CODING_AGENT_DIR/models.json`. Use
 an OpenAI-compatible endpoint with the intended model identity, a context window
-large enough for the request, `maxTokens: 131072`, and a non-reasoning profile.
-For Qwen use `reasoning: false` and the Pi model compatibility settings
+large enough for the request and `maxTokens: 131072`.
+For Qwen on Pi 0.85.1 use `reasoning: true` (model capability) and the Pi
+model compatibility settings
 `supportsDeveloperRole: false`, `thinkingFormat: chat-template`,
-`chatTemplateKwargs: {enable_thinking: false}`. The actual model requests must be
+`chatTemplateKwargs: {enable_thinking: false}`, with `thinking: off` in the
+recipe. Pi skips this compatibility branch when `reasoning: false`, so that
+capability flag must remain true even when thinking is disabled. The actual model requests must be
 captured during deployment to verify these settings. `thinking: off` in the
 recipe is not evidence that an arbitrary provider honors that instruction.
 
