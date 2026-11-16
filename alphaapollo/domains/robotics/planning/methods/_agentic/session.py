@@ -156,8 +156,19 @@ class AgentEpisodeSession:
         public_time_budget: bool = False,
         arm_names: tuple[str, ...] = (),
         locate_policy: LocatePolicy | None = None,
+        prompt_layers=None,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
+        self._prompt_layers = None
+        if prompt_layers is not None:
+            from alphaapollo.domains.robotics.prompt_layers import check_skill_grant, normalize
+            from alphaapollo.domains.robotics.prompt_layers import system_prompt as layered_system
+
+            self._prompt_layers = normalize(prompt_layers)
+            check_skill_grant(self._prompt_layers, self._tool_ids)
+            system_prompt = layered_system(system_prompt, self._prompt_layers, self._tool_ids)
+        elif "read_robotics_skill" in self._tool_ids:
+            raise ValueError("read_robotics_skill requires opt-in L4")
         if type(vla_review) is not bool:
             raise TypeError("vla_review must be a boolean")
         if vla_review and set(self._tool_ids) not in (
@@ -315,6 +326,10 @@ class AgentEpisodeSession:
                 locate_spec(self._locate_policy) if spec.tool_id == "locate" else spec
                 for spec in granted
             )
+        if "read_robotics_skill" in self._tool_ids:
+            from alphaapollo.domains.robotics.prompt_layers import skill_spec
+
+            granted += (skill_spec(self._tool_ids),)
         narrowed = vla_act_spec(
             max_actions_limit=self._max_vla_actions, action_receipts=self._vla_action_receipts
         )
@@ -347,9 +362,15 @@ class AgentEpisodeSession:
                 measured_move_spec(spec) if spec.tool_id == "move_to" else spec
                 for spec in published
             )
-        return tuple(
+        published = tuple(
             perception_tool_spec(spec, self._perception_capabilities) for spec in published
         )
+        if self._prompt_layers is not None:
+            from alphaapollo.domains.robotics.prompt_layers import enabled, tool_spec
+
+            if enabled(self._prompt_layers, "L3"):
+                published = tuple(tool_spec(spec) for spec in published)
+        return published
 
     @contextmanager
     def episode(self, interaction: EpisodeInteraction) -> Iterator[AgentEpisode]:
@@ -432,10 +453,18 @@ class AgentEpisode:
         interaction = self.interaction
 
         task = interaction.task
+        instruction = task.instruction
+        if task.benchmark == "robodojo":
+            from alphaapollo.domains.robotics.robodojo_requirements import planner_instruction
+
+            instruction = planner_instruction(
+                task.backend_metadata.get("native_task"),
+                interaction.observation.backend_metadata.get("detailed_instruction"),
+            )
         metadata = dict(task.backend_metadata)
         metadata.pop("initial_state_index", None)
         payload = {
-            "instruction": task.instruction,
+            "instruction": instruction,
             "benchmark": task.benchmark,
             "environment_version": task.environment_version,
             "backend_metadata": metadata,
@@ -464,7 +493,7 @@ class AgentEpisode:
             # content and the Environment never sees it.
             recalled = self._session._memory.recall(
                 task_key=self._task_key,
-                instruction=task.instruction,
+                instruction=instruction,
                 episode_id=episode_id,
             )
             if recalled:
@@ -473,7 +502,7 @@ class AgentEpisode:
         self.task = AgentTask(
             task_id=task.task_id,
             system=self._session._system_prompt,
-            prompt=task.instruction,
+            prompt=instruction,
             tools=self._session._tool_ids,
             # Carries session_id and actor, plus recalled memory when a
             # session is configured; built before the call so the
@@ -537,6 +566,12 @@ class AgentEpisode:
             if self._session._adapter is None
             else AgenticVLAProvider(
                 adapter=self._session._adapter,
+                fixed_native_instruction=(
+                    interaction.task.instruction
+                    if interaction.task.benchmark == "robodojo"
+                    and self._session._require_original_vla_instruction
+                    else None
+                ),
                 prediction_horizon=self._session._prediction_horizon,
                 replan_steps=(
                     self._session._prediction_horizon
@@ -574,7 +609,7 @@ class AgentEpisode:
                 overrides["control_body"] = reviewed
         executors = build_robotics_tool_executors(
             episode=episode,
-            tool_ids=self._session._tool_ids,
+            tool_ids=tuple(t for t in self._session._tool_ids if t != "read_robotics_skill"),
             vla_provider=provider,
             perception_provider=(
                 None
@@ -621,12 +656,12 @@ class AgentEpisode:
             )
             if self._session._require_original_vla_instruction:
                 parameters = thaw_json(narrowed.parameters)
-                parameters["properties"]["instruction"]["enum"] = [interaction.task.instruction]
+                parameters["properties"]["instruction"]["enum"] = [self.task.prompt]
                 narrowed = replace(narrowed, parameters=parameters)
             tool_specs = [narrowed if spec.tool_id == "vla_act" else spec for spec in tool_specs]
         environment = RobotEnvironment(
             episode=episode,
-            instruction=interaction.task.instruction,
+            instruction=self.task.prompt,
             task_id=interaction.task.task_id,
             benchmark=interaction.task.benchmark,
             tool_bridge=bridge,
@@ -643,6 +678,22 @@ class AgentEpisode:
             action_feedback=self._session._action_feedback,
             episode_execution_id=interaction.episode_execution_id,
             act_motion_policies=self._session._act_motion_policies,
+            **(
+                {
+                    "prompt_layers": self._session._prompt_layers,
+                    "original_time_budget_s": interaction.public_time_budget_s,
+                    "vla_public_facts": {
+                        "prediction_horizon": self._session._prediction_horizon,
+                        "replan_steps": self._session._prediction_horizon
+                        if self._session._vla_review
+                        else self._session._replan_steps,
+                    }
+                    if "vla_act" in self._session._tool_ids
+                    else None,
+                }
+                if self._session._prompt_layers is not None
+                else {}
+            ),
         )
         self._evidence_environment = environment
         return environment
@@ -702,7 +753,7 @@ class AgentEpisode:
         if self._session._memory is not None:
             self._session._memory.stage(
                 task_key=self._task_key,
-                instruction=interaction.task.instruction,
+                instruction=self.task.prompt,
                 episode_id=interaction.reset_context.episode_id,
                 result=result,
             )

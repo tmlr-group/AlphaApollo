@@ -91,6 +91,11 @@ class Observation:
             artifact_refs=tuple(refs),
             timestamp=datetime.now(timezone.utc).isoformat(),
             backend_metadata={
+                **(
+                    {"detailed_instruction": raw["detailed_instruction"]}
+                    if "detailed_instruction" in raw
+                    else {}
+                ),
                 "artifact_roles": roles,
                 "jaw_openings_m": jaw_openings,
                 "metric_depth_cameras": [

@@ -149,6 +149,27 @@ def test_reset_delegates_skip_reward_registration_and_observation(worker, monkey
     assert len(worker.test_events) == 5  # fetching cached evidence does not step or render
 
 
+def test_teacher_observation_projects_only_current_detail_instruction(worker, monkeypatch):
+    get_obs = worker.test_env.get_obs
+    monkeypatch.setattr(
+        worker.test_env,
+        "get_obs",
+        lambda: {
+            **get_obs(),
+            "extra_info": {
+                "detailed_instruction": "Current official variant.",
+                "private_score": 42,
+            },
+        },
+    )
+    worker.dispatch("reset", {"seed": 0})
+    snapshot = active(worker, "teacher_observation")
+    assert snapshot["instruction"] == "build the tower"
+    assert snapshot["detailed_instruction"] == "Current official variant."
+    assert "extra_info" not in snapshot
+    assert "private_score" not in snapshot
+
+
 @pytest.mark.parametrize("metric_depth", [False, True])
 def test_worker_exposes_physical_fingers_only_with_diagnostic_depth(
     worker, monkeypatch, metric_depth

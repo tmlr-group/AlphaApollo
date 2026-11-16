@@ -89,6 +89,7 @@ class _AgentMethodSpec:
     image_frame: str | None
     action_feedback: bool = False
     act_motion_policies: bool = False
+    prompt_layers: Mapping[str, Any] | None = None
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -109,6 +110,7 @@ class _WorkflowMethodSpec:
     tool_timeout_s: int | float | None
     capabilities: _AgentCapabilities
     single_agent: _AgentMethodSpec | None = None
+    prompt_layers: Mapping[str, Any] | None = None
 
 
 def _single_agent_workflow(
@@ -144,6 +146,7 @@ def _single_agent_workflow(
         tool_timeout_s=spec.tool_timeout_s,
         capabilities=spec.capabilities,
         single_agent=spec,
+        prompt_layers=spec.prompt_layers,
     )
 
 
@@ -301,6 +304,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "act_motion_policies",
             "vla_action_receipts",
             "public_time_budget",
+            "prompt_layers",
         },
         required={"runtime", "system_prompt"},
         where="driver.options",
@@ -361,6 +365,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         "control_arm",
         "vla_act",
         "view_env_state",
+        "read_robotics_skill",
         "finish",
     }:
         raise ConfigError("pixel-based tools require image_frame='upright'")
@@ -371,9 +376,27 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
     runtime_spec = runtime_resources._bind_runtime_tools(
         runtime_name, runtime_spec, granted, environment_backed=True
     )
+    prompt_layers = None
+    effective_system_prompt = driver_options["system_prompt"]
+    if "prompt_layers" in driver_options:
+        from alphaapollo.domains.robotics.prompt_layers import (
+            check_skill_grant,
+            normalize,
+            system_prompt,
+        )
+
+        try:
+            prompt_layers = normalize(driver_options["prompt_layers"])
+            check_skill_grant(prompt_layers, granted)
+        except (ValueError, TypeError) as exc:
+            raise ConfigError(str(exc)) from exc
+        effective_system_prompt = system_prompt(effective_system_prompt, prompt_layers, granted)
+    elif "read_robotics_skill" in granted:
+        raise ConfigError("read_robotics_skill requires opt-in L4")
     spec = _AgentMethodSpec(
         runtime_spec=runtime_spec,
-        system_prompt=driver_options["system_prompt"],
+        system_prompt=effective_system_prompt,
+        prompt_layers=prompt_layers,
         max_vla_actions=max_vla_actions,
         tool_timeout_s=tool_timeout,
         capabilities=capabilities,
@@ -510,7 +533,14 @@ def _validate_robotics_workflow_options(
     assert config.workflow is not None and config.driver is not None
     options = _closed_options(
         config.driver.options,
-        allowed={"max_turns", "max_vla_actions", "tool_timeout_s", "perception", "locate_policy"},
+        allowed={
+            "max_turns",
+            "max_vla_actions",
+            "tool_timeout_s",
+            "perception",
+            "locate_policy",
+            "prompt_layers",
+        },
         required={"max_turns"},
         where="driver.options",
     )
@@ -541,7 +571,39 @@ def _validate_robotics_workflow_options(
     capabilities = _resolve_agent_capabilities(
         config, sorted(tools), where="Robotics Workflow tool grants"
     )
+    prompt_layers = None
+    if "prompt_layers" in options:
+        from alphaapollo.domains.robotics.prompt_layers import (
+            check_skill_grant,
+            enabled,
+            normalize,
+            system_prompt,
+        )
+
+        try:
+            prompt_layers = normalize(options["prompt_layers"])
+            check_skill_grant(prompt_layers, capabilities.tool_ids)
+        except (ValueError, TypeError) as exc:
+            raise ConfigError(str(exc)) from exc
+        if enabled(prompt_layers, "L0"):
+            effective = Workflow.from_config(
+                replace(
+                    effective.config,
+                    roles=tuple(
+                        replace(
+                            role,
+                            system_prompt=system_prompt("", prompt_layers, role.tools)
+                            + "\nWorkflow role instructions:\n"
+                            + role.system_prompt,
+                        )
+                        for role in effective.config.roles
+                    ),
+                )
+            )
+    elif "read_robotics_skill" in capabilities.tool_ids:
+        raise ConfigError("read_robotics_skill requires opt-in L4")
     return _WorkflowMethodSpec(
+        prompt_layers=prompt_layers,
         workflow=effective,
         runtimes=runtime_specs,
         runtime_tools={
@@ -866,10 +928,23 @@ def _agent_method_identity(
         "sampling": sampling_identity,
         "generation_backend": generation_identity,
     }
+    if config.evaluation_profile.benchmark == "robodojo":
+        from alphaapollo.domains.robotics.robodojo_requirements import RETRIEVED
+
+        method_identity["planner_task_text"] = {
+            "source": "official_detailed_instruction",
+            "fallback_snapshot": RETRIEVED,
+        }
     if spec.action_feedback:
         method_identity["action_feedback"] = {"protocol": "public_action_feedback.v1"}
+    if spec.prompt_layers is not None:
+        from alphaapollo.domains.robotics.prompt_layers import identity
+
+        method_identity["prompt_layers"] = identity(spec.prompt_layers)
     if spec.require_original_vla_instruction:
         method_identity["require_original_vla_instruction"] = True
+        if config.evaluation_profile.benchmark == "robodojo":
+            method_identity["vla_task_text"] = "native_short_instruction_diagnostic"
     if spec.act_motion_policies:
         method_identity["act_motion_policies"] = True
     if spec.vla_action_receipts:
@@ -992,6 +1067,7 @@ def _build_robotics_workflow_method(
         perception_provider_identity=(None if perception is None else perception.identity()),
         arm_names=capabilities.arm_names,
         locate_policy=capabilities.locate_policy,
+        **({"prompt_layers": spec.prompt_layers} if spec.prompt_layers is not None else {}),
     )
     specs = {spec.tool_id: spec for spec in session.tool_specs()}
     runtimes: dict[str, Any] = {}
@@ -1096,6 +1172,10 @@ def _build_robotics_workflow_method(
     }
     if capabilities.locate_policy is not None:
         method_identity["locate_policy"] = asdict(capabilities.locate_policy)
+    if spec.prompt_layers is not None:
+        from alphaapollo.domains.robotics.prompt_layers import identity
+
+        method_identity["prompt_layers"] = identity(spec.prompt_layers)
     perception_identity = perception.identity() if perception is not None else None
     if perception_identity is not None:
         method_identity["perception"] = perception_identity

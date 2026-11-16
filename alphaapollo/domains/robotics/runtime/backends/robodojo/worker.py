@@ -118,6 +118,12 @@ class NativeWorker:
             eef_positions=poses[:, :3],
             eef_quaternions_wxyz=poses[:, 3:],
         )
+        # Only this official text field crosses the boundary from extra_info.
+        for source in (native, raw):
+            extra = source.get("extra_info")
+            if isinstance(extra, dict) and "detailed_instruction" in extra:
+                observation["detailed_instruction"] = extra["detailed_instruction"]
+                break
         if any(observation[name] is None for name in ("cam_high", "states")):
             raise ValueError("Native harness omitted required camera/state")
         capture = getattr(self.benchmark._env, "capture_manager", None)
