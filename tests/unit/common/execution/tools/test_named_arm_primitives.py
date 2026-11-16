@@ -422,6 +422,36 @@ def test_grasp_deadline_reaches_native_dispatch(depth_grasp, monkeypatch, delay_
         assert response.exit_code == 0 and rpc.tick == retried["simulator_steps_executed"] > 0
 
 
+def assert_controller_accounting(interaction, journal, expected_steps):
+    from alphaapollo.domains.robotics.planning.accounting import project_robotics_accounting
+
+    result = project_robotics_accounting(
+        {
+            "driver_attempts": [],
+            "action_attempts": [
+                {
+                    "phase": "policy",
+                    "phase_index": attempt.policy_index,
+                    "steps_before": attempt.raw_steps_before,
+                    "steps_after": attempt.raw_steps_after,
+                    "backend_entered": attempt.backend_entered,
+                    "consumed": attempt.consumed,
+                }
+                for attempt in interaction.action_attempts
+            ],
+            "execution": {
+                "schema_version": 2,
+                "episode_execution_id": journal.execution_id,
+                "retry_ordinal": 0,
+                "boundaries": journal.snapshot(),
+            },
+        }
+    )
+    assert result["status"] == "available", result["rejection"]
+    for metric in ("native_action_attempts", "confirmed_policy_steps"):
+        assert result["metrics"][metric]["value"] == expected_steps
+
+
 @pytest.mark.parametrize(
     "depth_grasp,managed",
     [("direct", False), ("direct", True), ("controller", False)],
@@ -447,6 +477,13 @@ def test_grasp_deadline_at_chunk_send(
     from alphaapollo.domains.robotics.tools import grasp, primitives
 
     rpc, episode, tools, _ = depth_grasp
+    interaction = getattr(episode._backend, "_interaction", None)
+    if interaction is not None:
+        from alphaapollo.domains.robotics.runtime.evidence import ExecutionJournal
+
+        journal = ExecutionJournal("deadline", metadata={"driver_mode": "interactive"})
+        monkeypatch.setattr(interaction, "_episode_execution_id", journal.execution_id)
+        monkeypatch.setattr(interaction, "_execution_journal", journal)
     if managed:
         # Exercise the production forwarding path using the already-reset RPC peer.
         wrapper = object.__new__(ManagedRoboDojoBackend)
@@ -495,8 +532,8 @@ def test_grasp_deadline_at_chunk_send(
     assert [stage["simulator_steps_executed"] for stage in receipt["stages"]] == stage_steps
     if managed:
         assert not wrapper._broken and wrapper.fatal_error is None
-    interaction = getattr(episode._backend, "_interaction", None)
     if interaction is not None:
+        assert_controller_accounting(interaction, journal, rpc.tick)
         assert interaction.fatal_error is None
         assert (
             interaction.policy_steps
@@ -510,6 +547,8 @@ def test_grasp_deadline_at_chunk_send(
         assert rpc.tick == sum(stage_steps)
     else:
         assert response.exit_code == 0 and rpc.tick == retried["simulator_steps_executed"] > 0
+        if interaction is not None:
+            assert_controller_accounting(interaction, journal, rpc.tick)
 
 
 @pytest.mark.parametrize("depth_grasp", ["direct", "controller"], indirect=True)
