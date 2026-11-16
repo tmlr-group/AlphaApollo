@@ -44,6 +44,12 @@ model feedback does not alter native success criteria, step accounting, or
 success-rate grading. Agent workspaces and memory inputs must use the public
 projection, not private transition/record payloads.
 
+The external tool socket also applies `project_termination_reason` to errors for
+calls made after termination. Robotics and its evaluation adapter always return
+`environment_terminated` there, so a rejected observation query cannot reveal
+a native success/failure label. The original reason remains in operator records
+and terminal callbacks; there is no public switch that disables this projection.
+
 Raw tool errors, exception text, tracebacks and state-capture errors also stay
 private. Model feedback retains fixed failure/rejection messages, validated
 execution counters and `progress_uncertain`. Schema rejections echo only the
