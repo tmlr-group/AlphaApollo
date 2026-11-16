@@ -137,7 +137,7 @@ SET_GRIPPER_SPEC = ToolSpec(
     description=(
         "Open or close the gripper in place by holding the command for a few "
         "simulator steps. Completion means the command ran, not that an object "
-        "was grasped. For a manual grasp, test-lift and inspect whether the object follows."
+        "was grasped. Inspect the result before lifting."
     ),
     parameters=object_schema(
         {
@@ -179,6 +179,43 @@ RETREAT_SPEC = ToolSpec(
 MOVE_TO_SPEC = ToolSpec(
     tool_id="move_to",
     description=(
+        "Servo the end effector to a world-frame position in meters, closing "
+        "on proprioceptive feedback. Corrects orientation drift and preserves "
+        "the last known gripper command unless hold_gripper_closed is supplied. "
+        "This is bounded servo control, not collision-free path planning. "
+        "Prefer several short moves of a few "
+        "centimeters over one long traversal, and approach targets from "
+        "above: move at carry height first, then descend vertically. Use "
+        "view_env_state for the current position."
+    ),
+    parameters=object_schema(
+        {
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+            "z": {"type": "number"},
+            "max_steps": {"type": "integer", "minimum": 1, "maximum": 200},
+            "tolerance_m": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.1},
+            **_HOLD_GRIPPER,
+        },
+        required=("x", "y", "z"),
+    ),
+    source=PRIMITIVE_TOOL_SOURCE,
+)
+
+# Grounded-action variants are published only with the grounded grasp ablation
+# (back_project, grasp_plan or execute_grasp). Default grants keep the specs above.
+_GROUNDED_SET_GRIPPER_SPEC = replace(
+    SET_GRIPPER_SPEC,
+    description=(
+        "Open or close the gripper in place by holding the command for a few "
+        "simulator steps. Completion means the command ran, not that an object "
+        "was grasped. For a manual grasp, test-lift and inspect whether the object follows."
+    ),
+)
+
+_GROUNDED_MOVE_TO_SPEC = ToolSpec(
+    tool_id="move_to",
+    description=(
         "Move one end effector to XYZ in metres, preserving orientation by default and the last "
         "validated grip unless explicitly overridden. Choose absolute, relative to the "
         "starting pose in the world-frame axes, or relative in the starting gripper axes. "
@@ -215,17 +252,20 @@ MOVE_TO_SPEC = ToolSpec(
                     "selected axes."
                 ),
             },
-            "x": {"type": "number"},
-            "y": {"type": "number"},
-            "z": {"type": "number"},
-            "max_steps": {"type": "integer", "minimum": 1, "maximum": 200},
-            "tolerance_m": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.1},
-            **_HOLD_GRIPPER,
+            **MOVE_TO_SPEC.parameters["properties"],
         },
         required=("x", "y", "z"),
     ),
     source=PRIMITIVE_TOOL_SOURCE,
 )
+
+
+def grounded_primitive_spec(spec: ToolSpec) -> ToolSpec:
+    """Return the grounded-ablation contract for set_gripper and move_to."""
+    return {
+        "set_gripper": _GROUNDED_SET_GRIPPER_SPEC,
+        "move_to": _GROUNDED_MOVE_TO_SPEC,
+    }.get(spec.tool_id, spec)
 
 
 def measured_move_spec(spec: ToolSpec) -> ToolSpec:
@@ -291,14 +331,20 @@ NAMED_ARM_REQUIREMENTS = RobotActionRequirements(
 )
 
 
-def primitive_spec(spec: ToolSpec, arm_names: tuple[str, ...]) -> ToolSpec:
-    """Specialize the four primitives for measured environment-origin arm poses."""
+def primitive_spec(
+    spec: ToolSpec, arm_names: tuple[str, ...], *, grounded: bool = False
+) -> ToolSpec:
+    """Specialize the four primitives for measured environment-origin arm poses.
+
+    ``grounded`` adds the grounded-grasp ablation's motion profile, grasp axes and
+    single opposite-gripper override; default grants keep the original schema.
+    """
     if not arm_names or len(set(arm_names)) != len(arm_names):
         raise ValueError("arm_names must be nonempty and unique")
     if spec.tool_id not in {item.tool_id for item in _PRIMITIVE_CATALOG.list_specs()}:
         raise ValueError(f"not a manipulation primitive: {spec.tool_id}")
     axes = {}
-    if spec.tool_id == "move_to":
+    if grounded and spec.tool_id == "move_to":
         direction = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
         axes["profile"] = {
             "type": "string",
@@ -317,7 +363,7 @@ def primitive_spec(spec: ToolSpec, arm_names: tuple[str, ...]) -> ToolSpec:
             "Use perpendicular vectors instead of quaternion_xyzw."
         }
     other_grip = {}
-    if len(arm_names) == 2:
+    if grounded and len(arm_names) == 2:
         other_grip["other_gripper_closed"] = {
             "type": "boolean",
             "description": "Command the opposite gripper as in execute_grasp. True closes, "
@@ -384,6 +430,9 @@ def _expired(deadline: float | None) -> bool:
 class PrimitiveTools:
     episode: RobotEpisode
     allow_target_ref: bool = False
+    # Grounded-grasp ablation contract: extended move_to/set_gripper schemas and
+    # measured arm, aperture and displacement fields in primitive results.
+    grounded: bool = False
     _episode_steps_before: int | None = field(default=None, init=False, repr=False)
     _action_in_flight: bool = field(default=False, init=False, repr=False)
     _semantic_pose: bool = field(default=False, init=False, repr=False)
@@ -450,7 +499,11 @@ class PrimitiveTools:
             if type(grip) is not bool:
                 raise ToolArgumentError(
                     f"gripper command for {name!r} is unknown; specify "
-                    + ("other_gripper_closed" if len(other_names) == 1 else "other_grippers_closed")
+                    + (
+                        "other_gripper_closed"
+                        if self.grounded and len(other_names) == 1
+                        else "other_grippers_closed"
+                    )
                 )
             self._other_targets[name] = {
                 "position": list(state.end_effector_position_m),
@@ -615,7 +668,7 @@ class PrimitiveTools:
             "episode_steps_used": self.episode.status().episode_steps_used,
             "stop_reason": stop_reason,
         }
-        if self._named_arm is not None:
+        if self.grounded and self._named_arm is not None:
             arm = self.episode.observe().arms[self._named_arm]
             payload.update(arm=self._named_arm, gripper_opening_normalized=arm.gripper_opening)
             gap = jaw_openings_m(self.episode).get(self._named_arm)
@@ -758,8 +811,14 @@ class PrimitiveTools:
             extra={
                 **({"profile": profile} if "profile" in request.arguments else {}),
                 "target": list(target),
-                "initial_eef_pos": list(initial_position),
-                "eef_delta_m": (np.asarray(self._eef_pos()) - initial_position).tolist(),
+                **(
+                    {
+                        "initial_eef_pos": list(initial_position),
+                        "eef_delta_m": (np.asarray(self._eef_pos()) - initial_position).tolist(),
+                    }
+                    if self.grounded
+                    else {}
+                ),
                 "final_eef_pos": list(self._eef_pos()),
                 "error_unit": "rad" if rotating else "m",
                 "position_error_m": position_error,
@@ -822,10 +881,14 @@ class PrimitiveTools:
             )
             observation = self.episode.observe() if named_capable else None
             catalog = _PRIMITIVE_CATALOG
+            if self.grounded:
+                catalog = ToolCatalog(
+                    grounded_primitive_spec(spec) for spec in _PRIMITIVE_CATALOG.list_specs()
+                )
             if observation is not None and observation.arms:
                 catalog = ToolCatalog(
-                    primitive_spec(spec, tuple(observation.arms))
-                    for spec in _PRIMITIVE_CATALOG.list_specs()
+                    primitive_spec(spec, tuple(observation.arms), grounded=self.grounded)
+                    for spec in catalog.list_specs()
                 )
             if request.tool_id == "move_to" and self.allow_target_ref:
                 catalog = ToolCatalog(
@@ -959,5 +1022,6 @@ __all__ = [
     "RETREAT_SPEC",
     "ROTATE_WRIST_SPEC",
     "SET_GRIPPER_SPEC",
+    "grounded_primitive_spec",
     "primitive_spec",
 ]

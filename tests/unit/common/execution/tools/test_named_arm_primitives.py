@@ -52,7 +52,9 @@ class ServoRPC(NativeRPC):
 
 
 @pytest.fixture
-def dual(tmp_path):
+def dual(request, tmp_path):
+    # A back_project grant selects the grounded-grasp ablation primitive contract.
+    grounded = getattr(request, "param", False)
     rpc = ServoRPC()
     backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "artifacts"))
     episode = BackendRobotEpisode(
@@ -61,7 +63,14 @@ def dual(tmp_path):
     episode.reset()
     tools = RoboticsToolExecutor(
         build_robotics_tool_executors(
-            episode=episode, tool_ids=("set_gripper", "move_to", "retreat", "rotate_wrist")
+            episode=episode,
+            tool_ids=(
+                "set_gripper",
+                "move_to",
+                "retreat",
+                "rotate_wrist",
+                *(("back_project",) if grounded else ()),
+            ),
         ),
         enforce_action_capabilities=True,
     )
@@ -99,7 +108,10 @@ def prime(tools):
     ],
 )
 @pytest.mark.parametrize("arm", ["left", "right"])
-def test_named_primitive_closes_on_selected_pose_and_holds_other_arm(dual, tool_id, arguments, arm):
+@pytest.mark.parametrize("dual", [False, True], indirect=True, ids=["default", "grounded"])
+def test_named_primitive_closes_on_selected_pose_and_holds_other_arm(
+    request, dual, tool_id, arguments, arm
+):
     rpc, episode, tools = dual
     prime(tools)
     other = "right" if arm == "left" else "left"
@@ -107,9 +119,19 @@ def test_named_primitive_closes_on_selected_pose_and_holds_other_arm(dual, tool_
     before = episode.status().episode_steps_used
     response, result = invoke(tools, tool_id, arm=arm, **arguments)
     assert response.exit_code == 0 and result["reached"]
-    assert result["arm"] == arm
-    assert result["gripper_opening_normalized"] == episode.observe().arms[arm].gripper_opening
-    assert result["jaw_opening_m"] == pytest.approx(0.021807 if arm == "left" else 0.049807)
+    grounded_fields = {
+        "arm",
+        "gripper_opening_normalized",
+        "jaw_opening_m",
+        "initial_eef_pos",
+        "eef_delta_m",
+    }
+    if not request.node.callspec.params["dual"]:
+        assert not grounded_fields & set(result)
+    else:
+        assert result["arm"] == arm
+        assert result["gripper_opening_normalized"] == episode.observe().arms[arm].gripper_opening
+        assert result["jaw_opening_m"] == pytest.approx(0.021807 if arm == "left" else 0.049807)
     assert result["simulator_steps_executed"] == episode.status().episode_steps_used - before
     assert episode.gripper_commands() == {"left": True, "right": False}
     for op, params in rpc.calls:
@@ -170,6 +192,7 @@ def test_policy_fraction_invalidates_all_boolean_intent_without_guessing(dual):
 
 
 @pytest.mark.parametrize("selected,opposite", [("left", "right"), ("right", "left")])
+@pytest.mark.parametrize("dual", [True], indirect=True)
 def test_two_arm_gripper_argument_shared_with_grasp(dual, selected, opposite):
     _, episode, tools = dual
     response, _ = invoke(
@@ -180,8 +203,17 @@ def test_two_arm_gripper_argument_shared_with_grasp(dual, selected, opposite):
     for names in ((selected,), (selected, opposite, "third")):
         assert (
             "other_gripper_closed"
-            not in primitive_spec(MOVE_TO_SPEC, names).parameters["properties"]
+            not in primitive_spec(MOVE_TO_SPEC, names, grounded=True).parameters["properties"]
         )
+    two_arms = (selected, opposite)
+    assert (
+        "other_gripper_closed"
+        in (primitive_spec(MOVE_TO_SPEC, two_arms, grounded=True).parameters["properties"])
+    )
+    assert (
+        "other_gripper_closed"
+        not in (primitive_spec(MOVE_TO_SPEC, two_arms).parameters["properties"])
+    )
 
 
 def test_noop_pose_still_sends_changed_other_gripper_and_does_not_replay(dual):
@@ -299,6 +331,7 @@ def test_depth_grasp_uses_public_episode_timestamp_and_calibrated_view(tmp_path)
 
 
 @pytest.mark.parametrize("profile,limit", [("standard", 0.03), ("precision", 0.01)])
+@pytest.mark.parametrize("dual", [True], indirect=True)
 def test_move_profile_bounds_native_command_and_holds_other_arm(dual, profile, limit):
     rpc, _, tools = dual
     prime(tools)
@@ -320,6 +353,7 @@ def test_move_profile_bounds_native_command_and_holds_other_arm(dual, profile, l
     assert rpc.positions[1] == other
 
 
+@pytest.mark.parametrize("dual", [True], indirect=True)
 def test_precision_uses_five_mm_default_and_rejects_contact_profile(dual):
     rpc, episode, tools = dual
     prime(tools)
@@ -331,3 +365,39 @@ def test_precision_uses_five_mm_default_and_rejects_contact_profile(dual):
     assert standard["reached"] and standard["simulator_steps_executed"] == 0
     _, precise = invoke(tools, "move_to", profile="precision", **args)
     assert precise["reached"] and precise["simulator_steps_executed"] == 1
+
+
+def test_default_grants_keep_pre_grounded_tool_schemas():
+    """Default-off grounded actions publish the exact schemas of the #697 base.
+
+    The digest covers every non-grounded catalog spec, named-arm primitive
+    specializations and narrowed vla_act specs; it was computed on a4a1c8ac.
+    """
+    import hashlib
+
+    from alphaapollo.domains.robotics.tools import ROBOTICS_TOOL_SPECS, vla_act_spec
+    from alphaapollo.domains.robotics.tools._shared import thaw_json
+    from alphaapollo.domains.robotics.tools.grasp import GROUNDED_TOOL_IDS
+
+    def public(spec):
+        return {
+            "tool_id": spec.tool_id,
+            "description": spec.description,
+            "parameters": thaw_json(spec.parameters),
+        }
+
+    primitives = {"set_gripper", "retreat", "move_to", "rotate_wrist"}
+    specs = [public(spec) for spec in ROBOTICS_TOOL_SPECS if spec.tool_id not in GROUNDED_TOOL_IDS]
+    specs += [
+        public(primitive_spec(spec, arms))
+        for spec in ROBOTICS_TOOL_SPECS
+        if spec.tool_id in primitives
+        for arms in (("left", "right"), ("a", "b", "c"))
+    ]
+    specs += [
+        public(vla_act_spec(max_actions_limit=limit, supports_gripper_handoff=handoff))
+        for limit in (15, 25, 200)
+        for handoff in (True, False)
+    ]
+    digest = hashlib.sha256(json.dumps(specs, sort_keys=True).encode()).hexdigest()
+    assert digest == "fd34966ce5d8bf950cf6117da9ef02ef76a13905df014f6ee7263c4ce9acc9ef"
