@@ -41,6 +41,10 @@ permits long planner reasoning without starting a new clock. A live backend must
 declare a positive `max_age_s`. An optional age cap always shortens lifetime.
 The foundation library's standalone default remains five seconds.
 
+The episode registry retains the absolute expiry internally. Planner-facing
+measurements expose the reference ID and geometry. The existing
+`public_time_budget` option controls public remaining-time feedback.
+
 Every consumer checks episode ownership, current public-observation digest,
 current native step, expiry, cancellation and the operator uncertainty allowance.
 Even a byte-identical public DTO with an advanced native step is stale. Closing

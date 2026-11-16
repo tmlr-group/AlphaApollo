@@ -54,7 +54,8 @@ def test_real_geometry_tool_receipt_and_500s_paused_model_wait():
     assert response.exit_code == 0 and out["status"] == "measured"
     assert out["simulator_steps_executed"] == 0
     ref = out["reference"]
-    assert ref["expires_at_monotonic"] == 1010
+    assert "expires_at_monotonic" not in ref
+    assert t.resolve(ref["ref_id"], e.observe())["expires_at_monotonic"] == 1010
     now[0] += 500
     assert t.resolve(ref["ref_id"], e.observe())["point_m"] == (-0.1, 0.0, 2.0)
     assert json.loads(json.dumps(agent_tool_response_payload(response)["result"])) == out
@@ -68,7 +69,8 @@ def test_live_operator_age_and_original_deadline_remain_hard():
         t.resolve(out["reference"]["ref_id"], e.observe())
     now[0] = 1009
     _, out = call(t)
-    assert out["reference"]["expires_at_monotonic"] == 1010
+    assert "expires_at_monotonic" not in out["reference"]
+    assert t.resolve(out["reference"]["ref_id"], e.observe())["expires_at_monotonic"] == 1010
     now[0] = 1010
     with pytest.raises(ValueError):
         t.resolve(out["reference"]["ref_id"], e.observe())

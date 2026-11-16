@@ -393,6 +393,8 @@ class LocateTools:
             self._guard()
             if observation_digest(self.episode.observe()) != before_digest:
                 raise ValueError("observation_changed")
+            # The registry enforces expiry. Its absolute clock can reveal the episode deadline.
+            result["reference"].pop("expires_at_monotonic")
             return self._reply(request, {"status": "measured", **result})
         except Exception as exc:
             # No raw worker/provider exception strings enter planner feedback.

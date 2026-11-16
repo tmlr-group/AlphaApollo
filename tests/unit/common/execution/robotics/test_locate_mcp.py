@@ -231,6 +231,7 @@ def test_actual_stdio_mcp_locate_reference_act_and_stale_refusal(tmp_path):
         matches = [d for d in nested(result, "reference") if d.get("status") == "measured"]
         assert matches, result
         measured = matches[0]
+        assert "expires_at_monotonic" not in measured["reference"]
         ref = measured["reference"]["ref_id"]
         consumed = call(4, "act", act_args(ref))
         assert any(
