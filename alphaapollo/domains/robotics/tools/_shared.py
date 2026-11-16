@@ -24,6 +24,8 @@ from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
     PublicRobotProprioception,
     RobotEpisode,
+    RobotGroundedPoint,
+    RobotInspectionEpisode,
 )
 from alphaapollo.tool_execution.tools.base import ToolRequest, ToolResponse
 
@@ -35,6 +37,7 @@ _EXECUTION_COUNTER_KEYS = (
 
 __all__ = [
     "ToolArgumentError",
+    "back_project_pixel",
     "json_mapping",
     "last_gripper_command",
     "object_schema",
@@ -80,6 +83,13 @@ class GripperCommandPreconditionResponse(ToolResponse):
             **{field.name: getattr(response, field.name) for field in fields(ToolResponse)}
         )
         object.__setattr__(self, "required_parameters", required_parameters)
+
+
+def back_project_pixel(
+    episode: RobotInspectionEpisode, camera: str, pixel: Mapping[str, int | float]
+) -> RobotGroundedPoint:
+    """Pass schema-validated JSON pixel coordinates to the episode as integer indices."""
+    return episode.back_project(camera=camera, pixel_x=int(pixel["x"]), pixel_y=int(pixel["y"]))
 
 
 def last_gripper_command(episode: RobotEpisode) -> bool | None:
@@ -253,4 +263,9 @@ def thaw_json(value: Any) -> Any:
 def jaw_openings_m(episode) -> dict[str, float]:
     """Read optional measured apertures without requiring a new Episode protocol."""
     read = getattr(episode, "jaw_openings_m", None)
-    return read() if callable(read) else {}
+    if not callable(read):
+        return {}
+    try:
+        return read()
+    except Exception:  # noqa: BLE001 - optional telemetry must not invalidate confirmed actions
+        return {}

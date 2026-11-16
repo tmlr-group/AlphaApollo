@@ -390,7 +390,7 @@ class MotionPolicyActTools(MotionIntentActTools):
                 position_tolerance_m=args["tolerance_m"],
                 orientation_tolerance_rad=args["tolerance_rad"],
             )
-        maximum = context.effective_max_steps(args["max_steps"])
+        maximum = context.effective_max_steps(int(args["max_steps"]))
         if maximum is None or maximum <= 0:
             raise ActRefusal("step_limit")
         self._budget = MotionBudget(maximum, self._policy_deadline)

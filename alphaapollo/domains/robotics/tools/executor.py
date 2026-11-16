@@ -22,6 +22,7 @@ from alphaapollo.domains.robotics.runtime import (
 from alphaapollo.domains.robotics.tools._shared import runtime_failure
 from alphaapollo.domains.robotics.tools.act import ActTools
 from alphaapollo.domains.robotics.tools.catalog import (
+    DEFAULT_ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_EXPERIMENTAL_SPECS,
     ROBOTICS_TOOL_SPECS,
@@ -274,7 +275,7 @@ def build_robotics_tool_executors(
         spec.tool_id for spec in (*ROBOTICS_EXECUTABLE_SPECS, *ROBOTICS_EXPERIMENTAL_SPECS)
     }
     if tool_ids is None:
-        granted = tuple(spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS)
+        granted = tuple(spec.tool_id for spec in DEFAULT_ROBOTICS_EXECUTABLE_SPECS)
     else:
         if isinstance(tool_ids, (str, bytes)) or not isinstance(tool_ids, Sequence):
             raise TypeError("tool_ids must be a sequence of tool IDs")
@@ -359,7 +360,7 @@ def build_robotics_tool_executors(
 
     # back_project and the grasp tools need simulator depth; their grant selects
     # the grounded-grasp ablation contract for primitives and VLA receipts.
-    grounded = bool(GROUNDED_TOOL_IDS.intersection(granted))
+    grounded = tool_ids is not None and bool(GROUNDED_TOOL_IDS.intersection(granted))
     if "vla_act" in pending:
         supplied["vla_act"] = VLAActTool(
             provider=vla_provider,
@@ -386,7 +387,9 @@ def build_robotics_tool_executors(
         supplied.update({tool_id: inspection for tool_id in inspection_ids})
     if primitive_ids:
         primitives = PrimitiveTools(
-            episode=episode, allow_target_ref="back_project" in granted, grounded=grounded
+            episode=episode,
+            allow_target_ref=grounded and "back_project" in granted,
+            grounded=grounded,
         )
         supplied.update({tool_id: primitives for tool_id in primitive_ids})
     if "act" in pending:

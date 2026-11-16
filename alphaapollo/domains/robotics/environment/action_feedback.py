@@ -300,11 +300,16 @@ class ActionFeedbackLedger:
             known = False
             uncertain = True
             action_executed = None
+        grasp_status = (
+            result.get("execution_status") if request.tool_id == "execute_grasp" else None
+        )
         execution_state = (
             "uncertain"
             if uncertain
             else "rejected"
             if not dispatched
+            else grasp_status
+            if known and grasp_status in ("completed", "interrupted", "uncertain")
             else "checked"
             if check_only and known
             else "cancelled"

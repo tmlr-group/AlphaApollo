@@ -847,6 +847,8 @@ def _project_tool_failure(tool_id: str, output: Mapping[str, Any] | None) -> dic
             and selection in _GRASP_SELECTION_HINTS
         ):
             failure["error"] = _GRASP_SELECTION_HINTS[selection]
+        elif tool_id == "execute_grasp" and raw.get("stop_reason") == "status_read_failed":
+            failure["error"] = "Could not read episode status after the confirmed grasp stage."
         # Stdout is tool-controlled data, so only non-boolean, non-negative
         # integers may cross the projection boundary as exact counters.
         for key in _EXECUTION_COUNTER_KEYS:

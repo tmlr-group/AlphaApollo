@@ -39,9 +39,11 @@ class RoboDojoBackend(Control, Observation):
         self._gripper_command_protocol = None
         self._motion_reset_reference = None
 
-    def _request(self, op, **args):
+    def _request(self, op, *, before_dispatch=None, **args):
         if self._closed or self._poisoned:
             raise RuntimeError("RoboDojo connection closed or uncertain; motion cannot be replayed")
+        if before_dispatch is not None:
+            before_dispatch()
         try:
             return self._client.request(op, **args)
         except BaseException:

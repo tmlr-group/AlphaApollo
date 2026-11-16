@@ -196,6 +196,8 @@ class PublicFeedbackArtifacts:
             or digest not in self._published
         ):
             raise ValueError("public feedback artifact is not available in this episode")
+        if type(offset) is float and offset.is_integer():
+            offset = int(offset)
         if type(offset) is not int or offset < 0:
             raise ValueError("feedback offset must be a nonnegative integer")
         ref, characters = self._published[digest]

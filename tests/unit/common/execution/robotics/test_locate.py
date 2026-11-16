@@ -158,9 +158,13 @@ def test_ref_rejects_bad_units_numbers_camera_and_capacity():
     ]:
         with pytest.raises(ValueError):
             r.issue(**{**kw, **update})
-    r.issue(**kw)
+    first = r.issue(**kw)
     with pytest.raises(RuntimeError):
         r.issue(**kw)
+    replacement = r.issue(**{**kw, "issued_step": 1})
+    assert r.resolve(replacement.ref_id, kw["observation"])["issued_step"] == 1
+    with pytest.raises(ValueError):
+        r.resolve(first.ref_id, kw["observation"])
 
 
 class Episode:

@@ -48,7 +48,11 @@ class Observation:
         # Older workers report only the policy vector. Never synthesize physical
         # aperture from those two command channels.
         jaw_openings = {}
-        if "finger_joint_positions_m" in raw:
+        if (
+            "finger_joint_positions_m" in raw
+            and "fixed_camera" in raw.get("metric_depth_cameras", ())
+            and "fixed_camera" in raw.get("camera_calibration", {})
+        ):
             fingers = _array(raw["finger_joint_positions_m"], (2, 2), "finger joint positions")
             # At q7=q8=0 the inner X5A pad surfaces are 0.807 mm apart
             # (joint origins and collision meshes of the pinned X5A URDF).
