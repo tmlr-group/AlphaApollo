@@ -27,9 +27,13 @@ from tests.integration.workflows.test_robodojo_evaluation import prepared as pre
 from tests.unit.common.execution.tools.test_robotics_act_typed_grippers import NumericRPC
 
 
-@pytest.mark.parametrize("enabled", [None, False, True], ids=["absent", "false", "true"])
+@pytest.mark.parametrize(
+    ("enabled", "public_time_budget"),
+    [(None, False), (False, False), (True, False), (True, True)],
+    ids=["absent", "false", "true", "true-with-public-budget"],
+)
 def test_standard_dojo_cli_pi_consumes_explicit_motion_policy_mode(
-    tmp_path, monkeypatch, prepared, enabled
+    tmp_path, monkeypatch, prepared, enabled, public_time_budget
 ):
     cli = os.environ.get("ALPHAAPOLLO_TEST_PI_CLI")
     if not cli:
@@ -147,6 +151,8 @@ def test_standard_dojo_cli_pi_consumes_explicit_motion_policy_mode(
             "max_vla_actions": 1,
         },
     }
+    if public_time_budget:
+        raw["driver"]["options"]["public_time_budget"] = True
     if enabled is not None:
         raw["driver"]["options"]["act_motion_policies"] = enabled
     raw["runtimes"] = {
@@ -300,7 +306,8 @@ def test_standard_dojo_cli_pi_consumes_explicit_motion_policy_mode(
     assert ("recover" in properties) is (enabled is True)
     assert all(x["flag"] is (enabled is True) for x in factories + environments)
     assert factories[-1]["type"] == ("MotionPolicyActTools" if enabled else "ActTools")
-    assert factories[-1]["deadline"] == environments[-1]["deadline"]
+    expected_public_deadline = interactions[-1].deadline_monotonic if public_time_budget else None
+    assert environments[-1]["deadline"] == expected_public_deadline
     assert factories[-1]["deadline"] == interactions[-1].deadline_monotonic
     assert started < interactions[-1].deadline_monotonic
     assert (
