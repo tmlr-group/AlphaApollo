@@ -234,6 +234,7 @@ def build_robotics_tool_executors(
     perception_provider_identity: Mapping[str, Any] | None = None,
     vla_default_max_actions: int = 25,
     vla_max_actions_limit: int = MAX_ACTIONS_LIMIT,
+    vla_action_receipts: bool = False,
     overrides: Mapping[str, ToolExecutor] | None = None,
 ) -> Mapping[str, ToolExecutor]:
     """Build only granted executable handlers, sharing each tool family's instance.
@@ -301,6 +302,7 @@ def build_robotics_tool_executors(
             episode=episode,
             default_max_actions=vla_default_max_actions,
             max_actions_limit=vla_max_actions_limit,
+            action_receipts=vla_action_receipts,
         )
     if perception_ids:
         perception = PerceptionTools(

@@ -194,7 +194,7 @@ def _measured_motion(
             "arm": name,
             "frame": before.end_effector_frame,
             "eef_delta_m": None
-            if p0 is None or p1 is None
+            if p0 is None or p1 is None or len(p0) != len(p1)
             else [b - a for a, b in zip(p0, p1, strict=True)],
         }
         if name is None:
@@ -216,12 +216,16 @@ class VLAActTool:
     ``max_actions_limit`` is the ceiling it may never exceed.  A composition
     that narrows the ceiling should narrow the advertised schema with
     :func:`vla_act_spec` too, so the model is told the bound it is held to.
+    ``action_receipts`` opts in to the stop reason, requested/effective limits,
+    step accounting and measured endpoint motion on every confirmed segment;
+    when off, ``stop_reason`` is reported only for a gripper handoff request.
     """
 
     provider: VLAProvider
     episode: RobotEpisode
     default_max_actions: int = 25
     max_actions_limit: int = MAX_ACTIONS_LIMIT
+    action_receipts: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.provider, VLAProvider):
@@ -240,6 +244,8 @@ class VLAActTool:
         )
         if self.default_max_actions > self.max_actions_limit:
             raise ValueError("default_max_actions must be <= max_actions_limit")
+        if type(self.action_receipts) is not bool:
+            raise TypeError("action_receipts must be a boolean")
 
     @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
@@ -426,14 +432,24 @@ class VLAActTool:
                 reason = "timeout"
             else:
                 reason = "step_limit" if action_limit < max_actions else "action_limit"
-            payload.update(
-                stop_reason=reason,
-                requested_max_actions=max_actions,
-                effective_max_actions=action_limit,
-                episode_steps_before=episode_steps_before,
-                episode_steps_used=final_cumulative_steps,
-                measured_motion=_measured_motion(first_observation, transition.observation),
-            )
+            if self.action_receipts:
+                payload.update(
+                    stop_reason=reason,
+                    requested_max_actions=max_actions,
+                    effective_max_actions=action_limit,
+                    episode_steps_before=episode_steps_before,
+                    episode_steps_used=final_cumulative_steps,
+                )
+                # Motion is descriptive only: an unreadable endpoint pair must
+                # not turn an executed segment into a failed call.
+                try:
+                    payload["measured_motion"] = _measured_motion(
+                        first_observation, transition.observation
+                    )
+                except Exception:  # noqa: BLE001 - omit the optional receipt row set
+                    pass
+            elif grip_event is not None:
+                payload["stop_reason"] = reason
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
             # Provider/runtime accounting stays exact in the raw tool result.
