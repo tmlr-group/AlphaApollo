@@ -105,5 +105,20 @@ no measured gripper-completion provider. Constructed CPU single-arm OSC and name
 backend contracts demonstrate routing, counting and refusal behavior; they do
 not establish physical profile accuracy, home safety, grasp retention, benchmark
 benefit or completion of P1. General reachability, nearest-reachable, joint-margin
-and collision providers, multi-effector recovery, CLI/workflow configuration,
-and native physical policy qualification remain separate acceptance work.
+and collision providers, multi-effector recovery and native physical policy
+qualification remain separate acceptance work.
+
+## Standard evaluation CLI opt-in
+
+For an Agent recipe, set `driver.options.act_motion_policies: true` and explicitly
+include `act` in that runtime's `tools` grant. The option must be a boolean; it
+never adds a tool grant. The standard CLI carries it through the normalized
+Workflow and Episode session to both the policy executor and the Environment's
+reset-qualified catalog, using the original episode deadline.
+
+The option defaults to false. Omission and explicit false preserve the existing
+method identity and tool behavior. Enabled runs record `act_motion_policies:
+true` in the method identity. This selects the already declared profile, until
+and recovery contracts; it does not enable VLA review, prompt layers, memory or
+other experimental options. Robot-specific declarations and their physical
+qualification remain separate from this configuration entry point.

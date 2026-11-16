@@ -496,6 +496,10 @@ class ActTools:
 
     @record_handler
     def execute(self, request, context):
+        return self._execute(request, context)
+
+    def _execute(self, request, context):
+        """Shared execution body; the public handler owns one audit boundary."""
         motion = self.motion
         motion._episode_steps_before = None
         motion._action_in_flight = False

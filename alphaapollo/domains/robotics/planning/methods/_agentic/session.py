@@ -149,6 +149,7 @@ class AgentEpisodeSession:
         image_frame: str = "upright",
         vla_review: bool = False,
         require_original_vla_instruction: bool = False,
+        act_motion_policies: bool = False,
         arm_names: tuple[str, ...] = (),
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
@@ -165,6 +166,11 @@ class AgentEpisodeSession:
         if require_original_vla_instruction and "vla_act" not in self._tool_ids:
             raise ValueError("require_original_vla_instruction requires vla_act")
         self._require_original_vla_instruction = require_original_vla_instruction
+        if type(act_motion_policies) is not bool:
+            raise TypeError("act_motion_policies must be a boolean")
+        if act_motion_policies and "act" not in self._tool_ids:
+            raise ValueError("act_motion_policies requires an explicit act grant")
+        self._act_motion_policies = act_motion_policies
         self._arm_names = arm_names
         self._image_frame = image_frame
         granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
@@ -273,6 +279,10 @@ class AgentEpisodeSession:
         )
 
         granted = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in self._tool_ids)
+        if "act" in self._tool_ids:
+            from alphaapollo.domains.robotics.tools.act import ACT_SPEC
+
+            granted = (*granted, ACT_SPEC)
         narrowed = vla_act_spec(max_actions_limit=self._max_vla_actions)
         published = tuple(
             narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted
@@ -535,6 +545,8 @@ class AgentEpisode:
             vla_default_max_actions=self._session._max_vla_actions,
             vla_max_actions_limit=self._session._max_vla_actions,
             overrides=overrides,
+            act_motion_policies=self._session._act_motion_policies,
+            act_episode_deadline_monotonic=interaction.deadline_monotonic,
         )
 
         bridge = ExecutorToolBridge(
@@ -582,6 +594,7 @@ class AgentEpisode:
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,
             episode_execution_id=interaction.episode_execution_id,
+            act_motion_policies=self._session._act_motion_policies,
         )
         self._evidence_environment = environment
         return environment

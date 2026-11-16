@@ -563,7 +563,8 @@ class MotionPolicyActTools(MotionIntentActTools):
                 prepared = self._prepare(request, context)
             finally:
                 self._assert_stationary(before)
-            response = super().execute(prepared, context)
+            # The policy public entry already owns the handler audit boundary.
+            response = super()._execute(prepared, context)
             payload = deepcopy(response.public_receipt)
             uncertain = payload.get("progress_uncertain", False)
             if uncertain:

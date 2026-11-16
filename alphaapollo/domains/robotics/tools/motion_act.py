@@ -165,9 +165,9 @@ class MotionIntentActTools(ActTools):
         converted = replace(request, arguments=args)
         return super()._admit(converted, observation=observation)
 
-    def execute(self, request, context):
+    def _execute(self, request, context):
         self._semantic_requested = None
-        response = super().execute(request, context)
+        response = super()._execute(request, context)
         if self._semantic_requested is None:
             return response
         payload = deepcopy(response.public_receipt)
