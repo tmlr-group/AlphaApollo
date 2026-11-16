@@ -21,6 +21,7 @@ from alphaapollo.domains.robotics.tools.perception import (
     PerceptionCapabilities,
     perception_tool_spec,
 )
+from alphaapollo.domains.robotics.tools.vla import VLAStallPolicy
 from alphaapollo.tool_execution.environments import EnvironmentState
 
 if TYPE_CHECKING:
@@ -151,6 +152,7 @@ class AgentEpisodeSession:
         require_original_vla_instruction: bool = False,
         vla_action_receipts: bool = False,
         arm_names: tuple[str, ...] = (),
+        vla_stall_policy: VLAStallPolicy | None = None,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         if type(vla_review) is not bool:
@@ -171,6 +173,12 @@ class AgentEpisodeSession:
         if vla_action_receipts and ("vla_act" not in self._tool_ids or vla_review):
             raise ValueError("vla_action_receipts requires vla_act without VLA review")
         self._vla_action_receipts = vla_action_receipts
+        if vla_stall_policy is not None:
+            if not isinstance(vla_stall_policy, VLAStallPolicy):
+                raise TypeError("vla_stall_policy must be VLAStallPolicy")
+            if "vla_act" not in self._tool_ids or vla_review:
+                raise ValueError("vla_stall_policy requires unreviewed vla_act")
+        self._vla_stall_policy = vla_stall_policy
         self._arm_names = arm_names
         self._image_frame = image_frame
         granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
@@ -527,6 +535,7 @@ class AgentEpisode:
             vla_default_max_actions=self._session._max_vla_actions,
             vla_max_actions_limit=self._session._max_vla_actions,
             vla_action_receipts=self._session._vla_action_receipts,
+            vla_stall_policy=self._session._vla_stall_policy,
             overrides=overrides,
         )
 

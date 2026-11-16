@@ -46,6 +46,7 @@ from alphaapollo.domains.robotics.tools.vla import (
     MAX_ACTIONS_LIMIT,
     VLAActTool,
     VLAProvider,
+    VLAStallPolicy,
 )
 from alphaapollo.tool_execution.tools.base import (
     ExecutionContext,
@@ -235,6 +236,7 @@ def build_robotics_tool_executors(
     vla_default_max_actions: int = 25,
     vla_max_actions_limit: int = MAX_ACTIONS_LIMIT,
     vla_action_receipts: bool = False,
+    vla_stall_policy: VLAStallPolicy | None = None,
     overrides: Mapping[str, ToolExecutor] | None = None,
 ) -> Mapping[str, ToolExecutor]:
     """Build only granted executable handlers, sharing each tool family's instance.
@@ -303,6 +305,7 @@ def build_robotics_tool_executors(
             default_max_actions=vla_default_max_actions,
             max_actions_limit=vla_max_actions_limit,
             action_receipts=vla_action_receipts,
+            stall_policy=vla_stall_policy,
         )
     if perception_ids:
         perception = PerceptionTools(

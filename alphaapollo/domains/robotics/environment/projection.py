@@ -494,6 +494,9 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                 "episode_steps_before",
             },
         )
+        if isinstance(output.get("chunk_motion"), Mapping):
+            # Present only under the opt-in vla_stall_policy; bounded at source.
+            result["chunk_motion"] = deepcopy(dict(output["chunk_motion"]))
         if isinstance(output.get("measured_motion"), list):
             result["measured_motion"] = [
                 _copy_fields(
