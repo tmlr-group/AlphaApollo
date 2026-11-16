@@ -184,3 +184,21 @@ def test_real_concurrent_episode_workspaces_are_isolated(tmp_path):
     finally:
         first.close()
         second.close()
+
+
+def test_workspace_text_and_refusals_reach_the_model():
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+    from alphaapollo.tool_execution import ToolResponse
+
+    page = "line\n" * 1500  # An 8 KiB page survives the payload bound.
+    shown = agent_tool_response_payload(ToolResponse(call_id="c1", tool_id="read", stdout=page))
+    assert shown["result"] == {"text": page}
+    refused = agent_tool_response_payload(
+        ToolResponse(call_id="c2", tool_id="read", stderr="No such file: notes/x.md", exit_code=1)
+    )
+    assert refused["error"] == "No such file: notes/x.md" and refused["isError"] is True
+    # Robot tools keep their allowlisted JSON projection.
+    robot = agent_tool_response_payload(
+        ToolResponse(call_id="c3", tool_id="vla_act", stdout='{"secret": 1}')
+    )
+    assert "result" not in robot

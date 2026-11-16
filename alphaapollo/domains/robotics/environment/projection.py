@@ -298,6 +298,15 @@ def agent_tool_response_payload(
         for key in ("ok", "call_id", "tool_id", "status", "exit_code", "attempted")
         if key in raw
     }
+    if isinstance(result, ToolResponse) and result.tool_id in _WORKSPACE_TOOL_IDS:
+        # Workspace files are public by construction and answer in plain text,
+        # including the workspace's own fixed refusal messages.
+        if result.exit_code == 0:
+            payload["result"] = {"text": result.stdout}
+        else:
+            payload["error"] = result.stderr or "workspace operation failed"
+            payload["isError"] = True
+        return _bound_agent_payload(payload)
     if isinstance(result, ToolResponse):
         # Parse the output once. Missing structured output stays distinct from
         # an empty object: a successful perception call must not invent results.
@@ -386,6 +395,9 @@ _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 # result. Camera calibration and proposal review have separate budgets below;
 # errors and ordinary tool results retain the shared 1 KiB stream limit.
 MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
+# Episode-workspace pages are at most 8 KiB of text; JSON escaping needs headroom.
+MAX_WORKSPACE_RESULT_BYTES = 16 * 1024
+_WORKSPACE_TOOL_IDS = frozenset({"read", "ls", "grep", "find", "write"})
 # Three full-precision camera calibrations need about 2 KiB. Keep their matrices
 # structured within 8 KiB; a single back-projected point fits the shared 1 KiB.
 MAX_CAMERA_META_RESULT_BYTES = 8 * 1024
@@ -722,6 +734,12 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             and payload.get("exit_code") == 0
         ):
             limit = MAX_CAMERA_META_RESULT_BYTES
+        elif (
+            key == "result"
+            and payload.get("tool_id") in _WORKSPACE_TOOL_IDS
+            and payload.get("exit_code") == 0
+        ):
+            limit = MAX_WORKSPACE_RESULT_BYTES
         if len(text.encode("utf-8")) <= limit:
             continue
         if key in _EXECUTION_COUNTER_KEYS:
