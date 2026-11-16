@@ -149,6 +149,7 @@ class AgentEpisodeSession:
         image_frame: str = "upright",
         vla_review: bool = False,
         require_original_vla_instruction: bool = False,
+        vla_action_receipts: bool = False,
         arm_names: tuple[str, ...] = (),
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
@@ -165,6 +166,11 @@ class AgentEpisodeSession:
         if require_original_vla_instruction and "vla_act" not in self._tool_ids:
             raise ValueError("require_original_vla_instruction requires vla_act")
         self._require_original_vla_instruction = require_original_vla_instruction
+        if type(vla_action_receipts) is not bool:
+            raise TypeError("vla_action_receipts must be a boolean")
+        if vla_action_receipts and ("vla_act" not in self._tool_ids or vla_review):
+            raise ValueError("vla_action_receipts requires vla_act without VLA review")
+        self._vla_action_receipts = vla_action_receipts
         self._arm_names = arm_names
         self._image_frame = image_frame
         granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
@@ -534,6 +540,7 @@ class AgentEpisode:
             perception_provider_identity=self._session._perception_provider_identity,
             vla_default_max_actions=self._session._max_vla_actions,
             vla_max_actions_limit=self._session._max_vla_actions,
+            vla_action_receipts=self._session._vla_action_receipts,
             overrides=overrides,
         )
 
