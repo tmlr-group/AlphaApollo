@@ -59,6 +59,11 @@ inferred from a measured opening. All stages and the one optional empty-close
 retry share the original step and time budget. An uncertain motion acknowledgement
 consumes the plan and is never replayed.
 
+The receipt counts an attempt when its first motion is dispatched. A timeout
+before the first dispatch reports zero attempts. If a stage acknowledges motion
+and the next episode status read fails, execution stops with `status_read_failed`.
+The receipt retains every acknowledged stage and its step count through that point.
+
 The RoboDojo adapter owns the existing X5 pad, axes, opening and approach values.
 It advertises this capability only when the current worker reports both metric
 depth and calibration; calibration alone is insufficient. Older workers that do

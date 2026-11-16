@@ -293,7 +293,8 @@ class GraspTools:
                 stdout=json.dumps(payload),
                 exit_code=int(
                     "selection_error" in payload
-                    or payload.get("stop_reason") in {"stage_failed", "execution_uncertain"}
+                    or payload.get("stop_reason")
+                    in {"stage_failed", "execution_uncertain", "status_read_failed"}
                 ),
             )
         except Exception as exc:
@@ -341,6 +342,7 @@ class GraspTools:
         stages = []
         outcome = "retention_unverified"
         used = 0
+        attempts = 0
         for attempt, c in enumerate(alternatives, 1):
             pose = dict(
                 tool_point_local_m=list(geometry.tool_point_local_m),
@@ -379,6 +381,7 @@ class GraspTools:
                 if not stages:
                     # Dispatch can move the robot even if its acknowledgement is lost.
                     self.plan = None
+                attempts = attempt
                 response = self.motion.execute(sub, stage_context)
                 receipt = json.loads(response.stdout)
                 uncertain = bool(receipt.get("progress_uncertain"))
@@ -403,14 +406,22 @@ class GraspTools:
                 if uncertain:
                     return {
                         "stages": stages,
-                        "attempts": attempt,
+                        "attempts": attempts,
                         "arm": plan.arm,
                         "error": "motion acknowledgement lost during " + stage,
                         "progress_uncertain": True,
                         "stop_reason": "execution_uncertain",
                     }
-                if response.exit_code or self.episode.status().done or not receipt.get("reached"):
-                    outcome = "stage_failed" if response.exit_code else receipt["stop_reason"]
+                if response.exit_code:
+                    outcome = "stage_failed"
+                    break
+                try:
+                    done = self.episode.status().done
+                except Exception:  # noqa: BLE001 - this stage already acknowledged its motion
+                    outcome = "status_read_failed"
+                    break
+                if done or not receipt.get("reached"):
+                    outcome = receipt["stop_reason"]
                     break
             else:
                 outcome = self._lift_evidence(plan, stages[-1])
@@ -418,7 +429,7 @@ class GraspTools:
                 if outcome == "empty_close" and attempt == 1 and args.get("retry_empty", True):
                     continue
             break
-        payload = {"arm": plan.arm, "stages": stages, "stop_reason": outcome, "attempts": attempt}
+        payload = {"arm": plan.arm, "stages": stages, "stop_reason": outcome, "attempts": attempts}
         if outcome == "stage_failed":
             payload["error"] = str(receipt.get("error", f"{stage} failed"))
         payload.update(simulator_steps_executed=used, episode_steps_used=plan.step + used)

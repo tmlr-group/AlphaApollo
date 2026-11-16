@@ -215,10 +215,62 @@ def test_deadline_before_first_motion_preserves_candidate(rig, monkeypatch):
         clock.setattr(grasp, "time", SimpleNamespace(monotonic=iter([0.0, 2.0]).__next__))
         request = ToolRequest(call_id="timeout", tool_id="execute_grasp", arguments=args)
         response = rig.execute(request, ExecutionContext(session_id="fixture", timeout_s=1))
-    assert json.loads(response.stdout)["stop_reason"] == "timeout"
+    receipt = json.loads(response.stdout)
+    assert receipt["stop_reason"] == "timeout"
+    assert receipt["stages"] == [] and receipt["simulator_steps_executed"] == 0
+    assert receipt["attempts"] == 0
     assert not rig.motion.calls
     result = call(rig, "execute_grasp", args)
     assert result.get("simulator_steps_executed") == 15, result
+
+
+@pytest.mark.parametrize("acknowledged_steps, attempts", [(3, 1), (18, 2)])
+def test_status_failure_after_ack_preserves_confirmed_stages(
+    rig, monkeypatch, acknowledged_steps, attempts
+):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+
+    start = rig.episode.step = 7
+    candidate = plan(rig)[0]["candidate_id"]
+    status = rig.episode.status
+    failed = False
+
+    def fail_once_after_ack():
+        nonlocal failed
+        if not failed and rig.episode.step == start + acknowledged_steps:
+            failed = True
+            raise OSError("private status backend details")
+        return status()
+
+    monkeypatch.setattr(rig.episode, "status", fail_once_after_ack)
+    request = ToolRequest(
+        call_id="status-read",
+        tool_id="execute_grasp",
+        arguments={"candidate_id": candidate, "other_gripper_closed": False},
+    )
+    response = rig.execute(request, ExecutionContext(session_id="fixture"))
+    public = agent_tool_response_payload(response, request=request)
+    assert failed and rig.episode.status().episode_steps_used == start + acknowledged_steps
+    assert response.exit_code != 0 and public["isError"]
+    assert "episode status" in public["error"]
+    assert "private status backend details" not in json.dumps(public)
+    assert public.get("simulator_steps_executed") == acknowledged_steps, public
+    result = public["result"]
+    assert result["stop_reason"] == "status_read_failed"
+    assert result["attempts"] == attempts
+    assert result["episode_steps_used"] == start + acknowledged_steps
+    assert len(result["stages"]) == len(rig.motion.calls) == acknowledged_steps // 3
+    assert sum(s["simulator_steps_executed"] for s in result["stages"]) == acknowledged_steps
+    assert result["stages"][-1]["stage"] == "open" and result["stages"][-1]["reached"]
+    assert "progress_uncertain" not in public
+
+
+def test_empty_close_at_budget_limit_does_not_count_undispatched_retry(rig):
+    result = execute(rig, plan(rig), cap=15)
+    assert result["simulator_steps_executed"] == rig.episode.step == 15
+    assert result["stages"][-1]["grasp_evidence"] == "empty_close"
+    assert result["stop_reason"] == "step_limit"
+    assert result["attempts"] == 1 and len(rig.motion.calls) == 5
 
 
 def test_shared_budget_cannot_restart_for_retry(rig):
