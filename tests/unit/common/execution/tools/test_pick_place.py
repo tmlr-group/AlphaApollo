@@ -32,6 +32,9 @@ def _pad_centre(target):
     )
 
 
+_RESET = ([-0.2995, -0.3523, 0.9215], [0.3005, -0.3523, 0.9215])
+
+
 class GraspRPC(ServoRPC):
     """Jaws stall on an object when they close at its position, else close fully."""
 
@@ -49,6 +52,9 @@ class GraspRPC(ServoRPC):
         self.ik_calls = []
         self.miss_at_wrist = None  # a wrist quaternion (xyzw) at which the arm stops 15 mm short
         self.floor_z = None  # something solid: the pad centre cannot go below this height
+        # Arm joints; an arm with any joint past 0.5 rad is folded: Cartesian targets
+        # leave it where it is, and only joint commands back to zero bring it home.
+        self.joints = np.zeros((2, 6))
 
     def request(self, op, **kwargs):
         if op == "ik_plan":
@@ -81,6 +87,8 @@ class GraspRPC(ServoRPC):
                     below = self.floor_z - float(_pad_centre(target)[2])
                     if below > 0:
                         target["position"] = [*target["position"][:2], target["position"][2] + below]
+                if np.max(np.abs(self.joints[index])) > 0.5:
+                    target["position"] = list(self.positions[index])
                 home = np.array([-0.30, -0.35] if index == 0 else [0.30, -0.35])
                 offset = np.asarray(target["position"][:2]) - home
                 if np.linalg.norm(offset) > self.reach:  # An arm cannot leave its workspace.
@@ -103,6 +111,14 @@ class GraspRPC(ServoRPC):
                         self.objects[self.held[index]] = _pad_centre(target).tolist()
                     self.held[index], self.opening[index] = None, 1.0
             kwargs = {**kwargs, "targets": limited}
+        if op == "chunk_step" and self.pending is None:  # a joint_position action
+            values = np.asarray(kwargs["actions"][0], dtype=float)
+            before = self.joints.copy()
+            self.joints = np.stack([values[0:6], values[7:13]])
+            for index in range(2):
+                if np.max(np.abs(before[index])) > 0.02 >= np.max(np.abs(self.joints[index])):
+                    self.positions[index] = list(_RESET[index])
+                    self.quaternions[index] = [np.sqrt(0.5), 0.0, 0.0, np.sqrt(0.5)]
         reply = super().request(op, **kwargs)
         if op == "chunk_step" and self.slip_after_close:
             self.opening = [
@@ -111,6 +127,7 @@ class GraspRPC(ServoRPC):
             ]
         if op == "teacher_observation":
             states = np.zeros(14)
+            states[0:6], states[7:13] = self.joints
             states[6], states[13] = self.opening
             reply["states"] = states
             if self.measured_fingers:
@@ -320,6 +337,66 @@ def test_idle_arm_over_the_working_point_is_sent_home_first(robot):
     assert result["stages"][0]["stage"] == "clear_other_arm"
     assert np.allclose(rpc.positions[1], [0.3005, -0.3523, 0.9215], atol=0.01)
     assert sum(stage["steps"] for stage in result["stages"]) == result["simulator_steps_executed"]
+
+
+def _fold(rpc, index):
+    """Joints measured on T5 after a relay: gripper near home, base and wrist at 1.57 rad."""
+    rpc.joints[index] = [1.57, 0.09, 0.28, -1.56, 1.56, 1.38]
+
+
+def _joint_actions(rpc):
+    return [np.asarray(action) for action in rpc.actions if np.any(np.asarray(action)[[0, 7]])]
+
+
+def test_a_folded_arm_is_unwound_in_joint_space_and_approaches_again(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([0.20, -0.15, 0.775])
+    _fold(rpc, 1)
+
+    _, result = invoke(tools, arm="right", pick=point(0.20, -0.15, 0.785))
+
+    names = [stage["stage"] for stage in result["stages"]]
+    assert names[:3] == ["approach", "unwind", "approach"]
+    assert result["stages"][0]["stop_reason"] == "stalled"
+    assert result["stages"][1]["stop_reason"] == "target_reached"
+    assert result["outcome"] == "holding" and rpc.held[1] == 0
+    moves = _joint_actions(rpc)
+    assert len(moves) == result["stages"][1]["steps"]
+    # The IK's own joint bound per step; the left arm and both open grippers are held.
+    trajectory = np.stack([[1.57, 0.09, 0.28, -1.56, 1.56, 1.38]] + [move[7:13] for move in moves])
+    assert np.max(np.abs(np.diff(trajectory, axis=0))) <= 0.05 + 1e-9
+    assert all(np.allclose(move[0:6], 0.0) and move[6] == 1.0 and move[13] == 1.0 for move in moves)
+    assert sum(stage["steps"] for stage in result["stages"]) == result["simulator_steps_executed"]
+
+
+def test_a_folded_idle_arm_is_unwound_when_the_servo_cannot_send_it_home(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([0.20, -0.15, 0.775])
+    # A relay leaves the right arm over the shared point, folded (seen from the next step).
+    _, staged = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(0.0, -0.28, 0.765))
+    assert staged["outcome"] == "placed" and staged["arm"] == "right"
+    _fold(rpc, 1)
+
+    _, result = invoke(tools, arm="left", pick=point(*rpc.objects[0][:2], 0.785))
+
+    names = [stage["stage"] for stage in result["stages"]]
+    assert names[:2] == ["clear_other_arm", "unwind"]
+    assert np.allclose(rpc.positions[1], [0.3005, -0.3523, 0.9215], atol=0.01)
+    assert result["outcome"] == "holding" and rpc.held[0] == 0
+
+
+def test_an_approach_that_moved_most_of_the_way_is_not_unwound(robot):
+    rpc, _, tools = robot
+    rpc.reach = 0.25  # the arm stops at the edge of its workspace, 8 cm short
+    rpc.ik_available = False  # no advisory route check: the servo itself finds the limit
+    rpc.objects.append([0.14, -0.05, 0.775])
+
+    _, result = invoke(tools, arm="right", pick=point(0.14, -0.05, 0.785))
+
+    names = [stage["stage"] for stage in result["stages"]]
+    assert names[0] == "approach" and result["stages"][0]["stop_reason"] == "stalled"
+    assert "unwind" not in names
+    assert result["outcome"] == "pick_unreachable" and not _joint_actions(rpc)
 
 
 def test_a_long_approach_is_progress_not_a_stall(robot, monkeypatch):

@@ -321,6 +321,15 @@ _UNMEASURED_PLACED_LENGTH_M = 0.06
 # so a longer lead moves it faster; near the goal the command is the remaining error.
 _SERVO_LEAD_M = 0.06
 _SERVO_LEAD_RAD = 0.25
+# A Cartesian servo can leave an X5 arm folded against a joint limit with its gripper
+# near home (measured: T5, base and wrist joints at 1.57 rad after a relay); every
+# later servo from there stalls where it starts. Joint commands back to the reset
+# pose (all joints zero) leave that branch, at the IK's own per-step joint bound.
+_UNWIND_STEP_RAD = 0.05
+_UNWIND_TOLERANCE_RAD = 0.02
+# An approach that stalls this far off, having closed less than half the distance it
+# started from, did not move: the arm is folded rather than out of reach.
+_FOLDED_STALL_M = 0.05
 _TILTED_RELEASE_LEAD_M = 0.025
 # Default release: the held object's base this far above the place point, and the pad
 # centre never lower than _MIN_RELEASE_M (the fingertips reach about 9 mm below it).
@@ -1170,6 +1179,76 @@ class PrimitiveTools:
             "error_m": round(float(np.linalg.norm(target - current)), 4),
         }
 
+    def _unwind_stage(
+        self,
+        tool_id: str,
+        arm: str,
+        grips_closed: Mapping[str, bool],
+        *,
+        budget: int,
+        deadline: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Drive one arm's joints back to the reset pose; None without joint actions."""
+
+        capabilities = read_robot_action_capabilities(self.episode)
+        layout = None if capabilities is None else capabilities.native_layout
+        if (
+            layout is None
+            or layout.action_kind != "joint_position"
+            or tuple(layout.robot_ids) != ("left", "right")
+            or layout.dimensions != 14
+        ):
+            return None
+        # The other arm keeps the joints it has now, as select() keeps its pose.
+        held = {
+            name: [float(q) for q in state.joint_positions_rad]
+            for name, state in self.episode.observe().arms.items()
+        }
+        used = 0
+        stop_reason = "step_limit"
+        best_error = math.inf
+        last_progress = 0
+        while used < budget:
+            joints = np.asarray(self.episode.observe().arms[arm].joint_positions_rad, dtype=float)
+            error = float(np.max(np.abs(joints)))
+            if error <= _UNWIND_TOLERANCE_RAD:
+                stop_reason = "target_reached"
+                break
+            if _expired(deadline):
+                stop_reason = "timeout"
+                break
+            if error < best_error - 0.01:
+                best_error, last_progress = error, used
+            elif used - last_progress >= 12:
+                stop_reason = "stalled"
+                break
+            held[arm] = (joints - np.clip(joints, -_UNWIND_STEP_RAD, _UNWIND_STEP_RAD)).tolist()
+            action = RobotAction(
+                kind="joint_position",
+                arguments={
+                    "values": [
+                        value
+                        for name in ("left", "right")
+                        for value in (*held[name], 0.0 if grips_closed[name] else 1.0)
+                    ]
+                },
+                provenance={"provider": "primitive", "primitive": tool_id, "arm": arm},
+            )
+            # As in _step: an exception leaves the action possibly dispatched.
+            self._action_in_flight = True
+            transition = self.episode.execute(action)
+            self._action_in_flight = False
+            used += transition.simulator_steps_executed
+            if transition.done:
+                stop_reason = "episode_terminal"
+                break
+        joints = self.episode.observe().arms[arm].joint_positions_rad
+        return {
+            "steps": used,
+            "stop_reason": stop_reason,
+            "error_rad": round(float(np.max(np.abs(joints))), 3),
+        }
+
     def _hold_stage(self, tool_id: str, *, grip: float, steps: int) -> dict[str, Any]:
         position, orientation = self._eef_pos(), self._eef_quat()
         used = 0
@@ -1658,6 +1737,15 @@ class PrimitiveTools:
         def halted(result: dict[str, Any]) -> bool:
             return result["stop_reason"] in {"episode_terminal", "timeout"} or used >= budget
 
+        def unwind(name: str, grip_closed: bool) -> dict[str, Any] | None:
+            """Joint-space return home for an arm a Cartesian servo could not move."""
+            grips = {key: closed(key, state) for key, state in self.episode.observe().arms.items()}
+            grips[name] = grip_closed
+            result = self._unwind_stage(
+                request.tool_id, name, grips, budget=max(0, budget - used), deadline=deadline
+            )
+            return None if result is None else run("unwind", result)
+
         def finish(final: str) -> ToolResponse:
             status = self.episode.status()
             hint = {}
@@ -1885,12 +1973,15 @@ class PrimitiveTools:
             tip = np.asarray(_X5_RESET_POSITION_M[other]) + local_to_world(
                 _X5_PAD_CENTRE_LOCAL_M, _X5_FORWARD_QUATERNION
             )
+            other_closed = closed(other, arms[other])
             result = servo(
                 "clear_other_arm",
                 tip,
                 _X5_FORWARD_QUATERNION,
-                1.0 if closed(other, arms[other]) else -1.0,
+                1.0 if other_closed else -1.0,
             )
+            if not halted(result) and result["stop_reason"] == "stalled":
+                result = unwind(other, other_closed) or result
             select(arm)
             if halted(result):
                 return finish("interrupted")
@@ -1902,12 +1993,28 @@ class PrimitiveTools:
             # being squeezed upwards out of the tapered fingers.
             grasp = top - [0.0, 0.0, max(height - above_support(), 0.004)]
             hover = top + [0.0, 0.0, _PICK_HOVER_M]
+            unwound = False
             for attempt, yaw in enumerate(wrist_yaws):
                 last = attempt == len(wrist_yaws) - 1
                 pick_wrist = rotate_quaternion(pick_base, [0.0, 0.0, yaw])
+                link_goal = hover - local_to_world(_X5_PAD_CENTRE_LOCAL_M, pick_wrist)
+                start_m = float(np.linalg.norm(link_goal - np.asarray(self._eef_pos())))
                 result = servo("approach", hover, pick_wrist, -1.0)
                 if halted(result):
                     return finish("interrupted")
+                if (
+                    not unwound
+                    and result["stop_reason"] == "stalled"
+                    and result["error_m"] > max(_FOLDED_STALL_M, 0.5 * start_m)
+                ):
+                    unwound = True
+                    home_result = unwind(arm, False)
+                    if home_result is not None:
+                        if halted(home_result):
+                            return finish("interrupted")
+                        result = servo("approach", hover, pick_wrist, -1.0)
+                        if halted(result):
+                            return finish("interrupted")
                 # A centimetre off at this yaw closes beside a small object; while
                 # another yaw remains, that is tried instead (measured: T3, 1.1-1.3 cm
                 # stalls at one yaw closed on nothing twice).
@@ -2057,7 +2164,9 @@ class PrimitiveTools:
         if park and outcome != "holding":
             position, orientation = home
             tip = np.asarray(position) + local_to_world(_X5_PAD_CENTRE_LOCAL_M, orientation)
-            servo("park", tip, orientation, -1.0)
+            result = servo("park", tip, orientation, -1.0)
+            if not halted(result) and result["stop_reason"] == "stalled":
+                unwind(arm, False)
             if pick is None and place is None:
                 outcome = "parked"
         return finish(outcome)
