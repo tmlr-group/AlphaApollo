@@ -407,6 +407,83 @@ def test_grasp_deadline_reaches_native_dispatch(depth_grasp, monkeypatch, delay_
         assert response.exit_code == 0 and rpc.tick == retried["simulator_steps_executed"] > 0
 
 
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize(
+    "delay,previous_steps,stage_steps",
+    [
+        ("ik", 0, []),
+        ("ik", 1, [1]),
+        ("ik", 12, [12]),
+        ("ack", 0, [1]),
+    ],
+)
+def test_grasp_deadline_at_chunk_send(
+    depth_grasp, monkeypatch, managed, delay, previous_steps, stage_steps
+):
+    from types import SimpleNamespace
+
+    from alphaapollo.domains.robotics.runtime.backends.robodojo.session import (
+        ManagedRoboDojoBackend,
+    )
+    from alphaapollo.domains.robotics.tools import grasp, primitives
+
+    rpc, episode, tools, _ = depth_grasp
+    if managed:
+        # Exercise the production forwarding path using the already-reset RPC peer.
+        wrapper = object.__new__(ManagedRoboDojoBackend)
+        wrapper.worker = {"enable_depth": True}
+        wrapper._backend = episode._backend
+        wrapper._broken = False
+        wrapper._fatal_error = None
+        monkeypatch.setattr(episode, "_backend", wrapper)
+    _, point = invoke(tools, "back_project", camera="fixed_camera", pixel={"x": 1, "y": 1})
+    _, plan = invoke(tools, "grasp_plan", arm="right", target_ref=point["target_ref"])
+    args = dict(candidate_id=plan["candidates"][0]["candidate_id"], other_gripper_closed=False)
+
+    now = 0.0
+    send_times = []
+    request = rpc.request
+
+    def delayed_reply(op, **kwargs):
+        nonlocal now
+        before = rpc.tick
+        if op == "chunk_step":
+            send_times.append(now)
+        reply = request(op, **kwargs)
+        if before == previous_steps:
+            if delay == "ik" and op == "eef_joint_target":
+                assert reply["physical_steps"] == 0 and rpc.tick == before
+                now = 2.0
+            elif delay == "ack" and op == "chunk_step":
+                now = 2.0
+        return reply
+
+    with monkeypatch.context() as clock:
+        clock.setattr(grasp, "time", SimpleNamespace(monotonic=lambda: now))
+        clock.setattr(primitives, "_monotonic", lambda: now)
+        clock.setattr(rpc, "request", delayed_reply)
+        response, receipt = invoke(
+            tools,
+            "execute_grasp",
+            context=ExecutionContext(session_id="deadline", timeout_s=1),
+            **args,
+        )
+
+    assert response.exit_code == 0 and receipt["stop_reason"] == "timeout"
+    assert rpc.tick == receipt["simulator_steps_executed"] == sum(stage_steps)
+    assert send_times == [0.0] * rpc.tick
+    assert receipt["attempts"] == int(bool(stage_steps))
+    assert [stage["simulator_steps_executed"] for stage in receipt["stages"]] == stage_steps
+    if managed:
+        assert not wrapper._broken and wrapper.fatal_error is None
+    response, retried = invoke(tools, "execute_grasp", **args)
+    if stage_steps:
+        assert response.exit_code and retried["selection_error"] == "stale_candidate"
+        assert rpc.tick == sum(stage_steps)
+    else:
+        assert response.exit_code == 0 and rpc.tick == retried["simulator_steps_executed"] > 0
+
+
 def test_grasp_lost_native_ack_counts_dispatch_without_replaying(depth_grasp):
     rpc, _, tools, _ = depth_grasp
     _, point = invoke(tools, "back_project", camera="fixed_camera", pixel={"x": 1, "y": 1})

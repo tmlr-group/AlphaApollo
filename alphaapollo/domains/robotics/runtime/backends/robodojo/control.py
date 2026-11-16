@@ -1,6 +1,6 @@
 """Dual-arm action validation and acknowledged native control."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 import numpy as np
 from alphacore.environments.robotics.protocol import EEF_POSE_NAMED_ARMS_ACTION
@@ -12,6 +12,7 @@ from alphacore.environments.robotics.schemas import (
 )
 from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import ACTION_LAYOUT
 
+from alphaapollo.domains.robotics.runtime.episode import ActionDispatchExpired
 from alphaapollo.domains.robotics.runtime.gripper_commands import (
     NUMERIC_GRIPPER_COMMAND_ACTION,
     NUMERIC_GRIPPER_EEF_ACTION,
@@ -113,6 +114,11 @@ class Control:
         return None
 
     def execute(self, action: RobotAction) -> RobotTransition:
+        return self.execute_guarded(action, before_dispatch=None)
+
+    def execute_guarded(
+        self, action: RobotAction, *, before_dispatch: Callable[[], None] | None
+    ) -> RobotTransition:
         self.observe()
         if self._status.done:
             raise RuntimeError("RoboDojo episode is terminal")
@@ -162,7 +168,9 @@ class Control:
                 if ik.get("physical_steps") != 0:
                     raise ValueError("RoboDojo IK unexpectedly advanced the simulator")
                 values = self._validate_action(ik["action"])
-            reply = self._active_request("chunk_step", actions=[values])
+            reply = self._active_request(
+                "chunk_step", actions=[values], before_dispatch=before_dispatch
+            )
             next_step = self.steps_used + 1
             rows = reply["steps"]
             if (
@@ -211,6 +219,9 @@ class Control:
                 reason,
                 info={"control_source": action.kind, "native_score": row.get("score")},
             )
+        except ActionDispatchExpired:
+            # The guard declined the native send; the episode remains usable.
+            raise
         except BaseException:
             self._poisoned = True
             self._client.close()

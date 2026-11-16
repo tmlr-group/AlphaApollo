@@ -412,7 +412,7 @@ class GraspTools:
                     sub, stage_context, deadline=deadline, on_first_dispatch=on_first_dispatch
                 )
                 receipt = json.loads(response.stdout)
-                if not dispatched and deadline is not None and time.monotonic() >= deadline:
+                if not dispatched and receipt.get("stop_reason") == "timeout":
                     outcome = "timeout"
                     break
                 uncertain = bool(receipt.get("progress_uncertain"))

@@ -43,6 +43,10 @@ from alphaapollo.domains.robotics.runtime import (
     is_robot_inspection_episode,
     read_robot_action_capabilities,
 )
+from alphaapollo.domains.robotics.runtime.episode import (
+    ActionDispatchExpired,
+    execute_with_dispatch_guard,
+)
 from alphaapollo.domains.robotics.runtime.evidence import record_handler
 from alphaapollo.domains.robotics.runtime.pose import (
     local_to_world,
@@ -640,24 +644,29 @@ class PrimitiveTools:
         # inviting a retry with a fabricated zero-step result.
         if _expired(self._dispatch_deadline):
             return None
+        try:
+            transition = execute_with_dispatch_guard(self.episode, action, self._begin_dispatch)
+        except ActionDispatchExpired:
+            return None
+        self._action_in_flight = False
+        return transition
+
+    def _begin_dispatch(self) -> None:
+        if _expired(self._dispatch_deadline):
+            raise ActionDispatchExpired("primitive deadline expired before sending an action")
         if self._on_first_dispatch is not None:
             self._on_first_dispatch()
             self._on_first_dispatch = None
         self._action_in_flight = True
-        try:
-            transition = self.episode.execute(action)
-        except Exception:
-            raise
-        else:
-            self._action_in_flight = False
-            return transition
 
     @staticmethod
     def _raise_if_no_progress(tool_id: str, used: int) -> None:
         """Mirror ``vla_act``: partial progress is a result, none is a timeout."""
 
         if used == 0:
-            raise TimeoutError(f"{tool_id} timeout budget exhausted before any action executed")
+            raise ActionDispatchExpired(
+                f"{tool_id} timeout budget exhausted before any action executed"
+            )
 
     def _failure_progress(self) -> tuple[dict[str, int], bool]:
         """Return counters only when the episode snapshot remains trustworthy."""
@@ -1060,6 +1069,10 @@ class PrimitiveTools:
             return GripperCommandPreconditionResponse(response, required_parameters=exc.parameters)
         except Exception as exc:  # noqa: BLE001 - primitive faults are episode data
             executed, progress_uncertain = self._failure_progress()
+            if isinstance(exc, ActionDispatchExpired) and not progress_uncertain:
+                return runtime_failure(
+                    request, exc, executed={**executed, "stop_reason": "timeout"}
+                )
             return runtime_failure(
                 request,
                 exc,
