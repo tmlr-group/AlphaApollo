@@ -336,9 +336,8 @@ class GraspTools:
             holds = dict.fromkeys(other_names, args["other_gripper_closed"])
         if set(holds) != other_names or any(type(v) is not bool for v in holds.values()):
             raise ToolArgumentError("specify gripper commands for every non-selected arm")
-        self.plan = None  # Consume before any motion, including a partially executed attempt.
         alternatives = [candidate, *[c for c in plan.candidates if c is not candidate]]
-        cap = context.effective_max_steps(args.get("max_steps", 180))
+        cap = context.effective_max_steps(int(args.get("max_steps", 180)))
         stages = []
         outcome = "retention_unverified"
         used = 0
@@ -376,9 +375,11 @@ class GraspTools:
                 sub = ToolRequest(
                     call_id=f"{request.call_id}-{attempt}-{stage}", tool_id=tool, arguments=params
                 )
-                response = self.motion.execute(
-                    sub, replace(context, max_steps=cap - used, timeout_s=time_left)
-                )
+                stage_context = replace(context, max_steps=cap - used, timeout_s=time_left)
+                if not stages:
+                    # Dispatch can move the robot even if its acknowledgement is lost.
+                    self.plan = None
+                response = self.motion.execute(sub, stage_context)
                 receipt = json.loads(response.stdout)
                 uncertain = bool(receipt.get("progress_uncertain"))
                 used += receipt.get("simulator_steps_executed", 0)
@@ -440,7 +441,7 @@ class GraspTools:
                 )
                 for old in plan.samples
             ]
-        except (ValueError, RuntimeError):
+        except Exception:  # noqa: BLE001 - optional depth evidence after the confirmed lift
             return "retention_unverified"
         receipt["source_surface_displacement_m"] = drift
         width = math.dist(plan.samples[1].world_xyz, plan.samples[2].world_xyz)

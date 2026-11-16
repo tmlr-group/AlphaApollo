@@ -253,4 +253,9 @@ def thaw_json(value: Any) -> Any:
 def jaw_openings_m(episode) -> dict[str, float]:
     """Read optional measured apertures without requiring a new Episode protocol."""
     read = getattr(episode, "jaw_openings_m", None)
-    return read() if callable(read) else {}
+    if not callable(read):
+        return {}
+    try:
+        return read()
+    except Exception:  # noqa: BLE001 - optional telemetry must not invalidate confirmed actions
+        return {}

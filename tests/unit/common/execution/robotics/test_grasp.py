@@ -166,6 +166,61 @@ def test_missing_physical_aperture_never_retries_on_policy_state(rig):
     assert result["attempts"] == 1 and result["stop_reason"] == "retention_unverified"
 
 
+@pytest.mark.parametrize("sensor", ["jaw_openings_m", "back_project"])
+def test_lift_read_failure_preserves_public_receipt_without_retry(rig, monkeypatch, sensor):
+    from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
+
+    args = {"candidate_id": plan(rig)[0]["candidate_id"], "other_gripper_closed": False}
+
+    def unavailable(**kwargs):
+        assert rig.episode.step == 15
+        raise OSError("sensor unavailable")
+
+    monkeypatch.setattr(rig.episode, sensor, unavailable)
+    request = ToolRequest(call_id="lift", tool_id="execute_grasp", arguments=args)
+    response = rig.execute(request, ExecutionContext(session_id="fixture"))
+    public = agent_tool_response_payload(response, request=request)
+    assert rig.episode.step == 15 and len(rig.motion.calls) == 5
+    assert response.exit_code == 0, public
+    result = public["result"]
+    assert result["attempts"] == 1 and result["stop_reason"] == "retention_unverified"
+    assert result["simulator_steps_executed"] == result["episode_steps_used"] == 15
+    assert [s["stage"] for s in result["stages"]] == [
+        "open",
+        "approach",
+        "descend",
+        "close",
+        "test_lift",
+    ]
+    assert result["stages"][-1]["grasp_evidence"] == "retention_unverified"
+
+
+def test_integral_json_budget_executes_the_current_plan(rig):
+    args = {"candidate_id": plan(rig)[0]["candidate_id"], "other_gripper_closed": False}
+    invalid = call(rig, "execute_grasp", {**args, "max_steps": 17.5})
+    assert "error" in invalid and not rig.motion.calls
+    result = call(rig, "execute_grasp", {**args, "max_steps": 17.0})
+    assert rig.episode.step == 17, result
+    assert result["simulator_steps_executed"] == 17 and result["stop_reason"] == "step_limit"
+
+
+def test_deadline_before_first_motion_preserves_candidate(rig, monkeypatch):
+    import alphaapollo.domains.robotics.tools.grasp as grasp
+
+    args = {
+        "candidate_id": plan(rig, rigid=False)[0]["candidate_id"],
+        "other_gripper_closed": False,
+    }
+    with monkeypatch.context() as clock:
+        clock.setattr(grasp, "time", SimpleNamespace(monotonic=iter([0.0, 2.0]).__next__))
+        request = ToolRequest(call_id="timeout", tool_id="execute_grasp", arguments=args)
+        response = rig.execute(request, ExecutionContext(session_id="fixture", timeout_s=1))
+    assert json.loads(response.stdout)["stop_reason"] == "timeout"
+    assert not rig.motion.calls
+    result = call(rig, "execute_grasp", args)
+    assert result.get("simulator_steps_executed") == 15, result
+
+
 def test_shared_budget_cannot_restart_for_retry(rig):
     result = execute(rig, plan(rig), cap=17)
     assert result["simulator_steps_executed"] == rig.episode.step == 17
@@ -174,8 +229,10 @@ def test_shared_budget_cannot_restart_for_retry(rig):
 
 def test_uncertain_execution_never_replays_or_reports_exact_progress(rig):
     rig.motion.lose_ack = True
-    result = execute(rig, plan(rig))
+    candidates = plan(rig)
+    result = execute(rig, candidates)
     assert result["progress_uncertain"] and "simulator_steps_executed" not in result
+    assert execute(rig, candidates)["selection_error"] == "stale_candidate"
     assert len(rig.motion.calls) == 1
 
 
