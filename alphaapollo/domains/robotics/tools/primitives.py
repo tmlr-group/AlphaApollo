@@ -311,6 +311,14 @@ _RETRY_YAW_STALL_M = 0.01
 _SERVO_LEAD_M = 0.06
 _SERVO_LEAD_RAD = 0.25
 _TILTED_RELEASE_LEAD_M = 0.025
+# Default release: the held object's base this far above the place point, and the pad
+# centre never lower than _MIN_RELEASE_M (the fingertips reach about 9 mm below it).
+_RELEASE_GAP_M = 0.006
+_MIN_RELEASE_M = 0.012
+# After a place, raised regions within this distance of the place point are measured
+# again; a landing farther than _OFF_TARGET_M from it is reported as off target.
+_LANDING_RADIUS_M = 0.12
+_OFF_TARGET_M = 0.025
 # A predicted leg that ends farther than this from its pose counts as blocked; the
 # servo itself declares a pick unreachable at 3 cm and a carry at 4 cm.
 _REACH_TOLERANCE_M = 0.02
@@ -376,7 +384,12 @@ PICK_PLACE_SPEC = ToolSpec(
         "episode_steps_used} from a locate_objects result of the current step: the tool "
         "measures that region again and takes its top, height, size and long axis itself "
         "(reported as measured_targets); after any motion the ids are stale (outcome "
-        "stale_region_ref, no steps) and need a new locate_objects. A pick given as a point is "
+        "stale_region_ref, no steps) and need a new locate_objects. After a pick and place, "
+        "the place area is measured again at no step cost and reported as landed: the "
+        "nearest raised top within 12 cm (top_xyz), offset_from_place_m, off_target (more "
+        "than 2.5 cm away) and a region_ref valid as pick_region right now; seen false when "
+        "nothing raised was found there. A released object can slide, so check landed "
+        "before moving on. A pick given as a point is "
         "measured again too: it snaps to the nearest measured top within 3 cm "
         "(measured_targets.pick.snapped_from_m) and uses that top's height, size and axis. "
         "Nearer points are taken with a vertical wrist and farther ones, including things "
@@ -476,8 +489,10 @@ PICK_PLACE_SPEC = ToolSpec(
                 "minimum": 0.0,
                 "maximum": 0.2,
                 "description": (
-                    "Fingertip height above the place point at release (default 0.02). A "
-                    "higher release lets a light object bounce away from a flat target."
+                    "Height of the gripper pad centre above the place point at release. "
+                    "Default: when this call also picks, low enough that the object's base "
+                    "is about 6 mm above the point (at least 0.012); otherwise 0.02. A "
+                    "higher release lets a light object bounce or slide away from a flat target."
                 ),
             },
             "park": {
@@ -1241,6 +1256,22 @@ class PrimitiveTools:
         def planar_reach(target: Mapping[str, float]) -> float:
             return math.hypot(target["x"] - home[0][0], target["y"] - home[0][1])
 
+        def above_support() -> float:
+            """Pad-centre height above the object's base at the grasp."""
+            height = float(args.get("object_height_m", 0.02))
+            return max(0.003, min(0.5 * height - 0.004, 0.03))
+
+        def release_height() -> float:
+            if "release_height_m" in args:
+                return float(args["release_height_m"])
+            if pick is None:
+                return 0.02
+            # The object hangs above_support below the pad centre: let its base go about
+            # 6 mm above the place point. Measured (T3): a 15 mm digit let go from a
+            # fixed 2 cm pad height landed up to 7 cm off; a tall object gripped near
+            # mid-height would otherwise be pushed below the point (a basket rim).
+            return max(_MIN_RELEASE_M, above_support() + _RELEASE_GAP_M)
+
         top_down = rotate_quaternion(_X5_FORWARD_QUATERNION, [-math.pi / 2, 0.0, 0.0])
         pitched = rotate_quaternion(_X5_FORWARD_QUATERNION, [-math.pi / 4, 0.0, 0.0])
         tilted_pick = pick is not None and planar_reach(pick) > _PICK_REACH_M
@@ -1291,6 +1322,7 @@ class PrimitiveTools:
         outcome = "holding" if pick is not None or place is not None else "parked"
         opening: dict[str, Any] = {}
         notes: dict[str, str] = {}
+        landed: dict[str, Any] = {}
 
         def run(name: str, result: dict[str, Any]) -> dict[str, Any]:
             nonlocal used
@@ -1349,6 +1381,8 @@ class PrimitiveTools:
                     }
                 self._failed_picks.append((spot, final))
             hint.update(notes)
+            if landed:
+                hint["landed"] = landed
             if measured_targets:
                 hint["measured_targets"] = measured_targets
             if reach_log:
@@ -1386,11 +1420,10 @@ class PrimitiveTools:
                 wrist = rotate_quaternion(pick_base, [0.0, 0.0, yaw])
                 top = np.array([pick["x"], pick["y"], pick["z"]], dtype=float)
                 height = float(args.get("object_height_m", 0.02))
-                above_support = max(0.003, min(0.5 * height - 0.004, 0.03))
                 hover = top + [0.0, 0.0, _PICK_HOVER_M]
                 legs += [
                     ("pick_hover", hover, wrist),
-                    ("pick_grasp", top - [0.0, 0.0, max(height - above_support, 0.004)], wrist),
+                    ("pick_grasp", top - [0.0, 0.0, max(height - above_support(), 0.004)], wrist),
                 ]
                 if place is not None:
                     lift = hover.copy()
@@ -1398,7 +1431,7 @@ class PrimitiveTools:
                     legs.append(("lift", lift, wrist))
             if place is not None:
                 surface = np.array([place["x"], place["y"], place["z"]], dtype=float)
-                release = surface + [0.0, 0.0, float(args.get("release_height_m", 0.02))]
+                release = surface + [0.0, 0.0, release_height()]
                 above = surface + [0.0, 0.0, max(_CARRY_CLEARANCE_M, release[2] - surface[2] + 0.04)]
                 pitched_place = tilted_pick or (
                     math.hypot(surface[0] - home[0][0], surface[1] - home[0][1]) > _TOP_DOWN_REACH_M
@@ -1493,8 +1526,7 @@ class PrimitiveTools:
             # Close near the support surface for low objects and near mid-height for
             # taller ones: measured on the X5, a low pinch keeps rounded shapes from
             # being squeezed upwards out of the tapered fingers.
-            above_support = max(0.003, min(0.5 * height - 0.004, 0.03))
-            grasp = top - [0.0, 0.0, max(height - above_support, 0.004)]
+            grasp = top - [0.0, 0.0, max(height - above_support(), 0.004)]
             hover = top + [0.0, 0.0, _PICK_HOVER_M]
             for attempt, yaw in enumerate(wrist_yaws):
                 last = attempt == len(wrist_yaws) - 1
@@ -1576,7 +1608,7 @@ class PrimitiveTools:
                 return finish("grasp_slipped")
         if place is not None:
             surface = np.array([place["x"], place["y"], place["z"]], dtype=float)
-            release = surface + [0.0, 0.0, float(args.get("release_height_m", 0.02))]
+            release = surface + [0.0, 0.0, release_height()]
             above = surface + [0.0, 0.0, max(_CARRY_CLEARANCE_M, release[2] - surface[2] + 0.04)]
             reach = math.hypot(surface[0] - home[0][0], surface[1] - home[0][1])
             # The held object turns with the wrist, so the place wrist keeps the pick
@@ -1643,6 +1675,8 @@ class PrimitiveTools:
             outcome = "placed"
             if halted(result):
                 return finish(outcome)
+            if pick is not None:
+                landed.update(self._landing(place, float(args.get("object_height_m", 0.02))))
         if park and outcome != "holding":
             position, orientation = home
             tip = np.asarray(position) + local_to_world(_X5_PAD_CENTRE_LOCAL_M, orientation)
@@ -1671,6 +1705,58 @@ class PrimitiveTools:
             if distance <= _SNAP_RADIUS_M and (best is None or distance < best[1]):
                 best = (item, distance)
         return best
+
+    def _landing(self, place: Mapping[str, float], height: float) -> dict[str, Any]:
+        """Where the released object was measured, relative to the place point.
+
+        Costs no simulator steps. Only tops raised at least half the object's height
+        above the place point count, so an empty pad or table is not taken for it;
+        taller things (a raised gripper) are left out.
+        """
+        measure = getattr(self.episode, "surface_objects", None)
+        if not self.allow_surface_snap or not callable(measure):
+            return {}
+        try:
+            surfaces = measure(camera="fixed_camera")
+        except Exception:  # noqa: BLE001 - no fresh map: report nothing
+            return {}
+        step = self.episode.status().episode_steps_used
+        best = None
+        for region in surfaces.get("regions", ()):
+            items = [(region, None)] + [
+                (item, index) for index, item in enumerate(region.get("on_top") or [])
+            ]
+            for item, index in items:
+                x, y, z = (float(v) for v in item["centre_xyz"])
+                tall = float(item.get("height_above_support_m", item.get("height_m", 0.0)))
+                offset = math.hypot(x - place["x"], y - place["y"])
+                if (
+                    offset <= _LANDING_RADIUS_M
+                    and z >= place["z"] + 0.5 * height
+                    and tall <= height + 0.03
+                    and (best is None or offset < best[0])
+                ):
+                    best = (offset, item, region["id"], index)
+        if best is None:
+            return {
+                "seen": False,
+                "note": (
+                    "nothing raised was measured within 12 cm of the place point: the object "
+                    "may be inside a container, hidden by the arm, or farther away"
+                ),
+            }
+        offset, item, region_id, index = best
+        x, y, z = (float(v) for v in item["centre_xyz"])
+        ref = {"id": region_id, "episode_steps_used": step, "camera": "fixed_camera"}
+        if index is not None:
+            ref["on_top"] = index
+        return {
+            "seen": True,
+            "top_xyz": [round(x, 3), round(y, 3), round(z, 3)],
+            "offset_from_place_m": round(offset, 3),
+            "off_target": offset > _OFF_TARGET_M,
+            "region_ref": ref,
+        }
 
     def _distance(self, target: tuple[float, float, float]) -> float:
         current = self._eef_pos()

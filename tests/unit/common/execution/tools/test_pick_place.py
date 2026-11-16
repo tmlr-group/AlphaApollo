@@ -533,3 +533,82 @@ def test_a_thin_object_is_flagged_and_a_lost_hold_is_a_slip(robot):
 
     assert "thin_object" in result
     assert result["outcome"] in {"grasp_slipped", "holding"}
+
+
+@pytest.mark.parametrize(("height", "release"), [(0.015, 0.012), (0.06, 0.032)])
+def test_default_release_lets_the_object_down_just_above_the_place_point(robot, height, release):
+    rpc, _, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.765 + height - 0.005])
+
+    _, result = invoke(
+        tools,
+        arm="left",
+        pick=point(-0.20, -0.15, 0.765 + height),
+        object_height_m=height,
+        place=point(-0.10, -0.10, 0.77),
+    )
+
+    assert result["outcome"] == "placed"
+    # The fake releases the object at the pad centre.
+    assert rpc.objects[0][2] == pytest.approx(0.77 + release, abs=0.003)
+
+
+def _landing_surfaces(step):
+    return {
+        "episode_steps_used": step,
+        "support_plane_z_m": 0.765,
+        "image_size": [640, 480],
+        "regions": [
+            # The empty target pad is not taken for the object.
+            {"id": 1, "centre_xyz": [-0.10, -0.10, 0.770], "height_m": 0.005, "length_m": 0.07,
+             "width_m": 0.07, "long_axis_yaw_rad": 0.0},
+            {"id": 2, "centre_xyz": [-0.10, -0.04, 0.785], "height_m": 0.02, "length_m": 0.05,
+             "width_m": 0.03, "long_axis_yaw_rad": 0.0},
+        ],
+    }
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_place_reports_where_the_object_was_measured_afterwards(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    monkeypatch.setattr(
+        type(episode), "surface_objects", lambda self, camera: _landing_surfaces(0)
+    )
+
+    _, result = invoke(
+        tools, pick=point(-0.20, -0.15, 0.785), object_height_m=0.02, place=point(-0.10, -0.10, 0.77)
+    )
+
+    assert result["outcome"] == "placed"
+    steps = episode.status().episode_steps_used
+    assert result["landed"] == {
+        "seen": True,
+        "top_xyz": [-0.1, -0.04, 0.785],
+        "offset_from_place_m": 0.06,
+        "off_target": True,
+        "region_ref": {"id": 2, "episode_steps_used": steps, "camera": "fixed_camera"},
+    }
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_place_with_nothing_raised_nearby_says_so(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    empty = {**_landing_surfaces(0), "regions": _landing_surfaces(0)["regions"][:1]}
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: empty)
+
+    _, result = invoke(
+        tools, pick=point(-0.20, -0.15, 0.785), object_height_m=0.02, place=point(-0.10, -0.10, 0.77)
+    )
+
+    assert result["landed"]["seen"] is False
+
+
+def test_no_landing_report_without_measurement(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+
+    _, result = invoke(tools, pick=point(-0.20, -0.15, 0.785), place=point(-0.10, -0.10, 0.77))
+
+    assert result["outcome"] == "placed" and "landed" not in result
