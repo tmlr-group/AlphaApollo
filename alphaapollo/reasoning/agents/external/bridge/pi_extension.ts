@@ -634,14 +634,24 @@ export class PublicLifecycleContinuation {
     for (const block of content ?? []) {
       if (block.type !== "text") continue;
       try {
-        const value = JSON.parse(block.text);
+        let value = JSON.parse(block.text);
+        // Robotics tool results wrap the receipt as a JSON string under "content".
+        if (value !== null && typeof value === "object" && !Array.isArray(value) &&
+            typeof value.environment_terminated !== "boolean" && typeof value.content === "string") {
+          value = JSON.parse(value.content);
+        }
         if (value !== null && typeof value === "object" && !Array.isArray(value) &&
             typeof value.environment_terminated === "boolean") this.receipt = value;
       } catch { /* ordinary non-robotic tool text is not lifecycle authority */ }
     }
   }
   feedback(stopReason: string | undefined, now = Number(process.hrtime.bigint()) / 1e9): string | undefined {
-    const r = this.receipt;
+    let r = this.receipt;
+    // Receipts that omit remaining_steps carry the two counters it is derived from.
+    if (r !== undefined && r.remaining_steps === undefined && Number.isSafeInteger(r.max_episode_steps) &&
+        Number.isSafeInteger(r.episode_steps_used)) {
+      r = { ...r, remaining_steps: (r.max_episode_steps as number) - (r.episode_steps_used as number) };
+    }
     if (this.used || stopReason !== "stop" || this.deadline === undefined ||
         this.deadline <= now || r?.environment_terminated !== false || r.next_action_required !== true ||
         !Number.isSafeInteger(r.remaining_steps) || (r.remaining_steps as number) <= 0 ||
