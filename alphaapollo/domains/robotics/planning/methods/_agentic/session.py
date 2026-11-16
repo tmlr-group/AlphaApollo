@@ -17,6 +17,7 @@ from alphacore.generation.vla.base import PublicVLAAdapter
 
 from alphaapollo.domains.robotics.environment import RobotEnvironment
 from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction, _EpisodeDeadline
+from alphaapollo.domains.robotics.tools.locate_tool import LocatePolicy, locate_spec
 from alphaapollo.domains.robotics.tools.perception import (
     PerceptionCapabilities,
     perception_tool_spec,
@@ -150,9 +151,11 @@ class AgentEpisodeSession:
         vla_review: bool = False,
         require_original_vla_instruction: bool = False,
         action_feedback: bool = False,
+        act_motion_policies: bool = False,
         vla_action_receipts: bool = False,
         public_time_budget: bool = False,
         arm_names: tuple[str, ...] = (),
+        locate_policy: LocatePolicy | None = None,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         if type(vla_review) is not bool:
@@ -171,6 +174,11 @@ class AgentEpisodeSession:
         if type(action_feedback) is not bool:
             raise TypeError("action_feedback must be a boolean")
         self._action_feedback = action_feedback
+        if type(act_motion_policies) is not bool:
+            raise TypeError("act_motion_policies must be a boolean")
+        if act_motion_policies and "act" not in self._tool_ids:
+            raise ValueError("act_motion_policies requires an explicit act grant")
+        self._act_motion_policies = act_motion_policies
         if type(vla_action_receipts) is not bool:
             raise TypeError("vla_action_receipts must be a boolean")
         if vla_action_receipts and ("vla_act" not in self._tool_ids or vla_review):
@@ -181,6 +189,12 @@ class AgentEpisodeSession:
         self._public_time_budget = public_time_budget
         self._arm_names = arm_names
         self._image_frame = image_frame
+        if ("locate" in self._tool_ids) != (locate_policy is not None):
+            raise ValueError("locate requires an explicit grant and operator policy together")
+        if locate_policy is not None and not isinstance(locate_policy, LocatePolicy):
+            raise TypeError("locate_policy must be LocatePolicy")
+        self._locate_policy = locate_policy
+        locate_segment = locate_policy is not None and "segment" in locate_policy.methods
         granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
         if perception_provider is not None:
             from alphaapollo.domains.robotics.tools.perception import (
@@ -193,9 +207,9 @@ class AgentEpisodeSession:
         # grant without a provider would fail at the first call, mid-episode,
         # and a provider without a grant means an operator asked for perception
         # and the Agent will never see it.
-        if granted_perception and perception_provider is None:
+        if (granted_perception or locate_segment) and perception_provider is None:
             raise ValueError(f"granting {list(granted_perception)} requires a perception provider")
-        if perception_provider is not None and not granted_perception:
+        if perception_provider is not None and not (granted_perception or locate_segment):
             raise ValueError(
                 "a perception provider was supplied but no perception tool is granted; "
                 f"grant one of {list(_PERCEPTION_TOOL_IDS)} or remove the provider"
@@ -289,8 +303,18 @@ class AgentEpisodeSession:
             ROBOTICS_TOOL_SPECS,
             vla_act_spec,
         )
+        from alphaapollo.domains.robotics.tools.catalog import ROBOTICS_EXPERIMENTAL_SPECS
 
-        granted = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in self._tool_ids)
+        granted = tuple(
+            spec
+            for spec in (*ROBOTICS_TOOL_SPECS, *ROBOTICS_EXPERIMENTAL_SPECS)
+            if spec.tool_id in self._tool_ids
+        )
+        if self._locate_policy is not None:
+            granted = tuple(
+                locate_spec(self._locate_policy) if spec.tool_id == "locate" else spec
+                for spec in granted
+            )
         narrowed = vla_act_spec(
             max_actions_limit=self._max_vla_actions, action_receipts=self._vla_action_receipts
         )
@@ -563,6 +587,10 @@ class AgentEpisode:
             vla_max_actions_limit=self._session._max_vla_actions,
             vla_action_receipts=self._session._vla_action_receipts,
             overrides=overrides,
+            locate_policy=self._session._locate_policy,
+            episode_deadline_monotonic=interaction.deadline_monotonic,
+            act_motion_policies=self._session._act_motion_policies,
+            act_episode_deadline_monotonic=interaction.deadline_monotonic,
         )
 
         bridge = ExecutorToolBridge(
@@ -614,6 +642,7 @@ class AgentEpisode:
             image_frame=self._session._image_frame,
             action_feedback=self._session._action_feedback,
             episode_execution_id=interaction.episode_execution_id,
+            act_motion_policies=self._session._act_motion_policies,
         )
         self._evidence_environment = environment
         return environment

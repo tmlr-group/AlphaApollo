@@ -301,6 +301,22 @@ def agent_tool_response_payload(
         if key in raw
     }
     if isinstance(result, ToolResponse):
+        if result.tool_id == "locate":
+            from alphaapollo.domains.robotics.tools.locate_tool import LocateResponse
+
+            if isinstance(result, LocateResponse):
+                payload["result"] = deepcopy(result.public_receipt)
+                if result.exit_code:
+                    payload["isError"] = True
+                return _bound_agent_payload(payload)
+        if result.tool_id == "act":
+            from alphaapollo.domains.robotics.tools.act import ActResponse
+
+            if isinstance(result, ActResponse):
+                payload["result"] = deepcopy(result.public_receipt)
+                if result.exit_code:
+                    payload["isError"] = True
+                return _bound_agent_payload(payload)
         # Parse the output once. Missing structured output stays distinct from
         # an empty object: a successful perception call must not invent results.
         try:
@@ -657,6 +673,7 @@ def _project_tool_result(
             output,
             {
                 "attempts",
+                "execution_status",
                 "edge_check",
                 "target_to_edge_midpoint_m",
                 "measured_span_m",
@@ -680,11 +697,37 @@ def _project_tool_result(
                     "jaw_opening_m",
                     "source_surface_displacement_m",
                     "grasp_evidence",
+                    "requested_gripper_closed",
+                    "requested_lift_m",
+                    "measured_lift_m",
+                    "verification_lift_satisfied",
                 },
             )
             for item in output.get("stages", [])
             if isinstance(item, Mapping)
         ]
+        outcome = output.get("grasp_outcome")
+        if isinstance(outcome, Mapping):
+            result["grasp_outcome"] = _copy_fields(
+                outcome, {"state", "evidence", "held_evidence_available", "closure_obstructed"}
+            )
+        for raw, stage in zip(
+            (item for item in output.get("stages", []) if isinstance(item, Mapping)),
+            result["stages"],
+            strict=True,
+        ):
+            for key in ("measured_before", "measured_after"):
+                measured = raw.get(key)
+                if isinstance(measured, Mapping):
+                    stage[key] = _copy_fields(
+                        measured,
+                        {
+                            "episode_steps_used",
+                            "observation_timestamp",
+                            "jaw_opening_m",
+                            "tool_point_position_m",
+                        },
+                    )
         return result
     if tool_id == "read_feedback":
         return _copy_fields(
@@ -965,10 +1008,13 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             and payload.get("exit_code") == 0
         ):
             limit = MAX_CAMERA_META_RESULT_BYTES
+        elif key == "result" and payload.get("tool_id") == "act":
+            # At most sixteen resolved waypoints plus their measured receipts.
+            limit = 16 * 1024
         elif key == "result" and payload.get("tool_id") in {"grasp_plan", "execute_grasp"}:
             # Two proposals or up to ten stage receipts need to stay structured.
-            limit = 4096
-        if key == "result" and payload.get("tool_id") == "read_feedback":
+            limit = 8192 if payload.get("tool_id") == "execute_grasp" else 4096
+        elif key == "result" and payload.get("tool_id") == "read_feedback":
             limit = 8 * 1024
         if len(text.encode("utf-8")) <= limit:
             continue

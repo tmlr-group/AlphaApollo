@@ -88,6 +88,7 @@ class NativeWorker:
             action_horizon=50,
             frame="environment_origin",
             gripper_semantics="continuous_0_closed_1_open",
+            gripper_command_protocol="named_gripper_command.v1",
             task=case["runtime_task"],
             max_episode_steps=self.horizon,
             harness_revision=harness.REVISION,
@@ -289,14 +290,19 @@ class NativeWorker:
                 return {"step_id": self.steps, "depth_m": z, **calibration}
             if op == "chunk_step":
                 return self._step(args)
-            if op == "eef_joint_target":
+            if op in {"eef_joint_target", "eef_joint_target_numeric"}:
                 from alphaapollo.domains.robotics.runtime.backends.robodojo.kinematics import (
                     DualKinematics,
                 )
 
                 if self.kinematics is None:
                     self.kinematics = DualKinematics(self.benchmark._env)
-                return self.kinematics.target(args["targets"])
+                target = (
+                    self.kinematics.target_numeric
+                    if op == "eef_joint_target_numeric"
+                    else self.kinematics.target
+                )
+                return target(args["targets"])
             if op == "finish_pilot":
                 return self._finish(args["reason"])
             raise ValueError(f"Unknown worker operation: {op}")
