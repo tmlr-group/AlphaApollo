@@ -150,8 +150,11 @@ class AgentEpisodeSession:
         vla_review: bool = False,
         require_original_vla_instruction: bool = False,
         arm_names: tuple[str, ...] = (),
+        workspace: Mapping[str, Any] | None = None,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
+        # Opt-in per-episode workspace (image, python, timeout_s, archive_dir).
+        self._workspace = dict(workspace) if workspace is not None else None
         if type(vla_review) is not bool:
             raise TypeError("vla_review must be a boolean")
         if vla_review and set(self._tool_ids) not in (
@@ -567,9 +570,42 @@ class AgentEpisode:
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,
             episode_execution_id=interaction.episode_execution_id,
+            **self._episode_workspace(),
         )
         self._evidence_environment = environment
         return environment
+
+    def _episode_workspace(self) -> dict[str, Any]:
+        """Build this episode's own workspace; it is never shared between episodes."""
+
+        options = self._session._workspace
+        if options is None:
+            return {}
+        import hashlib
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        from alphaapollo.tool_execution.tools.episode_workspace import (
+            WORKSPACE_README,
+            PodmanEpisodeWorkspaceExecutor,
+        )
+
+        kit = Path(tempfile.mkdtemp(prefix="apollo-robokit-"))
+        try:
+            (kit / "robokit").mkdir()
+            (kit / "robokit/README.md").write_text(WORKSPACE_README, encoding="utf-8")
+            # The executor keeps the registered text; the directory is not needed after.
+            workspace = PodmanEpisodeWorkspaceExecutor(
+                str(kit),
+                {"robokit/README.md": hashlib.sha256(WORKSPACE_README.encode()).hexdigest()},
+                image=options["image"],
+                python_executable=options.get("python", "/usr/local/bin/python"),
+                timeout_s=options.get("timeout_s", 20),
+            )
+        finally:
+            shutil.rmtree(kit)
+        return {"workspace": workspace, "workspace_archive_dir": options.get("archive_dir")}
 
     def completed_evidence(self) -> dict[str, Any]:
         from alphaapollo.reasoning.agents.evidence import agent_trajectory_record
