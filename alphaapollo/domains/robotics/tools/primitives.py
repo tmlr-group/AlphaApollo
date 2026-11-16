@@ -324,8 +324,9 @@ _SERVO_LEAD_RAD = 0.25
 # A Cartesian servo can leave an X5 arm folded against a joint limit with its gripper
 # near home (measured: T5, base and wrist joints at 1.57 rad after a relay); every
 # later servo from there stalls where it starts. Joint commands back to the reset
-# pose (all joints zero) leave that branch, at the IK's own per-step joint bound.
-_UNWIND_STEP_RAD = 0.05
+# pose (all joints zero) leave that branch, at the IK's own per-step joint bound
+# (robodojo kinematics._JOINT_STEP_RAD).
+_UNWIND_STEP_RAD = 0.10
 _UNWIND_TOLERANCE_RAD = 0.02
 # An approach that stalls this far off, having closed less than half the distance it
 # started from, did not move: the arm is folded rather than out of reach.

@@ -400,7 +400,7 @@ def test_a_folded_arm_is_unwound_in_joint_space_and_approaches_again(robot):
     assert len(moves) == result["stages"][1]["steps"]
     # The IK's own joint bound per step; the left arm and both open grippers are held.
     trajectory = np.stack([[1.57, 0.09, 0.28, -1.56, 1.56, 1.38]] + [move[7:13] for move in moves])
-    assert np.max(np.abs(np.diff(trajectory, axis=0))) <= 0.05 + 1e-9
+    assert np.max(np.abs(np.diff(trajectory, axis=0))) <= 0.10 + 1e-9
     assert all(np.allclose(move[0:6], 0.0) and move[6] == 1.0 and move[13] == 1.0 for move in moves)
     assert sum(stage["steps"] for stage in result["stages"]) == result["simulator_steps_executed"]
 

@@ -9,6 +9,14 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+# Per-step bounds of one projection. The official RoboDojo policy moves the X5 joints
+# up to 0.10 rad per step at its 90th percentile (0.16 max, group-1 episodes); at
+# 0.05 rad and 2 cm the scripted motions sat at the joint bound on most steps and a
+# typical 30-40 cm approach took about 45 steps.
+_STEP_M = 0.04
+_STEP_RAD = 0.2
+_JOINT_STEP_RAD = 0.10
+
 
 def _transform(position, wxyz):
     result = np.eye(4)
@@ -72,8 +80,8 @@ class ArmFK:
         current = root @ self.matrix(joints)
         translation = goal[:3, 3] - current[:3, 3]
         rotation = Rotation.from_matrix(goal[:3, :3] @ current[:3, :3].T).as_rotvec()
-        translation *= min(1.0, 0.02 / max(np.linalg.norm(translation), 1e-12))
-        rotation *= min(1.0, 0.1 / max(np.linalg.norm(rotation), 1e-12))
+        translation *= min(1.0, _STEP_M / max(np.linalg.norm(translation), 1e-12))
+        rotation *= min(1.0, _STEP_RAD / max(np.linalg.norm(rotation), 1e-12))
         jacobian = np.empty((6, len(joints)))
         for index in range(len(joints)):
             displaced = joints.copy()
@@ -86,7 +94,8 @@ class ArmFK:
         delta = jacobian.T @ np.linalg.solve(
             jacobian @ jacobian.T + 0.05**2 * np.eye(6), np.r_[translation, rotation]
         )
-        low, high = np.maximum(limits[:, 0], joints - 0.05), np.minimum(limits[:, 1], joints + 0.05)
+        low = np.maximum(limits[:, 0], joints - _JOINT_STEP_RAD)
+        high = np.minimum(limits[:, 1], joints + _JOINT_STEP_RAD)
         if np.any(low > high):
             raise ValueError("Robot joint lies outside the bounded valid interval")
         return np.clip(joints + delta, low, high).astype(np.float32)
