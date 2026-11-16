@@ -37,6 +37,7 @@ from alphaapollo.domains.robotics.runtime import (
     RobotImageOrientation,
     planner_image_transform,
 )
+from alphaapollo.domains.robotics.tools._shared import GripperCommandPreconditionResponse
 from alphaapollo.tool_execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.environments.default.projection import (
     MAX_OBSERVATION_STREAM_BYTES,
@@ -313,6 +314,12 @@ def agent_tool_response_payload(
                 payload["result"] = public_result
         else:
             payload.update(_project_tool_failure(result.tool_id, output))
+            if isinstance(result, GripperCommandPreconditionResponse):
+                payload.update(
+                    error="Explicit gripper commands are required before this action.",
+                    code="gripper_command_required",
+                    required_parameters=list(result.required_parameters),
+                )
             if result.tool_id == "execute_grasp" and output and "stages" in output:
                 payload["result"] = _project_tool_result(result.tool_id, output)
             payload["isError"] = True

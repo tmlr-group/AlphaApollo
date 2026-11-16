@@ -52,6 +52,7 @@ from alphaapollo.domains.robotics.runtime.pose import (
     x5_orientation,
 )
 from alphaapollo.domains.robotics.tools._shared import (
+    GripperCommandPreconditionResponse,
     ToolArgumentError,
     jaw_openings_m,
     last_gripper_command,
@@ -126,7 +127,8 @@ _HOLD_GRIPPER = {
         "type": "boolean",
         "description": (
             "True commands closed, false commands open. Omit to preserve the last "
-            "validated gripper command from any tool or policy. If unknown, specify "
+            "validated boolean gripper command. A continuous-opening policy command "
+            "does not establish that boolean. If unknown, specify "
             "this explicitly or call set_gripper first. This is not grasp verification."
         ),
     }
@@ -331,6 +333,14 @@ NAMED_ARM_REQUIREMENTS = RobotActionRequirements(
 )
 
 
+class _GripperCommandRequired(ToolArgumentError):
+    """Public parameter names only; no measured state or private exception detail."""
+
+    def __init__(self, parameters: tuple[str, ...]) -> None:
+        self.parameters = parameters
+        super().__init__("gripper command is unknown; specify " + ", ".join(parameters))
+
+
 def primitive_spec(
     spec: ToolSpec, arm_names: tuple[str, ...], *, grounded: bool = False
 ) -> ToolSpec:
@@ -366,8 +376,15 @@ def primitive_spec(
     if grounded and len(arm_names) == 2:
         other_grip["other_gripper_closed"] = {
             "type": "boolean",
-            "description": "Command the opposite gripper as in execute_grasp. True closes, "
-            "false opens. Omit to keep a known command. Use only one gripper override form.",
+            "description": "Command the opposite gripper. True closes, false opens. "
+            "Omit only when a prior semantic action established a boolean command. "
+            "After continuous-opening VLA actions provide this explicitly. "
+            + (
+                "Also provide hold_gripper_closed for the selected arm. "
+                if "hold_gripper_closed" in spec.parameters["properties"]
+                else ""
+            )
+            + "Use only one gripper override form.",
         }
     return ToolSpec(
         tool_id=spec.tool_id,
@@ -490,9 +507,26 @@ class PrimitiveTools:
             overrides = dict.fromkeys(other_names, request.arguments["other_gripper_closed"])
         if set(overrides) - other_names:
             raise ToolArgumentError("other_grippers_closed must name only non-selected arms")
+        if any(
+            state.end_effector_frame != "environment_origin" for state in observation.arms.values()
+        ):
+            raise PrimitiveFault("named-arm primitives require environment_origin poses")
+        missing: list[str] = []
+        if (
+            request.tool_id != SET_GRIPPER_SPEC.tool_id
+            and "hold_gripper_closed" not in request.arguments
+            and type(known.get(self._named_arm)) is not bool
+        ):
+            missing.append("hold_gripper_closed")
+        if any(type(overrides.get(name, known.get(name))) is not bool for name in other_names):
+            missing.append(
+                "other_gripper_closed"
+                if self.grounded and len(other_names) == 1
+                else "other_grippers_closed"
+            )
+        if missing:
+            raise _GripperCommandRequired(tuple(missing))
         for name, state in observation.arms.items():
-            if state.end_effector_frame != "environment_origin":
-                raise PrimitiveFault("named-arm primitives require environment_origin poses")
             if name == self._named_arm:
                 continue
             grip = overrides.get(name, known.get(name))
@@ -519,9 +553,7 @@ class PrimitiveTools:
         else:
             closed = self._last_grip()
             if type(closed) is not bool:
-                raise PrimitiveFault(
-                    "gripper command is unknown; specify hold_gripper_closed or call set_gripper"
-                )
+                raise _GripperCommandRequired(("hold_gripper_closed",))
         return 1.0 if closed else -1.0
 
     # -- shared plumbing ------------------------------------------------------
@@ -995,6 +1027,12 @@ class PrimitiveTools:
                 )
             if request.tool_id == ROTATE_WRIST_SPEC.tool_id:
                 return self._rotate_wrist(request, context, deadline=deadline)
+        except _GripperCommandRequired as exc:
+            executed, progress_uncertain = self._failure_progress()
+            response = runtime_failure(
+                request, exc, executed=executed, progress_uncertain=progress_uncertain
+            )
+            return GripperCommandPreconditionResponse(response, required_parameters=exc.parameters)
         except Exception as exc:  # noqa: BLE001 - primitive faults are episode data
             executed, progress_uncertain = self._failure_progress()
             return runtime_failure(
