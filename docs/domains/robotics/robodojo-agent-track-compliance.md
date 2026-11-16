@@ -119,7 +119,7 @@
 | 任务文本 | ⚠️ 给少了 | planner 收到的是 RoboDojo 原生短指令 `task_description`，不是官方 Detail Description，缺少评分表和收尾要求（例如“松开夹爪、双臂回到初始位姿”）。不违规，但损失了允许提供的关键信息。RoboDojo 公开代码（`RoboDojo-Benchmark/RoboDojo@f57e163`）里还没有 `detailed_instruction` 字段，需要从官方任务规范页保存原文和 SHA256 |
 | 深度（#709） | ⚠️ 未确认，作为可选开关 | 深度来自给 Isaac 渲染管线额外挂的 `metric_depth` 标注器。官方 `env_cfg/arx_x5.yml` 里 `depth: false`，允许的观测清单也没有深度。处理方式：深度做成可选开关（后端 `enable_depth`，默认关闭），在官方明确许可这一标注器之前，正式候选使用 RGB 或 RGB + 标定。可用多视角三角化或通用模型从 RGB 推算深度；开启仿真器度量深度的结果单列为 RGB-D 诊断对照。协议用的措辞是“包括”，不是穷举，如需确定可以问官方委员会 |
 | 跨回合记忆（#749、#678 的跨回合部分） | ❌ 不能进主成绩 | 只能作研究对照 |
-| #742 `public_requirements` | ⚠️ 需约束 | 这个机制能按 task_uid 追加文字，只能用来放官方 Detail Description 原文 |
+| 当前任务文本（[#742](https://github.com/tmlr-group/AlphaApollo/pull/742) 候选实现） | 按本回合绑定 | 读取当前官方观测的 `extra_info.detailed_instruction`。旧版后端缺少这个字段时，读取经摘要校验的当前任务官方说明，未收录的任务或变体报错。配置不能追加 `public_requirements`。 |
 | main 中按任务写的 RoboDojo 提示 | ✅ 未发现 | |
 | 开发流程（group 0 迭代，group 1 判断） | ✅ 合规 | 前提是只改进通用能力，并保留开发日志 |
 
@@ -207,7 +207,7 @@
 
 1. 把 planner 的任务文本换成官方 Detail Description 原文，每个任务一份，记录来源和 SHA256。换文本后，planner 条件的基线（C0b、C1）需要重跑；VLA 的指令保持不变（#730）。
 2. 深度为可选开关：每条结果声明观测设置（RGB / RGB + 标定 / 仿真 RGB-D）。在官方明确许可该标注器之前，仿真 RGB-D 仅作诊断对照；正式候选保持关闭。
-3. 系统提示、工具描述和技能文档对所有任务完全一致；`public_requirements` 只放官方原文。
+3. 所有任务共用同一套系统提示、工具描述和技能文档。每回合只注入当前任务的官方 Detail Description，来源和回退版本应可核对。
 4. 跨回合记忆、评测时多轮进化只作研究对照。
 5. 开发阶段进化要使用与评测分开的探索集，产出要经过通用性检查，并在未见任务上验证。
 6. 保留版本和开发日志，以备提交榜单时公开。
