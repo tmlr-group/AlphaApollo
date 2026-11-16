@@ -62,7 +62,8 @@ class Scene:
 
 
 class Motion:
-    def __init__(self, scene):
+    def __init__(self, scene, grounded=False):
+        assert grounded, "grasp stages use the grounded primitive contract"
         self.scene = scene
         self.calls = []
         self.lose_ack = False

@@ -1,5 +1,26 @@
 # Experimental calibrated grasp geometry
 
+## Evaluation setting: simulator-depth ablation
+
+`back_project`, `grasp_plan` and `execute_grasp` read metric depth and camera
+calibration from the simulator (`enable_depth`, `enable_calibration`). That
+observation is not available to an RGB-only policy, so a run granting any of
+these tools is an ablation outside the compliant main evaluation setting. Its
+method identity records `grounded_grasp_ablation` with the granted tools and
+`observation: simulator_metric_depth`; report such runs separately from main
+results.
+
+The same grants select the grounded primitive contract: the extended
+`move_to` (`quaternion_xyzw`, `tool_point_local_m`, `mode`, and for named arms
+`profile` and `grasp_axes`), the scalar `other_gripper_closed` for two-arm
+robots, the grasp-oriented `set_gripper` description, measured `arm`,
+`gripper_opening_normalized`, `jaw_opening_m`, `initial_eef_pos` and
+`eef_delta_m` primitive result fields, and `jaw_opening_m` rows in opt-in
+`vla_act` receipts. Without these grants the primitive and `vla_act` schemas and
+results are unchanged.
+
+## Contract
+
 `grasp_plan` and `execute_grasp` require an explicit tool grant. They are absent
 from `RobotEnvironment`'s legacy default catalog. An explicit grant on an
 unsupported episode fails initialization before the model runs; it is not

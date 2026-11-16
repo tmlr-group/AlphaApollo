@@ -149,6 +149,8 @@ class AgentEpisodeSession:
         image_frame: str = "upright",
         vla_review: bool = False,
         require_original_vla_instruction: bool = False,
+        vla_action_receipts: bool = False,
+        public_time_budget: bool = False,
         arm_names: tuple[str, ...] = (),
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
@@ -165,6 +167,14 @@ class AgentEpisodeSession:
         if require_original_vla_instruction and "vla_act" not in self._tool_ids:
             raise ValueError("require_original_vla_instruction requires vla_act")
         self._require_original_vla_instruction = require_original_vla_instruction
+        if type(vla_action_receipts) is not bool:
+            raise TypeError("vla_action_receipts must be a boolean")
+        if vla_action_receipts and ("vla_act" not in self._tool_ids or vla_review):
+            raise ValueError("vla_action_receipts requires vla_act without VLA review")
+        self._vla_action_receipts = vla_action_receipts
+        if type(public_time_budget) is not bool:
+            raise TypeError("public_time_budget must be a boolean")
+        self._public_time_budget = public_time_budget
         self._arm_names = arm_names
         self._image_frame = image_frame
         granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
@@ -273,10 +283,19 @@ class AgentEpisodeSession:
         )
 
         granted = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in self._tool_ids)
-        narrowed = vla_act_spec(max_actions_limit=self._max_vla_actions)
+        narrowed = vla_act_spec(
+            max_actions_limit=self._max_vla_actions, action_receipts=self._vla_action_receipts
+        )
         published = tuple(
             narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted
         )
+        from alphaapollo.domains.robotics.tools.grasp import GROUNDED_TOOL_IDS
+
+        grounded = bool(GROUNDED_TOOL_IDS.intersection(self._tool_ids))
+        if grounded:
+            from alphaapollo.domains.robotics.tools.primitives import grounded_primitive_spec
+
+            published = tuple(grounded_primitive_spec(spec) for spec in published)
         if self._arm_names:
             from alphaapollo.domains.robotics.tools.control_arm import control_arm_spec
             from alphaapollo.domains.robotics.tools.primitives import primitive_spec
@@ -284,7 +303,7 @@ class AgentEpisodeSession:
             published = tuple(
                 control_arm_spec(self._arm_names)
                 if spec.tool_id == "control_arm"
-                else primitive_spec(spec, self._arm_names)
+                else primitive_spec(spec, self._arm_names, grounded=grounded)
                 if spec.tool_id in {"set_gripper", "retreat", "move_to", "rotate_wrist"}
                 else spec
                 for spec in published
@@ -534,6 +553,7 @@ class AgentEpisode:
             perception_provider_identity=self._session._perception_provider_identity,
             vla_default_max_actions=self._session._max_vla_actions,
             vla_max_actions_limit=self._session._max_vla_actions,
+            vla_action_receipts=self._session._vla_action_receipts,
             overrides=overrides,
         )
 
@@ -558,6 +578,7 @@ class AgentEpisode:
             layout = capabilities.native_layout if capabilities is not None else None
             narrowed = vla_act_spec(
                 max_actions_limit=self._session._max_vla_actions,
+                action_receipts=self._session._vla_action_receipts,
                 supports_gripper_handoff=(
                     layout is not None and layout.binary_gripper_channel is not None
                 ),
@@ -577,7 +598,9 @@ class AgentEpisode:
             finish_tool_id="finish" if "finish" in self._session._tool_ids else None,
             max_turns=self._session._runtime_max_turns,
             max_episode_steps=interaction.policy_horizon,
-            deadline_monotonic=interaction.deadline_monotonic,
+            deadline_monotonic=(
+                interaction.deadline_monotonic if self._session._public_time_budget else None
+            ),
             tool_timeout_s=self._session._tool_timeout_s,
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,

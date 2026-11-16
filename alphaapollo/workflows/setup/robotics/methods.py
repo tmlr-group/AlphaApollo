@@ -32,6 +32,7 @@ from alphaapollo.domains.robotics.planning.methods.agentic import (
     PERCEPTION_TOOL_IDS,
     validate_evaluation_tool_ids,
 )
+from alphaapollo.domains.robotics.tools.grasp import GROUNDED_TOOL_IDS
 from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
 from alphaapollo.domains.robotics.tools.vla import MAX_ACTIONS_LIMIT
 from alphaapollo.records.values import _thaw_json
@@ -80,6 +81,8 @@ class _AgentMethodSpec:
     pi_configured_default: bool
     vla_review: bool
     require_original_vla_instruction: bool
+    vla_action_receipts: bool
+    public_time_budget: bool
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
 
@@ -195,6 +198,14 @@ def _resolve_agent_capabilities(
     )
 
 
+def _grounded_grasp_identity(tool_ids: Sequence[str]) -> dict[str, Any]:
+    """Mark simulator-depth grants as an ablation outside the compliant main setting."""
+    granted = sorted(GROUNDED_TOOL_IDS.intersection(tool_ids))
+    if not granted:
+        return {}
+    return {"grounded_grasp_ablation": {"tools": granted, "observation": "simulator_metric_depth"}}
+
+
 def _agent_limits(options: Mapping[str, Any]) -> tuple[int, int | float | None]:
     maximum = _positive_int(options.get("max_vla_actions", 25), "driver.options.max_vla_actions")
     if maximum > MAX_ACTIONS_LIMIT:
@@ -248,6 +259,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "gpt6_review",
             "vla_review",
             "require_original_vla_instruction",
+            "vla_action_receipts",
+            "public_time_budget",
         },
         required={"runtime", "system_prompt"},
         where="driver.options",
@@ -271,6 +284,14 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
     if require_original and "vla_act" not in granted:
         raise ConfigError("driver.options.require_original_vla_instruction requires vla_act")
     driver_options, runtime, vla_review = _resolve_review_policy(driver_options, runtime, granted)
+    action_receipts = driver_options.get("vla_action_receipts", False)
+    if type(action_receipts) is not bool:
+        raise ConfigError("driver.options.vla_action_receipts must be a boolean")
+    if action_receipts and ("vla_act" not in granted or vla_review):
+        raise ConfigError("driver.options.vla_action_receipts requires vla_act without vla_review")
+    public_time_budget = driver_options.get("public_time_budget", False)
+    if type(public_time_budget) is not bool:
+        raise ConfigError("driver.options.public_time_budget must be a boolean")
     if vla_review:
         max_vla_actions = driver_options["max_vla_actions"]
     if vla_review and not 1 <= config.evaluation_profile.prediction_horizon <= 50:
@@ -311,6 +332,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         pi_configured_default=configured_default,
         vla_review=vla_review,
         require_original_vla_instruction=require_original,
+        vla_action_receipts=action_receipts,
+        public_time_budget=public_time_budget,
         image_frame=driver_options.get("image_frame"),
     )
     if runtime.type == "external":
@@ -795,6 +818,11 @@ def _agent_method_identity(
     }
     if spec.require_original_vla_instruction:
         method_identity["require_original_vla_instruction"] = True
+    if spec.vla_action_receipts:
+        method_identity["vla_action_receipts"] = True
+    if spec.public_time_budget:
+        method_identity["public_time_budget"] = True
+    method_identity.update(_grounded_grasp_identity(spec.capabilities.tool_ids))
     if spec.vla_review:
         method_identity["control_protocol"] = {
             "name": "gpt6_vla_review_v1",
@@ -891,6 +919,8 @@ def _build_robotics_workflow_method(
         require_original_vla_instruction=(
             single_agent.require_original_vla_instruction if single_agent else False
         ),
+        vla_action_receipts=single_agent.vla_action_receipts if single_agent else False,
+        public_time_budget=single_agent.public_time_budget if single_agent else False,
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
         max_vla_actions=spec.max_vla_actions,
@@ -1003,6 +1033,7 @@ def _build_robotics_workflow_method(
         "max_vla_actions": spec.max_vla_actions,
         "tool_timeout_s": spec.tool_timeout_s,
         "tools": list(tool_ids),
+        **_grounded_grasp_identity(tool_ids),
     }
     perception_identity = perception.identity() if perception is not None else None
     if perception_identity is not None:

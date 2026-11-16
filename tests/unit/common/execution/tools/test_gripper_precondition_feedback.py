@@ -110,7 +110,7 @@ def test_vla_ack_is_recorded_but_continuous_commands_do_not_become_booleans():
     ep.execute(action)
     assert ep._last_action == action
     assert ep.gripper_commands() == {}
-    tools = PrimitiveTools(ep)
+    tools = PrimitiveTools(ep, grounded=True)
     response = tools.execute(request(), ExecutionContext(session_id="test", max_steps=1))
     assert isinstance(response, GripperCommandPreconditionResponse)
     assert set(response.required_parameters) == {"hold_gripper_closed", "other_gripper_closed"}
@@ -126,7 +126,7 @@ def test_vla_ack_is_recorded_but_continuous_commands_do_not_become_booleans():
 def test_explicit_false_executes_and_known_boolean_commands_remain_optional():
     ep, backend = episode()
     ep.execute(native_action())
-    tools = PrimitiveTools(ep)
+    tools = PrimitiveTools(ep, grounded=True)
     response = tools.execute(
         request(hold_gripper_closed=False, other_gripper_closed=False),
         ExecutionContext(session_id="test", max_steps=1),
@@ -147,6 +147,30 @@ def test_explicit_false_executes_and_known_boolean_commands_remain_optional():
     response = tools.execute(request(), ExecutionContext(session_id="test", max_steps=1))
     assert isinstance(response, GripperCommandPreconditionResponse)
     assert backend.steps_used == 4
+
+
+def test_default_named_arm_hint_can_be_followed_without_grounded_parameters():
+    ep, backend = episode()
+    ep.execute(native_action())
+    tools = PrimitiveTools(ep)
+    args = dict(request().arguments)
+    args.pop("mode")
+    call = ToolRequest(call_id="default", tool_id="move_to", arguments=args)
+    context = ExecutionContext(session_id="test", max_steps=1)
+    response = tools.execute(call, context)
+    public = agent_tool_response_payload(response, request=call)
+    assert public["required_parameters"] == ["hold_gripper_closed", "other_grippers_closed"]
+    schema = primitive_spec(MOVE_TO_SPEC, ("left", "right"))
+    assert set(public["required_parameters"]) <= schema.parameters["properties"].keys()
+    assert backend.steps_used == 1
+    corrected = ToolRequest(
+        call_id="retry",
+        tool_id="move_to",
+        arguments={**args, "hold_gripper_closed": False, "other_grippers_closed": {"right": False}},
+    )
+    assert tools.execute(corrected, context).exit_code == 0
+    assert backend.steps_used == 2
+    assert ep.gripper_commands() == {"left": False, "right": False}
 
 
 @pytest.mark.parametrize(
@@ -213,10 +237,10 @@ def test_typed_hint_does_not_publish_raw_exception_or_guessed_state():
 
 
 def test_schema_explains_boolean_unknown_after_continuous_policy_commands():
-    schema = primitive_spec(MOVE_TO_SPEC, ("alpha", "beta"))
+    schema = primitive_spec(MOVE_TO_SPEC, ("alpha", "beta"), grounded=True)
     properties = schema.parameters["properties"]
     assert "continuous-opening" in properties["other_gripper_closed"]["description"]
-    assert "boolean" in properties["hold_gripper_closed"]["description"]
+    assert "hold_gripper_closed" in properties["other_gripper_closed"]["description"]
     assert "other_gripper_closed" not in schema.parameters["required"]
 
 
@@ -232,7 +256,7 @@ def test_real_backend_runtime_fault_remains_generic(monkeypatch):
         return execute(action)
 
     monkeypatch.setattr(backend, "execute", fail_pose)
-    tools = PrimitiveTools(ep)
+    tools = PrimitiveTools(ep, grounded=True)
     response = tools.execute(
         request(hold_gripper_closed=False, other_gripper_closed=False),
         ExecutionContext(session_id="test", max_steps=1),
