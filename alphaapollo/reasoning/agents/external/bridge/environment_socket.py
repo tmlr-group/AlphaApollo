@@ -241,6 +241,14 @@ class RuntimeEnvironmentSocket:
                     payload["supports_tool_rejections"] = True
                 self._send_response(connection, payload)
                 return
+            if request.get("method") == "record_compaction_summary":
+                # Not a tool call: the agent's own context summary, written to
+                # its episode workspace when the Environment keeps one.
+                record = getattr(self._environment, "record_compaction_summary", None)
+                summary = request.get("summary")
+                recorded = callable(record) and isinstance(summary, str) and record(summary) is True
+                self._send_response(connection, {"recorded": recorded})
+                return
             action = request.get("action")
             if not isinstance(action, Mapping):
                 raise TypeError("Environment bridge action must be a JSON object")

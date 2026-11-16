@@ -31,12 +31,45 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync, writeSync } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, writeSync } from "node:fs";
 import { lstat, open, realpath, unlink } from "node:fs/promises";
+import { connect } from "node:net";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const ENV_KEY = "ALPHAAPOLLO_MCP_SERVERS";
+// Written by the Runtime's environment socket into Pi's working directory.
+const ENVIRONMENT_ENDPOINT = ".alphaapollo-environment.json";
+const COMPACTION_SUMMARY_MAX_CHARS = 65536;
+
+// Send the compaction summary to the Environment, which writes it to the
+// episode workspace's summary.md. Best effort: it never blocks compaction.
+function sendCompactionSummary(summary: string): Promise<void> {
+  return new Promise((done) => {
+    let endpoint: { host?: unknown; port?: unknown; token?: unknown };
+    try {
+      endpoint = JSON.parse(readFileSync(resolve(process.cwd(), ENVIRONMENT_ENDPOINT), "utf8"));
+    } catch {
+      done();
+      return;
+    }
+    const { host, port, token } = endpoint ?? {};
+    if (host !== "127.0.0.1" || !Number.isInteger(port) || typeof token !== "string") {
+      done();
+      return;
+    }
+    const socket = connect({ host, port: port as number });
+    const finish = () => { socket.destroy(); done(); };
+    socket.setTimeout(5000, finish);
+    socket.on("error", finish);
+    socket.on("data", (chunk) => { if (chunk.includes(10)) finish(); });
+    socket.on("connect", () => {
+      socket.write(`${JSON.stringify({
+        token, method: "record_compaction_summary", summary: summary.slice(0, COMPACTION_SUMMARY_MAX_CHARS),
+      })}\n`);
+    });
+  });
+}
 const INITIAL_CONTENT_ENV_KEY = "ALPHAAPOLLO_INITIAL_CONTENT_PATH";
 const IMAGE_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES";
 const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
@@ -647,8 +680,13 @@ export default async function (pi: ExtensionAPI) {
     }
   };
   if (audit !== undefined) {
-    pi.on("session_compact", (event, context) => { recordAudit(event, context); });
   }
+  // Both native and Apollo-handled compaction end with session_compact.
+  pi.on("session_compact", async (event, context) => {
+    if (audit !== undefined) recordAudit(event, context);
+    const summary = (event as { compactionEntry?: { summary?: unknown } }).compactionEntry?.summary;
+    if (typeof summary === "string" && summary.trim()) await sendCompactionSummary(summary);
+  });
   if (samplingRaw !== undefined) {
     try {
       sampling = JSON.parse(samplingRaw);
