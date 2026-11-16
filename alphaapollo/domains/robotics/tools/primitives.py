@@ -390,7 +390,10 @@ _MOVE_PROPERTIES: dict[str, Any] = {
     },
     "pick": {
         **_POINT,
-        "description": "Top centre of the object to grasp (centre_xyz of its region).",
+        "description": (
+            "Top centre of the object to grasp (centre_xyz of its region), as an object "
+            "{x, y, z} in metres, not a list."
+        ),
     },
     "pick_region": {
         **_REGION_REF,
@@ -436,7 +439,8 @@ _MOVE_PROPERTIES: dict[str, Any] = {
     "place": {
         **_POINT,
         "description": (
-            "Point to release above. A region's centre_xyz can be passed as measured: "
+            "Point to release above, as an object {x, y, z} in metres, not a list. A "
+            "region's centre_xyz can be passed as measured: "
             "for a container that is its rim, so the object drops in."
         ),
     },
