@@ -366,8 +366,8 @@ _EMPTY_GRIP_OPENING = 0.05
 # object squeezed out while lifting lets them close by more than a few mm.
 _EMPTY_PAD_GAP_MM = 3.0
 _SLIP_PAD_GAP_MM = 4.0
-# Objects no longer than this fit between the open jaws lengthwise. Measured on the
-# X5: pinching such an object along its long axis held, across it squeezed it out.
+# Objects no longer than this fit between the open jaws lengthwise, so either grasp
+# direction is possible (across the width is preferred; see pick_place).
 _LENGTHWISE_GRASP_M = 0.06
 
 _POINT = object_schema(
@@ -1832,9 +1832,11 @@ class PrimitiveTools:
             if float(args.get("object_length_m", math.inf)) > _LENGTHWISE_GRASP_M:
                 grasps = [limit_pick_yaw(axis + math.pi / 2)]  # too long to span: across
             else:
-                # Short enough to span either way: a grasp across the width is the
-                # alternative when it lets the place wrist apply the requested turn.
-                grasps = [limit_pick_yaw(axis), limit_pick_yaw(axis + math.pi / 2)]
+                # Short enough to span either way. Across the width comes first: on group
+                # 1 (T3, T5), pinches whose jaws stopped near the length slipped or dropped
+                # 15 of 42 times, near the width 13 of 90. Lengthwise is the alternative
+                # when it lets the place wrist apply the requested turn.
+                grasps = [limit_pick_yaw(axis + math.pi / 2), limit_pick_yaw(axis)]
                 grasps.sort(key=turn_error)
             closing = grasps[0]
         # A wrist yaw can run into a joint limit that depends on where the arm is.

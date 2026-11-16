@@ -276,9 +276,9 @@ def test_route_check_tries_the_next_wrist_yaw_before_refusing(robot):
 
     assert result["outcome"] == "placed"
     first, second = result["reach_check"]
-    assert first == {"wrist_yaw_deg": 60, "blocked_at": "pick_grasp", "short_by_m": 0.05}
-    # A short object is next taken across its width, still fully aligned.
-    assert second == {"wrist_yaw_deg": -30, "blocked_at": None}
+    assert first == {"wrist_yaw_deg": -30, "blocked_at": "pick_grasp", "short_by_m": 0.05}
+    # A short object is taken across its width first, then along it, still fully aligned.
+    assert second == {"wrist_yaw_deg": 60, "blocked_at": None}
 
 
 def test_unreachable_place_keeps_the_object_held(robot):
@@ -515,7 +515,7 @@ def test_a_centimetre_stall_tries_the_next_wrist_yaw_before_closing(robot):
     rpc, _, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])
     top_down = rotate_quaternion(_X5_FORWARD_QUATERNION, [-np.pi / 2, 0.0, 0.0])
-    rpc.miss_at_wrist = rotate_quaternion(top_down, [0.0, 0.0, np.radians(45)])
+    rpc.miss_at_wrist = rotate_quaternion(top_down, [0.0, 0.0, np.radians(-45)])  # across
 
     _, result = invoke(
         tools,
