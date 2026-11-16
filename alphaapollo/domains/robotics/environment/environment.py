@@ -190,9 +190,17 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         catalog: ToolCatalog | None = None,
         image_frame: str = "upright",
         episode_execution_id: str | None = None,
+        act_motion_intent: bool = False,
+        act_motion_policies: bool = False,
         readonly_workspace: Any | None = None,
         workspace: Any | None = None,
     ) -> None:
+        if type(act_motion_intent) is not bool:
+            raise TypeError("act_motion_intent must be boolean")
+        self._act_motion_intent = act_motion_intent
+        if type(act_motion_policies) is not bool:
+            raise TypeError("act_motion_policies must be boolean")
+        self._act_motion_policies = act_motion_policies
         if not is_robot_episode(episode):
             raise TypeError("episode must implement RobotEpisode")
         instruction = _require_non_empty_string(instruction, name="instruction")
@@ -263,7 +271,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         # Absolute targets must use a fresh measured pose after *any* tool,
         # especially when the planner switches from a VLA chunk to direct control.
         self._direct_pose_feedback = bool(
-            {"control_arm", "control_body", "navigate_to"} & supplied_ids
+            {"act", "control_arm", "control_body", "navigate_to"} & supplied_ids
         )
         self._body_control = bool({"control_body", "navigate_to"} & supplied_ids)
         self._grasp_tools = bool({"grasp_plan", "execute_grasp"} & supplied_ids)
@@ -437,6 +445,24 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                         grasp_spec(spec, geometry)
                         if spec.tool_id in {"grasp_plan", "execute_grasp"}
                         else spec
+                        for spec in self._catalog.list_specs(include_internal=True)
+                    )
+                )
+            if "act" in {spec.tool_id for spec in self._catalog.list_specs(include_internal=True)}:
+                from alphaapollo.domains.robotics.tools.act import act_spec
+
+                if self._act_motion_intent:
+                    from alphaapollo.domains.robotics.tools.motion_act import motion_act_spec
+
+                    act_spec = motion_act_spec
+                if self._act_motion_policies:
+                    from alphaapollo.domains.robotics.tools.motion_policy import policy_act_spec
+
+                    act_spec = policy_act_spec
+
+                self._catalog = ToolCatalog(
+                    tuple(
+                        act_spec(spec, self._episode)
                         for spec in self._catalog.list_specs(include_internal=True)
                     )
                 )

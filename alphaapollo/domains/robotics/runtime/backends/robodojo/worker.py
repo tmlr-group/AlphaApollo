@@ -88,6 +88,7 @@ class NativeWorker:
             action_horizon=50,
             frame="environment_origin",
             gripper_semantics="continuous_0_closed_1_open",
+            gripper_command_protocol="named_gripper_command.v1",
             task=case["runtime_task"],
             max_episode_steps=self.horizon,
             harness_revision=harness.REVISION,
@@ -111,12 +112,8 @@ class NativeWorker:
             cam_high=images.get("cam_head", images.get("cam_high")),
             cam_left_wrist=images["cam_left_wrist"],
             cam_right_wrist=images["cam_right_wrist"],
-            # Preserve the canonical 14-D policy stream. Its gripper entries can
-            # come from prev_control; read both physical sliders separately.
+            # Keep the native gripper command channels in the canonical policy stream.
             states=native["state"],
-            finger_joint_positions_m=np.asarray(
-                [manager.get_end_effector_real_val(robots[arm])[0] for arm in ("left", "right")]
-            ),
             instruction=native["task_description"],
             eef_positions=poses[:, :3],
             eef_quaternions_wxyz=poses[:, 3:],
@@ -134,6 +131,11 @@ class NativeWorker:
             observation["metric_depth_cameras"] = [
                 name for name, (depth, _) in self.depth_frames.items() if depth is not None
             ]
+            if "fixed_camera" in observation["metric_depth_cameras"]:
+                # Physical slider positions are an additional diagnostic measurement.
+                observation["finger_joint_positions_m"] = np.asarray(
+                    [manager.get_end_effector_real_val(robots[arm])[0] for arm in ("left", "right")]
+                )
         self.observation = observation
 
     def _reset(self, args):
@@ -289,14 +291,19 @@ class NativeWorker:
                 return {"step_id": self.steps, "depth_m": z, **calibration}
             if op == "chunk_step":
                 return self._step(args)
-            if op == "eef_joint_target":
+            if op in {"eef_joint_target", "eef_joint_target_numeric"}:
                 from alphaapollo.domains.robotics.runtime.backends.robodojo.kinematics import (
                     DualKinematics,
                 )
 
                 if self.kinematics is None:
                     self.kinematics = DualKinematics(self.benchmark._env)
-                return self.kinematics.target(args["targets"])
+                target = (
+                    self.kinematics.target_numeric
+                    if op == "eef_joint_target_numeric"
+                    else self.kinematics.target
+                )
+                return target(args["targets"])
             if op == "finish_pilot":
                 return self._finish(args["reason"])
             raise ValueError(f"Unknown worker operation: {op}")

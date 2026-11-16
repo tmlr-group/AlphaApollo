@@ -1,5 +1,6 @@
 """Robotics tool declarations, including Environment-owned control and observation tools."""
 
+from alphaapollo.domains.robotics.tools.act import ACT_SPEC
 from alphaapollo.domains.robotics.tools.control_arm import CONTROL_ARM_SPEC
 from alphaapollo.domains.robotics.tools.control_body import CONTROL_BODY_SPEC
 from alphaapollo.domains.robotics.tools.grasp import GRASP_SPECS
@@ -46,6 +47,8 @@ FINISH_SPEC = ToolSpec(
     source=FINISH_TOOL_SOURCE,
     adaptations=("Handled by RobotEnvironment, not by a model provider.",),
 )
+
+ROBOTICS_EXPERIMENTAL_SPECS = (ACT_SPEC,)
 
 DEFAULT_ROBOTICS_EXECUTABLE_SPECS = (
     CONTROL_ARM_SPEC,

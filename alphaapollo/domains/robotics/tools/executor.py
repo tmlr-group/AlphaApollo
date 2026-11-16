@@ -19,9 +19,11 @@ from alphaapollo.domains.robotics.runtime import (
     read_robot_action_capabilities,
 )
 from alphaapollo.domains.robotics.tools._shared import runtime_failure
+from alphaapollo.domains.robotics.tools.act import ActTools
 from alphaapollo.domains.robotics.tools.catalog import (
     DEFAULT_ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_EXECUTABLE_SPECS,
+    ROBOTICS_EXPERIMENTAL_SPECS,
     ROBOTICS_TOOL_SPECS,
 )
 from alphaapollo.domains.robotics.tools.control_arm import (
@@ -135,7 +137,9 @@ class RoboticsToolExecutor:
                 "build_robotics_tool_executors"
             )
         materialized = dict(executors)
-        expected = {spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS}
+        expected = {
+            spec.tool_id for spec in (*ROBOTICS_EXECUTABLE_SPECS, *ROBOTICS_EXPERIMENTAL_SPECS)
+        }
         unexpected = sorted(set(materialized) - expected)
         if unexpected:
             raise ValueError(f"robotics executors contain unknown tool ids: {unexpected}")
@@ -176,7 +180,7 @@ class RoboticsToolExecutor:
             ) as check:
                 try:
                     capabilities = read_robot_action_capabilities(self._episode)
-                    if isinstance(executor, PrimitiveTools):
+                    if isinstance(executor, (PrimitiveTools, ActTools)):
                         requirements = executor.action_requirements(capabilities)
                     require_action_capabilities(requirements, capabilities)
                 except Exception as exc:  # noqa: BLE001 - refusal must not enter a handler
@@ -238,6 +242,11 @@ def build_robotics_tool_executors(
     vla_max_actions_limit: int = MAX_ACTIONS_LIMIT,
     vla_action_receipts: bool = False,
     overrides: Mapping[str, ToolExecutor] | None = None,
+    act_ref_resolver=None,
+    act_cancelled=None,
+    act_motion_intent: bool = False,
+    act_episode_deadline_monotonic: float | None = None,
+    act_motion_policies: bool = False,
 ) -> Mapping[str, ToolExecutor]:
     """Build only granted executable handlers, sharing each tool family's instance.
 
@@ -253,7 +262,13 @@ def build_robotics_tool_executors(
     RoboticsToolExecutor owns handler cleanup, including shared overrides.
     """
 
-    executable_ids = {spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS}
+    if type(act_motion_intent) is not bool:
+        raise TypeError("act_motion_intent must be boolean")
+    if type(act_motion_policies) is not bool:
+        raise TypeError("act_motion_policies must be boolean")
+    executable_ids = {
+        spec.tool_id for spec in (*ROBOTICS_EXECUTABLE_SPECS, *ROBOTICS_EXPERIMENTAL_SPECS)
+    }
     if tool_ids is None:
         granted = tuple(spec.tool_id for spec in DEFAULT_ROBOTICS_EXECUTABLE_SPECS)
     else:
@@ -262,7 +277,10 @@ def build_robotics_tool_executors(
         if any(not isinstance(tool_id, str) for tool_id in tool_ids):
             raise TypeError("tool_ids must contain strings")
         granted = tuple(dict.fromkeys(tool_ids))
-        unknown = sorted(set(granted) - {spec.tool_id for spec in ROBOTICS_TOOL_SPECS})
+        unknown = sorted(
+            set(granted)
+            - {spec.tool_id for spec in (*ROBOTICS_TOOL_SPECS, *ROBOTICS_EXPERIMENTAL_SPECS)}
+        )
         if unknown:
             raise ValueError(f"robotics grants contain unknown tool ids: {unknown}")
     if overrides is not None and not isinstance(overrides, Mapping):
@@ -332,6 +350,29 @@ def build_robotics_tool_executors(
             grounded=grounded,
         )
         supplied.update({tool_id: primitives for tool_id in primitive_ids})
+    if "act" in pending:
+        if act_motion_policies:
+            from alphaapollo.domains.robotics.tools.motion_policy import MotionPolicyActTools
+
+            supplied["act"] = MotionPolicyActTools(
+                episode,
+                ref_resolver=act_ref_resolver,
+                cancelled=act_cancelled,
+                episode_deadline_monotonic=act_episode_deadline_monotonic,
+            )
+        elif act_motion_intent:
+            from alphaapollo.domains.robotics.tools.motion_act import MotionIntentActTools
+
+            supplied["act"] = MotionIntentActTools(
+                episode,
+                ref_resolver=act_ref_resolver,
+                cancelled=act_cancelled,
+                episode_deadline_monotonic=act_episode_deadline_monotonic,
+            )
+        else:
+            supplied["act"] = ActTools(
+                episode, ref_resolver=act_ref_resolver, cancelled=act_cancelled
+            )
     if "control_arm" in pending:
         supplied["control_arm"] = DirectPoseTool(episode=episode)
     if "control_body" in pending:
@@ -353,6 +394,8 @@ def build_robotics_tool_executors(
     ):
         if tool_id in bound:
             action_requirements[tool_id] = PRIMITIVE_ACTION_REQUIREMENTS
+    if "act" in bound:
+        action_requirements["act"] = PRIMITIVE_ACTION_REQUIREMENTS
     for tool_id in {"grasp_plan", "execute_grasp"} & bound.keys():
         action_requirements[tool_id] = GraspTools.action_requirements
     vla_requirements = None
