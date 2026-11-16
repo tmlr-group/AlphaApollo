@@ -163,7 +163,7 @@ def test_declared_target_caps_equal_actual_existing_primitive_caps(tmp_path, pro
     try:
         initial = np.asarray(f.episode.observe().arms["left"].end_effector_position_m)
         q = [0, 0, math.sin(0.4), math.cos(0.4)]
-        response = PrimitiveTools(f.episode).execute(
+        response = PrimitiveTools(f.episode, grounded=True).execute(
             ToolRequest(
                 call_id="legacy",
                 tool_id="move_to",
