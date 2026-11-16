@@ -28,6 +28,9 @@ from alphaapollo.domains.robotics.planning.controller import (
     RoboticsEvaluationMethod,
 )
 from alphaapollo.domains.robotics.planning.manifests import validate_location_free_identity
+from alphaapollo.domains.robotics.planning.methods._agentic.idle_fallback import (
+    IdleFallbackPolicy,
+)
 from alphaapollo.domains.robotics.planning.methods.agentic import (
     PERCEPTION_TOOL_IDS,
     validate_evaluation_tool_ids,
@@ -59,6 +62,9 @@ from alphaapollo.workflows.setup.robotics.memory import build_robotics_episode_m
 
 _PI_CONFIGURED_DEFAULT_LABEL = "pi-configured-default"
 _PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
+# Bounds for the opt-in idle-Agent VLA handoff (driver.options.idle_fallback).
+_MAX_IDLE_TURNS = 1000
+_MAX_IDLE_MIN_STEPS = 1000
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +89,8 @@ class _AgentMethodSpec:
     vla_action_receipts: bool
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
+    min_vla_actions: int | None = None
+    idle_fallback: IdleFallbackPolicy | None = None
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -203,6 +211,51 @@ def _agent_limits(options: Mapping[str, Any]) -> tuple[int, int | float | None]:
     return maximum, timeout
 
 
+def _min_vla_actions(
+    options: Mapping[str, Any], granted: Sequence[str], vla_review: bool, max_vla_actions: int
+) -> int | None:
+    """Validate the opt-in floor that raises small vla_act requests."""
+
+    if "min_vla_actions" not in options:
+        return None
+    where = "driver.options.min_vla_actions"
+    value = _positive_int(options["min_vla_actions"], where)
+    if value > max_vla_actions:
+        raise ConfigError(f"{where} must be <= driver.options.max_vla_actions")
+    if "vla_act" not in granted:
+        raise ConfigError(f"{where} requires vla_act")
+    if vla_review:
+        raise ConfigError(f"{where} is not supported with vla_review")
+    return value
+
+
+def _idle_fallback(
+    options: Mapping[str, Any], granted: Sequence[str], vla_review: bool
+) -> IdleFallbackPolicy | None:
+    """Validate the opt-in harness VLA handoff after consecutive idle Agent turns."""
+
+    if "idle_fallback" not in options:
+        return None
+    where = "driver.options.idle_fallback"
+    raw = _closed_options(
+        options["idle_fallback"],
+        allowed={"max_idle_turns", "min_steps_per_turn"},
+        required={"max_idle_turns", "min_steps_per_turn"},
+        where=where,
+    )
+    turns = _positive_int(raw["max_idle_turns"], f"{where}.max_idle_turns")
+    if turns > _MAX_IDLE_TURNS:
+        raise ConfigError(f"{where}.max_idle_turns must be <= {_MAX_IDLE_TURNS}")
+    steps = _positive_int(raw["min_steps_per_turn"], f"{where}.min_steps_per_turn")
+    if steps > _MAX_IDLE_MIN_STEPS:
+        raise ConfigError(f"{where}.min_steps_per_turn must be <= {_MAX_IDLE_MIN_STEPS}")
+    if "vla_act" not in granted:
+        raise ConfigError(f"{where} requires vla_act")
+    if vla_review:
+        raise ConfigError(f"{where} is not supported with vla_review")
+    return IdleFallbackPolicy(max_idle_turns=turns, min_steps_per_turn=steps)
+
+
 def _resolve_review_policy(
     options: Mapping[str, Any], runtime: ResourceConfig, tools: Sequence[str]
 ) -> tuple[dict[str, Any], ResourceConfig, bool]:
@@ -247,6 +300,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "vla_review",
             "require_original_vla_instruction",
             "vla_action_receipts",
+            "min_vla_actions",
+            "idle_fallback",
         },
         required={"runtime", "system_prompt"},
         where="driver.options",
@@ -277,6 +332,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         raise ConfigError("driver.options.vla_action_receipts requires vla_act without vla_review")
     if vla_review:
         max_vla_actions = driver_options["max_vla_actions"]
+    min_vla_actions = _min_vla_actions(driver_options, granted, vla_review, max_vla_actions)
+    idle_fallback = _idle_fallback(driver_options, granted, vla_review)
     if vla_review and not 1 <= config.evaluation_profile.prediction_horizon <= 50:
         raise ConfigError("VLA review requires evaluation_profile.prediction_horizon in 1..50")
     runtime_options = _thaw_json(runtime.options)
@@ -317,6 +374,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         require_original_vla_instruction=require_original,
         vla_action_receipts=action_receipts,
         image_frame=driver_options.get("image_frame"),
+        min_vla_actions=min_vla_actions,
+        idle_fallback=idle_fallback,
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -798,6 +857,14 @@ def _agent_method_identity(
         "sampling": sampling_identity,
         "generation_backend": generation_identity,
     }
+    if spec.min_vla_actions is not None:
+        method_identity["min_vla_actions"] = spec.min_vla_actions
+    if spec.idle_fallback is not None:
+        method_identity["idle_fallback"] = {
+            "protocol": "public_idle_vla_handoff.v1",
+            "max_idle_turns": spec.idle_fallback.max_idle_turns,
+            "min_steps_per_turn": spec.idle_fallback.min_steps_per_turn,
+        }
     if spec.require_original_vla_instruction:
         method_identity["require_original_vla_instruction"] = True
     if spec.vla_action_receipts:
@@ -899,6 +966,8 @@ def _build_robotics_workflow_method(
             single_agent.require_original_vla_instruction if single_agent else False
         ),
         vla_action_receipts=single_agent.vla_action_receipts if single_agent else False,
+        min_vla_actions=single_agent.min_vla_actions if single_agent else None,
+        idle_fallback=single_agent.idle_fallback if single_agent else None,
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
         max_vla_actions=spec.max_vla_actions,

@@ -17,6 +17,10 @@ from alphacore.generation.vla.base import PublicVLAAdapter
 
 from alphaapollo.domains.robotics.environment import RobotEnvironment
 from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction
+from alphaapollo.domains.robotics.planning.methods._agentic.idle_fallback import (
+    IdleFallbackEnvironment,
+    IdleFallbackPolicy,
+)
 from alphaapollo.domains.robotics.tools.perception import (
     PerceptionCapabilities,
     perception_tool_spec,
@@ -151,6 +155,8 @@ class AgentEpisodeSession:
         require_original_vla_instruction: bool = False,
         vla_action_receipts: bool = False,
         arm_names: tuple[str, ...] = (),
+        min_vla_actions: int | None = None,
+        idle_fallback: IdleFallbackPolicy | None = None,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         if type(vla_review) is not bool:
@@ -171,6 +177,19 @@ class AgentEpisodeSession:
         if vla_action_receipts and ("vla_act" not in self._tool_ids or vla_review):
             raise ValueError("vla_action_receipts requires vla_act without VLA review")
         self._vla_action_receipts = vla_action_receipts
+        if min_vla_actions is not None:
+            min_vla_actions = _positive_int(min_vla_actions, name="min_vla_actions")
+            if "vla_act" not in self._tool_ids or vla_review:
+                raise ValueError("min_vla_actions requires unreviewed vla_act")
+            if min_vla_actions > max_vla_actions:
+                raise ValueError("min_vla_actions must be <= max_vla_actions")
+        self._min_vla_actions = min_vla_actions
+        if idle_fallback is not None:
+            if not isinstance(idle_fallback, IdleFallbackPolicy):
+                raise TypeError("idle_fallback must be IdleFallbackPolicy")
+            if "vla_act" not in self._tool_ids or vla_review:
+                raise ValueError("idle_fallback requires unreviewed vla_act")
+        self._idle_fallback = idle_fallback
         self._arm_names = arm_names
         self._image_frame = image_frame
         granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
@@ -365,6 +384,7 @@ class AgentEpisode:
         self.interaction = interaction
         self._provider: AgenticVLAProvider | None = None
         self._evidence_environment: RobotEnvironment | None = None
+        self._idle_fallback: IdleFallbackEnvironment | None = None
         self._result: AgentResult | None = None
         self._closed = False
         self._completed = False
@@ -424,9 +444,20 @@ class AgentEpisode:
         )
 
     def environment_factory(self, _task: object) -> object:
-        return _EvaluationFinishEnvironment(
-            self._build_environment(), episode_task_id=self.task.task_id
+        robot = self._build_environment()
+        environment = _EvaluationFinishEnvironment(robot, episode_task_id=self.task.task_id)
+        policy = self._session._idle_fallback
+        if policy is None:
+            return environment
+        self._idle_fallback = IdleFallbackEnvironment(
+            environment,
+            policy=policy,
+            instruction=self.interaction.task.instruction,
+            max_actions=self._session._max_vla_actions,
+            deadline_monotonic=self.interaction.deadline_monotonic,
+            session=lambda: robot.session,
         )
+        return self._idle_fallback
 
     def episode_done(self) -> bool:
         """Read the single Agent's episode boundary without adding a turn counter."""
@@ -527,6 +558,7 @@ class AgentEpisode:
             vla_default_max_actions=self._session._max_vla_actions,
             vla_max_actions_limit=self._session._max_vla_actions,
             vla_action_receipts=self._session._vla_action_receipts,
+            vla_min_actions=self._session._min_vla_actions,
             overrides=overrides,
         )
 
@@ -587,6 +619,8 @@ class AgentEpisode:
         }
         if self._evidence_environment is not None:
             evidence["robotics_execution"] = self._evidence_environment.execution_evidence
+        if self._idle_fallback is not None:
+            evidence["idle_fallback"] = self._idle_fallback.audit
         if self._result is not None:
             workflow = self._result.metadata.get("workflow")
             if workflow is not None:

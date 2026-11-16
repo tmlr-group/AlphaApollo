@@ -86,6 +86,28 @@ the stop reason remain available. Net translation does not measure path length, 
 motion or grasp success. A lost backend response retains the existing
 `progress_uncertain` error without an inferred endpoint.
 
+With the opt-in `driver.options.min_vla_actions` (positive integer, at most
+`max_vla_actions`; requires `vla_act` without `vla_review`), a `vla_act`
+request below the floor is raised to it and the result carries
+`min_vla_actions`. With `vla_action_receipts` enabled, `requested_max_actions`
+keeps the Agent's request and `effective_max_actions` reports the raised limit.
+
+With the opt-in `driver.options.idle_fallback`
+(`{max_idle_turns, min_steps_per_turn}`), every Agent turn that advanced the
+native Environment by fewer than `min_steps_per_turn` steps counts as idle and
+any other turn resets the count. When `max_idle_turns` consecutive idle turns
+accumulate, the harness runs `vla_act` with the original instruction and
+`max_vla_actions` per chunk through the same Environment path until the
+Episode terminates (native terminal or step limit), the Episode deadline has
+passed (checked before each chunk; stop `idle_fallback_deadline`), or a chunk
+advances no step (stop `idle_fallback_no_progress`). The Agent's triggering
+turn is returned as terminal, so no further Agent turn runs, and the episode
+evidence records `idle_fallback` (Agent turn index, steps at handoff, chunks,
+final steps and stop). Each chunk is an Environment turn and counts toward
+`max_turns` when one is configured. Both options are recorded in method
+identity only when set; without them tool schemas, results, evidence and
+identity are unchanged.
+
 ## Observation tool grants
 
 Opt in through an evaluation Agent runtime's existing grants:

@@ -226,6 +226,8 @@ class VLAActTool:
     default_max_actions: int = 25
     max_actions_limit: int = MAX_ACTIONS_LIMIT
     action_receipts: bool = False
+    # Opt-in floor: smaller requests are raised to it (never above the ceiling).
+    min_actions: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.provider, VLAProvider):
@@ -246,6 +248,10 @@ class VLAActTool:
             raise ValueError("default_max_actions must be <= max_actions_limit")
         if type(self.action_receipts) is not bool:
             raise TypeError("action_receipts must be a boolean")
+        if self.min_actions is not None:
+            self.min_actions = _positive_int(self.min_actions, name="min_actions")
+            if self.min_actions > self.max_actions_limit:
+                raise ValueError("min_actions must be <= max_actions_limit")
 
     @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
@@ -271,6 +277,10 @@ class VLAActTool:
                 raise ToolArgumentError(str(exc)) from exc
             if max_actions > self.max_actions_limit:
                 raise ToolArgumentError(f"max_actions must be <= {self.max_actions_limit}")
+            requested_max_actions = max_actions
+            if self.min_actions is not None and max_actions < self.min_actions:
+                # The VLA re-predicts per chunk; tiny calls only add overhead.
+                max_actions = self.min_actions
             # The environment owns the remaining episode allowance; the
             # model-controlled max_actions can only narrow it. One RobotAction
             # is exactly one native step, so the clamped action budget IS the
@@ -435,7 +445,7 @@ class VLAActTool:
             if self.action_receipts:
                 payload.update(
                     stop_reason=reason,
-                    requested_max_actions=max_actions,
+                    requested_max_actions=requested_max_actions,
                     effective_max_actions=action_limit,
                     episode_steps_before=episode_steps_before,
                     episode_steps_used=final_cumulative_steps,
@@ -450,6 +460,8 @@ class VLAActTool:
                     pass
             elif grip_event is not None:
                 payload["stop_reason"] = reason
+            if self.min_actions is not None:
+                payload["min_vla_actions"] = self.min_actions
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
             # Provider/runtime accounting stays exact in the raw tool result.
