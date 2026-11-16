@@ -1355,16 +1355,35 @@ class PrimitiveTools:
         """One pick and place; after an empty or slipped grasp, one bounded retry on the
         object measured again near the failed pick (pinching lower after a slip)."""
 
-        response = self._pick_place(request, context, observation, deadline=deadline)
+        # Region references name the map shown before this call; the first attempt's
+        # motion renumbers regions, so both attempts use the points resolved now.
+        resolved = self._resolve_regions(request, dict(request.arguments))
+        if isinstance(resolved, ToolResponse):
+            return resolved
+        args, measured = resolved
+        response = self._pick_place(
+            ToolRequest(call_id=request.call_id, tool_id=request.tool_id, arguments=args),
+            context,
+            observation,
+            deadline=deadline,
+        )
         first = json.loads(response.stdout)
+        for role, summary in measured.items():
+            targets = first.setdefault("measured_targets", {})
+            targets[role] = {**targets.get(role, {}), **summary}
         if first.get("outcome") not in _RETRIED_GRASPS or self.episode.status().done:
-            return response
+            return ToolResponse(
+                call_id=response.call_id,
+                tool_id=response.tool_id,
+                stdout=json.dumps(first, sort_keys=True),
+                exit_code=response.exit_code,
+            )
         failed = (first.get("measured_targets") or {}).get("pick", {}).get("top_xyz")
-        if failed is None and isinstance(request.arguments.get("pick"), Mapping):
-            given = request.arguments["pick"]
+        if failed is None and isinstance(args.get("pick"), Mapping):
+            given = args["pick"]
             failed = [given["x"], given["y"], given["z"]]
         surfaces = self._fresh_map()
-        limit = int(request.arguments.get("max_steps", 260)) - int(first.get("simulator_steps_executed", 0))
+        limit = int(args.get("max_steps", 260)) - int(first.get("simulator_steps_executed", 0))
         target = None
         if failed is not None and surfaces is not None and limit >= _RETRY_MIN_STEPS:
             size = (first.get("measured_targets") or {}).get("pick", {}).get("size_m")
@@ -1394,7 +1413,7 @@ class PrimitiveTools:
         x, y, z = (float(v) for v in item["centre_xyz"])
         arguments = {
             key: value
-            for key, value in request.arguments.items()
+            for key, value in args.items()
             if key not in {"pick_region", "pick", "object_height_m", "object_length_m", "long_axis_yaw_deg", "then"}
         }
         arguments.update(
@@ -1424,9 +1443,10 @@ class PrimitiveTools:
         second["simulator_steps_executed"] = int(first.get("simulator_steps_executed", 0)) + int(
             second.get("simulator_steps_executed", 0)
         )
-        for key in ("measured_targets",):
-            if key in first and key not in second:
-                second[key] = first[key]
+        if first.get("measured_targets"):
+            second["measured_targets"] = {
+                **first["measured_targets"], **second.get("measured_targets", {})
+            }
         return ToolResponse(
             call_id=response.call_id, tool_id=response.tool_id, stdout=json.dumps(second, sort_keys=True)
         )

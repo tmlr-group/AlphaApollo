@@ -920,3 +920,32 @@ def test_no_retry_without_a_similar_top_nearby(robot, monkeypatch):
 
     assert result["outcome"] == "empty_grasp"
     assert result["retry"]["attempted"] is False
+
+
+def _offset_with_pad(step):
+    surfaces = _offset_then_true(step)
+    surfaces["regions"].append(
+        {"id": 4, "centre_xyz": [-0.10, -0.10, 0.770], "height_m": 0.005, "length_m": 0.07,
+         "width_m": 0.07, "long_axis_yaw_rad": 0.0, "pixel": [300, 260], "bbox": [280, 240, 320, 280]}
+    )
+    return surfaces
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_retry_keeps_the_place_region_resolved_before_the_first_attempt(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    monkeypatch.setattr(
+        type(episode), "surface_objects",
+        lambda self, camera: _offset_with_pad(self.status().episode_steps_used),
+    )
+    locate(tools)
+
+    _, result = invoke(
+        tools, arm="left", pick_region={"id": 3, "episode_steps_used": 0},
+        place_region={"id": 4, "episode_steps_used": 0},
+    )
+
+    assert result["retry"]["attempted"] and result["outcome"] == "placed"
+    assert result["measured_targets"]["place"]["region"] == 4
+    assert episode.status().episode_steps_used == result["simulator_steps_executed"]
