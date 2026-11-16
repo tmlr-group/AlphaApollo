@@ -46,6 +46,11 @@ const MODEL_CALLS_ENV_KEY = "ALPHAAPOLLO_PI_REPORT_MODEL_CALLS";
 // Opt-in bound on consecutive follow-ups sent when the model ends a turn
 // without a tool call while the bridged episode is still live.
 const CONTINUE_LIMIT_ENV_KEY = "ALPHAAPOLLO_PI_CONTINUE_LIMIT";
+// Opt-in: reasoning length (characters) after which a reply is checked for a
+// degenerate repetition loop. A looping reply is stopped and, within the
+// continuation bound, followed by a text-only request for a decision.
+const REPETITION_GUARD_ENV_KEY = "ALPHAAPOLLO_PI_REPETITION_GUARD";
+const REPETITION_PREFIX = "ALPHAAPOLLO_PI_REPETITION:";
 // Fewer missing tokens than this are treated as accounting noise, not a lost answer.
 const LOST_TEXT_MIN_TOKENS = 32;
 // Opt-in: send reasoning only for the most recent assistant messages. Earlier
@@ -409,6 +414,21 @@ function windowImageHistory(messages: AgentMessage[], keep: number): AgentMessag
   }
   windowed.reverse();
   return windowed;
+}
+
+/**
+ * True when the tail of a reasoning text is a degenerate loop: fewer than 12% of
+ * its word 12-grams are distinct. On recorded Qwen3.8 RoboDojo replies longer
+ * than 20k characters, replies that went on to a tool call had a median ratio of
+ * 0.90 (1-2 of 92 below 0.12); thinking-only and length-capped replies, 0.19.
+ */
+export function isRepetitionLoop(text: string, window = 12000): boolean {
+  const words = text.slice(-window).split(/\s+/).filter(Boolean);
+  const n = 12;
+  if (words.length < 400) return false;
+  const grams = new Set<string>();
+  for (let index = 0; index + n <= words.length; index += 1) grams.add(words.slice(index, index + n).join(" "));
+  return grams.size / (words.length - n + 1) < 0.12;
 }
 
 export function windowReasoningHistory(messages: AgentMessage[], keep: number): AgentMessage[] {
@@ -1046,6 +1066,75 @@ export default async function (pi: ExtensionAPI) {
       return;
     }
   };
+  const repetitionGuardRaw = process.env[REPETITION_GUARD_ENV_KEY];
+  const repetitionGuard = repetitionGuardRaw === undefined ? 0 : Number(repetitionGuardRaw);
+  if (!Number.isSafeInteger(repetitionGuard) || repetitionGuard < 0) {
+    throw new Error(`${REPETITION_GUARD_ENV_KEY} must be a non-negative integer`);
+  }
+  if (repetitionGuard > 0 && Number.isSafeInteger(continueLimit) && continueLimit > 0) {
+    let reasoningChars = 0;
+    let nextCheck = repetitionGuard;
+    let reasoningTail = "";
+    let stoppedLoop: { reasoning_chars: number } | undefined;
+    pi.on("message_start", () => {
+      reasoningChars = 0;
+      nextCheck = repetitionGuard;
+      reasoningTail = "";
+    });
+    pi.on("message_update", (event, context) => {
+      const update = (event as { assistantMessageEvent?: { type?: unknown; delta?: unknown } }).assistantMessageEvent;
+      if (update?.type !== "thinking_delta" || typeof update.delta !== "string") return;
+      reasoningChars += update.delta.length;
+      reasoningTail = (reasoningTail + update.delta).slice(-12000);
+      if (reasoningChars < nextCheck || stoppedLoop !== undefined) return;
+      nextCheck = reasoningChars + 4000;
+      if (!isRepetitionLoop(reasoningTail)) return;
+      stoppedLoop = { reasoning_chars: reasoningChars };
+      const record = { type: "alphaapollo_repetition_stop", ...stoppedLoop, episode_state: { ...episodeState } };
+      process.stderr.write(`${REPETITION_PREFIX}${JSON.stringify(record)}\n`);
+      recordAudit(record, context);
+      // Pi drops aborted assistant messages from later provider requests.
+      context.abort();
+    });
+    pi.on("agent_end", (_event, context) => {
+      if (stoppedLoop === undefined) return;
+      const stopped = stoppedLoop;
+      stoppedLoop = undefined;
+      const exhausted = episodeState.used !== undefined && episodeState.limit !== undefined
+        && episodeState.used >= episodeState.limit;
+      const record = {
+        type: "alphaapollo_continuation",
+        stop_reason: "repetition_loop",
+        reasoning_chars: stopped.reasoning_chars,
+        episode_state: { ...episodeState },
+        consecutive: consecutiveContinuations,
+        total: totalContinuations,
+        limit: continueLimit,
+        sent: false,
+        skipped: undefined as string | undefined,
+      };
+      if (episodeState.terminated === true) record.skipped = "environment_terminated";
+      else if (exhausted) record.skipped = "step_budget_exhausted";
+      else if (idleLimitReached) record.skipped = "idle_limit";
+      else if (consecutiveContinuations >= continueLimit) record.skipped = "continuation_limit";
+      else {
+        consecutiveContinuations += 1;
+        totalContinuations += 1;
+        record.sent = true;
+        const budget = episodeState.used !== undefined && episodeState.limit !== undefined
+          ? ` ${episodeState.limit - episodeState.used} of ${episodeState.limit} simulator steps remain.` : "";
+        pi.sendUserMessage(
+          "Your last reply was stopped because its reasoning had started repeating the same text without " +
+          "reaching a decision. The episode is still running." + budget +
+          " Decide the next action from the latest observation with brief reasoning and respond with exactly " +
+          "one tool call.",
+          { deliverAs: "followUp" },
+        );
+      }
+      process.stderr.write(`${CONTINUATION_PREFIX}${JSON.stringify(record)}\n`);
+      recordAudit(record, context);
+    });
+  }
   if (Number.isSafeInteger(continueLimit) && continueLimit > 0) {
     pi.on("turn_end", (event, context) => {
       const message = (event as {
