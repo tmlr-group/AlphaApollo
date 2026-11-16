@@ -88,6 +88,7 @@ class _AgentMethodSpec:
     pi_configured_default: bool
     vla_review: bool
     require_original_vla_instruction: bool
+    vla_action_receipts: bool
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
     workspace: Mapping[str, Any] | None = None
@@ -294,6 +295,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "gpt6_review",
             "vla_review",
             "require_original_vla_instruction",
+            "vla_action_receipts",
             "workspace",
         },
         required={"runtime", "system_prompt"},
@@ -318,6 +320,11 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
     if require_original and "vla_act" not in granted:
         raise ConfigError("driver.options.require_original_vla_instruction requires vla_act")
     driver_options, runtime, vla_review = _resolve_review_policy(driver_options, runtime, granted)
+    action_receipts = driver_options.get("vla_action_receipts", False)
+    if type(action_receipts) is not bool:
+        raise ConfigError("driver.options.vla_action_receipts must be a boolean")
+    if action_receipts and ("vla_act" not in granted or vla_review):
+        raise ConfigError("driver.options.vla_action_receipts requires vla_act without vla_review")
     if vla_review:
         max_vla_actions = driver_options["max_vla_actions"]
     if vla_review and not 1 <= config.evaluation_profile.prediction_horizon <= 50:
@@ -363,6 +370,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         pi_configured_default=configured_default,
         vla_review=vla_review,
         require_original_vla_instruction=require_original,
+        vla_action_receipts=action_receipts,
         image_frame=driver_options.get("image_frame"),
         workspace=workspace,
     )
@@ -848,6 +856,8 @@ def _agent_method_identity(
     }
     if spec.require_original_vla_instruction:
         method_identity["require_original_vla_instruction"] = True
+    if spec.vla_action_receipts:
+        method_identity["vla_action_receipts"] = True
     if spec.vla_review:
         method_identity["control_protocol"] = {
             "name": "gpt6_vla_review_v1",
@@ -952,6 +962,7 @@ def _build_robotics_workflow_method(
         require_original_vla_instruction=(
             single_agent.require_original_vla_instruction if single_agent else False
         ),
+        vla_action_receipts=single_agent.vla_action_receipts if single_agent else False,
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
         max_vla_actions=spec.max_vla_actions,

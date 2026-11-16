@@ -27,7 +27,7 @@ unzip ckpts/web_search_il_checkpoints_800.zip
 
 Your final layout should look like this:
 <p float="left">
-    <img src="../assets/model_ckpts.png">
+    <img src="https://raw.githubusercontent.com/princeton-nlp/WebShop/master/assets/model_ckpts.png" alt="WebShop model checkpoints">
 </p>
 
 
