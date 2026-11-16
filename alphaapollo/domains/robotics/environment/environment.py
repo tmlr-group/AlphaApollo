@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 import traceback
 from collections.abc import Callable, Mapping
 from copy import deepcopy
@@ -188,6 +189,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         catalog: ToolCatalog | None = None,
         image_frame: str = "upright",
         episode_execution_id: str | None = None,
+        prompt_layers=None,
+        public_task_uid=None,
+        original_time_budget_s=None,
+        original_deadline_monotonic=None,
+        vla_public_facts=None,
     ) -> None:
         if not is_robot_episode(episode):
             raise TypeError("episode must implement RobotEpisode")
@@ -250,6 +256,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             "control_arm",
             "vla_act",
             "view_env_state",
+            "read_robotics_skill",
             "finish",
         }:
             raise ValueError("pixel-based tools require image_frame='upright'")
@@ -266,10 +273,16 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             None,
         )
         if shadowed is not None and shadowed != finish_spec:
-            raise ValueError(
-                f"finish_tool_id {finish_tool_id!r} collides with an executable "
-                "robotics tool; choose an id outside the catalog"
+            from alphaapollo.domains.robotics.prompt_layers import enabled, normalize, tool_spec
+
+            expected = (
+                tool_spec(finish_spec) if enabled(normalize(prompt_layers), "L3") else finish_spec
             )
+            if shadowed != expected:
+                raise ValueError(
+                    f"finish_tool_id {finish_tool_id!r} collides with an executable "
+                    "robotics tool; choose an id outside the catalog"
+                )
         # Dispatch never reaches a finish-id entry -- `step` routes that id to
         # `_finish_catalog` -- so drop it here instead of holding an
         # unreachable duplicate whose owner is ambiguous.
@@ -312,6 +325,27 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._closed = False
         self._turns_used = 0
         self._steps_used = 0
+        self._prompt_layers = None
+        self._receipt_hints = None
+        self._initial_prompt_context = None
+        if prompt_layers is not None:
+            from alphaapollo.domains.robotics.prompt_layers import (
+                PublicReceiptHints,
+                enabled,
+                normalize,
+            )
+
+            self._prompt_layers = normalize(prompt_layers)
+            if enabled(self._prompt_layers, "L4") != any(
+                spec.tool_id == "read_robotics_skill" for spec in self.tool_specs()
+            ):
+                raise ValueError("L4 requires exactly the explicit read_robotics_skill grant")
+            if enabled(self._prompt_layers, "L5"):
+                self._receipt_hints = PublicReceiptHints()
+        self._public_task_uid = public_task_uid
+        self._original_time_budget_s = original_time_budget_s
+        self._original_deadline_monotonic = original_deadline_monotonic
+        self._vla_public_facts = vla_public_facts
         self._feedback: _TurnFeedback | None = None
         self._agent_claim: str | None = None
 
@@ -352,7 +386,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     def tool_specs(self) -> tuple[Any, ...]:
         """Publish the same visible schemas that validate this Environment's calls."""
 
-        return (*self._catalog.list_specs(), *self._finish_catalog.list_specs())
+        specs = (*self._catalog.list_specs(), *self._finish_catalog.list_specs())
+        if getattr(self, "_prompt_layers", None) is not None:
+            from alphaapollo.domains.robotics.prompt_layers import enabled, tool_spec
+
+            if enabled(self._prompt_layers, "L3"):
+                specs = tuple(tool_spec(spec) for spec in specs)
+        return specs
 
     @property
     def session(self) -> EnvironmentSession | None:
@@ -383,6 +423,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._session = session
         try:
             reset = self._episode.reset()
+            if self._receipt_hints is not None:
+                self._receipt_hints.reset()
             if reset.status.done:
                 raise RuntimeError("robot episode reset returned an already-terminal status")
             if self._body_control:
@@ -409,6 +451,43 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 feedback_mode=self._feedback_mode,
             )
             self._add_observation_context(initial_observation, public_observation)
+            if self._prompt_layers is not None:
+                from alphaapollo.domains.robotics.prompt_layers import (
+                    UNKNOWN,
+                    VERSION,
+                    enabled,
+                    robot_card,
+                    skills,
+                    task_requirements,
+                )
+
+                context_layers = {"version": VERSION, "levels": self._prompt_layers["levels"]}
+                if enabled(self._prompt_layers, "L1"):
+                    context_layers["robot_card"] = robot_card(self._episode, public_observation)
+                    context_layers["robot_card"]["vla_execution"] = (
+                        self._vla_public_facts or UNKNOWN
+                    )
+                if enabled(self._prompt_layers, "L2"):
+                    context_layers["task_requirements"] = {
+                        "instruction": self._instruction,
+                        "public_requirements": task_requirements(
+                            self._prompt_layers, self._public_task_uid, self._instruction
+                        ),
+                        "max_episode_steps": self._max_episode_steps
+                        if self._max_episode_steps is not None
+                        else UNKNOWN,
+                        "max_calls": self._max_turns if self._max_turns is not None else UNKNOWN,
+                        "original_time_budget_s": self._original_time_budget_s
+                        if self._original_time_budget_s is not None
+                        else UNKNOWN,
+                    }
+                if enabled(self._prompt_layers, "L4"):
+                    context_layers["skills"] = {
+                        name: doc["summary"]
+                        for name, doc in skills(spec.tool_id for spec in self.tool_specs()).items()
+                    }
+                self._initial_prompt_context = deepcopy(context_layers)
+                initial_observation["prompt_layers"] = context_layers
             observation_text = format_observation(initial_observation)
             model_content = initial_model_content(
                 instruction=self._instruction,
@@ -466,6 +545,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             feedback_mode=self._feedback_mode,
         )
         self._add_observation_context(payload, observation)
+        if self._initial_prompt_context is not None:
+            payload["prompt_layers"] = deepcopy(self._initial_prompt_context)
         observation_text = format_observation(payload)
         image_blocks = self._load_images(observation)
         return EnvironmentInitResult(
@@ -663,6 +744,44 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 evidence["disposition"] = "finish_claim"
                 self._publish_execution_turn(evidence)
                 self._recorder.record_finish_claim(session, request)
+            elif request.tool_id == "read_robotics_skill" and self._prompt_layers is not None:
+                from alphaapollo.domains.robotics.prompt_layers import VERSION, skills
+
+                document = skills(spec.tool_id for spec in self.tool_specs())[
+                    request.arguments["name"]
+                ]
+                outcome = ToolResponse(
+                    call_id=request.call_id,
+                    tool_id=request.tool_id,
+                    stdout=json.dumps(
+                        {
+                            "name": request.arguments["name"],
+                            "document": document["document"],
+                            "version": VERSION,
+                            "simulator_steps_executed": 0,
+                        }
+                    ),
+                )
+                evidence["disposition"] = "local_handler"
+                evidence["local_handler"] = {
+                    "entered": True,
+                    "outcome": "success",
+                    "handler_id": "server_owned_skill",
+                }
+                self._publish_execution_turn(evidence)
+                self._recorder.record_tool_result(
+                    session,
+                    ToolBridgeResult(
+                        request=request,
+                        response=outcome,
+                        record=ToolCallRecord(
+                            tool_id=request.tool_id,
+                            args=request.arguments,
+                            stdout=outcome.stdout,
+                            exit_code=0,
+                        ),
+                    ),
+                )
             elif request.tool_id in self._observation_tool_ids:
                 evidence["disposition"] = "local_handler"
                 evidence["local_handler"] = {
@@ -936,6 +1055,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         request: ToolRequest | None = None,
     ) -> None:
         self._add_budget_context(payload)
+        if self._receipt_hints is not None:
+            payload["receipt_hints"] = self._receipt_hints.update(payload, request)
+        if self._prompt_layers is not None and self._original_deadline_monotonic is not None:
+            payload["original_wall_seconds_remaining"] = max(
+                0.0, self._original_deadline_monotonic - time.monotonic()
+            )
         if self._direct_pose_feedback:
             payload["observation"]["proprio"] = direct_pose_proprioception(observation)
         if self._observation_tools is not None:

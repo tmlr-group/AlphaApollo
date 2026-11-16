@@ -145,6 +145,9 @@ class EpisodeInteraction:
         policy_horizon: int,
         episode_execution_id: str | None = None,
         execution_journal: ExecutionJournal | None = None,
+        public_task_uid: str | None = None,
+        public_time_budget_s: int | None = None,
+        public_deadline_monotonic: float | None = None,
     ) -> None:
         if not implements_robot_backend(backend):
             raise TypeError("backend must implement RobotBackend")
@@ -168,6 +171,9 @@ class EpisodeInteraction:
         if backend.termination_reason is not None:
             raise RobotProtocolError("active post-settling Backend cannot have a terminal reason")
 
+        self.public_task_uid = public_task_uid
+        self.public_time_budget_s = public_time_budget_s
+        self.public_deadline_monotonic = public_deadline_monotonic
         self._execution_journal = execution_journal
         self._episode_execution_id = episode_execution_id
         self._backend = backend

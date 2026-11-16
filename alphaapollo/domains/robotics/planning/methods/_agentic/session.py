@@ -150,8 +150,20 @@ class AgentEpisodeSession:
         vla_review: bool = False,
         require_original_vla_instruction: bool = False,
         arm_names: tuple[str, ...] = (),
+        prompt_layers=None,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
+        self._prompt_layers = None
+        if prompt_layers is not None:
+            from alphaapollo.domains.robotics.prompt_layers import enabled, normalize
+            from alphaapollo.domains.robotics.prompt_layers import system_prompt as layered_system
+
+            self._prompt_layers = normalize(prompt_layers)
+            if enabled(self._prompt_layers, "L4") != ("read_robotics_skill" in self._tool_ids):
+                raise ValueError("L4 requires exactly the explicit read_robotics_skill grant")
+            system_prompt = layered_system(system_prompt, self._prompt_layers, self._tool_ids)
+        elif "read_robotics_skill" in self._tool_ids:
+            raise ValueError("read_robotics_skill requires opt-in L4")
         if type(vla_review) is not bool:
             raise TypeError("vla_review must be a boolean")
         if vla_review and set(self._tool_ids) not in (
@@ -273,6 +285,10 @@ class AgentEpisodeSession:
         )
 
         granted = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in self._tool_ids)
+        if "read_robotics_skill" in self._tool_ids:
+            from alphaapollo.domains.robotics.prompt_layers import skill_spec
+
+            granted += (skill_spec(self._tool_ids),)
         narrowed = vla_act_spec(max_actions_limit=self._max_vla_actions)
         published = tuple(
             narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted
@@ -289,9 +305,15 @@ class AgentEpisodeSession:
                 else spec
                 for spec in published
             )
-        return tuple(
+        published = tuple(
             perception_tool_spec(spec, self._perception_capabilities) for spec in published
         )
+        if self._prompt_layers is not None:
+            from alphaapollo.domains.robotics.prompt_layers import enabled, tool_spec
+
+            if enabled(self._prompt_layers, "L3"):
+                published = tuple(tool_spec(spec) for spec in published)
+        return published
 
     @contextmanager
     def episode(self, interaction: EpisodeInteraction) -> Iterator[AgentEpisode]:
@@ -509,7 +531,7 @@ class AgentEpisode:
                 overrides["control_body"] = reviewed
         executors = build_robotics_tool_executors(
             episode=episode,
-            tool_ids=self._session._tool_ids,
+            tool_ids=tuple(t for t in self._session._tool_ids if t != "read_robotics_skill"),
             vla_provider=provider,
             perception_provider=(
                 None
@@ -567,6 +589,24 @@ class AgentEpisode:
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,
             episode_execution_id=interaction.episode_execution_id,
+            **(
+                {
+                    "prompt_layers": self._session._prompt_layers,
+                    "public_task_uid": interaction.public_task_uid,
+                    "original_time_budget_s": interaction.public_time_budget_s,
+                    "original_deadline_monotonic": interaction.public_deadline_monotonic,
+                    "vla_public_facts": {
+                        "prediction_horizon": self._session._prediction_horizon,
+                        "replan_steps": self._session._prediction_horizon
+                        if self._session._vla_review
+                        else self._session._replan_steps,
+                    }
+                    if "vla_act" in self._session._tool_ids
+                    else None,
+                }
+                if self._session._prompt_layers is not None
+                else {}
+            ),
         )
         self._evidence_environment = environment
         return environment

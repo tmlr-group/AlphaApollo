@@ -135,6 +135,7 @@ def validate_config(config):
             "view_env_state",
             "inspect_image",
             "review_history",
+            "read_robotics_skill",
             "set_gripper",
             "retreat",
             "move_to",

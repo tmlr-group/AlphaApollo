@@ -687,6 +687,11 @@ def _run_robot_episode(
             reset=reset,
             observation=observation,
             policy_horizon=spec.policy_horizon,
+            public_task_uid=spec.task_uid,
+            public_time_budget_s=spec.episode_timeout_s,
+            public_deadline_monotonic=None
+            if spec.episode_timeout_s is None
+            else started + spec.episode_timeout_s,
             episode_execution_id=episode_execution_id,
             execution_journal=journal,
         )

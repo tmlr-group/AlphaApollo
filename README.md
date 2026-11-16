@@ -291,6 +291,18 @@ Shards with no cells return successfully without writing report files.
 To summarize the full matrix, run without `--shard` in the same working
 directory. Resume reuses valid per-cell results by default.
 
+### Experimental robotics prompt layers
+
+Robotics Agent and supported public Workflow recipes can explicitly opt in to
+[versioned L0–L5 prompt layers](docs/domains/robotics/layered-prompts.md): a generic
+loop, a public robot card, original task requirements and budgets, descriptions
+from actual tool schemas, named on-demand skills, and advisory execution feedback.
+The default is off; missing facts stay `UNKNOWN`. L4 additionally requires the
+explicit `read_robotics_skill` tool grant. All actions and reads share the original
+episode budget, including across Workflow stages. RoboDojo's native evaluation
+panel still accepts only Direct or single-Agent recipes, not Workflow graphs.
+CPU checks cover integration and compatibility, not task-performance gains.
+
 ### Runnable recipes
 
 `examples/math/aime/` holds the recipes the repository's own tests exercise. The

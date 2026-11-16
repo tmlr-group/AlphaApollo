@@ -469,6 +469,8 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
     if output is None:
         return {}
 
+    if tool_id == "read_robotics_skill":
+        return _copy_fields(output, {"name", "document", "version", "simulator_steps_executed"})
     if tool_id in {_VLA_TOOL_ID, "control_arm", "control_body"}:
         if output.get("review_protocol") == "gpt6_vla_review_v1":
             return _project_review_result(output)
