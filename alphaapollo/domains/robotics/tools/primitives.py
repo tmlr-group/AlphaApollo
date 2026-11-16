@@ -528,7 +528,12 @@ PICK_PLACE_SPEC = ToolSpec(
             "then": {
                 "type": "array",
                 "maxItems": _MAX_FURTHER_MOVES,
-                "items": object_schema(_MOVE_PROPERTIES),
+                "items": object_schema(
+                    {
+                        **_MOVE_PROPERTIES,
+                        "reason": {"type": "string", "description": "Optional note; not used."},
+                    }
+                ),
                 "description": (
                     "Further moves run in this same call, in order, after the first one "
                     "succeeds; each takes the fields of a single pick and place. Region "
@@ -1294,7 +1299,16 @@ class PrimitiveTools:
                     "move": index,
                     "outcome": last.get("outcome"),
                     "simulator_steps_executed": last.get("simulator_steps_executed", 0),
-                    **{key: last[key] for key in ("landed", "measured_targets") if key in last},
+                    **{
+                        key: last[key]
+                        for key in ("landed", "measured_targets", "place_shift", "turn_limited")
+                        if key in last
+                    },
+                    **(
+                        {"object_turned_deg": last["gripper_opening"]["object_turned_deg"]}
+                        if "object_turned_deg" in (last.get("gripper_opening") or {})
+                        else {}
+                    ),
                 }
             )
             if last.get("outcome") != "placed":

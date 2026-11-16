@@ -740,6 +740,8 @@ def test_further_moves_run_in_one_call_from_one_shown_map(robot, monkeypatch):
 
     assert [move["outcome"] for move in result["moves"]] == ["placed", "placed"]
     assert result["simulator_steps_executed"] == sum(m["simulator_steps_executed"] for m in result["moves"])
+    # Each move reports how far the held object turned.
+    assert all("object_turned_deg" in move for move in result["moves"])
     assert episode.status().episode_steps_used == result["simulator_steps_executed"]
     assert "not_attempted" not in result
     assert np.allclose(rpc.objects[1][:2], [-0.25, -0.05], atol=0.02)
@@ -863,3 +865,10 @@ def test_no_map_is_attached_without_surface_measurement(robot):
     _, result = invoke(tools, pick=point(-0.20, -0.15, 0.785), place=point(-0.10, -0.10, 0.77))
 
     assert result["outcome"] == "placed" and "regions" not in result
+
+
+def test_a_further_move_may_carry_a_reason_like_the_first():
+    from alphaapollo.domains.robotics.tools.primitives import PICK_PLACE_SPEC
+
+    move = PICK_PLACE_SPEC.parameters["properties"]["then"]["items"]
+    assert "reason" in move["properties"] and move.get("additionalProperties") is False
