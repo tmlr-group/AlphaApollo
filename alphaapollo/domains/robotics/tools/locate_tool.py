@@ -105,6 +105,10 @@ class LocatePolicy:
             raise ValueError("locate methods must be a distinct supported nonempty subset")
         object.__setattr__(self, "methods", methods)
 
+    @property
+    def requires_metric_depth(self) -> bool:
+        return any(method != "two_view" for method in self.methods)
+
 
 def locate_spec(policy: LocatePolicy) -> ToolSpec:
     # ToolSpec contains frozen nested JSON; use the canonical thaw at the boundary.

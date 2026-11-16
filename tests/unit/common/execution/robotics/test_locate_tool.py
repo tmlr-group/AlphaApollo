@@ -250,3 +250,13 @@ def test_provider_observation_change_cannot_issue_a_current_reference():
     p.inspect = changed
     response, out = segment(t)
     assert response.exit_code and out["code"] == "observation_changed" and out["reference"] is None
+
+
+def test_calibrated_two_view_never_reads_simulator_depth(monkeypatch):
+    tool, episode, _ = setup_tool(methods=("two_view",))
+    monkeypatch.setattr(episode, "back_project", lambda **kwargs: pytest.fail("depth read"))
+    response, receipt = call(
+        tool, method="two_view", pixel=[55, 40], second_camera="b", second_pixel=[45, 40]
+    )
+    assert response.exit_code == 0
+    assert receipt["reference"]["point_m"] == pytest.approx([0, 0, 2])
