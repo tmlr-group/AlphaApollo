@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, ClassVar, Literal
 
@@ -42,6 +42,20 @@ from alphacore.environments.robotics.schemas import (
 from alphaapollo.domains.robotics.runtime.evidence import action_with_scope, occurrence
 
 _MISSING = object()
+
+
+class ActionDispatchExpired(TimeoutError):
+    """The dispatch guard refused an action before it was sent."""
+
+
+def execute_with_dispatch_guard(target, action, before_dispatch):
+    """Let a backend with a separate preparation step guard its native send."""
+    if before_dispatch is not None:
+        guarded = getattr(target, "execute_guarded", None)
+        if callable(guarded):
+            return guarded(action, before_dispatch=before_dispatch)
+        before_dispatch()
+    return target.execute(action)
 
 
 def _freeze_public_json(value: Any) -> Any:
@@ -338,6 +352,11 @@ class BackendRobotEpisode:
         }
 
     def execute(self, action: RobotAction) -> PublicRobotTransition:
+        return self.execute_guarded(action, before_dispatch=None)
+
+    def execute_guarded(
+        self, action: RobotAction, *, before_dispatch: Callable[[], None] | None
+    ) -> PublicRobotTransition:
         self._require_active("execute")
         if not isinstance(action, RobotAction):
             raise TypeError("action must be a RobotAction")
@@ -355,7 +374,7 @@ class BackendRobotEpisode:
             steps_after=None,
         ) as boundary:
             try:
-                transition = self._backend.execute(action)
+                transition = execute_with_dispatch_guard(self._backend, action, before_dispatch)
             except Exception:
                 # A synchronous Backend may reject before native dispatch. Its
                 # complete atomic status proves that case recoverable; an advanced

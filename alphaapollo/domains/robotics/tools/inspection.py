@@ -26,6 +26,7 @@ from alphaapollo.domains.robotics.runtime import (
 from alphaapollo.domains.robotics.runtime.evidence import record_handler
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
+    back_project_pixel,
     object_schema,
     public_proprioception_payload,
     runtime_failure,
@@ -181,12 +182,7 @@ class InspectionTools:
                     raise ToolArgumentError(
                         f"unknown camera {selected!r}; available: {sorted(names)}"
                     )
-                pixel = request.arguments["pixel"]
-                first = self.episode.back_project(
-                    camera=selected,
-                    pixel_x=int(pixel["x"]),
-                    pixel_y=int(pixel["y"]),
-                )
+                first = back_project_pixel(self.episode, selected, request.arguments["pixel"])
                 payload = first.to_dict()
                 payload["camera"] = selected
                 payload["target_ref"] = {
@@ -198,9 +194,8 @@ class InspectionTools:
                         for a, b in zip(first.world_xyz, request.arguments["offset_m"], strict=True)
                     ]
                 if "second_pixel" in request.arguments:
-                    other = request.arguments["second_pixel"]
-                    second = self.episode.back_project(
-                        camera=selected, pixel_x=other["x"], pixel_y=other["y"]
+                    second = back_project_pixel(
+                        self.episode, selected, request.arguments["second_pixel"]
                     )
                     if (second.steps_used, second.observation_timestamp) != (
                         first.steps_used,

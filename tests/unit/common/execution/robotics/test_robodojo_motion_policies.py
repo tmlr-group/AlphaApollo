@@ -120,6 +120,45 @@ def move(fixture, arm="left", offset=0.01, **arguments):
     )
 
 
+@pytest.mark.parametrize("policy", [False, True])
+@pytest.mark.parametrize("budget", [8, 8.0, 8.5], ids=["integer", "integral-float", "fractional"])
+def test_act_step_budget_accepts_integral_values_only(tmp_path, policy, budget):
+    f = create(tmp_path)
+    try:
+        tool = build_robotics_tool_executors(
+            episode=f.episode, tool_ids=("act",), act_motion_policies=policy
+        )["act"]
+        args = dict(
+            arm="left",
+            frame="environment_origin",
+            control_point="eef_link",
+            gripper_commands={
+                arm: {"mode": "opening_fraction", "opening_fraction": 1.0}
+                for arm in ("left", "right")
+            },
+            waypoints=[{"mode": "relative", "offset_m": [0.03, 0, 0]}],
+            max_steps=budget,
+        )
+        if policy:
+            args["profile"] = "precise"
+        before = f.episode.status().episode_steps_used
+        response = tool.execute(
+            ToolRequest(call_id="budget", tool_id="act", arguments=args),
+            ExecutionContext(session_id="budget"),
+        )
+        result = json.loads(response.stdout)
+        steps = f.episode.status().episode_steps_used - before
+        if budget == 8.5:
+            assert response.exit_code and steps == 0
+            assert result["stop_reason"] == "invalid_arguments"
+        else:
+            assert response.exit_code == 0, result
+            assert result["reached"] and steps == result["simulator_steps_executed"]
+            assert steps == (3 if policy else 1)
+    finally:
+        f.env.close()
+
+
 def test_backend_captures_only_reset_zero_public_pose_and_exposes_real_schema(tmp_path):
     f = create(tmp_path)
     try:

@@ -19,7 +19,7 @@ the reverse dependency would create a cycle at the composition boundary.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from inspect import getattr_static
 from typing import Any
@@ -42,6 +42,10 @@ from alphacore.environments.robotics.schemas import (
     RobotTransition,
 )
 
+from alphaapollo.domains.robotics.runtime.episode import (
+    ActionDispatchExpired,
+    execute_with_dispatch_guard,
+)
 from alphaapollo.domains.robotics.runtime.evidence import (
     ExecutionJournal,
     current_execution_parent,
@@ -300,7 +304,9 @@ class EpisodeInteraction:
         self._proxy = proxy
         return proxy
 
-    def execute_policy(self, action: RobotAction) -> RobotTransition:
+    def execute_policy(
+        self, action: RobotAction, *, before_dispatch: Callable[[], None] | None = None
+    ) -> RobotTransition:
         """Execute one raw action and append a complete policy ledger entry."""
 
         self.raise_if_fatal()
@@ -360,7 +366,7 @@ class EpisodeInteraction:
         try:
             if journal is not None:
                 journal.update(occurrence_id, backend_entered=True)
-            candidate = self._backend.execute(action)
+            candidate = execute_with_dispatch_guard(self._backend, action, before_dispatch)
             failure_stage = "transition_validation"
             if isinstance(candidate, RobotTransition):
                 transition = candidate
@@ -394,6 +400,22 @@ class EpisodeInteraction:
         except Exception as exc:
             if after is None:
                 after = self._safe_raw_steps()
+            if (
+                isinstance(exc, ActionDispatchExpired)
+                and before_dispatch is not None
+                and failure_stage == "backend_execute"
+                and after == before
+            ):
+                # Native preparation can run before the guard. No command was sent,
+                # so the action ledger and the usable interaction stay unchanged.
+                if journal is not None:
+                    journal.update(
+                        occurrence_id,
+                        status="raised",
+                        failure_stage="pre_dispatch",
+                        steps_after=after,
+                    )
+                raise
             if not consumed and after == before + 1:
                 consumed = True
                 self._policy_steps += 1
@@ -533,8 +555,13 @@ class ControllerBackendProxy:
         return self._interaction.observation
 
     def execute(self, action: RobotAction) -> RobotTransition:
+        return self.execute_guarded(action, before_dispatch=None)
+
+    def execute_guarded(
+        self, action: RobotAction, *, before_dispatch: Callable[[], None] | None
+    ) -> RobotTransition:
         self._require_initialized()
-        transition = self._interaction.execute_policy(action)
+        transition = self._interaction.execute_policy(action, before_dispatch=before_dispatch)
         return self._interaction._proxy_transition(transition)
 
     def gripper_command_specs(self):
