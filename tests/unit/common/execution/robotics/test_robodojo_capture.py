@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from alphaapollo.domains.robotics.runtime.backends.robodojo.capture import install_capture_reset
@@ -37,3 +38,48 @@ def test_fifteen_resets_keep_original_views_and_buffers():
     capture.cameras[0][0]._resolution = (320, 240)
     with pytest.raises(RuntimeError, match="topology changed"):
         capture.reset()
+
+
+def test_depth_calibration_matches_projection_resolution_and_optical_pose():
+    from alphaapollo.domains.robotics.runtime.backends.robodojo.geometry import depth_frames
+
+    projection = np.array(
+        [[2.0, 0, 0, 0], [0, 2.0, 0, 0], [0.25, -0.25, -1.0, -1.0], [0, 0, -0.01, 0]]
+    )
+    params = dict(
+        cameraProjection=projection, cameraModel="pinhole", renderProductResolution=(8, 4)
+    )
+
+    def pose(*, camera_axes):
+        assert camera_axes == "ros"
+        return [1, 2, 3], [0, 0, 0, 1]
+
+    position = np.zeros(3)
+    env = SimpleNamespace(
+        env_origins=[SimpleNamespace(cpu=lambda: SimpleNamespace(numpy=lambda: position))],
+        capture_manager=SimpleNamespace(
+            _apollo_projection=[SimpleNamespace(get_data=lambda: params)]
+        ),
+        camera_manager=SimpleNamespace(
+            camera_names=[["cam_left_wrist"]], cameras=[[SimpleNamespace(get_world_pose=pose)]]
+        ),
+    )
+    depth = np.ones((4, 8, 1))
+    vision = {"cam_left_wrist": {"color": np.zeros((4, 8, 3)), "depth": depth}}
+    measured, calibration = depth_frames(env, vision)["left_wrist_camera"]
+    assert measured.shape == (4, 8)
+    rgb_only = {"cam_left_wrist": {"color": vision["cam_left_wrist"]["color"]}}
+    no_depth, rgb_calibration = depth_frames(env, rgb_only)["left_wrist_camera"]
+    assert no_depth is None and rgb_calibration == calibration
+    np.testing.assert_allclose(calibration["intrinsics"], [[8, 0, 2.5], [0, 4, 1], [0, 0, 1]])
+    np.testing.assert_allclose(
+        calibration["extrinsics"], [[-1, 0, 0, 1], [0, -1, 0, 2], [0, 0, 1, 3], [0, 0, 0, 1]]
+    )
+    position[0] = 1
+    assert depth_frames(env, vision) == {}
+    position[0] = 0
+    projection[0, 1] = 0.1
+    assert depth_frames(env, vision) == {}
+    projection[0, 1] = 0
+    params["renderProductResolution"] = (4, 8)
+    assert depth_frames(env, vision) == {}

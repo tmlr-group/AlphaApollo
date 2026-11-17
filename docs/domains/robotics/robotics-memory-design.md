@@ -71,6 +71,8 @@
 
 ### M0 回合工作区（最先做，收益最确定）
 
+实现与接口见 [episode-workspace.md](episode-workspace.md)（`driver.options.workspace`）。下图是设计时的布局；实现里观测目录按调用序号命名为 `obs/call_NNNN/`（`obs/index.jsonl` 记录对应的仿真步数），`notes.md` 和 `tools/` 实现为 agent 可写的 `notes/` 和 `scripts/` 目录（脚本不执行）。
+
 ```
 /workspace/
   CONTEXT.md            # L1 机器人卡片 + L2 官方 Detail Description 原文，自动加载
