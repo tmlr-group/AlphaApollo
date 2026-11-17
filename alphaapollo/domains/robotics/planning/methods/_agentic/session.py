@@ -155,10 +155,13 @@ class AgentEpisodeSession:
         vla_action_receipts: bool = False,
         public_time_budget: bool = False,
         arm_names: tuple[str, ...] = (),
+        workspace: Mapping[str, Any] | None = None,
         locate_policy: LocatePolicy | None = None,
         prompt_layers=None,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
+        # Opt-in per-episode workspace (image, python, timeout_s, archive_dir).
+        self._workspace = dict(workspace) if workspace is not None else None
         self._prompt_layers = None
         if prompt_layers is not None:
             from alphaapollo.domains.robotics.prompt_layers import check_skill_grant, normalize
@@ -677,6 +680,7 @@ class AgentEpisode:
             image_frame=self._session._image_frame,
             action_feedback=self._session._action_feedback,
             episode_execution_id=interaction.episode_execution_id,
+            **self._episode_workspace(),
             act_motion_policies=self._session._act_motion_policies,
             **(
                 {
@@ -697,6 +701,38 @@ class AgentEpisode:
         )
         self._evidence_environment = environment
         return environment
+
+    def _episode_workspace(self) -> dict[str, Any]:
+        """Build this episode's own workspace; it is never shared between episodes."""
+
+        options = self._session._workspace
+        if options is None:
+            return {}
+        import hashlib
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        from alphaapollo.tool_execution.tools.episode_workspace import (
+            WORKSPACE_README,
+            PodmanEpisodeWorkspaceExecutor,
+        )
+
+        kit = Path(tempfile.mkdtemp(prefix="apollo-robokit-"))
+        try:
+            (kit / "robokit").mkdir()
+            (kit / "robokit/README.md").write_text(WORKSPACE_README, encoding="utf-8")
+            # The executor keeps the registered text; the directory is not needed after.
+            workspace = PodmanEpisodeWorkspaceExecutor(
+                str(kit),
+                {"robokit/README.md": hashlib.sha256(WORKSPACE_README.encode()).hexdigest()},
+                image=options["image"],
+                python_executable=options.get("python", "/usr/local/bin/python"),
+                timeout_s=options.get("timeout_s", 20),
+            )
+        finally:
+            shutil.rmtree(kit)
+        return {"workspace": workspace, "workspace_archive_dir": options.get("archive_dir")}
 
     def completed_evidence(self) -> dict[str, Any]:
         from alphaapollo.reasoning.agents.evidence import agent_trajectory_record

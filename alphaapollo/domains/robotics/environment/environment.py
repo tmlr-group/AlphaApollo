@@ -205,6 +205,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         vla_public_facts=None,
         readonly_workspace: Any | None = None,
         workspace: Any | None = None,
+        workspace_archive_dir: str | None = None,
     ) -> None:
         if type(act_motion_intent) is not bool:
             raise TypeError("act_motion_intent must be boolean")
@@ -381,6 +382,16 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 self._readonly_workspace,
                 self._environment_execution_id,
             )
+        self._harness = None
+        self._harness_observation: Any = None
+        self._workspace_archive_dir = workspace_archive_dir
+        if callable(getattr(workspace, "append", None)):
+            from alphaapollo.domains.robotics.environment._harness_journal import HarnessJournal
+
+            # Harness-written episode files (receipts, frames, summary) in the workspace.
+            self._harness = HarnessJournal(
+                workspace, load_artifact=load_artifact, image_frame=image_frame
+            )
         self._boundary_journal = ExecutionJournal(self._environment_execution_id)
         self._execution_turns: list[dict[str, Any]] = []
         self._execution_lock = Lock()
@@ -462,6 +473,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             evidence["action_feedback"] = self._action_feedback.snapshot()
         if self._readonly_workspace is not None:
             evidence[self._workspace_evidence_key] = self._readonly_workspace.execution_evidence
+        if self._harness is not None:
+            workspace_evidence = evidence[self._workspace_evidence_key]
+            workspace_evidence["harness_errors"] = self._harness.errors
+            # False when any receipt, frame or summary could not be written.
+            workspace_evidence["harness_complete"] = not workspace_evidence["harness_errors"]
         return evidence
 
     def _publish_execution_turn(self, evidence: dict[str, Any]) -> None:
@@ -582,6 +598,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 ),
             )
             self._add_observation_context(initial_observation, public_observation)
+            if self._harness is not None:
+                self._harness.start(
+                    instruction=self._instruction,
+                    payload=initial_observation,
+                    observation=public_observation,
+                )
             if self._prompt_layers is not None:
                 from alphaapollo.domains.robotics.prompt_layers import (
                     UNKNOWN,
@@ -779,6 +801,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 evidence[field] = deepcopy(transition.metadata[field])
         if transition.termination_reason == _TERMINATION_INTERNAL:
             evidence["error"] = deepcopy(transition.metadata["internal_error"])
+        if self._harness is not None:
+            self._harness.turn(evidence, transition, self._harness_observation)
+            self._harness_observation = None
         self._publish_execution_turn(evidence)
         return replace(
             transition,
@@ -902,6 +927,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 self._recorder.record_tool_rejection(session, outcome)
                 if request is not None and request.tool_id in self._observation_tool_ids:
                     image_blocks = ()
+                elif request is not None and self._harness is not None:
+                    # A rejected workspace call moves nothing either, so it
+                    # carries no frames; robot tools keep ``None``.
+                    image_blocks = self._harness.image_blocks(request)
             elif request.tool_id == self._finish_tool_id:
                 claim = request.arguments.get("status")
                 self._agent_claim = claim if isinstance(claim, str) and claim.strip() else None
@@ -992,6 +1021,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     self._publish_execution_turn(evidence)
                     with execution_scope(self._boundary_journal, evidence["request_id"]):
                         outcome = self._execute_tool(request, session)
+                    if self._harness is not None:
+                        image_blocks = self._harness.image_blocks(request)
                     evidence["disposition"] = "dispatch_returned"
                     self._publish_execution_turn(evidence)
                 except Exception as exc:  # noqa: BLE001 - dispatch faults end only this Episode
@@ -1069,6 +1100,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             )
         else:
             transition = self._build_running_transition(payload, request=request, outcome=outcome)
+        self._harness_observation = observation
         self._feedback = _TurnFeedback(
             request=request,
             outcome=outcome,
@@ -1085,6 +1117,19 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             session.terminate(reason)
             self._recorder.emit(EnvironmentEventKind.TERMINATED, session, {"reason": reason})
 
+    @property
+    def records_compaction_summary(self) -> bool:
+        """Whether this Environment keeps a workspace that stores summaries."""
+
+        return self._harness is not None
+
+    def record_compaction_summary(self, summary: str) -> bool:
+        """Write the agent's context-compaction summary to the workspace."""
+
+        if self._harness is None or self._closed:
+            return False
+        return self._harness.summary(summary)
+
     def close(self) -> None:
         if self._closed:
             if self._readonly_workspace is not None:
@@ -1099,6 +1144,14 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             self._feedback_artifacts.close()
         session = self._session
         cleanup_errors = session.cleanup_errors if session is not None else []
+        if self._harness is not None and self._workspace_archive_dir is not None:
+            # Archive before the workspace container and its files are removed.
+            from pathlib import Path
+
+            target = Path(self._workspace_archive_dir) / self._environment_execution_id
+            self._harness.export(target)
+        if self._harness is not None:
+            self._harness.report_incomplete()
         try:
             close = getattr(self._tool_bridge, "close", None)
             if callable(close):

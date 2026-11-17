@@ -88,6 +88,10 @@ def _stable_context(context):
     )
 
 
+class WorkspaceRefusal(Exception):
+    """An agent-correctable refusal: report it without failing the workspace."""
+
+
 class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
     """One immutable workspace and container for exactly one RobotEnvironment.
 
@@ -98,6 +102,8 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
 
     _kind = "rootless_podman_readonly"
     _writable_mounts = frozenset()
+    _output_bytes = 1024
+    _capture_bytes = 8192
 
     def __init__(
         self,
@@ -400,12 +406,17 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
                 payload,
             ],
             deadline,
+            capture=self._capture_bytes,
         )
         result = json.loads(raw)
-        if not isinstance(result.get("stdout"), str) or len(result["stdout"].encode()) > 1024:
+        if (
+            not isinstance(result.get("stdout"), str)
+            or len(result["stdout"].encode()) > self._output_bytes
+        ):
             raise RuntimeError("workspace returned an invalid response")
         self._validate_kernel_facts(result["kernel_facts"])
         self._facts = result["kernel_facts"]
+        self._last_worker_result = result
         return result["stdout"]
 
     def _validate_kernel_facts(self, facts):
@@ -476,6 +487,12 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
                 output = self._read_worker(request.tool_id, request.arguments, deadline)
                 row["completed"] = True
                 return ToolResponse(request.call_id, request.tool_id, stdout=output)
+            except WorkspaceRefusal as refusal:
+                row["completed"] = True
+                row["refused"] = True
+                return ToolResponse(
+                    request.call_id, request.tool_id, stderr=str(refusal), exit_code=1
+                )
             except BaseException as exc:
                 self._failed = True
                 row["failure_type"] = type(exc).__name__

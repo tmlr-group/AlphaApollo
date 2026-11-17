@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -37,6 +38,13 @@ from alphaapollo.domains.robotics.tools.locate_tool import LocatePolicy
 from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
 from alphaapollo.domains.robotics.tools.vla import MAX_ACTIONS_LIMIT
 from alphaapollo.records.values import _thaw_json
+from alphaapollo.tool_execution.tools.episode_workspace import (
+    EPISODE_SPECS,
+    WORKSPACE_TOOL_IDS,
+)
+from alphaapollo.tool_execution.tools.episode_workspace import (
+    interface_sha256 as workspace_interface_sha256,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     MemoryConfig,
@@ -70,7 +78,13 @@ class _AgentCapabilities:
     tool_ids: tuple[str, ...]
     perception: providers._PerceptionSpec | None
     arm_names: tuple[str, ...]
+    # Episode-workspace tools; granted to the runtime, served by the workspace.
+    workspace_tool_ids: tuple[str, ...] = ()
     locate_policy: LocatePolicy | None = None
+
+    @property
+    def runtime_tool_ids(self) -> tuple[str, ...]:
+        return (*self.tool_ids, *self.workspace_tool_ids)
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +101,7 @@ class _AgentMethodSpec:
     public_time_budget: bool
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
+    workspace: Mapping[str, Any] | None = None
     action_feedback: bool = False
     act_motion_policies: bool = False
     prompt_layers: Mapping[str, Any] | None = None
@@ -129,7 +144,7 @@ def _single_agent_workflow(
                     id="agent",
                     target=runtime_name,
                     system_prompt=spec.system_prompt.strip(),
-                    tools=spec.capabilities.tool_ids,
+                    tools=spec.capabilities.runtime_tool_ids,
                     input_template="{problem}",
                 ),
             ),
@@ -140,7 +155,7 @@ def _single_agent_workflow(
     return _WorkflowMethodSpec(
         workflow=workflow,
         runtimes={runtime_name: spec.runtime_spec},
-        runtime_tools={runtime_name: spec.capabilities.tool_ids},
+        runtime_tools={runtime_name: spec.capabilities.runtime_tool_ids},
         max_turns=spec.runtime_max_turns,
         max_vla_actions=spec.max_vla_actions,
         tool_timeout_s=spec.tool_timeout_s,
@@ -156,8 +171,18 @@ def _resolve_agent_capabilities(
     """Resolve robot capabilities after grants are known and before acquiring resources."""
 
     assert config.driver is not None and config.evaluation_profile is not None
+    workspace_tools = tuple(t for t in WORKSPACE_TOOL_IDS if t in set(tools))
+    if workspace_tools and config.driver.options.get("workspace") is None:
+        raise ConfigError(
+            f"{where} grants {list(workspace_tools)}, which requires driver.options.workspace"
+        )
+    if config.driver.options.get("workspace") is not None and not workspace_tools:
+        raise ConfigError(
+            "driver.options.workspace is configured but no workspace tool is granted; "
+            f"add some of {list(WORKSPACE_TOOL_IDS)} to {where}"
+        )
     try:
-        granted = validate_evaluation_tool_ids(tools)
+        granted = validate_evaluation_tool_ids([t for t in tools if t not in workspace_tools])
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"{where} is invalid: {exc}") from exc
     benchmark = config.evaluation_profile.benchmark
@@ -235,7 +260,37 @@ def _resolve_agent_capabilities(
         perception=perception_spec,
         locate_policy=locate_policy,
         arm_names=("left", "right") if benchmark == "robodojo" else (),
+        workspace_tool_ids=workspace_tools,
     )
+
+
+def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]:
+    """Validate the opt-in episode workspace before any resource is built."""
+
+    options = _closed_options(
+        value,
+        allowed={"image", "python", "timeout_s", "archive_dir"},
+        required={"image"},
+        where="driver.options.workspace",
+    )
+    if runtime.type != "external" or runtime.options.get("agent") != "pi":
+        raise ConfigError("driver.options.workspace currently requires the external Pi runtime")
+    image = options["image"]
+    if not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise ConfigError("driver.options.workspace.image must be a local sha256 image ID")
+    python = options.get("python", "/usr/local/bin/python")
+    if python not in {"/usr/bin/python3", "/usr/local/bin/python"}:
+        raise ConfigError("driver.options.workspace.python must be an approved interpreter path")
+    timeout = options.get("timeout_s", 20)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 30:
+        raise ConfigError("driver.options.workspace.timeout_s must be within (0, 30]")
+    archive = options.get("archive_dir")
+    if archive is not None and (not isinstance(archive, str) or not Path(archive).is_absolute()):
+        raise ConfigError("driver.options.workspace.archive_dir must be an absolute path")
+    resolved = {"image": image, "python": python, "timeout_s": timeout}
+    if archive is not None:
+        resolved["archive_dir"] = archive
+    return resolved
 
 
 def _grounded_grasp_identity(tool_ids: Sequence[str]) -> dict[str, Any]:
@@ -304,6 +359,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "act_motion_policies",
             "vla_action_receipts",
             "public_time_budget",
+            "workspace",
             "prompt_layers",
         },
         required={"runtime", "system_prompt"},
@@ -373,8 +429,13 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         runtime.type == "external"
         and runtime_resources._uses_pi_configured_default(runtime_options)
     )
+    workspace = (
+        _workspace_options(driver_options["workspace"], runtime)
+        if "workspace" in driver_options
+        else None
+    )
     runtime_spec = runtime_resources._bind_runtime_tools(
-        runtime_name, runtime_spec, granted, environment_backed=True
+        runtime_name, runtime_spec, capabilities.runtime_tool_ids, environment_backed=True
     )
     prompt_layers = None
     effective_system_prompt = driver_options["system_prompt"]
@@ -406,6 +467,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         vla_action_receipts=action_receipts,
         public_time_budget=public_time_budget,
         image_frame=driver_options.get("image_frame"),
+        workspace=workspace,
         action_feedback=action_feedback,
         act_motion_policies=act_motion_policies,
     )
@@ -971,6 +1033,16 @@ def _agent_method_identity(
             method_identity["policy_mode"] = "gpt_direct"
     if spec.image_frame is not None:
         method_identity["image_frame"] = spec.image_frame
+    if spec.workspace is not None:
+        # What the agent can read and write changes the method. Locations
+        # (archive, interpreter path) do not; the image ID pins the interpreter.
+        # The interface digest changes whenever the README or a tool spec does.
+        method_identity["workspace"] = {
+            "layout": "episode_workspace_v1",
+            "image": spec.workspace["image"],
+            "tools": list(spec.capabilities.workspace_tool_ids),
+            "interface_sha256": workspace_interface_sha256(spec.capabilities.workspace_tool_ids),
+        }
     if pi_configured_default:
         method_identity.update(
             agent="pi",
@@ -1066,10 +1138,20 @@ def _build_robotics_workflow_method(
         perception_capabilities=(None if perception is None else perception.capabilities),
         perception_provider_identity=(None if perception is None else perception.identity()),
         arm_names=capabilities.arm_names,
+        **(
+            {"workspace": single_agent.workspace}
+            if single_agent is not None and single_agent.workspace is not None
+            else {}
+        ),
         locate_policy=capabilities.locate_policy,
         **({"prompt_layers": spec.prompt_layers} if spec.prompt_layers is not None else {}),
     )
     specs = {spec.tool_id: spec for spec in session.tool_specs()}
+    specs.update(
+        (workspace_spec.tool_id, workspace_spec)
+        for workspace_spec in EPISODE_SPECS
+        if workspace_spec.tool_id in capabilities.workspace_tool_ids
+    )
     runtimes: dict[str, Any] = {}
     formats = verifier_resources._fake_verifier_formats(verifier_specs)
     runtime_identities: dict[str, Any] = {}

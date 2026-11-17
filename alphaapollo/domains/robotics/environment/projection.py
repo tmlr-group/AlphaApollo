@@ -300,6 +300,15 @@ def agent_tool_response_payload(
         for key in ("ok", "call_id", "tool_id", "status", "exit_code", "attempted")
         if key in raw
     }
+    if isinstance(result, ToolResponse) and result.tool_id in _WORKSPACE_TOOL_IDS:
+        # Workspace files are public by construction and answer in plain text,
+        # including the workspace's own fixed refusal messages.
+        if result.exit_code == 0:
+            payload["result"] = {"text": result.stdout}
+        else:
+            payload["error"] = result.stderr or "workspace operation failed"
+            payload["isError"] = True
+        return _bound_agent_payload(payload)
     if isinstance(result, ToolResponse):
         if result.tool_id == "locate":
             from alphaapollo.domains.robotics.tools.locate_tool import LocateResponse
@@ -356,6 +365,15 @@ def agent_tool_response_payload(
         payload["got"] = deepcopy(request.arguments)
     elif result.code == "unknown_tool":
         payload["error"] = "unknown robotics tool: choose an available tool"
+    elif (
+        result.stage == "policy"
+        and result.tool_id in _WORKSPACE_TOOL_IDS
+        and result.code in _WORKSPACE_REFUSAL_CODES
+    ):
+        # Workspace refusals are fixed, task-independent text the agent can act
+        # on (for example a missing current SHA-256 when replacing a note).
+        # Listed by code so a new policy message is never forwarded unreviewed.
+        payload["error"] = result.message
     else:
         payload["error"] = "robotics tool request rejected"
     payload["isError"] = True
@@ -501,6 +519,26 @@ _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 # result. Camera calibration and proposal review have separate budgets below;
 # errors and ordinary tool results retain the shared 1 KiB stream limit.
 MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
+# Episode-workspace pages are at most 8 KiB of UTF-8 text; the bound is measured on that text.
+MAX_WORKSPACE_RESULT_BYTES = 16 * 1024
+_WORKSPACE_TOOL_IDS = frozenset({"read", "ls", "grep", "find", "write"})
+# Workspace executor preflight codes whose messages are fixed strings.
+_WORKSPACE_REFUSAL_CODES = frozenset(
+    {
+        "content_limit",
+        "duplicate_call",
+        "invalid_arguments",
+        "invalid_content",
+        "invalid_pattern",
+        "path_forbidden",
+        "path_unavailable",
+        "protocol_limit",
+        "snapshot_mismatch",
+        "tool_call_limit",
+        "workspace_busy",
+        "workspace_quota",
+    }
+)
 # Three full-precision camera calibrations need about 2 KiB. Keep their matrices
 # structured within 8 KiB; a single back-projected point fits the shared 1 KiB.
 MAX_CAMERA_META_RESULT_BYTES = 8 * 1024
@@ -1012,6 +1050,17 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             and payload.get("exit_code") == 0
         ):
             limit = MAX_CAMERA_META_RESULT_BYTES
+        elif (
+            key == "result"
+            and payload.get("tool_id") in _WORKSPACE_TOOL_IDS
+            and payload.get("exit_code") == 0
+        ):
+            limit = MAX_WORKSPACE_RESULT_BYTES
+            if isinstance(value, Mapping) and isinstance(value.get("text"), str):
+                # The worker bounds a page in UTF-8 bytes. Measuring its
+                # ASCII-escaped JSON instead would cut a non-ASCII page and
+                # lose its next-offset marker.
+                text = value["text"]
         elif key == "result" and payload.get("tool_id") == "act":
             # At most sixteen resolved waypoints plus their measured receipts.
             limit = 16 * 1024
