@@ -71,6 +71,28 @@ class _Admitted:
         self.ticket = ticket
 
 
+def _client_socket(context):
+    """Recover the websocket connection that owns ``context``.
+
+    Both pinned transports close over their connection inside the
+    ``send_action`` hook they install on the context. The native harness
+    handler keeps awaiting ``on_observation`` after that socket dies instead
+    of cancelling it, so the service reads the connection back and watches it
+    itself; contexts with no discoverable transport get no watch.
+    """
+    send = getattr(context, "_send_action_fn", None)
+    for cell in getattr(send, "__closure__", None) or ():
+        try:
+            candidate = cell.cell_contents
+        except ValueError:  # an empty cell is not a transport
+            continue
+        if callable(getattr(candidate, "wait_closed", None)) and callable(
+            getattr(candidate, "send", None)
+        ):
+            return candidate
+    return None
+
+
 class HarnessPolicyServer(PredictModelServer):
     """Bind isolated context or explicitly ordered task sessions; latch failure."""
 
@@ -96,8 +118,9 @@ class HarnessPolicyServer(PredictModelServer):
         self._model_seconds = 0.0
         self._failed = False
         # Accepted work = queued in the dispatcher + running on the model. A
-        # disconnected client does not free its slot: the pinned dispatcher still
-        # runs that request, so its ticket is released only when the model call ends.
+        # disconnected client frees its slot only when its request settles: a
+        # queued request is discarded without model work at its next dispatch,
+        # while a running model call holds its ticket until it finishes.
         self._capacity = threading.Lock()
         self._accepted = 0
         self._max_pending = max_pending
@@ -147,6 +170,7 @@ class HarnessPolicyServer(PredictModelServer):
             self._accepted += 1
         ticket = _Ticket(self)
         admitted = _Admitted(observation, ticket)
+        client = _client_socket(context)
 
         deadline = time.monotonic() + self._timeout
 
@@ -160,17 +184,36 @@ class HarnessPolicyServer(PredictModelServer):
                     return
                 await anyio.sleep(min(0.01, remaining))
 
+        waiter = anyio.CancelScope()  # cancelled here when the owning socket dies
+        watcher = anyio.CancelScope()  # stops the socket watch once this request settles
+
+        async def watch_client():
+            # The pinned native handler never cancels ``on_observation`` when the
+            # client disconnects, so the service must notice the dead socket and
+            # cancel the waiter itself. The ``finally`` below then discards the
+            # request; a model call already in flight keeps running untouched.
+            try:
+                with watcher:
+                    await client.wait_closed()
+                    waiter.cancel()
+            except Exception:
+                logger.debug("Client socket watch ended without reporting a disconnect")
+
         try:
             self._task_group().start_soon(watch_deadline)
-            with anyio.fail_after(self._timeout):
-                if self.max_batch_size == 1:
-                    await self._observe_single(admitted, context)
-                else:
-                    await super().on_observation(admitted, context)
+            if client is not None:
+                self._task_group().start_soon(watch_client)
+            with waiter:
+                with anyio.fail_after(self._timeout):
+                    if self.max_batch_size == 1:
+                        await self._observe_single(admitted, context)
+                    else:
+                        await super().on_observation(admitted, context)
         except TimeoutError:
             self._failed = True
             raise
         finally:
+            watcher.cancel()
             # Queued abandoned requests must not execute or advance a session RNG.
             # A running model already holds its own observation snapshot.
             admitted.observation = None
