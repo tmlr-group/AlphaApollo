@@ -86,6 +86,20 @@ the stop reason remain available. Net translation does not measure path length, 
 motion or grasp success. A lost backend response retains the existing
 `progress_uncertain` error without an inferred endpoint.
 
+With the opt-in `driver.options.vla_stall_policy`
+(`{window_replans, min_ee_motion_m}`; requires `vla_act` without
+`vla_review`, independent of `vla_action_receipts`), the result always carries
+`stop_reason` and `chunk_motion`: the number of executed policy chunks and,
+for the trailing chunks, each chunk's action count and, per arm, the net
+end-effector translation (metres) across the chunk, the last commanded
+gripper state at call start/end (`gripper_closed`) and the number of command
+changes inside the chunk. When every arm stays within `min_ee_motion_m` of
+its window-start position for `window_replans` consecutive re-predictions,
+the call stops early with stop reason `no_motion`. Only proprioceptive
+positions and commands are used; unknown positions or frame changes never
+trigger the stop. The option is recorded in method identity; without it the
+tool schema, result and identity are unchanged.
+
 ## Observation tool grants
 
 Opt in through an evaluation Agent runtime's existing grants:

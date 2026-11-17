@@ -36,7 +36,7 @@ from alphaapollo.domains.robotics.planning.methods.agentic import (
 from alphaapollo.domains.robotics.tools.grasp import GROUNDED_TOOL_IDS
 from alphaapollo.domains.robotics.tools.locate_tool import LocatePolicy
 from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
-from alphaapollo.domains.robotics.tools.vla import MAX_ACTIONS_LIMIT
+from alphaapollo.domains.robotics.tools.vla import MAX_ACTIONS_LIMIT, VLAStallPolicy
 from alphaapollo.records.values import _thaw_json
 from alphaapollo.tool_execution.tools.episode_workspace import (
     EPISODE_SPECS,
@@ -69,6 +69,9 @@ from alphaapollo.workflows.setup.robotics.memory import build_robotics_episode_m
 
 _PI_CONFIGURED_DEFAULT_LABEL = "pi-configured-default"
 _PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
+# Bounds for the opt-in vla_act no-motion stop (driver.options.vla_stall_policy).
+_MAX_STALL_WINDOW = 50
+_MAX_STALL_MOTION_M = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +104,7 @@ class _AgentMethodSpec:
     public_time_budget: bool
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
+    vla_stall_policy: VLAStallPolicy | None = None
     workspace: Mapping[str, Any] | None = None
     action_feedback: bool = False
     act_motion_policies: bool = False
@@ -311,6 +315,33 @@ def _agent_limits(options: Mapping[str, Any]) -> tuple[int, int | float | None]:
     return maximum, timeout
 
 
+def _vla_stall_policy(
+    options: Mapping[str, Any], granted: Sequence[str], vla_review: bool
+) -> VLAStallPolicy | None:
+    """Validate the opt-in public end-effector no-motion stop for vla_act."""
+
+    if "vla_stall_policy" not in options:
+        return None
+    where = "driver.options.vla_stall_policy"
+    raw = _closed_options(
+        options["vla_stall_policy"],
+        allowed={"window_replans", "min_ee_motion_m"},
+        required={"window_replans", "min_ee_motion_m"},
+        where=where,
+    )
+    window = _positive_int(raw["window_replans"], f"{where}.window_replans")
+    if window > _MAX_STALL_WINDOW:
+        raise ConfigError(f"{where}.window_replans must be <= {_MAX_STALL_WINDOW}")
+    motion = _positive_finite_number(raw["min_ee_motion_m"], f"{where}.min_ee_motion_m")
+    if motion > _MAX_STALL_MOTION_M:
+        raise ConfigError(f"{where}.min_ee_motion_m must be <= {_MAX_STALL_MOTION_M}")
+    if "vla_act" not in granted:
+        raise ConfigError(f"{where} requires vla_act")
+    if vla_review:
+        raise ConfigError(f"{where} is not supported with vla_review")
+    return VLAStallPolicy(window_replans=window, min_ee_motion_m=motion)
+
+
 def _resolve_review_policy(
     options: Mapping[str, Any], runtime: ResourceConfig, tools: Sequence[str]
 ) -> tuple[dict[str, Any], ResourceConfig, bool]:
@@ -358,6 +389,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "action_feedback",
             "act_motion_policies",
             "vla_action_receipts",
+            "vla_stall_policy",
             "public_time_budget",
             "workspace",
             "prompt_layers",
@@ -397,6 +429,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         raise ConfigError("driver.options.vla_action_receipts must be a boolean")
     if action_receipts and ("vla_act" not in granted or vla_review):
         raise ConfigError("driver.options.vla_action_receipts requires vla_act without vla_review")
+    vla_stall_policy = _vla_stall_policy(driver_options, granted, vla_review)
     public_time_budget = driver_options.get("public_time_budget", False)
     if type(public_time_budget) is not bool:
         raise ConfigError("driver.options.public_time_budget must be a boolean")
@@ -467,6 +500,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         vla_action_receipts=action_receipts,
         public_time_budget=public_time_budget,
         image_frame=driver_options.get("image_frame"),
+        vla_stall_policy=vla_stall_policy,
         workspace=workspace,
         action_feedback=action_feedback,
         act_motion_policies=act_motion_policies,
@@ -990,6 +1024,12 @@ def _agent_method_identity(
         "sampling": sampling_identity,
         "generation_backend": generation_identity,
     }
+    if spec.vla_stall_policy is not None:
+        method_identity["vla_stall_policy"] = {
+            "protocol": "public_ee_no_motion.v1",
+            "window_replans": spec.vla_stall_policy.window_replans,
+            "min_ee_motion_m": spec.vla_stall_policy.min_ee_motion_m,
+        }
     if config.evaluation_profile.benchmark == "robodojo":
         from alphaapollo.domains.robotics.robodojo_requirements import RETRIEVED
 
@@ -1125,6 +1165,7 @@ def _build_robotics_workflow_method(
         action_feedback=single_agent.action_feedback if single_agent else False,
         act_motion_policies=single_agent.act_motion_policies if single_agent else False,
         vla_action_receipts=single_agent.vla_action_receipts if single_agent else False,
+        vla_stall_policy=single_agent.vla_stall_policy if single_agent else None,
         public_time_budget=single_agent.public_time_budget if single_agent else False,
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
