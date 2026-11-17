@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -42,6 +42,10 @@ from alphaapollo.domains.robotics.runtime import (
     is_robot_episode,
     is_robot_inspection_episode,
     read_robot_action_capabilities,
+)
+from alphaapollo.domains.robotics.runtime.episode import (
+    ActionDispatchExpired,
+    execute_with_dispatch_guard,
 )
 from alphaapollo.domains.robotics.runtime.evidence import record_handler
 from alphaapollo.domains.robotics.runtime.pose import (
@@ -448,9 +452,12 @@ def _expired(deadline: float | None) -> bool:
 class PrimitiveTools:
     episode: RobotEpisode
     allow_target_ref: bool = False
+    cancelled: Callable[[], bool] | None = None
     # Grounded-grasp ablation contract: extended move_to/set_gripper schemas and
     # measured arm, aperture and displacement fields in primitive results.
     grounded: bool = False
+    _dispatch_deadline: float | None = field(default=None, init=False, repr=False)
+    _on_first_dispatch: Callable[[], None] | None = field(default=None, init=False, repr=False)
     _episode_steps_before: int | None = field(default=None, init=False, repr=False)
     _action_in_flight: bool = field(default=False, init=False, repr=False)
     _semantic_pose: bool = field(default=False, init=False, repr=False)
@@ -600,7 +607,9 @@ class PrimitiveTools:
         *,
         position: Sequence[float] | None = None,
         orientation: Sequence[float] | None = None,
-    ) -> PublicRobotTransition:
+    ) -> PublicRobotTransition | None:
+        if self.cancelled is not None and self.cancelled():
+            raise InterruptedError("primitive cancelled before sending an action")
         action = RobotAction(
             kind="continuous",
             arguments={"values": [float(v) for v in values]},
@@ -633,21 +642,31 @@ class PrimitiveTools:
         # reached the robot even though no transition came back to us.  The
         # outer failure envelope must report progress as uncertain rather than
         # inviting a retry with a fabricated zero-step result.
-        self._action_in_flight = True
+        if _expired(self._dispatch_deadline):
+            return None
         try:
-            transition = self.episode.execute(action)
-        except Exception:
-            raise
-        else:
-            self._action_in_flight = False
-            return transition
+            transition = execute_with_dispatch_guard(self.episode, action, self._begin_dispatch)
+        except ActionDispatchExpired:
+            return None
+        self._action_in_flight = False
+        return transition
+
+    def _begin_dispatch(self) -> None:
+        if _expired(self._dispatch_deadline):
+            raise ActionDispatchExpired("primitive deadline expired before sending an action")
+        if self._on_first_dispatch is not None:
+            self._on_first_dispatch()
+            self._on_first_dispatch = None
+        self._action_in_flight = True
 
     @staticmethod
     def _raise_if_no_progress(tool_id: str, used: int) -> None:
         """Mirror ``vla_act``: partial progress is a result, none is a timeout."""
 
         if used == 0:
-            raise TimeoutError(f"{tool_id} timeout budget exhausted before any action executed")
+            raise ActionDispatchExpired(
+                f"{tool_id} timeout budget exhausted before any action executed"
+            )
 
     def _failure_progress(self) -> tuple[dict[str, int], bool]:
         """Return counters only when the episode snapshot remains trustworthy."""
@@ -744,6 +763,10 @@ class PrimitiveTools:
                 position=position,
                 orientation=orientation,
             )
+            if transition is None:
+                self._raise_if_no_progress(request.tool_id, used)
+                stop_reason = "timeout"
+                break
             used = self._consume_steps(used, transition, limit=steps)
             if transition.done:
                 stop_reason = "episode_terminal"
@@ -822,6 +845,10 @@ class PrimitiveTools:
                 position=(np.asarray(current) + delta).tolist(),
                 orientation=next_orientation,
             )
+            if transition is None:
+                self._raise_if_no_progress(request.tool_id, used)
+                stop_reason = "timeout"
+                break
             used = self._consume_steps(used, transition, limit=max_steps)
             max_position_drift = max(
                 max_position_drift, math.dist(initial_position, self._eef_pos())
@@ -899,12 +926,25 @@ class PrimitiveTools:
 
     # -- dispatch -------------------------------------------------------------
     @record_handler
-    def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
+    def execute(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+        *,
+        deadline: float | None = None,
+        on_first_dispatch: Callable[[], None] | None = None,
+    ) -> ToolResponse:
         self._episode_steps_before = None
         self._action_in_flight = False
         self._named_arm = None
         self._other_targets = {}
         try:
+            timeout_s = context.effective_timeout_s()
+            if timeout_s is not None:
+                local_deadline = _monotonic() + timeout_s
+                deadline = local_deadline if deadline is None else min(deadline, local_deadline)
+            self._dispatch_deadline = deadline
+            self._on_first_dispatch = on_first_dispatch
             initial_status = self.episode.status()
             self._episode_steps_before = initial_status.episode_steps_used
             capabilities = read_robot_action_capabilities(self.episode)
@@ -939,11 +979,6 @@ class PrimitiveTools:
                 self._named_arm is not None
                 or self.action_requirements(capabilities) is CONTROL_ARM_ACTION_REQUIREMENTS
             )
-            # One deadline spans the whole primitive, servo loop included. It is
-            # only ever checked between actions: an action already sent to the
-            # robot is never abandoned, so the counters stay exact.
-            timeout_s = context.effective_timeout_s()
-            deadline = None if timeout_s is None else _monotonic() + timeout_s
             if request.tool_id == SET_GRIPPER_SPEC.tool_id:
                 return self._set_gripper(request, context, deadline=deadline)
             if request.tool_id == RETREAT_SPEC.tool_id:
@@ -1034,6 +1069,10 @@ class PrimitiveTools:
             return GripperCommandPreconditionResponse(response, required_parameters=exc.parameters)
         except Exception as exc:  # noqa: BLE001 - primitive faults are episode data
             executed, progress_uncertain = self._failure_progress()
+            if isinstance(exc, ActionDispatchExpired) and not progress_uncertain:
+                return runtime_failure(
+                    request, exc, executed={**executed, "stop_reason": "timeout"}
+                )
             return runtime_failure(
                 request,
                 exc,
@@ -1041,6 +1080,8 @@ class PrimitiveTools:
                 progress_uncertain=progress_uncertain,
             )
         finally:
+            self._dispatch_deadline = None
+            self._on_first_dispatch = None
             self._episode_steps_before = None
             self._action_in_flight = False
         raise ValueError(f"PrimitiveTools cannot execute {request.tool_id!r}")

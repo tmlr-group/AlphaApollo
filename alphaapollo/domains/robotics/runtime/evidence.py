@@ -114,9 +114,9 @@ def record_handler(function):
     """Instrument actual built-in handler entry, including its argument failures."""
 
     @wraps(function)
-    def execute(self, request, context):
+    def execute(self, request, context, **options):
         with occurrence("handler", tool_id=request.tool_id) as scope:
-            response = function(self, request, context)
+            response = function(self, request, context, **options)
             if scope is not None:
                 scope.journal.update(scope.parent_id, exit_code=response.exit_code)
             return response

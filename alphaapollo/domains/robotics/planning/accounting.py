@@ -292,6 +292,7 @@ def _validate_occurrences(
                     "adapter",
                     "policy_client",
                     "native_action",
+                    "native_dispatch_refusal",
                     "public_action",
                 }
                 and row.get("status") in {"pending", "returned", "raised"}
@@ -325,7 +326,32 @@ def _validate_occurrences(
                 "invalid_duration",
                 path,
             )
-            if row["kind"] != "native_action":
+            # Early guarded controllers finished the same refusal as a native_action.
+            # A controller-side protocol failure never entered the backend.
+            if (
+                row["kind"] == "native_action"
+                and row.get("phase") == "policy"
+                and row.get("failure_stage") == "pre_dispatch"
+                and row.get("backend_entered") is True
+                and row["status"] == "raised"
+            ):
+                row = {**row, "kind": "native_dispatch_refusal"}
+            if row["kind"] == "native_dispatch_refusal":
+                _require(
+                    row["status"] == "raised"
+                    and row.get("failure_stage") == "pre_dispatch"
+                    and row.get("phase") == "policy"
+                    and type(row.get("phase_index")) is int
+                    and row["phase_index"] >= 0
+                    and row.get("backend_entered") is True
+                    and type(row.get("steps_before")) is int
+                    and row["steps_before"] >= 0
+                    and type(row.get("steps_after")) is int
+                    and row["steps_after"] == row["steps_before"],
+                    "invalid_dispatch_refusal",
+                    path,
+                )
+            elif row["kind"] != "native_action":
                 _require(
                     (row["status"] == "pending") == (seconds is None), "invalid_lifecycle", path
                 )
@@ -352,6 +378,7 @@ def _validate_occurrences(
             "adapter": {"provider", "root"},
             "policy_client": {"adapter", "provider"},
             "native_action": {"handler", "public_action", "root"},
+            "native_dispatch_refusal": {"handler", "public_action", "root"},
             "public_action": {"handler"},
         }
         _require(
