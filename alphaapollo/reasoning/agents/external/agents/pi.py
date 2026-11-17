@@ -47,6 +47,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -800,35 +801,16 @@ class PiSession:
                 raise ValueError(
                     "public lifecycle continuation requires the original wall-time deadline"
                 )
-            receipt = None
-            for block in blocks:
-                if block.get("type") != "text":
-                    continue
-                text = block["text"]
-                for candidate in (text, text[text.rfind("\n\n{") + 2 :]):
-                    try:
-                        value = json.loads(candidate)
-                    except (TypeError, ValueError):
-                        continue
-                    if (
-                        isinstance(value, dict)
-                        and type(value.get("environment_terminated")) is bool
-                    ):
-                        receipt = {
-                            key: value.get(key)
-                            for key in (
-                                "environment_terminated",
-                                "next_action_required",
-                                "episode_steps_used",
-                                "max_episode_steps",
-                                "remaining_steps",
-                            )
-                        }
-            if receipt is None:
+            receipt = metadata.get("public_lifecycle_receipt")
+            if not isinstance(receipt, Mapping):
                 raise ValueError(
                     "public lifecycle continuation requires a public Environment lifecycle receipt"
                 )
-            self._public_lifecycle_context = {"deadline_monotonic": deadline, "receipt": receipt}
+            # Python and the Pi process share Unix time, not a monotonic clock origin.
+            self._public_lifecycle_context = {
+                "deadline_unix_s": time.time() + (deadline - time.monotonic()),
+                "receipt": dict(receipt),
+            }
         initial_prompt = prompt
         if blocks[0]["type"] == "text" and blocks[0]["text"].strip():
             initial_prompt = blocks.pop(0)["text"]
