@@ -374,6 +374,29 @@ def test_a_relay_looks_again_for_an_object_its_first_arm_hid(robot, monkeypatch)
     assert result["simulator_steps_executed"] == episode.status().episode_steps_used
 
 
+def test_a_relay_is_tried_when_both_arms_refuse_the_place(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.reach = 0.50
+    rpc.objects.append([-0.15, -0.25, 0.775])
+    plan = rpc.request
+
+    def lift_blocked(op, **kwargs):
+        # The right arm reaches down to a pick far on the left, but not the raised lift above it.
+        reply = plan(op, **kwargs)
+        if op == "ik_plan" and kwargs["arm"] == "right" and kwargs["waypoints"][0]["position"][0] < -0.1:
+            if len(reply["waypoints"]) > 2:
+                reply["waypoints"][2].update(reached=False, position_error_m=0.05)
+        return reply
+
+    monkeypatch.setattr(rpc, "request", lift_blocked)
+
+    _, result = invoke(tools, arm="left", pick=point(-0.15, -0.25, 0.785), place=point(0.30, -0.05, 0.775))
+
+    assert result["outcome"] == "placed" and result["arm"] == "right"
+    assert (result["relay"]["pick_arm"], result["relay"]["place_arm"]) == ("left", "right")
+    assert result["simulator_steps_executed"] == episode.status().episode_steps_used
+
+
 def test_no_relay_starts_when_its_second_leg_cannot_finish(robot):
     rpc, episode, tools = robot
     rpc.reach = 0.35

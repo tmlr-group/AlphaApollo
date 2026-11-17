@@ -1562,10 +1562,13 @@ class PrimitiveTools:
         outcomes = {arm: first["outcome"], other: second["outcome"]}
         pickers = [name for name, outcome in outcomes.items() if outcome == "place_unreachable"]
         placers = [name for name, outcome in outcomes.items() if outcome == "pick_unreachable"]
-        if len(pickers) != 1 or len(placers) != 1:
-            first["arm_switch"] = {"tried": other, "outcome": second["outcome"]}
-            return reply(first)
-        picker, placer = pickers[0], placers[0]
+        if len(pickers) == 1 and len(placers) == 1:
+            pairs = [(pickers[0], placers[0])]
+        else:
+            # Both arms refused the same leg (a refusal names the first blocked waypoint,
+            # so an arm that reaches the pick but not the lift above it says place): the
+            # route probes below decide which arm can take which leg.
+            pairs = [(arm, other), (other, arm)]
         # The handover point rests on the table next to the place region's support.
         surfaces = self._fresh_map()
         height = float(args.get("object_height_m", 0.02))
@@ -1579,27 +1582,32 @@ class PrimitiveTools:
         budget = int(args.get("max_steps", 260))
         place_keys = {"place", "_place_footprint", "turn_deg", "release_height_m", "park"}
         pick_keys = {"pick", "object_height_m", "object_length_m", "long_axis_yaw_deg", "_pinch_fraction"}
-        first_leg = {key: value for key, value in args.items() if key not in place_keys} | {
-            "arm": picker,
-            "place": handover,
-        }
-        second_leg = {key: value for key, value in args.items() if key not in pick_keys} | {
-            "arm": placer,
-            "pick": {**handover, "z": table_z + height},
-        }
-        # Both legs' routes are checked before either moves: an object left at the
-        # handover point by a relay that cannot finish would be worse than a refusal.
-        probes = [attempt({**leg_args, "_route_only": True}) for leg_args in (first_leg, second_leg)]
-        if any(probe.get("outcome") != "route_clear" for probe in probes):
-            first["arm_switch"] = {"tried": other, "outcome": second["outcome"]}
-            first["relay"] = {
-                "possible": False,
-                "blocked_leg": next(
+        blocked_leg = None
+        for picker, placer in pairs:
+            first_leg = {key: value for key, value in args.items() if key not in place_keys} | {
+                "arm": picker,
+                "place": handover,
+            }
+            second_leg = {key: value for key, value in args.items() if key not in pick_keys} | {
+                "arm": placer,
+                "pick": {**handover, "z": table_z + height},
+            }
+            # Both legs' routes are checked before either moves: an object left at the
+            # handover point by a relay that cannot finish would be worse than a refusal.
+            probes = [attempt({**leg_args, "_route_only": True}) for leg_args in (first_leg, second_leg)]
+            blocked_leg = next(
+                (
                     name
                     for name, probe in zip(("first", "second"), probes, strict=True)
                     if probe.get("outcome") != "route_clear"
                 ),
-            }
+                None,
+            )
+            if blocked_leg is None:
+                break
+        if blocked_leg is not None:
+            first["arm_switch"] = {"tried": other, "outcome": second["outcome"]}
+            first["relay"] = {"possible": False, "blocked_leg": blocked_leg}
             return reply(first)
         leg = attempt(first_leg)
         relay = {
