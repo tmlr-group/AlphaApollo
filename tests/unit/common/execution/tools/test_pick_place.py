@@ -1239,3 +1239,32 @@ def test_a_container_is_refused_as_a_pick_before_any_motion(robot, monkeypatch):
 
     assert result["outcome"] == "not_graspable" and result["simulator_steps_executed"] == 0
     assert "on_top" in result["note"] and episode.status().episode_steps_used == 0
+
+
+def _scene_with_arm_base(step):
+    return {
+        "episode_steps_used": step,
+        "support_plane_z_m": 0.765,
+        "image_size": [640, 480],
+        "regions": [
+            {"id": 1, "centre_xyz": [0.272, -0.441, 0.883], "height_m": 0.118, "length_m": 0.083,
+             "width_m": 0.052, "long_axis_yaw_rad": 1.4, "pixel": [527, 436], "bbox": [480, 400, 570, 470]},
+            {"id": 2, "centre_xyz": [0.27, -0.30, 0.883], "height_m": 0.118, "length_m": 0.083,
+             "width_m": 0.052, "long_axis_yaw_rad": 1.4, "pixel": [520, 380], "bbox": [480, 360, 560, 400]},
+        ],
+    }
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_the_robot_base_is_marked_and_refused_as_a_pick(robot, monkeypatch):
+    rpc, episode, tools = robot
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _scene_with_arm_base(0))
+
+    shown = locate(tools)
+    _, result = invoke(
+        tools, arm="right", pick_region={"id": 1, "episode_steps_used": 0}, place=point(0.10, -0.10, 0.77)
+    )
+
+    assert [region.get("robot_part", False) for region in shown["regions"]] == [True, False]
+    assert result["outcome"] == "not_graspable" and "robot" in result["note"]
+    assert episode.status().episode_steps_used == 0

@@ -1238,6 +1238,7 @@ def _region_closeups(source: Any, regions: Sequence[Mapping[str, Any]]) -> str |
         height = float((region.get("size_m") or (0.0, 0.0, 1.0))[2])
         if (
             region.get("touches_image_edge")
+            or region.get("robot_part")
             or extent > _CLOSEUP_MAX_BBOX_PX
             or height < _CLOSEUP_MIN_HEIGHT_M
         ):

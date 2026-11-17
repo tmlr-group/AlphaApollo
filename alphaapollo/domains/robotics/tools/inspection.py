@@ -166,8 +166,10 @@ LOCATE_OBJECTS_SPEC = ToolSpec(
         "a container and its contents are one region; when something clearly higher "
         "rests on a low flat region (an object on a pad or mat), the region also lists it "
         "under on_top with its own centre_xyz, size and offset_from_region_centre_m, so "
-        "you can check how centred it is. Anything hidden by an arm is missing. Ids are "
-        "valid only for this observation."
+        "you can check how centred it is. Anything hidden by an arm is missing. Regions that "
+        "are the robot's own fixed parts (its two arm bases and the front panel between "
+        "them) are marked robot_part: they are not objects. Ids are valid only for this "
+        "observation."
     ),
     parameters=object_schema(
         {
@@ -179,6 +181,30 @@ LOCATE_OBJECTS_SPEC = ToolSpec(
     ),
     source=INSPECTION_TOOL_SOURCE,
 )
+
+
+# Parts of the bimanual X5 robot that the fixed camera measures as raised regions in
+# every scene: (centre xy, size [length, width, height]) of the two arm bases and of
+# the front panel between them, as measured in T1, T3, T5 and T6.
+_X5_ROBOT_PARTS = (
+    ((-0.273, -0.441), (0.083, 0.052, 0.118)),
+    ((0.272, -0.441), (0.083, 0.052, 0.118)),
+    ((0.0, -0.463), (0.289, 0.074, 0.027)),
+)
+_ROBOT_PART_RADIUS_M = 0.03
+
+
+def _robot_part(region: dict[str, Any]) -> bool:
+    """Whether a measured region is one of the robot's own fixed parts (by place and size)."""
+
+    x, y = (float(v) for v in region["centre_xyz"][:2])
+    size = (float(region["length_m"]), float(region["width_m"]), float(region["height_m"]))
+    return any(
+        math.hypot(x - px, y - py) <= _ROBOT_PART_RADIUS_M
+        and abs(size[0] - known[0]) <= 0.3 * known[0]
+        and abs(size[2] - known[2]) <= 0.02
+        for (px, py), known in _X5_ROBOT_PARTS
+    )
 
 
 def _region_payload(region: dict[str, Any]) -> dict[str, Any]:
@@ -200,6 +226,7 @@ def _region_payload(region: dict[str, Any]) -> dict[str, Any]:
             else {}
         ),
         **({"touches_image_edge": True} if region.get("touches_image_edge") else {}),
+        **({"robot_part": True} if _robot_part(region) else {}),
     }
 
 

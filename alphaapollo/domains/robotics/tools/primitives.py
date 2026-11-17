@@ -1368,8 +1368,12 @@ class PrimitiveTools:
                     )
                 tall = float(item.get("height_above_support_m", item.get("height_m", 0.0)))
                 narrow = min(float(item["length_m"]), float(item["width_m"]))
-                if role == "pick" and narrow > _CONTAINER_WIDTH_M and tall > _CONTAINER_HEIGHT_M:
-                    # A basket or box: wider than the jaws open (about 89 mm) on every side.
+                from alphaapollo.domains.robotics.tools.inspection import _robot_part
+
+                robot = ref.get("on_top") is None and _robot_part(item)
+                if role == "pick" and (robot or (narrow > _CONTAINER_WIDTH_M and tall > _CONTAINER_HEIGHT_M)):
+                    # The robot's own base or panel, or a basket or box: wider than the
+                    # jaws open (about 89 mm) on every side.
                     resting = len(item.get("on_top") or [])
                     return ToolResponse(
                         call_id=request.call_id,
@@ -1380,7 +1384,10 @@ class PrimitiveTools:
                                 "arm": args.get("arm"),
                                 "outcome": "not_graspable",
                                 "note": (
-                                    f"pick_region {ref.get('id')} is {narrow * 1000:.0f} mm across at its "
+                                    f"pick_region {ref.get('id')} is a fixed part of the robot "
+                                    "(robot_part), not an object; it is not picked up"
+                                    if robot
+                                    else f"pick_region {ref.get('id')} is {narrow * 1000:.0f} mm across at its "
                                     f"narrowest and {tall * 1000:.0f} mm tall, a container wider than the "
                                     "gripper opens; it is not picked up"
                                     + (
