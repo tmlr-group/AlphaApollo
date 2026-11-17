@@ -381,7 +381,8 @@ def _fold(rpc, index):
 
 
 def _joint_actions(rpc):
-    return [np.asarray(action) for action in rpc.actions if np.any(np.asarray(action)[[0, 7]])]
+    # The fake's Cartesian path sends all-zero actions; joint actions carry open grips (1.0).
+    return [np.asarray(action) for action in rpc.actions if np.any(np.asarray(action))]
 
 
 def test_a_folded_arm_is_unwound_in_joint_space_and_approaches_again(robot):
@@ -559,6 +560,30 @@ def test_park_returns_the_arm_to_its_reset_pose(robot):
 
     assert result["outcome"] == "parked"
     assert np.allclose(rpc.positions[0], [-0.30, -0.35, 0.92], atol=0.01)
+
+
+def test_a_held_object_is_moved_at_the_slower_lead(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    sent = []
+    original = rpc.request
+
+    def record(op, **kwargs):
+        if op == "eef_joint_target":
+            sent.append({name: dict(target) for name, target in kwargs["targets"].items()})
+        return original(op, **kwargs)
+
+    rpc.request = record
+    _, result = invoke(tools, arm="left", pick=point(-0.20, -0.15, 0.785), place=point(-0.10, 0.05, 0.77))
+
+    assert result["outcome"] == "placed"
+    steps = [
+        np.linalg.norm(np.subtract(b["left"]["position"], a["left"]["position"]))
+        for a, b in zip(sent, sent[1:])
+    ]
+    held = [d for a, d in zip(sent, steps) if a["left"]["gripper_closed"]]
+    free = [d for a, d in zip(sent, steps) if not a["left"]["gripper_closed"]]
+    assert max(held) <= 0.02 + 1e-6 < max(free)
 
 
 def test_step_budget_bounds_the_whole_skill(robot):

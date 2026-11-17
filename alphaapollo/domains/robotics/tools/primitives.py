@@ -321,6 +321,11 @@ _UNMEASURED_PLACED_LENGTH_M = 0.06
 # so a longer lead moves it faster; near the goal the command is the remaining error.
 _SERVO_LEAD_M = 0.06
 _SERVO_LEAD_RAD = 0.25
+# A closed gripper (lift, carry, lower) moves at the pre-855a7ee5 per-step pace: with
+# the IK bounds doubled, T3 slips after a 5-step lift rose from 7 of 56 grasps to 5
+# of 18. Empty-handed stages keep the faster lead.
+_HELD_LEAD_M = 0.02
+_HELD_LEAD_RAD = 0.1
 # A Cartesian servo can leave an X5 arm folded against a joint limit with its gripper
 # near home (measured: T5, base and wrist joints at 1.57 rad after a relay); every
 # later servo from there stalls where it starts. Joint commands back to the reset
@@ -1137,8 +1142,13 @@ class PrimitiveTools:
         tolerance_m: float = 0.008,
         tolerance_rad: float = 0.06,
         deadline: float | None = None,
+        lead_m: float | None = None,
+        lead_rad: float | None = None,
     ) -> dict[str, Any]:
         """Servo the pad centre to a point with a goal orientation; never raise on stall."""
+
+        lead_m = _SERVO_LEAD_M if lead_m is None else lead_m
+        lead_rad = _SERVO_LEAD_RAD if lead_rad is None else lead_rad
 
         target = np.asarray(tip_target, dtype=float) - local_to_world(
             _X5_PAD_CENTRE_LOCAL_M, orientation
@@ -1166,8 +1176,8 @@ class PrimitiveTools:
             elif used - last_progress >= 12:
                 stop_reason = "stalled"
                 break
-            delta = (target - current) * min(1.0, _SERVO_LEAD_M / max(position_error, 1e-12))
-            bounded = rotation * min(1.0, _SERVO_LEAD_RAD / max(orientation_error, 1e-12))
+            delta = (target - current) * min(1.0, lead_m / max(position_error, 1e-12))
+            bounded = rotation * min(1.0, lead_rad / max(orientation_error, 1e-12))
             transition = self._step(
                 tool_id,
                 [0.0] * 6 + [grip],
@@ -1875,6 +1885,7 @@ class PrimitiveTools:
                     grip=grip,
                     budget=max(0, budget - used),
                     deadline=deadline,
+                    **({"lead_m": _HELD_LEAD_M, "lead_rad": _HELD_LEAD_RAD} if grip > 0 else {}),
                 ),
             )
 
