@@ -745,6 +745,8 @@ class PrimitiveTools:
     )
     # (episode step, surface map) of the last fixed_camera measurement this tool made.
     _map_cache: tuple[int, dict[str, Any]] | None = field(default=None, init=False, repr=False)
+    # (tool, arguments) of the last motion call that moved nothing, and how many times in a row.
+    _no_motion: tuple[str, str, int] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not is_robot_episode(self.episode):
@@ -1105,6 +1107,24 @@ class PrimitiveTools:
         if reached and stop_reason == "step_limit":
             stop_reason = "target_reached"
         rotating = request.tool_id == "rotate_wrist"
+        no_motion = {}
+        if used == 0 and reached:
+            # A planner can loop on a target it has already reached; say so and count it.
+            key = json.dumps(dict(request.arguments), sort_keys=True, default=str)
+            last = self._no_motion
+            repeats = last[2] + 1 if last is not None and last[:2] == (request.tool_id, key) else 1
+            self._no_motion = (request.tool_id, key, repeats)
+            no_motion = {
+                "no_motion": {
+                    "repeats": repeats,
+                    "note": (
+                        "the arm was already at this target, so nothing moved and the scene is "
+                        "unchanged; the same call again changes nothing"
+                    ),
+                }
+            }
+        else:
+            self._no_motion = None
         return self._result(
             request,
             reached=reached,
@@ -1130,6 +1150,7 @@ class PrimitiveTools:
                 ),
                 "final_yaw_rad": self._eef_yaw(),
                 "gripper": "closed" if grip > 0 else "open",
+                **no_motion,
             },
         )
 

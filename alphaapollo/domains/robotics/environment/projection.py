@@ -462,6 +462,7 @@ _PRIMITIVE_RESULT_FIELDS = frozenset(
         "initial_eef_pos",
         "eef_delta_m",
         "final_yaw_rad",
+        "no_motion",
     }
 )
 _BACK_PROJECT_FIELDS = frozenset(

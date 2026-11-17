@@ -206,6 +206,23 @@ def test_noop_pose_still_sends_changed_other_gripper_and_does_not_replay(dual):
     assert response.exit_code == 0 and payload["simulator_steps_executed"] == 0
 
 
+def test_a_repeated_call_that_moves_nothing_is_counted(dual):
+    rpc, episode, tools = dual
+    prime(tools)
+    _, moved = invoke(tools, "move_to", arm="left", x=0.04, y=0, z=0.2)
+    assert moved["simulator_steps_executed"] > 0 and "no_motion" not in moved
+
+    payloads = [invoke(tools, "move_to", arm="left", x=0.04, y=0, z=0.2)[1] for _ in range(3)]
+
+    assert [p["simulator_steps_executed"] for p in payloads] == [0, 0, 0]
+    assert [p["no_motion"]["repeats"] for p in payloads] == [1, 2, 3]
+    assert "nothing moved" in payloads[0]["no_motion"]["note"]
+    _, back = invoke(tools, "move_to", arm="left", x=0, y=0, z=0.2)
+    assert back["simulator_steps_executed"] > 0 and "no_motion" not in back
+    _, again = invoke(tools, "move_to", arm="left", x=0, y=0, z=0.2)
+    assert again["no_motion"]["repeats"] == 1
+
+
 def test_named_servo_obeys_native_step_budget(dual):
     _, _, tools = dual
     prime(tools)
@@ -377,3 +394,12 @@ def test_precision_uses_five_mm_default_and_rejects_contact_profile(dual):
     assert standard["reached"] and standard["simulator_steps_executed"] == 0
     _, precise = invoke(tools, "move_to", profile="precision", **args)
     assert precise["reached"] and precise["simulator_steps_executed"] == 1
+
+
+def test_the_planner_sees_a_call_that_moved_nothing():
+    from alphaapollo.domains.robotics.environment.projection import _project_tool_result
+
+    note = {"repeats": 2, "note": "nothing moved"}
+    shown = _project_tool_result("move_to", {"reached": True, "simulator_steps_executed": 0, "no_motion": note})
+
+    assert shown["no_motion"] == note
