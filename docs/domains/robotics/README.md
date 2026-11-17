@@ -1,0 +1,38 @@
+# Robotics documentation
+
+| Document | Purpose |
+|---|---|
+| [eval_setting.md](eval_setting.md) | Shared evaluation settings for RoboDojo, LIBERO-Pro and RoboCasa: model, budgets, tiers, tools, VLA, simulator version and protocol rules |
+
+## evaluation/
+
+| Document | Purpose |
+|---|---|
+| [robodojo-agent-track-compliance.md](evaluation/robodojo-agent-track-compliance.md) | RoboDojo Agent Track protocol summary, our compliance audit and external baseline review |
+
+## design/
+
+| Document | Purpose |
+|---|---|
+| [robotics-harness-design.md](design/robotics-harness-design.md) | Research notes: what RoboDojo provides natively, what a harness can add, and how open-source agents compare |
+| [robotics-memory-design.md](design/robotics-memory-design.md) | Context and memory design draft: layers, directories, read/write flow and experiment conditions |
+| [robotics-memory-architecture.png](design/robotics-memory-architecture.png) | Memory architecture diagram; editable source is `robotics-memory-architecture.drawio` |
+
+## components/
+
+| Document | Purpose |
+|---|---|
+| [readonly-workspace.md](components/readonly-workspace.md) | Optional read-only Podman episode workspace (`read`, `ls`, `grep`, `find`) |
+| [bounded-workspace-write.md](components/bounded-workspace-write.md) | Opt-in bounded text writes and script-request routing on top of the read-only workspace |
+
+## plans/
+
+| Document | Purpose |
+|---|---|
+| [robotics-harness-optimization-plan.md](plans/robotics-harness-optimization-plan.md) | Harness optimization plan: current status, priorities, experiment matrix and milestones |
+
+## replay/
+
+| Document | Purpose |
+|---|---|
+| [replay/README.md](replay/README.md) | Static trajectory replay viewer and the scripts that prepare its data |

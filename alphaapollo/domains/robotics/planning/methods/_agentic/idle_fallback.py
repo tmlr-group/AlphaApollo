@@ -126,8 +126,8 @@ class IdleFallbackEnvironment(BaseEnvironment[str, Any]):
 
     def _agent_turn(self, transition: EnvironmentTransition) -> EnvironmentTransition:
         self._agent_turns += 1
-        if transition.done or self._audit["taken"]:
-            self._done = self._done or transition.done
+        self._done = self._done or transition.done
+        if self._done:
             return transition
         if steps_advanced(transition) < self._policy.min_steps_per_turn:
             self._idle_turns += 1
@@ -140,12 +140,13 @@ class IdleFallbackEnvironment(BaseEnvironment[str, Any]):
     def agent_exited(self, reason: str) -> EnvironmentTransition | None:
         """Run the handoff when the Agent's run ends before the Episode does.
 
-        Called by the Runtime once the Agent process has returned. Nothing runs
-        when the Episode already ended, a handoff already ran, or the deadline
-        has passed; the last case is recorded in the audit.
+        A cancelled or failed process disables handoff, including on a partial
+        final turn that the Runtime may still project into the trajectory.
         """
 
-        if self._done or self._audit["taken"]:
+        if reason not in {"final", "truncated"}:
+            self._done = True
+        if self._done:
             return None
         trigger = {"trigger": "agent_exit", "agent_exit_reason": reason}
         if self._deadline is not None and self._clock() >= self._deadline:
@@ -207,13 +208,13 @@ class IdleFallbackEnvironment(BaseEnvironment[str, Any]):
             if self._deadline is not None and self._clock() >= self._deadline:
                 stop = "deadline"
                 break
+            if audit["chunks"] and steps_advanced(last) == 0:
+                stop = "no_progress"
+                break
             audit["chunks"] += 1
             last = self._environment.step(self._chunk_action(audit["chunks"]))
             if audit["episode_steps_at_handoff"] is None:
                 audit["episode_steps_at_handoff"] = _turn_steps(last)[0]
-            if not last.done and steps_advanced(last) < 1:
-                stop = "no_progress"
-                break
         audit["episode_steps_end"] = None if last is None else _turn_steps(last)[1]
         audit["stop"] = stop
         done = last is not None and last.done
@@ -232,7 +233,14 @@ class IdleFallbackEnvironment(BaseEnvironment[str, Any]):
     ) -> EnvironmentTransition:
         """Close the Agent's own turn with the Episode's final public state."""
 
-        payload = deepcopy(dict(transition.metadata.get("observation") or {}))
+        payload = deepcopy(last.metadata["observation"])
+        # Attribute the reply to the Agent's call while publishing the final state.
+        triggering_payload = transition.metadata["observation"]
+        for key in ("tool", "planner_text", "agent_claim", "error"):
+            if key in triggering_payload:
+                payload[key] = deepcopy(triggering_payload[key])
+            else:
+                payload.pop(key, None)
         # As at every terminal turn, the task verdict stays out of the payload.
         payload.update(
             environment_terminated=True,
@@ -245,6 +253,9 @@ class IdleFallbackEnvironment(BaseEnvironment[str, Any]):
             },
         )
         metadata = deepcopy(dict(transition.metadata))
+        for key in ("episode_steps_used", "turns_used"):
+            if key in last.metadata:
+                metadata[key] = last.metadata[key]
         metadata.update(
             observation=payload,
             termination_reason=reason,
@@ -264,6 +275,13 @@ class IdleFallbackEnvironment(BaseEnvironment[str, Any]):
             termination_reason=reason,
             metadata=metadata,
         )
+
+    @property
+    def records_compaction_summary(self) -> bool:
+        return self._environment.records_compaction_summary
+
+    def record_compaction_summary(self, summary: str) -> bool:
+        return self._environment.record_compaction_summary(summary)
 
     def project_termination_reason(self, reason: str) -> str:
         return self._environment.project_termination_reason(reason)

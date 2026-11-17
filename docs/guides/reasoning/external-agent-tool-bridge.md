@@ -532,7 +532,8 @@ results, or private audit files; those remain separate data boundaries.
 
 For a timed Robotics Environment, an explicit Pi session may opt into one
 in-session follow-up after an assistant stops while the latest public receipt
-still says the environment is active and native steps remain:
+still says the environment is active, native steps remain, and the tool-call
+budget allows another call:
 
 ```yaml
 runtimes:
@@ -547,7 +548,8 @@ runtimes:
 
 The default is `false`. The Environment must supply its original controller
 wall deadline; a missing deadline or public receipt fails before the model call.
-The deadline includes initialization, model requests and tools. Model-time-excluding
+The Environment supplies the initial receipt separately from the prompt and recalled
+memory. The deadline includes initialization, model requests and tools. Model-time-excluding
 diagnostics are unsupported and must not be combined with this experiment.
 
 The bridge queues at most one public lifecycle message in the existing Pi

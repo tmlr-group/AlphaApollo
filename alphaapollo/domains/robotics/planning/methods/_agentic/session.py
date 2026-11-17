@@ -26,6 +26,7 @@ from alphaapollo.domains.robotics.tools.perception import (
     PerceptionCapabilities,
     perception_tool_spec,
 )
+from alphaapollo.domains.robotics.tools.vla import VLAStallPolicy
 from alphaapollo.tool_execution.environments import EnvironmentState
 
 if TYPE_CHECKING:
@@ -161,6 +162,7 @@ class AgentEpisodeSession:
         arm_names: tuple[str, ...] = (),
         min_vla_actions: int | None = None,
         idle_fallback: IdleFallbackPolicy | None = None,
+        vla_stall_policy: VLAStallPolicy | None = None,
         workspace: Mapping[str, Any] | None = None,
         locate_policy: LocatePolicy | None = None,
         prompt_layers=None,
@@ -217,6 +219,12 @@ class AgentEpisodeSession:
             if "vla_act" not in self._tool_ids or vla_review:
                 raise ValueError("idle_fallback requires unreviewed vla_act")
         self._idle_fallback = idle_fallback
+        if vla_stall_policy is not None:
+            if not isinstance(vla_stall_policy, VLAStallPolicy):
+                raise TypeError("vla_stall_policy must be VLAStallPolicy")
+            if "vla_act" not in self._tool_ids or vla_review:
+                raise ValueError("vla_stall_policy requires unreviewed vla_act")
+        self._vla_stall_policy = vla_stall_policy
         if type(public_time_budget) is not bool:
             raise TypeError("public_time_budget must be a boolean")
         self._public_time_budget = public_time_budget
@@ -543,7 +551,7 @@ class AgentEpisode:
         self._idle_fallback = IdleFallbackEnvironment(
             environment,
             policy=policy,
-            instruction=self.interaction.task.instruction,
+            instruction=self.task.prompt,
             max_actions=self._session._max_vla_actions,
             deadline_monotonic=self.interaction.deadline_monotonic,
             session=lambda: robot.session,
@@ -656,6 +664,10 @@ class AgentEpisode:
             vla_max_actions_limit=self._session._max_vla_actions,
             vla_action_receipts=self._session._vla_action_receipts,
             vla_min_actions=self._session._min_vla_actions,
+            vla_deadline_monotonic=(
+                interaction.deadline_monotonic if self._session._idle_fallback else None
+            ),
+            vla_stall_policy=self._session._vla_stall_policy,
             overrides=overrides,
             locate_policy=self._session._locate_policy,
             episode_deadline_monotonic=interaction.deadline_monotonic,

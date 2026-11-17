@@ -658,10 +658,10 @@ export class PublicLifecycleContinuation {
   constructor(raw?: string) {
     if (raw === undefined) return;
     const context = JSON.parse(raw);
-    if (typeof context.deadline_monotonic !== "number" || !Number.isFinite(context.deadline_monotonic)) {
+    if (typeof context.deadline_unix_s !== "number" || !Number.isFinite(context.deadline_unix_s)) {
       throw new Error("public lifecycle continuation requires the original deadline");
     }
-    this.deadline = context.deadline_monotonic;
+    this.deadline = context.deadline_unix_s;
     this.receipt = context.receipt;
   }
   observe(content: McpContentBlock[] | undefined): void {
@@ -682,7 +682,7 @@ export class PublicLifecycleContinuation {
       } catch { /* ordinary non-robotic tool text is not lifecycle authority */ }
     }
   }
-  feedback(stopReason: string | undefined, now = Number(process.hrtime.bigint()) / 1e9): string | undefined {
+  feedback(stopReason: string | undefined, now = Date.now() / 1000): string | undefined {
     let r = this.receipt;
     // Receipts that omit remaining_steps carry the two counters it is derived from.
     if (r !== undefined && r.remaining_steps === undefined && Number.isSafeInteger(r.max_episode_steps) &&
@@ -690,7 +690,7 @@ export class PublicLifecycleContinuation {
       r = { ...r, remaining_steps: (r.max_episode_steps as number) - (r.episode_steps_used as number) };
     }
     if (this.used || stopReason !== "stop" || this.deadline === undefined ||
-        this.deadline <= now || r?.environment_terminated !== false || r.next_action_required !== true ||
+        this.deadline <= now || r?.environment_terminated !== false || r.next_action_required !== true || r.remaining_calls === 0 ||
         !Number.isSafeInteger(r.remaining_steps) || (r.remaining_steps as number) <= 0 ||
         !Number.isSafeInteger(r.episode_steps_used) || (r.episode_steps_used as number) < 0 ||
         !Number.isSafeInteger(r.max_episode_steps) ||

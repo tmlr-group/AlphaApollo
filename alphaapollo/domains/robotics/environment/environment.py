@@ -677,19 +677,33 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         )
         return EnvironmentInitResult(
             observation=model_content,
-            metadata={
-                "session": session.snapshot(),
-                "task_id": self._task_id,
-                "benchmark": self._benchmark,
-                **(
-                    {"deadline_monotonic": self._deadline_monotonic}
-                    if self._deadline_monotonic is not None
-                    else {}
-                ),
-                "max_turns": self._max_turns,
-                "max_episode_steps": self._max_episode_steps,
-            },
+            metadata=self._input_metadata(session, initial_observation),
         )
+
+    def _input_metadata(
+        self, session: EnvironmentSession, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        metadata = {
+            "session": session.snapshot(),
+            "task_id": self._task_id,
+            "benchmark": self._benchmark,
+            "max_turns": self._max_turns,
+            "max_episode_steps": self._max_episode_steps,
+        }
+        if self._deadline_monotonic is not None:
+            metadata["deadline_monotonic"] = self._deadline_monotonic
+            metadata["public_lifecycle_receipt"] = {
+                key: payload[key]
+                for key in (
+                    "environment_terminated",
+                    "next_action_required",
+                    "episode_steps_used",
+                    "max_episode_steps",
+                    "remaining_steps",
+                    "remaining_calls",
+                )
+            }
+        return metadata
 
     def current_input(self) -> EnvironmentInitResult:
         """Project the live episode for another agent without resetting its state.
@@ -699,7 +713,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         remain attached to the same episode.
         """
 
-        self._require_session()
+        session = self._require_session()
         observation, status = self._observe_episode()
         if status.done:
             raise EnvironmentLifecycleError("cannot start another agent on a terminal episode")
@@ -743,18 +757,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 observation_text=observation_text,
                 image_blocks=image_blocks,
             ),
-            metadata={
-                "session": self._session.snapshot(),
-                "task_id": self._task_id,
-                "benchmark": self._benchmark,
-                **(
-                    {"deadline_monotonic": self._deadline_monotonic}
-                    if self._deadline_monotonic is not None
-                    else {}
-                ),
-                "max_turns": self._max_turns,
-                "max_episode_steps": self._max_episode_steps,
-            },
+            metadata=self._input_metadata(session, payload),
         )
 
     def step(

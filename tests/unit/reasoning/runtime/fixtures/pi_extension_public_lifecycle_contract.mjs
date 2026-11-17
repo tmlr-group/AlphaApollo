@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { PublicLifecycleContinuation } from "../../../../../alphaapollo/reasoning/agents/external/bridge/pi_extension.ts";
 const receipt = {environment_terminated:false,next_action_required:true,episode_steps_used:820,max_episode_steps:1050,remaining_steps:230};
-const make = (r=receipt,d=6000) => new PublicLifecycleContinuation(JSON.stringify({deadline_monotonic:d,receipt:r}));
+const make = (r=receipt,d=6000) => new PublicLifecycleContinuation(JSON.stringify({deadline_unix_s:d,receipt:r}));
 assert.equal(new PublicLifecycleContinuation().feedback("stop",0),undefined);
 for (const reason of ["error","aborted","length",undefined]) assert.equal(make().feedback(reason,0),undefined);
-for (const r of [{...receipt,environment_terminated:true},{...receipt,remaining_steps:0},{...receipt,next_action_required:false},{...receipt,remaining_steps:231}]) assert.equal(make(r).feedback("stop",0),undefined);
+for (const r of [{...receipt,environment_terminated:true},{...receipt,remaining_steps:0},{...receipt,next_action_required:false},{...receipt,remaining_steps:231},{...receipt,remaining_calls:0}]) assert.equal(make(r).feedback("stop",0),undefined);
 assert.equal(make().feedback("stop",6000),undefined);
 const once=make();const text=once.feedback("stop",846);assert.match(text,/"remaining_steps":230/);assert.match(text,/"remaining_time_s":5154/);
 assert.equal(once.feedback("stop",847),undefined);
-assert.doesNotMatch(text,/native_success|score|ground_truth|deadline_monotonic/);
+assert.doesNotMatch(text,/native_success|score|ground_truth|deadline_unix_s/);
 const error=make();error.observe([{type:"text",text:JSON.stringify({...receipt,tool:{ok:false}})}]);assert.ok(error.feedback("stop",10));
 const done=make();done.observe([{type:"text",text:JSON.stringify({...receipt,environment_terminated:true})}]);assert.equal(done.feedback("stop",10),undefined);
 const stale=make();stale.observe([{type:"text",text:"ordinary text"}]);assert.equal(stale.feedback("stop",10),undefined);

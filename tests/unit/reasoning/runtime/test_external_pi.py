@@ -25,6 +25,7 @@ import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -51,6 +52,7 @@ from alphaapollo.reasoning.agents.external.agents.pi import (
 from alphaapollo.reasoning.agents.external.cli import CliRun
 from alphaapollo.reasoning.agents.external_agent_runtime import (
     ExternalAgentRuntime,
+    _external_initial_prompt,
     project_outcome,
 )
 
@@ -1423,7 +1425,9 @@ def test_public_lifecycle_requires_environment_and_original_deadline(tmp_path):
         session.prepare_initial_observation("receipt", prompt="", workspace=tmp_path)
 
 
-def test_public_lifecycle_uses_public_receipt_and_preserves_original_deadline(tmp_path):
+def test_public_lifecycle_uses_public_receipt_and_preserves_original_deadline(
+    tmp_path, monkeypatch
+):
     runner = _Recorder()
     session = PiSession(
         experimental_public_lifecycle_continuation=True,
@@ -1437,20 +1441,23 @@ def test_public_lifecycle_uses_public_receipt_and_preserves_original_deadline(tm
         "episode_steps_used": 820,
         "max_episode_steps": 1050,
         "remaining_steps": 230,
-        "environment_success": None,
+        "remaining_calls": 2,
     }
-    deadline = 123456.25
-    session.prepare_initial_observation(
+    monkeypatch.setattr(pi_module, "time", SimpleNamespace(time=lambda: 1000, monotonic=lambda: 25))
+    deadline = 145
+    prompt = _external_initial_prompt(
+        session,
         "task\n\n" + json.dumps(receipt),
         prompt="task",
         workspace=tmp_path,
-        environment_metadata={"deadline_monotonic": deadline},
+        memory_context="Previous episode: tried once.",
+        environment_metadata={"deadline_monotonic": deadline, "public_lifecycle_receipt": receipt},
     )
+    assert prompt.endswith("Previous episode: tried once.")
     session.run(_task(), workspace=tmp_path)
     effective = json.loads(runner.kwargs["env"]["ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE"])
-    assert effective["deadline_monotonic"] == deadline
-    assert effective["receipt"]["remaining_steps"] == 230
-    assert "environment_success" not in effective["receipt"]
+    assert effective["deadline_unix_s"] == 1120
+    assert effective["receipt"] == receipt
     with pytest.raises(ValueError, match="prepared public Environment"):
         session.run(_task(), workspace=tmp_path)
 

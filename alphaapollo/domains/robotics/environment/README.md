@@ -99,17 +99,32 @@ any other turn resets the count. When `max_idle_turns` consecutive idle turns
 accumulate, the harness runs `vla_act` with the original instruction and
 `max_vla_actions` per chunk through the same Environment path until the
 Episode terminates (native terminal or step limit), the Episode deadline has
-passed (checked before each chunk; stop `idle_fallback_deadline`), or a chunk
-advances no step (stop `idle_fallback_no_progress`). The Agent's triggering
+passed (stop `idle_fallback_deadline`), or a chunk advances no step (stop
+`idle_fallback_no_progress`). An in-flight prediction can finish after the
+deadline, but its actions are discarded. The Agent's triggering
 turn is returned as terminal, so no further Agent turn runs, and the episode
 evidence records `idle_fallback` (Agent turn index, steps at handoff, chunks,
 final steps and stop). Each chunk is an Environment turn and counts toward
 `max_turns` when one is configured. The same handoff also runs when an external
-Agent's run ends while the Episode is still live (for example, a final turn
-with no tool call) and the deadline has not passed; its audit then records
+Agent returns a final or truncated generation while the Episode is still live
+(for example, a final turn with no tool call) and before the deadline. Its audit records
 `trigger: agent_exit` with the Agent's exit reason, or `skipped: deadline`.
 Both options are recorded in method identity only when set; without them tool
 schemas, results, evidence and identity are unchanged.
+
+With the opt-in `driver.options.vla_stall_policy`
+(`{window_replans, min_ee_motion_m}`; requires `vla_act` without
+`vla_review`, independent of `vla_action_receipts`), the result always carries
+`stop_reason` and `chunk_motion`: the number of executed policy chunks and,
+for the trailing chunks, each chunk's action count and, per arm, the net
+end-effector translation (metres) across the chunk, the last commanded
+gripper state at call start/end (`gripper_closed`) and the number of command
+changes inside the chunk. When every arm stays within `min_ee_motion_m` of
+its window-start position for `window_replans` consecutive re-predictions,
+the call stops early with stop reason `no_motion`. Only proprioceptive
+positions and commands are used; unknown positions or frame changes never
+trigger the stop. The option is recorded in method identity; without it the
+tool schema, result and identity are unchanged.
 
 ## Observation tool grants
 
