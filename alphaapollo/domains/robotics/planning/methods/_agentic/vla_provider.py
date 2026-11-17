@@ -44,6 +44,7 @@ class AgenticVLAProvider:
         adapter: PublicVLAAdapter,
         prediction_horizon: int,
         replan_steps: int,
+        fixed_native_instruction: str | None = None,
         remaining_policy_steps: Callable[[], int] | None = None,
         poison: Callable[[BaseException], None] | None = None,
         close_on_fatal: Callable[[], None] | None = None,
@@ -65,6 +66,7 @@ class AgenticVLAProvider:
             raise TypeError("close_on_fatal must be callable when provided")
 
         self._adapter = adapter
+        self._fixed_native_instruction = fixed_native_instruction
         self._prediction_horizon = prediction_horizon
         self._replan_steps = replan_steps
         self._remaining_policy_steps = remaining_policy_steps
@@ -203,7 +205,7 @@ class AgenticVLAProvider:
         if timeout is None:
             return self._adapter.infer(
                 observation=request.observation,
-                prompt=request.instruction,
+                prompt=self._fixed_native_instruction or request.instruction,
             )
         if (
             isinstance(timeout, bool)
@@ -221,7 +223,7 @@ class AgenticVLAProvider:
                 result.append(
                     self._adapter.infer(
                         observation=request.observation,
-                        prompt=request.instruction,
+                        prompt=self._fixed_native_instruction or request.instruction,
                     )
                 )
             except BaseException as exc:  # surfaced on the caller thread

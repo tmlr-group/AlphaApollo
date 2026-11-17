@@ -436,3 +436,32 @@ def test_backend_entry_does_not_infer_progress_when_counter_is_unavailable():
     assert attempt.raw_steps_after is None
     assert not attempt.consumed and interaction.policy_steps == 0
     assert attempt.error == "TimeoutError: execution result unknown"
+
+
+@pytest.mark.parametrize("unrecorded", [False, True])
+def test_grasp_geometry_proxy_checks_raw_steps_before_and_after_read(unrecorded):
+    from alphaapollo.domains.robotics.runtime.backends.robodojo.grasp_geometry import (
+        X5_GRASP_GEOMETRY,
+    )
+
+    interaction, backend = _started_interaction()
+    proxy = interaction.attach_backend()
+    with pytest.raises(RuntimeError):
+        proxy.grasp_geometry()
+    proxy.reset(_task(), _context())
+    before = backend.steps_used
+
+    def geometry():
+        if unrecorded:
+            backend.execute(_action("unrecorded"))
+        return X5_GRASP_GEOMETRY
+
+    backend.grasp_geometry = geometry
+    if unrecorded:
+        with pytest.raises(RobotProtocolError, match="outside EpisodeInteraction"):
+            proxy.grasp_geometry()
+        assert interaction.fatal_error is not None
+    else:
+        assert proxy.grasp_geometry() == X5_GRASP_GEOMETRY
+        assert backend.steps_used == before
+    proxy.close()

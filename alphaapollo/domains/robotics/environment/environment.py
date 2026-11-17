@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 import traceback
 from collections.abc import Callable, Mapping
 from copy import deepcopy
@@ -42,6 +43,11 @@ from alphaapollo.domains.robotics.environment._recording import (
     capture_tool_error,
     capture_tool_request,
     capture_tool_response,
+)
+from alphaapollo.domains.robotics.environment.feedback_budget import (
+    READ_FEEDBACK_SPEC,
+    FeedbackBudget,
+    PublicFeedbackArtifacts,
 )
 from alphaapollo.domains.robotics.environment.projection import (
     continuation_from_response,
@@ -181,16 +187,32 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         event_sink: EnvironmentEventSink | None = None,
         max_turns: int | None = None,
         max_episode_steps: int | None = None,
+        deadline_monotonic: float | None = None,
         tool_timeout_s: float | None = None,
         feedback_mode: FeedbackMode = "differentiated",
+        action_feedback: bool = False,
         finish_tool_id: str | None = "finish",
         load_artifact: ArtifactLoader | None = None,
         catalog: ToolCatalog | None = None,
         image_frame: str = "upright",
         episode_execution_id: str | None = None,
+        feedback_budget: FeedbackBudget | None = None,
+        feedback_artifact_store: Any = None,
+        act_motion_intent: bool = False,
+        act_motion_policies: bool = False,
+        prompt_layers=None,
+        original_time_budget_s=None,
+        vla_public_facts=None,
         readonly_workspace: Any | None = None,
         workspace: Any | None = None,
+        workspace_archive_dir: str | None = None,
     ) -> None:
+        if type(act_motion_intent) is not bool:
+            raise TypeError("act_motion_intent must be boolean")
+        self._act_motion_intent = act_motion_intent
+        if type(act_motion_policies) is not bool:
+            raise TypeError("act_motion_policies must be boolean")
+        self._act_motion_policies = act_motion_policies
         if not is_robot_episode(episode):
             raise TypeError("episode must implement RobotEpisode")
         instruction = _require_non_empty_string(instruction, name="instruction")
@@ -240,10 +262,37 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             tuple(
                 spec
                 for spec in ROBOTICS_EXECUTABLE_SPECS
-                if spec.tool_id not in {"control_arm", "control_body", "navigate_to"}
+                if spec.tool_id
+                not in {"control_arm", "control_body", "navigate_to", "grasp_plan", "execute_grasp"}
             )
         )
         supplied_specs = supplied.list_specs(include_internal=True)
+        if feedback_budget is not None:
+            if not isinstance(feedback_budget, FeedbackBudget):
+                raise TypeError("feedback_budget must be a FeedbackBudget")
+            ids = {spec.tool_id for spec in supplied_specs}
+            if not {"inspect_image", "review_history"} <= ids:
+                raise ValueError("feedback_budget requires inspect_image and review_history grants")
+            if READ_FEEDBACK_SPEC.tool_id in ids:
+                raise ValueError("read_feedback is owned by the feedback budget")
+            if image_frame != "upright":
+                raise ValueError("feedback_budget requires upright images")
+            from alphaapollo.domains.robotics.tools._shared import thaw_json
+
+            guarded_specs = []
+            for spec in supplied_specs:
+                if spec.tool_id == "inspect_image":
+                    parameters = thaw_json(spec.parameters)
+                    parameters["properties"]["artifact_id"] = {
+                        "type": "string",
+                        "description": "Expected image ID from this episode image_references.",
+                    }
+                    spec = replace(spec, parameters=parameters)
+                guarded_specs.append(spec)
+            supplied = ToolCatalog((*guarded_specs, READ_FEEDBACK_SPEC))
+            supplied_specs = supplied.list_specs(include_internal=True)
+        elif feedback_artifact_store is not None:
+            raise ValueError("feedback_artifact_store requires feedback_budget")
         if image_frame not in {"upright", "libero_policy"}:
             raise ValueError("image_frame must be 'upright' or 'libero_policy'")
         if image_frame == "libero_policy" and benchmark not in {"libero", "liberopro"}:
@@ -252,6 +301,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             "control_arm",
             "vla_act",
             "view_env_state",
+            "read_robotics_skill",
             "finish",
         }:
             raise ValueError("pixel-based tools require image_frame='upright'")
@@ -260,18 +310,26 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         # Absolute targets must use a fresh measured pose after *any* tool,
         # especially when the planner switches from a VLA chunk to direct control.
         self._direct_pose_feedback = bool(
-            {"control_arm", "control_body", "navigate_to"} & supplied_ids
+            {"act", "control_arm", "control_body", "navigate_to"} & supplied_ids
         )
         self._body_control = bool({"control_body", "navigate_to"} & supplied_ids)
+        self._grasp_tools = bool({"grasp_plan", "execute_grasp"} & supplied_ids)
+        self._direct_pose_feedback = self._direct_pose_feedback or self._grasp_tools
         shadowed = next(
             (spec for spec in supplied_specs if spec.tool_id == finish_tool_id),
             None,
         )
         if shadowed is not None and shadowed != finish_spec:
-            raise ValueError(
-                f"finish_tool_id {finish_tool_id!r} collides with an executable "
-                "robotics tool; choose an id outside the catalog"
+            from alphaapollo.domains.robotics.prompt_layers import enabled, normalize, tool_spec
+
+            expected = (
+                tool_spec(finish_spec) if enabled(normalize(prompt_layers), "L3") else finish_spec
             )
+            if shadowed != expected:
+                raise ValueError(
+                    f"finish_tool_id {finish_tool_id!r} collides with an executable "
+                    "robotics tool; choose an id outside the catalog"
+                )
         # Dispatch never reaches a finish-id entry -- `step` routes that id to
         # `_finish_catalog` -- so drop it here instead of holding an
         # unreachable duplicate whose owner is ambiguous.
@@ -286,6 +344,25 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._benchmark = benchmark
         self._tool_bridge = tool_bridge
         self._finish_catalog = ToolCatalog(() if finish_spec is None else (finish_spec,))
+        if type(action_feedback) is not bool:
+            raise TypeError("action_feedback must be a boolean")
+        self._action_feedback = None
+        if action_feedback:
+            from alphaapollo.domains.robotics.environment.action_feedback import (
+                ActionFeedbackLedger,
+                feedback_spec,
+            )
+
+            executable_catalog = ToolCatalog(
+                tuple(
+                    feedback_spec(spec)
+                    for spec in executable_catalog.list_specs(include_internal=True)
+                )
+            )
+            self._action_feedback = ActionFeedbackLedger()
+        self._feedback_observation = None
+        self._pending_action_feedback = None
+        self._last_action_feedback = None
         self._catalog = executable_catalog
         self._recorder = RobotEventRecorder(event_sink or NullEnvironmentEventSink())
         self._episode_execution_id = episode_execution_id
@@ -305,6 +382,16 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 self._readonly_workspace,
                 self._environment_execution_id,
             )
+        self._harness = None
+        self._harness_observation: Any = None
+        self._workspace_archive_dir = workspace_archive_dir
+        if callable(getattr(workspace, "append", None)):
+            from alphaapollo.domains.robotics.environment._harness_journal import HarnessJournal
+
+            # Harness-written episode files (receipts, frames, summary) in the workspace.
+            self._harness = HarnessJournal(
+                workspace, load_artifact=load_artifact, image_frame=image_frame
+            )
         self._boundary_journal = ExecutionJournal(self._environment_execution_id)
         self._execution_turns: list[dict[str, Any]] = []
         self._execution_lock = Lock()
@@ -314,10 +401,17 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             max_episode_steps,
             name="max_episode_steps",
         )
+        self._deadline_monotonic = deadline_monotonic
         self._tool_timeout_s = tool_timeout_s
         self._feedback_mode = feedback_mode
         self._finish_tool_id = finish_tool_id
         self._load_artifact = load_artifact
+        self._feedback_budget = feedback_budget
+        self._feedback_artifacts = (
+            PublicFeedbackArtifacts(feedback_budget, feedback_artifact_store)
+            if feedback_budget is not None
+            else None
+        )
         observation_ids = {spec.tool_id for spec in OBSERVATION_TOOL_SPECS}
         self._observation_tool_ids = observation_ids.intersection(
             spec.tool_id for spec in supplied_specs
@@ -329,6 +423,23 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._closed = False
         self._turns_used = 0
         self._steps_used = 0
+        self._prompt_layers = None
+        self._receipt_hints = None
+        self._initial_prompt_context = None
+        if prompt_layers is not None:
+            from alphaapollo.domains.robotics.prompt_layers import (
+                PublicReceiptHints,
+                check_skill_grant,
+                enabled,
+                normalize,
+            )
+
+            self._prompt_layers = normalize(prompt_layers)
+            check_skill_grant(self._prompt_layers, (spec.tool_id for spec in self.tool_specs()))
+            if enabled(self._prompt_layers, "L5"):
+                self._receipt_hints = PublicReceiptHints()
+        self._original_time_budget_s = original_time_budget_s
+        self._vla_public_facts = vla_public_facts
         self._feedback: _TurnFeedback | None = None
         self._agent_claim: str | None = None
 
@@ -358,8 +469,15 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             "turns": deepcopy(turns),
             "boundaries": self._boundary_journal.snapshot(),
         }
+        if self._action_feedback is not None:
+            evidence["action_feedback"] = self._action_feedback.snapshot()
         if self._readonly_workspace is not None:
             evidence[self._workspace_evidence_key] = self._readonly_workspace.execution_evidence
+        if self._harness is not None:
+            workspace_evidence = evidence[self._workspace_evidence_key]
+            workspace_evidence["harness_errors"] = self._harness.errors
+            # False when any receipt, frame or summary could not be written.
+            workspace_evidence["harness_complete"] = not workspace_evidence["harness_errors"]
         return evidence
 
     def _publish_execution_turn(self, evidence: dict[str, Any]) -> None:
@@ -372,7 +490,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     def tool_specs(self) -> tuple[Any, ...]:
         """Publish the same visible schemas that validate this Environment's calls."""
 
-        return (*self._catalog.list_specs(), *self._finish_catalog.list_specs())
+        specs = (*self._catalog.list_specs(), *self._finish_catalog.list_specs())
+        if getattr(self, "_prompt_layers", None) is not None:
+            from alphaapollo.domains.robotics.prompt_layers import enabled, tool_spec
+
+            if enabled(self._prompt_layers, "L3"):
+                specs = tuple(tool_spec(spec) for spec in specs)
+        return specs
 
     @property
     def session(self) -> EnvironmentSession | None:
@@ -407,6 +531,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     session.execution_context(timeout_s=self._tool_timeout_s)
                 )
             reset = self._episode.reset()
+            if self._receipt_hints is not None:
+                self._receipt_hints.reset()
             if reset.status.done:
                 raise RuntimeError("robot episode reset returned an already-terminal status")
             if self._body_control:
@@ -421,6 +547,40 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     CONTROL_BODY_ACTION_REQUIREMENTS,
                     read_robot_action_capabilities(self._episode),
                 )
+            if self._grasp_tools:
+                from alphaapollo.domains.robotics.runtime.grasp_geometry import read_grasp_geometry
+                from alphaapollo.domains.robotics.tools.grasp import grasp_spec
+
+                geometry = read_grasp_geometry(self._episode, observation=reset.observation)
+                self._catalog = ToolCatalog(
+                    tuple(
+                        grasp_spec(spec, geometry)
+                        if spec.tool_id in {"grasp_plan", "execute_grasp"}
+                        else spec
+                        for spec in self._catalog.list_specs(include_internal=True)
+                    )
+                )
+            if self._action_feedback is not None:
+                self._action_feedback.reset()
+                self._feedback_observation = reset.observation
+            if "act" in {spec.tool_id for spec in self._catalog.list_specs(include_internal=True)}:
+                from alphaapollo.domains.robotics.tools.act import act_spec
+
+                if self._act_motion_intent:
+                    from alphaapollo.domains.robotics.tools.motion_act import motion_act_spec
+
+                    act_spec = motion_act_spec
+                if self._act_motion_policies:
+                    from alphaapollo.domains.robotics.tools.motion_policy import policy_act_spec
+
+                    act_spec = policy_act_spec
+
+                self._catalog = ToolCatalog(
+                    tuple(
+                        act_spec(spec, self._episode)
+                        for spec in self._catalog.list_specs(include_internal=True)
+                    )
+                )
             self._steps_used = reset.status.episode_steps_used
             public_observation = reset.observation
             image_blocks = self._load_images(public_observation)
@@ -431,8 +591,52 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 environment_success=None,
                 next_action_required=True,
                 feedback_mode=self._feedback_mode,
+                externalize_public_result=(
+                    self._feedback_artifacts.externalize
+                    if self._feedback_artifacts is not None
+                    else None
+                ),
             )
             self._add_observation_context(initial_observation, public_observation)
+            if self._harness is not None:
+                self._harness.start(
+                    instruction=self._instruction,
+                    payload=initial_observation,
+                    observation=public_observation,
+                )
+            if self._prompt_layers is not None:
+                from alphaapollo.domains.robotics.prompt_layers import (
+                    UNKNOWN,
+                    VERSION,
+                    enabled,
+                    robot_card,
+                    skills,
+                )
+
+                context_layers = {"version": VERSION, "levels": self._prompt_layers["levels"]}
+                if enabled(self._prompt_layers, "L1"):
+                    context_layers["robot_card"] = robot_card(self._episode, public_observation)
+                    context_layers["robot_card"]["vla_execution"] = (
+                        self._vla_public_facts or UNKNOWN
+                    )
+                if enabled(self._prompt_layers, "L2"):
+                    context_layers["task_requirements"] = {
+                        "instruction": self._instruction,
+                        "max_episode_steps": self._max_episode_steps
+                        if self._max_episode_steps is not None
+                        else UNKNOWN,
+                        "max_calls": self._max_turns if self._max_turns is not None else UNKNOWN,
+                        "original_time_budget_s": self._original_time_budget_s
+                        if self._original_time_budget_s is not None
+                        else UNKNOWN,
+                    }
+                if enabled(self._prompt_layers, "L4"):
+                    context_layers["skills"] = {
+                        name: doc["summary"]
+                        for name, doc in skills(spec.tool_id for spec in self.tool_specs()).items()
+                    }
+                self._initial_prompt_context = deepcopy(context_layers)
+                initial_observation["prompt_layers"] = context_layers
             observation_text = format_observation(initial_observation)
             model_content = initial_model_content(
                 instruction=self._instruction,
@@ -493,8 +697,29 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             environment_success=None,
             next_action_required=True,
             feedback_mode=self._feedback_mode,
+            externalize_public_result=(
+                self._feedback_artifacts.externalize
+                if self._feedback_artifacts is not None
+                else None
+            ),
         )
         self._add_observation_context(payload, observation)
+        if self._action_feedback is not None:
+            self._feedback_observation = observation
+            if self._last_action_feedback is not None:
+                from alphaapollo.domains.robotics.environment.projection import (
+                    attach_action_feedback,
+                )
+
+                pending = self._pending_action_feedback
+                if pending is not None:
+                    request = pending["request"]
+                    payload.setdefault(
+                        "tool", {"tool_id": request.tool_id, "call_id": request.call_id}
+                    )
+                attach_action_feedback(payload, self._last_action_feedback)
+        if self._initial_prompt_context is not None:
+            payload["prompt_layers"] = deepcopy(self._initial_prompt_context)
         observation_text = format_observation(payload)
         image_blocks = self._load_images(observation)
         return EnvironmentInitResult(
@@ -576,6 +801,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 evidence[field] = deepcopy(transition.metadata[field])
         if transition.termination_reason == _TERMINATION_INTERNAL:
             evidence["error"] = deepcopy(transition.metadata["internal_error"])
+        if self._harness is not None:
+            self._harness.turn(evidence, transition, self._harness_observation)
+            self._harness_observation = None
         self._publish_execution_turn(evidence)
         return replace(
             transition,
@@ -613,6 +841,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         outcome: ToolResponse | ToolError | None = None
         call_id: str | None = None
         image_blocks: tuple[Mapping[str, Any], ...] | None = None
+        self._pending_action_feedback = None
+        self._last_action_feedback = None
         try:
             projected = project_model_action(action)
         except Exception as exc:  # noqa: BLE001 - malformed actions fail only this Episode
@@ -622,6 +852,17 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         if isinstance(projected, ToolRequest):
             # First successful normalization, before budget/catalog/grant gates.
             self._request_sequence += 1
+            if self._action_feedback is not None:
+                from alphaapollo.domains.robotics.environment.action_feedback import ACTION_TOOL_IDS
+
+                if projected.tool_id in ACTION_TOOL_IDS:
+                    self._pending_action_feedback = {
+                        "request": projected,
+                        "before": self._feedback_observation,
+                        "before_steps": self._steps_used,
+                        "dispatched": False,
+                        "recorded": False,
+                    }
             evidence.update(
                 normalization="request",
                 request_id=f"{self._environment_execution_id}/request/{self._request_sequence}",
@@ -686,12 +927,66 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 self._recorder.record_tool_rejection(session, outcome)
                 if request is not None and request.tool_id in self._observation_tool_ids:
                     image_blocks = ()
+                elif request is not None and self._harness is not None:
+                    # A rejected workspace call moves nothing either, so it
+                    # carries no frames; robot tools keep ``None``.
+                    image_blocks = self._harness.image_blocks(request)
             elif request.tool_id == self._finish_tool_id:
                 claim = request.arguments.get("status")
                 self._agent_claim = claim if isinstance(claim, str) and claim.strip() else None
                 evidence["disposition"] = "finish_claim"
                 self._publish_execution_turn(evidence)
                 self._recorder.record_finish_claim(session, request)
+            elif (request.tool_id == "read_feedback" and self._feedback_artifacts is not None) or (
+                request.tool_id == "read_robotics_skill" and self._prompt_layers is not None
+            ):
+                if request.tool_id == "read_feedback":
+                    from alphaapollo.domains.robotics.tools._shared import runtime_failure
+
+                    evidence["disposition"] = "local_handler"
+                    self._publish_execution_turn(evidence)
+                    try:
+                        outcome = self._feedback_artifacts.read(request)
+                    except Exception as exc:
+                        outcome = runtime_failure(request, exc)
+                else:
+                    from alphaapollo.domains.robotics.prompt_layers import VERSION, skills
+
+                    document = skills(spec.tool_id for spec in self.tool_specs())[
+                        request.arguments["name"]
+                    ]
+                    outcome = ToolResponse(
+                        call_id=request.call_id,
+                        tool_id=request.tool_id,
+                        stdout=json.dumps(
+                            {
+                                "name": request.arguments["name"],
+                                "document": document["document"],
+                                "version": VERSION,
+                                "simulator_steps_executed": 0,
+                            }
+                        ),
+                    )
+                    evidence["disposition"] = "local_handler"
+                    evidence["local_handler"] = {
+                        "entered": True,
+                        "outcome": "success",
+                        "handler_id": "server_owned_skill",
+                    }
+                    self._publish_execution_turn(evidence)
+                self._recorder.record_tool_result(
+                    session,
+                    ToolBridgeResult(
+                        request=request,
+                        response=outcome,
+                        record=ToolCallRecord(
+                            tool_id=request.tool_id,
+                            args=request.arguments,
+                            stdout=outcome.stdout,
+                            exit_code=outcome.exit_code,
+                        ),
+                    ),
+                )
             elif request.tool_id in self._observation_tool_ids:
                 evidence["disposition"] = "local_handler"
                 evidence["local_handler"] = {
@@ -721,9 +1016,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             else:
                 try:
                     evidence["disposition"] = "dispatch_entered"
+                    if self._pending_action_feedback is not None:
+                        self._pending_action_feedback["dispatched"] = True
                     self._publish_execution_turn(evidence)
                     with execution_scope(self._boundary_journal, evidence["request_id"]):
                         outcome = self._execute_tool(request, session)
+                    if self._harness is not None:
+                        image_blocks = self._harness.image_blocks(request)
                     evidence["disposition"] = "dispatch_returned"
                     self._publish_execution_turn(evidence)
                 except Exception as exc:  # noqa: BLE001 - dispatch faults end only this Episode
@@ -743,7 +1042,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             if status.done or budget_overrun or steps_exhausted or proposal_only:
                 image_blocks = ()
             elif image_blocks is None:
-                image_blocks = self._load_images(observation, overlay=perception_overlay(outcome))
+                image_blocks = self._load_images(
+                    observation, overlay=perception_overlay(outcome), request=request
+                )
         except Exception as exc:  # noqa: BLE001 - observation faults end only this Episode
             return self._fail_episode(exc, request=request, outcome=outcome)
 
@@ -755,12 +1056,18 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             environment_success=status.success,
             next_action_required=not status.done,
             feedback_mode=self._feedback_mode,
+            externalize_public_result=(
+                self._feedback_artifacts.externalize
+                if self._feedback_artifacts is not None
+                else None
+            ),
         )
         if projected is None:
             payload["planner_text"] = capture_model_action(action)
         elif self._agent_claim is not None:
             payload["agent_claim"] = self._agent_claim
         self._add_observation_context(payload, observation, request)
+        self._record_action_feedback(payload, observation)
 
         # An overrun invalidates even backend success; success exactly at the
         # limit is valid. Exhaustion stops only an otherwise live Episode.
@@ -793,6 +1100,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             )
         else:
             transition = self._build_running_transition(payload, request=request, outcome=outcome)
+        self._harness_observation = observation
         self._feedback = _TurnFeedback(
             request=request,
             outcome=outcome,
@@ -809,6 +1117,19 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             session.terminate(reason)
             self._recorder.emit(EnvironmentEventKind.TERMINATED, session, {"reason": reason})
 
+    @property
+    def records_compaction_summary(self) -> bool:
+        """Whether this Environment keeps a workspace that stores summaries."""
+
+        return self._harness is not None
+
+    def record_compaction_summary(self, summary: str) -> bool:
+        """Write the agent's context-compaction summary to the workspace."""
+
+        if self._harness is None or self._closed:
+            return False
+        return self._harness.summary(summary)
+
     def close(self) -> None:
         if self._closed:
             if self._readonly_workspace is not None:
@@ -819,8 +1140,18 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._closed = True
         if self._observation_tools is not None:
             self._observation_tools.close()
+        if self._feedback_artifacts is not None:
+            self._feedback_artifacts.close()
         session = self._session
         cleanup_errors = session.cleanup_errors if session is not None else []
+        if self._harness is not None and self._workspace_archive_dir is not None:
+            # Archive before the workspace container and its files are removed.
+            from pathlib import Path
+
+            target = Path(self._workspace_archive_dir) / self._environment_execution_id
+            self._harness.export(target)
+        if self._harness is not None:
+            self._harness.report_incomplete()
         try:
             close = getattr(self._tool_bridge, "close", None)
             if callable(close):
@@ -896,9 +1227,41 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 tool_id=request.tool_id,
                 call_id=request.call_id,
             )
+        if (
+            allowed_tool_ids is not None
+            and (
+                request.tool_id == "grasp_plan"
+                or (request.tool_id == "move_to" and "target_ref" in request.arguments)
+            )
+            and "back_project" not in allowed_tool_ids
+        ):
+            return ToolError(
+                stage="policy",
+                code="tool_not_allowed",
+                message=f"{request.tool_id} with target_ref requires the back_project grant",
+                tool_id=request.tool_id,
+                call_id=request.call_id,
+            )
         catalog = self._finish_catalog if request.tool_id == self._finish_tool_id else self._catalog
         resolved = catalog.resolve(request)
-        return resolved if isinstance(resolved, ToolError) else None
+        if isinstance(resolved, ToolError):
+            return resolved
+        if self._action_feedback is not None and "expect" in request.arguments:
+            from alphaapollo.domains.robotics.environment.action_feedback import (
+                validate_expectation,
+            )
+
+            try:
+                validate_expectation(request.arguments["expect"])
+            except ValueError:
+                return ToolError(
+                    stage="policy",
+                    code="invalid_arguments",
+                    message="expect requires declared measurable fields and explicit tolerances",
+                    tool_id=request.tool_id,
+                    call_id=request.call_id,
+                )
+        return None
 
     def _execute_tool(
         self,
@@ -907,8 +1270,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     ) -> ToolResponse | ToolError:
         """Dispatch a validated call and record its result without deciding the Episode."""
 
+        dispatched_request = request
+        if self._action_feedback is not None:
+            from alphaapollo.domains.robotics.environment.action_feedback import without_expect
+
+            dispatched_request = without_expect(request)
         result = self._tool_bridge.dispatch(
-            _bridge_action(request),
+            _bridge_action(dispatched_request),
             session.execution_context(
                 timeout_s=self._tool_timeout_s,
                 max_steps=self._remaining_steps(),
@@ -953,6 +1321,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self,
         observation: PublicRobotObservation,
         overlay: Mapping[str, Any] | None = None,
+        request: ToolRequest | None = None,
     ) -> tuple[Mapping[str, Any], ...]:
         if self._load_artifact is None:
             if observation.rgb_views:
@@ -961,6 +1330,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     "loader is configured"
                 )
             return ()
+        if self._feedback_budget is not None:
+            observation = self._feedback_budget.views(observation, request)
+            # An overlay is included only when its source view was selected.
+            if overlay is not None and not any(
+                v.name == overlay.get("camera") for v in observation.rgb_views
+            ):
+                overlay = None
         return load_observation_image_blocks(
             observation, self._load_artifact, overlay=overlay, image_frame=self._image_frame
         )
@@ -972,6 +1348,32 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._steps_used = status.episode_steps_used
         return self._episode.observe(), status
 
+    def _record_action_feedback(self, payload, observation, *, uncertain=False):
+        pending = self._pending_action_feedback
+        if self._action_feedback is None:
+            return
+        if pending is not None and not pending["recorded"]:
+            from alphaapollo.domains.robotics.environment.projection import attach_action_feedback
+
+            request = pending["request"]
+            public_tool = payload.get("tool", {})
+            feedback = self._action_feedback.record(
+                request,
+                public_tool=public_tool,
+                before_observation=pending["before"],
+                after_observation=observation,
+                before_steps=pending["before_steps"],
+                after_steps=None if uncertain else self._steps_used,
+                dispatched=pending["dispatched"],
+                remaining_steps=self._remaining_steps(),
+                uncertain=uncertain,
+            )
+            pending["recorded"] = True
+            self._last_action_feedback = feedback
+            payload.setdefault("tool", {"tool_id": request.tool_id, "call_id": request.call_id})
+            attach_action_feedback(payload, feedback)
+        self._feedback_observation = observation
+
     def _add_observation_context(
         self,
         payload: dict[str, Any],
@@ -979,6 +1381,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         request: ToolRequest | None = None,
     ) -> None:
         self._add_budget_context(payload)
+        if self._receipt_hints is not None:
+            payload["receipt_hints"] = self._receipt_hints.update(payload, request)
         if self._direct_pose_feedback:
             payload["observation"]["proprio"] = direct_pose_proprioception(observation)
         if self._observation_tools is not None:
@@ -987,6 +1391,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 self._steps_used,
                 request,
             )
+            if self._feedback_budget is not None:
+                selected = self._feedback_budget.views(observation, request)
+                payload["observation"]["visible_views"] = [v.name for v in selected.rgb_views]
+                payload["observation"]["image_references"] = self._feedback_budget.references(
+                    observation, payload["observation_id"]
+                )
 
     def _add_budget_context(self, payload: dict[str, Any]) -> None:
         """Publish the same counters that enforce this Environment's budgets."""
@@ -994,6 +1404,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         payload["episode_steps_used"] = self._steps_used
         payload["max_episode_steps"] = self._max_episode_steps
         payload["remaining_steps"] = self._remaining_steps()
+        if self._deadline_monotonic is not None:
+            payload["remaining_time_s"] = max(
+                0, math.ceil(self._deadline_monotonic - time.monotonic())
+            )
         # Structured decisions include rejected calls and finish claims, but
         # exclude planner prose; this is not a Workflow or Runtime turn budget.
         payload["turns_used"] = self._turns_used
@@ -1096,6 +1510,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 "error": private_error,
             },
         )
+        self._record_action_feedback(payload, None, uncertain=True)
         metadata = self._build_metadata(payload, request=request, outcome=outcome)
         metadata["internal_error"] = private_error
         metadata["termination_reason"] = _TERMINATION_INTERNAL

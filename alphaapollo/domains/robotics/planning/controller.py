@@ -43,7 +43,7 @@ from alphacore.environments.robotics.schemas import (
     to_public_robot_observation,
 )
 
-from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction
+from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction, _EpisodeDeadline
 from alphaapollo.domains.robotics.runtime.evidence import (
     ExecutionJournal,
     execution_scope,
@@ -526,10 +526,6 @@ def _public_driver_request(
     )
 
 
-class _EpisodeDeadline(BaseException):
-    """Bypass provider retry/error conversion; only the controller scores this budget."""
-
-
 def run_robot_episode(
     spec: EpisodeSpec,
     method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod,
@@ -687,8 +683,12 @@ def _run_robot_episode(
             reset=reset,
             observation=observation,
             policy_horizon=spec.policy_horizon,
+            public_time_budget_s=spec.episode_timeout_s,
             episode_execution_id=episode_execution_id,
             execution_journal=journal,
+            deadline_monotonic=(
+                started + spec.episode_timeout_s if spec.episode_timeout_s is not None else None
+            ),
         )
         phase = _MethodPhaseState()
         try:
