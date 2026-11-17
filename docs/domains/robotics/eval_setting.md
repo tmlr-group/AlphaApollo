@@ -82,6 +82,38 @@ Single/Fast/Formal use standard layouts. Full Set uses **25 standard + 25 random
 
 Each Fast episode has its own **100-minute clock starting before initialization**, including simulator reset, model queueing/calls, tool execution, retries and compaction. Concurrency does not share or defer these episode clocks. Record post-episode artifact finalization and cleanup separately. The extra 1,000 steps in Formal/Full are our custom budget, so report their results separately from Fast.
 
+### Simulator version
+
+RoboDojo pins **Isaac Sim 5.1.0** and **IsaacLab 0.54.3** (the `third_party/IsaacLab` submodule), with cuRobo, **torch 2.7.0+cu128** and **numpy 1.26.0** ([`scripts/install.sh`](https://github.com/RoboDojo-Benchmark/RoboDojo/blob/fbfbbcb3801397fa00dcffaef3ca64d97c3fe76f/scripts/install.sh)).
+
+- Formal and leaderboard-comparable results must use this stack.
+- Results from any other simulator version, such as Isaac Sim 6 containers, are **development-only** and must be labeled with that version. Known difference: Isaac Sim 6 removes `SingleClothPrim`, so `fold_clothes` (T8) cannot run.
+- Paired comparisons are valid only within the same simulator version and the same batch.
+
+### Hardware and run-to-run variation
+
+- Isaac Sim 5.1 does not support GPUs without RT cores ([Installation Issues](https://robodojo-benchmark.com/doc/common-issue/installation/)), so official runs require RTX GPUs.
+- RoboDojo renders camera frames with stochastic RTX ray tracing at 1 sample per pixel, so frames differ from run to run. The VLA consumes these frames, so its actions diverge from step 0, while replaying a fixed action sequence reproduces the same physics. The official docs also note that Isaac Sim GPU simulation is not fully deterministic and recommend repeated runs ([Evaluation Issues](https://robodojo-benchmark.com/doc/common-issue/evaluation/)).
+- Single-run comparisons are therefore noisy. Use repeats and same-batch paired designs.
+- Non-RTX datacenter GPUs (A800/A100) are under evaluation. Until an equivalence study passes, do not mix their results with RTX results. No conclusion has been drawn yet.
+
+### Protocol rules
+
+These follow the [Agent Track compliance review](evaluation/robodojo-agent-track-compliance.md).
+
+| Rule | Setting |
+|---|---|
+| Episode budget | Wall clock **6,000 s** (the 100-minute Fast limit), measured from before environment initialization. Native success criteria are unchanged |
+| Task text | The planner sees only the official **Detail Description**, verbatim. System prompt and tool descriptions are identical across tasks |
+| Privileged information | No ground truth and no scorer output reach the agent during an episode |
+| Observations | Declare the setting with every result: RGB, RGB + calibration, or RGB-D. Depth is an optional switch, off by default; RGB-D results are labeled and reported separately |
+| Memory | No cross-episode memory in reported results |
+| Task identity | No branching on task, seed or layout |
+| Groups | Group **0**: development. Group **1**: frozen candidates (`eval_seed=1`; layout id = rollout slot). Group **2**: not used for development or candidate selection |
+| Seeds | In AlphaApollo profiles, `simulator_seed` names the layout group and must equal the case `eval_seed`; the planner rejects a mismatch |
+| Failures | Record every invalid or failed episode with its reason; never drop or silently rerun one |
+| Reference | Rerun the VLA-only reference whenever the environment or the VLA path changes |
+
 **Tools (9)**
 
 | Tool name | Tool description v1 |

@@ -1,7 +1,7 @@
 # RoboDojo P0 development conditions
 
 These opt-in recipes implement a small, controlled starting point for
-[the harness plan](../../docs/domains/robotics/robotics-harness-optimization-plan.md)
+[the harness plan](../../docs/domains/robotics/plans/robotics-harness-optimization-plan.md)
 and #676. They select one **group-0 development scene**, T5 / layout 0.
 They do not run the ten-episode group-1 Fast Subset or establish M2.
 

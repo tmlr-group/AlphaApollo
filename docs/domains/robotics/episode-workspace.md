@@ -1,7 +1,7 @@
 # Episode workspace (harness-written, opt-in)
 
-This implements M0 of the [memory design](robotics-memory-design.md) on top of
-the [bounded workspace](bounded-workspace-write.md). Each episode gets its own
+This implements M0 of the [memory design](design/robotics-memory-design.md) on top of
+the [bounded workspace](components/bounded-workspace-write.md). Each episode gets its own
 rootless Podman workspace. The harness records the episode's public history
 there as files, and the agent reads them with ordinary file tools. The
 workspace is destroyed when the episode ends; nothing carries over to another
@@ -145,7 +145,7 @@ removed. These archives are the M1 episode records of the memory design.
 ## Compliance
 
 The layout follows the Agent Track constraints in the
-[compliance review](robodojo-agent-track-compliance.md): one fresh workspace per
+[compliance review](evaluation/robodojo-agent-track-compliance.md): one fresh workspace per
 episode with no sharing between concurrent episodes, only model-visible content,
 and `robokit/README.md` identical for every task. `CONTEXT.md` contains exactly
 the instruction the planner receives; switching that instruction to the official
