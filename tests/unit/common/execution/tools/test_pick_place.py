@@ -863,6 +863,19 @@ def test_the_planner_sees_the_landed_report_and_stale_reference_note():
     assert shown == {"outcome": "placed", "landed": landed, "note": "n"}
 
 
+def test_the_planner_sees_an_arm_switch_and_a_relay():
+    from alphaapollo.domains.robotics.environment.projection import _project_tool_result
+
+    switch = {"requested_arm": "right", "requested_outcome": "place_unreachable"}
+    relay = {"pick_arm": "right", "place_arm": "left", "handover_xyz": [0.0, -0.28, 0.765],
+             "first_leg": {"outcome": "placed", "simulator_steps_executed": 120}}
+    shown = _project_tool_result(
+        "pick_place", {"outcome": "placed", "arm_switch": switch, "relay": relay, "internal": 1}
+    )
+
+    assert shown == {"outcome": "placed", "arm_switch": switch, "relay": relay}
+
+
 def _two_objects(step):
     region = dict(pixel=[320, 240], bbox=[300, 220, 340, 260], height_m=0.02, length_m=0.03,
                   width_m=0.03, long_axis_yaw_rad=0.0)
