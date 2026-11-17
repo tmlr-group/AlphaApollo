@@ -480,18 +480,24 @@ class AgentEpisode:
         self.task: AgentTask
         self._task_key: str
 
+    def _planner_instruction(self) -> str:
+        """Current official task description without requiring prepare()."""
+
+        task = self.interaction.task
+        if task.benchmark == "robodojo":
+            from alphaapollo.domains.robotics.robodojo_requirements import planner_instruction
+
+            return planner_instruction(
+                task.backend_metadata.get("native_task"),
+                self.interaction.observation.backend_metadata.get("detailed_instruction"),
+            )
+        return task.instruction
+
     def prepare(self) -> None:
         interaction = self.interaction
 
         task = interaction.task
-        instruction = task.instruction
-        if task.benchmark == "robodojo":
-            from alphaapollo.domains.robotics.robodojo_requirements import planner_instruction
-
-            instruction = planner_instruction(
-                task.backend_metadata.get("native_task"),
-                interaction.observation.backend_metadata.get("detailed_instruction"),
-            )
+        instruction = self._planner_instruction()
         metadata = dict(task.backend_metadata)
         metadata.pop("initial_state_index", None)
         payload = {
@@ -703,12 +709,12 @@ class AgentEpisode:
             )
             if self._session._require_original_vla_instruction:
                 parameters = thaw_json(narrowed.parameters)
-                parameters["properties"]["instruction"]["enum"] = [self.task.prompt]
+                parameters["properties"]["instruction"]["enum"] = [self._planner_instruction()]
                 narrowed = replace(narrowed, parameters=parameters)
             tool_specs = [narrowed if spec.tool_id == "vla_act" else spec for spec in tool_specs]
         environment = RobotEnvironment(
             episode=episode,
-            instruction=self.task.prompt,
+            instruction=self._planner_instruction(),
             task_id=interaction.task.task_id,
             benchmark=interaction.task.benchmark,
             tool_bridge=bridge,
