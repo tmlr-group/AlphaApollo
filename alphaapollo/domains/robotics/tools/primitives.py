@@ -345,6 +345,9 @@ _MIN_RELEASE_M = 0.012
 # again; a landing farther than _OFF_TARGET_M from it is reported as off target.
 _LANDING_RADIUS_M = 0.12
 _OFF_TARGET_M = 0.025
+# A relay whose handover landing was not seen parks its first arm (within this many
+# steps) and measures again before the second arm picks.
+_RELAY_PARK_STEPS = 80
 # A predicted leg that ends farther than this from its pose counts as blocked; the
 # servo itself declares a pick unreachable at 3 cm and a carry at 4 cm.
 _REACH_TOLERANCE_M = 0.02
@@ -1554,6 +1557,19 @@ class PrimitiveTools:
             leg["relay"] = relay
             return reply(leg)
         landed = leg.get("landed") or {}
+        parked_steps = 0
+        if not landed.get("seen"):
+            # The first arm, still raised beside the handover point, can hide the object
+            # from the fixed camera (and a round one may have rolled): send it home and
+            # look again, so the second arm picks where the object is.
+            home = attempt({"arm": picker, "park": True, "max_steps": _RELAY_PARK_STEPS})
+            parked_steps = int(home.get("simulator_steps_executed", 0))
+            landed = self._landing(handover, height)
+            relay["looked_again"] = {"park_steps": parked_steps, "landed": landed}
+            if self.episode.status().done:
+                leg["relay"] = relay
+                leg["simulator_steps_executed"] = int(leg.get("simulator_steps_executed", 0)) + parked_steps
+                return reply(leg)
         top = (
             landed["top_xyz"]
             if landed.get("seen") and landed.get("top_xyz")
@@ -1568,8 +1584,8 @@ class PrimitiveTools:
             }
         )
         final["relay"] = relay
-        final["simulator_steps_executed"] = int(leg.get("simulator_steps_executed", 0)) + int(
-            final.get("simulator_steps_executed", 0)
+        final["simulator_steps_executed"] = (
+            int(leg.get("simulator_steps_executed", 0)) + parked_steps + int(final.get("simulator_steps_executed", 0))
         )
         return reply(final)
 

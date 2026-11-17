@@ -336,6 +336,44 @@ def test_a_move_neither_arm_reaches_alone_is_relayed_through_the_handover_point(
     assert result["simulator_steps_executed"] == episode.status().episode_steps_used
 
 
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_relay_looks_again_for_an_object_its_first_arm_hid(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.reach = 0.40
+    rpc.objects.append([0.30, -0.15, 0.775])
+    release = rpc.request
+
+    def rolling(op, **kwargs):
+        # A round object rolls 4 cm toward the camera after it is released.
+        held = list(rpc.held)
+        reply = release(op, **kwargs)
+        for index, item in enumerate(held):
+            if item is not None and rpc.held[index] is None:
+                x, y, z = rpc.objects[item]
+                rpc.objects[item] = [x, y - 0.04, z]
+        return reply
+
+    def surfaces(self, camera):
+        # The right arm hides the table in front of it unless it is home.
+        hidden = np.linalg.norm(np.asarray(rpc.positions[1][:2]) - _RESET[1][:2]) > 0.05
+        regions = [] if hidden else [
+            {"id": index + 1, "centre_xyz": [x, y, z + 0.01], "height_m": 0.02, "length_m": 0.03,
+             "width_m": 0.03, "long_axis_yaw_rad": 0.0, "pixel": [320, 240], "bbox": [300, 220, 340, 260]}
+            for index, (x, y, z) in enumerate(rpc.objects)
+        ]
+        step = self.status().episode_steps_used
+        return {"episode_steps_used": step, "support_plane_z_m": 0.765, "image_size": [640, 480], "regions": regions}
+
+    monkeypatch.setattr(rpc, "request", rolling)
+    monkeypatch.setattr(type(episode), "surface_objects", surfaces)
+
+    _, result = invoke(tools, arm="right", pick=point(0.30, -0.15, 0.785), place=point(-0.30, -0.05, 0.775))
+
+    assert result["outcome"] == "placed" and "retry" not in result
+    assert result["relay"]["looked_again"]["landed"]["seen"] is True
+    assert result["simulator_steps_executed"] == episode.status().episode_steps_used
+
+
 def test_no_relay_starts_when_its_second_leg_cannot_finish(robot):
     rpc, episode, tools = robot
     rpc.reach = 0.35
