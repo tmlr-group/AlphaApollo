@@ -1188,3 +1188,31 @@ def test_a_retry_keeps_the_place_region_resolved_before_the_first_attempt(robot,
     assert result["retry"]["attempted"] and result["outcome"] == "placed"
     assert result["measured_targets"]["place"]["region"] == 4
     assert episode.status().episode_steps_used == result["simulator_steps_executed"]
+
+
+def _basket_with_item(step):
+    return {
+        "episode_steps_used": step,
+        "support_plane_z_m": 0.765,
+        "image_size": [640, 480],
+        "regions": [
+            {"id": 4, "centre_xyz": [-0.29, 0.05, 0.842], "height_m": 0.077, "length_m": 0.247,
+             "width_m": 0.173, "long_axis_yaw_rad": 3.0, "pixel": [195, 176], "bbox": [125, 140, 257, 211],
+             "on_top": [{"centre_xyz": [-0.27, 0.06, 0.80], "height_above_support_m": 0.03, "length_m": 0.04,
+                         "width_m": 0.03, "long_axis_yaw_rad": 0.0, "offset_xy_m": [0.02, 0.01]}]},
+        ],
+    }
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_container_is_refused_as_a_pick_before_any_motion(robot, monkeypatch):
+    rpc, episode, tools = robot
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _basket_with_item(0))
+    locate(tools)
+
+    _, result = invoke(
+        tools, arm="left", pick_region={"id": 4, "episode_steps_used": 0}, place=point(-0.10, -0.10, 0.77)
+    )
+
+    assert result["outcome"] == "not_graspable" and result["simulator_steps_executed"] == 0
+    assert "on_top" in result["note"] and episode.status().episode_steps_used == 0

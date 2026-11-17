@@ -345,6 +345,10 @@ _MIN_RELEASE_M = 0.012
 # again; a landing farther than _OFF_TARGET_M from it is reported as off target.
 _LANDING_RADIUS_M = 0.12
 _OFF_TARGET_M = 0.025
+# A pick region at least this wide on every side and this tall is a container (a basket
+# measured 157-177 mm by 67-77 mm); flatter wide regions can be merged objects, still picked.
+_CONTAINER_WIDTH_M = 0.12
+_CONTAINER_HEIGHT_M = 0.05
 # A relay whose handover landing was not seen parks its first arm (within this many
 # steps) and measures again before the second arm picks.
 _RELAY_PARK_STEPS = 80
@@ -525,7 +529,9 @@ PICK_PLACE_SPEC = ToolSpec(
         "measures that region again and takes its top, height, size and long axis itself "
         "(reported as measured_targets). Ids are renumbered on every measurement: after any "
         "motion, or for an id from an older map, the outcome is stale_region_ref (no steps) "
-        "and a new locate_objects is needed. After a pick and place, "
+        "and a new locate_objects is needed. A container region (a basket or box wider than "
+        "the gripper opens) is refused as not_graspable; name an item resting on it with on_top. "
+        "After a pick and place, "
         "the place area is measured again at no step cost and reported as landed: the "
         "nearest raised top within 12 cm (top_xyz), offset_from_place_m, off_target (more "
         "than 2.5 cm away) and a region_ref valid as pick_region right now; seen false when "
@@ -1351,6 +1357,38 @@ class PrimitiveTools:
                                     f"{role}_region {ref.get('id')} does not name a region of "
                                     f"a map measured at step {step}: {note}. Ids are renumbered "
                                     "on every measurement; call locate_objects and use its ids"
+                                ),
+                                "stages": [],
+                                "simulator_steps_executed": 0,
+                                "episode_steps_used": step,
+                                "stop_reason": "not_started",
+                            },
+                            sort_keys=True,
+                        ),
+                    )
+                tall = float(item.get("height_above_support_m", item.get("height_m", 0.0)))
+                narrow = min(float(item["length_m"]), float(item["width_m"]))
+                if role == "pick" and narrow > _CONTAINER_WIDTH_M and tall > _CONTAINER_HEIGHT_M:
+                    # A basket or box: wider than the jaws open (about 89 mm) on every side.
+                    resting = len(item.get("on_top") or [])
+                    return ToolResponse(
+                        call_id=request.call_id,
+                        tool_id=request.tool_id,
+                        stdout=json.dumps(
+                            {
+                                "primitive": request.tool_id,
+                                "arm": args.get("arm"),
+                                "outcome": "not_graspable",
+                                "note": (
+                                    f"pick_region {ref.get('id')} is {narrow * 1000:.0f} mm across at its "
+                                    f"narrowest and {tall * 1000:.0f} mm tall, a container wider than the "
+                                    "gripper opens; it is not picked up"
+                                    + (
+                                        f". To pick one of the {resting} item(s) resting on it, add "
+                                        "on_top (its index) to pick_region"
+                                        if resting
+                                        else ""
+                                    )
                                 ),
                                 "stages": [],
                                 "simulator_steps_executed": 0,
