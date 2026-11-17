@@ -99,7 +99,7 @@ RoboDojo pins **Isaac Sim 5.1.0** and **IsaacLab 0.54.3** (the `third_party/Isaa
 
 ### Protocol rules
 
-These follow the [Agent Track compliance review](robodojo-agent-track-compliance.md).
+These follow the [Agent Track compliance review](evaluation/robodojo-agent-track-compliance.md).
 
 | Rule | Setting |
 |---|---|
