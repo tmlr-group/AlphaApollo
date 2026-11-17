@@ -4,6 +4,7 @@ import asyncio
 import importlib
 import json
 import socket
+import threading
 import time
 from pathlib import Path
 
@@ -406,6 +407,203 @@ def test_disconnected_running_request_still_has_a_service_deadline(harness, batc
 
     asyncio.run(_serve(server, scenario))
     assert sum(model.calls) == 1 and not second.received
+
+
+def _sequential_action_draws(model, count):
+    """Actions a fresh session draws for its first ``count`` inferences."""
+    jax = model.policy.jax
+    draws, key = [], model.initial_rng
+    for _ in range(count):
+        key, draw = jax.random.split(key)
+        draws.append(np.asarray(jax.random.normal(draw, (1, 3, 2)))[0])
+    return draws
+
+
+def _rng_after(model, advances):
+    """The session RNG key after exactly ``advances`` committed inferences."""
+    key = model.initial_rng
+    for _ in range(advances):
+        key = model.policy.jax.random.split(key)[0]
+    return key
+
+
+def _gated_model(openpi_policy, batch, gate_call):
+    """OpenPI batching with real session RNG; one model call blocks until released."""
+    from alphaapollo.domains.robotics.policy.serving.openpi_batch import OpenPIBatchPolicy
+
+    entered, release = threading.Event(), threading.Event()
+
+    class Gated(OpenPIBatchPolicy):
+        def __init__(self):
+            super().__init__(openpi_policy, max_batch=batch)
+            self.calls = []
+            self.sessions = []
+
+        def new_session(self):
+            session = super().new_session()
+            self.sessions.append(session)
+            return session
+
+        def predict_batch(self, requests):
+            self.calls.append([session.id for session, _ in requests])
+            if len(self.calls) == gate_call:
+                entered.set()
+                assert release.wait(10), "gated model call was never released"
+            return super().predict_batch(requests)
+
+    return Gated(), entered, release
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+def test_disconnected_native_client_discards_its_queued_request(harness, openpi_policy, batch):
+    """Review of #703: a native socket that dies must drop its queued request.
+
+    The first request blocks inside the model, the second is admitted behind
+    it, and the second client disconnects before the model is released. The
+    abandoned request must produce zero model calls and zero session RNG
+    advances, while the running request keeps its slot until the model ends.
+    """
+    from vla_eval.connection import Connection
+    from vla_eval.model_servers.serve import serve_async
+
+    model, entered, release = _gated_model(openpi_policy, batch, gate_call=2)
+
+    async def scenario(base, server):
+        expected = _sequential_action_draws(model, 2)
+        abandoned = Connection(base, timeout=5, max_retries=1)
+        await abandoned.connect()
+        await abandoned.start_episode({"task": {"name": "abandoned"}})
+        # One finished inference leaves the session RNG mid-stream, so a stray
+        # advance caused by the queued request stays observable.
+        first = await abandoned.act({"state": [0, 0]})
+        np.testing.assert_array_equal(first["actions"], expected[0])
+
+        survivor = Connection(base, timeout=5, max_retries=1)
+        await survivor.connect()
+        await survivor.start_episode({"task": {"name": "survivor"}})
+        running = asyncio.create_task(survivor.act({"state": [0, 0]}))
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+        queued = asyncio.create_task(abandoned.act({"state": [0, 0]}))
+        while server.snapshot()["accepted"] < 2:
+            await asyncio.sleep(0.01)
+
+        await abandoned.close()  # the socket dies while its request is only queued
+        await asyncio.sleep(0.15)  # the service observes the closed socket
+        assert server.snapshot()["accepted"] == 2  # running and queued slots still held
+        release.set()
+
+        response = await asyncio.wait_for(running, 5)
+        np.testing.assert_array_equal(response["actions"], expected[0])
+        assert response["alphaapollo_policy_session_id"] == model.sessions[1].id
+        while server.snapshot()["accepted"]:
+            await asyncio.sleep(0.01)
+        follow = await asyncio.wait_for(survivor.act({"state": [0, 0]}), 5)
+        np.testing.assert_array_equal(follow["actions"], expected[1])
+        await asyncio.gather(queued, return_exceptions=True)
+        await survivor.close()
+
+    async def run():
+        server = harness.HarnessPolicyServer(
+            model, max_batch=batch, window_ms=1.0, max_pending=4, service_id="review703"
+        )
+        async with anyio_group() as group:
+            port = await group.start(serve_async, server, "127.0.0.1", 0)
+            try:
+                async with asyncio.timeout(30):
+                    await scenario(f"ws://127.0.0.1:{port}", server)
+            finally:
+                group.cancel_scope.cancel()
+        return server
+
+    server = asyncio.run(run())
+    abandoned_session, survivor_session = model.sessions
+    assert model.calls == [
+        [abandoned_session.id],
+        [survivor_session.id],
+        [survivor_session.id],
+    ], "the abandoned queued request must not reach the model"
+    assert abandoned_session.index == 1, "the abandoned request advanced no session RNG"
+    np.testing.assert_array_equal(
+        openpi_policy.jax.random.key_data(abandoned_session.rng),
+        openpi_policy.jax.random.key_data(_rng_after(model, 1)),
+    )
+    assert survivor_session.index == 2
+    assert server.snapshot()["accepted"] == 0 and not server.failed
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+def test_disconnected_native_running_request_keeps_capacity_to_the_model_end(
+    harness, openpi_policy, batch
+):
+    """Review of #703: disconnecting a running client frees nothing early.
+
+    The first request is inside the model when its client disconnects. Its
+    capacity must survive until the model call finishes, and the queued
+    request behind it must still run and answer its own live client.
+    """
+    from vla_eval.connection import Connection
+    from vla_eval.model_servers.serve import serve_async
+
+    model, entered, release = _gated_model(openpi_policy, batch, gate_call=1)
+
+    async def scenario(base, server):
+        expected = _sequential_action_draws(model, 2)
+        lost = Connection(base, timeout=5, max_retries=1)
+        await lost.connect()
+        await lost.start_episode({"task": {"name": "lost"}})
+        running = asyncio.create_task(lost.act({"state": [0, 0]}))
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+
+        survivor = Connection(base, timeout=5, max_retries=1)
+        await survivor.connect()
+        await survivor.start_episode({"task": {"name": "survivor"}})
+        queued = asyncio.create_task(survivor.act({"state": [0, 0]}))
+        while server.snapshot()["accepted"] < 2:
+            await asyncio.sleep(0.01)
+
+        await lost.close()  # the request is on the model when its socket dies
+        await asyncio.sleep(0.15)
+        assert server.snapshot()["accepted"] == 2  # capacity outlives the socket
+        release.set()
+
+        response = await asyncio.wait_for(queued, 5)
+        np.testing.assert_array_equal(response["actions"], expected[0])
+        follow = await asyncio.wait_for(survivor.act({"state": [0, 0]}), 5)
+        np.testing.assert_array_equal(follow["actions"], expected[1])
+        while server.snapshot()["accepted"]:
+            await asyncio.sleep(0.01)
+        await asyncio.gather(running, return_exceptions=True)
+        await survivor.close()
+
+    async def run():
+        server = harness.HarnessPolicyServer(
+            model, max_batch=batch, window_ms=1.0, max_pending=4, service_id="review703"
+        )
+        async with anyio_group() as group:
+            port = await group.start(serve_async, server, "127.0.0.1", 0)
+            try:
+                async with asyncio.timeout(30):
+                    await scenario(f"ws://127.0.0.1:{port}", server)
+            finally:
+                group.cancel_scope.cancel()
+        return server
+
+    server = asyncio.run(run())
+    lost_session, survivor_session = model.sessions
+    assert model.calls == [
+        [lost_session.id],
+        [survivor_session.id],
+        [survivor_session.id],
+    ], "the running request must finish on the model after its client is gone"
+    assert lost_session.index == 1, "the disconnect must not abort or replay the model call"
+    np.testing.assert_array_equal(
+        openpi_policy.jax.random.key_data(lost_session.rng),
+        openpi_policy.jax.random.key_data(_rng_after(model, 1)),
+    )
+    assert survivor_session.index == 2
+    assert server.snapshot()["accepted"] == 0 and not server.failed
 
 
 def test_failed_service_refuses_new_websocket_handshakes(harness):
