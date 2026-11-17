@@ -95,6 +95,12 @@ __all__ = ["RobotEnvironment"]
 ArtifactLoader = Callable[[Any], bytes]
 logger = logging.getLogger(__name__)
 
+# A tool call must end before the Episode deadline: the controller ends the Episode
+# there, and a motion still stepping then fails the run as a resource error instead
+# of a scored budget failure (g1v31 T3 l1: a pick_place started 44 s before the
+# deadline). The margin covers one post-motion measurement and a VLA chunk.
+_DEADLINE_MARGIN_S = 15.0
+
 _TERMINATION_ENVIRONMENT = "environment_terminated"
 _TERMINATION_TURNS = "max_turns_exhausted"
 _TERMINATION_STEPS = "max_episode_steps_exhausted"
@@ -901,12 +907,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     ) -> ToolResponse | ToolError:
         """Dispatch a validated call and record its result without deciding the Episode."""
 
+        timeout_s = self._tool_timeout_s
+        if self._deadline_monotonic is not None:
+            remaining = max(1.0, self._deadline_monotonic - time.monotonic() - _DEADLINE_MARGIN_S)
+            timeout_s = remaining if timeout_s is None else min(timeout_s, remaining)
         result = self._tool_bridge.dispatch(
             _bridge_action(request),
-            session.execution_context(
-                timeout_s=self._tool_timeout_s,
-                max_steps=self._remaining_steps(),
-            ),
+            session.execution_context(timeout_s=timeout_s, max_steps=self._remaining_steps()),
         )
         if not isinstance(result, ToolBridgeResult):
             raise TypeError(
