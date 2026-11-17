@@ -656,6 +656,7 @@ def _project_tool_result(
                 "requested_max_actions",
                 "effective_max_actions",
                 "episode_steps_before",
+                "min_vla_actions",
             },
         )
         if isinstance(output.get("chunk_motion"), Mapping):

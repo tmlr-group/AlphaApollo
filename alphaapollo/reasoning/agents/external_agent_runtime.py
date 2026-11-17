@@ -652,6 +652,17 @@ def _continuation_messages(draft: _TurnDraft) -> list[dict[str, Any]]:
     return messages
 
 
+def _notify_agent_exit(environment: Any, reason: str) -> None:
+    """Tell an Environment with an ``agent_exited(reason)`` hook that the Agent run ended."""
+
+    def notify(raw: Any) -> None:
+        hook = getattr(raw, "agent_exited", None)
+        if callable(hook):
+            hook(reason)
+
+    environment.submit(notify)
+
+
 def _environment_outcome(outcome: ExternalRunOutcome) -> ExternalRunOutcome:
     """Keep Codex-owned tools in metadata, outside the Environment step sequence."""
 
@@ -1432,7 +1443,13 @@ class ExternalAgentRuntime(AgentRuntime):
                                 environment_socket.rejected_post_termination_calls
                             )
                             transitions = list(environment_socket.transitions)
-                        if (not transitions or not transitions[-1].done) and (
+                        live = not transitions or not transitions[-1].done
+                        reason = outcome.termination_reason
+                        completed = reason in {"final", "truncated"}
+                        if live and not completed:
+                            # Disable handoff before projecting any partial final generation.
+                            _notify_agent_exit(environment, reason)
+                        if live and (
                             self._environment_mode in FINAL_RESPONSE_MODES
                             or _has_unbound_generation(
                                 outcome.events,
@@ -1455,6 +1472,11 @@ class ExternalAgentRuntime(AgentRuntime):
                                     environment.step(action)
                                 )
                             )
+                        if completed and (not transitions or not transitions[-1].done):
+                            # An Environment may finish a still-live Episode itself
+                            # once the Agent has exited. Its own evidence records
+                            # what it did; the Agent trajectory is unchanged.
+                            _notify_agent_exit(environment, reason)
                     result = project_outcome(
                         session_task,
                         outcome,

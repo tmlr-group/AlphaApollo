@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from dataclasses import dataclass, replace
+from dataclasses import KW_ONLY, dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
 from alphacore.generation.vla.result import VLAResult
@@ -375,6 +375,9 @@ class VLAActTool:
     action_receipts: bool = False
     measured_jaw_openings: bool = False
     stall_policy: VLAStallPolicy | None = None
+    _: KW_ONLY
+    min_actions: int | None = None
+    episode_deadline_monotonic: float | None = None
 
     def __post_init__(self) -> None:
         if self.stall_policy is not None and not isinstance(self.stall_policy, VLAStallPolicy):
@@ -397,6 +400,10 @@ class VLAActTool:
             raise ValueError("default_max_actions must be <= max_actions_limit")
         if type(self.action_receipts) is not bool:
             raise TypeError("action_receipts must be a boolean")
+        if self.min_actions is not None:
+            self.min_actions = _positive_int(self.min_actions, name="min_actions")
+            if self.min_actions > self.max_actions_limit:
+                raise ValueError("min_actions must be <= max_actions_limit")
         if type(self.measured_jaw_openings) is not bool:
             raise TypeError("measured_jaw_openings must be a boolean")
 
@@ -424,6 +431,10 @@ class VLAActTool:
                 raise ToolArgumentError(str(exc)) from exc
             if max_actions > self.max_actions_limit:
                 raise ToolArgumentError(f"max_actions must be <= {self.max_actions_limit}")
+            requested_max_actions = max_actions
+            if self.min_actions is not None and max_actions < self.min_actions:
+                # The VLA re-predicts per chunk; tiny calls only add overhead.
+                max_actions = self.min_actions
             # The environment owns the remaining episode allowance; the
             # model-controlled max_actions can only narrow it. One RobotAction
             # is exactly one native step, so the clamped action budget IS the
@@ -461,7 +472,12 @@ class VLAActTool:
             # each time. The call-level timeout is one budget across every
             # re-prediction, not a fresh allowance per iteration.
             total_timeout = context.effective_timeout_s()
-            deadline = None if total_timeout is None else _monotonic() + total_timeout
+            tool_deadline = None if total_timeout is None else _monotonic() + total_timeout
+            deadline = self.episode_deadline_monotonic
+            if deadline is None:
+                deadline = tool_deadline
+            elif tool_deadline is not None:
+                deadline = min(deadline, tool_deadline)
             # Physical pad separation is part of the grounded-grasp ablation only.
             measure_jaws = self.action_receipts and self.measured_jaw_openings
             initial_gaps = jaw_openings_m(self.episode) if measure_jaws else {}
@@ -475,15 +491,13 @@ class VLAActTool:
             grip_now: dict[str | None, bool | None] = {}
             grip_first = grip_now
             while actions_executed < action_limit:
-                remaining_s: float | None = None
-                if deadline is not None:
-                    remaining_s = deadline - _monotonic()
-                    if remaining_s <= 0:
-                        if transition is None:
-                            raise TimeoutError(
-                                "vla_act timeout budget exhausted before any action executed"
-                            )
-                        break
+                now = _monotonic()
+                if deadline is not None and now >= deadline:
+                    if transition is None:
+                        raise TimeoutError(
+                            "vla_act timeout budget exhausted before any action executed"
+                        )
+                    break
                 if stall is not None and detect_stall(snapshots, stall):
                     stalled = True
                     break
@@ -500,7 +514,9 @@ class VLAActTool:
                     instruction=instruction,
                     observation=observation,
                     max_actions=action_limit - actions_executed,
-                    timeout_s=remaining_s,
+                    # A provider timeout quarantines the shared adapter. An episode
+                    # deadline only prevents dispatch of its late prediction.
+                    timeout_s=None if tool_deadline is None else tool_deadline - now,
                 )
                 with occurrence(
                     "provider",
@@ -623,7 +639,7 @@ class VLAActTool:
             if self.action_receipts:
                 payload.update(
                     stop_reason=reason,
-                    requested_max_actions=max_actions,
+                    requested_max_actions=requested_max_actions,
                     effective_max_actions=action_limit,
                     episode_steps_before=episode_steps_before,
                     episode_steps_used=final_cumulative_steps,
@@ -643,6 +659,8 @@ class VLAActTool:
             elif grip_event is not None or stall is not None:
                 # The opt-in stall policy always reports why the call ended.
                 payload["stop_reason"] = reason
+            if self.min_actions is not None:
+                payload["min_vla_actions"] = self.min_actions
             if stall is not None:
                 payload["chunk_motion"] = _chunk_motion_summary(chunk_motion, grip_first, grip_now)
             stdout = json.dumps(payload, sort_keys=True)

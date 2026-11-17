@@ -29,6 +29,9 @@ from alphaapollo.domains.robotics.planning.controller import (
     RoboticsEvaluationMethod,
 )
 from alphaapollo.domains.robotics.planning.manifests import validate_location_free_identity
+from alphaapollo.domains.robotics.planning.methods._agentic.idle_fallback import (
+    IdleFallbackPolicy,
+)
 from alphaapollo.domains.robotics.planning.methods.agentic import (
     PERCEPTION_TOOL_IDS,
     validate_evaluation_tool_ids,
@@ -69,6 +72,9 @@ from alphaapollo.workflows.setup.robotics.memory import build_robotics_episode_m
 
 _PI_CONFIGURED_DEFAULT_LABEL = "pi-configured-default"
 _PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
+# Bounds for the opt-in idle-Agent VLA handoff (driver.options.idle_fallback).
+_MAX_IDLE_TURNS = 1000
+_MAX_IDLE_MIN_STEPS = 1000
 # Bounds for the opt-in vla_act no-motion stop (driver.options.vla_stall_policy).
 _MAX_STALL_WINDOW = 50
 _MAX_STALL_MOTION_M = 1.0
@@ -104,6 +110,8 @@ class _AgentMethodSpec:
     public_time_budget: bool
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
+    min_vla_actions: int | None = None
+    idle_fallback: IdleFallbackPolicy | None = None
     vla_stall_policy: VLAStallPolicy | None = None
     workspace: Mapping[str, Any] | None = None
     action_feedback: bool = False
@@ -315,6 +323,51 @@ def _agent_limits(options: Mapping[str, Any]) -> tuple[int, int | float | None]:
     return maximum, timeout
 
 
+def _min_vla_actions(
+    options: Mapping[str, Any], granted: Sequence[str], vla_review: bool, max_vla_actions: int
+) -> int | None:
+    """Validate the opt-in floor that raises small vla_act requests."""
+
+    if "min_vla_actions" not in options:
+        return None
+    where = "driver.options.min_vla_actions"
+    value = _positive_int(options["min_vla_actions"], where)
+    if value > max_vla_actions:
+        raise ConfigError(f"{where} must be <= driver.options.max_vla_actions")
+    if "vla_act" not in granted:
+        raise ConfigError(f"{where} requires vla_act")
+    if vla_review:
+        raise ConfigError(f"{where} is not supported with vla_review")
+    return value
+
+
+def _idle_fallback(
+    options: Mapping[str, Any], granted: Sequence[str], vla_review: bool
+) -> IdleFallbackPolicy | None:
+    """Validate the opt-in harness VLA handoff after consecutive idle Agent turns."""
+
+    if "idle_fallback" not in options:
+        return None
+    where = "driver.options.idle_fallback"
+    raw = _closed_options(
+        options["idle_fallback"],
+        allowed={"max_idle_turns", "min_steps_per_turn"},
+        required={"max_idle_turns", "min_steps_per_turn"},
+        where=where,
+    )
+    turns = _positive_int(raw["max_idle_turns"], f"{where}.max_idle_turns")
+    if turns > _MAX_IDLE_TURNS:
+        raise ConfigError(f"{where}.max_idle_turns must be <= {_MAX_IDLE_TURNS}")
+    steps = _positive_int(raw["min_steps_per_turn"], f"{where}.min_steps_per_turn")
+    if steps > _MAX_IDLE_MIN_STEPS:
+        raise ConfigError(f"{where}.min_steps_per_turn must be <= {_MAX_IDLE_MIN_STEPS}")
+    if "vla_act" not in granted:
+        raise ConfigError(f"{where} requires vla_act")
+    if vla_review:
+        raise ConfigError(f"{where} is not supported with vla_review")
+    return IdleFallbackPolicy(max_idle_turns=turns, min_steps_per_turn=steps)
+
+
 def _vla_stall_policy(
     options: Mapping[str, Any], granted: Sequence[str], vla_review: bool
 ) -> VLAStallPolicy | None:
@@ -389,6 +442,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "action_feedback",
             "act_motion_policies",
             "vla_action_receipts",
+            "min_vla_actions",
+            "idle_fallback",
             "vla_stall_policy",
             "public_time_budget",
             "workspace",
@@ -435,6 +490,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         raise ConfigError("driver.options.public_time_budget must be a boolean")
     if vla_review:
         max_vla_actions = driver_options["max_vla_actions"]
+    min_vla_actions = _min_vla_actions(driver_options, granted, vla_review, max_vla_actions)
+    idle_fallback = _idle_fallback(driver_options, granted, vla_review)
     if vla_review and not 1 <= config.evaluation_profile.prediction_horizon <= 50:
         raise ConfigError("VLA review requires evaluation_profile.prediction_horizon in 1..50")
     runtime_options = _thaw_json(runtime.options)
@@ -500,6 +557,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         vla_action_receipts=action_receipts,
         public_time_budget=public_time_budget,
         image_frame=driver_options.get("image_frame"),
+        min_vla_actions=min_vla_actions,
+        idle_fallback=idle_fallback,
         vla_stall_policy=vla_stall_policy,
         workspace=workspace,
         action_feedback=action_feedback,
@@ -1024,6 +1083,14 @@ def _agent_method_identity(
         "sampling": sampling_identity,
         "generation_backend": generation_identity,
     }
+    if spec.min_vla_actions is not None:
+        method_identity["min_vla_actions"] = spec.min_vla_actions
+    if spec.idle_fallback is not None:
+        method_identity["idle_fallback"] = {
+            "protocol": "public_idle_vla_handoff.v1",
+            "max_idle_turns": spec.idle_fallback.max_idle_turns,
+            "min_steps_per_turn": spec.idle_fallback.min_steps_per_turn,
+        }
     if spec.vla_stall_policy is not None:
         method_identity["vla_stall_policy"] = {
             "protocol": "public_ee_no_motion.v1",
@@ -1165,6 +1232,8 @@ def _build_robotics_workflow_method(
         action_feedback=single_agent.action_feedback if single_agent else False,
         act_motion_policies=single_agent.act_motion_policies if single_agent else False,
         vla_action_receipts=single_agent.vla_action_receipts if single_agent else False,
+        min_vla_actions=single_agent.min_vla_actions if single_agent else None,
+        idle_fallback=single_agent.idle_fallback if single_agent else None,
         vla_stall_policy=single_agent.vla_stall_policy if single_agent else None,
         public_time_budget=single_agent.public_time_budget if single_agent else False,
         prediction_horizon=profile.prediction_horizon,
