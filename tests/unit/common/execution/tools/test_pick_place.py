@@ -1094,6 +1094,35 @@ def test_no_retry_without_a_similar_top_nearby(robot, monkeypatch):
     assert result["retry"]["attempted"] is False
 
 
+def _finger_after_motion(step):
+    # After the first attempt an open finger hangs 4 cm beside the missed pick point.
+    regions = [] if step == 0 else [
+        {"id": 1, "centre_xyz": [-0.16, -0.15, 0.885], "height_m": 0.12, "length_m": 0.013,
+         "width_m": 0.0, "long_axis_yaw_rad": 1.57, "pixel": [330, 240], "bbox": [325, 200, 335, 280]},
+    ]
+    return {"episode_steps_used": step, "support_plane_z_m": 0.765, "image_size": [640, 480], "regions": regions}
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_retry_does_not_take_a_finger_for_the_missed_object(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.30, -0.25, 0.775])  # nothing at the pick point
+    monkeypatch.setattr(
+        type(episode), "surface_objects",
+        lambda self, camera: _finger_after_motion(self.status().episode_steps_used),
+    )
+
+    # The size comes with the move (as when a chained move was resolved from a region),
+    # not from a measurement at the pick point.
+    _, result = invoke(
+        tools, arm="left", pick=point(-0.20, -0.15, 0.785), object_height_m=0.04, object_length_m=0.02,
+        place=point(-0.10, -0.10, 0.77),
+    )
+
+    assert result["outcome"] == "empty_grasp"
+    assert result["retry"]["attempted"] is False
+
+
 def _offset_with_pad(step):
     surfaces = _offset_then_true(step)
     surfaces["regions"].append(

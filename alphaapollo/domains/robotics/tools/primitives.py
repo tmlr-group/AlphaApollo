@@ -1616,6 +1616,10 @@ class PrimitiveTools:
         target = None
         if failed is not None and surfaces is not None and limit >= _RETRY_MIN_STEPS:
             size = (first.get("measured_targets") or {}).get("pick", {}).get("size_m")
+            if size is None and "object_height_m" in args and "object_length_m" in args:
+                # A move resolved earlier (a chained move) carries its measured size, so a
+                # tall thin finger left hanging over the pick point is not taken for the object.
+                size = [float(args["object_length_m"]), 0.0, float(args["object_height_m"])]
             for region in surfaces.get("regions", ()):
                 for item in region.get("on_top") or [region]:
                     distance = math.hypot(
