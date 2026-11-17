@@ -166,10 +166,8 @@ LOCATE_OBJECTS_SPEC = ToolSpec(
         "a container and its contents are one region; when something clearly higher "
         "rests on a low flat region (an object on a pad or mat), the region also lists it "
         "under on_top with its own centre_xyz, size and offset_from_region_centre_m, so "
-        "you can check how centred it is. Anything hidden by an arm is missing. Regions that "
-        "are the robot's own fixed parts (its two arm bases and the front panel between "
-        "them) are marked robot_part: they are not objects. Ids are valid only for this "
-        "observation."
+        "you can check how centred it is. Anything hidden by an arm is missing. Ids are "
+        "valid only for this observation."
     ),
     parameters=object_schema(
         {
@@ -226,7 +224,6 @@ def _region_payload(region: dict[str, Any]) -> dict[str, Any]:
             else {}
         ),
         **({"touches_image_edge": True} if region.get("touches_image_edge") else {}),
-        **({"robot_part": True} if _robot_part(region) else {}),
     }
 
 

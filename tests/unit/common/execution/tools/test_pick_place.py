@@ -1256,17 +1256,16 @@ def _scene_with_arm_base(step):
 
 
 @pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
-def test_the_robot_base_is_marked_and_refused_as_a_pick(robot, monkeypatch):
+def test_the_robot_base_is_refused_as_a_pick(robot, monkeypatch):
     rpc, episode, tools = robot
     monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _scene_with_arm_base(0))
+    locate(tools)
 
-    shown = locate(tools)
-    _, result = invoke(
+    _, base = invoke(
         tools, arm="right", pick_region={"id": 1, "episode_steps_used": 0}, place=point(0.10, -0.10, 0.77)
     )
 
-    assert [region.get("robot_part", False) for region in shown["regions"]] == [True, False]
-    assert result["outcome"] == "not_graspable" and "robot" in result["note"]
+    assert base["outcome"] == "not_graspable" and "robot" in base["note"]
     assert episode.status().episode_steps_used == 0
 
 

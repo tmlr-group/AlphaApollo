@@ -533,7 +533,6 @@ PICK_PLACE_SPEC = ToolSpec(
         "motion, or for an id from an older map, the outcome is stale_region_ref (no steps) "
         "and a new locate_objects is needed. A container region (a basket or box wider than "
         "the gripper opens) is refused as not_graspable; name an item resting on it with on_top. "
-        "A pick_region that is a flat pad or mat carrying one item picks that item (on_top 0). "
         "After a pick and place, "
         "the place area is measured again at no step cost and reported as landed: the "
         "nearest raised top within 12 cm (top_xyz), offset_from_place_m, off_target (more "
@@ -1379,8 +1378,8 @@ class PrimitiveTools:
                     narrow = min(float(item["length_m"]), float(item["width_m"]))
                     if _robot_part(item):
                         refusal = (
-                            f"pick_region {ref.get('id')} is a fixed part of the robot (robot_part), "
-                            "not an object; it is not picked up"
+                            f"pick_region {ref.get('id')} is a fixed part of the robot (an arm base or "
+                            "the front panel), not an object; it is not picked up"
                         )
                     elif flat_base and len(resting) == 1:
                         # A pad or mat carrying one item is not itself the thing to grasp:
