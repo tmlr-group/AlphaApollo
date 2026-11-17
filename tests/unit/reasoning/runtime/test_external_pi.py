@@ -999,6 +999,7 @@ def _supports_transform_types() -> bool:
         FIXTURES / "pi_extension_context_contract.mjs",
         FIXTURES / "pi_extension_tokenize_deadline_contract.mjs",
         FIXTURES / "pi_extension_system_prompt_contract.mjs",
+        FIXTURES / "pi_extension_compaction_summary_contract.mjs",
     ],
 )
 def test_pi_extension_contract(contract: Path) -> None:

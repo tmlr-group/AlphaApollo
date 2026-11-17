@@ -126,7 +126,13 @@ def test_resume_rejects_missing_or_out_of_reserve_cursor(worker, tmp_path, curso
     assert not (tmp_path / "invalid").exists()
 
 
-def test_reset_delegates_skip_reward_registration_and_observation(worker):
+def test_reset_delegates_skip_reward_registration_and_observation(worker, monkeypatch):
+    def refuse_diagnostic_read(robot):
+        pytest.fail("RGB reset must not read internal finger positions")
+
+    monkeypatch.setattr(
+        worker.test_env.robot_manager, "get_end_effector_real_val", refuse_diagnostic_read
+    )
     result = worker.dispatch("reset", {"seed": 0})
     assert worker.test_events == [
         ("reset", 0),
@@ -139,8 +145,48 @@ def test_reset_delegates_skip_reward_registration_and_observation(worker):
     assert result["metadata"]["evaluation_case"]["rollout_index"] == 0
     snapshot = active(worker, "teacher_observation")
     assert snapshot["states"].shape == (14,)
-    np.testing.assert_allclose(snapshot["finger_joint_positions_m"], [[0.01, 0.011]] * 2)
+    assert "finger_joint_positions_m" not in snapshot
     assert len(worker.test_events) == 5  # fetching cached evidence does not step or render
+
+
+def test_teacher_observation_projects_only_current_detail_instruction(worker, monkeypatch):
+    get_obs = worker.test_env.get_obs
+    monkeypatch.setattr(
+        worker.test_env,
+        "get_obs",
+        lambda: {
+            **get_obs(),
+            "extra_info": {
+                "detailed_instruction": "Current official variant.",
+                "private_score": 42,
+            },
+        },
+    )
+    worker.dispatch("reset", {"seed": 0})
+    snapshot = active(worker, "teacher_observation")
+    assert snapshot["instruction"] == "build the tower"
+    assert snapshot["detailed_instruction"] == "Current official variant."
+    assert "extra_info" not in snapshot
+    assert "private_score" not in snapshot
+
+
+@pytest.mark.parametrize("metric_depth", [False, True])
+def test_worker_exposes_physical_fingers_only_with_diagnostic_depth(
+    worker, monkeypatch, metric_depth
+):
+    monkeypatch.setattr(
+        worker.test_env, "capture_manager", SimpleNamespace(_apollo_projection={}), raising=False
+    )
+    monkeypatch.setattr(
+        "alphaapollo.domains.robotics.runtime.backends.robodojo.geometry.depth_frames",
+        lambda env, vision: {"fixed_camera": (np.ones((4, 5)) if metric_depth else None, {})},
+    )
+    worker.dispatch("reset", {"seed": 0})
+    snapshot = active(worker, "teacher_observation")
+    if metric_depth:
+        np.testing.assert_allclose(snapshot["finger_joint_positions_m"], [[0.01, 0.011]] * 2)
+    else:
+        assert "finger_joint_positions_m" not in snapshot
 
 
 def test_native_termination_partial_score_and_task_cursor_preserved(worker, tmp_path):

@@ -19,7 +19,7 @@ the reverse dependency would create a cycle at the composition boundary.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from inspect import getattr_static
 from typing import Any
@@ -42,6 +42,10 @@ from alphacore.environments.robotics.schemas import (
     RobotTransition,
 )
 
+from alphaapollo.domains.robotics.runtime.episode import (
+    ActionDispatchExpired,
+    execute_with_dispatch_guard,
+)
 from alphaapollo.domains.robotics.runtime.evidence import (
     ExecutionJournal,
     current_execution_parent,
@@ -152,6 +156,7 @@ class EpisodeInteraction:
         episode_execution_id: str | None = None,
         execution_journal: ExecutionJournal | None = None,
         deadline_monotonic: float | None = None,
+        public_time_budget_s: int | None = None,
     ) -> None:
         if not implements_robot_backend(backend):
             raise TypeError("backend must implement RobotBackend")
@@ -175,6 +180,7 @@ class EpisodeInteraction:
         if backend.termination_reason is not None:
             raise RobotProtocolError("active post-settling Backend cannot have a terminal reason")
 
+        self.public_time_budget_s = public_time_budget_s
         self._execution_journal = execution_journal
         self._episode_execution_id = episode_execution_id
         self._backend = backend
@@ -300,7 +306,9 @@ class EpisodeInteraction:
         self._proxy = proxy
         return proxy
 
-    def execute_policy(self, action: RobotAction) -> RobotTransition:
+    def execute_policy(
+        self, action: RobotAction, *, before_dispatch: Callable[[], None] | None = None
+    ) -> RobotTransition:
         """Execute one raw action and append a complete policy ledger entry."""
 
         self.raise_if_fatal()
@@ -360,7 +368,7 @@ class EpisodeInteraction:
         try:
             if journal is not None:
                 journal.update(occurrence_id, backend_entered=True)
-            candidate = self._backend.execute(action)
+            candidate = execute_with_dispatch_guard(self._backend, action, before_dispatch)
             failure_stage = "transition_validation"
             if isinstance(candidate, RobotTransition):
                 transition = candidate
@@ -394,6 +402,23 @@ class EpisodeInteraction:
         except Exception as exc:
             if after is None:
                 after = self._safe_raw_steps()
+            if (
+                isinstance(exc, ActionDispatchExpired)
+                and before_dispatch is not None
+                and failure_stage == "backend_execute"
+                and after == before
+            ):
+                # Native preparation can run before the guard. No command was sent,
+                # so the action ledger and the usable interaction stay unchanged.
+                if journal is not None:
+                    journal.update(
+                        occurrence_id,
+                        kind="native_dispatch_refusal",
+                        status="raised",
+                        failure_stage="pre_dispatch",
+                        steps_after=after,
+                    )
+                raise
             if not consumed and after == before + 1:
                 consumed = True
                 self._policy_steps += 1
@@ -533,9 +558,36 @@ class ControllerBackendProxy:
         return self._interaction.observation
 
     def execute(self, action: RobotAction) -> RobotTransition:
+        return self.execute_guarded(action, before_dispatch=None)
+
+    def execute_guarded(
+        self, action: RobotAction, *, before_dispatch: Callable[[], None] | None
+    ) -> RobotTransition:
         self._require_initialized()
-        transition = self._interaction.execute_policy(action)
+        transition = self._interaction.execute_policy(action, before_dispatch=before_dispatch)
         return self._interaction._proxy_transition(transition)
+
+    def gripper_command_specs(self):
+        """Forward declared native command units without unrecorded robot steps."""
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        before = self.status()
+        read = getattr(self._interaction._backend, "gripper_command_specs", None)
+        result = tuple(read()) if callable(read) else ()
+        if self.status() != before:
+            raise RuntimeError("gripper capability discovery changed episode state")
+        return result
+
+    def motion_declaration(self):
+        """Read reset-scoped motion facts without unrecorded native steps."""
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        before = self.status()
+        read = getattr(self._interaction._backend, "motion_declaration", None)
+        result = read() if callable(read) else None
+        if self.status() != before:
+            raise RuntimeError("motion declaration discovery changed episode state")
+        return result
 
     def grasp_geometry(self):
         """Read optional robot facts without permitting unrecorded physical steps."""
