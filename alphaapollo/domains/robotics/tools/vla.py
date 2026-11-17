@@ -335,10 +335,7 @@ def _chunk_motion_summary(
     of command changes inside each chunk.
     """
     recent = chunks[-CHUNK_MOTION_REPORTED:]
-    arms: list[str | None] = []
-    for _, moved, _ in recent:
-        arms += [arm for arm in moved if arm not in arms]
-    arms += [arm for arm in (*grip_start, *grip_end) if arm not in arms]
+    arms = dict.fromkeys(arm for _, moved, _ in recent for arm in moved)
     rows = []
     for arm in arms:
         row: dict[str, Any] = {
@@ -376,8 +373,8 @@ class VLAActTool:
     default_max_actions: int = 25
     max_actions_limit: int = MAX_ACTIONS_LIMIT
     action_receipts: bool = False
-    stall_policy: VLAStallPolicy | None = None
     measured_jaw_openings: bool = False
+    stall_policy: VLAStallPolicy | None = None
 
     def __post_init__(self) -> None:
         if self.stall_policy is not None and not isinstance(self.stall_policy, VLAStallPolicy):
@@ -487,6 +484,9 @@ class VLAActTool:
                                 "vla_act timeout budget exhausted before any action executed"
                             )
                         break
+                if stall is not None and detect_stall(snapshots, stall):
+                    stalled = True
+                    break
                 observation = self.episode.observe()
                 if first_observation is None:
                     first_observation = observation
@@ -582,15 +582,11 @@ class VLAActTool:
                 if stall is not None and chunk_actions:
                     snapshots.append(_ee_positions(transition.observation))
                     before, after = snapshots[-2], snapshots[-1]
-                    moved = {arm: _displacement_m(before[arm], after.get(arm)) for arm in before}
+                    moved = {
+                        arm: _displacement_m(before.get(arm), after.get(arm))
+                        for arm in before | after
+                    }
                     chunk_motion.append((chunk_actions, moved, grip_changes))
-                    if (
-                        not (transition.done or handoff)
-                        and actions_executed < action_limit
-                        and detect_stall(snapshots, stall)
-                    ):
-                        stalled = True
-                        break
                 if transition.done or handoff:
                     break
             assert (

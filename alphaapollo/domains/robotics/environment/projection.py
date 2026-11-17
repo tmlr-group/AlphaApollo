@@ -659,8 +659,7 @@ def _project_tool_result(
             },
         )
         if isinstance(output.get("chunk_motion"), Mapping):
-            # Present only under the opt-in vla_stall_policy; bounded at source.
-            result["chunk_motion"] = deepcopy(dict(output["chunk_motion"]))
+            result["chunk_motion"] = _project_chunk_motion(output["chunk_motion"])
         if isinstance(output.get("measured_motion"), list):
             result["measured_motion"] = [
                 _copy_fields(
@@ -868,6 +867,37 @@ _GRASP_SELECTION_HINTS = {
         "or plan again before choosing a candidate_id."
     ),
 }
+
+
+def _project_chunk_motion(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """Expose only the public counters and per-arm measurement arrays."""
+    result = {}
+    if type(summary.get("chunks")) is int:
+        result["chunks"] = summary["chunks"]
+    actions = summary.get("chunk_actions")
+    if isinstance(actions, list) and all(type(n) is int for n in actions):
+        result["chunk_actions"] = actions
+    arms = summary.get("arms")
+    if isinstance(arms, list):
+        rows = []
+        for arm in arms:
+            if not isinstance(arm, Mapping) or "arm" not in arm:
+                continue
+            name = arm["arm"]
+            if name is not None and not isinstance(name, str):
+                continue
+            row = {"arm": name}
+            for field, types in (
+                ("eef_displacement_m", (int, float, type(None))),
+                ("gripper_closed", (bool, type(None))),
+                ("gripper_changes", (int,)),
+            ):
+                values = arm.get(field)
+                if isinstance(values, list) and all(type(value) in types for value in values):
+                    row[field] = values
+            rows.append(row)
+        result["arms"] = rows
+    return result
 
 
 def _project_tool_failure(tool_id: str, output: Mapping[str, Any] | None) -> dict[str, Any]:
