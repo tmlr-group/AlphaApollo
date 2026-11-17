@@ -33,6 +33,7 @@ from alphaapollo.domains.robotics.runtime.evidence import (
 )
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
+    jaw_openings_m,
     json_mapping,
     object_schema,
     public_observation_payload,
@@ -98,6 +99,25 @@ VLA_ACT_SPEC = ToolSpec(
 )
 
 
+def _receipt_vla_act_spec() -> ToolSpec:
+    """Describe the opt-in receipt so the model reads an action cap as a decision point."""
+    parameters = thaw_json(VLA_ACT_SPEC.parameters)
+    parameters["properties"]["max_actions"]["description"] = (
+        "Maximum policy actions before returning control. Omit to use the configured "
+        "default. Reaching this limit indicates neither success nor failure."
+    )
+    return replace(
+        VLA_ACT_SPEC,
+        description=(
+            "Execute a bounded segment of the learned robot policy from the current observation. "
+            "The policy receives the supplied language instruction and re-predicts between "
+            "action chunks. Returns steps, stop reason and available measured motion. An action "
+            "cap is a decision point."
+        ),
+        parameters=parameters,
+    )
+
+
 def _positive_int(value: object, *, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"{name} must be a positive integer")
@@ -105,13 +125,18 @@ def _positive_int(value: object, *, name: str) -> int:
 
 
 def vla_act_spec(
-    *, max_actions_limit: int = MAX_ACTIONS_LIMIT, supports_gripper_handoff: bool = True
+    *,
+    max_actions_limit: int = MAX_ACTIONS_LIMIT,
+    supports_gripper_handoff: bool = True,
+    action_receipts: bool = False,
 ) -> ToolSpec:
     """Advertise the composition's action ceiling and supported command handoff.
 
     Handoff requires a declared single binary gripper command. Compositions
     with measured opening fractions or multiple native gripper channels must
     omit that option. The executor retains the same capability check.
+    ``action_receipts`` describes the opt-in receipt returned by
+    ``VLAActTool(action_receipts=True)``.
     """
 
     limit = _positive_int(max_actions_limit, name="max_actions_limit")
@@ -119,9 +144,12 @@ def vla_act_spec(
         raise ValueError(f"max_actions_limit must be <= {MAX_ACTIONS_LIMIT}")
     if type(supports_gripper_handoff) is not bool:
         raise TypeError("supports_gripper_handoff must be a boolean")
+    if type(action_receipts) is not bool:
+        raise TypeError("action_receipts must be a boolean")
+    base = _receipt_vla_act_spec() if action_receipts else VLA_ACT_SPEC
     if limit == MAX_ACTIONS_LIMIT and supports_gripper_handoff:
-        return VLA_ACT_SPEC
-    parameters = thaw_json(VLA_ACT_SPEC.parameters)
+        return base
+    parameters = thaw_json(base.parameters)
     if not supports_gripper_handoff:
         parameters["properties"].pop("stop_on_gripper_change")
     if limit != MAX_ACTIONS_LIMIT:
@@ -132,7 +160,7 @@ def vla_act_spec(
             f"(default and maximum {limit} for this run). "
             "A shorter segment returns control sooner; the episode may end before the limit."
         )
-    return replace(VLA_ACT_SPEC, parameters=parameters)
+    return replace(base, parameters=parameters)
 
 
 class PolicyPredictionError(RuntimeError):
@@ -177,6 +205,37 @@ class VLAProvider(Protocol):
     def predict(self, request: VLARequest) -> VLAResult: ...
 
 
+def _measured_motion(
+    start: PublicRobotObservation, end: PublicRobotObservation
+) -> list[dict[str, Any]]:
+    """Report same-arm, same-frame endpoint differences without observing again."""
+    rows = []
+    if start.arms or end.arms:
+        pairs = [(name, arm, end.arms.get(name)) for name, arm in start.arms.items()]
+    else:
+        pairs = [(None, start.proprioception, end.proprioception)]
+    for name, before, after in pairs:
+        if before is None or after is None or before.end_effector_frame != after.end_effector_frame:
+            continue
+        p0, p1 = before.end_effector_position_m, after.end_effector_position_m
+        row = {
+            "arm": name,
+            "frame": before.end_effector_frame,
+            "eef_delta_m": None
+            if p0 is None or p1 is None or len(p0) != len(p1)
+            else [b - a for a, b in zip(p0, p1, strict=True)],
+        }
+        if name is None:
+            row["gripper_joint_positions_m"] = [
+                before.gripper_joint_positions_m,
+                after.gripper_joint_positions_m,
+            ]
+        else:
+            row["gripper_opening_normalized"] = [before.gripper_opening, after.gripper_opening]
+        rows.append(row)
+    return rows
+
+
 @dataclass(slots=True)
 class VLAActTool:
     """Execute a provider-planned action chunk within a bounded action budget.
@@ -185,12 +244,17 @@ class VLAActTool:
     ``max_actions_limit`` is the ceiling it may never exceed.  A composition
     that narrows the ceiling should narrow the advertised schema with
     :func:`vla_act_spec` too, so the model is told the bound it is held to.
+    ``action_receipts`` opts in to the stop reason, requested/effective limits,
+    step accounting and measured endpoint motion on every confirmed segment;
+    when off, ``stop_reason`` is reported only for a gripper handoff request.
     """
 
     provider: VLAProvider
     episode: RobotEpisode
     default_max_actions: int = 25
     max_actions_limit: int = MAX_ACTIONS_LIMIT
+    action_receipts: bool = False
+    measured_jaw_openings: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.provider, VLAProvider):
@@ -209,6 +273,10 @@ class VLAActTool:
         )
         if self.default_max_actions > self.max_actions_limit:
             raise ValueError("default_max_actions must be <= max_actions_limit")
+        if type(self.action_receipts) is not bool:
+            raise TypeError("action_receipts must be a boolean")
+        if type(self.measured_jaw_openings) is not bool:
+            raise TypeError("measured_jaw_openings must be a boolean")
 
     @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
@@ -272,6 +340,10 @@ class VLAActTool:
             # re-prediction, not a fresh allowance per iteration.
             total_timeout = context.effective_timeout_s()
             deadline = None if total_timeout is None else _monotonic() + total_timeout
+            # Physical pad separation is part of the grounded-grasp ablation only.
+            measure_jaws = self.action_receipts and self.measured_jaw_openings
+            initial_gaps = jaw_openings_m(self.episode) if measure_jaws else {}
+            first_observation = None
             transition = None
             prediction = None
             while actions_executed < action_limit:
@@ -285,6 +357,8 @@ class VLAActTool:
                             )
                         break
                 observation = self.episode.observe()
+                if first_observation is None:
+                    first_observation = observation
                 vla_inference_calls += 1
                 provider_request = VLARequest(
                     instruction=instruction,
@@ -363,7 +437,9 @@ class VLAActTool:
                 assert transition is not None
                 if transition.done or handoff:
                     break
-            assert transition is not None and prediction is not None
+            assert (
+                transition is not None and prediction is not None and first_observation is not None
+            )
             final_cumulative_steps = self.episode.status().episode_steps_used
             expected_final_steps = episode_steps_before + confirmed_simulator_steps
             if final_cumulative_steps != expected_final_steps:
@@ -382,15 +458,35 @@ class VLAActTool:
                 "action_chunks": action_chunks,
                 "inference_metadata": inference_metadata,
             }
-            if grip_event is not None:
-                if transition.done:
-                    reason = "episode_terminal"
-                elif handoff:
-                    reason = grip_event
-                elif actions_executed < action_limit:
-                    reason = "timeout"
-                else:
-                    reason = "step_limit" if action_limit < max_actions else "action_limit"
+            if transition.done:
+                reason = "episode_terminal"
+            elif handoff:
+                reason = grip_event
+            elif actions_executed < action_limit:
+                reason = "timeout"
+            else:
+                reason = "step_limit" if action_limit < max_actions else "action_limit"
+            if self.action_receipts:
+                payload.update(
+                    stop_reason=reason,
+                    requested_max_actions=max_actions,
+                    effective_max_actions=action_limit,
+                    episode_steps_before=episode_steps_before,
+                    episode_steps_used=final_cumulative_steps,
+                )
+                # Motion is descriptive only: an unreadable endpoint pair must
+                # not turn an executed segment into a failed call.
+                try:
+                    motion = _measured_motion(first_observation, transition.observation)
+                    final_gaps = jaw_openings_m(self.episode) if measure_jaws else {}
+                    for arm in motion:
+                        name = arm["arm"]
+                        if name in initial_gaps and name in final_gaps:
+                            arm["jaw_opening_m"] = [initial_gaps[name], final_gaps[name]]
+                    payload["measured_motion"] = motion
+                except Exception:  # noqa: BLE001 - omit the optional receipt row set
+                    pass
+            elif grip_event is not None:
                 payload["stop_reason"] = reason
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data

@@ -106,6 +106,12 @@ class DualKinematics:
         }
 
     def target(self, targets):
+        return self._target(targets, numeric_gripper=False)
+
+    def target_numeric(self, targets):
+        return self._target(targets, numeric_gripper=True)
+
+    def _target(self, targets, *, numeric_gripper):
         if set(targets) != {"left", "right"}:
             raise ValueError("Explicit left/right targets required")
         action = []
@@ -115,12 +121,23 @@ class DualKinematics:
                 np.asarray(target["position"], float),
                 np.asarray(target["quaternion_wxyz"], float),
             )
+            grip = (
+                target.get("gripper_command") if numeric_gripper else target.get("gripper_closed")
+            )
+            if numeric_gripper:
+                if set(target) != {"position", "quaternion_wxyz", "gripper_command"}:
+                    raise ValueError(
+                        "numeric EEF targets require explicit pose and native gripper command"
+                    )
+                valid_grip = type(grip) in (int, float) and np.isfinite(grip) and 0 <= grip <= 1
+            else:
+                valid_grip = type(grip) is bool
             if (
                 p.shape != (3,)
                 or q.shape != (4,)
                 or not np.isfinite(np.r_[p, q]).all()
                 or abs(np.linalg.norm(q) - 1) > 1e-4
-                or type(target["gripper_closed"]) is not bool
+                or not valid_grip
             ):
                 raise ValueError(
                     "control_arm requires finite pose, unit quaternion and boolean gripper"
@@ -138,5 +155,5 @@ class DualKinematics:
             key = self.manager.robot_key[self.manager.robot_list.index(robot)]
             limits = key.data.soft_joint_pos_limits[0, robot.arm_joint_indices].cpu().numpy()
             result = self.fk[arm].target(joints, limits, root, _transform(p, q))
-            action.extend([*result.tolist(), float(not target["gripper_closed"])])
+            action.extend([*result.tolist(), float(grip) if numeric_gripper else float(not grip)])
         return dict(action=action, physical_steps=0)

@@ -577,6 +577,13 @@ def _bind_managed_robodojo_resources(
         "harness_revision": harness.REVISION,
         "benchmark_revision": ROBODOJO_REVISION,
         "panel_sha256": backend.panel["panel_sha256"],
+        "observation_setting": (
+            "simulator_rgbd"
+            if worker.get("enable_depth")
+            else "rgb_calibrated"
+            if worker.get("enable_calibration")
+            else "rgb"
+        ),
         "diagnostic_only": True,
     }
     verified = False

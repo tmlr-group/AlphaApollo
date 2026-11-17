@@ -31,11 +31,49 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync, writeSync } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, writeSync } from "node:fs";
 import { lstat, open, realpath, unlink } from "node:fs/promises";
+import { connect } from "node:net";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 const ENV_KEY = "ALPHAAPOLLO_MCP_SERVERS";
+// Written by the Runtime's environment socket into Pi's working directory.
+const ENVIRONMENT_ENDPOINT = ".alphaapollo-environment.json";
+const COMPACTION_SUMMARY_MAX_CHARS = 65536;
+
+// Send the compaction summary to the Environment, which writes it to the
+// episode workspace's summary.md. Best effort: it never blocks compaction.
+// Only an endpoint that advertises `compaction_summary` is contacted, so runs
+// without an episode workspace make no extra connection.
+function sendCompactionSummary(summary: string): Promise<void> {
+  return new Promise((done) => {
+    let endpoint: { host?: unknown; port?: unknown; token?: unknown; compaction_summary?: unknown };
+    try {
+      endpoint = JSON.parse(readFileSync(resolve(process.cwd(), ENVIRONMENT_ENDPOINT), "utf8"));
+    } catch {
+      done();
+      return;
+    }
+    const { host, port, token, compaction_summary: accepted } = endpoint ?? {};
+    if (accepted !== true || host !== "127.0.0.1" || !Number.isInteger(port) || typeof token !== "string") {
+      done();
+      return;
+    }
+    // Cut by code point so a surrogate pair is never split into invalid UTF-8.
+    const text = Array.from(summary).slice(0, COMPACTION_SUMMARY_MAX_CHARS).join("");
+    const socket = connect({ host, port: port as number });
+    const finish = () => { socket.destroy(); done(); };
+    socket.setTimeout(5000, finish);
+    socket.on("error", finish);
+    socket.on("data", (chunk) => { if (chunk.includes(10)) finish(); });
+    socket.on("connect", () => {
+      socket.write(`${JSON.stringify({
+        token, method: "record_compaction_summary", summary: text,
+      })}\n`);
+    });
+  });
+}
 const INITIAL_CONTENT_ENV_KEY = "ALPHAAPOLLO_INITIAL_CONTENT_PATH";
 const IMAGE_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES";
 const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
@@ -45,6 +83,7 @@ const AUDIT_ENV_KEY = "ALPHAAPOLLO_PI_AUDIT_PATH";
 const CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:";
 const SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:";
 const SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:";
+const TOKENIZE_RETRY_PREFIX = "ALPHAAPOLLO_PI_TOKENIZE_RETRY:";
 const COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:";
 const COMPACTION_RETRY_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_RETRY:";
 const COMPACTION_FAILURE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_FAILURE:";
@@ -105,12 +144,46 @@ export async function fitContext(
   headers.set("Content-Type", "application/json");
   if (auth.apiKey && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${auth.apiKey}`);
   const started = performance.now();
-  const deadline = AbortSignal.timeout(tokenizeTimeoutMs ?? 10000);
-  const response = await fetch(url, {
-    method: "POST", headers, body: JSON.stringify(countedPayload),
-    signal: signal === undefined ? deadline : AbortSignal.any([deadline, signal]),
-  });
-  if (!response.ok) throw new Error(`context_limit tokenize failed: HTTP ${response.status}`);
+  const timeoutMs = tokenizeTimeoutMs ?? 10000;
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal === undefined ? deadline : AbortSignal.any([deadline, signal]);
+  const body = JSON.stringify(countedPayload);
+  const maxAttempts = 4;
+  let attempts = 0;
+  let retryWaitMs = 0;
+  let response: Response;
+  while (true) {
+    requestSignal.throwIfAborted();
+    attempts += 1;
+    response = await fetch(url, { method: "POST", headers, body, signal: requestSignal });
+    if (response.status !== 429) break;
+    // Release the rejected connection before waiting; never replay generation.
+    await response.body?.cancel();
+    requestSignal.throwIfAborted();
+    const retryAfter = response.headers.get("Retry-After");
+    const seconds = retryAfter === null || retryAfter.trim() === "" ? NaN : Number(retryAfter);
+    const afterMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 :
+      Math.max(0, Date.parse(retryAfter ?? "") - Date.now()) || 0;
+    const baseMs = 250 * 2 ** (attempts - 1);
+    const waitMs = Math.min(timeoutMs, Math.max(baseMs, afterMs) + Math.random() * baseMs / 2);
+    console.error(TOKENIZE_RETRY_PREFIX + JSON.stringify({ kind, attempt: attempts,
+      max_attempts: maxAttempts, retry_planned: attempts < maxAttempts,
+      wait_ms: attempts < maxAttempts ? Math.ceil(waitMs) : 0,
+      elapsed_ms: Math.ceil(performance.now() - started) }));
+    if (attempts === maxAttempts) throw new Error("context_limit tokenize failed: HTTP 429");
+    const waiting = performance.now();
+    try {
+      await delay(waitMs, undefined, { signal: requestSignal });
+    } catch (error) {
+      requestSignal.throwIfAborted();
+      throw error;
+    }
+    retryWaitMs += performance.now() - waiting;
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`context_limit tokenize failed: HTTP ${response.status}`);
+  }
   const counted = await response.json() as { count?: unknown; max_model_len?: unknown };
   const count = counted?.count;
   const serverLimit = counted?.max_model_len;
@@ -129,6 +202,11 @@ export async function fitContext(
   return {
     payload: { ...payload, [field]: maxTokens },
     budget: { context_limit: limit, prompt_tokens: count, max_tokens: maxTokens, kind,
+      ...(attempts === 1 ? {} : {
+        tokenize_attempts: attempts,
+        tokenize_retry_wait_ms: Math.ceil(retryWaitMs),
+        tokenize_elapsed_ms: Math.ceil(performance.now() - started),
+      }),
       ...(tokenizeTimeoutMs === undefined ? {} : {
         tokenize_timeout_ms: tokenizeTimeoutMs,
         tokenize_elapsed_ms: Math.ceil(performance.now() - started),
@@ -668,9 +746,12 @@ export default async function (pi: ExtensionAPI) {
     // Queue within this AgentSession, preserving process, run ID, transcript and costs.
     pi.sendUserMessage(feedback, { deliverAs: "followUp", expandPromptTemplates: false });
   });
-  if (audit !== undefined) {
-    pi.on("session_compact", (event, context) => { recordAudit(event, context); });
-  }
+  // Both native and Apollo-handled compaction end with session_compact.
+  pi.on("session_compact", async (event, context) => {
+    if (audit !== undefined) recordAudit(event, context);
+    const summary = (event as { compactionEntry?: { summary?: unknown } }).compactionEntry?.summary;
+    if (typeof summary === "string" && summary.trim()) await sendCompactionSummary(summary);
+  });
   if (samplingRaw !== undefined) {
     try {
       sampling = JSON.parse(samplingRaw);

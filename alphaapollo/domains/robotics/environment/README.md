@@ -44,12 +44,47 @@ model feedback does not alter native success criteria, step accounting, or
 success-rate grading. Agent workspaces and memory inputs must use the public
 projection, not private transition/record payloads.
 
+The external tool socket also applies `project_termination_reason` to errors for
+calls made after termination. Robotics and its evaluation adapter always return
+`environment_terminated` there, so a rejected observation query cannot reveal
+a native success/failure label. The original reason remains in operator records
+and terminal callbacks; there is no public switch that disables this projection.
+
 Raw tool errors, exception text, tracebacks and state-capture errors also stay
 private. Model feedback retains fixed failure/rejection messages, validated
 execution counters and `progress_uncertain`. Schema rejections echo only the
 submitted public arguments. Full tool responses remain in transition metadata
 and trajectory captures; internal failures additionally retain `internal_error`
 in private transition metadata and the failed event.
+
+
+## VLA action receipts
+
+Receipts are opt-in: set `driver.options.vla_action_receipts: true` on a
+single-Agent method that grants `vla_act` (not with `vla_review`). The option
+is recorded in method identity. When it is off, the raw and public `vla_act`
+results are unchanged and `stop_reason` appears only for a
+`stop_on_gripper_change` request.
+
+With receipts enabled, for a confirmed `vla_act` segment, `tool.result`
+includes the requested and effective action limits and the cumulative steps before and after execution.
+Their difference equals `simulator_steps_executed`. The stop reason is
+`episode_terminal`, a requested gripper command transition, `timeout` after
+partial execution, `step_limit` for a narrower environment allowance, or
+`action_limit` for the call's own cap. The environment owns the task verdict.
+
+Each `measured_motion` row gives the arm, coordinate frame and net end-effector
+translation in metres between the two endpoint observations. Named arms
+report normalized gripper opening (0 closed, 1 open); legacy single-arm
+observations report finger joint positions in metres. Gripper readings are
+ordered before/after. Missing readings are null and missing or incompatible
+arm pairs have no row; endpoint positions of different lengths report a null
+`eef_delta_m`, and an unreadable endpoint pair omits `measured_motion`
+without failing the executed segment. When the public receipt exceeds the feedback limit,
+`measured_motion_truncated` counts the omitted trailing rows. Step counts and
+the stop reason remain available. Net translation does not measure path length, object
+motion or grasp success. A lost backend response retains the existing
+`progress_uncertain` error without an inferred endpoint.
 
 ## Observation tool grants
 

@@ -5,36 +5,54 @@ dependencies are AlphaCore, Hydra, NumPy, OmegaConf, Pydantic v2, and PyYAML;
 [`pyproject.toml`](pyproject.toml) is the authority for version bounds.
 Installing the base package does not install Torch or a simulator.
 
-Use the [approved package-combination procedure](docs/guides/environments/package-combinations.md)
-for installed wheels or an explicit editable Apollo candidate. The shared fetcher retrieves approved GHCR or offline-bundle artifacts and
-uses the hash-bound Core tool to export constraints for all first-party names; unselected providers fail locally rather than falling back to an index.
-Third-party dependencies and optional runtime profiles remain separate.
-For the selected Linux/NVIDIA handoff and additional Mac optional checks, see
-[pre-server preparation](docs/guides/environments/pre-server-validation.md). Its canonical
-Core record distinguishes local preparation, delivery and actual native acceptance.
+## Choose an installation
 
-For source development, first create `ALPHA_PROVIDER_CONSTRAINTS` and export
-`PIP_CONSTRAINT` using that procedure in a fresh environment. Keep only the explicit local Apollo checkout
-outside the approved wheel constraints, then select the capability you need:
+| Goal | `alpha_packages` | Pip requirement | Extra runtime inputs |
+| --- | --- | --- | --- |
+| Base Python API | `alphacore,alphaapollo` | `alphaapollo` | Caller-supplied task and workflow config. |
+| Offline workflow Quickstart | `alphacore,alphacore-cli,alphaapollo` | `alphaapollo[cli]` | The checkout supplies the fixture and inspector. |
+| Local model inference | Same as offline Quickstart | `alphaapollo[api,cli]` | The chosen endpoint and a matching model/profile. |
+| Scored AIME workflow | `alphacore,alphacore-cli,alphaapollo,alphadiana` | `alphaapollo[api,cli,data]` | AIME dataset access, a provider with the required request options, and a fresh run directory. |
+| Browser workbench | `alphacore,alphacore-gui,alphaapollo` | `alphaapollo[web]` | A registered project/profile, state directory and appropriate model binding. |
+| CPU development, Learning or Robotics | The provider set for the selected environment below. | Follow the corresponding section. | Source tests, training frameworks or simulator prerequisites specific to that environment. |
 
+The CLI row includes Core CLI explicitly. Some approved Apollo wheels delegate
+`python -m alphaapollo.workflows.main` to it. The
+[offline Quickstart](docs/guides/quickstart.md) uses the canonical installed
+`alpha-workflow` command.
+
+## Create a clean Quickstart environment
+
+Set the profile in the same Bash shell you will use for the examples.
+The example selects the offline Workflow CLI profile. A real model requires the API extra from the table.
+
+<!-- quickstart-check: apollo-profile -->
 ```bash
-python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e .
-python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[api]"
-python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[cli]"
-python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[test]"
-python -m pip install -c "$ALPHA_PROVIDER_CONSTRAINTS" -e ".[dev]"
+alpha_packages=alphacore,alphacore-cli,alphaapollo
+alpha_requirements=('alphaapollo[cli]')
 ```
 
-The exported provider subset must include the chosen extra's dependencies;
-`dev` and `test` require all five provider distributions. A failed missing-provider
-constraint is an instruction to select its approved wheel, not to remove the
-constraint or install an arbitrary index package.
+Open `docs/getting-started.md` in the reviewed AlphaCore checkout. Set the
+inputs under **Install an approved wheel profile**, keep the package
+selection above, and run **Install the selected profile** in the same
+Bash shell from this checkout.
 
-For a small local inference environment and fast offline feedback, use
-`.[dev-light]` and the [Mac/local development guide](docs/guides/environments/mac-local-development.md).
-It includes machine/import diagnostics, a repeatable installer, a bounded
-Qwen 0.5B example, and independent wheel validation. It does not replace the
-full CPU, Learning, Robotics, or Bio installation below.
+The Core procedure leaves the new environment active and records the selected wheel verification in its output directory.
+
+To exercise the current source checkout, start with that profile in a dedicated
+environment. Install only Apollo from the checkout and keep the reviewed
+providers installed. Check the resulting dependency set before running.
+
+```sh
+uv pip install --python "$VIRTUAL_ENV/bin/python" --no-deps -e .
+python -m pip check
+```
+
+For provider fetching, other source-development profiles and complete
+combination verification, follow the
+[approved package-combination procedure](docs/guides/environments/package-combinations.md).
+For a small local model and diagnostics, follow
+[Mac/local development](docs/guides/environments/mac-local-development.md).
 
 ## CPU development and validation
 
