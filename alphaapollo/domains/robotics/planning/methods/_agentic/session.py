@@ -681,9 +681,8 @@ class AgentEpisode:
             finish_tool_id="finish" if "finish" in self._session._tool_ids else None,
             max_turns=self._session._runtime_max_turns,
             max_episode_steps=interaction.policy_horizon,
-            deadline_monotonic=(
-                interaction.deadline_monotonic if self._session._public_time_budget else None
-            ),
+            deadline_monotonic=interaction.deadline_monotonic,
+            publish_remaining_time=self._session._public_time_budget,
             tool_timeout_s=self._session._tool_timeout_s,
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,

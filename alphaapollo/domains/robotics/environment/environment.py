@@ -188,6 +188,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         max_turns: int | None = None,
         max_episode_steps: int | None = None,
         deadline_monotonic: float | None = None,
+        publish_remaining_time: bool = True,
         tool_timeout_s: float | None = None,
         feedback_mode: FeedbackMode = "differentiated",
         action_feedback: bool = False,
@@ -397,11 +398,20 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._execution_lock = Lock()
         self._request_sequence = 0
         self._max_turns = _positive_int_or_none(max_turns, name="max_turns")
+        if deadline_monotonic is not None and (
+            type(deadline_monotonic) not in (int, float) or not math.isfinite(deadline_monotonic)
+        ):
+            raise ValueError("deadline_monotonic must be finite when provided")
+        self._deadline_monotonic = deadline_monotonic
         self._max_episode_steps = _positive_int_or_none(
             max_episode_steps,
             name="max_episode_steps",
         )
-        self._deadline_monotonic = deadline_monotonic
+        if type(publish_remaining_time) is not bool:
+            raise TypeError("publish_remaining_time must be a boolean")
+        # The deadline always reaches internal initialization metadata; only
+        # this flag decides whether the model sees remaining_time_s.
+        self._publish_remaining_time = publish_remaining_time
         self._tool_timeout_s = tool_timeout_s
         self._feedback_mode = feedback_mode
         self._finish_tool_id = finish_tool_id
@@ -667,14 +677,33 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         )
         return EnvironmentInitResult(
             observation=model_content,
-            metadata={
-                "session": session.snapshot(),
-                "task_id": self._task_id,
-                "benchmark": self._benchmark,
-                "max_turns": self._max_turns,
-                "max_episode_steps": self._max_episode_steps,
-            },
+            metadata=self._input_metadata(session, initial_observation),
         )
+
+    def _input_metadata(
+        self, session: EnvironmentSession, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        metadata = {
+            "session": session.snapshot(),
+            "task_id": self._task_id,
+            "benchmark": self._benchmark,
+            "max_turns": self._max_turns,
+            "max_episode_steps": self._max_episode_steps,
+        }
+        if self._deadline_monotonic is not None:
+            metadata["deadline_monotonic"] = self._deadline_monotonic
+            metadata["public_lifecycle_receipt"] = {
+                key: payload[key]
+                for key in (
+                    "environment_terminated",
+                    "next_action_required",
+                    "episode_steps_used",
+                    "max_episode_steps",
+                    "remaining_steps",
+                    "remaining_calls",
+                )
+            }
+        return metadata
 
     def current_input(self) -> EnvironmentInitResult:
         """Project the live episode for another agent without resetting its state.
@@ -684,7 +713,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         remain attached to the same episode.
         """
 
-        self._require_session()
+        session = self._require_session()
         observation, status = self._observe_episode()
         if status.done:
             raise EnvironmentLifecycleError("cannot start another agent on a terminal episode")
@@ -728,13 +757,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 observation_text=observation_text,
                 image_blocks=image_blocks,
             ),
-            metadata={
-                "session": self._session.snapshot(),
-                "task_id": self._task_id,
-                "benchmark": self._benchmark,
-                "max_turns": self._max_turns,
-                "max_episode_steps": self._max_episode_steps,
-            },
+            metadata=self._input_metadata(session, payload),
         )
 
     def step(
@@ -1404,7 +1427,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         payload["episode_steps_used"] = self._steps_used
         payload["max_episode_steps"] = self._max_episode_steps
         payload["remaining_steps"] = self._remaining_steps()
-        if self._deadline_monotonic is not None:
+        if self._deadline_monotonic is not None and self._publish_remaining_time:
             payload["remaining_time_s"] = max(
                 0, math.ceil(self._deadline_monotonic - time.monotonic())
             )
