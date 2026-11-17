@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 
 import pytest
@@ -160,6 +161,48 @@ def test_directory_paths_may_end_with_a_slash():
     for path in ["obs//", "/", "//", "obs/../"]:
         with pytest.raises(ValueError):
             normalized_path(path)
+
+
+def test_closed_workspace_takes_no_more_harness_writes(tmp_path):
+    w = workspace(tmp_path / "kit")
+    (tmp_path / "run").mkdir()
+    w._harness = HarnessArea(tmp_path / "run" / "harness")
+    w.put("summary.md", b"before")
+    shutil.rmtree(tmp_path / "run")  # What closing does with the temporary directory.
+    w._closed = True
+    for write in (
+        lambda: w.put("obs/call_0001/head.png", b"x"),
+        lambda: w.put("summary.md", b"x"),
+        lambda: w.append("receipts.jsonl", {"seq": 1}),
+    ):
+        with pytest.raises(RuntimeError, match="closed"):
+            write()
+    # The area itself never recreates a removed root either.
+    with pytest.raises(FileNotFoundError):
+        HarnessArea.put(w._harness, "obs/call_0002/head.png", b"x")
+    assert not (tmp_path / "run").exists()
+
+
+def test_summary_write_never_raises():
+    from alphaapollo.domains.robotics.environment._harness_journal import HarnessJournal
+
+    written = {}
+
+    class Area:
+        def put(self, path, data):
+            written[path] = data.decode("utf-8")
+
+    journal = HarnessJournal(Area(), load_artifact=None, image_frame="upright")
+    assert journal.summary("plan \ud800 done") is True  # A lone surrogate from the runtime.
+    assert written["summary.md"] == "plan ? done" and not journal.errors
+
+    class Broken:
+        def put(self, path, data):
+            raise OSError("disk full")
+
+    journal = HarnessJournal(Broken(), load_artifact=None, image_frame="upright")
+    assert journal.summary("plan") is False
+    assert journal.errors == [{"error": "OSError: disk full", "count": 1}]
 
 
 def test_catalog_and_preflight_without_engine(tmp_path):

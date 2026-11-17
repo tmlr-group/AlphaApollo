@@ -138,8 +138,7 @@ class HarnessJournal:
     def summary(self, text: str) -> bool:
         if not isinstance(text, str) or not text.strip():
             return False
-        data = text.encode("utf-8")[:_MAX_SUMMARY_BYTES]
-        return self._guard(self._workspace.put, "summary.md", data) is not None
+        return self._guard(self._put_summary, text) is not None
 
     def image_blocks(self, request: Any) -> tuple[Mapping[str, Any], ...] | None:
         """Images for a workspace call: only an image it read, never the frames again.
@@ -201,6 +200,12 @@ class HarnessJournal:
                 "obs_after": obs_after,
             },
         )
+
+    def _put_summary(self, text: str) -> None:
+        # A lone surrogate from the runtime becomes "?" instead of failing the
+        # write, and the byte cut never splits a character.
+        data = text.encode("utf-8", "replace")[:_MAX_SUMMARY_BYTES]
+        self._workspace.put("summary.md", data.decode("utf-8", "ignore").encode("utf-8"))
 
     def _write_observation(
         self, sequence: int, sim_step: Any, payload: Mapping[str, Any], observation: Any

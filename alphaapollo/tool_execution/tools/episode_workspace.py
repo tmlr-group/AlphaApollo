@@ -169,6 +169,10 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
     def _area(self) -> HarnessArea:
         if self._harness is None:
             raise RuntimeError("episode workspace is not prepared")
+        if self._closed or self._failed:
+            # Closing removed the temporary directory; later writes must not
+            # recreate files that nothing would remove.
+            raise RuntimeError("episode workspace is closed")
         return self._harness
 
     # -- evidence ----------------------------------------------------------

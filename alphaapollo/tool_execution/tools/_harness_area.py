@@ -215,7 +215,8 @@ class HarnessArea:
         target = self.root / path
         parent = target.parent
         if not parent.exists():
-            parent.mkdir(mode=0o700, parents=True)
+            # Only obs/call_N is created here; a missing root stays missing.
+            parent.mkdir(mode=0o700)
         directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         temporary = f".harness-{os.getpid()}-{threading.get_ident()}.tmp"
         try:
