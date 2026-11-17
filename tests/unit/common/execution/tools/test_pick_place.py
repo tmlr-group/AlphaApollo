@@ -1268,3 +1268,34 @@ def test_the_robot_base_is_marked_and_refused_as_a_pick(robot, monkeypatch):
     assert [region.get("robot_part", False) for region in shown["regions"]] == [True, False]
     assert result["outcome"] == "not_graspable" and "robot" in result["note"]
     assert episode.status().episode_steps_used == 0
+
+
+def _pad_with_digit(step):
+    return {
+        "episode_steps_used": step,
+        "support_plane_z_m": 0.765,
+        "image_size": [640, 480],
+        "regions": [
+            {"id": 4, "centre_xyz": [-0.17, -0.12, 0.785], "height_m": 0.02, "length_m": 0.072,
+             "width_m": 0.072, "long_axis_yaw_rad": 0.0, "pixel": [300, 260], "bbox": [280, 240, 320, 280],
+             "on_top": [{"centre_xyz": [-0.20, -0.15, 0.786], "height_above_support_m": 0.016,
+                         "length_m": 0.045, "width_m": 0.03, "long_axis_yaw_rad": 0.0,
+                         "offset_xy_m": [-0.03, -0.03]}]},
+        ],
+    }
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_pick_region_carrying_one_item_picks_that_item(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _pad_with_digit(0))
+    locate(tools)
+
+    _, result = invoke(
+        tools, arm="left", pick_region={"id": 4, "episode_steps_used": 0}, place=point(-0.10, -0.10, 0.77)
+    )
+
+    assert result["outcome"] == "placed"
+    assert result["measured_targets"]["pick"]["on_top"] == 0
+    assert result["measured_targets"]["pick"]["top_xyz"][:2] == [-0.2, -0.15]

@@ -349,6 +349,8 @@ _OFF_TARGET_M = 0.025
 # measured 157-177 mm by 67-77 mm); flatter wide regions can be merged objects, still picked.
 _CONTAINER_WIDTH_M = 0.12
 _CONTAINER_HEIGHT_M = 0.05
+# A pick region no taller than this that carries items is a pad or mat, not the target.
+_FLAT_BASE_M = 0.03
 # A relay whose handover landing was not seen parks its first arm (within this many
 # steps) and measures again before the second arm picks.
 _RELAY_PARK_STEPS = 80
@@ -531,6 +533,7 @@ PICK_PLACE_SPEC = ToolSpec(
         "motion, or for an id from an older map, the outcome is stale_region_ref (no steps) "
         "and a new locate_objects is needed. A container region (a basket or box wider than "
         "the gripper opens) is refused as not_graspable; name an item resting on it with on_top. "
+        "A pick_region that is a flat pad or mat carrying one item picks that item (on_top 0). "
         "After a pick and place, "
         "the place area is measured again at no step cost and reported as landed: the "
         "nearest raised top within 12 cm (top_xyz), offset_from_place_m, off_target (more "
@@ -1366,15 +1369,43 @@ class PrimitiveTools:
                             sort_keys=True,
                         ),
                     )
-                tall = float(item.get("height_above_support_m", item.get("height_m", 0.0)))
-                narrow = min(float(item["length_m"]), float(item["width_m"]))
                 from alphaapollo.domains.robotics.tools.inspection import _robot_part
 
-                robot = ref.get("on_top") is None and _robot_part(item)
-                if role == "pick" and (robot or (narrow > _CONTAINER_WIDTH_M and tall > _CONTAINER_HEIGHT_M)):
-                    # The robot's own base or panel, or a basket or box: wider than the
-                    # jaws open (about 89 mm) on every side.
-                    resting = len(item.get("on_top") or [])
+                refusal = None
+                if role == "pick" and ref.get("on_top") is None:
+                    resting = item.get("on_top") or []
+                    flat_base = resting and float(item.get("height_m", 0.0)) <= _FLAT_BASE_M
+                    tall = float(item.get("height_m", 0.0))
+                    narrow = min(float(item["length_m"]), float(item["width_m"]))
+                    if _robot_part(item):
+                        refusal = (
+                            f"pick_region {ref.get('id')} is a fixed part of the robot (robot_part), "
+                            "not an object; it is not picked up"
+                        )
+                    elif flat_base and len(resting) == 1:
+                        # A pad or mat carrying one item is not itself the thing to grasp:
+                        # the item resting on it is picked, as on_top 0 would.
+                        ref = {**ref, "on_top": 0}
+                        item = resting[0]
+                    elif flat_base:
+                        refusal = (
+                            f"pick_region {ref.get('id')} is a flat base carrying {len(resting)} "
+                            "items; name the one to pick with on_top (its index)"
+                        )
+                    elif narrow > _CONTAINER_WIDTH_M and tall > _CONTAINER_HEIGHT_M:
+                        # A basket or box: wider than the jaws open (about 89 mm) on every side.
+                        refusal = (
+                            f"pick_region {ref.get('id')} is {narrow * 1000:.0f} mm across at its "
+                            f"narrowest and {tall * 1000:.0f} mm tall, a container wider than the "
+                            "gripper opens; it is not picked up"
+                            + (
+                                f". To pick one of the {len(resting)} item(s) resting on it, add "
+                                "on_top (its index) to pick_region"
+                                if resting
+                                else ""
+                            )
+                        )
+                if refusal is not None:
                     return ToolResponse(
                         call_id=request.call_id,
                         tool_id=request.tool_id,
@@ -1383,20 +1414,7 @@ class PrimitiveTools:
                                 "primitive": request.tool_id,
                                 "arm": args.get("arm"),
                                 "outcome": "not_graspable",
-                                "note": (
-                                    f"pick_region {ref.get('id')} is a fixed part of the robot "
-                                    "(robot_part), not an object; it is not picked up"
-                                    if robot
-                                    else f"pick_region {ref.get('id')} is {narrow * 1000:.0f} mm across at its "
-                                    f"narrowest and {tall * 1000:.0f} mm tall, a container wider than the "
-                                    "gripper opens; it is not picked up"
-                                    + (
-                                        f". To pick one of the {resting} item(s) resting on it, add "
-                                        "on_top (its index) to pick_region"
-                                        if resting
-                                        else ""
-                                    )
-                                ),
+                                "note": refusal,
                                 "stages": [],
                                 "simulator_steps_executed": 0,
                                 "episode_steps_used": step,
