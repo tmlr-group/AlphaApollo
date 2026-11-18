@@ -872,6 +872,32 @@ def _invocation_metadata(
     }
 
 
+_MAX_JOIN_INPUTS_BYTES = 65536
+
+
+def _join_inputs_payload(named_inputs) -> str:
+    """Render named join outputs as JSON under a bounded size.
+
+    Parallel joins concatenate every producer's full final answer. Past the
+    bound, whole entries are dropped in deterministic name order and the
+    payload names what was omitted, so the model always sees valid JSON and
+    an honest account instead of an unbounded prompt.
+    """
+    entries = {name: value.final_text for name, value in (named_inputs or {}).items()}
+    names = sorted(entries)
+    while True:
+        omitted = sorted(set(entries) - set(names))
+        payload = json.dumps(
+            {name: entries[name] for name in names}
+            | ({"_omitted_producers": omitted} if omitted else {}),
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        if len(payload.encode()) <= _MAX_JOIN_INPUTS_BYTES or not names:
+            return payload
+        names = names[:-1]
+
+
 def _render_template(
     template: str,
     *,
@@ -885,11 +911,7 @@ def _render_template(
 ) -> str:
     previous = slot.history[-1].output if slot.history else None
     values = {
-        "inputs": json.dumps(
-            {name: value.final_text for name, value in (slot.named_inputs or {}).items()},
-            ensure_ascii=False,
-            sort_keys=True,
-        ),
+        "inputs": _join_inputs_payload(slot.named_inputs),
         "branch_index": str(slot.branch_index),
         "candidate": _candidate_text(slot, candidate_from),
         "feedback": _latest_feedback(slot),

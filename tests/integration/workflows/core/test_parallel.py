@@ -65,18 +65,20 @@ def rig(
     *,
     limit=3,
     role_limit=3,
+    role_pending=16,
     generation_limit=4,
     shared=False,
     observer=None,
     remote=False,
     result_reason="model_output",
+    result_success=None,
     workflow_mapping=None,
     cancel_error=None,
 ):
     control = RunControl()
     owner = ResourceOwner(
         {
-            "roles": ResourceLimits(role_limit, 16),
+            "roles": ResourceLimits(role_limit, role_pending),
             "generation": ResourceLimits(generation_limit, 32),
         }
     )
@@ -127,7 +129,11 @@ def rig(
 
         def step(self, response):
             return EnvironmentTransition(
-                response.content, 0, True, termination_reason=result_reason
+                response.content,
+                0,
+                True,
+                success=result_success,
+                termination_reason=result_reason,
             )
 
         def continuation_messages(self, response, transition):
@@ -429,6 +435,93 @@ def test_budget_exhaustion_is_not_a_successful_required_branch():
         with pytest.raises(RuntimeError, match="did not complete"):
             executor.run(WorkflowInput("i", "task"))
         assert not starts["synthesis"].is_set()
+
+
+def test_saturated_role_queue_waits_for_capacity_and_finishes_all_roots():
+    # One running permit and one pending slot against three ready roots: the
+    # third submission hits AdmissionQueueFull and must wait, not abort.
+    with rig(role_limit=1, role_pending=1) as (
+        executor,
+        starts,
+        _,
+        _,
+        requests,
+        _,
+        _,
+        control,
+    ):
+        result = executor.run(WorkflowInput("i", "task"))
+        assert result.status == "completed"
+        assert [step.step_id for step in result.steps] == list(NAMES)
+        assert len([name for name, _ in requests if name == "synthesis"]) == 1
+        assert not control.cancelled
+
+
+def test_domain_success_reaches_synthesis_without_native_reasons():
+    # Circle Packing terminates with its own reason and carries the verdict on
+    # the transition; the join must accept that completion evidence.
+    with rig(result_reason="success", result_success=True) as (
+        executor,
+        _,
+        _,
+        _,
+        requests,
+        _,
+        _,
+        _,
+    ):
+        result = executor.run(WorkflowInput("i", "task"))
+        assert result.status == "completed"
+        assert len([name for name, _ in requests if name == "synthesis"]) == 1
+
+
+def test_domain_failure_before_join_prevents_synthesis():
+    with rig(result_reason="invalid_packing", result_success=False) as (
+        executor,
+        starts,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+    ):
+        with pytest.raises(RuntimeError, match="did not complete"):
+            executor.run(WorkflowInput("i", "task"))
+        assert not starts["synthesis"].is_set()
+
+
+def test_ordered_workflow_rejects_the_inputs_placeholder():
+    raw = mapping()
+    del raw["parallel"]
+    raw["entry_step"] = "research"
+    raw["transitions"] = [
+        {"source": "research", "target": "code"},
+        {"source": "code", "target": "analysis"},
+        {"source": "analysis", "target": "synthesis"},
+    ]
+    raw["roles"][0]["input_template"] = "{problem} {inputs}"
+    with pytest.raises(ConfigError, match=r"\{inputs\}"):
+        parse_workflow_config(raw)
+
+
+def test_join_inputs_payload_drops_whole_entries_past_the_bound():
+    from types import SimpleNamespace
+
+    from alphaapollo.workflows.executor import _MAX_JOIN_INPUTS_BYTES, _join_inputs_payload
+
+    small = {name: SimpleNamespace(final_text="x" * 32) for name in NAMES[:-1]}
+    assert set(json.loads(_join_inputs_payload(small))) == set(NAMES[:-1])
+    big = {
+        name: SimpleNamespace(final_text="y" * (_MAX_JOIN_INPUTS_BYTES // 3)) for name in NAMES[:-1]
+    }
+    payload = json.loads(_join_inputs_payload(big))
+    kept = sorted(name for name in payload if name != "_omitted_producers")
+    assert len(kept) == 2 and kept == sorted(set(NAMES[:-1]) - set(payload["_omitted_producers"]))
+    assert len(_join_inputs_payload(big).encode()) <= _MAX_JOIN_INPUTS_BYTES
+    oversized = {name: SimpleNamespace(final_text="z" * _MAX_JOIN_INPUTS_BYTES) for name in NAMES}
+    empty = json.loads(_join_inputs_payload(oversized))
+    assert empty == {"_omitted_producers": sorted(NAMES)}
 
 
 def test_role_admission_cannot_hold_the_generation_resource_it_will_wait_for():

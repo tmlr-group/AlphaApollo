@@ -14,7 +14,12 @@ import uuid
 import weakref
 
 from alphacore.execution.cancellation import OperationControl
-from alphacore.execution.concurrency import CleanupFailure, CloseReport, ConflictClaim
+from alphacore.execution.concurrency import (
+    AdmissionQueueFull,
+    CleanupFailure,
+    CloseReport,
+    ConflictClaim,
+)
 from alphacore.execution.thread_work import ThreadWork
 
 from alphaapollo.reasoning.agents.alphaapollo_agent_runtime import AlphaApolloAgentRuntime
@@ -112,6 +117,26 @@ class _RoleWork:
             await asyncio.sleep(0.01)
 
 
+def _role_reached_completion(output):
+    """Accept a terminal role result the Environment itself marked successful.
+
+    Native roles end with ``final``/``completed``/``model_output`` reasons, while
+    domain Environments (Circle Packing) terminate with their own reason strings
+    and carry the verdict on the last transition: ``done`` with ``success``. A
+    truncated reply or an empty final answer still fails the join in both cases.
+    """
+    accepted = not output.output_truncated and bool(output.final_text.strip())
+    if output.termination_reason in {"final", "completed", "model_output"}:
+        return accepted
+    turns = output.turns
+    transition = turns[-1].environment_transition if turns else None
+    return (
+        accepted
+        and getattr(transition, "done", False) is True
+        and getattr(transition, "success", None) is True
+    )
+
+
 class _ParallelSession:
     def __init__(self, executor, inputs):
         self.executor, self.plan, self.inputs = executor, executor.workflow, inputs
@@ -205,6 +230,7 @@ class _ParallelSession:
             while remaining or active:
                 self.parent.check()
                 self.scope.check()
+                admission_blocked = False
                 for key in tuple(remaining):
                     if len(active) >= self.options.max_parallel_roles:
                         break
@@ -230,17 +256,25 @@ class _ParallelSession:
                     def start(child, slot=slot, runtime=runtime, operation_id=operation_id):
                         return _RoleWork(self, slot, runtime, operation_id, child)
 
-                    handle = self.binding.owner.submit(
-                        operation_id=operation_id,
-                        resource=self.binding.role_resource,
-                        control=self.scope,
-                        conflicts=(ConflictClaim(f"apollo-runtime:{id(runtime)}"),),
-                        factory=start,
-                    )
+                    try:
+                        handle = self.binding.owner.submit(
+                            operation_id=operation_id,
+                            resource=self.binding.role_resource,
+                            control=self.scope,
+                            conflicts=(ConflictClaim(f"apollo-runtime:{id(runtime)}"),),
+                            factory=start,
+                        )
+                    except AdmissionQueueFull:
+                        # The shared role queue is temporarily saturated. Leave
+                        # the node ready and retry as settlements release
+                        # capacity; loop-top checks still enforce stop and
+                        # deadline instead of aborting healthy work.
+                        admission_blocked = True
+                        break
                     self.handles.append(handle)
                     active[key] = asyncio.create_task(observe(key, handle))
                     remaining.remove(key)
-                if not active:
+                if not active and not admission_blocked:
                     raise WorkflowExecutionError("parallel DAG has no runnable node")
                 try:
                     key, record, error = await asyncio.wait_for(completed.get(), 0.05)
@@ -252,12 +286,7 @@ class _ParallelSession:
                     raise error
                 self.parent.check()
                 self.scope.check()
-                output = record.output
-                if (
-                    output.termination_reason not in {"final", "completed", "model_output"}
-                    or output.output_truncated
-                    or not output.final_text.strip()
-                ):
+                if not _role_reached_completion(record.output):
                     raise WorkflowExecutionError(f"required role {key[1]!r} did not complete")
                 committed[key] = record
             self.parent.check()

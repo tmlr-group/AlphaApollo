@@ -369,6 +369,14 @@ class WorkflowConfig:
             _require_identifier(self.entry_step, "workflow.entry_step")
             if self.entry_step not in steps:
                 raise ConfigError(f"entry_step references unknown step {self.entry_step!r}")
+            for owner in (*self.roles, *self.steps):
+                template = owner.input_template
+                if template is not None and _template_uses_inputs(template):
+                    raise ConfigError(
+                        f"{type(owner).__name__.removesuffix('Config').lower()} {owner.id!r}"
+                        ".input_template uses {inputs}, which only parallel workflows"
+                        " render; add workflow.parallel or remove the placeholder"
+                    )
         elif not isinstance(self.parallel, ParallelWorkflowConfig):
             raise ConfigError("parallel must be ParallelWorkflowConfig")
 
@@ -1250,6 +1258,10 @@ def _reject_in_loop_grading(environment: Any) -> None:
             "loop from the private projection, so remove the option -- Workflow configs "
             "do not compose in-loop grading at all"
         )
+
+
+def _template_uses_inputs(template: str) -> bool:
+    return any(field_name == "inputs" for _, field_name, _, _ in Formatter().parse(template))
 
 
 def _validate_template(template: str, *, where: str) -> None:
