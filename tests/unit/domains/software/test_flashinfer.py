@@ -129,7 +129,7 @@ def test_prepare_public_only_and_refuses_overwrite(prepared):
     raw, path = prepared
     text = Path(raw["dataset"]["path"]).read_text()
     assert "private-" not in text and "dataset_root" not in text and "workloads.json" not in text
-    assert raw["execution"]["concurrency"] == 10
+    assert raw["execution"]["concurrency"] == 5
     assert raw["runtimes"]["solver"]["options"]["session"]["timeout_s"] is None
     with pytest.raises(FileExistsError):
         prepare(path.parent.parent / "config.yaml", path.parent)
@@ -168,10 +168,10 @@ def test_budget_digest_and_task_binding(prepared, runtime):
         verifier.verify(replace(bad, candidate=SOURCE + "# changed"))
     with pytest.raises(ValueError, match="prepared FlashInfer"):
         verifier.verify(replace(bad, problem="other problem"))
-    for i in range(4):
+    for i in range(10):
         verifier.verify(request(verifier, index=i))
     with pytest.raises(ValueError, match="budget exhausted"):
-        verifier.verify(request(verifier, index=4))
+        verifier.verify(request(verifier, index=10))
     raw, _ = prepared
     Path(raw["dataset"]["path"]).write_text("modified")
     with pytest.raises(ValueError, match="digest changed"):
@@ -227,30 +227,37 @@ def test_native_workflow_freezes_files_and_finishes_with_best(prepared, runtime,
     from alphaapollo.workflows.main import main
 
     raw, path = prepared
-    raw["runtimes"]["solver"]["options"].update(agent="fake", reuse_session=False, session={})
+    assert raw["runtimes"]["solver"]["options"]["reuse_session"] is False
+    raw["runtimes"]["solver"]["options"].update(agent="fake", session={})
     path.write_text(yaml.safe_dump(raw))
     original = FakeExternalSession.run
     seen = {}
+    sessions = []
 
     def run(self, task, *, workspace):
+        sessions.append(self)
         iteration = seen.get(str(workspace), 0)
         seen[str(workspace)] = iteration + 1
-        (workspace / "main.py").write_text(SOURCE + f"# round {iteration}\n")
         if iteration:
+            previous = SOURCE + f"# round {iteration - 1}\n"
+            assert (workspace / "main.py").read_text() == previous
+            assert previous in task.prompt
             assert "Official feedback:" in task.prompt
+        (workspace / "main.py").write_text(SOURCE + f"# round {iteration}\n")
         return original(self, task, workspace=workspace)
 
     monkeypatch.setattr(FakeExternalSession, "run", run)
     assert main(["--config", str(path), "--quiet"]) == 0
-    assert len(runtime.calls) == 40
-    assert len(seen) == 10 and set(seen.values()) == {4}
+    assert len(runtime.calls) == 100
+    assert len(sessions) == len({id(session) for session in sessions}) == 100
+    assert len(seen) == 10 and set(seen.values()) == {10}
     rows = []
     for output in (path.parent / "runs").rglob("workflow_results.jsonl"):
         rows.extend(json.loads(line) for line in output.read_text().splitlines())
     assert len(rows) == 10
     for row in rows:
         assert row["output"]["details"]["final_selection"]
-        assert row["output"]["details"]["evaluation_rounds"] == 4
+        assert row["output"]["details"]["evaluation_rounds"] == 10
         evidence = Path(row["output"]["details"]["evidence_directory"])
         assert row["output"]["candidate"] == (evidence / "candidate.py").read_text()
 
