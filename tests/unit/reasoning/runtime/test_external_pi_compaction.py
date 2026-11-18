@@ -269,12 +269,18 @@ export default function(pi) {
         assert len(tokenize_requests) == len(requests) + (
             2 if summary_error == "tokenize-transient" else 0
         )
-        for body in requests:
-            assert (
-                body["max_tokens"] == 262044 if body.get("tools") else body["max_tokens"] <= 26214
-            )
         budgets = outcome.provider_metadata["context_budgets"]
         assert len(budgets) == len(requests)
+        # Pi 1.5 sizes summaries from the model output limit fitted to its own
+        # estimate; the extension still caps them to the counted remaining space.
+        for body, budget in zip(requests, budgets, strict=True):
+            remaining = budget["context_limit"] - budget["prompt_tokens"]
+            assert body["max_tokens"] == budget["max_tokens"]
+            assert (
+                body["max_tokens"] == 262044
+                if body.get("tools")
+                else 0 < body["max_tokens"] <= remaining
+            )
         assert {b["kind"] for b in budgets} == {"generation", "compaction"}
         if summary_error == "tokenize-transient":
             assert budgets[0]["tokenize_attempts"] == 3

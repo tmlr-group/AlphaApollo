@@ -31,7 +31,7 @@ experiment with different tools and assumptions.
 
 First provision the separate RoboDojo simulator/policy environments and frozen
 group-0 dataset using [ROBODOJO.md](ROBODOJO.md). Reuse an existing verified
-Pi **0.85.1** installation. Set the same dataset, checkpoint, GPU allocation and
+Pi **1.5.0** installation. Set the same dataset, checkpoint, GPU allocation and
 output/artifact locations for matched conditions, with fresh output directories.
 
 Create an isolated `PI_CODING_AGENT_DIR` **outside the agent workspace**. Copy
