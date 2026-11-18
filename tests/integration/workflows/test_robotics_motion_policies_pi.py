@@ -37,7 +37,7 @@ def test_standard_dojo_cli_pi_consumes_explicit_motion_policy_mode(
 ):
     cli = os.environ.get("ALPHAAPOLLO_TEST_PI_CLI")
     if not cli:
-        pytest.skip("exact Pi0851 supplied by allocated CPU runner")
+        pytest.skip("exact Pi 1.5.0 supplied by allocated CPU runner")
     requests, factories, environments, interactions, bound = [], [], [], [], {}
     tool_args = {
         "arm": "left",
