@@ -7,13 +7,12 @@ RoboDojo is the main benchmark for daily iteration.
 | Setting | All datasets |
 |---|---|
 | Agent | **Pi Coding Agent 0.85.1** |
-| LLM | **Qwen3.8 27B FP8**; `xhigh`; temperature **0**; top_p **1**; generation seed **7** |
-| Context | **262,144 tokens**; output budget comes from the remaining context |
-| Compaction | Enabled; `reserveTokens=32144`, `keepRecentTokens=20000`; nominal trigger **230,000 tokens** |
-| Images | Keep all images in the latest **4 image-bearing messages**, including every camera view in each message |
-| Memory | Fresh conversation/workspace per episode. Use persistent memory only when it is part of the method being tested |
-| Retries | Up to **3** retries for transient model/API errors, within the episode deadline; SDK retries **0**. No automatic episode reruns |
-| Execution | Maximize parallelism; one attempt per selected scene |
+| LLM | **Qwen3.8 27B FP8**; `medium`; temperature **1**; top_p **0.95**; generation seed **0** |
+| Context | **131,072 tokens**; output budget comes from the remaining context |
+| Compaction | Enabled; default: `reserveTokens=16384`, `keepRecentTokens=20000` |
+| Images | **TBD**~~Keep all images in the latest **4 image-bearing messages**, including every camera view in each message~~ |
+| Memory | Fresh conversation/workspace per episode.|
+| Turn | Depends |
 
 Episode time starts before per-episode environment initialization/reset and includes model queueing, compaction, tools and retries. Shared startup and finalization are separate. Stop on native termination or budget exhaustion. Budget exhaustion is a failure; record infrastructure errors separately.
 
