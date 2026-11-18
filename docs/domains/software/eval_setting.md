@@ -1,3 +1,10 @@
+> Execution update (2026-11-18): the active launcher is the
+> [Diana Pi pipeline](../../../examples/software/flashinfer_bench/diana_pipeline/README.md),
+> following ALE's experiment-runner pattern. Diana owns the native turn cap and
+> context policy; the qpool worker retains official scoring. No Apollo PiSession
+> budget extension is required. This is a new protocol, separate from earlier runs.
+> Compaction/retries are reported separately from native assistant turns.
+
 # Software Evaluation Settings
 
 FlashInfer-Bench tests GPU kernel generation and feedback-based optimization.
@@ -20,7 +27,7 @@ this does not change other domains or relabel older experiment artifacts.
 | Context | **131,072 tokens**; ordinary generation receives the remaining context budget |
 | Compaction | Enabled; `reserveTokens=16384`, `keepRecentTokens=20000` |
 | Memory | Fresh Pi conversation each round; inherit workspace, previous candidate code and latest scoring feedback |
-| Inner budget | At most **51 native generation calls per round**, stopping earlier on native completion |
+| Inner budget | At most **128 native assistant turns per round**, stopping earlier on native completion |
 | Outer budget | **10 rounds per definition**: one initial candidate and nine revisions |
 | Samples | **1 trajectory per definition**; no best-of-seed resampling |
 | Generation concurrency | **5 independent definitions**, with no barrier between rounds of different definitions |
@@ -30,7 +37,7 @@ this does not change other domains or relabel older experiment artifacts.
 | Evaluation timeout | **60 seconds per candidate workload**, including candidate startup/compile/correctness/timing; reference preparation is outside this cap |
 | Agent wall-clock limit | No additional workflow deadline; native tokenizer and evaluator limits remain explicit |
 
-Ten rounds permit at most **510 generation calls per definition**, **2,550**
+Ten rounds permit at most **1,280 assistant turns per definition**, **6,400**
 across five definitions. Compaction requests and usage are reported separately.
 The client seed is distinct from the server startup seed. Record model revision,
 serving version, package lock, provider profile and actual request payloads.
@@ -47,7 +54,7 @@ Use its [model profile](../../../examples/software/flashinfer_bench/pi-runtime/m
 and [settings](../../../examples/software/flashinfer_bench/pi-runtime/settings.json).
 Set the model profile's native `samplingParams` to `{top_k: 20, reasoning_effort: medium}`.
 These fields do not need an Apollo sampling override. Set `session.context_limit: 131072`, remove `sampling.max_tokens`, and use the
-matching model's `/tokenize` endpoint. Keep `max_turns: 51`, `reuse_session: false`,
+matching model's `/tokenize` endpoint. Keep `pi.max_turns: 128`, fresh conversations,
 `reuse_workspace: true`, and `revision_budget: 9` in the
 [recipe](../../../examples/software/flashinfer_bench/config_iterative.yaml).
 The [context contract](../../guides/reasoning/external-agent-tool-bridge.md#pi-context-compaction-and-accounting)
@@ -96,7 +103,7 @@ and A100 results are not B200 leaderboard numbers.
 1. Start a fresh CPU-only Pi conversation. Round1 receives the public definition
    and its public reference; no optimized candidate is seeded into `main.py`.
 2. Native read/write/edit/bash tools inspect and modify the task workspace.
-   Freeze `main.py` and its SHA256 at completion or the attested51-call limit.
+   Freeze `main.py` and its SHA256 at completion or the Diana-attested128-turn limit.
    The final chat reply is not the kernel submission.
 3. Queue the candidate immediately. Other definitions keep generating or
    advancing their own rounds; GPU scoring is globally serial.

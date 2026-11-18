@@ -102,9 +102,6 @@ INITIAL_CONTENT_ENV = "ALPHAAPOLLO_INITIAL_CONTENT_PATH"
 #: Model-request image window enforced by the bundled extension.
 IMAGE_HISTORY_ENV = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES"
 
-#: Opt-in limit for the native Pi model/tool loop.
-MAX_TURNS_ENV = "ALPHAAPOLLO_PI_MAX_TURNS"
-_TURN_BUDGET_PREFIX = "ALPHAAPOLLO_PI_TURN_BUDGET:"
 #: Explicit OpenAI Chat Completions overrides, applied by the bundled extension.
 SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
 CONTEXT_ENV = "ALPHAAPOLLO_PI_CONTEXT_LIMIT"
@@ -134,7 +131,6 @@ _SESSION_ENV_KEYS = (
     INITIAL_CONTENT_ENV,
     IMAGE_HISTORY_ENV,
     SAMPLING_ENV,
-    MAX_TURNS_ENV,
     CONTEXT_ENV,
     TOKENIZE_TIMEOUT_ENV,
     AUDIT_ENV,
@@ -319,7 +315,6 @@ class PiSession:
         configured_default: bool = False,
         image_history_messages: int | None = None,
         sampling: Mapping[str, Any] | None = None,
-        max_turns: int | None = None,
         context_limit: int | None = None,
         tokenize_timeout_s: float | None = None,
         audit_directory: str | Path | None = None,
@@ -342,11 +337,6 @@ class PiSession:
             raise ValueError(
                 "configured_default cannot be combined with explicit model or request options"
             )
-        if max_turns is not None and (
-            type(max_turns) is not int or not 1 <= max_turns <= 2**53 - 1
-        ):
-            raise ValueError("max_turns must be a positive JavaScript-safe integer")
-        self._max_turns = max_turns
         self._sampling = _normalize_sampling(sampling)
         if context_limit is not None:
             if type(context_limit) is not int or not 1 <= context_limit <= 2**53 - 1:
@@ -419,10 +409,6 @@ class PiSession:
             if scoped_env is None:
                 scoped_env = _clean_session_environment(os.environ)
             scoped_env[IMAGE_HISTORY_ENV] = str(image_history_messages)
-        if max_turns is not None:
-            if scoped_env is None:
-                scoped_env = _clean_session_environment(os.environ)
-            scoped_env[MAX_TURNS_ENV] = str(max_turns)
         if self._sampling:
             if scoped_env is None:
                 scoped_env = _clean_session_environment(os.environ)
@@ -478,7 +464,6 @@ class PiSession:
             or self._initial_content_path is not None
             or self._image_history_messages is not None
             or self._sampling
-            or self._max_turns is not None
             or self._context_limit is not None
             or self._audit_directory is not None
             or self._exact_system_prompt(task)
@@ -753,46 +738,6 @@ class PiSession:
                     "sampling": dict(self._sampling),
                     "sampling_applied_requests": applied,
                 },
-            )
-        if self._max_turns is not None and not (run.timed_out or run.cancelled):
-            acknowledgements = [
-                json.loads(line.removeprefix(_TURN_BUDGET_PREFIX))
-                for line in run.stderr.splitlines()
-                if line.startswith(_TURN_BUDGET_PREFIX)
-            ]
-            if len(acknowledgements) != 1:
-                raise RuntimeError("pi extension did not acknowledge max_turns exactly once")
-            budget = acknowledgements[0]
-            if (
-                not isinstance(budget, dict)
-                or budget.get("max_turns") != self._max_turns
-                or type(budget.get("completed_turns")) is not int
-                or not 0 <= budget["completed_turns"] <= self._max_turns
-                or type(budget.get("exhausted")) is not bool
-                or budget["exhausted"]
-                and budget["completed_turns"] != self._max_turns
-            ):
-                raise RuntimeError("pi turn budget acknowledgement does not match configuration")
-            metadata = outcome.provider_metadata
-            # Native Pi emits a synthetic zero-token error after ctx.abort().
-            # Accept only that exact, budget-attested stop, never a provider failure.
-            native_budget_abort = (
-                metadata.get("provider_error") == "This operation was aborted"
-                and metadata.get("assistant_message_end_count") == self._max_turns + 1
-                and metadata.get("usage_by_message", [{}])[-1].get("totalTokens") == 0
-                and not metadata.get("missing_agent_settled")
-                and not metadata.get("extension_errors")
-                and not metadata.get("identity_error")
-                and not metadata.get("image_isolation_errors")
-            )
-            outcome = replace(
-                outcome,
-                termination_reason="truncated"
-                if budget["exhausted"]
-                and run.returncode == 0
-                and (outcome.termination_reason == "final" or native_budget_abort)
-                else outcome.termination_reason,
-                provider_metadata={**metadata, "turn_budget": budget},
             )
         if self._configured_default:
             outcome = _verify_configured_default_identity(outcome)

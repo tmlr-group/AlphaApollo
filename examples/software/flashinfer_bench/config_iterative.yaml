@@ -28,7 +28,6 @@ runtimes:
         provider: ${oc.env:FLASHINFER_PI_PROVIDER}
         thinking: medium
         timeout_s: null
-        max_turns: 51
         isolate_discovery: true
         context_limit: 131072
         sampling:

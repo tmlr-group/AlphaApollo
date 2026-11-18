@@ -1,3 +1,7 @@
+> Current bounded KDA experiments use [the Diana pipeline](diana_pipeline/README.md).
+> The Workflow example below is retained for framework integration checks; it does
+> not impose a native Pi turn cap. Do not use it as the bounded experiment launcher.
+
 # FlashInfer-Bench with Pi feedback revisions
 
 This native Apollo Workflow follows the ALE example: propose a file, evaluate,
@@ -113,7 +117,7 @@ results at their recorded budgets.
 
 ### Pi generation budget
 
-The iterative recipe sets `session.max_turns: 51` for each fresh Pi invocation.
+The Diana pipeline sets `pi.max_turns: 128` for each fresh Pi invocation.
 This bounds the native model/tool loop separately from the ten outer evaluation
 rounds and the per-response token limit. On exhaustion, the adapter records
 `truncated` with an attested turn-budget receipt and snapshots `main.py` for
