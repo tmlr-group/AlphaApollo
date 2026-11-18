@@ -641,6 +641,37 @@ def test_a_centimetre_stall_tries_the_next_wrist_yaw_before_closing(robot):
     assert result["outcome"] == "holding"
 
 
+def test_the_other_arm_takes_a_pick_the_requested_arm_reaches_only_off_axis(robot, monkeypatch):
+    rpc, _, tools = robot
+    rpc.objects.append([0.0, -0.15, 0.775])
+    plan = rpc.request
+    first_wrist = []
+
+    def left_reaches_only_unturned(op, **kwargs):
+        # The left arm reaches the pick only with the wrist unturned (yaw 0), 45 deg off
+        # the across-width grasp tried first (v30a T5 l0: the car pinched off-axis dropped).
+        reply = plan(op, **kwargs)
+        if op == "ik_plan" and kwargs["arm"] == "left":
+            for leg, waypoint in enumerate(kwargs["waypoints"][:2]):
+                w, x, y, z = waypoint["quaternion_wxyz"]
+                if not first_wrist:
+                    first_wrist.append([x, y, z, w])  # the across-width yaw, -45 deg
+                unturned = rotate_quaternion(first_wrist[0], [0.0, 0.0, np.radians(45)])
+                if abs(float(np.dot([x, y, z, w], unturned))) < 0.999:
+                    reply["waypoints"][leg].update(reached=False, position_error_m=0.05)
+        return reply
+
+    monkeypatch.setattr(rpc, "request", left_reaches_only_unturned)
+
+    _, result = invoke(
+        tools, arm="left", pick=point(0.0, -0.15, 0.785), long_axis_yaw_deg=45, object_length_m=0.07,
+        place=point(0.0, -0.05, 0.77),
+    )
+
+    assert result["outcome"] == "placed" and result["arm"] == "right"
+    assert result["arm_switch"]["reason"] == "aligned_grasp" and result["arm_switch"]["requested_arm"] == "left"
+
+
 def test_park_returns_the_arm_to_its_reset_pose(robot):
     rpc, _, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])
@@ -1250,6 +1281,39 @@ def test_a_retry_does_not_take_a_finger_for_the_missed_object(robot, monkeypatch
 
     assert result["outcome"] == "empty_grasp"
     assert result["retry"]["attempted"] is False
+
+
+def _car_then_tipped(step):
+    # A toy car (70 x 39 x 46 mm); after a slip it lies on its nose, now 70 mm tall (v30c T1 l1).
+    tall = 0.046 if step == 0 else 0.07
+    return {
+        "episode_steps_used": step,
+        "support_plane_z_m": 0.765,
+        "image_size": [640, 480],
+        "regions": [
+            {"id": 3, "centre_xyz": [-0.20, -0.15, 0.765 + tall], "height_m": tall, "length_m": 0.07,
+             "width_m": 0.039, "long_axis_yaw_rad": 0.0, "pixel": [320, 240], "bbox": [300, 220, 340, 260]},
+        ],
+    }
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_slipped_object_that_tipped_over_is_still_retried(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    rpc.slip_after_close = True
+    monkeypatch.setattr(
+        type(episode), "surface_objects",
+        lambda self, camera: _car_then_tipped(self.status().episode_steps_used),
+    )
+    locate(tools)
+
+    _, result = invoke(
+        tools, arm="left", pick_region={"id": 3, "episode_steps_used": 0}, place=point(-0.10, -0.10, 0.77)
+    )
+
+    assert result["retry"]["attempted"] is True and result["retry"]["first_outcome"] == "grasp_slipped"
+    assert episode.status().episode_steps_used == result["simulator_steps_executed"]
 
 
 def _offset_with_pad(step):

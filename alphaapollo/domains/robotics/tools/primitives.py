@@ -364,6 +364,11 @@ _RELAY_ASIDE_M = 0.12
 # A later move of a sequence whose pick point no longer has a measured top within the
 # snap radius is skipped (0 steps) unless a hand is this close and may hide it.
 _HAND_SHADOW_M = 0.15
+# When the requested arm reaches a pick only with its wrist this far off every aligned
+# grasp, the other arm takes the move if it reaches it within _ALIGNED_OK_DEG (v30a and
+# f909m T5 l0: a car pinched 20-40 deg off its axis was dropped or slipped).
+_ALIGNED_SWITCH_DEG = 25
+_ALIGNED_OK_DEG = 10
 # A predicted leg that ends farther than this from its pose counts as blocked; the
 # servo itself declares a pick unreachable at 3 cm and a carry at 4 cm.
 _REACH_TOLERANCE_M = 0.02
@@ -1589,6 +1594,29 @@ class PrimitiveTools:
             )
 
         first = attempt(args)
+        if first.get("outcome") == "off_axis_grasp":
+            # The requested arm reaches the pick only with its wrist well off every aligned
+            # grasp; such pinches slip or drop more often. The other arm takes the move if it
+            # reaches it aligned (a zero-step probe), otherwise the requested arm goes ahead.
+            requested, first_offset = first["arm"], first.get("grasp_offset_deg")
+            other = "right" if requested == "left" else "left"
+            alternative = attempt({**args, "arm": other, "_route_only": True})
+            if (
+                alternative.get("outcome") == "route_clear"
+                and int(alternative.get("grasp_offset_deg", 0)) <= _ALIGNED_OK_DEG
+            ):
+                first = attempt({**args, "arm": other, "_accept_off_axis": True})
+                first.setdefault(
+                    "arm_switch",
+                    {
+                        "requested_arm": requested,
+                        "reason": "aligned_grasp",
+                        "requested_offset_deg": first_offset,
+                        "offset_deg": int(alternative.get("grasp_offset_deg", 0)),
+                    },
+                )
+            else:
+                first = attempt({**args, "_accept_off_axis": True})
         if not refused(first) or args.get("pick") is None or args.get("place") is None:
             return reply(first)
         arm = first["arm"]
@@ -1626,10 +1654,12 @@ class PrimitiveTools:
                 "arm": picker,
                 "place": handover,
                 "_retreat_aside": True,
+                "_accept_off_axis": True,
             }
             second_leg = {key: value for key, value in args.items() if key not in pick_keys} | {
                 "arm": placer,
                 "pick": {**handover, "z": table_z + height},
+                "_accept_off_axis": True,
             }
             # Both legs' routes are checked before either moves: an object left at the
             # handover point by a relay that cannot finish would be worse than a refusal.
@@ -1747,10 +1777,12 @@ class PrimitiveTools:
                     distance = math.hypot(
                         item["centre_xyz"][0] - failed[0], item["centre_xyz"][1] - failed[1]
                     )
+                    # A slipped object may have tipped onto an end: up to its length tall.
+                    tallest = max(size[0], size[2]) if size is not None and first["outcome"] == "grasp_slipped" else None
                     similar = size is None or (
                         float(item["length_m"]) <= 2.0 * max(size[0], 0.01)
                         and float(item.get("height_above_support_m", item.get("height_m", 0.0)))
-                        <= size[2] + 0.02
+                        <= (size[2] if tallest is None else tallest) + 0.02
                     )
                     # An empty grasp at a point measured again in the same place would fail again.
                     moved = first["outcome"] != "empty_grasp" or distance > 0.01
@@ -1772,6 +1804,7 @@ class PrimitiveTools:
             if key not in {"pick_region", "pick", "object_height_m", "object_length_m", "long_axis_yaw_deg", "then"}
         }
         arguments.update(
+            _accept_off_axis=True,
             pick={"x": x, "y": y, "z": z},
             object_height_m=float(item.get("height_above_support_m", item.get("height_m", 0.02))),
             object_length_m=float(item["length_m"]),
@@ -2234,6 +2267,15 @@ class PrimitiveTools:
         if verdict == "place":
             place = centre
             return finish("place_unreachable")
+        if pick is not None and "long_axis_yaw_deg" in args and wrist_yaws:
+            offset = min(abs((wrist_yaws[0] - yaw + math.pi / 2) % math.pi - math.pi / 2) for yaw in grasps)
+            notes["grasp_offset_deg"] = round(math.degrees(offset))
+            if (
+                not args.get("_route_only")
+                and not args.get("_accept_off_axis")
+                and math.degrees(offset) > _ALIGNED_SWITCH_DEG
+            ):
+                return finish("off_axis_grasp")
         if args.get("_route_only"):
             return finish("route_clear")
         if place is not centre and place is not None:
