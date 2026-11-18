@@ -109,6 +109,7 @@ def tabletop_objects(
     mask = valid & (above > min_height_m) & (above < max_height_m)
     mask = ndimage.binary_opening(mask, structure=np.ones((3, 3), dtype=bool))
     labels, count = ndimage.label(mask, structure=np.ones((3, 3), dtype=bool))
+    _join_across_thin_occluders(labels, valid & (above >= max_height_m), world, width)
     regions = []
     for index, box in enumerate(ndimage.find_objects(labels), start=1):
         if box is None:
@@ -172,6 +173,35 @@ def tabletop_objects(
         regions=regions,
         regions_found=count,
     )
+
+
+# Parts of one object seen on both sides of a thin occluder in front of it (a gripper
+# finger at its reset pose cut a T1 pepper in two) are joined when together they stay
+# this short; two whole objects side by side are longer.
+_JOINED_MAX_LENGTH_M = 0.08
+
+
+def _join_across_thin_occluders(labels, occluder, world, width):
+    """Relabel regions connected only through a thin strip of too-tall pixels as one."""
+
+    from scipy import ndimage
+
+    # Thin: removed by an opening about 1/32 of the image wide (a 15 px finger at
+    # 640 px stays thin, a raised arm or a tall stack does not).
+    side = max(3, width // 32)
+    thin = occluder & ~ndimage.binary_opening(occluder, structure=np.ones((side, side), dtype=bool))
+    bridged, count = ndimage.label((labels > 0) | thin, structure=np.ones((3, 3), dtype=bool))
+    for component in range(1, count + 1):
+        inside = bridged == component
+        parts = np.unique(labels[inside & (labels > 0)])
+        if len(parts) < 2:
+            continue
+        points = world[np.isin(labels, parts)][:, :2]
+        offsets = points - points.mean(axis=0)
+        major = np.linalg.eigh(offsets.T @ offsets)[1][:, 1]
+        along = offsets @ major
+        if np.percentile(along, 98) - np.percentile(along, 2) <= _JOINED_MAX_LENGTH_M:
+            labels[np.isin(labels, parts[1:])] = parts[0]
 
 
 def _resting_on_top(member, rows, cols, points, heights, centre, plane_z, *, min_pixels):

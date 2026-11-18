@@ -8,8 +8,9 @@ WIDTH, HEIGHT, FOCAL = 160, 120, 150.0
 CAMERA_Z, TABLE_Z = 1.5, 0.75
 
 
-def _view(boxes):
+def _view(boxes, *, size=(WIDTH, HEIGHT, FOCAL)):
     """A camera looking straight down; boxes are (x0, y0, x1, y1, height) on the table."""
+    WIDTH, HEIGHT, FOCAL = size
     intrinsics = [[FOCAL, 0, (WIDTH - 1) / 2], [0, FOCAL, (HEIGHT - 1) / 2], [0, 0, 1]]
     # Optical +Z points down the world -Z axis; optical +X is world +X.
     extrinsics = np.eye(4)
@@ -84,3 +85,44 @@ def test_centre_comes_from_the_crown_not_a_low_side_face():
 
     assert np.allclose(region["centre_xyz"][:2], [0.14, 0.07], atol=0.006)
     assert abs(region["centre_xyz"][2] - (TABLE_Z + 0.05)) < 0.005
+
+
+# The fixed camera's resolution: a finger in front of a pepper is about 15 px wide.
+CAMERA = (640, 480, 600.0)
+
+
+def test_an_object_split_by_a_thin_occluder_in_front_is_one_region():
+    # T1 l0: a gripper finger at its reset pose hangs in front of a pepper; its depth
+    # is too high above the table to be a surface, so it cut the pepper in two.
+    pepper = (0.0, -0.02, 0.06, 0.02, 0.04)
+    finger = (0.02, -0.06, 0.035, 0.06, 0.15)
+
+    basket = (-0.30, -0.20, -0.15, -0.05, 0.05)  # the plane fit needs more than a pepper
+
+    regions = tabletop_objects(*_view([pepper, finger, basket], size=CAMERA))["regions"]
+
+    (region,) = [region for region in regions if region["centre_xyz"][0] > -0.1]
+    assert np.allclose(region["centre_xyz"][:2], [0.03, 0.0], atol=0.008)
+    assert abs(region["length_m"] - 0.06) < 0.015
+
+
+def test_two_objects_on_either_side_of_a_thin_occluder_stay_apart():
+    left, right = (-0.05, -0.02, -0.01, 0.02, 0.04), (0.01, -0.02, 0.05, 0.02, 0.04)
+    finger = (-0.0075, -0.06, 0.0075, 0.06, 0.15)
+
+    basket = (-0.30, -0.20, -0.15, -0.05, 0.05)
+
+    regions = tabletop_objects(*_view([left, right, finger, basket], size=CAMERA))["regions"]
+
+    assert len([region for region in regions if region["centre_xyz"][0] > -0.1]) == 2
+
+
+def test_a_wide_occluder_does_not_join_the_parts_it_hides():
+    pepper = (0.0, -0.02, 0.07, 0.02, 0.04)
+    arm = (0.02, -0.06, 0.05, 0.06, 0.15)
+
+    basket = (-0.30, -0.20, -0.15, -0.05, 0.05)
+
+    regions = tabletop_objects(*_view([pepper, arm, basket], size=CAMERA))["regions"]
+
+    assert len([region for region in regions if region["centre_xyz"][0] > -0.1]) == 2
