@@ -346,8 +346,6 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         self._emit(EnvironmentEventKind.TERMINATED, {"reason": reason})
 
     def close(self) -> None:
-        if getattr(self._tool_bridge, "parallel_tool_turns", False):
-            self._tool_bridge.close()
         if self._session is None:
             close = getattr(self._tool_bridge, "close", None)
             if callable(close):

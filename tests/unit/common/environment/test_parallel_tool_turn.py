@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 
 import pytest
-from alphacore.execution.cancellation import OperationControl
+from alphacore.execution.cancellation import OperationCancelled, OperationControl
 from alphacore.execution.concurrency import ConflictClaim, ResourceLimits, ResourceOwner
 from alphacore.execution.thread_work import ThreadWork
 from alphacore.execution.tools.schemas import ToolCallRecord
@@ -462,3 +462,272 @@ def test_native_rollout_continues_only_after_ordered_plural_tool_messages(mode):
             runtime.close(3)
             assert dispatcher.close(3).closed
             assert owner.close(3).closed
+
+
+@contextmanager
+def timeout_fixture(gates, *, safe=False):
+    """A trusted binding that honors its bounded timeout with exit 124."""
+    owner = ResourceOwner({"tools": ResourceLimits(2, 8)})
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+    spec = ToolSpec(
+        "echo",
+        "Echo a number",
+        {
+            "type": "object",
+            "properties": {"value": {"type": "integer"}},
+            "required": ["value"],
+            "additionalProperties": False,
+        },
+    )
+
+    def start(request, context, child, operation_id):
+        def run(scope):
+            scope.check()
+            budget = 6.0 if context.timeout_s is None else context.timeout_s
+            completed = gates[request.call_id].wait(budget) if request.call_id in gates else True
+            response = ToolResponse(
+                request.call_id,
+                request.tool_id,
+                stdout="ok" if completed else "",
+                exit_code=0 if completed else 124,
+            )
+            return ToolBridgeResult(
+                request=request,
+                response=response,
+                record=ToolCallRecord(tool_id=request.tool_id, args=request.arguments),
+            )
+
+        return ThreadWork(operation_id, pool, run, child)
+
+    bridge = ParallelToolBridge(
+        owner=owner,
+        bindings={"echo": ToolInvocationBinding("tools", start, concurrent_safe=safe)},
+        catalog=ToolCatalog([spec]),
+        allowed_tool_ids=["echo"],
+        max_tool_calls=8,
+    )
+    try:
+        yield bridge
+    finally:
+        for gate in gates.values():
+            gate.set()
+        until(lambda: bridge.cleanup_report().closed)
+        bridge.close()
+        pool.shutdown(wait=True)
+        assert owner.close(3).closed
+
+
+def test_tool_timeout_is_model_visible_not_an_infrastructure_failure():
+    gates = {"a": threading.Event()}
+    with timeout_fixture(gates) as bridge:
+        result = bridge.dispatch(
+            action("a"), ExecutionContext(session_id="s", actor="solver", timeout_s=0.15)
+        )
+        invocation = result.invocations[0]
+        assert invocation.attempted and invocation.response.exit_code == 124
+        assert bridge.cleanup_report().closed
+
+
+def test_serialized_siblings_each_receive_their_own_timeout_result():
+    gates = {"b": threading.Event()}
+    with timeout_fixture(gates) as bridge:
+        result = bridge.dispatch(
+            action("a", "b"), ExecutionContext(session_id="s", actor="solver", timeout_s=0.3)
+        )
+        exits = {r.request.call_id: r.response.exit_code for r in result.invocations}
+        assert exits == {"a": 0, "b": 124}
+        assert bridge.cleanup_report().closed
+
+
+@pytest.mark.parametrize("error", [OperationCancelled("cancelled"), RuntimeError("boom")])
+def test_factory_stop_settles_and_releases_permit_and_claim(error):
+    owner = ResourceOwner({"tools": ResourceLimits(1, 8)})
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    spec = ToolSpec(
+        "echo",
+        "Echo a number",
+        {
+            "type": "object",
+            "properties": {"value": {"type": "integer"}},
+            "required": ["value"],
+            "additionalProperties": False,
+        },
+    )
+    raised = []
+
+    def start(request, context, child, operation_id):
+        if not raised:
+            raised.append(error)
+            raise error
+
+        def run(scope):
+            scope.check()
+            return ToolBridgeResult(
+                request=request,
+                response=ToolResponse(request.call_id, request.tool_id, stdout="ok"),
+                record=ToolCallRecord(tool_id=request.tool_id, args=request.arguments),
+            )
+
+        return ThreadWork(operation_id, pool, run, child)
+
+    bridge = ParallelToolBridge(
+        owner=owner,
+        bindings={"echo": ToolInvocationBinding("tools", start)},
+        catalog=ToolCatalog([spec]),
+        allowed_tool_ids=["echo"],
+        max_tool_calls=8,
+    )
+    try:
+        with pytest.raises(ToolTurnExecutionError):
+            bridge.dispatch(action("a"), context())
+        snapshot = owner.snapshot()[0]
+        assert snapshot.unknown_operation_ids == ()
+        assert snapshot.running_operation_ids == () and snapshot.pending_operation_ids == ()
+        assert bridge.cleanup_report().closed
+        # The exclusive session claim was released: a later turn through the
+        # same binding acquires the permit and completes.
+        result = bridge.dispatch(action("a"), context())
+        assert result.invocations[0].response.exit_code == 0
+    finally:
+        pool.shutdown(wait=True)
+        assert owner.close(3).closed
+
+
+def test_unsettled_timeout_failure_keeps_runtime_usable_for_later_batches():
+    from alphacore.generation import (
+        BackendCapabilities,
+        GenerationBackend,
+        GenerationDispatchCapabilities,
+        GenerationDispatcher,
+    )
+
+    from alphaapollo.native_runtime import (
+        AgentTask,
+        AlphaApolloAgentRuntime,
+        NativeSchedulingOptions,
+    )
+
+    class Model(GenerationBackend):
+        @property
+        def capabilities(self):
+            return BackendCapabilities(True, True, False, "local_engine")
+
+        @property
+        def dispatch_capabilities(self):
+            return GenerationDispatchCapabilities("thread", 1)
+
+        def _generate_batch(self, requests):
+            out = []
+            for r in requests:
+                first = not any(m.get("role") == "tool" for m in r.messages)
+                calls = (ToolCall("a", "echo", '{"value":0}'),) if first else ()
+                out.append(
+                    GenerationResponse(
+                        r.request_id,
+                        "" if calls else "answer",
+                        r.group_id,
+                        r.sample_id,
+                        tool_calls=calls,
+                    )
+                )
+            return out
+
+    with fixture() as (first, starts, releases, _), fixture() as (second, _, _, _):
+        owner = ResourceOwner({"model": ResourceLimits(1, 2)})
+        dispatcher = GenerationDispatcher(Model(), owner=owner, resource="model")
+        spec = first.tool_specs()[0]
+        environments = iter([first, second])
+        runtime = AlphaApolloAgentRuntime(
+            dispatcher.backend,
+            model="model",
+            environment_factory=lambda task: ParallelToolEnvironment(
+                tool_bridge=next(environments), tool_timeout_s=0.2
+            ),
+            scheduling=NativeSchedulingOptions("independent", 1),
+            generation_dispatcher=dispatcher,
+            tools=(spec.to_openai_tool(),),
+            max_turns=3,
+        )
+        releases["a"] = threading.Event()
+        timer = threading.Timer(1.0, releases["a"].set)
+        timer.start()
+        try:
+            task = AgentTask("t", "system", "prompt", tools=("echo",), metadata={"actor": "solver"})
+            # The binding overruns its bounded timeout and Core stops the turn;
+            # the episode's close must record the unacknowledged bridge instead
+            # of failing the slot and poisoning the runtime.
+            with pytest.raises(ToolTurnExecutionError):
+                runtime.run_batch([task])
+            until(lambda: first.cleanup_report().closed)
+            assert runtime.cleanup_report.closed
+            result = runtime.run_batch([task])
+            assert [t.environment_transition.observation for t in result[0].turns][-1] == "answer"
+            assert second.requested_calls == 1
+            runtime.close(3)
+        finally:
+            timer.cancel()
+            releases["a"].set()
+            assert dispatcher.close(3).closed
+            assert owner.close(3).closed
+
+
+def test_workflow_projection_reports_each_v2_invocation_by_call_id():
+    from alphaapollo.records.trajectory.schemas import TrajectoryEventType
+    from alphaapollo.workflows.data import _tool_event_payloads
+
+    calls = {
+        "tool_calls": [
+            {"id": "a", "function": {"name": "echo", "arguments": '{"value":0}'}},
+            {"id": "b", "function": {"name": "echo", "arguments": '{"value":1}'}},
+        ]
+    }
+    meta = {
+        "tool_invocations_schema_version": 2,
+        "tool_invocations": [
+            {
+                "index": 0,
+                "call_id": "a",
+                "tool_request": {"call_id": "a", "tool_id": "echo", "arguments": {"value": 0}},
+                "tool_response": {"call_id": "a", "tool_id": "echo", "exit_code": 0},
+            },
+            {
+                "index": 1,
+                "call_id": "b",
+                "tool_request": {"call_id": "b", "tool_id": "echo", "arguments": {"value": 1}},
+                "tool_response": {"call_id": "b", "tool_id": "echo", "exit_code": 1},
+                "tool_error": {
+                    "stage": "execute",
+                    "code": "nonzero_exit",
+                    "message": "tool exited with code 1",
+                    "attempted": True,
+                },
+            },
+        ],
+    }
+    events = _tool_event_payloads(
+        calls, {"metadata": meta}, role="solver", round_index=0, turn_index=0
+    )
+    assert [(kind, payload["response"]["call_id"]) for kind, payload in events] == [
+        (TrajectoryEventType.TOOL_CALLED, "a"),
+        (TrajectoryEventType.TOOL_FAILED, "b"),
+    ]
+    failed = events[1][1]
+    assert failed["stage"] == "execute" and failed["code"] == "nonzero_exit"
+
+
+def test_workflow_projection_keeps_singular_v1_events_unchanged():
+    from alphaapollo.records.trajectory.schemas import TrajectoryEventType
+    from alphaapollo.workflows.data import _tool_event_payloads
+
+    calls = {"tool_calls": [{"id": "a", "function": {"name": "echo", "arguments": "{}"}}]}
+    transition = {
+        "metadata": {
+            "tool_request": {"call_id": "a", "tool_id": "echo", "arguments": {}},
+            "tool_response": {"call_id": "a", "tool_id": "echo", "exit_code": 0},
+        }
+    }
+    events = _tool_event_payloads(calls, transition, role="solver", round_index=0, turn_index=0)
+    assert len(events) == 1
+    kind, payload = events[0]
+    assert kind is TrajectoryEventType.TOOL_CALLED
+    assert payload["request"]["call_id"] == "a" and payload["response"]["exit_code"] == 0

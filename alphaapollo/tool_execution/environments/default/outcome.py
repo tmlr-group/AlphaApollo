@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from alphaapollo.tool_execution.environments.base import EnvironmentContext
@@ -98,6 +98,27 @@ def _tool_validity(result: ToolBridgeResult | None) -> tuple[bool, bool]:
     # Resource acquisition and execution failures do not make the model action
     # malformed or unavailable in the Environment's action space.
     return True, True
+
+
+def tool_call_metadata_rows(metadata: Any) -> tuple[Mapping[str, Any], ...]:
+    """Per-call metadata views for either singular (v1) or plural (v2) turns.
+
+    A v2 turn stores one row per invocation, each carrying the same singular
+    ``tool_request``/``tool_response``/``tool_error`` fields plus its call id
+    and observation. A v1 turn is its own single row. Empty when the metadata
+    describes no Environment-owned tool call at all.
+    """
+
+    if not isinstance(metadata, Mapping):
+        return ()
+    if metadata.get("tool_invocations_schema_version") == 2:
+        rows = metadata.get("tool_invocations")
+        if isinstance(rows, (str, bytes)) or not isinstance(rows, tuple(Sequence)):
+            raise TypeError("tool_invocations must be a sequence of objects")
+        if any(not isinstance(row, Mapping) for row in rows):
+            raise TypeError("tool_invocations must be a sequence of objects")
+        return tuple(rows)
+    return (metadata,) if isinstance(metadata.get("tool_request"), Mapping) else ()
 
 
 def _runtime_tool_metadata(result: ToolBridgeResult) -> dict[str, Any]:

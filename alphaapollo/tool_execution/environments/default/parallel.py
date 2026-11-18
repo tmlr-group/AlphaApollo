@@ -15,12 +15,17 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
-from alphacore.execution.cancellation import OperationControl
+from alphacore.execution.cancellation import (
+    OperationCancelled,
+    OperationControl,
+    OperationDeadlineExceeded,
+)
 from alphacore.execution.concurrency import (
     CleanupFailure,
     CloseReport,
     ConflictClaim,
     ResourceOwner,
+    Settlement,
 )
 
 from alphaapollo.tool_execution.environments.default._environment import DefaultEnvironment
@@ -42,6 +47,45 @@ from alphaapollo.tool_execution.environments.default.turn import (
 from alphaapollo.tool_execution.tools.base import ToolError, ToolRequest
 from alphaapollo.tool_execution.tools.gateway import ExecutionPolicy
 from alphaapollo.tool_execution.tools.registry import ToolCatalog
+
+
+# The turn scope must expire strictly after each tool's own bounded timeout so
+# a binding's model-visible timeout result (exit 124) can arrive first. Core's
+# scope deadline is the hard stop for settlement, not the tool timeout itself.
+def _settlement_grace(timeout_s: float | None) -> float:
+    if timeout_s is None:
+        return 0.0
+    return max(0.5, 0.1 * timeout_s)
+
+
+class _UnstartedWork:
+    """Settle a factory attempt that never dispatched without leaking admission.
+
+    Core treats a raising factory as an unknown settlement and retains the
+    permit and conflict claims until reconciliation. A stop that lands between
+    Core's own check and ``binding.start`` therefore settles here instead:
+    cancelled when the operation never started, failed when the binding's own
+    factory raised before producing work.
+    """
+
+    def __init__(self, operation_id: str, error: BaseException, *, started: bool):
+        self._operation_id = operation_id
+        self._error = error
+        self._outcome = "failed" if started else "cancelled"
+
+    async def result(self):
+        raise self._error
+
+    async def settlement(self):
+        evidence = (
+            "tool binding factory raised before dispatch"
+            if self._outcome == "failed"
+            else "tool never started"
+        )
+        return Settlement(self._operation_id, self._outcome, evidence)
+
+    def request_cancel(self, reason: str) -> None:
+        return None
 
 
 @dataclass(frozen=True)
@@ -278,8 +322,11 @@ class ParallelToolBridge:
                     for r, e in zip(requests, errors, strict=True)
                 )
             else:
+                now = time.monotonic()
                 deadline = (
-                    None if context.timeout_s is None else time.monotonic() + context.timeout_s
+                    None
+                    if context.timeout_s is None
+                    else now + context.timeout_s + _settlement_grace(context.timeout_s)
                 )
                 deadlines = [deadline] + [getattr(p, "deadline", None) for p in self._parents]
                 deadline = min((d for d in deadlines if d is not None), default=None)
@@ -291,10 +338,30 @@ class ParallelToolBridge:
                     operation_id = f"{scope.scope_id}:{index}"
 
                     def start(child, binding=binding, request=request, operation_id=operation_id):
-                        child.check()
-                        bounded = replace(context, timeout_s=child.remaining_seconds())
+                        bounded_timeout = context.timeout_s
+                        if bounded_timeout is not None and child.deadline is not None:
+                            # Never extend a tool past its own timeout or past the
+                            # turn's remaining settlement grace.
+                            bounded_timeout = min(
+                                bounded_timeout, max(0.0, child.deadline - time.monotonic())
+                            )
+                        if child.cancelled:
+                            return _UnstartedWork(
+                                operation_id, OperationCancelled(child.reason), started=False
+                            )
+                        if child.deadline is not None and time.monotonic() >= child.deadline:
+                            return _UnstartedWork(
+                                operation_id,
+                                OperationDeadlineExceeded(f"Deadline expired for {child.scope_id}"),
+                                started=False,
+                            )
+                        bounded = replace(context, timeout_s=bounded_timeout)
+                        try:
+                            work = binding.start(request, bounded, child, operation_id)
+                        except BaseException as error:
+                            return _UnstartedWork(operation_id, error, started=True)
                         return _ValidatedWork(
-                            binding.start(request, bounded, child, operation_id),
+                            work,
                             request,
                             lambda result: self._retain(operation_id, result),
                         )
