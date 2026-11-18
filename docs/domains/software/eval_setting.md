@@ -1,121 +1,161 @@
+> Execution update (2026-11-18): the active launcher is the
+> [Diana Pi pipeline](../../../examples/software/flashinfer_bench/diana_pipeline/README.md),
+> following ALE's experiment-runner pattern. Diana owns the native turn cap and
+> context policy; the qpool worker retains official scoring. No Apollo PiSession
+> budget extension is required. This is a new protocol, separate from earlier runs.
+> Compaction/retries are reported separately from native assistant turns.
+
 # Software Evaluation Settings
 
-FlashInfer-Bench is the main benchmark for GPU kernel generation and feedback-based optimization.
+FlashInfer-Bench tests GPU kernel generation and feedback-based optimization.
+The current experiment asks whether Pi improves candidates over ten rounds
+on the five KDA / MLSys contest definitions.
+
+The prior trace-subset inventory and protocol remain available in
+[the historical settings](trace_eval_setting.md).
 
 ## Shared settings
 
-| Setting | All datasets |
+The model/context settings follow the current
+[Math evaluation settings](https://github.com/tmlr-group/AlphaApollo/blob/18e6a8fafeed6eef33c7dc41f31d3fefcb249695/docs/domains/math/eval_setting.md). Software uses native **Pi 1.5.0**;
+this does not change other domains or relabel older experiment artifacts.
+
+| Setting | FlashInfer-Bench |
 |---|---|
-| Agent | **Pi Coding Agent 1.5.0**, through AlphaApollo |
-| LLM | **Qwen3.8 27B FP8**; `medium`; temperature **1**; top_p **0.95**; generation seed **0** |
-| Context | **131,072 tokens**; output budget comes from the remaining context |
-| Compaction | Enabled; default: `reserveTokens=16384`, `keepRecentTokens=20000` |
-| Memory | Fresh Pi conversation per round; retain the task workspace, previous code and latest evaluation feedback |
-| Turn | At most **51 model-generation calls per round**; stop earlier on native completion |
-| Execution | Up to **10 concurrent task trajectories**; GPU scoring is **serial** |
+| Agent | **Pi Coding Agent 1.5.0**, through AlphaApollo's external-agent runtime |
+| LLM | **Qwen3.8 27B FP8**; thinking **`medium`**; temperature **1**; top_p **0.95**; top_k **20**; `reasoning_effort=medium`; request seed **0** |
+| Context | **131,072 tokens**; ordinary generation receives the remaining context budget |
+| Compaction | Enabled; `reserveTokens=16384`, `keepRecentTokens=20000` |
+| Memory | Fresh Pi conversation each round; inherit workspace, previous candidate code and latest scoring feedback |
+| Inner budget | At most **128 native assistant turns per round**, stopping earlier on native completion |
+| Outer budget | **10 rounds per definition**: one initial candidate and nine revisions |
+| Samples | **1 trajectory per definition**; no best-of-seed resampling |
+| Generation concurrency | **5 independent definitions**, with no barrier between rounds of different definitions |
+| GPU evaluation | **One candidate at a time**, on an uncontended **NVIDIA A100-PCIE-40GB** |
+| GPU acquisition | Request one card through **qpool** when a candidate is queued and no owned valid hold/request exists |
+| Idle queue | **Do not proactively release** the GPU; reuse the hold and let qpool expire idle allocations |
+| Evaluation timeout | **60 seconds per candidate workload**, including candidate startup/compile/correctness/timing; reference preparation is outside this cap |
+| Agent wall-clock limit | No additional workflow deadline; native tokenizer and evaluator limits remain explicit |
 
-These are the settings for the next aligned run. They follow the **Shared settings** table in the [November 18 Robotics revision](https://github.com/tmlr-group/AlphaApollo/blob/fe9a3e3e6c4616dd1847a7262f284bcaac3cdbc0/docs/domains/robotics/eval_setting.md). Its later server paragraph retains older client settings; the table above is the source for this software protocol.
+Ten rounds permit at most **1,280 assistant turns per definition**, **6,400**
+across five definitions. Compaction requests and usage are reported separately.
+The client seed is distinct from the server startup seed. Record model revision,
+serving version, package lock, provider profile and actual request payloads.
+Send model, reasoning_effort, temperature, top_p, top_k, seed and the computed
+output limit explicitly in every generation request. Pi's `medium` level also
+selects enabled thinking for this chat-template provider;
+it does not establish a server-enforced numerical thinking-token budget.
+In Pi1.5.0, compaction summaries use the model output limit, not `reserveTokens`
+as an output cap. Preserve that native request, constrain it to remaining context,
+and record the emitted summary budget.
 
-Compare methods under the same settings and record their code, model and configuration versions. Counts below are **per method, per tier**; overlapping cases are not added together. The existing software continuation used thinking off, seed 42, context 262,144 and a fixed output cap of 65,536. Preserve those results under their original settings; inherited rounds with different call budgets remain a mixed-budget continuation.
+Install the exact package with the [runtime lockfile](../../../examples/software/flashinfer_bench/pi-runtime/package-lock.json).
+Use its [model profile](../../../examples/software/flashinfer_bench/pi-runtime/models.example.json)
+and [settings](../../../examples/software/flashinfer_bench/pi-runtime/settings.json).
+Set the model profile's native `samplingParams` to `{top_k: 20, reasoning_effort: medium}`.
+These fields do not need an Apollo sampling override. Set `session.context_limit: 131072`, remove `sampling.max_tokens`, and use the
+matching model's `/tokenize` endpoint. Keep `pi.max_turns: 128`, fresh conversations,
+`reuse_workspace: true`, and `revision_budget: 9` in the
+[recipe](../../../examples/software/flashinfer_bench/config_iterative.yaml).
+The [context contract](../../guides/reasoning/external-agent-tool-bridge.md#pi-context-compaction-and-accounting)
+requires accounting for generation and native compaction separately.
 
-### Qwen server
+### Evaluation stages
 
-Use an existing authorized endpoint with model ID `qwen3.8-27b-fp8`. Record the model revision, serving version and actual request settings. Inference may use the shared Qwen pool; GPU kernel timing requires a separate uncontended **NVIDIA A100-PCIE-40GB**. A100 and A800 timings are not combined in this comparison.
-
-Clients request `medium` thinking, temperature **1**, top_p **0.95** and seed **0**. Enable thinking in the Qwen provider compatibility settings; do not retain `enable_thinking: false` from the earlier experiment. The client seed is separate from the vLLM process's startup seed.
-
-Set the Pi model's `contextWindow` and `session.context_limit` to **131072**, with a matching `/tokenize` endpoint. Remove a fixed `session.sampling.max_tokens` override: it conflicts with remaining-context allocation. Enable compaction with the settings above and preserve summary requests and usage. See the [context and compaction contract](../../guides/reasoning/external-agent-tool-bridge.md#pi-context-compaction-and-accounting). A YAML setting alone does not establish that the provider honored it; retain request evidence.
-
-### When to use each setting
-
-| Setting | Purpose |
-|---|---|
-| **Single Sample (debug, validation)** | Check source generation, tools, submission and official scoring on one definition |
-| **Fast Subset (fast iteration)** | Inspect evolving behavior on GEMM, GQA Paged Decoding and Fused Add RMSNorm |
-| **Formal Subset** | Evaluate the fixed ten-definition, operator-diverse development subset |
-| **Full Set** | Measure the full declared coverage after the inventory gate passes |
-
-The Formal Subset includes the three Fast definitions. Both are development sets; they are not held-out generalization evaluations. Existing subset results can be reused only when the settings and candidate/evaluation identities match the larger run.
+| Setting | Single Sample | KDA Five-definition Set |
+|---|---|---|
+| Purpose | Verify tools and official scoring | Inspect improvement from repeated feedback |
+| Definitions | One explicitly selected contest definition | All five definitions below |
+| Rounds per definition | **1** | **10** |
+| Candidate evaluations | **1** | **50** |
+| Workloads per candidate | All official workloads for that definition | All official workloads for that definition |
+| Generation concurrency | **1** | **5** |
 
 ## FlashInfer-Bench
 
-| Setting | Single Sample | Fast Subset | Formal Subset | Full Set |
-|---|---|---|---|---|
-| Definitions | Fused Add RMSNorm H2048 | Three priority definitions below | All ten definitions below | All definitions admitted by the reviewed inventory and full-stage gate |
-| Rounds per definition | **1** | **10** | **10** | **10**, planned |
-| Candidate evaluations | **1** | **30** | **100** | **10 × admitted definition count**, planned |
-| Workloads per candidate | All **7** | All workloads for that definition | All workloads for that definition | All workloads for that definition |
-| Generation concurrency | **1** | Up to **3** | Up to **10** | Up to **10**, planned |
-| GPU scoring concurrency | **1** | **1** | **1** | **1**, planned |
+### Fixed contest task set
 
-**Generation budget: 51 calls per round. Evolving budget: one initial candidate plus nine revisions.** This permits at most **510 generation calls per definition**, or **5,100** for ten definitions. Compaction calls and usage are recorded separately. Single Sample uses zero revisions. There is no additional workflow wall-clock deadline; official evaluator limits remain in effect. Record generation time, GPU-queue wait and scoring time separately.
+Dataset: [`flashinfer-ai/mlsys26-contest`](https://huggingface.co/datasets/flashinfer-ai/mlsys26-contest/tree/5e832ce88dd1013032b22a0e942979d7d2769cc3),
+revision **`5e832ce88dd1013032b22a0e942979d7d2769cc3`**.
+Evaluator: **`15618a67e8d7b7f49ca61b5ba3b9f26a876d0bee`**.
+Diana integration: **`76ebef988e303a236bd5683de5343cd65d4cc47c`**.
 
-| Family | Definition ID | Fast Subset |
-|---|---|---|
-| GEMM | `gemm_n128_k2048` | Yes |
-| GQA Paged Decoding | `gqa_paged_decode_h16_kv2_d128_ps1` | Yes |
-| Fused Add RMSNorm | `fused_add_rmsnorm_h2048` | Yes |
-| DSA Sparse Attention | `dsa_sparse_attention_h16_ckv512_kpe64_topk2048_ps64` | |
-| GDN Decode | `gdn_decode_qk4_v8_d128_k_last` | |
-| GQA Ragged Prefill | `gqa_ragged_prefill_causal_h16_kv2_d128` | |
-| MLA Paged Decoding | `mla_paged_decode_h16_ckv512_kpe64_ps1` | |
-| MLA Ragged Prefill | `mla_ragged_prefill_causal_h16_qk192_vo128` | |
-| MoE FP8 | `moe_fp8_block_scale_ds_routing_topk8_ng8_kg4_e32_h7168_i2048` | |
-| Top-k Sampling | `top_k_sampling_from_probs_v128256` | |
+| Family | Definition ID | Workloads |
+|---|---|---:|
+| FP8 Fused MoE | `moe_fp8_block_scale_ds_routing_topk8_ng8_kg4_e32_h7168_i2048` | 19 |
+| DSA Top-k Indexer | `dsa_topk_indexer_fp8_h64_d128_topk2048_ps64` | 128 |
+| DSA Sparse Attention | `dsa_sparse_attention_h16_ckv512_kpe64_topk2048_ps64` | 23 |
+| GDN Decode | `gdn_decode_qk4_v8_d128_k_last` | 54 |
+| GDN Prefill | `gdn_prefill_qk4_v8_d128_k_last` | 100 |
+| **Total** | **5 definitions** | **324** |
 
-A **definition** specifies an operator interface; a **workload** supplies a concrete test case. GEMM has **25** workloads, GQA Paged Decoding **20**, and Fused Add RMSNorm **7**. The ten-definition subset contains **371 workloads**. Every candidate is evaluated against all workloads for its definition. Fused Add RMSNorm is not plain RMSNorm.
+This means **50 candidate evaluations / 3,240 candidate-workload evaluations**
+for a complete ten-round run. Do not substitute same-named operators from the
+larger trace dataset. Preserve all contest inputs, reference code, tolerances
+and timing settings except the explicitly recorded workload timeout above.
+The contest targets B200; this experiment uses A10040GB. Report that hardware
+change and reference/candidate compatibility failures. Static eligibility and
+a CUDA smoke witness do not prove that every workload executes successfully,
+and A100 results are not B200 leaderboard numbers.
 
-### Dataset and full-set coverage
+### Evolving loop and tools
 
-The reviewed inventory pins evaluator revision `15618a67e8d7b7f49ca61b5ba3b9f26a876d0bee` and `flashinfer-ai/flashinfer-trace` dataset revision `da915083d4c7c5e61aa3005e3d17ae488e0fc71c`.
+1. Start a fresh CPU-only Pi conversation. Round1 receives the public definition
+   and its public reference; no optimized candidate is seeded into `main.py`.
+2. Native read/write/edit/bash tools inspect and modify the task workspace.
+   Freeze `main.py` and its SHA256 at completion or the Diana-attested128-turn limit.
+   The final chat reply is not the kernel submission.
+3. Queue the candidate immediately. Other definitions keep generating or
+   advancing their own rounds; GPU scoring is globally serial.
+4. Start the next fresh conversation after that candidate's feedback arrives.
+   Inherit the previous code and latest feedback, not earlier chat history or
+   an automatic rollback to the best candidate.
+5. After ten rounds, select the best eligible saved candidate and its existing
+   score. Retain earlier candidates on ties; do not regenerate or repeat timing
+   to obtain a better final number.
 
-| Inventory category | Definitions |
-|---|---:|
-| A100-eligible | **87** |
-| Hardware exclusions | **23** |
-| Dataset gaps | **80** |
-| Total | **190** |
+Keep optimized solutions, workload inputs, evaluator files, provider credentials
+and CUDA devices outside the Pi sandbox. Feedback contains status categories,
+aggregate performance and sanitized candidate errors, not hidden input values.
 
-The gaps comprise 79 definitions without workloads and one additional definition without reference source. Eligibility is a static review, not successful runtime coverage. The full-stage gate remains blocked by these gaps. An 87-definition supported-hardware evaluation must disclose its denominator and exclusions; it is not the complete benchmark. Do not silently drop gaps or failing workloads. See the [pinned Diana inventory handoff](https://github.com/tmlr-group/AlphaDiana/blob/76ebef988e303a236bd5683de5343cd65d4cc47c/docs/benchmarks/flashinfer-bench-a100-20261113.md).
+### Scoring and qpool
 
-### Tools and evolving loop
+The optional [queue adapters](../../../examples/software/flashinfer_bench/evaluation_queue/README.md)
+make the experiment's policy explicit. They do not change the default verifier:
 
-| Tool group | Use |
-|---|---|
-| File inspection | Read the current source and inspect the task workspace |
-| File modification | Write or edit the complete `main.py` submission |
-| Shell | CPU-only source inspection and checks in the isolated workspace |
-| Official evaluator | External workflow stage; return feedback between rounds |
+- Keep **official correctness**, **search reward**, and **evaluation completeness**
+  separate. All-correct candidates use geometric mean workload speedup as reward;
+  numerical failures receive zero reward.
+- Candidate format failures and complete accepted execution-failure reports
+  receive zero search reward and advance to the next revision. Preserve official
+  invalid/null values; do not convert them into valid benchmark zeros.
+- GPU contention or lost ownership requeues the **same frozen candidate**.
+  Missing traces, reference failures and engineering errors remain visible and
+  cannot justify a model resample or an invented score.
+- Reuse the experiment's qpool hold. While a request is pending, do not submit
+  duplicate requests. Never take another user's reserved or held card.
+- An empty queue can mean generation is still running: **do not release** its
+  hold early. Let qpool reclaim expired idle resources; request again only when
+  candidates await scoring and no valid hold or pending request remains.
+- Clear workload-owned allocations outside measured kernel calls. The60s limit
+  includes candidate compilation; there is no separate cold-compilation allowance.
+  Native worker startup handshake remains30s; record resolved evaluator config.
 
-Round 1 receives the public definition, including its public reference where provided; no previous solution is seeded into `main.py`. Pi writes the kernel using its native tools. The submitted artifact is the frozen file and its SHA256, not the final chat reply. On the attested 51-call budget stop, preserve the truncation record and evaluate the available source.
+### Required end-to-end results
 
-Each later round starts a fresh Pi conversation with the same task workspace, the **previous candidate** and **latest evaluation feedback**. It does not inherit the full earlier chat or automatically restore the best-scoring source. This is sequential feedback revision per definition, not population evolution.
+Retain each round's source hash, session, call/token/compaction accounting,
+raw provider I/O, official traces, pass counts, latencies, speedups and failures.
+Report round1, every subsequent round, best-so-far and selected-final performance.
+Best-so-far is monotonic by selection and alone does not prove improving revisions.
+Report improved/unchanged/regressed definitions, the selected round, workload
+coverage, candidate versus infrastructure failures, and generation/queue/scoring
+time separately. Missing results stay visible. All rounds use the same workloads:
+selected performance is a search-set result, not held-out generalization.
 
-Each candidate enters the serial scoring queue as soon as generation finishes. A definition starts its next round when its own feedback arrives; other definitions may be on different rounds. In the deployed priority schedule, the three Fast definitions finish ten rounds before the remaining seven start. There is no same-round batch barrier within either phase.
+### Historical runs
 
-Keep workload inputs, optimized solutions, evaluator files, credentials and GPU access outside the agent sandbox. Feedback exposes status categories, aggregate performance and sanitized candidate errors, not hidden workload inputs.
-
-### Scoring and failures
-
-Keep **official correctness**, **search reward** and **evaluation completeness** separate. An all-correct candidate receives the geometric mean of per-workload speedups as its search reward. A numerically incorrect candidate receives zero. Official correctness remains a separate 0/1 outcome.
-
-The deployed failure-feedback policy assigns zero **search reward** to candidate format failures and complete, accepted execution-failure reports, then continues to the next revision. Preserve official validity and score exactly: an invalid or null official score is not converted into a valid benchmark zero. Missing or mismatched traces, reference failures, GPU contention and identified infrastructure failures remain separate; recover scoring of the same frozen candidate where appropriate.
-
-After ten rounds, select the best saved eligible candidate using its existing evaluation; ties retain the earlier candidate. Do not regenerate or repeat timing to obtain a better final number. Record all failed candidates. If no candidate has valid official performance, report that limitation even if the search loop completed.
-
-Score on one uncontended A100 40 GB GPU at a time. The fleet scheduler inventories all 24 cards and waits or requeues when none is eligible. Release workload-owned allocations at workload/process boundaries, outside timed kernel calls. Preserve reference code, tolerances, inputs and official timing, and record GPU assignment and contention checks.
-
-### Results to report
-
-Retain each round's source hash, Pi session, calls, token usage, compaction events, official traces, workload pass counts, latencies, speedups and failure categories. Report:
-
-- Round-1, each later round and best-so-far correctness and speedup. Show the actual candidate curve as well as best-so-far; selection alone makes best-so-far monotonic.
-- Initial versus selected-final performance, how many definitions improved or stayed unchanged, and which round produced the selected candidate. Include regressions in individual revisions.
-- Evaluated versus expected workloads, candidate failures and infrastructure failures, without dropping missing results.
-- Generation time, queue wait, scoring time and total calls/tokens.
-
-All rounds use the same official workloads. Selected performance is a search-set result, not a held-out final evaluation. Completing ten rounds establishes execution coverage; improvement requires the measured comparison.
-
-### Implementation status
-
-The [FlashInfer workflow example](https://github.com/tmlr-group/AlphaApollo/blob/01277ef96786220ccc05ffeca112e993864e2b80/examples/software/flashinfer_bench/README.md) is on the experiment branch, not this main revision. That snapshot predates the current ten-round/51-call deployment. The running campaign also uses deployment-local budget, failure-feedback and fleet-queue adapters. Record their source and resolved configuration when reproducing a run; this settings document does not imply those adapters have landed on main or that the aligned configuration has completed evaluation.
+Earlier development used Pi0.85.1 with a different ten-definition trace subset
+(371 workloads), including a GEMM/GQA/Fused Add RMSNorm priority phase. Some runs
+used thinking off, seed42, context262144 and fixed65536 output. The initial KDA
+launch also used Pi0.85.1 before the requested upgrade. Preserve these identities
+and results separately; do not mix them into a clean Pi1.5.0 contest comparison.
