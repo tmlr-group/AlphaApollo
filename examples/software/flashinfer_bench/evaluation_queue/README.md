@@ -81,3 +81,37 @@ reuse, pending/ambiguous requests and foreign/reserved holds; they do not certif
 qpool service availability or successful GPU scoring. Actual runs must retain
 `events.jsonl`, `pool-observation.json`, per-attempt assignments/logs/witnesses,
 provider trajectories and official reports. Report partial coverage explicitly.
+
+## Reference timing cache
+
+Scoring is restricted to full NVIDIA A100-PCIE-40GB devices (including a physical
+memory capacity check); A800, 80GB and MIG devices are rejected. Equivalent A100
+40GB cards share reference timings. GPU UUID is recorded as measurement provenance,
+not a cache key. This deliberately trades fresh same-card reference timing for a
+stable historical A100 denominator; card/clock/load variation can affect speedups.
+
+Before candidate execution, `runtime/prepare_reference.py` runs official reference
+code only. It populates a staged latency cache. The host promotes entries only
+after the preparation process succeeds without detected GPU contention. Candidate
+sandboxes mount the persistent cache read-only. Entries bind the full definition,
+workload, configuration, dataset content, official source content, CUDA/driver,
+Torch/FlashInfer/Triton versions, device model/capability/memory and seed. Missing
+or changed identities require fresh preparation; corrupt entries fail closed.
+
+Every candidate round regenerates reference inputs/outputs with the original trial
+count, checks correctness, and times the candidate using the official evaluator.
+Only reference **timing** is skipped on a cache hit. Neither correctness verdicts
+nor candidate timings are cached. Results disclose `reference_timing_policy` and
+per-workload cache events. The first preparation still incurs the full reference
+profiling cost. Historical scores retain their original timing policy.
+
+Run CPU contracts with:
+
+```sh
+python -m unittest discover -s . -p 'test_*.py'
+```
+
+These test cache misses/corruption, input invalidation, fresh reference outputs,
+read-only candidate mounts, equivalent-card reuse, and scheduler ownership. They
+are not a GPU speedup measurement. Validate the pinned official environment and
+retain real preparation/candidate logs before claiming a measured improvement.
