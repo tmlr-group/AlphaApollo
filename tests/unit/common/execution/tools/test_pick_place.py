@@ -665,6 +665,37 @@ def test_the_other_arm_takes_a_pick_the_requested_arm_reaches_only_off_axis(robo
     assert result["arm_switch"]["reason"] == "aligned_grasp" and result["arm_switch"]["requested_arm"] == "left"
 
 
+def test_the_only_arm_that_reaches_a_pick_off_axis_still_takes_it(robot, monkeypatch):
+    # v31a/v32a T1 l1: the requested arm could not reach the car, the other only off
+    # axis, and the internal off_axis_grasp outcome reached the planner at 0 steps.
+    rpc, _, tools = robot
+    rpc.reach = 0.40
+    rpc.objects.append([0.25, -0.15, 0.775])
+    plan = rpc.request
+    first_wrist = []
+
+    def right_reaches_only_unturned(op, **kwargs):
+        reply = plan(op, **kwargs)
+        if op == "ik_plan" and kwargs["arm"] == "right":
+            for leg, waypoint in enumerate(kwargs["waypoints"][:2]):
+                w, x, y, z = waypoint["quaternion_wxyz"]
+                if not first_wrist:
+                    first_wrist.append([x, y, z, w])
+                unturned = rotate_quaternion(first_wrist[0], [0.0, 0.0, np.radians(45)])
+                if abs(float(np.dot([x, y, z, w], unturned))) < 0.999:
+                    reply["waypoints"][leg].update(reached=False, position_error_m=0.05)
+        return reply
+
+    monkeypatch.setattr(rpc, "request", right_reaches_only_unturned)
+
+    _, result = invoke(
+        tools, arm="left", pick=point(0.25, -0.15, 0.785), long_axis_yaw_deg=45, object_length_m=0.07,
+        place=point(0.20, -0.05, 0.77),
+    )
+
+    assert result["outcome"] == "placed" and result["arm"] == "right"
+
+
 def test_park_returns_the_arm_to_its_reset_pose(robot):
     rpc, _, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])

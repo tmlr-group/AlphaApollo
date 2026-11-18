@@ -1630,7 +1630,8 @@ class PrimitiveTools:
             return reply(first)
         arm = first["arm"]
         other = first.get("other_arm") or ("right" if arm == "left" else "left")
-        second = attempt({**args, "arm": other})
+        # The only arm that reaches the pick takes it even off axis.
+        second = attempt({**args, "arm": other, "_accept_off_axis": True})
         if not refused(second):
             second["arm_switch"] = {"requested_arm": arm, "requested_outcome": first["outcome"]}
             return reply(second)
