@@ -8,7 +8,7 @@ own images, memory, turn, budget and execution settings.
 
 | Setting | All domains |
 |---|---|
-| Agent | **Pi Coding Agent 0.85.1** |
+| Agent | **Pi Coding Agent 1.5.0** |
 | LLM | **Qwen3.8 27B FP8**; `medium`; temperature **1**; top_p **0.95**; generation seed **0** |
 | Context | **131,072 tokens**, set by the client: Pi agent `context_limit: 131072` and the Pi model's `contextWindow: 131072`; output budget comes from the remaining context |
 | Compaction | Enabled; default: `reserveTokens=16384`, `keepRecentTokens=20000` |

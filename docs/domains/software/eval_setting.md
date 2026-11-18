@@ -6,7 +6,7 @@ FlashInfer-Bench is the main benchmark for GPU kernel generation and feedback-ba
 
 | Setting | All datasets |
 |---|---|
-| Agent | **Pi Coding Agent 0.85.1**, through AlphaApollo |
+| Agent | **Pi Coding Agent 1.5.0**, through AlphaApollo |
 | LLM | **Qwen3.8 27B FP8**; `medium`; temperature **1**; top_p **0.95**; generation seed **0** |
 | Context | **131,072 tokens**; output budget comes from the remaining context |
 | Compaction | Enabled; default: `reserveTokens=16384`, `keepRecentTokens=20000` |
