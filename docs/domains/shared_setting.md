@@ -23,7 +23,7 @@ The shared Qwen pool runs on three hosts with **vLLM 0.23.0**, checked on 2026-1
 | A100-1 | 8 × A100 40 GB | **2 GPUs** (TP2) |
 | A100-2 | 8 × A100 40 GB | **2 GPUs** (TP2) |
 
-Every replica runs the command below; only the GPUs, port and tensor-parallel size differ. The pool gateway starts the same command on idle GPUs, so use it when adding a replica by hand.
+The command below is the evaluation server: it matches the pool's replicas except `--max-model-len`, and only the GPUs, port and tensor-parallel size differ between replicas. Use it when serving Qwen for an evaluation yourself.
 
 ```bash
 QWEN_MODEL_DIR="/path/to/Qwen3.8-27B-FP8"
@@ -47,6 +47,6 @@ vllm serve "$QWEN_MODEL_DIR" \
   > "qwen-${PORT}.log" 2>&1 &
 ```
 
-In the pool, each replica also gets `VLLM_API_KEY` (the gateway's upstream key), and A800 replicas set `VLLM_USE_FLASHINFER_SAMPLER=0`. `--enable-server-load-tracking` exposes the load the gateway uses for routing. `bfloat16` is the compute dtype; the checkpoint supplies FP8 weights. The server's 131,072-token (128K) limit equals the client context in the [table above](#agent-and-model). The server seed **42** is separate from the generation seed.
+In the pool, each replica also gets `VLLM_API_KEY` (the gateway's upstream key), and A800 replicas set `VLLM_USE_FLASHINFER_SAMPLER=0`. `--enable-server-load-tracking` exposes the load the gateway uses for routing. `bfloat16` is the compute dtype; the checkpoint supplies FP8 weights. The evaluation server's 131,072-token (128K) limit equals the client context in the [table above](#agent-and-model). The shared pool keeps `--max-model-len 262144` because other users send longer requests; evaluations on the pool stay within 128K through the client context setting. The server seed **42** is separate from the generation seed.
 
 Clients do not call replicas directly. On any of the three hosts, use the gateway at `http://127.0.0.1:19400/v1` with model ID `qwen3.8-27b-fp8` and `Authorization: Bearer <pool key>`, and send the reasoning effort, temperature, top_p and generation seed from the [table above](#agent-and-model). Every gateway balances over the replicas of all three hosts. Run `qpool` on a host to see replicas, load and GPUs.
