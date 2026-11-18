@@ -104,20 +104,42 @@ def generate(config, work, folder, prompt):
     if result.returncode:
         raise RuntimeError("Diana Pi bridge failed; inspect retained stderr and request")
     response = read_json(folder / "response.json")
-    events = response["response_json"]["native_events"]
-    turns = [
+    return generation_summary(response, config["pi"]["max_turns"], time.time() - started)
+
+
+def generation_summary(response, max_turns, seconds):
+    """Count completed native turns, not the zero-token budget-abort sentinel."""
+    native = response["response_json"]
+    messages = [
         event["message"]
-        for event in events
+        for event in native["native_events"]
         if event.get("type") == "message_end"
         and event.get("message", {}).get("role") == "assistant"
-        and event["message"].get("stopReason") != "aborted"
     ]
-    if not turns or len(turns) > config["pi"]["max_turns"]:
+    budget = native.get("turn_budget", {})
+    terminal = messages[-1] if messages else {}
+    usage = terminal.get("usage", {})
+    budget_abort = (
+        budget
+        == {"max_turns": max_turns, "completed_turns": max_turns, "termination_reason": "max_turns"}
+        and response.get("finish_reason") == "length"
+        and terminal.get("stopReason") == "error"
+        and terminal.get("errorMessage") == "This operation was aborted"
+        and terminal.get("content") == []
+        and all(
+            usage.get(k) == 0 for k in ("input", "output", "cacheRead", "cacheWrite", "totalTokens")
+        )
+    )
+    if budget_abort:
+        messages = messages[:-1]
+    turns = [message for message in messages if message.get("stopReason") != "aborted"]
+    if not turns or len(turns) > max_turns or (budget_abort and len(turns) != max_turns):
         raise RuntimeError("Native trajectory missing or exceeds configured turn budget")
     return {
-        "seconds": time.time() - started,
+        "seconds": seconds,
         "turns": len(turns),
         "finish_reason": response.get("finish_reason"),
+        "budget_abort_sentinel": budget_abort,
     }
 
 

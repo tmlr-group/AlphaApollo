@@ -87,3 +87,41 @@ def test_config_uses_diana_native_runtime_policy():
     assert config["rounds"] == 10
     assert config["pi"]["context_window"] == 131072
     validate_pi_runtime_settings(config["pi"]["runtime_settings"], config["pi"])
+
+
+def test_native_budget_abort_sentinel_is_not_a_generated_turn():
+    def response(extra_turn=False, tokens=0):
+        messages = [{"role": "assistant", "stopReason": "toolUse"}] * (128 + extra_turn)
+        messages.append(
+            {
+                "role": "assistant",
+                "stopReason": "error",
+                "content": [],
+                "errorMessage": "This operation was aborted",
+                "usage": {
+                    k: tokens for k in ("input", "output", "cacheRead", "cacheWrite", "totalTokens")
+                },
+            }
+        )
+        return {
+            "finish_reason": "length",
+            "response_json": {
+                "turn_budget": {
+                    "max_turns": 128,
+                    "completed_turns": 128,
+                    "termination_reason": "max_turns",
+                },
+                "native_events": [{"type": "message_end", "message": m} for m in messages],
+            },
+        }
+
+    result = runner.generation_summary(response(), 128, 10)
+    assert result["turns"] == 128 and result["budget_abort_sentinel"]
+    with pytest.raises(RuntimeError):
+        runner.generation_summary(response(extra_turn=True), 128, 10)
+    with pytest.raises(RuntimeError):
+        runner.generation_summary(response(tokens=1), 128, 10)
+    bad = response()
+    bad["response_json"].pop("turn_budget")
+    with pytest.raises(RuntimeError):
+        runner.generation_summary(bad, 128, 10)
