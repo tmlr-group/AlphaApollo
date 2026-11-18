@@ -1,0 +1,81 @@
+# ALE-Bench Evaluation Settings
+
+## Benchmark
+
+| Setting | Value |
+| --- | --- |
+| Task set | 40 tasks in official order, including 12 interactive tasks |
+| Objective | 10 minimize, 30 maximize |
+| Public cases | 50 per task, 2,000 total |
+| Private cases | 45,600 total, with counts defined per task |
+| Judge | ALE-Bench 1.6.1, revision `f7d927906dc1dcd860ee086e4560d576438b1354` |
+| Submission | C++20, judge version `202301`, task-specific time and memory limits |
+| Judge workers | 8 per evaluation, with container reuse |
+| Single-task validation | `ahc002` |
+
+[Official inputs and judge setup](../../../examples/math/ale_bench/README.md)
+
+## Model requests
+
+| Setting | Value |
+| --- | --- |
+| Model and reasoning | `model=qwen3.8-27b-fp8`, `reasoning_effort=medium` |
+| Sampling | `temperature=1`, `top_p=0.95`, `top_k=20`, `seed=0` |
+| Context | 131,072 tokens per request, including input and output |
+| Output limit | 131,072 minus the token count of the complete input |
+
+Send the model, reasoning effort, sampling parameters and computed output token
+limit explicitly in each generation request.
+
+## Direct
+
+| Setting | Value |
+| --- | --- |
+| Generation | 1 model call per task, 0 tool calls |
+| Public evaluation | All 50 public cases on the generated submission |
+| Private evaluation | All private cases on the same submission, once |
+
+## Pi
+
+| Setting | Value |
+| --- | --- |
+| Agent | Pi Coding Agent `1.5.0` |
+| Rounds per task | 5 (1 initial proposal + 4 revisions) |
+| Turns per round | At most 128 |
+| Tools | Pi file and shell tools, no separate tool-call cap |
+| Tool limits | Bash timeout 600 seconds per call, Pi tool output defaults |
+| Context | Pi `models.json` sets `contextWindow=131072`. The Apollo Pi runtime sets `session.context_limit=131072` and computes the output budget |
+| Compaction | `enabled=true`, `reserveTokens=16384`, `keepRecentTokens=20000` |
+| Round state | Fresh conversation in the same task workspace, with the latest source and previous round's public feedback |
+| Public evaluation | Seeds 0–4 per round, 25 case evaluations per task across five rounds |
+| Private evaluation | All private cases on the best eligible public candidate, once |
+
+The previous Pi run used Pi 1.3.0, a 262,144-token context, and disabled
+compaction. It had no round wall-clock limit or HTTP idle timeout.
+
+## Apollo
+
+| Setting | Value |
+| --- | --- |
+| Agent | Native Apollo solver |
+| Rounds per task | 5 (1 initial proposal + 4 revisions) |
+| Budget per round | At most 128 model turns, 128 environment steps and 256 tool calls |
+| Tools | 12 tools for files, shell, Python, CGAL, SageMath and Regina |
+| Tool limits | 600 seconds per call, 8,192 bytes per output stream |
+| Round state | Fresh conversation in the same task workspace, with the latest source and full public feedback history |
+| Public evaluation | Seeds 0–4 per round, 25 case evaluations per task across five rounds |
+| Private evaluation | All private cases on the best eligible public candidate, once |
+
+## Scoring
+
+Freeze the candidate source and its SHA-256 before judging. Pi and Apollo
+submit the saved `solution.cpp`. Select by the task's public score direction
+and keep the earlier eligible candidate on a tie. Keep private inputs and
+feedback outside the model's conversation and workspace. For compilation
+checks, use the official judge image, compiler flags and libraries.
+
+Report private Performance, rank, verdict and case counts per task. Aggregate
+Performance across matching task IDs, with the denominator and treatment of
+missing submissions stated. Record judge and storage failures separately from
+submission outcomes. Retry failed judging with the same frozen source and
+retain the original failure record.
