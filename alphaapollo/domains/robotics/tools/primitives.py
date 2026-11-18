@@ -2320,6 +2320,17 @@ class PrimitiveTools:
             grasp = top - [0.0, 0.0, max(height - above_support(), 0.004)]
             hover = top + [0.0, 0.0, _PICK_HOVER_M]
             unwound = False
+            stalls: dict[str, list[float]] = {"approach": [], "descend": []}
+
+            def repeated(stage: str, result: dict[str, Any]) -> bool:
+                """A stall within 3 mm of one at an earlier yaw: the yaw is not the cause
+                (v36c T5 l0: four descents stalled 1.1-1.9 cm short, 130 steps)."""
+                if result["stop_reason"] != "stalled":
+                    return False
+                same = any(abs(result["error_m"] - error) <= 0.003 for error in stalls[stage])
+                stalls[stage].append(result["error_m"])
+                return same
+
             for attempt, yaw in enumerate(wrist_yaws):
                 last = attempt == len(wrist_yaws) - 1
                 pick_wrist = rotate_quaternion(pick_base, [0.0, 0.0, yaw])
@@ -2344,15 +2355,17 @@ class PrimitiveTools:
                 # A centimetre off at this yaw closes beside a small object; while
                 # another yaw remains, that is tried instead (measured: T3, 1.1-1.3 cm
                 # stalls at one yaw closed on nothing twice).
+                final = last or repeated("approach", result)
                 if result["stop_reason"] == "stalled" and result["error_m"] > (
-                    0.03 if last else _RETRY_YAW_STALL_M
+                    0.03 if final else _RETRY_YAW_STALL_M
                 ):
-                    if last:
+                    if final:
                         return finish("pick_unreachable")
                     continue
                 result = servo("descend", grasp, pick_wrist, -1.0)
                 if halted(result):
                     return finish("interrupted")
+                last = last or repeated("descend", result)
                 if result["stop_reason"] == "stalled" and result["error_m"] > (
                     0.025 if last else _RETRY_YAW_STALL_M
                 ):

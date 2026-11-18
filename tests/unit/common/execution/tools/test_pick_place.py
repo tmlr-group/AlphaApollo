@@ -1007,6 +1007,26 @@ def test_a_descent_stopped_far_above_the_grasp_is_reported_without_another_yaw(r
     assert episode.status().episode_steps_used == result["simulator_steps_executed"]
 
 
+def test_a_stall_that_repeats_at_another_yaw_ends_the_yaw_retries(robot):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.20, -0.15, 0.775])
+    # Something 2 cm above the grasp stops the pads whatever the wrist yaw (v36c T5 l0:
+    # four descents stalled 1.1-1.9 cm short, 130 steps, before the last one closed).
+    rpc.floor_z = 0.79
+
+    _, result = invoke(
+        tools, arm="left", pick=point(-0.20, -0.15, 0.785), place=point(-0.10, -0.10, 0.77),
+        long_axis_yaw_deg=30, object_length_m=0.05,
+    )
+
+    descents = [stage for stage in result["stages"] if stage["stage"] == "descend"]
+    assert len(descents) == 2
+    assert all(stage["stop_reason"] == "stalled" for stage in descents)
+    # The second stall matches the first, so the yaw was not the cause: close there.
+    assert "close" in [stage["stage"] for stage in result["stages"]]
+    assert episode.status().episode_steps_used == result["simulator_steps_executed"]
+
+
 def test_the_planner_sees_the_landed_report_and_stale_reference_note():
     from alphaapollo.domains.robotics.environment.projection import _project_tool_result
 
