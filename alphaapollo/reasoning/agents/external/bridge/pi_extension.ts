@@ -65,6 +65,10 @@ const REASONING_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_REASONING_HISTORY";
 // looping on read-only calls until a wall-clock limit.
 const IDLE_LIMIT_ENV_KEY = "ALPHAAPOLLO_PI_IDLE_LIMIT";
 const IDLE_LIMIT_PREFIX = "ALPHAAPOLLO_PI_IDLE_LIMIT:";
+// Opt-in, with the idle limit: after this many such results the model is told once
+// per idle streak, steered into the running loop, that nothing has changed.
+const IDLE_NUDGE_ENV_KEY = "ALPHAAPOLLO_PI_IDLE_NUDGE";
+const IDLE_NUDGE_PREFIX = "ALPHAAPOLLO_PI_IDLE_NUDGE:";
 const CONTINUATION_PREFIX = "ALPHAAPOLLO_PI_CONTINUATION:";
 // Shared with alphaapollo.reasoning.model_call_clock; the host pauses its budget in between.
 const MODEL_CALL_PREFIX = "ALPHAAPOLLO_MODEL_CALL:";
@@ -1079,11 +1083,40 @@ export default async function (pi: ExtensionAPI) {
   if (!Number.isSafeInteger(idleLimit) || idleLimit < 0) {
     throw new Error(`${IDLE_LIMIT_ENV_KEY} must be a non-negative integer`);
   }
+  const idleNudgeRaw = process.env[IDLE_NUDGE_ENV_KEY];
+  const idleNudge = idleNudgeRaw === undefined ? 0 : Number(idleNudgeRaw);
+  if (!Number.isSafeInteger(idleNudge) || idleNudge < 0) {
+    throw new Error(`${IDLE_NUDGE_ENV_KEY} must be a non-negative integer`);
+  }
   let idleResults = 0;
   let idleLimitReached = false;
+  let idleNudged = false;
   const countIdle = (before: number | undefined, context: { abort(): void }): void => {
     if (idleLimit === 0 || idleLimitReached) return;
     idleResults = episodeState.used !== undefined && episodeState.used === before ? idleResults + 1 : 0;
+    if (idleResults === 0) idleNudged = false;
+    if (idleNudge > 0 && !idleNudged && idleResults >= idleNudge && idleResults < idleLimit) {
+      idleNudged = true;
+      const budget = episodeState.used !== undefined && episodeState.limit !== undefined
+        ? ` ${episodeState.limit - episodeState.used} of ${episodeState.limit} simulator steps remain.` : "";
+      pi.sendUserMessage(
+        `Your last ${idleResults} tool calls changed nothing in the scene, and the environment has not ` +
+        "terminated: the task is not achieved, however complete it looks." + budget +
+        ` After ${idleLimit - idleResults} more calls without a change the episode ends here, unachieved. ` +
+        "Make the next call one that changes the scene: fix the requirement most likely still unmet " +
+        "(an object off-centre, turned, tilted or only partly on its target, an arm not at its initial " +
+        "pose, a gripper not fully open), then measure again.",
+        { deliverAs: "steer" },
+      );
+      const record = {
+        type: "alphaapollo_idle_nudge",
+        idle_tool_results: idleResults,
+        limit: idleLimit,
+        episode_state: { ...episodeState },
+      };
+      process.stderr.write(`${IDLE_NUDGE_PREFIX}${JSON.stringify(record)}\n`);
+      recordAudit(record, context);
+    }
     if (idleResults < idleLimit) return;
     idleLimitReached = true;
     // End the run here. Withdrawing the tools instead sends a request with an

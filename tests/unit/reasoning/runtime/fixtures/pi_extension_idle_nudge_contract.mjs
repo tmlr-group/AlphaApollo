@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import loadExtension from "../../../../../alphaapollo/reasoning/agents/external/bridge/pi_extension.ts";
+
+for (const key of [
+  "ALPHAAPOLLO_INITIAL_CONTENT_PATH",
+  "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES",
+  "ALPHAAPOLLO_PI_SAMPLING",
+  "ALPHAAPOLLO_PI_CONTEXT_LIMIT",
+  "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS",
+  "ALPHAAPOLLO_PI_AUDIT_PATH",
+  "ALPHAAPOLLO_PI_REPORT_MODEL_CALLS",
+  "ALPHAAPOLLO_PI_CONTINUE_LIMIT",
+  "ALPHAAPOLLO_PI_IDLE_LIMIT",
+  "ALPHAAPOLLO_PI_IDLE_NUDGE",
+]) delete process.env[key];
+process.env.ALPHAAPOLLO_MCP_SERVERS = "{}";
+
+const writes = [];
+const originalWrite = process.stderr.write.bind(process.stderr);
+process.stderr.write = (chunk) => { writes.push(String(chunk)); return true; };
+let aborts = 0;
+const context = { abort() { aborts += 1; } };
+const state = (used) => [{
+  type: "text",
+  text: JSON.stringify({ content: JSON.stringify({
+    environment_terminated: false, episode_steps_used: used, max_episode_steps: 1050,
+  }), ok: true }),
+}];
+
+try {
+  // f434m T3 l0: the planner declared the task done and repeated read-only checks
+  // until the idle limit, with 368 steps unused. Halfway to the limit it is told,
+  // once per idle streak and while the run goes on, that nothing has changed.
+  process.env.ALPHAAPOLLO_PI_IDLE_LIMIT = "4";
+  process.env.ALPHAAPOLLO_PI_IDLE_NUDGE = "2";
+  const handlers = new Map();
+  const sent = [];
+  await loadExtension({
+    on(name, handler) { handlers.set(name, handler); },
+    setActiveTools() {},
+    sendUserMessage(content, options) { sent.push({ content, options }); },
+  });
+  const toolResult = handlers.get("tool_result");
+
+  toolResult({ toolCallId: "a", content: state(682), details: {} }, context);
+  toolResult({ toolCallId: "b", content: state(682), details: {} }, context);
+  assert.equal(sent.length, 0);
+  toolResult({ toolCallId: "c", content: state(682), details: {} }, context);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].options.deliverAs, "steer");
+  assert.match(sent[0].content, /368 of 1050 simulator steps remain/);
+  assert.match(sent[0].content, /not achieved/);
+  assert.equal(aborts, 0);
+  assert.ok(writes.some((line) => line.startsWith("ALPHAAPOLLO_PI_IDLE_NUDGE:")));
+
+  // Once per streak; a step resets it, and a new streak is told again.
+  toolResult({ toolCallId: "d", content: state(682), details: {} }, context);
+  assert.equal(sent.length, 1);
+  toolResult({ toolCallId: "e", content: state(700), details: {} }, context);
+  toolResult({ toolCallId: "f", content: state(700), details: {} }, context);
+  toolResult({ toolCallId: "g", content: state(700), details: {} }, context);
+  assert.equal(sent.length, 2);
+  assert.equal(aborts, 0);
+
+  // The limit still ends the run.
+  toolResult({ toolCallId: "h", content: state(700), details: {} }, context);
+  toolResult({ toolCallId: "i", content: state(700), details: {} }, context);
+  assert.equal(aborts, 1);
+} finally {
+  process.stderr.write = originalWrite;
+}
