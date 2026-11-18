@@ -496,19 +496,6 @@ _MOVE_PROPERTIES: dict[str, Any] = {
             "from a requested turn."
         ),
     },
-    "align_yaw_deg": {
-        "type": "number",
-        "minimum": -180,
-        "maximum": 180,
-        "description": (
-            "Instead of turn_deg: the world yaw the object's measured long axis should "
-            "have once placed (the long_axis_yaw_deg convention of locate_objects). The "
-            "tool turns by the smallest angle that gets there from the axis measured at "
-            "the pick, so the object can end up the other way round (180 deg): judge that "
-            "from its close-up and, if so, re-place it with turn_deg 180. Ignored for an "
-            "object without a measured long axis. The result reports align."
-        ),
-    },
     "release_height_m": {
         "type": "number",
         "minimum": 0.0,
@@ -1656,7 +1643,7 @@ class PrimitiveTools:
         x, y = first.get("handover_point_xy") or second["handover_point_xy"]
         handover = {"x": float(x), "y": float(y), "z": table_z}
         budget = int(args.get("max_steps", 260))
-        place_keys = {"place", "_place_footprint", "turn_deg", "align_yaw_deg", "release_height_m", "park"}
+        place_keys = {"place", "_place_footprint", "turn_deg", "release_height_m", "park"}
         pick_keys = {"pick", "object_height_m", "object_length_m", "long_axis_yaw_deg", "_pinch_fraction"}
         blocked_leg = None
         for picker, placer in pairs:
@@ -1886,17 +1873,6 @@ class PrimitiveTools:
                 measured_targets["pick"] = summary
         pick, place = args.get("pick"), args.get("place")
         park = bool(args.get("park", False))
-        align = None
-        if "align_yaw_deg" in args and pick is not None and place is not None and "long_axis_yaw_deg" in args:
-            # The axis is a line: the smallest turn that lays it along the asked yaw.
-            measured_axis = float(args["long_axis_yaw_deg"])
-            turn_deg = (float(args["align_yaw_deg"]) - measured_axis + 90.0) % 180.0 - 90.0
-            args["turn_deg"] = round(turn_deg, 1)
-            align = {
-                "asked_yaw_deg": args["align_yaw_deg"],
-                "measured_yaw_deg": round(measured_axis),
-                "turn_deg": round(turn_deg),
-            }
         if pick is None and place is None and not (park and "arm" in args):
             raise ToolArgumentError("pick_place needs pick, place, or arm with park=true")
         arms = observation.arms
@@ -2115,8 +2091,6 @@ class PrimitiveTools:
                     }
                 self._failed_picks.append((spot, final))
             hint.update(notes)
-            if align is not None:
-                hint["align"] = align
             if landed:
                 hint["landed"] = landed
             if place_shift:

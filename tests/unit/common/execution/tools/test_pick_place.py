@@ -543,28 +543,6 @@ def test_turn_rotates_the_held_object_with_the_wrist(robot):
     assert result["gripper_opening"]["object_turned_deg"] == 90
 
 
-@pytest.mark.parametrize(("axis", "align", "turned"), [(30, 90, 60), (30, -60, -90 + 0), (100, 90, -10)])
-def test_align_turns_the_measured_axis_to_the_asked_direction(robot, axis, align, turned):
-    # v30c T3 l1: re-placing a digit with guessed relative turns (39, 180, 120, -40)
-    # never made it upright; the tool works out the turn from the measured axis.
-    rpc, _, tools = robot
-    rpc.objects.append([-0.20, -0.15, 0.775])
-
-    _, result = invoke(
-        tools,
-        arm="left",
-        pick=point(-0.20, -0.15, 0.785),
-        long_axis_yaw_deg=axis,
-        object_length_m=0.045,
-        place=point(-0.15, -0.20, 0.77),
-        align_yaw_deg=align,
-    )
-
-    assert result["outcome"] == "placed"
-    assert result["gripper_opening"]["object_turned_deg"] == turned
-    assert result["align"] == {"asked_yaw_deg": align, "measured_yaw_deg": axis, "turn_deg": turned}
-
-
 @pytest.mark.parametrize(
     ("axis", "turn", "turned", "limited"),
     [
