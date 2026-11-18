@@ -88,6 +88,8 @@ attempt. Workflow resume and task-service recovery have distinct entry points.
 - [Software examples](../examples/software/README.md) cover workspace and
   application tasks. The [standalone recipes](../examples/basic/standalone_domains/README.md)
   include executable repair and its evidence boundary.
+- [Software evaluation settings](domains/software/eval_setting.md) describe
+  FlashInfer-Bench task sets, Pi feedback revisions and evaluation reporting.
 
 ## Provider integrations
 
