@@ -9,8 +9,10 @@
 | Public cases | 50 per task, 2,000 total |
 | Private cases | 45,600 total, with counts defined per task |
 | Judge | ALE-Bench 1.6.1, revision `f7d927906dc1dcd860ee086e4560d576438b1354` |
-| Submission | C++20, judge version `202301` |
-| Judge workers | 8 per evaluation, with container reuse |
+| Submission | C++20, judge version `202301`, max 512 KiB of UTF-8 source |
+| Compile timeout | 60 seconds |
+| Judge container | 1 CPU quota (100 ms per 100 ms), 2 GiB memory, networking disabled |
+| Judge workers | `num_workers=8`, `reuse_containers=true`. Up to 8 cases in parallel per evaluation |
 | Single-task validation | `ahc002` |
 
 [Official inputs and judge setup](../../../examples/math/ale_bench/README.md)
@@ -31,6 +33,11 @@ AtCoder publishes the limits on each task page, such as
 [official ALE-Bench task archives](https://huggingface.co/datasets/SakanaAI/ALE-Bench/tree/main)
 store the values used by the judge in `<task_id>.zip` → `data.json` →
 `constraints.time_limit` (seconds) and `constraints.memory_limit` (bytes).
+
+The judge compares the larger of elapsed wall time and total CPU time to the
+case time limit. The 1,024 MiB program limit is checked against peak resident
+memory. [Container settings](https://github.com/SakanaAI/ALE-Bench/blob/f7d927906dc1dcd860ee086e4560d576438b1354/src/ale_bench/tool_wrappers/reusable_container_pool.py#L150-L166) ·
+[Timing and memory checks](https://github.com/SakanaAI/ALE-Bench/blob/f7d927906dc1dcd860ee086e4560d576438b1354/src/ale_bench/tool_wrappers/case_runner.py#L1134-L1173).
 
 ## Model requests
 
