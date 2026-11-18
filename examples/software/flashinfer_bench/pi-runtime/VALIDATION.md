@@ -1,5 +1,9 @@
 # Pi 1.5.0 upgrade validation — 2026-11-18
 
+This is the historical pre-main integration record. See the
+[current integration validation](../../../../docs/domains/software/pi150_integration.md)
+for the merged candidate and replacement of the custom workflow/sampling APIs.
+
 Implementation candidate: `d80760496` (the four commits after `01277ef967`).
 This record and the pinned Math documentation link are subsequent prose-only changes.
 Class B: shared execution and native-agent budget/request behavior. Published to

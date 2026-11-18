@@ -102,9 +102,10 @@ INITIAL_CONTENT_ENV = "ALPHAAPOLLO_INITIAL_CONTENT_PATH"
 #: Model-request image window enforced by the bundled extension.
 IMAGE_HISTORY_ENV = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES"
 
-#: Explicit OpenAI Chat Completions overrides, applied by the bundled extension.
+#: Opt-in limit for the native Pi model/tool loop.
 MAX_TURNS_ENV = "ALPHAAPOLLO_PI_MAX_TURNS"
 _TURN_BUDGET_PREFIX = "ALPHAAPOLLO_PI_TURN_BUDGET:"
+#: Explicit OpenAI Chat Completions overrides, applied by the bundled extension.
 SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
 CONTEXT_ENV = "ALPHAAPOLLO_PI_CONTEXT_LIMIT"
 TOKENIZE_TIMEOUT_ENV = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS"
@@ -773,7 +774,7 @@ class PiSession:
             ):
                 raise RuntimeError("pi turn budget acknowledgement does not match configuration")
             metadata = outcome.provider_metadata
-            # Native Pi 0.85 emits a synthetic zero-token error after ctx.abort().
+            # Native Pi emits a synthetic zero-token error after ctx.abort().
             # Accept only that exact, budget-attested stop, never a provider failure.
             native_budget_abort = (
                 metadata.get("provider_error") == "This operation was aborted"
