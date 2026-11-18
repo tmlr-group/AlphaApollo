@@ -357,10 +357,6 @@ _FLAT_BASE_WIDTH_M = 0.05
 # A relay whose handover landing was not seen parks its first arm (within this many
 # steps) and measures again before the second arm picks.
 _RELAY_PARK_STEPS = 80
-# A relay's first arm retreats this far toward its home after the handover release, so
-# its hand no longer hides the object from the fixed camera and the landing is measured
-# without parking first (f909m T1 l0: every handover landing unseen, 54-step parks).
-_RELAY_ASIDE_M = 0.12
 # A later move of a sequence whose pick point no longer has a measured top within the
 # snap radius is skipped (0 steps) unless a hand is this close and may hide it.
 _HAND_SHADOW_M = 0.15
@@ -1653,7 +1649,6 @@ class PrimitiveTools:
             first_leg = {key: value for key, value in args.items() if key not in place_keys} | {
                 "arm": picker,
                 "place": handover,
-                "_retreat_aside": True,
                 "_accept_off_axis": True,
             }
             second_leg = {key: value for key, value in args.items() if key not in pick_keys} | {
@@ -2480,11 +2475,7 @@ class PrimitiveTools:
             opening["after_release"] = jaw("after_release")
             if halted(result):
                 return finish("interrupted")
-            retreat = above
-            if args.get("_retreat_aside"):
-                aside = np.asarray(home[0][:2], dtype=float) - surface[:2]
-                retreat = above + np.append(aside / max(np.linalg.norm(aside), 1e-9) * _RELAY_ASIDE_M, 0.0)
-            result = servo("retreat", retreat, wrist, -1.0)
+            result = servo("retreat", above, wrist, -1.0)
             outcome = "placed"
             if halted(result):
                 return finish(outcome)
