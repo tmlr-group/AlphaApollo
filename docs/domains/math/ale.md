@@ -45,10 +45,9 @@ memory. [Container settings](https://github.com/SakanaAI/ALE-Bench/blob/f7d92790
 | Model and reasoning | `model=qwen3.8-27b-fp8`, `reasoning_effort=medium` |
 | Sampling | `temperature=1`, `top_p=0.95`, `top_k=20`, `seed=0` |
 | Context | 131,072 tokens per request, including input and output |
-| Output limit | 131,072 minus the token count of the complete input |
 
-Send the model, reasoning effort, sampling parameters and computed output token
-limit explicitly in each generation request.
+Send the model, reasoning effort and sampling parameters explicitly in each
+generation request.
 
 ## Direct
 
@@ -67,7 +66,7 @@ limit explicitly in each generation request.
 | Turns per round | At most 128 |
 | Tools | Pi file and shell tools, no separate tool-call cap |
 | Tool limits | Bash timeout 600 seconds per call, Pi tool output defaults |
-| Context | Pi `models.json` sets `contextWindow=131072`. The Apollo Pi runtime sets `session.context_limit=131072` and computes the output budget |
+| Context | `contextWindow=131072` in Pi's `models.json` |
 | Compaction | `enabled=true`, `reserveTokens=16384`, `keepRecentTokens=20000` |
 | Round state | Fresh conversation in the same task workspace, with the latest source and previous round's public feedback |
 | Public evaluation | All 50 official public cases (seeds 0–49) per round, up to 250 case evaluations per task |
@@ -82,7 +81,7 @@ limit explicitly in each generation request.
 | Round budget | At most 128 agent turns through the experiment's Pi turn limiter |
 | Round timeout | `session.timeout_s=null` |
 | Pi model context | `models.json` sets `contextWindow=131072` for Pi's estimated token budget and compaction |
-| Per-request context | Apollo run YAML sets `runtimes.<role>.options.session.context_limit=131072` and uses the provider's `/tokenize` count to set the output limit |
+| Per-request context | `runtimes.<role>.options.session.context_limit=131072` in the Apollo run YAML |
 | Compaction | `enabled=true`, `reserveTokens=16384`, `keepRecentTokens=20000` |
 | Round state | Fresh conversation in the same task workspace, with the latest source and full public feedback history |
 | Public evaluation | All 50 official public cases (seeds 0–49) per round, up to 250 case evaluations per task |
