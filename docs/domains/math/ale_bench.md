@@ -14,6 +14,7 @@ Apollo and Pi.
 | Objective direction | 10 minimization tasks and 30 maximization tasks |
 | Official judge | ALE-Bench v1.6.1, revision `f7d927906dc1dcd860ee086e4560d576438b1354` |
 | Submission and execution | C++20, judge version `202301`, with time, memory and interaction constraints set per task |
+| Judge execution | 8 workers per evaluation, with container reuse |
 
 For a single-task validation, use `ahc002` to check the submission and public
 scoring path. For a subset, pin the same task IDs for all methods. For the
@@ -22,18 +23,27 @@ See the [adapter and official input setup](../../../examples/math/ale_bench/READ
 
 ## Methods and feedback
 
+The round and tool budgets carry forward from the previous comparison.
+
 | Setting | Direct | Apollo | Pi |
 | --- | --- | --- | --- |
-| Proposals per task | 1 generation, no tools | 1 initial proposal and 4 revisions | 1 initial proposal and 4 revisions |
+| Rounds per task | 1 | 5 (1 initial proposal + 4 revisions) | 5 (1 initial proposal + 4 revisions) |
+| Max model turns per round | 1 | 128 | 128 |
+| Max environment steps per round | — | 128 | — |
+| Max tool calls per round | 0 | 256 | No separate cap |
+| Tool timeout per call | — | 600 s | 600 s for Bash |
+| Tool output limit | — | 8,192 bytes per stream | Pi tool defaults |
 | Public cases per proposal | All 50 official public cases | Seeds `0–4`, fixed across rounds | Seeds `0–4`, fixed across rounds |
-| Revision input | — | Current source and public feedback history | Same task workspace, latest source and most recent public feedback |
-| Agent tools | — | Tools granted by the Apollo recipe | Pi file and shell tools |
+| Conversation per round | — | Fresh conversation, same task workspace | Fresh conversation, same task workspace |
+| Revision input | — | Latest source and full public feedback history | Latest source and most recent public feedback |
+| Agent tools | — | 12 tools for files, shell, Python, CGAL, SageMath and Regina | Pi file and shell tools |
 | Final candidate | The single submission | Best eligible public candidate | Best eligible public candidate |
 | Private evaluation | One pass over all official private cases | Same | Same |
 
-Each iterative method schedules 25 public case evaluations per task across
-five proposals, using five distinct cases. The solver can continue editing the
-latest source while final selection considers all saved eligible candidates.
+A model turn can issue multiple tool calls. Each iterative method schedules
+25 public case evaluations per task across five proposals, using five distinct
+cases. The solver can continue editing the latest source while final selection
+considers all saved eligible candidates.
 Score maximization and minimization tasks in their official directions and
 retain the earliest candidate on a tie. Keep private inputs, results and
 diagnostics outside the solver workspace and revision prompts.
@@ -62,8 +72,7 @@ uses external Codex, four total proposals, five public cases and
 a terminal private verifier. For the native workflow, prepare with `--rounds 5`
 and enable `private_final` in the comparison recipe.
 
-The November Pi run used Pi 1.3.0, a 262,144-token context, automatic compaction
-disabled and a 128-turn limit per proposal. The benchmark wrapper started a
-fresh Pi conversation for each proposal and retained the workspace. Use those
-settings when interpreting that run's results. The shared profile in the
-[Math settings](eval_setting.md) applies to future aligned runs.
+The November Pi run used Pi 1.3.0, a 262,144-token context, and disabled
+compaction. It had no round wall-clock limit and disabled HTTP idle timeout.
+The [Math settings](eval_setting.md) give the model and context profile for
+future aligned runs.
