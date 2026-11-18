@@ -3,17 +3,13 @@
 | Setting | Value |
 | --- | --- |
 | Agent | Pi Coding Agent `1.5.0` |
-| Model | `qwen3.8-27b-fp8` |
-| Base URL | `http://127.0.0.1:19400/v1` |
-| Reasoning effort | `medium` |
-| Temperature | `1` |
-| Top-p | `0.95` |
-| Generation seed | `0` |
-| Client context | `131072` tokens (`contextWindow` and `session.context_limit`) |
-| Max output | Remaining context |
-| Pi compaction | Enabled |
-| `reserveTokens` | `16384` |
-| `keepRecentTokens` | `20000` |
+| Model and reasoning | `model=qwen3.8-27b-fp8`, `reasoning_effort=medium` |
+| Sampling | `temperature=1`, `top_p=0.95`, `seed=0` |
+| Context and output | `contextWindow=131072`, `session.context_limit=131072`, output capped by the remaining context |
+| Pi compaction | `enabled=true`, `reserveTokens=16384`, `keepRecentTokens=20000` |
+
+Send `model`, `reasoning_effort`, `temperature`, `top_p`, `seed`, and the
+computed output token limit explicitly in each generation request.
 
 ## Benchmarks
 
