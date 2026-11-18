@@ -44,8 +44,6 @@ def environment():
         "gpu": props.name,
         "memory": props.total_memory,
         "capability": list(torch.cuda.get_device_capability(0)),
-        # Conservative: timing is reused only on the same physical card.
-        "uuid": os.environ["CUDA_VISIBLE_DEVICES"],
         "driver": subprocess.check_output(
             ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"], text=True
         ).strip(),
@@ -92,7 +90,12 @@ def write_entry(root, key, latency):
         raise RuntimeError("Invalid measured reference latency")
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    value = {"identity": key, "latency_ms": latency, "measured_at": time.time()}
+    value = {
+        "identity": key,
+        "latency_ms": latency,
+        "measured_at": time.time(),
+        "source_gpu_uuid": os.environ.get("CUDA_VISIBLE_DEVICES"),
+    }
     path = root / (digest(key) + ".json")
     tmp = path.with_suffix(".tmp")
     with tmp.open("w") as f:

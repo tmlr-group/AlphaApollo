@@ -22,7 +22,7 @@ class CacheTests(unittest.TestCase):
             self.assertIsNone(cache.read_entry(tmp, key))
             cache.write_entry(tmp, key, 1.2)
             self.assertEqual(cache.read_entry(tmp, key)["latency_ms"], 1.2)
-            self.assertIsNone(cache.read_entry(tmp, {**key, "gpu": "another-card"}))
+            self.assertIsNone(cache.read_entry(tmp, {**key, "gpu": "A800"}))
             for invalid in (0, -1, float("inf"), float("nan")):
                 with self.assertRaises(RuntimeError):
                     cache.write_entry(tmp, key, invalid)
@@ -32,6 +32,16 @@ class CacheTests(unittest.TestCase):
             path.write_text(json.dumps(value))
             with self.assertRaises(RuntimeError):
                 cache.read_entry(tmp, key)
+
+    def test_gpu_uuid_is_provenance_not_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            key = {"gpu": "NVIDIA A100-PCIE-40GB", "workload": "one"}
+            with patch.dict("os.environ", {"CUDA_VISIBLE_DEVICES": "card-a"}):
+                cache.write_entry(tmp, key, 1.2)
+            with patch.dict("os.environ", {"CUDA_VISIBLE_DEVICES": "card-b"}):
+                result = cache.read_entry(tmp, key)
+            self.assertEqual(result["source_gpu_uuid"], "card-a")
+            self.assertEqual(result["latency_ms"], 1.2)
 
     def test_content_hash_changes_for_input_and_reference(self):
         with tempfile.TemporaryDirectory() as tmp:
