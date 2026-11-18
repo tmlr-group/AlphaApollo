@@ -79,6 +79,7 @@ generation request.
 | Agent | Pi Coding Agent `1.5.0` through Apollo (`type: external`, `agent: pi`) |
 | Rounds per task | 5 (1 initial proposal + 4 revisions) |
 | Turns per round | At most 128 agent turns through the experiment's Pi turn limiter |
+| Tools | 12 Apollo tools exposed to Pi through MCP, with 8,192 bytes of output per stream |
 | Round timeout | `session.timeout_s=null` |
 | Pi model context | `models.json` sets `contextWindow=131072` for Pi's estimated token budget and compaction |
 | Exact per-request cap | `runtimes.<role>.options.session.context_limit=131072` in the Apollo run YAML |
@@ -89,6 +90,48 @@ generation request.
 
 The stock external Pi runtime has no `max_turns` YAML field. The experiment
 runner needs a Pi turn limiter.
+
+### Apollo tools in Pi
+
+Apollo exposes the 12 tools below to Pi through MCP. `tool_mode: no_builtin`
+keeps the Apollo grants as the tool set for this method.
+
+```yaml
+environment:
+  type: none
+
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: pi
+      model: qwen3.8-27b-fp8
+      candidate_file: solution.cpp
+      reuse_workspace: true
+      max_observation_stream_bytes: 8192
+      tools:
+        - read
+        - write
+        - edit
+        - bash
+        - grep
+        - find
+        - ls
+        - python_execute
+        - cgal_surface_remesh
+        - sage_execute
+        - regina_inspect
+        - regina_propose_or_apply
+      session:
+        tool_mode: no_builtin
+        context_limit: 131072
+        timeout_s: null
+```
+
+Apollo's stock bridge applies a **4-call total cap** and a **600-second
+per-call timeout** to this grant because it includes `cgal_surface_remesh`.
+Resolve the bridge-wide call cap before launching the 128-turn-only ALE
+protocol. [Current Math tool bridge limits](../../../examples/math/TOOLS.md#external-agent-configuration)
 
 ## Scoring
 
