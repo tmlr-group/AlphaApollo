@@ -73,10 +73,6 @@ limit explicitly in each generation request.
 | Public evaluation | All 50 official public cases (seeds 0–49) per round, up to 250 case evaluations per task |
 | Private evaluation | All private cases once, using the candidate with the best eligible 50-case public score |
 
-The previous Pi run used five public cases per round (seeds 0–4), Pi 1.3.0,
-a 262,144-token context, and disabled compaction. It had no round wall-clock
-limit or HTTP idle timeout.
-
 ## Apollo
 
 | Setting | Value |
@@ -89,8 +85,6 @@ limit or HTTP idle timeout.
 | Round state | Fresh conversation in the same task workspace, with the latest source and full public feedback history |
 | Public evaluation | All 50 official public cases (seeds 0–49) per round, up to 250 case evaluations per task |
 | Private evaluation | All private cases once, using the candidate with the best eligible 50-case public score |
-
-The previous Apollo run used five public cases per round (seeds 0–4).
 
 ## Scoring
 
@@ -105,3 +99,8 @@ Performance across matching task IDs, with the denominator and treatment of
 missing submissions stated. Record judge and storage failures separately from
 submission outcomes. Retry failed judging with the same frozen source and
 retain the original failure record.
+
+## Archive
+
+[Previous FP8 256K settings](archive/ale-fp8-256k/settings.md) ·
+[Results](archive/ale-fp8-256k/results.md)
