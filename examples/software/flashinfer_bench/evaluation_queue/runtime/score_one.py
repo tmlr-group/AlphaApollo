@@ -4,13 +4,12 @@ import json
 from pathlib import Path
 
 
-def main():
+def load_task():
     import memory_lifecycle
     import torch
 
     memory_lifecycle.install()
-    from alphadiana.benchmarks.flashinfer_bench import FlashInferBenchmark, FlashInferScorer
-    from alphadiana.harness.base import AgentResponse
+    from alphadiana.benchmarks.flashinfer_bench import FlashInferBenchmark
 
     job = json.loads(Path("/output/job.json").read_text())
     # Actual seeded kernel witness, once per isolated process and outside timing.
@@ -45,6 +44,16 @@ def main():
         if key not in ("prompt_version", "prompt_sha256"):
             assert binding[key] == expected[key], ("frozen task mismatch", key)
     task.metadata = job["metadata"]
+    return task, job
+
+
+def main():
+    import reference_cache
+    from alphadiana.benchmarks.flashinfer_bench import FlashInferScorer
+    from alphadiana.harness.base import AgentResponse
+
+    task, job = load_task()
+    reference_cache.install(reference_cache.environment())
     response = AgentResponse(
         answer=job["answer"], raw_output=job["answer"], wall_time_sec=job["wall_time_sec"]
     )
@@ -57,6 +66,15 @@ def main():
         policy = apply_policy(scorer._runtime)
         Path("/output/evaluation-policy.json").write_text(json.dumps(policy, indent=2))
         result = scorer.score(task, response)
+        result.metadata["reference_timing_policy"] = {
+            "kind": "cached_reference_latency_fresh_correctness_and_candidate_timing",
+            "events": [
+                json.loads(line)
+                for line in Path("/output/reference-cache-events.jsonl").read_text().splitlines()
+            ]
+            if Path("/output/reference-cache-events.jsonl").exists()
+            else [],
+        }
         out = {
             "correct": result.correct,
             "score": result.score,

@@ -4,6 +4,7 @@ import fcntl
 import getpass
 import json
 import os
+import shutil
 import subprocess
 import time
 import uuid
@@ -92,35 +93,18 @@ def event(kind, **kw):
         f.write(json.dumps({"time": time.time(), "kind": kind, **kw}) + "\n")
 
 
-def execute(path, gpu, state):
-    payload = json.loads(path.read_text())
-    ident = digest(payload)
-    assert ident == path.stem
-    attempt = R / "attempts" / ident / uuid.uuid4().hex
-    attempt.mkdir(parents=True)
-    atomic(attempt / "job.json", payload)
-    atomic(attempt / "assignment.json", {"gpu": gpu, "host": HOST, "qpool_reason": REASON})
-    state["active"] = {"job": ident, "attempt": str(attempt)}
-    atomic(R / "state.json", state)
-    # Fresh qpool ownership plus physical inventory immediately before CUDA startup.
-    host = next(h for h in qpool("gpu")["hosts"] if h["host"] == HOST)
-    assert any(g["uuid"] == gpu["uuid"] for g in owned_holds(host)), (
-        "qpool hold expired before scoring"
-    )
-    current = next(g for g in inventory() if g["uuid"] == gpu["uuid"])
-    if not eligible_gpu(current) or current["processes"] or current["memory_used"] >= 500:
-        return
-    assets = json.loads((R / "assets.json").read_text())
-    with (attempt / "process.log").open("ab") as log:
+def run_phase(attempt, gpu, state, assets, script, cache):
+    with (attempt / (script + ".log")).open("ab") as log:
         child = subprocess.Popen(
-            command(R, attempt, gpu, assets),
+            command(R, attempt, gpu, assets, script=script, reference_cache=cache),
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        state["active"]["phase"] = script
         state["active"]["process"] = identity(child.pid)
         atomic(R / "state.json", state)
-        atomic(attempt / "process.json", state["active"]["process"])
+        atomic(attempt / (script + ".process.json"), state["active"]["process"])
         interruption = None
         try:
             while True:
@@ -144,15 +128,53 @@ def execute(path, gpu, state):
                 time.sleep(2)
         finally:
             stop(child)
+    return child.returncode, interruption
+
+
+def execute(path, gpu, state):
+    payload = json.loads(path.read_text())
+    ident = digest(payload)
+    assert ident == path.stem
+    attempt = R / "attempts" / ident / uuid.uuid4().hex
+    attempt.mkdir(parents=True)
+    atomic(attempt / "job.json", payload)
+    atomic(attempt / "assignment.json", {"gpu": gpu, "host": HOST, "qpool_reason": REASON})
+    state["active"] = {"job": ident, "attempt": str(attempt)}
+    atomic(R / "state.json", state)
+    # Fresh qpool ownership plus physical inventory immediately before CUDA startup.
+    host = next(h for h in qpool("gpu")["hosts"] if h["host"] == HOST)
+    assert any(g["uuid"] == gpu["uuid"] for g in owned_holds(host)), (
+        "qpool hold expired before scoring"
+    )
+    current = next(g for g in inventory() if g["uuid"] == gpu["uuid"])
+    if not eligible_gpu(current) or current["processes"] or current["memory_used"] >= 500:
+        return
+    assets = json.loads((R / "assets.json").read_text())
+    cache = R / "reference-cache"
+    cache.mkdir(exist_ok=True)
+    # Candidate processes never see a writable copy of the persistent cache.
+    staged = attempt / "reference-stage"
+    shutil.copytree(cache, staged)
+    code, interruption = run_phase(attempt, gpu, state, assets, "prepare_reference.py", staged)
+    if not interruption and code == 0 and (attempt / "preparation.json").exists():
+        receipt = json.loads((attempt / "preparation.json").read_text())
+        for key in receipt["keys"]:
+            if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+                raise RuntimeError("Invalid prepared cache key")
+            entry = json.loads((staged / (key + ".json")).read_text())
+            if digest(entry["identity"]) != key:
+                raise RuntimeError("Prepared cache identity mismatch")
+            atomic(cache / (key + ".json"), entry)
+        code, interruption = run_phase(attempt, gpu, state, assets, "score_one.py", cache)
     if interruption:
         atomic(attempt / "interruption.json", interruption)
         event("candidate_requeued", job=ident, **interruption)
         return
-    if child.returncode or not (attempt / "result.json").exists():
+    if code or not (attempt / "result.json").exists():
         answer = {
             "status": "blocked",
             "error": {
-                "exit": child.returncode,
+                "exit": code,
                 "attempt": str(attempt),
                 "reason": "scorer infrastructure/engineering failure, not a candidate zero",
             },

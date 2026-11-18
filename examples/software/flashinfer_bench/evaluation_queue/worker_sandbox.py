@@ -3,7 +3,7 @@
 from pathlib import Path
 
 
-def command(root, attempt, gpu, assets, script="score_one.py"):
+def command(root, attempt, gpu, assets, script="score_one.py", reference_cache=None):
     root, attempt = Path(root), Path(attempt)
     bwrap = assets.get("bwrap", "/usr/bin/bwrap")
     a = [bwrap, "--unshare-all", "--die-with-parent", "--new-session"]
@@ -34,6 +34,12 @@ def command(root, attempt, gpu, assets, script="score_one.py"):
         (str(root / "runtime"), "/scripts"),
     ]:
         a += ["--ro-bind", src, dst]
+    if reference_cache is not None:
+        a += [
+            "--bind" if script == "prepare_reference.py" else "--ro-bind",
+            str(reference_cache),
+            "/reference-cache",
+        ]
     (attempt / "tmp").mkdir(exist_ok=True)
     a += [
         "--bind",
