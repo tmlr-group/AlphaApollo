@@ -71,11 +71,12 @@ limit explicitly in each generation request.
 | Context | Pi `models.json` sets `contextWindow=131072`. The Apollo Pi runtime sets `session.context_limit=131072` and computes the output budget |
 | Compaction | `enabled=true`, `reserveTokens=16384`, `keepRecentTokens=20000` |
 | Round state | Fresh conversation in the same task workspace, with the latest source and previous round's public feedback |
-| Public evaluation | Seeds 0–4 per round, 25 case evaluations per task across five rounds |
-| Private evaluation | All private cases on the best eligible public candidate, once |
+| Public evaluation | All 50 official public cases (seeds 0–49) per round, up to 250 case evaluations per task |
+| Private evaluation | All private cases once, using the candidate with the best eligible 50-case public score |
 
-The previous Pi run used Pi 1.3.0, a 262,144-token context, and disabled
-compaction. It had no round wall-clock limit or HTTP idle timeout.
+The previous Pi run used five public cases per round (seeds 0–4), Pi 1.3.0,
+a 262,144-token context, and disabled compaction. It had no round wall-clock
+limit or HTTP idle timeout.
 
 ## Apollo
 
@@ -87,8 +88,10 @@ compaction. It had no round wall-clock limit or HTTP idle timeout.
 | Tools | 12 tools for files, shell, Python, CGAL, SageMath and Regina |
 | Tool limits | 600 seconds per call, 8,192 bytes per output stream |
 | Round state | Fresh conversation in the same task workspace, with the latest source and full public feedback history |
-| Public evaluation | Seeds 0–4 per round, 25 case evaluations per task across five rounds |
-| Private evaluation | All private cases on the best eligible public candidate, once |
+| Public evaluation | All 50 official public cases (seeds 0–49) per round, up to 250 case evaluations per task |
+| Private evaluation | All private cases once, using the candidate with the best eligible 50-case public score |
+
+The previous Apollo run used five public cases per round (seeds 0–4).
 
 ## Scoring
 
