@@ -57,12 +57,20 @@ interpolates the same value. A zero revision budget removes the revision edge.
 refuses an existing output directory. Preserve failures and use a new directory
 for an explicitly authorized new attempt.
 
-Pi continuation uses an explicit session UUID and a session directory in each
-owned workspace. Missing session state fails instead of silently creating a fresh
-conversation. The system prompt and workspace cannot change within a retained
-session. Default Pi callers remain ephemeral. Pi 0.80.10 exposes the required
-`--session-id` / `--session-dir` interface; use the validation record for actually
-exercised versions.
+Pi continuation uses an explicit session UUID and a private session directory
+outside the editable workspace. This prepared recipe retains conversations under
+`pi-audit/`. Without an audit directory, the session uses a private temporary
+directory removed on close. Missing session state fails instead of silently
+creating a fresh conversation. The system prompt and workspace cannot change
+within a retained session. Default Pi callers remain ephemeral.
+
+Sandbox launchers must make the explicit `--session-dir` available to Pi in
+addition to its project and per-call audit directory. Moving the conversation
+protects it from ordinary project cleanup; it is not a security boundary against
+tools deliberately accessing runtime paths. Pi 0.80.10 exposes the required
+`--session-id` / `--session-dir` interface; see the
+[validation record](../../../docs/validation/2026-11-16-flashinfer-pi.md) for
+actually exercised versions and outstanding live validation.
 
 ## Candidate and score contracts
 
