@@ -110,6 +110,7 @@ def test_real_pi_cli_stops_before_third_generation(tmp_path):
                                 "reasoning": False,
                                 "contextWindow": 131072,
                                 "maxTokens": 1024,
+                                "samplingParams": {"top_k": 20, "reasoning_effort": "medium"},
                             }
                         ],
                     }
@@ -128,9 +129,7 @@ def test_real_pi_cli_stops_before_third_generation(tmp_path):
         sampling={
             "temperature": 1,
             "top_p": 0.95,
-            "top_k": 20,
             "seed": 0,
-            "reasoning_effort": "medium",
         },
         isolate_discovery=True,
         timeout_s=30,

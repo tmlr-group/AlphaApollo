@@ -34,8 +34,6 @@ runtimes:
         sampling:
           temperature: 1.0
           top_p: 0.95
-          top_k: 20
-          reasoning_effort: medium
           seed: 0
     type: external
 verifiers:

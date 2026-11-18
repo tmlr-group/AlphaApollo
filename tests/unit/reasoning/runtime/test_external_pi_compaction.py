@@ -271,18 +271,17 @@ export default function(pi) {
         )
         budgets = outcome.provider_metadata["context_budgets"]
         assert len(budgets) == len(requests)
-        assert {b["kind"] for b in budgets} == {"generation", "compaction"}
+        # Pi 1.5 sizes summaries from the model output limit fitted to its own
+        # estimate; the extension still caps them to the counted remaining space.
         for body, budget in zip(requests, budgets, strict=True):
+            remaining = budget["context_limit"] - budget["prompt_tokens"]
             assert body["max_tokens"] == budget["max_tokens"]
-            remaining = 262144 - budget["prompt_tokens"]
-            if budget["kind"] == "generation":
-                assert body["max_tokens"] == remaining == 262044
-            else:
-                # Pi 1.5 summaries use the model output limit, not reserveTokens.
-                # Preserve the SDK request and enforce the exact context bound.
-                requested = budget["requested_max_tokens"]
-                assert type(requested) is int and requested > 0
-                assert body["max_tokens"] == min(requested, remaining)
+            assert (
+                body["max_tokens"] == 262044
+                if body.get("tools")
+                else 0 < body["max_tokens"] <= remaining
+            )
+        assert {b["kind"] for b in budgets} == {"generation", "compaction"}
         if summary_error == "tokenize-transient":
             assert budgets[0]["tokenize_attempts"] == 3
             assert budgets[0]["tokenize_retry_wait_ms"] >= 750

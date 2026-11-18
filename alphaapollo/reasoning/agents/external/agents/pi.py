@@ -157,41 +157,21 @@ def _private_audit_root(path: str | Path) -> Path:
     return root
 
 
-def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | float | str]:
+def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | float]:
     if sampling is None:
         return {}
     if not isinstance(sampling, Mapping):
         raise TypeError("sampling must be a mapping")
-    unknown = set(sampling) - {
-        "temperature",
-        "top_p",
-        "top_k",
-        "seed",
-        "max_tokens",
-        "reasoning_effort",
-    }
+    unknown = set(sampling) - {"temperature", "top_p", "seed", "max_tokens"}
     if unknown:
         raise ValueError(f"unsupported Pi sampling fields: {sorted(unknown)}")
     result = dict(sampling)
     for name, value in result.items():
-        if name == "reasoning_effort":
-            if not isinstance(value, str) or value not in {
-                "none",
-                "minimal",
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-            }:
-                raise ValueError("sampling.reasoning_effort must be a supported effort level")
-            continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"sampling.{name} must be a number")
-        if name in ("seed", "max_tokens", "top_k"):
+        if name in ("seed", "max_tokens"):
             if not isinstance(value, int) or abs(value) > 2**53 - 1:
                 raise ValueError(f"sampling.{name} must be a JavaScript-safe integer")
-            if name == "top_k" and value != -1 and value < 1:
-                raise ValueError("sampling.top_k must be positive or -1 (disabled)")
             if name == "max_tokens" and value < 1:
                 raise ValueError("sampling.max_tokens must be positive")
         elif not math.isfinite(value):

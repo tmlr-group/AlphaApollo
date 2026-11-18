@@ -22,7 +22,7 @@ workloads to make the run appear complete. `smoke10` selects ten definitions;
 Configure the Pi provider in a dedicated `PI_CODING_AGENT_DIR/models.json`. Use
 an OpenAI-compatible endpoint with the intended model identity, a context window
 large enough for the request and `contextWindow: 131072`.
-Install the exact **Pi 1.5.0** runtime with `npm ci --prefix examples/software/flashinfer_bench/pi-runtime`. Add its `node_modules/.bin` to `PATH`. The recipe requests temperature 1.0, top-p 0.95, top-k 20, seed 0 and explicit `reasoning_effort: medium` with `thinking: medium`; `context_limit: 131072` allocates the remaining context to ordinary generation. The provider must expose the matching `/tokenize` endpoint.
+Install the exact **Pi 1.5.0** runtime with `npm ci --prefix examples/software/flashinfer_bench/pi-runtime`. Add its `node_modules/.bin` to `PATH`. The recipe requests temperature 1.0, top-p 0.95 and seed 0 with `thinking: medium`. The model profile uses native Pi `samplingParams: {top_k: 20, reasoning_effort: medium}`; `context_limit: 131072` allocates the remaining context to ordinary generation. The provider must expose the matching `/tokenize` endpoint.
 Use a new run directory when changing sampling settings; preserve historical
 configs and do not combine candidates generated under different settings into
 one matched run.

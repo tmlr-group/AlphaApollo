@@ -26,6 +26,10 @@
             "chatTemplateKwargs": {
               "enable_thinking": true
             }
+          },
+          "samplingParams": {
+            "top_k": 20,
+            "reasoning_effort": "medium"
           }
         }
       ]

@@ -196,13 +196,12 @@ export async function fitContext(
   const field = "max_completion_tokens" in payload ? "max_completion_tokens" : "max_tokens";
   const requested = payload[field];
   if (kind === "compaction" && (!Number.isSafeInteger(requested) || (requested as number) < 1)) {
-    throw new Error("native compaction must supply its summary output budget");
+    throw new Error("native compaction must supply its reserved summary budget");
   }
   const maxTokens = kind === "compaction" ? Math.min(requested as number, remaining) : remaining;
   return {
     payload: { ...payload, [field]: maxTokens },
     budget: { context_limit: limit, prompt_tokens: count, max_tokens: maxTokens, kind,
-      ...(kind === "compaction" ? { requested_max_tokens: requested } : {}),
       ...(attempts === 1 ? {} : {
         tokenize_attempts: attempts,
         tokenize_retry_wait_ms: Math.ceil(retryWaitMs),
@@ -735,7 +734,7 @@ export default async function (pi: ExtensionAPI) {
   // PiSession validates these options before starting Pi. Keep this opt-in so
   // configured-default sessions retain the provider's own sampling behavior.
   const samplingRaw = process.env[SAMPLING_ENV_KEY];
-  let sampling: Record<string, number | string> | undefined;
+  let sampling: Record<string, number> | undefined;
   let samplingFailure: string | undefined;
   if (contextRaw !== undefined && (!Number.isSafeInteger(contextLimit) || contextLimit! < 1)) {
     samplingFailure = "invalid context_limit";

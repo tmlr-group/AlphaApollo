@@ -40,12 +40,13 @@ selects enabled thinking for this chat-template provider;
 it does not establish a server-enforced numerical thinking-token budget.
 In Pi1.5.0, compaction summaries use the model output limit, not `reserveTokens`
 as an output cap. Preserve that native request, constrain it to remaining context,
-and record both requested and emitted summary budgets.
+and record the emitted summary budget.
 
 Install the exact package with the [runtime lockfile](../../../examples/software/flashinfer_bench/pi-runtime/package-lock.json).
 Use its [model profile](../../../examples/software/flashinfer_bench/pi-runtime/models.example.json)
 and [settings](../../../examples/software/flashinfer_bench/pi-runtime/settings.json).
-Set `session.context_limit: 131072`, remove `sampling.max_tokens`, and use the
+Set the model profile's native `samplingParams` to `{top_k: 20, reasoning_effort: medium}`.
+These fields do not need an Apollo sampling override. Set `session.context_limit: 131072`, remove `sampling.max_tokens`, and use the
 matching model's `/tokenize` endpoint. Keep `max_turns: 51`, `reuse_session: false`,
 `reuse_workspace: true`, and `revision_budget: 9` in the
 [recipe](../../../examples/software/flashinfer_bench/config_iterative.yaml).
