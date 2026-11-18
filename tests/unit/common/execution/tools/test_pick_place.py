@@ -1030,6 +1030,45 @@ def test_a_sequence_stops_at_the_first_move_that_is_not_placed(robot, monkeypatc
 
 
 @pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_later_move_whose_object_left_with_an_earlier_one_is_skipped(robot, monkeypatch):
+    rpc, episode, tools = robot
+    # A watch measured as two regions (f909m/v30a T1 l0): taking the first takes both.
+    rpc.objects.extend([[-0.20, -0.15, 0.775], [-0.18, -0.15, 0.775], [-0.10, -0.20, 0.775]])
+    move = rpc.request
+
+    def carried_along(op, **kwargs):
+        reply = move(op, **kwargs)
+        rpc.objects[1] = list(rpc.objects[0])
+        return reply
+
+    def surfaces(self, camera):
+        regions = [
+            {"id": index + 1, "centre_xyz": [x, y, z + 0.01], "height_m": 0.02, "length_m": 0.03,
+             "width_m": 0.03, "long_axis_yaw_rad": 0.0, "pixel": [320, 240], "bbox": [300, 220, 340, 260]}
+            for index, (x, y, z) in enumerate(rpc.objects)
+        ]
+        return {"episode_steps_used": self.status().episode_steps_used, "support_plane_z_m": 0.765,
+                "image_size": [640, 480], "regions": regions}
+
+    monkeypatch.setattr(rpc, "request", carried_along)
+    monkeypatch.setattr(type(episode), "surface_objects", surfaces)
+    place = point(-0.30, -0.05, 0.775)
+
+    _, result = invoke(
+        tools,
+        arm="left",
+        pick=point(-0.20, -0.15, 0.785),
+        place=place,
+        then=[{"arm": "left", "pick": point(-0.18, -0.15, 0.785), "place": place},
+              {"arm": "left", "pick": point(-0.10, -0.20, 0.785), "place": place}],
+    )
+
+    assert [m["outcome"] for m in result["moves"]] == ["placed", "pick_gone", "placed"]
+    assert result["moves"][1]["simulator_steps_executed"] == 0
+    assert episode.status().episode_steps_used == result["simulator_steps_executed"]
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
 def test_a_stale_reference_anywhere_in_a_sequence_refuses_the_call(robot, monkeypatch):
     rpc, episode, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])

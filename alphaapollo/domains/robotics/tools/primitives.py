@@ -361,6 +361,9 @@ _RELAY_PARK_STEPS = 80
 # its hand no longer hides the object from the fixed camera and the landing is measured
 # without parking first (f909m T1 l0: every handover landing unseen, 54-step parks).
 _RELAY_ASIDE_M = 0.12
+# A later move of a sequence whose pick point no longer has a measured top within the
+# snap radius is skipped (0 steps) unless a hand is this close and may hide it.
+_HAND_SHADOW_M = 0.15
 # A predicted leg that ends farther than this from its pose counts as blocked; the
 # servo itself declares a pick unreachable at 3 cm and a carry at 4 cm.
 _REACH_TOLERANCE_M = 0.02
@@ -1489,6 +1492,10 @@ class PrimitiveTools:
                     break
                 observation = self.episode.observe()
                 self._named_arm, self._other_targets = None, {}
+                gone = self._pick_gone(move, observation)
+                if gone is not None:
+                    summaries.append({"move": index, "outcome": "pick_gone", "simulator_steps_executed": 0, "note": gone})
+                    continue
             if limit is not None:
                 move["max_steps"] = min(int(move.get("max_steps", 260)), limit - used)
             response = self._pick_place_reaching(
@@ -2450,6 +2457,32 @@ class PrimitiveTools:
             if pick is None and place is None:
                 outcome = "parked"
         return finish(outcome)
+
+    def _pick_gone(self, move: Mapping[str, Any], observation: PublicRobotObservation) -> str | None:
+        """Why a later move of a sequence is skipped, or None to run it.
+
+        Its object can leave with an earlier move (one object measured as several
+        regions) or be knocked away; grasping at the empty point costs ~50 steps.
+        """
+
+        pick = move.get("pick")
+        if pick is None or not self.allow_surface_snap or self._fresh_map() is None:
+            return None
+        if self._snap_pick(pick) is not None:
+            return None
+        for state in observation.arms.values():
+            hand = np.asarray(state.end_effector_position_m, dtype=float)
+            try:
+                hand = hand + local_to_world(_X5_PAD_CENTRE_LOCAL_M, state.end_effector_quaternion_xyzw)
+            except (TypeError, ValueError):  # no measured orientation: the flange stands in
+                pass
+            if math.hypot(hand[0] - pick["x"], hand[1] - pick["y"]) <= _HAND_SHADOW_M:
+                return None
+        return (
+            f"nothing is measured within {_SNAP_RADIUS_M * 100:.0f} cm of this pick point any more "
+            "(it may have left with an earlier move, being part of the same object, or been "
+            "knocked away); skipped without moving"
+        )
 
     def _snap_pick(self, point: Mapping[str, float]) -> tuple[dict, float] | None:
         """Nearest measured top (region or item resting on one) within 3 cm of a point."""
