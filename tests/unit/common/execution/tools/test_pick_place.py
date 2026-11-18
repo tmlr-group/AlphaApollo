@@ -33,6 +33,8 @@ def _pad_centre(target):
 
 
 _RESET = ([-0.2995, -0.3523, 0.9215], [0.3005, -0.3523, 0.9215])
+# The fake's joints for any pose away from the reset pose (unequal, below the fold).
+_MOVED_JOINTS = np.array([0.10, 0.30, 0.20, -0.15, 0.05, 0.25])
 
 
 class GraspRPC(ServoRPC):
@@ -89,6 +91,10 @@ class GraspRPC(ServoRPC):
                         target["position"] = [*target["position"][:2], target["position"][2] + below]
                 if np.max(np.abs(self.joints[index])) > 0.5:
                     target["position"] = list(self.positions[index])
+                else:
+                    # Joints follow the pose: away from the reset pose they are not zero.
+                    away = np.linalg.norm(np.asarray(target["position"]) - _RESET[index]) > 0.001
+                    self.joints[index] = _MOVED_JOINTS if away else np.zeros(6)
                 home = np.array([-0.30, -0.35] if index == 0 else [0.30, -0.35])
                 offset = np.asarray(target["position"][:2]) - home
                 if np.linalg.norm(offset) > self.reach:  # An arm cannot leave its workspace.
@@ -467,7 +473,7 @@ def test_a_folded_arm_is_unwound_in_joint_space_and_approaches_again(robot):
     assert sum(stage["steps"] for stage in result["stages"]) == result["simulator_steps_executed"]
 
 
-def test_a_folded_idle_arm_is_unwound_when_the_servo_cannot_send_it_home(robot):
+def test_a_folded_idle_arm_is_sent_home_in_joint_space(robot):
     rpc, _, tools = robot
     rpc.objects.append([0.20, -0.15, 0.775])
     # A relay leaves the right arm over the shared point, folded (seen from the next step).
@@ -478,9 +484,36 @@ def test_a_folded_idle_arm_is_unwound_when_the_servo_cannot_send_it_home(robot):
     _, result = invoke(tools, arm="left", pick=point(*rpc.objects[0][:2], 0.785))
 
     names = [stage["stage"] for stage in result["stages"]]
-    assert names[:2] == ["clear_other_arm", "unwind"]
+    # No Cartesian servo that would stall first: the joints go straight back to zero.
+    assert names[0] == "clear_other_arm" and "unwind" not in names
+    assert result["stages"][0]["stop_reason"] == "target_reached"
     assert np.allclose(rpc.positions[1], [0.3005, -0.3523, 0.9215], atol=0.01)
     assert result["outcome"] == "holding" and rpc.held[0] == 0
+
+
+def test_a_park_returns_in_joint_space_with_every_joint_arriving_together(robot):
+    rpc, _, tools = robot
+    rpc.objects.append([0.20, -0.15, 0.775])
+    # A handover leaves the right arm raised over the shared point. On T1 a Cartesian
+    # park from there ran into a joint limit (54 steps); a joint-space line took 17.
+    _, staged = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(0.0, -0.28, 0.765))
+    assert staged["outcome"] == "placed" and staged["arm"] == "right"
+    start = rpc.joints[1].copy()
+    before = len(_joint_actions(rpc))
+
+    _, result = invoke(tools, arm="right", park=True)
+
+    assert result["outcome"] == "parked"
+    assert [stage["stage"] for stage in result["stages"]] == ["park"]
+    moves = _joint_actions(rpc)[before:]
+    assert len(moves) == result["simulator_steps_executed"] == 3
+    # A straight line in joint space (a per-joint clip lowered the pad toward the table
+    # first): each command is the start scaled down, at most 0.10 rad per joint per step.
+    trajectory = np.stack([start] + [move[7:13] for move in moves])
+    assert np.max(np.abs(np.diff(trajectory, axis=0))) <= 0.10 + 1e-9
+    for row in trajectory[1:]:
+        assert np.allclose(row, start * (row[1] / start[1]), atol=1e-9)
+    assert np.allclose(rpc.positions[1], [0.3005, -0.3523, 0.9215], atol=0.01)
 
 
 def test_an_approach_that_moved_most_of_the_way_is_not_unwound(robot):

@@ -1281,7 +1281,10 @@ class PrimitiveTools:
             elif used - last_progress >= 12:
                 stop_reason = "stalled"
                 break
-            held[arm] = (joints - np.clip(joints, -_UNWIND_STEP_RAD, _UNWIND_STEP_RAD)).tolist()
+            # A straight line in joint space: every joint arrives together. Clipping each
+            # joint on its own (FK of T1 relay poses) finished the elbow first with the
+            # shoulder still forward, lowering the pad to 4-6 cm over the table.
+            held[arm] = (joints * (1.0 - min(1.0, _UNWIND_STEP_RAD / error))).tolist()
             action = RobotAction(
                 kind="joint_position",
                 arguments={
@@ -2047,14 +2050,14 @@ class PrimitiveTools:
         def halted(result: dict[str, Any]) -> bool:
             return result["stop_reason"] in {"episode_terminal", "timeout"} or used >= budget
 
-        def unwind(name: str, grip_closed: bool) -> dict[str, Any] | None:
-            """Joint-space return home for an arm a Cartesian servo could not move."""
+        def unwind(name: str, grip_closed: bool, stage: str = "unwind") -> dict[str, Any] | None:
+            """Joint-space return home: a park, or an arm a Cartesian servo could not move."""
             grips = {key: closed(key, state) for key, state in self.episode.observe().arms.items()}
             grips[name] = grip_closed
             result = self._unwind_stage(
                 request.tool_id, name, grips, budget=max(0, budget - used), deadline=deadline
             )
-            return None if result is None else run("unwind", result)
+            return None if result is None else run(stage, result)
 
         def finish(final: str) -> ToolResponse:
             status = self.episode.status()
@@ -2291,18 +2294,18 @@ class PrimitiveTools:
             if target is not None
         ):
             select(other)
-            tip = np.asarray(_X5_RESET_POSITION_M[other]) + local_to_world(
-                _X5_PAD_CENTRE_LOCAL_M, _X5_FORWARD_QUATERNION
-            )
             other_closed = closed(other, arms[other])
-            result = servo(
-                "clear_other_arm",
-                tip,
-                _X5_FORWARD_QUATERNION,
-                1.0 if other_closed else -1.0,
-            )
-            if not halted(result) and result["stop_reason"] == "stalled":
-                result = unwind(other, other_closed) or result
+            result = unwind(other, other_closed, "clear_other_arm")
+            if result is None:
+                tip = np.asarray(_X5_RESET_POSITION_M[other]) + local_to_world(
+                    _X5_PAD_CENTRE_LOCAL_M, _X5_FORWARD_QUATERNION
+                )
+                result = servo(
+                    "clear_other_arm",
+                    tip,
+                    _X5_FORWARD_QUATERNION,
+                    1.0 if other_closed else -1.0,
+                )
             select(arm)
             if halted(result):
                 return finish("interrupted")
@@ -2483,11 +2486,13 @@ class PrimitiveTools:
             if pick is not None:
                 landed.update(self._landing(place, float(args.get("object_height_m", 0.02))))
         if park and outcome != "holding":
-            position, orientation = home
-            tip = np.asarray(position) + local_to_world(_X5_PAD_CENTRE_LOCAL_M, orientation)
-            result = servo("park", tip, orientation, -1.0)
-            if not halted(result) and result["stop_reason"] == "stalled":
-                unwind(arm, False)
+            # The reset pose is all joints zero: a joint-space line reaches it in at most
+            # 17 steps from a raised handover pose, where the Cartesian servo met a joint
+            # limit and stalled before unwinding anyway (54 steps, T1 relays).
+            if unwind(arm, False, "park") is None:
+                position, orientation = home
+                tip = np.asarray(position) + local_to_world(_X5_PAD_CENTRE_LOCAL_M, orientation)
+                servo("park", tip, orientation, -1.0)
             if pick is None and place is None:
                 outcome = "parked"
         return finish(outcome)
