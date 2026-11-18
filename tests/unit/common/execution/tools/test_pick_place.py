@@ -374,6 +374,35 @@ def test_a_relay_looks_again_for_an_object_its_first_arm_hid(robot, monkeypatch)
     assert result["simulator_steps_executed"] == episode.status().episode_steps_used
 
 
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_relay_first_arm_steps_aside_so_its_landing_is_seen_without_parking(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.reach = 0.40
+    rpc.objects.append([0.30, -0.15, 0.775])
+
+    def surfaces(self, camera):
+        # The right arm's hand hides whatever lies within 12 cm of it (f909m T1 l0: every
+        # handover landing went unseen until the arm parked, 54 steps each).
+        hand = np.asarray(rpc.positions[1][:2])
+        regions = [
+            {"id": index + 1, "centre_xyz": [x, y, z + 0.01], "height_m": 0.02, "length_m": 0.03,
+             "width_m": 0.03, "long_axis_yaw_rad": 0.0, "pixel": [320, 240], "bbox": [300, 220, 340, 260]}
+            for index, (x, y, z) in enumerate(rpc.objects)
+            if np.linalg.norm(hand - [x, y]) > 0.12
+        ]
+        step = self.status().episode_steps_used
+        return {"episode_steps_used": step, "support_plane_z_m": 0.765, "image_size": [640, 480], "regions": regions}
+
+    monkeypatch.setattr(type(episode), "surface_objects", surfaces)
+
+    _, result = invoke(tools, arm="right", pick=point(0.30, -0.15, 0.785), place=point(-0.30, -0.05, 0.775))
+
+    assert result["outcome"] == "placed"
+    assert result["relay"]["first_leg"]["landed"]["seen"] is True
+    assert "looked_again" not in result["relay"]
+    assert result["simulator_steps_executed"] == episode.status().episode_steps_used
+
+
 def test_a_relay_is_tried_when_both_arms_refuse_the_place(robot, monkeypatch):
     rpc, episode, tools = robot
     rpc.reach = 0.50
