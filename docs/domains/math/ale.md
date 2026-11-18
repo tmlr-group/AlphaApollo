@@ -84,12 +84,13 @@ generation request.
 | Pi model context | `models.json` sets `contextWindow=131072` for Pi's estimated token budget and compaction |
 | Exact per-request cap | `runtimes.<role>.options.session.context_limit=131072` in the Apollo run YAML |
 | Compaction | `enabled=true`, `reserveTokens=16384`, `keepRecentTokens=20000` |
-| Round state | Fresh conversation in the same task workspace, with the latest source and full public feedback history |
+| Round state (target) | Reuse one Pi conversation and workspace per task. Add the new public feedback to that conversation before each revision. |
 | Public evaluation | All 50 official public cases (seeds 0–49) per round, up to 250 case evaluations per task |
 | Private evaluation | All private cases once, using the candidate with the best eligible 50-case public score |
 
-The stock external Pi runtime has no `max_turns` YAML field. The experiment
-runner needs a Pi turn limiter.
+The ALE runner needs Pi session continuation across public evaluations and a
+turn counter that resets each round. Apollo currently supports the `reuse_session`
+YAML option for Codex.
 
 ### Apollo tools in Pi
 
