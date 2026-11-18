@@ -82,7 +82,6 @@ generation request.
 | Tools | 12 Apollo tools exposed to Pi through MCP, with 8,192 bytes of output per stream |
 | Round timeout | `session.timeout_s=null` |
 | Pi model context | `models.json` sets `contextWindow=131072` for Pi's estimated token budget and compaction |
-| Exact per-request cap | `runtimes.<role>.options.session.context_limit=131072` in the Apollo run YAML |
 | Compaction | `enabled=true`, `reserveTokens=16384`, `keepRecentTokens=20000` |
 | Round state (target) | Reuse one Pi conversation and workspace per task. Add the new public feedback to that conversation before each revision. |
 | Public evaluation | All 50 official public cases (seeds 0–49) per round, up to 250 case evaluations per task |
@@ -125,7 +124,6 @@ runtimes:
         - regina_propose_or_apply
       session:
         tool_mode: no_builtin
-        context_limit: 131072
         timeout_s: null
 ```
 
