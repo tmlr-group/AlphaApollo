@@ -29,3 +29,8 @@ def digest(data):
     return hashlib.sha256(
         json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def eligible_gpu(gpu):
+    """Fail closed: full A100 PCIe 40 GB only, never A800/80 GB/MIG."""
+    return gpu.get("name") == TARGET and 39000 <= gpu.get("memory_total", 0) <= 42000

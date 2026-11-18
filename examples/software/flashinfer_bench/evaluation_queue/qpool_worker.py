@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from gpu_ownership import classify, identity
-from queue_state import TARGET, atomic, digest
+from queue_state import atomic, digest, eligible_gpu
 from worker_sandbox import command
 
 R = Path(__file__).resolve().parent
@@ -70,6 +70,7 @@ def inventory():
                 "uuid": node.findtext("uuid"),
                 "name": node.findtext("product_name"),
                 "memory_used": int(node.findtext("fb_memory_usage/used").split()[0]),
+                "memory_total": int(node.findtext("fb_memory_usage/total").split()[0]),
                 "processes": [int(p.findtext("pid")) for p in proc.findall("process_info")],
             }
         )
@@ -107,7 +108,7 @@ def execute(path, gpu, state):
         "qpool hold expired before scoring"
     )
     current = next(g for g in inventory() if g["uuid"] == gpu["uuid"])
-    if current["processes"] or current["memory_used"] >= 500:
+    if not eligible_gpu(current) or current["processes"] or current["memory_used"] >= 500:
         return
     assets = json.loads((R / "assets.json").read_text())
     with (attempt / "process.log").open("ab") as log:
@@ -221,7 +222,7 @@ def main():
                     g
                     for g in inventory()
                     if g["uuid"] in held
-                    and g["name"] == TARGET
+                    and eligible_gpu(g)
                     and not g["processes"]
                     and g["memory_used"] < 500
                 ]
