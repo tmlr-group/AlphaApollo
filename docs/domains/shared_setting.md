@@ -37,7 +37,7 @@ vllm serve "$QWEN_MODEL_DIR" \
   --host 127.0.0.1 --port "$PORT" \
   --served-model-name qwen3.8-27b-fp8 \
   --tensor-parallel-size "$TP" --dtype bfloat16 \
-  --max-model-len 262144 \
+  --max-model-len 131072 \
   --gpu-memory-utilization 0.90 \
   --max-num-seqs 32 --max-num-batched-tokens 8192 \
   --enable-prefix-caching --no-enable-log-requests \
@@ -47,6 +47,6 @@ vllm serve "$QWEN_MODEL_DIR" \
   > "qwen-${PORT}.log" 2>&1 &
 ```
 
-In the pool, each replica also gets `VLLM_API_KEY` (the gateway's upstream key), and A800 replicas set `VLLM_USE_FLASHINFER_SAMPLER=0`. `--enable-server-load-tracking` exposes the load the gateway uses for routing. `bfloat16` is the compute dtype; the checkpoint supplies FP8 weights. The server's 262,144-token limit is larger than the client context in the [table above](#agent-and-model). The server seed **42** is separate from the generation seed.
+In the pool, each replica also gets `VLLM_API_KEY` (the gateway's upstream key), and A800 replicas set `VLLM_USE_FLASHINFER_SAMPLER=0`. `--enable-server-load-tracking` exposes the load the gateway uses for routing. `bfloat16` is the compute dtype; the checkpoint supplies FP8 weights. The server's 131,072-token (128K) limit equals the client context in the [table above](#agent-and-model). The server seed **42** is separate from the generation seed.
 
 Clients do not call replicas directly. On any of the three hosts, use the gateway at `http://127.0.0.1:19400/v1` with model ID `qwen3.8-27b-fp8` and `Authorization: Bearer <pool key>`, and send the reasoning effort, temperature, top_p and generation seed from the [table above](#agent-and-model). Every gateway balances over the replicas of all three hosts. Run `qpool` on a host to see replicas, load and GPUs.
