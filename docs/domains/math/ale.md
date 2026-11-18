@@ -13,7 +13,6 @@
 | Compile timeout | 60 seconds |
 | Judge container | 1 CPU quota (100 ms per 100 ms), 2 GiB memory, networking disabled |
 | Judge workers | `num_workers=8`, `reuse_containers=true`. Up to 8 cases in parallel per evaluation |
-| Single-task validation | `ahc002` |
 
 [Official inputs and judge setup](../../../examples/math/ale_bench/README.md)
 
