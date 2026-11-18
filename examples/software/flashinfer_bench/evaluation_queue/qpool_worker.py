@@ -164,7 +164,16 @@ def execute(path, gpu, state):
             entry = json.loads((staged / (key + ".json")).read_text())
             if digest(entry["identity"]) != key:
                 raise RuntimeError("Prepared cache identity mismatch")
-            atomic(cache / (key + ".json"), entry)
+            # Keep transient files outside the shared cache, including during
+            # rolling upgrades where an older reader still copies that directory.
+            publication = attempt / "cache-publication" / (key + ".json")
+            atomic(publication, entry)
+            os.replace(publication, cache / publication.name)
+        directory = os.open(str(cache), os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
         code, interruption = run_phase(attempt, gpu, state, assets, "score_one.py", cache)
     if interruption:
         atomic(attempt / "interruption.json", interruption)
