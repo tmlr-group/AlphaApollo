@@ -2,7 +2,7 @@
 
 | Setting | Value |
 | --- | --- |
-| Agent | Pi Coding Agent `0.85.1` |
+| Agent | Pi Coding Agent `1.5.0` |
 | Model | `qwen3.8-27b-fp8` |
 | Base URL | `http://127.0.0.1:19400/v1` |
 | Reasoning effort | `medium` |
