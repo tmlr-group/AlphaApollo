@@ -77,14 +77,19 @@ limit explicitly in each generation request.
 
 | Setting | Value |
 | --- | --- |
-| Agent | Native Apollo solver |
+| Agent | Pi Coding Agent `1.5.0` through Apollo (`type: external`, `agent: pi`) |
 | Rounds per task | 5 (1 initial proposal + 4 revisions) |
-| Budget per round | At most 128 model turns, 128 environment steps and 256 tool calls |
-| Tools | 12 tools for files, shell, Python, CGAL, SageMath and Regina |
-| Tool limits | 600 seconds per call, 8,192 bytes per output stream |
+| Round budget | At most 128 agent turns through the experiment's Pi turn limiter |
+| Round timeout | `session.timeout_s=null` |
+| Pi model context | `models.json` sets `contextWindow=131072` for Pi's estimated token budget and compaction |
+| Per-request context | Apollo run YAML sets `runtimes.<role>.options.session.context_limit=131072` and uses the provider's `/tokenize` count to set the output limit |
+| Compaction | `enabled=true`, `reserveTokens=16384`, `keepRecentTokens=20000` |
 | Round state | Fresh conversation in the same task workspace, with the latest source and full public feedback history |
 | Public evaluation | All 50 official public cases (seeds 0–49) per round, up to 250 case evaluations per task |
 | Private evaluation | All private cases once, using the candidate with the best eligible 50-case public score |
+
+The stock external Pi runtime has no `max_turns` YAML field. The experiment
+runner needs a Pi turn limiter.
 
 ## Scoring
 
