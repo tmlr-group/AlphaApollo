@@ -135,8 +135,11 @@ class _ConsumingRecorder(_Recorder):
 
 
 class TestArgv:
-    def test_isolation_flags_are_always_present(self) -> None:
-        argv = PiSession().argv(_task())
+    def test_default_session_is_isolated(self) -> None:
+        session = PiSession()
+        argv = session.argv(_task())
+        assert session.supports_continuation is False
+        assert not {"--session", "--session-dir", "--continue"} & set(argv)
         for flag in ("-p", "--no-session", "--no-approve"):
             assert flag in argv
         assert argv[argv.index("--mode") + 1] == "json"
@@ -210,6 +213,147 @@ class TestArgv:
         assert argv[argv.index("--provider") + 1] == "openai-codex"
         assert argv[argv.index("--model") + 1] == "gpt-5.4-mini"
         assert "--no-builtin-tools" in argv
+
+
+class _ConversationRecorder(_Recorder):
+    def __init__(self) -> None:
+        super().__init__()
+        self.session_id = "pi-conversation"
+        self.calls = 0
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
+        self.calls += 1
+        path = Path(argv[argv.index("--session") + 1])
+        header = {
+            "type": "session",
+            "version": 3,
+            "id": self.session_id,
+            "cwd": str(kwargs["workspace"].resolve()),
+        }
+        if not path.exists():
+            path.write_text(json.dumps(header) + "\n", encoding="utf-8")
+        self.stdout = _stream(
+            header,
+            _assistant_message(
+                [{"type": "text", "text": f"round {self.calls}"}],
+                provider="openai",
+                model="test-model",
+                usage={"input": 5, "output": self.calls, "totalTokens": 5 + self.calls},
+            ),
+        )
+        return super().__call__(argv, **kwargs)
+
+
+class TestSessionContinuation:
+    def test_second_run_uses_the_same_private_transcript(self, tmp_path: Path) -> None:
+        recorder = _ConversationRecorder()
+        session = PiSession(continuation=True, runner=recorder)
+        try:
+            assert session.supports_continuation is True
+            initial = _task()
+            first = session.run(initial, workspace=tmp_path)
+            path = Path(recorder.argv[recorder.argv.index("--session") + 1])
+            first_arguments = list(recorder.argv)
+            assert path.is_file()
+            assert tmp_path not in path.parents
+            assert path.parent.stat().st_mode & 0o077 == 0
+            assert first_arguments[first_arguments.index("--session-dir") + 1] == str(path.parent)
+            assert not {"--no-session", "--continue", "--resume"} & set(first_arguments)
+
+            revised = AgentTask(task_id="round-2", system=initial.system, prompt="Public score: 42")
+            second = session.run(revised, workspace=tmp_path)
+            assert recorder.argv == first_arguments
+            assert recorder.kwargs["prompt"] == revised.prompt
+            assert first.final_text == "round 1"
+            assert second.final_text == "round 2"
+            assert second.provider_metadata["usage_by_message"][0]["output"] == 2
+            assert len(second.provider_metadata["usage_by_message"]) == 1
+            assert first.provider_metadata["session_id"] == recorder.session_id
+            assert second.provider_metadata["session_id"] == recorder.session_id
+            assert first.provider_metadata["conversation_continued"] is False
+            assert second.provider_metadata["conversation_continued"] is True
+            assert first.provider_metadata["pi_run_id"] != second.provider_metadata["pi_run_id"]
+        finally:
+            session.close()
+
+        assert not path.parent.exists()
+        with pytest.raises(RuntimeError, match="closed"):
+            session.run(_task(), workspace=tmp_path)
+
+    @pytest.mark.parametrize("fault", ["missing", "changed", "stdout"])
+    def test_invalid_saved_identity_fails_without_starting_a_new_conversation(
+        self, tmp_path: Path, fault: str
+    ) -> None:
+        recorder = _ConversationRecorder()
+        session = PiSession(continuation=True, runner=recorder)
+        try:
+            session.run(_task(), workspace=tmp_path)
+            path = Path(recorder.argv[recorder.argv.index("--session") + 1])
+            if fault == "missing":
+                path.unlink()
+                expected_error = "requires an intact saved conversation"
+                expected_invocations = 1
+            elif fault == "changed":
+                header = json.loads(path.read_text(encoding="utf-8"))
+                header["id"] = "replacement"
+                path.write_text(json.dumps(header) + "\n", encoding="utf-8")
+                expected_error = "saved Pi conversation identity changed"
+                expected_invocations = 1
+            else:
+                recorder.session_id = "different stdout ID"
+                expected_error = "returned a different conversation"
+                expected_invocations = 2
+
+            with pytest.raises(RuntimeError, match=expected_error):
+                session.run(_task(), workspace=tmp_path)
+            with pytest.raises(RuntimeError, match="cannot resume a failed Pi conversation"):
+                session.run(_task(), workspace=tmp_path)
+            assert recorder.calls == expected_invocations
+        finally:
+            session.close()
+
+    def test_failed_round_has_no_result_and_cannot_be_replayed(self, tmp_path: Path) -> None:
+        recorder = _ConversationRecorder()
+        session = PiSession(continuation=True, runner=recorder)
+        try:
+            session.run(_task(), workspace=tmp_path)
+            recorder.returncode = 1
+            with pytest.raises(RuntimeError, match="Pi conversation round failed.*external_error"):
+                session.run(_task(), workspace=tmp_path)
+            with pytest.raises(RuntimeError, match="cannot resume a failed Pi conversation"):
+                session.run(_task(), workspace=tmp_path)
+            assert recorder.calls == 2
+        finally:
+            session.close()
+
+    @pytest.mark.parametrize("mismatch", ["workspace", "system"])
+    def test_requires_the_original_workspace_and_system(
+        self, tmp_path: Path, mismatch: str
+    ) -> None:
+        recorder = _ConversationRecorder()
+        session = PiSession(continuation=True, runner=recorder)
+        try:
+            initial = _task()
+            session.run(initial, workspace=tmp_path)
+            workspace = tmp_path
+            system = initial.system
+            if mismatch == "workspace":
+                workspace = tmp_path / "other"
+                workspace.mkdir()
+            else:
+                system = "different instructions"
+            revised = AgentTask(task_id="round-2", system=system, prompt="Revise the candidate.")
+
+            with pytest.raises(RuntimeError, match="requires the original workspace and system"):
+                session.run(revised, workspace=workspace)
+            assert recorder.calls == 1
+        finally:
+            session.close()
+
+    @pytest.mark.parametrize("flag", ["--session=other.jsonl", "--no-session", "--continue"])
+    def test_rejects_external_session_selection(self, flag: str) -> None:
+        with pytest.raises(ValueError, match="owns its session selection"):
+            PiSession(continuation=True, extra_args=[flag])
 
 
 class TestConfiguredDefaultProbe:

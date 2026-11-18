@@ -738,7 +738,36 @@ export default async function (pi: ExtensionAPI) {
       throw error;
     }
   };
+  // A print-mode invocation is one Workflow round, even when its transcript is resumed.
+  const maxTurnsRaw = process.env.ALPHAAPOLLO_PI_MAX_TURNS;
+  const maxTurns = maxTurnsRaw === undefined ? undefined : Number(maxTurnsRaw);
+  let turns = 0;
+  let turnBudgetStopped = false;
+  if (maxTurns !== undefined) {
+    if (!Number.isSafeInteger(maxTurns) || maxTurns < 1) throw new Error("invalid max_turns");
+    pi.on("turn_start", (_event, context) => {
+      if (turns >= maxTurns) context.abort();
+    });
+    pi.on("turn_end", (event, context) => {
+      if (turns >= maxTurns) return;
+      turns += 1;
+      if (turns === maxTurns && event.message.role === "assistant" &&
+          event.message.stopReason === "toolUse") {
+        turnBudgetStopped = true;
+        context.abort();
+      }
+    });
+    if (!requestOptionsConfigured) {
+      pi.on("session_before_compact", () => turnBudgetStopped ? { cancel: true } : undefined);
+    }
+    pi.on("agent_settled", () => {
+      process.stderr.write(`ALPHAAPOLLO_PI_TURN_BUDGET:${JSON.stringify({
+        max_turns: maxTurns, turns, stopped: turnBudgetStopped,
+      })}\n`);
+    });
+  }
   pi.on("agent_end", (event, context) => {
+    if (maxTurns !== undefined && turns >= maxTurns) return;
     const last = [...event.messages].reverse().find((message) => message.role === "assistant");
     const feedback = lifecycle.feedback(last?.role === "assistant" ? last.stopReason : undefined);
     if (feedback === undefined) return;
@@ -820,6 +849,7 @@ export default async function (pi: ExtensionAPI) {
       }
     });
     pi.on("session_before_compact", async (event, context) => {
+      if (turnBudgetStopped) return { cancel: true };
       // Pi 0.80.10's native summarizer bypasses the Agent's onPayload and
       // message_end hooks. Reuse its compaction algorithm, but account for and
       // configure every summary request just like an ordinary agent request.

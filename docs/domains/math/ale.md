@@ -78,18 +78,16 @@ generation request.
 | --- | --- |
 | Agent | Pi Coding Agent `1.5.0` through Apollo (`type: external`, `agent: pi`) |
 | Rounds per task | 5 (1 initial proposal + 4 revisions) |
-| Turns per round | At most 128 agent turns through the experiment's Pi turn limiter |
+| Turns per round | `session.max_turns: 128`, reset for each round |
 | Tools | 12 Apollo tools exposed to Pi through MCP, with 8,192 bytes of output per stream |
 | Round timeout | `session.timeout_s=null` |
 | Pi model context | `models.json` sets `contextWindow=131072` for Pi's estimated token budget and compaction |
 | Compaction | `enabled=true`, `reserveTokens=16384`, `keepRecentTokens=20000` |
-| Round state (target) | Reuse one Pi conversation and workspace per task. Add the new public feedback to that conversation before each revision. |
+| Round state | Reuse one Pi conversation and workspace per task. Add the new public feedback to that conversation before each revision. |
 | Public evaluation | All 50 official public cases (seeds 0–49) per round, up to 250 case evaluations per task |
 | Private evaluation | All private cases once, using the candidate with the best eligible 50-case public score |
 
-The ALE runner needs Pi session continuation across public evaluations and a
-turn counter that resets each round. Apollo currently supports the `reuse_session`
-YAML option for Codex.
+[Apollo + Pi ALE configuration](../../../examples/math/ale_bench/config_apollo_pi.yaml)
 
 ### Apollo tools in Pi
 
@@ -108,6 +106,7 @@ runtimes:
       model: qwen3.8-27b-fp8
       candidate_file: solution.cpp
       reuse_workspace: true
+      reuse_session: true
       max_observation_stream_bytes: 8192
       tools:
         - read
@@ -124,13 +123,12 @@ runtimes:
         - regina_propose_or_apply
       session:
         tool_mode: no_builtin
+        max_turns: 128
         timeout_s: null
 ```
 
-Apollo's stock bridge applies a **4-call total cap** and a **600-second
-per-call timeout** to this grant because it includes `cgal_surface_remesh`.
-Resolve the bridge-wide call cap before launching the 128-turn-only ALE
-protocol. [Current Math tool bridge limits](../../../examples/math/TOOLS.md#external-agent-configuration)
+The MCP bridge uses a 600-second timeout per tool call for this grant.
+[Math tool configuration](../../../examples/math/TOOLS.md#external-agent-configuration)
 
 ## Scoring
 

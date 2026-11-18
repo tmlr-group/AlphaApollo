@@ -433,10 +433,8 @@ def _validate_external_runtime_resource(
         raise ConfigError(f"{where}.options.reuse_session must be a bool")
     if options.get("reuse_session", False) and not options.get("reuse_workspace", False):
         raise ConfigError(f"{where}.options.reuse_session requires reuse_workspace")
-    if options.get("reuse_session", False) and agent != "codex":
-        raise ConfigError(
-            f"{where}.options.reuse_session is currently verified only for agent 'codex'"
-        )
+    if options.get("reuse_session", False) and agent not in {"codex", "pi"}:
+        raise ConfigError(f"{where}.options.reuse_session is supported for agents 'codex' and 'pi'")
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
     from alphaapollo.tool_execution.tools.base import TOOL_RESULT_FEEDBACK_MODES
@@ -535,9 +533,9 @@ def _external_session_options(
                 f"{where}.options.max_observation_stream_bytes requires AlphaApollo tool grants"
             )
     if options.get("reuse_session", False):
-        if options["agent"] != "codex":
+        if options["agent"] not in {"codex", "pi"}:
             raise ConfigError(
-                f"{where}.options.reuse_session is currently verified only for agent 'codex'"
+                f"{where}.options.reuse_session is supported for agents 'codex' and 'pi'"
             )
         session["continuation"] = True
     if mode in FINAL_RESPONSE_MODES:
