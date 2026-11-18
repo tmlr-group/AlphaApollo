@@ -1284,6 +1284,40 @@ def _pad_with_digit(step):
     }
 
 
+def _watch_with_bumps(step):
+    # A lying watch (f909m T5 l0): 50 x 22 x 18 mm, its face and buckle measured as two items on top.
+    return {
+        "episode_steps_used": step,
+        "support_plane_z_m": 0.765,
+        "image_size": [640, 480],
+        "regions": [
+            {"id": 3, "centre_xyz": [-0.26, -0.155, 0.783], "height_m": 0.018, "length_m": 0.05,
+             "width_m": 0.022, "long_axis_yaw_rad": 0.0, "pixel": [190, 262], "bbox": [180, 254, 204, 272],
+             "on_top": [{"centre_xyz": [-0.24, -0.147, 0.783], "height_above_support_m": 0.01,
+                         "length_m": 0.02, "width_m": 0.006, "long_axis_yaw_rad": 0.0,
+                         "offset_xy_m": [0.021, 0.008]},
+                        {"centre_xyz": [-0.277, -0.166, 0.784], "height_above_support_m": 0.012,
+                         "length_m": 0.032, "width_m": 0.013, "long_axis_yaw_rad": 0.0,
+                         "offset_xy_m": [-0.013, -0.011]}]},
+        ],
+    }
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_small_object_with_parts_on_top_is_picked_itself(robot, monkeypatch):
+    rpc, episode, tools = robot
+    rpc.objects.append([-0.26, -0.155, 0.775])
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _watch_with_bumps(0))
+    locate(tools)
+
+    _, result = invoke(
+        tools, arm="left", pick_region={"id": 3, "episode_steps_used": 0}, place=point(-0.10, -0.10, 0.77)
+    )
+
+    assert result["outcome"] == "placed"
+    assert "on_top" not in result["measured_targets"]["pick"]
+
+
 @pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
 def test_a_pick_region_carrying_one_item_picks_that_item(robot, monkeypatch):
     rpc, episode, tools = robot

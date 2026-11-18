@@ -349,8 +349,11 @@ _OFF_TARGET_M = 0.025
 # measured 157-177 mm by 67-77 mm); flatter wide regions can be merged objects, still picked.
 _CONTAINER_WIDTH_M = 0.12
 _CONTAINER_HEIGHT_M = 0.05
-# A pick region no taller than this that carries items is a pad or mat, not the target.
+# A pick region no taller than this and at least this wide that carries items is a pad
+# or mat, not the target (a digit pad measured 72 mm); a narrower one is a small object
+# whose parts were measured on top of it (a lying watch, 22 mm).
 _FLAT_BASE_M = 0.03
+_FLAT_BASE_WIDTH_M = 0.05
 # A relay whose handover landing was not seen parks its first arm (within this many
 # steps) and measures again before the second arm picks.
 _RELAY_PARK_STEPS = 80
@@ -1373,9 +1376,9 @@ class PrimitiveTools:
                 refusal = None
                 if role == "pick" and ref.get("on_top") is None:
                     resting = item.get("on_top") or []
-                    flat_base = resting and float(item.get("height_m", 0.0)) <= _FLAT_BASE_M
                     tall = float(item.get("height_m", 0.0))
                     narrow = min(float(item["length_m"]), float(item["width_m"]))
+                    flat_base = resting and tall <= _FLAT_BASE_M and narrow >= _FLAT_BASE_WIDTH_M
                     if _robot_part(item):
                         refusal = (
                             f"pick_region {ref.get('id')} is a fixed part of the robot (an arm base or "
