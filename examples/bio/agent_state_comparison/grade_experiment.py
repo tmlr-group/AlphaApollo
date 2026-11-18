@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from dataclasses import asdict
 from pathlib import Path
 
@@ -37,19 +38,40 @@ def main():
 
 
 def grade(args):
+    from alphacore.storage import read_bytes
+    from alphadiana.bio.content import (
+        APOLLO_CAPTURE_MAX_BYTES,
+        APOLLO_EPISODE_MAX_BYTES,
+        read_json_values,
+        require_json_values,
+    )
+    from alphadiana.data_preprocess.bio.state_readout_precheck import (
+        EvidenceFile,
+    )
+
     recipe = load_recipe(args.config)
     root = args.run.resolve()
-    lock = json.loads((root / "predictions.lock.json").read_text())
+    lock = read_json_values(
+        EvidenceFile(
+            path="predictions.lock.json", reference_path="predictions.reference.json"
+        ).read(root, max_bytes=APOLLO_CAPTURE_MAX_BYTES)
+    )
     require(
-        lock.get("schema_version") == 2,
-        "use prediction lock version 2 with saved readout decisions",
+        lock.get("schema_version") == 2
+        and type(lock.get("content_version")) is not bool
+        and lock.get("content_version") == 1
+        and isinstance(lock.get("capture_revision"), str)
+        and re.fullmatch(r"[0-9a-f]{32}", lock["capture_revision"]) is not None,
+        "use a complete content-aware version 2 capture",
     )
     require(
         lock["status"] == "complete" and len(lock["episodes"]) == recipe.episodes,
         "incomplete experiment",
     )
     require(sha(root / "preflight.json") == lock["preflight_sha256"], "preflight lock changed")
-    original = json.loads((root / "preflight.json").read_text())
+    preflight_payload = read_bytes(root, "preflight.json", limit=APOLLO_CAPTURE_MAX_BYTES)
+    require_json_values(preflight_payload, lock["preflight_content"])
+    original = json.loads(preflight_payload)
     require(
         original["agent_interface_sha256"]
         == digest({m: agent_interface(recipe, m) for m in recipe.methods}),
@@ -60,14 +82,19 @@ def grade(args):
         ident = unit["unit_id"]
         record = unit["readout_precheck"]
         require(
-            record["path"] == f"readout-prechecks/{ident}.json"
-            and lock["readout_prechecks"][ident] == record,
+            record["path"] == f"readout-prechecks/{ident}.json",
             "precheck decision lock mismatch",
+        )
+        require_json_values(
+            json.dumps(record, allow_nan=False).encode(), lock["readout_prechecks"][ident]
         )
         path = (root / record["path"]).resolve()
         require(path.is_relative_to(root), "precheck snapshot escapes run directory")
-        require(sha(path) == record["sha256"], "locked precheck snapshot changed")
-        locked_prechecks[ident] = path
+        require_json_values(
+            read_bytes(path.parent, path.name, limit=32 * 1024**2),
+            lock["readout_prechecks"][ident]["decision"],
+        )
+        locked_prechecks[ident] = {"path": path, "decision": record["decision"]}
     require(len(locked_prechecks) == len(recipe.dataset.cells), "missing locked precheck decisions")
     runtime, units, _, current = load_assets(
         recipe,
@@ -95,7 +122,9 @@ def grade(args):
     seen = set()
     # This whole loop finishes before any TEST claim is consumed.
     for entry in lock["episodes"]:
-        episode = entry["episode"]
+        raw_episode = entry["episode"]
+        episode = [*raw_episode[:3], int(raw_episode[3])]
+        require(raw_episode[3] == recipe.dataset.repeat_seed, "unexpected episode seed")
         ident, hallmark, method, seed = episode
         require(
             ident in by_id
@@ -109,7 +138,9 @@ def grade(args):
         require(entry["directory"] == digest(episode), "episode directory identity mismatch")
         folder = root / "episodes" / entry["directory"]
         require(sha(folder / "receipt.json") == entry["receipt_sha256"], "episode receipt changed")
-        receipt = json.loads((folder / "receipt.json").read_text())
+        receipt_payload = read_bytes(folder, "receipt.json", limit=APOLLO_EPISODE_MAX_BYTES)
+        require_json_values(receipt_payload, entry["receipt_content"])
+        receipt = json.loads(receipt_payload)
         require(
             receipt["status"] == "completed" and receipt["episode"] == episode,
             "failed or mismatched episode receipt",
@@ -123,9 +154,9 @@ def grade(args):
         )
         require(sha(folder / "scores.json") == receipt["scores_sha256"], "prediction hash changed")
         unit = by_id[ident]
-        scores = validate_scores(
-            json.loads((folder / "scores.json").read_text()), unit["candidates"]
-        )
+        score_payload = read_bytes(folder, "scores.json", limit=APOLLO_EPISODE_MAX_BYTES)
+        require_json_values(score_payload, entry["scores_content"])
+        scores = validate_scores(json.loads(score_payload), unit["candidates"])
         state_calls = receipt["state_ledger"]["calls"] if receipt["state_ledger"] else []
         if method == "agent_only":
             require(

@@ -25,16 +25,31 @@ from run_experiment import (
 ROOT = Path(__file__).parent
 
 
+def save_lock(path, value):
+    """Register both fixture files from known values before invoking the grader."""
+    value.setdefault("content_version", 1)
+    value.setdefault("capture_revision", "c" * 32)
+    preflight = path.parent / "preflight.json"
+    if preflight.exists():
+        value.setdefault("preflight_content", json.loads(preflight.read_text()))
+    for entry in value.get("episodes", []):
+        if isinstance(entry, dict) and "directory" in entry:
+            folder = path.parent / "episodes" / entry["directory"]
+            entry.setdefault("receipt_content", json.loads((folder / "receipt.json").read_text()))
+            entry.setdefault("scores_content", json.loads((folder / "scores.json").read_text()))
+    payload = json.dumps(value, allow_nan=False, indent=2)
+    path.write_text(payload)
+    path.with_name("predictions.reference.json").write_text(payload)
+
+
 def admitted_unit(unit):
     """Constructed admission stand-in for tests that replace the entire asset loader."""
-    import hashlib
-
     payload = b'{"constructed": "already-admitted-by-mocked-asset-loader"}'
     unit.update(
         precheck_decision_bytes=payload,
         readout_precheck={
             "path": f"readout-prechecks/{unit['unit_id']}.json",
-            "sha256": hashlib.sha256(payload).hexdigest(),
+            "decision": json.loads(payload),
         },
     )
     return unit
@@ -1061,7 +1076,7 @@ class ExperimentContracts(unittest.TestCase):
                             "receipt_sha256": sha(folder / "receipt.json"),
                         }
                     )
-            save(
+            save_lock(
                 root / "predictions.lock.json",
                 {
                     "schema_version": 2,
@@ -1106,9 +1121,10 @@ class ExperimentContracts(unittest.TestCase):
                 )
                 save(folder / "receipt.json", receipt)
                 entry["receipt_sha256"] = sha(folder / "receipt.json")
+                entry["receipt_content"] = receipt
                 lock = json.loads((root / "predictions.lock.json").read_text())
                 lock["episodes"] = entries
-                save(root / "predictions.lock.json", lock)
+                save_lock(root / "predictions.lock.json", lock)
                 argv[-1] = str(Path(temp) / "grade-wrong-sampling")
                 with self.assertRaisesRegex(ValueError, "sampling differs"):
                     grade_main()
@@ -1123,7 +1139,7 @@ class ExperimentContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             save(root / "preflight.json", {"agent_interface_sha256": "different-policy"})
-            save(
+            save_lock(
                 root / "predictions.lock.json",
                 {
                     "schema_version": 2,

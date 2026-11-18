@@ -2,9 +2,8 @@
 
 Last reviewed: 2026-10-03
 
-The optional [`bio_kg_query`](knowledge-graphs.md) tool reads Diana-curated,
-content-bound KG neighborhoods through the same function-call/MCP executor.
-It requires explicit task candidate bindings and is disabled by default.
+The optional [`bio_kg_query`](knowledge-graphs.md) tool provides task-bound KG
+retrieval. It requires explicit candidate bindings and is disabled by default.
 
 Xuan approved #507's grants, integration and readiness review and waived the
 additional reviewer and source-disposition gates. #507 is closed, and the

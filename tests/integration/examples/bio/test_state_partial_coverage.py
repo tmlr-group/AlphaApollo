@@ -27,6 +27,23 @@ HEX = "a" * 64
 SHA = "sha256:" + HEX
 
 
+def save_lock(path, value):
+    """Register both fixture files from known values before invoking the grader."""
+    value.setdefault("content_version", 1)
+    value.setdefault("capture_revision", "c" * 32)
+    preflight = path.parent / "preflight.json"
+    if preflight.exists():
+        value.setdefault("preflight_content", json.loads(preflight.read_text()))
+    for entry in value.get("episodes", []):
+        if isinstance(entry, dict) and "directory" in entry:
+            folder = path.parent / "episodes" / entry["directory"]
+            entry.setdefault("receipt_content", json.loads((folder / "receipt.json").read_text()))
+            entry.setdefault("scores_content", json.loads((folder / "scores.json").read_text()))
+    payload = json.dumps(value, allow_nan=False, indent=2)
+    path.write_text(payload)
+    path.with_name("predictions.reference.json").write_text(payload)
+
+
 @pytest.fixture
 def composition(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT))
@@ -249,7 +266,10 @@ class ConstructedMetrics:
     recall_at_fdr: float = 0.3
 
 
-def test_grade_keeps_unsupported_candidates_in_scoring(composition, tmp_path, monkeypatch):
+@pytest.mark.parametrize("tamper_scores", [False, "scores", "decimal", "capture", "preflight"])
+def test_grade_keeps_unsupported_candidates_in_scoring(
+    composition, tmp_path, monkeypatch, tamper_scores
+):
     """Complete grade path with constructed receipts and a harmless scorer stand-in."""
     from agent_prompt import agent_interface
     from alphadiana.scorer.bio import CandidateKey
@@ -258,11 +278,11 @@ def test_grade_keeps_unsupported_candidates_in_scoring(composition, tmp_path, mo
     cfg = composition.config
     root = tmp_path / "run"
     root.mkdir()
-    payload = b"constructed-decision-already-validated-by-asset-loader"
+    payload = b'{"constructed": "already-validated-by-mocked-asset-loader"}'
     snapshot = root / "readout-prechecks/constructed.json"
     snapshot.parent.mkdir()
     snapshot.write_bytes(payload)
-    precheck = {"path": "readout-prechecks/constructed.json", "sha256": cfg.sha(snapshot)}
+    precheck = {"path": "readout-prechecks/constructed.json", "decision": json.loads(payload)}
     candidates, state_candidates = ["A", "B", "C"], ["A", "C"]
     hallmarks = [f"H{i}" for i in range(50)]
     unit = {
@@ -328,7 +348,7 @@ def test_grade_keeps_unsupported_candidates_in_scoring(composition, tmp_path, mo
                     "receipt_sha256": cfg.sha(folder / "receipt.json"),
                 }
             )
-    cfg.save(
+    save_lock(
         root / "predictions.lock.json",
         {
             "schema_version": 2,
@@ -342,7 +362,10 @@ def test_grade_keeps_unsupported_candidates_in_scoring(composition, tmp_path, mo
         composition.grader, "load_assets", lambda *a, **kw: ({}, [unit], None, current)
     )
 
+    protected_calls = []
+
     def score(*, initial, final, controls):
+        protected_calls.append(True)
         # RankingSubmission has already enforced the full 3 x 50 score population.
         assert len(initial.rows) == len(final.rows) == 150
         assert any(row.pert == "B" for row in final.rows)
@@ -371,5 +394,35 @@ def test_grade_keeps_unsupported_candidates_in_scoring(composition, tmp_path, mo
             str(out),
         ],
     )
-    composition.grader.main()
-    assert json.loads((out / "acceptance.json").read_text())["status"] == "graded"
+    if tamper_scores:
+        lock = json.loads((root / "predictions.lock.json").read_text())
+        if tamper_scores in {"scores", "decimal"}:
+            entry = entries[0]
+            folder = root / "episodes" / entry["directory"]
+            changed = json.loads((folder / "scores.json").read_text())
+            changed["A"] = 0.1 if tamper_scores == "decimal" else changed["A"] + 0.1
+            cfg.save(folder / "scores.json", changed)
+            receipt = json.loads((folder / "receipt.json").read_text())
+            receipt["scores_sha256"] = cfg.sha(folder / "scores.json")
+            cfg.save(folder / "receipt.json", receipt)
+            entry.update(receipt_content=receipt, receipt_sha256=cfg.sha(folder / "receipt.json"))
+            if tamper_scores == "decimal":
+                entry["scores_content"]["A"] = 0.1
+            lock["episodes"] = entries
+        elif tamper_scores == "capture":
+            del lock["content_version"]
+        else:
+            lock["preflight_content"]["unexpected"] = True
+        # Write this constructed capture directly: the helper intentionally fills
+        # missing producer headers for unrelated positive fixture tests.
+        text = json.dumps(lock, allow_nan=False, indent=2)
+        if tamper_scores == "decimal":
+            text = text.replace('"A": 0.1,', '"A": 0.10000000000000001,')
+        for filename in ("predictions.lock.json", "predictions.reference.json"):
+            (root / filename).write_text(text)
+        with pytest.raises(ValueError):
+            composition.grader.main()
+        assert protected_calls == []
+    else:
+        composition.grader.main()
+        assert json.loads((out / "acceptance.json").read_text())["status"] == "graded"
