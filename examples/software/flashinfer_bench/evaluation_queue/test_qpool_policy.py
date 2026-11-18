@@ -2,14 +2,18 @@ import os
 import unittest
 
 os.environ.setdefault("FLASHINFER_QPOOL_REASON", "constructed-test-run")
-from queue_state import eligible_gpu
 from qpool_worker import REASON, USER, acquisition_decision, owned_holds
+from queue_state import eligible_gpu
 
 
 class PolicyTests(unittest.TestCase):
     def test_gpu_shape_is_fail_closed(self):
         self.assertTrue(eligible_gpu({"name": "NVIDIA A100-PCIE-40GB", "memory_total": 40960}))
-        for name, memory in [("NVIDIA A800", 40960), ("NVIDIA A100-PCIE-40GB", 81920), ("NVIDIA A100-PCIE-40GB", 0)]:
+        for name, memory in [
+            ("NVIDIA A800", 40960),
+            ("NVIDIA A100-PCIE-40GB", 81920),
+            ("NVIDIA A100-PCIE-40GB", 0),
+        ]:
             self.assertFalse(eligible_gpu({"name": name, "memory_total": memory}))
 
     def setUp(self):
