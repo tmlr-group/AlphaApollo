@@ -9,11 +9,28 @@
 | Public cases | 50 per task, 2,000 total |
 | Private cases | 45,600 total, with counts defined per task |
 | Judge | ALE-Bench 1.6.1, revision `f7d927906dc1dcd860ee086e4560d576438b1354` |
-| Submission | C++20, judge version `202301`, task-specific time and memory limits |
+| Submission | C++20, judge version `202301` |
 | Judge workers | 8 per evaluation, with container reuse |
 | Single-task validation | `ahc002` |
 
 [Official inputs and judge setup](../../../examples/math/ale_bench/README.md)
+
+### Program limits per test case
+
+All 40 tasks have a memory limit of 1,024 MiB.
+
+| Time limit | Tasks |
+| --- | --- |
+| 2 s | All other 24 tasks |
+| 3 s | `ahc004`, `ahc005`, `future-contest-2022-qual`, `ahc008`, `ahc011`, `ahc012`, `ahc030`, `ahc031`, `ahc033`, `ahc038`, `ahc040` |
+| 5 s | `ahc001`, `ahc014`, `ahc016` |
+| 6 s | `ahc017`, `ahc019` |
+
+AtCoder publishes the limits on each task page, such as
+[AHC002](https://atcoder.jp/contests/ahc002/tasks/ahc002_a). The
+[official ALE-Bench task archives](https://huggingface.co/datasets/SakanaAI/ALE-Bench/tree/main)
+store the values used by the judge in `<task_id>.zip` → `data.json` →
+`constraints.time_limit` (seconds) and `constraints.memory_limit` (bytes).
 
 ## Model requests
 
