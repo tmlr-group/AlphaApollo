@@ -65,3 +65,14 @@ class RouterTests(unittest.TestCase):
         os.utime(self.ingress / self.jobs[0], ns=(0, 0))
         with self.assertRaisesRegex(RuntimeError, "Corrupt"):
             self.route()
+
+    def test_same_definition_waits_for_active_cache_preparation(self):
+        active = {"task_id": "prefill", "round": 1}
+        waiting = {"task_id": "prefill", "round": 2}
+        atomic(self.workers[0] / "inbox" / (digest(active) + ".json"), active)
+        path = self.ingress / (digest(waiting) + ".json")
+        atomic(path, waiting)
+        os.utime(path, ns=(0, 0))
+        assigned = self.route()
+        self.assertEqual(len(assigned), 1)
+        self.assertNotEqual(assigned[0]["job"], digest(waiting))

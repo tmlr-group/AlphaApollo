@@ -21,6 +21,7 @@ def route_once(ingress, workers, outbox):
     # completion, so a router restart cannot replay or reassign an old candidate.
     claimed = {}
     pending = set()
+    busy_tasks = set()
     for worker in workers:
         for path in (worker / "inbox").glob("*.json"):
             payload = json.loads(path.read_text())
@@ -31,6 +32,8 @@ def route_once(ingress, workers, outbox):
             claimed[path.name] = worker
             if not (outbox / path.name).exists():
                 pending.add(worker)
+                if payload.get("task_id"):
+                    busy_tasks.add(payload["task_id"])
     available = [w for w in workers if w not in pending]
     assignments = []
     for path in sorted(ingress.glob("*.json"), key=lambda p: (p.stat().st_mtime_ns, p.name)):
@@ -41,7 +44,11 @@ def route_once(ingress, workers, outbox):
         payload = json.loads(path.read_text())
         if digest(payload) != path.stem:
             raise RuntimeError("Corrupt ingress candidate: " + path.name)
+        if payload.get("task_id") in busy_tasks:
+            continue
         worker = available.pop(0)
+        if payload.get("task_id"):
+            busy_tasks.add(payload["task_id"])
         # This atomic file IS the claim: no separate journal-write crash window.
         atomic(worker / "inbox" / path.name, payload)
         assignments.append({"job": path.stem, "worker": str(worker)})

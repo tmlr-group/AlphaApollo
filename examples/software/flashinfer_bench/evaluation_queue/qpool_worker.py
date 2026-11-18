@@ -154,7 +154,7 @@ def execute(path, gpu, state):
     cache.mkdir(exist_ok=True)
     # Candidate processes never see a writable copy of the persistent cache.
     staged = attempt / "reference-stage"
-    shutil.copytree(cache, staged)
+    shutil.copytree(cache, staged, ignore=shutil.ignore_patterns("*.tmp"))
     code, interruption = run_phase(attempt, gpu, state, assets, "prepare_reference.py", staged)
     if not interruption and code == 0 and (attempt / "preparation.json").exists():
         receipt = json.loads((attempt / "preparation.json").read_text())
