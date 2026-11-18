@@ -47,7 +47,7 @@ import stat
 import subprocess
 import tempfile
 import threading
-import uuid
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -113,6 +113,7 @@ EXACT_SYSTEM_ENV = "ALPHAAPOLLO_PI_EXACT_SYSTEM_PROMPT"
 
 #: Opaque per-invocation identifier available to operator-configured model headers.
 RUN_ID_ENV = "ALPHAAPOLLO_PI_RUN_ID"
+_PUBLIC_LIFECYCLE_ENV = "ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE"
 _CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:"
 _SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
 _SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:"
@@ -138,6 +139,7 @@ _SESSION_ENV_KEYS = (
     AUDIT_ENV,
     EXACT_SYSTEM_ENV,
     RUN_ID_ENV,
+    _PUBLIC_LIFECYCLE_ENV,
 )
 
 
@@ -316,7 +318,7 @@ def probe_pi_configured_default(cli: str = "pi") -> PiConfiguredDefaultIdentity:
 
 
 class PiSession:
-    """Headless Pi invocations, optionally bound to one persistent conversation."""
+    """One headless ``pi -p --mode json`` invocation per task."""
 
     # Constructor and composition share the defaults recorded in run identity.
     CONFIG_DEFAULTS = {"timeout_s": 600}
@@ -325,7 +327,6 @@ class PiSession:
         self,
         *,
         cli: str = "pi",
-        continuation: bool = False,
         model: str | None = None,
         provider: str | None = None,
         thinking: str | None = None,
@@ -341,6 +342,7 @@ class PiSession:
         context_limit: int | None = None,
         tokenize_timeout_s: float | None = None,
         audit_directory: str | Path | None = None,
+        experimental_public_lifecycle_continuation: bool = False,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
@@ -359,29 +361,6 @@ class PiSession:
             raise ValueError(
                 "configured_default cannot be combined with explicit model or request options"
             )
-        if not isinstance(continuation, bool):
-            raise TypeError("continuation must be a bool")
-        session_flags = {
-            "--session",
-            "--session-id",
-            "--session-dir",
-            "--no-session",
-            "--continue",
-            "-c",
-            "--resume",
-            "-r",
-            "--fork",
-        }
-        if continuation and any(str(arg).split("=", 1)[0] in session_flags for arg in extra_args):
-            raise ValueError("continuation owns Pi session arguments")
-        self._continuation = continuation
-        self._conversation_id = str(uuid.uuid4()) if continuation else None
-        self._conversation_workspace: Path | None = None
-        self._conversation_directory: Path | None = None
-        self._conversation_temporary: tempfile.TemporaryDirectory | None = None
-        self._conversation_system: str | None = None
-        self._conversation_started = False
-        self._run_lock = threading.Lock()
         if max_turns is not None and (
             type(max_turns) is not int or not 1 <= max_turns <= 2**53 - 1
         ):
@@ -431,7 +410,15 @@ class PiSession:
         tool_names = tuple(str(tool) for tool in tools)
         if tool_mode == "allowlist" and not tool_names:
             raise ValueError("tool_mode 'allowlist' requires at least one tool name")
+        if not isinstance(experimental_public_lifecycle_continuation, bool):
+            raise TypeError("experimental_public_lifecycle_continuation must be a bool")
+        self._public_lifecycle_enabled = experimental_public_lifecycle_continuation
+        self._public_lifecycle_context: dict[str, Any] | None = None
         servers = normalize_mcp_servers(mcp_servers)
+        if self._public_lifecycle_enabled and not servers:
+            raise ValueError(
+                "experimental_public_lifecycle_continuation requires an Environment MCP bridge"
+            )
         scoped_env = _clean_session_environment(env) if env is not None else None
         server_declaration: str | None = None
         if servers:
@@ -485,27 +472,10 @@ class PiSession:
         self._closed = False
         self._initial_content_path: Path | None = None
 
-    @property
-    def supports_continuation(self) -> bool:
-        return self._continuation
-
     def argv(self, task: AgentTask) -> list[str]:
         """Build the exact command line, exposed so tests can assert isolation."""
 
-        argv = [self._settings.cli, "-p", "--mode", "json", "--no-approve"]
-        if self._continuation:
-            if self._conversation_workspace is None:
-                raise RuntimeError("continued Pi argv requires a bound workspace")
-            argv.extend(
-                (
-                    "--session-id",
-                    self._conversation_id,
-                    "--session-dir",
-                    str(self._conversation_directory),
-                )
-            )
-        else:
-            argv.append("--no-session")
+        argv = [self._settings.cli, "-p", "--mode", "json", "--no-session", "--no-approve"]
         if self._isolate_discovery:
             argv.extend(("--no-skills", "--no-prompt-templates", "--no-context-files"))
         if task.system:
@@ -552,92 +522,6 @@ class PiSession:
         workspace: Path,
         cancel: threading.Event | None = None,
     ) -> ExternalRunOutcome:
-        if not self._run_lock.acquire(blocking=False):
-            raise RuntimeError("one Pi conversation cannot run concurrently")
-        try:
-            if self._continuation:
-                if not isinstance(task, AgentTask):
-                    raise TypeError("task must be an AgentTask")
-                resolved = workspace.resolve()
-                if self._conversation_workspace is None:
-                    self._conversation_workspace = resolved
-                    self._conversation_system = task.system
-                    # Native state belongs to the runtime, not the editable project.
-                    # Agents legitimately clean project files during a task.
-                    if self._audit_directory is not None:
-                        if self._audit_directory.is_relative_to(resolved):
-                            raise ValueError(
-                                "continuation audit_directory must be outside workspace"
-                            )
-                        self._conversation_directory = Path(
-                            tempfile.mkdtemp(prefix="pi-conversation-", dir=self._audit_directory)
-                        )
-                    else:
-                        self._conversation_temporary = tempfile.TemporaryDirectory(
-                            prefix="alphaapollo-pi-conversation-"
-                        )
-                        self._conversation_directory = Path(self._conversation_temporary.name)
-                        if self._conversation_directory.resolve().is_relative_to(resolved):
-                            self._conversation_temporary.cleanup()
-                            raise ValueError(
-                                "continuation temporary directory must be outside workspace"
-                            )
-                elif (
-                    resolved != self._conversation_workspace
-                    or task.system != self._conversation_system
-                ):
-                    raise ValueError("continued Pi conversation cannot change workspace or system")
-                if self._conversation_started:
-                    self._check_conversation_file()
-            outcome = self._run(task, workspace=workspace, cancel=cancel)
-            if self._continuation:
-                if outcome.provider_metadata.get("session_id") != self._conversation_id:
-                    raise RuntimeError("Pi did not acknowledge the owned conversation ID")
-                self._check_conversation_file()
-                outcome = replace(
-                    outcome,
-                    provider_metadata={
-                        **outcome.provider_metadata,
-                        "conversation_continued": self._conversation_started,
-                    },
-                )
-                self._conversation_started = True
-            return outcome
-        except BaseException:
-            if self._continuation:
-                self._closed = True
-            raise
-        finally:
-            self._run_lock.release()
-
-    def _check_conversation_file(self) -> None:
-        directory = self._conversation_directory
-        if directory is None or directory.is_symlink() or not directory.is_dir():
-            raise RuntimeError("Pi conversation directory is missing or replaced")
-        matches = []
-        for path in directory.glob("*.jsonl"):
-            if path.is_symlink() or not path.is_file():
-                raise RuntimeError("Pi conversation must be a regular file")
-            with path.open(encoding="utf-8") as stream:
-                header = json.loads(stream.readline())
-            if header.get("id") == self._conversation_id:
-                if header.get("type") != "session" or header.get("cwd") != str(
-                    self._conversation_workspace
-                ):
-                    raise RuntimeError("Pi conversation header does not match its workspace")
-                matches.append(path)
-        if len(matches) != 1:
-            raise RuntimeError(
-                "Pi conversation was not persisted uniquely; refusing fresh fallback"
-            )
-
-    def _run(
-        self,
-        task: AgentTask,
-        *,
-        workspace: Path,
-        cancel: threading.Event | None = None,
-    ) -> ExternalRunOutcome:
         if self._closed:
             raise RuntimeError("PiSession is closed")
         if not isinstance(task, AgentTask):
@@ -651,6 +535,15 @@ class PiSession:
             else _clean_session_environment(os.environ)
         )
         run_env[RUN_ID_ENV] = run_id
+        if self._public_lifecycle_enabled:
+            lifecycle = self._public_lifecycle_context
+            self._public_lifecycle_context = None
+            if lifecycle is None:
+                raise ValueError(
+                    "public lifecycle continuation requires a prepared public Environment receipt "
+                    "and original deadline"
+                )
+            run_env[_PUBLIC_LIFECYCLE_ENV] = json.dumps(lifecycle)
         if self._exact_system_prompt(task):
             run_env[EXACT_SYSTEM_ENV] = task.system
         settings = replace(self._settings, env=run_env)
@@ -953,6 +846,7 @@ class PiSession:
         *,
         prompt: str,
         workspace: Path,
+        environment_metadata: Mapping[str, Any] | None = None,
     ) -> str:
         """Stage rich Environment input for the extension's first-turn hook."""
 
@@ -965,7 +859,32 @@ class PiSession:
         if not isinstance(workspace, Path):
             raise TypeError("workspace must be a Path")
 
-        blocks = list(mcp_content_blocks(observation))
+        blocks = (
+            [{"type": "text", "text": observation}]
+            if isinstance(observation, str)
+            else list(mcp_content_blocks(observation))
+        )
+        if self._public_lifecycle_enabled:
+            metadata = environment_metadata or {}
+            if metadata.get("exclude_model_time") is True:
+                raise ValueError(
+                    "public lifecycle continuation requires wall time including model calls"
+                )
+            deadline = metadata.get("deadline_monotonic")
+            if type(deadline) not in (int, float) or not math.isfinite(deadline):
+                raise ValueError(
+                    "public lifecycle continuation requires the original wall-time deadline"
+                )
+            receipt = metadata.get("public_lifecycle_receipt")
+            if not isinstance(receipt, Mapping):
+                raise ValueError(
+                    "public lifecycle continuation requires a public Environment lifecycle receipt"
+                )
+            # Python and the Pi process share Unix time, not a monotonic clock origin.
+            self._public_lifecycle_context = {
+                "deadline_unix_s": time.time() + (deadline - time.monotonic()),
+                "receipt": dict(receipt),
+            }
         initial_prompt = prompt
         if blocks[0]["type"] == "text" and blocks[0]["text"].strip():
             initial_prompt = blocks.pop(0)["text"]
@@ -1006,9 +925,6 @@ class PiSession:
         if self._initial_content_path is not None:
             self._initial_content_path.unlink(missing_ok=True)
             self._initial_content_path = None
-        if self._conversation_temporary is not None:
-            self._conversation_temporary.cleanup()
-            self._conversation_temporary = None
         self._closed = True
 
 

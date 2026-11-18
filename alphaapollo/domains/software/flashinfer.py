@@ -15,6 +15,10 @@ from pathlib import Path
 
 from alphaapollo.reasoning.verification.base import VerificationResult, Verifier
 
+# The standard per-task runner composes distinct verifier instances in threads.
+# Serialize FlashInfer scoring across those instances, without changing other domains.
+_SCORING_LOCK = threading.RLock()
+
 PROMPT_VERSION = "flashinfer-pi-iterative-v1"
 
 
@@ -73,7 +77,7 @@ class FlashInferVerifier(Verifier):
         self._evidence = Path(options["evidence_directory"])
         self._scorer = FlashInferScorer()
         self._scorer.setup({"allow_execution": options.get("allow_execution", False)})
-        self._lock = threading.RLock()
+        self._lock = _SCORING_LOCK
         self._counts = {}
         self._best = {}
         self._latest = {}

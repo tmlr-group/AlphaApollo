@@ -43,11 +43,7 @@ export FLASHINFER_MANIFEST=/absolute/path/to/reviewed-manifest.json
 python examples/software/flashinfer_bench/prepare.py \
   --config examples/software/flashinfer_bench/config_iterative.yaml \
   --output /absolute/path/to/new-run
-python - <<'PYTHON'
-from alphaapollo.workflows.config import load_run_config
-from alphaapollo.workflows.run import run_workflow
-run_workflow(load_run_config("/absolute/path/to/new-run/run.yaml"), independent_inputs=True)
-PYTHON
+python -m alphaapollo.workflows.main --config /absolute/path/to/new-run/run.yaml
 ```
 
 Copy the recipe and set `allow_execution: true` only in an approved isolated
@@ -57,6 +53,14 @@ provider API; concurrency 5 does not allocate ten GPUs. Inference can use an
 existing shared service. Kernel performance measurements require controlled GPU
 load. Official evaluator defaults are unchanged; this recipe adds no agent
 wall-clock timeout. Upstream evaluator limits still apply.
+
+Preparation sets `execution.limit` to the prepared task count. Together with
+`samples: 1` and `execution.concurrency: 5`, this selects the existing per-task
+runner: one complete Workflow per task, progressing independently. FlashInfer's
+own verifier serializes scoring across these instances in the same process.
+Do not remove `execution.limit` and call the batch Workflow primitive directly;
+that selects the round-batched path instead. Separate launcher processes must
+use one shared evaluation queue to serialize their GPU work.
 
 The default budget is ten rounds: one initial candidate and nine revisions. Change
 `revision_budget` before preparation to select another budget; the Workflow edge

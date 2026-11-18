@@ -4,6 +4,9 @@ FlashInfer-Bench tests GPU kernel generation and feedback-based optimization.
 The current experiment asks whether Pi improves candidates over ten rounds
 on the five KDA / MLSys contest definitions.
 
+The prior trace-subset inventory and protocol remain available in
+[the historical settings](trace_eval_setting.md).
+
 ## Shared settings
 
 The model/context settings follow the current

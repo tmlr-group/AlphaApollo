@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -28,13 +29,25 @@ from alphaapollo.domains.robotics.planning.controller import (
     RoboticsEvaluationMethod,
 )
 from alphaapollo.domains.robotics.planning.manifests import validate_location_free_identity
+from alphaapollo.domains.robotics.planning.methods._agentic.idle_fallback import (
+    IdleFallbackPolicy,
+)
 from alphaapollo.domains.robotics.planning.methods.agentic import (
     PERCEPTION_TOOL_IDS,
     validate_evaluation_tool_ids,
 )
+from alphaapollo.domains.robotics.tools.grasp import GROUNDED_TOOL_IDS
+from alphaapollo.domains.robotics.tools.locate_tool import LocatePolicy
 from alphaapollo.domains.robotics.tools.perception import PerceptionCapabilities
-from alphaapollo.domains.robotics.tools.vla import MAX_ACTIONS_LIMIT
+from alphaapollo.domains.robotics.tools.vla import MAX_ACTIONS_LIMIT, VLAStallPolicy
 from alphaapollo.records.values import _thaw_json
+from alphaapollo.tool_execution.tools.episode_workspace import (
+    EPISODE_SPECS,
+    WORKSPACE_TOOL_IDS,
+)
+from alphaapollo.tool_execution.tools.episode_workspace import (
+    interface_sha256 as workspace_interface_sha256,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     MemoryConfig,
@@ -59,6 +72,12 @@ from alphaapollo.workflows.setup.robotics.memory import build_robotics_episode_m
 
 _PI_CONFIGURED_DEFAULT_LABEL = "pi-configured-default"
 _PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
+# Bounds for the opt-in idle-Agent VLA handoff (driver.options.idle_fallback).
+_MAX_IDLE_TURNS = 1000
+_MAX_IDLE_MIN_STEPS = 1000
+# Bounds for the opt-in vla_act no-motion stop (driver.options.vla_stall_policy).
+_MAX_STALL_WINDOW = 50
+_MAX_STALL_MOTION_M = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +87,13 @@ class _AgentCapabilities:
     tool_ids: tuple[str, ...]
     perception: providers._PerceptionSpec | None
     arm_names: tuple[str, ...]
+    # Episode-workspace tools; granted to the runtime, served by the workspace.
+    workspace_tool_ids: tuple[str, ...] = ()
+    locate_policy: LocatePolicy | None = None
+
+    @property
+    def runtime_tool_ids(self) -> tuple[str, ...]:
+        return (*self.tool_ids, *self.workspace_tool_ids)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,8 +106,17 @@ class _AgentMethodSpec:
     pi_configured_default: bool
     vla_review: bool
     require_original_vla_instruction: bool
+    vla_action_receipts: bool
+    public_time_budget: bool
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
+    min_vla_actions: int | None = None
+    idle_fallback: IdleFallbackPolicy | None = None
+    vla_stall_policy: VLAStallPolicy | None = None
+    workspace: Mapping[str, Any] | None = None
+    action_feedback: bool = False
+    act_motion_policies: bool = False
+    prompt_layers: Mapping[str, Any] | None = None
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -102,6 +137,7 @@ class _WorkflowMethodSpec:
     tool_timeout_s: int | float | None
     capabilities: _AgentCapabilities
     single_agent: _AgentMethodSpec | None = None
+    prompt_layers: Mapping[str, Any] | None = None
 
 
 def _single_agent_workflow(
@@ -120,7 +156,7 @@ def _single_agent_workflow(
                     id="agent",
                     target=runtime_name,
                     system_prompt=spec.system_prompt.strip(),
-                    tools=spec.capabilities.tool_ids,
+                    tools=spec.capabilities.runtime_tool_ids,
                     input_template="{problem}",
                 ),
             ),
@@ -131,12 +167,13 @@ def _single_agent_workflow(
     return _WorkflowMethodSpec(
         workflow=workflow,
         runtimes={runtime_name: spec.runtime_spec},
-        runtime_tools={runtime_name: spec.capabilities.tool_ids},
+        runtime_tools={runtime_name: spec.capabilities.runtime_tool_ids},
         max_turns=spec.runtime_max_turns,
         max_vla_actions=spec.max_vla_actions,
         tool_timeout_s=spec.tool_timeout_s,
         capabilities=spec.capabilities,
         single_agent=spec,
+        prompt_layers=spec.prompt_layers,
     )
 
 
@@ -146,13 +183,26 @@ def _resolve_agent_capabilities(
     """Resolve robot capabilities after grants are known and before acquiring resources."""
 
     assert config.driver is not None and config.evaluation_profile is not None
+    workspace_tools = tuple(t for t in WORKSPACE_TOOL_IDS if t in set(tools))
+    if workspace_tools and config.driver.options.get("workspace") is None:
+        raise ConfigError(
+            f"{where} grants {list(workspace_tools)}, which requires driver.options.workspace"
+        )
+    if config.driver.options.get("workspace") is not None and not workspace_tools:
+        raise ConfigError(
+            "driver.options.workspace is configured but no workspace tool is granted; "
+            f"add some of {list(WORKSPACE_TOOL_IDS)} to {where}"
+        )
     try:
-        granted = validate_evaluation_tool_ids(tools)
+        granted = validate_evaluation_tool_ids([t for t in tools if t not in workspace_tools])
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"{where} is invalid: {exc}") from exc
     benchmark = config.evaluation_profile.benchmark
     if {"control_body", "navigate_to"}.intersection(granted) and benchmark != "robocasa":
         raise ConfigError("control_body and navigate_to require the RoboCasa mobile-body backend")
+    if {"grasp_plan", "execute_grasp"}.intersection(granted):
+        if benchmark != "robodojo" or "back_project" not in granted:
+            raise ConfigError("X5 grasp tools require RoboDojo and back_project")
     if "back_project" in granted:
         backend = config.environment.options.get("backend", {})
         if not backend.get("options", {}).get("enable_depth", False):
@@ -164,13 +214,36 @@ def _resolve_agent_capabilities(
             raise ConfigError("granting vla_act requires deployment or policy")
         if "max_vla_actions" in config.driver.options:
             raise ConfigError("driver.options.max_vla_actions requires deployment or policy")
+    policy_data = config.driver.options.get("locate_policy")
+    if ("locate" in granted) != (policy_data is not None):
+        raise ConfigError(
+            "locate grant requires explicit driver.options.locate_policy and vice versa"
+        )
+    locate_policy = None
+    if policy_data is not None:
+        if not isinstance(policy_data, Mapping):
+            raise ConfigError("driver.options.locate_policy must be an operator mapping")
+        try:
+            locate_policy = LocatePolicy(**dict(policy_data))
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"invalid driver.options.locate_policy: {exc}") from exc
+    if locate_policy is not None:
+        backend = config.environment.options.get("backend", {})
+        options = backend.get("options", {})
+        if locate_policy.requires_metric_depth and not options.get("enable_depth", False):
+            raise ConfigError("single-view locate methods require backend.options.enable_depth")
+        if benchmark == "robodojo" and not (
+            options.get("enable_depth", False) or options.get("enable_calibration", False)
+        ):
+            raise ConfigError("RoboDojo locate requires camera calibration")
+    locate_segment = locate_policy is not None and "segment" in locate_policy.methods
     perception = config.driver.options.get("perception")
     granted_perception = sorted(set(granted).intersection(PERCEPTION_TOOL_IDS))
-    if granted_perception and perception is None:
+    if (granted_perception or locate_segment) and perception is None:
         raise ConfigError(
             f"{where} grants {granted_perception}, which requires driver.options.perception"
         )
-    if perception is not None and not granted_perception:
+    if perception is not None and not (granted_perception or locate_segment):
         raise ConfigError(
             "driver.options.perception is configured but no perception tool is granted; "
             f"add one of {sorted(PERCEPTION_TOOL_IDS)} to {where} or remove the provider"
@@ -185,11 +258,59 @@ def _resolve_agent_capabilities(
         if perception is not None
         else None
     )
+    if (
+        locate_policy is not None
+        and perception_spec is not None
+        and (
+            (locate_policy.requires_metric_depth and not perception_spec.capabilities.metric_depth)
+            or not perception_spec.capabilities.camera_calibration
+        )
+    ):
+        raise ConfigError("locate requires authorized metric depth and calibration")
     return _AgentCapabilities(
         tool_ids=granted,
         perception=perception_spec,
+        locate_policy=locate_policy,
         arm_names=("left", "right") if benchmark == "robodojo" else (),
+        workspace_tool_ids=workspace_tools,
     )
+
+
+def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]:
+    """Validate the opt-in episode workspace before any resource is built."""
+
+    options = _closed_options(
+        value,
+        allowed={"image", "python", "timeout_s", "archive_dir"},
+        required={"image"},
+        where="driver.options.workspace",
+    )
+    if runtime.type != "external" or runtime.options.get("agent") != "pi":
+        raise ConfigError("driver.options.workspace currently requires the external Pi runtime")
+    image = options["image"]
+    if not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise ConfigError("driver.options.workspace.image must be a local sha256 image ID")
+    python = options.get("python", "/usr/local/bin/python")
+    if python not in {"/usr/bin/python3", "/usr/local/bin/python"}:
+        raise ConfigError("driver.options.workspace.python must be an approved interpreter path")
+    timeout = options.get("timeout_s", 20)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 30:
+        raise ConfigError("driver.options.workspace.timeout_s must be within (0, 30]")
+    archive = options.get("archive_dir")
+    if archive is not None and (not isinstance(archive, str) or not Path(archive).is_absolute()):
+        raise ConfigError("driver.options.workspace.archive_dir must be an absolute path")
+    resolved = {"image": image, "python": python, "timeout_s": timeout}
+    if archive is not None:
+        resolved["archive_dir"] = archive
+    return resolved
+
+
+def _grounded_grasp_identity(tool_ids: Sequence[str]) -> dict[str, Any]:
+    """Mark simulator-depth grants as an ablation outside the compliant main setting."""
+    granted = sorted(GROUNDED_TOOL_IDS.intersection(tool_ids))
+    if not granted:
+        return {}
+    return {"grounded_grasp_ablation": {"tools": granted, "observation": "simulator_metric_depth"}}
 
 
 def _agent_limits(options: Mapping[str, Any]) -> tuple[int, int | float | None]:
@@ -200,6 +321,78 @@ def _agent_limits(options: Mapping[str, Any]) -> tuple[int, int | float | None]:
     if timeout is not None:
         _positive_finite_number(timeout, "driver.options.tool_timeout_s")
     return maximum, timeout
+
+
+def _min_vla_actions(
+    options: Mapping[str, Any], granted: Sequence[str], vla_review: bool, max_vla_actions: int
+) -> int | None:
+    """Validate the opt-in floor that raises small vla_act requests."""
+
+    if "min_vla_actions" not in options:
+        return None
+    where = "driver.options.min_vla_actions"
+    value = _positive_int(options["min_vla_actions"], where)
+    if value > max_vla_actions:
+        raise ConfigError(f"{where} must be <= driver.options.max_vla_actions")
+    if "vla_act" not in granted:
+        raise ConfigError(f"{where} requires vla_act")
+    if vla_review:
+        raise ConfigError(f"{where} is not supported with vla_review")
+    return value
+
+
+def _idle_fallback(
+    options: Mapping[str, Any], granted: Sequence[str], vla_review: bool
+) -> IdleFallbackPolicy | None:
+    """Validate the opt-in harness VLA handoff after consecutive idle Agent turns."""
+
+    if "idle_fallback" not in options:
+        return None
+    where = "driver.options.idle_fallback"
+    raw = _closed_options(
+        options["idle_fallback"],
+        allowed={"max_idle_turns", "min_steps_per_turn"},
+        required={"max_idle_turns", "min_steps_per_turn"},
+        where=where,
+    )
+    turns = _positive_int(raw["max_idle_turns"], f"{where}.max_idle_turns")
+    if turns > _MAX_IDLE_TURNS:
+        raise ConfigError(f"{where}.max_idle_turns must be <= {_MAX_IDLE_TURNS}")
+    steps = _positive_int(raw["min_steps_per_turn"], f"{where}.min_steps_per_turn")
+    if steps > _MAX_IDLE_MIN_STEPS:
+        raise ConfigError(f"{where}.min_steps_per_turn must be <= {_MAX_IDLE_MIN_STEPS}")
+    if "vla_act" not in granted:
+        raise ConfigError(f"{where} requires vla_act")
+    if vla_review:
+        raise ConfigError(f"{where} is not supported with vla_review")
+    return IdleFallbackPolicy(max_idle_turns=turns, min_steps_per_turn=steps)
+
+
+def _vla_stall_policy(
+    options: Mapping[str, Any], granted: Sequence[str], vla_review: bool
+) -> VLAStallPolicy | None:
+    """Validate the opt-in public end-effector no-motion stop for vla_act."""
+
+    if "vla_stall_policy" not in options:
+        return None
+    where = "driver.options.vla_stall_policy"
+    raw = _closed_options(
+        options["vla_stall_policy"],
+        allowed={"window_replans", "min_ee_motion_m"},
+        required={"window_replans", "min_ee_motion_m"},
+        where=where,
+    )
+    window = _positive_int(raw["window_replans"], f"{where}.window_replans")
+    if window > _MAX_STALL_WINDOW:
+        raise ConfigError(f"{where}.window_replans must be <= {_MAX_STALL_WINDOW}")
+    motion = _positive_finite_number(raw["min_ee_motion_m"], f"{where}.min_ee_motion_m")
+    if motion > _MAX_STALL_MOTION_M:
+        raise ConfigError(f"{where}.min_ee_motion_m must be <= {_MAX_STALL_MOTION_M}")
+    if "vla_act" not in granted:
+        raise ConfigError(f"{where} requires vla_act")
+    if vla_review:
+        raise ConfigError(f"{where} is not supported with vla_review")
+    return VLAStallPolicy(window_replans=window, min_ee_motion_m=motion)
 
 
 def _resolve_review_policy(
@@ -241,10 +434,20 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "max_vla_actions",
             "tool_timeout_s",
             "perception",
+            "locate_policy",
             "image_frame",
             "gpt6_review",
             "vla_review",
             "require_original_vla_instruction",
+            "action_feedback",
+            "act_motion_policies",
+            "vla_action_receipts",
+            "min_vla_actions",
+            "idle_fallback",
+            "vla_stall_policy",
+            "public_time_budget",
+            "workspace",
+            "prompt_layers",
         },
         required={"runtime", "system_prompt"},
         where="driver.options",
@@ -262,14 +465,33 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         config, tools, where=f"runtime {runtime_name!r}.options.tools"
     )
     granted = capabilities.tool_ids
+    action_feedback = driver_options.get("action_feedback", False)
+    if type(action_feedback) is not bool:
+        raise ConfigError("driver.options.action_feedback must be a boolean")
     require_original = driver_options.get("require_original_vla_instruction", False)
     if type(require_original) is not bool:
         raise ConfigError("driver.options.require_original_vla_instruction must be a boolean")
     if require_original and "vla_act" not in granted:
         raise ConfigError("driver.options.require_original_vla_instruction requires vla_act")
+    act_motion_policies = driver_options.get("act_motion_policies", False)
+    if type(act_motion_policies) is not bool:
+        raise ConfigError("driver.options.act_motion_policies must be a boolean")
+    if act_motion_policies and "act" not in granted:
+        raise ConfigError("driver.options.act_motion_policies requires an explicit act grant")
     driver_options, runtime, vla_review = _resolve_review_policy(driver_options, runtime, granted)
+    action_receipts = driver_options.get("vla_action_receipts", False)
+    if type(action_receipts) is not bool:
+        raise ConfigError("driver.options.vla_action_receipts must be a boolean")
+    if action_receipts and ("vla_act" not in granted or vla_review):
+        raise ConfigError("driver.options.vla_action_receipts requires vla_act without vla_review")
+    vla_stall_policy = _vla_stall_policy(driver_options, granted, vla_review)
+    public_time_budget = driver_options.get("public_time_budget", False)
+    if type(public_time_budget) is not bool:
+        raise ConfigError("driver.options.public_time_budget must be a boolean")
     if vla_review:
         max_vla_actions = driver_options["max_vla_actions"]
+    min_vla_actions = _min_vla_actions(driver_options, granted, vla_review, max_vla_actions)
+    idle_fallback = _idle_fallback(driver_options, granted, vla_review)
     if vla_review and not 1 <= config.evaluation_profile.prediction_horizon <= 50:
         raise ConfigError("VLA review requires evaluation_profile.prediction_horizon in 1..50")
     runtime_options = _thaw_json(runtime.options)
@@ -289,6 +511,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         "control_arm",
         "vla_act",
         "view_env_state",
+        "read_robotics_skill",
         "finish",
     }:
         raise ConfigError("pixel-based tools require image_frame='upright'")
@@ -296,19 +519,50 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         runtime.type == "external"
         and runtime_resources._uses_pi_configured_default(runtime_options)
     )
-    runtime_spec = runtime_resources._bind_runtime_tools(
-        runtime_name, runtime_spec, granted, environment_backed=True
+    workspace = (
+        _workspace_options(driver_options["workspace"], runtime)
+        if "workspace" in driver_options
+        else None
     )
+    runtime_spec = runtime_resources._bind_runtime_tools(
+        runtime_name, runtime_spec, capabilities.runtime_tool_ids, environment_backed=True
+    )
+    prompt_layers = None
+    effective_system_prompt = driver_options["system_prompt"]
+    if "prompt_layers" in driver_options:
+        from alphaapollo.domains.robotics.prompt_layers import (
+            check_skill_grant,
+            normalize,
+            system_prompt,
+        )
+
+        try:
+            prompt_layers = normalize(driver_options["prompt_layers"])
+            check_skill_grant(prompt_layers, granted)
+        except (ValueError, TypeError) as exc:
+            raise ConfigError(str(exc)) from exc
+        effective_system_prompt = system_prompt(effective_system_prompt, prompt_layers, granted)
+    elif "read_robotics_skill" in granted:
+        raise ConfigError("read_robotics_skill requires opt-in L4")
     spec = _AgentMethodSpec(
         runtime_spec=runtime_spec,
-        system_prompt=driver_options["system_prompt"],
+        system_prompt=effective_system_prompt,
+        prompt_layers=prompt_layers,
         max_vla_actions=max_vla_actions,
         tool_timeout_s=tool_timeout,
         capabilities=capabilities,
         pi_configured_default=configured_default,
         vla_review=vla_review,
         require_original_vla_instruction=require_original,
+        vla_action_receipts=action_receipts,
+        public_time_budget=public_time_budget,
         image_frame=driver_options.get("image_frame"),
+        min_vla_actions=min_vla_actions,
+        idle_fallback=idle_fallback,
+        vla_stall_policy=vla_stall_policy,
+        workspace=workspace,
+        action_feedback=action_feedback,
+        act_motion_policies=act_motion_policies,
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -434,7 +688,14 @@ def _validate_robotics_workflow_options(
     assert config.workflow is not None and config.driver is not None
     options = _closed_options(
         config.driver.options,
-        allowed={"max_turns", "max_vla_actions", "tool_timeout_s", "perception"},
+        allowed={
+            "max_turns",
+            "max_vla_actions",
+            "tool_timeout_s",
+            "perception",
+            "locate_policy",
+            "prompt_layers",
+        },
         required={"max_turns"},
         where="driver.options",
     )
@@ -465,7 +726,39 @@ def _validate_robotics_workflow_options(
     capabilities = _resolve_agent_capabilities(
         config, sorted(tools), where="Robotics Workflow tool grants"
     )
+    prompt_layers = None
+    if "prompt_layers" in options:
+        from alphaapollo.domains.robotics.prompt_layers import (
+            check_skill_grant,
+            enabled,
+            normalize,
+            system_prompt,
+        )
+
+        try:
+            prompt_layers = normalize(options["prompt_layers"])
+            check_skill_grant(prompt_layers, capabilities.tool_ids)
+        except (ValueError, TypeError) as exc:
+            raise ConfigError(str(exc)) from exc
+        if enabled(prompt_layers, "L0"):
+            effective = Workflow.from_config(
+                replace(
+                    effective.config,
+                    roles=tuple(
+                        replace(
+                            role,
+                            system_prompt=system_prompt("", prompt_layers, role.tools)
+                            + "\nWorkflow role instructions:\n"
+                            + role.system_prompt,
+                        )
+                        for role in effective.config.roles
+                    ),
+                )
+            )
+    elif "read_robotics_skill" in capabilities.tool_ids:
+        raise ConfigError("read_robotics_skill requires opt-in L4")
     return _WorkflowMethodSpec(
+        prompt_layers=prompt_layers,
         workflow=effective,
         runtimes=runtime_specs,
         runtime_tools={
@@ -790,8 +1083,44 @@ def _agent_method_identity(
         "sampling": sampling_identity,
         "generation_backend": generation_identity,
     }
+    if spec.min_vla_actions is not None:
+        method_identity["min_vla_actions"] = spec.min_vla_actions
+    if spec.idle_fallback is not None:
+        method_identity["idle_fallback"] = {
+            "protocol": "public_idle_vla_handoff.v1",
+            "max_idle_turns": spec.idle_fallback.max_idle_turns,
+            "min_steps_per_turn": spec.idle_fallback.min_steps_per_turn,
+        }
+    if spec.vla_stall_policy is not None:
+        method_identity["vla_stall_policy"] = {
+            "protocol": "public_ee_no_motion.v1",
+            "window_replans": spec.vla_stall_policy.window_replans,
+            "min_ee_motion_m": spec.vla_stall_policy.min_ee_motion_m,
+        }
+    if config.evaluation_profile.benchmark == "robodojo":
+        from alphaapollo.domains.robotics.robodojo_requirements import RETRIEVED
+
+        method_identity["planner_task_text"] = {
+            "source": "official_detailed_instruction",
+            "fallback_snapshot": RETRIEVED,
+        }
+    if spec.action_feedback:
+        method_identity["action_feedback"] = {"protocol": "public_action_feedback.v1"}
+    if spec.prompt_layers is not None:
+        from alphaapollo.domains.robotics.prompt_layers import identity
+
+        method_identity["prompt_layers"] = identity(spec.prompt_layers)
     if spec.require_original_vla_instruction:
         method_identity["require_original_vla_instruction"] = True
+        if config.evaluation_profile.benchmark == "robodojo":
+            method_identity["vla_task_text"] = "native_short_instruction_diagnostic"
+    if spec.act_motion_policies:
+        method_identity["act_motion_policies"] = True
+    if spec.vla_action_receipts:
+        method_identity["vla_action_receipts"] = True
+    if spec.public_time_budget:
+        method_identity["public_time_budget"] = True
+    method_identity.update(_grounded_grasp_identity(spec.capabilities.tool_ids))
     if spec.vla_review:
         method_identity["control_protocol"] = {
             "name": "gpt6_vla_review_v1",
@@ -811,6 +1140,16 @@ def _agent_method_identity(
             method_identity["policy_mode"] = "gpt_direct"
     if spec.image_frame is not None:
         method_identity["image_frame"] = spec.image_frame
+    if spec.workspace is not None:
+        # What the agent can read and write changes the method. Locations
+        # (archive, interpreter path) do not; the image ID pins the interpreter.
+        # The interface digest changes whenever the README or a tool spec does.
+        method_identity["workspace"] = {
+            "layout": "episode_workspace_v1",
+            "image": spec.workspace["image"],
+            "tools": list(spec.capabilities.workspace_tool_ids),
+            "interface_sha256": workspace_interface_sha256(spec.capabilities.workspace_tool_ids),
+        }
     if pi_configured_default:
         method_identity.update(
             agent="pi",
@@ -829,6 +1168,8 @@ def _agent_method_identity(
     # only in which service answered are not the same method. Recorded
     # location- and credential-free: the endpoint says where the run
     # happened, not what it was.
+    if spec.capabilities.locate_policy is not None:
+        method_identity["locate_policy"] = asdict(spec.capabilities.locate_policy)
     perception = spec.capabilities.perception
     perception_identity = perception.identity() if perception is not None else None
     if perception_identity is not None:
@@ -888,6 +1229,13 @@ def _build_robotics_workflow_method(
         require_original_vla_instruction=(
             single_agent.require_original_vla_instruction if single_agent else False
         ),
+        action_feedback=single_agent.action_feedback if single_agent else False,
+        act_motion_policies=single_agent.act_motion_policies if single_agent else False,
+        vla_action_receipts=single_agent.vla_action_receipts if single_agent else False,
+        min_vla_actions=single_agent.min_vla_actions if single_agent else None,
+        idle_fallback=single_agent.idle_fallback if single_agent else None,
+        vla_stall_policy=single_agent.vla_stall_policy if single_agent else None,
+        public_time_budget=single_agent.public_time_budget if single_agent else False,
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
         max_vla_actions=spec.max_vla_actions,
@@ -900,8 +1248,20 @@ def _build_robotics_workflow_method(
         perception_capabilities=(None if perception is None else perception.capabilities),
         perception_provider_identity=(None if perception is None else perception.identity()),
         arm_names=capabilities.arm_names,
+        **(
+            {"workspace": single_agent.workspace}
+            if single_agent is not None and single_agent.workspace is not None
+            else {}
+        ),
+        locate_policy=capabilities.locate_policy,
+        **({"prompt_layers": spec.prompt_layers} if spec.prompt_layers is not None else {}),
     )
     specs = {spec.tool_id: spec for spec in session.tool_specs()}
+    specs.update(
+        (workspace_spec.tool_id, workspace_spec)
+        for workspace_spec in EPISODE_SPECS
+        if workspace_spec.tool_id in capabilities.workspace_tool_ids
+    )
     runtimes: dict[str, Any] = {}
     formats = verifier_resources._fake_verifier_formats(verifier_specs)
     runtime_identities: dict[str, Any] = {}
@@ -1000,7 +1360,14 @@ def _build_robotics_workflow_method(
         "max_vla_actions": spec.max_vla_actions,
         "tool_timeout_s": spec.tool_timeout_s,
         "tools": list(tool_ids),
+        **_grounded_grasp_identity(tool_ids),
     }
+    if capabilities.locate_policy is not None:
+        method_identity["locate_policy"] = asdict(capabilities.locate_policy)
+    if spec.prompt_layers is not None:
+        from alphaapollo.domains.robotics.prompt_layers import identity
+
+        method_identity["prompt_layers"] = identity(spec.prompt_layers)
     perception_identity = perception.identity() if perception is not None else None
     if perception_identity is not None:
         method_identity["perception"] = perception_identity

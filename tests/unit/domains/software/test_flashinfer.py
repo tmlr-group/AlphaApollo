@@ -130,6 +130,7 @@ def test_prepare_public_only_and_refuses_overwrite(prepared):
     text = Path(raw["dataset"]["path"]).read_text()
     assert "private-" not in text and "dataset_root" not in text and "workloads.json" not in text
     assert raw["execution"]["concurrency"] == 5
+    assert raw["execution"]["limit"] == 10
     assert raw["runtimes"]["solver"]["options"]["session"]["timeout_s"] is None
     with pytest.raises(FileExistsError):
         prepare(path.parent.parent / "config.yaml", path.parent)
@@ -291,6 +292,63 @@ def test_prepared_pi_audit_root_is_private_and_constructible(prepared):
     options = prepared[0]["runtimes"]["solver"]["options"]
     audit = Path(options["session"]["audit_directory"])
     assert audit.is_dir() and audit.stat().st_mode & 0o777 == 0o700
-    session = PiSession(model=options["model"], continuation=True, **options["session"])
-    assert session.supports_continuation
+    session = PiSession(model=options["model"], **options["session"])
     session.close()
+
+
+def test_existing_per_task_runner_advances_independently_with_serial_scores(
+    prepared, runtime, monkeypatch
+):
+    import threading
+    import time
+
+    from alphaapollo.reasoning.agents.external import FakeExternalSession
+    from alphaapollo.workflows.main import main
+
+    raw, path = prepared
+    raw["execution"].update(limit=2, concurrency=2)
+    raw["runtimes"]["solver"]["options"].update(agent="fake", session={})
+    path.write_text(yaml.safe_dump(raw))
+    fast_revised = threading.Event()
+    seen = {}
+    active = maximum = 0
+    counter_lock = threading.Lock()
+    original_run = FakeExternalSession.run
+    original_evaluate = runtime.evaluate
+
+    def generate(self, task, *, workspace):
+        iteration = seen.get(str(workspace), 0)
+        seen[str(workspace)] = iteration + 1
+        if "kernel01" in task.prompt and iteration == 0:
+            assert fast_revised.wait(timeout=10), "fast task was held behind a batch barrier"
+        if "kernel00" in task.prompt and iteration == 1:
+            fast_revised.set()
+        (workspace / "main.py").write_text(SOURCE + f"# round {iteration}\n")
+        return original_run(self, task, workspace=workspace)
+
+    def evaluate(self, *args, **kwargs):
+        nonlocal active, maximum
+        with counter_lock:
+            active += 1
+            maximum = max(maximum, active)
+        try:
+            time.sleep(0.01)
+            return original_evaluate(self, *args, **kwargs)
+        finally:
+            with counter_lock:
+                active -= 1
+
+    monkeypatch.setattr(FakeExternalSession, "run", generate)
+    monkeypatch.setattr(runtime, "evaluate", evaluate)
+    assert main(["--config", str(path), "--quiet"]) == 0
+    assert fast_revised.is_set()
+    assert maximum == 1
+    assert len(runtime.calls) == 20
+    assert sorted(seen.values()) == [10, 10]
+    rows = [
+        json.loads(line)
+        for output in (path.parent / "runs").rglob("workflow_results.jsonl")
+        for line in output.read_text().splitlines()
+    ]
+    assert len(rows) == 2
+    assert all(row["output"]["details"]["evaluation_rounds"] == 10 for row in rows)

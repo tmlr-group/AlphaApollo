@@ -37,6 +37,7 @@ from alphaapollo.domains.robotics.runtime import (
     RobotImageOrientation,
     planner_image_transform,
 )
+from alphaapollo.domains.robotics.tools._shared import GripperCommandPreconditionResponse
 from alphaapollo.tool_execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.tool_execution.environments.default.projection import (
     MAX_OBSERVATION_STREAM_BYTES,
@@ -284,6 +285,7 @@ def agent_tool_response_payload(
     *,
     request: ToolRequest | None = None,
     feedback_mode: FeedbackMode = "differentiated",
+    externalize_public_result: Callable[[str, dict[str, Any]], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     """Project a raw robotics result into the planner's explicit allowlist.
 
@@ -298,7 +300,32 @@ def agent_tool_response_payload(
         for key in ("ok", "call_id", "tool_id", "status", "exit_code", "attempted")
         if key in raw
     }
+    if isinstance(result, ToolResponse) and result.tool_id in _WORKSPACE_TOOL_IDS:
+        # Workspace files are public by construction and answer in plain text,
+        # including the workspace's own fixed refusal messages.
+        if result.exit_code == 0:
+            payload["result"] = {"text": result.stdout}
+        else:
+            payload["error"] = result.stderr or "workspace operation failed"
+            payload["isError"] = True
+        return _bound_agent_payload(payload)
     if isinstance(result, ToolResponse):
+        if result.tool_id == "locate":
+            from alphaapollo.domains.robotics.tools.locate_tool import LocateResponse
+
+            if isinstance(result, LocateResponse):
+                payload["result"] = deepcopy(result.public_receipt)
+                if result.exit_code:
+                    payload["isError"] = True
+                return _bound_agent_payload(payload)
+        if result.tool_id == "act":
+            from alphaapollo.domains.robotics.tools.act import ActResponse
+
+            if isinstance(result, ActResponse):
+                payload["result"] = deepcopy(result.public_receipt)
+                if result.exit_code:
+                    payload["isError"] = True
+                return _bound_agent_payload(payload)
         # Parse the output once. Missing structured output stays distinct from
         # an empty object: a successful perception call must not invent results.
         try:
@@ -308,11 +335,28 @@ def agent_tool_response_payload(
             decoded = None
         output: Mapping[str, Any] | None = decoded if isinstance(decoded, Mapping) else None
         if result.exit_code == 0:
-            public_result = _project_tool_result(result.tool_id, output)
+            public_result = _project_tool_result(
+                result.tool_id, output, bound_rows=externalize_public_result is None
+            )
+            if externalize_public_result is not None:
+                replacement = externalize_public_result(result.tool_id, public_result)
+                public_result = (
+                    replacement
+                    if replacement is not None
+                    else _project_tool_result(result.tool_id, output)
+                )
             if public_result:
                 payload["result"] = public_result
         else:
-            payload.update(_project_tool_failure(output))
+            payload.update(_project_tool_failure(result.tool_id, output))
+            if isinstance(result, GripperCommandPreconditionResponse):
+                payload.update(
+                    error="Explicit gripper commands are required before this action.",
+                    code="gripper_command_required",
+                    required_parameters=list(result.required_parameters),
+                )
+            if result.tool_id == "execute_grasp" and output and "stages" in output:
+                payload["result"] = _project_tool_result(result.tool_id, output)
             payload["isError"] = True
         return _bound_agent_payload(payload)
 
@@ -321,10 +365,97 @@ def agent_tool_response_payload(
         payload["got"] = deepcopy(request.arguments)
     elif result.code == "unknown_tool":
         payload["error"] = "unknown robotics tool: choose an available tool"
+    elif (
+        result.stage == "policy"
+        and result.tool_id in _WORKSPACE_TOOL_IDS
+        and result.code in _WORKSPACE_REFUSAL_CODES
+    ):
+        # Workspace refusals are fixed, task-independent text the agent can act
+        # on (for example a missing current SHA-256 when replacing a note).
+        # Listed by code so a new policy message is never forwarded unreviewed.
+        payload["error"] = result.message
     else:
         payload["error"] = "robotics tool request rejected"
     payload["isError"] = True
     return _bound_agent_payload(payload)
+
+
+def attach_action_feedback(payload: dict[str, Any], feedback: Mapping[str, Any]) -> None:
+    """Attach only the Environment-owned feedback fields, never arbitrary tool stdout."""
+    tool = payload.get("tool")
+    if not isinstance(tool, dict):
+        return
+    execution = feedback.get("execution", {})
+    outcome = feedback.get("outcome", {})
+    attempt = feedback.get("attempt", {})
+    public_outcome = _copy_fields(outcome, {"grasp", "matched", "reason", "basis"})
+    expected = outcome.get("expected")
+    public_outcome["expected"] = (
+        _copy_fields(
+            expected,
+            {
+                "description",
+                "arm",
+                "frame",
+                "position_m",
+                "position_tolerance_m",
+                "jaw_opening_m",
+                "jaw_tolerance_m",
+                "grasp",
+            },
+        )
+        if isinstance(expected, Mapping)
+        else None
+    )
+    public_outcome["checks"] = [
+        _copy_fields(
+            item, {"criterion", "matched", "position_error_m", "measured_jaw_opening_m", "observed"}
+        )
+        for item in outcome.get("checks", [])
+        if isinstance(item, Mapping)
+    ][:3]
+    public_attempt = _copy_fields(
+        attempt,
+        {
+            "sequence",
+            "fingerprint",
+            "previous_same_attempt",
+            "retained_same_attempts",
+            "retained_definite_failures",
+            "measured_pose_progress",
+            "history_evicted_groups",
+        },
+    )
+    public_attempt["recent_same_attempts"] = [
+        _copy_fields(
+            item, {"sequence", "execution", "matched", "known_incomplete_outcome", "steps_used"}
+        )
+        for item in attempt.get("recent_same_attempts", [])
+        if isinstance(item, Mapping)
+    ][-4:]
+    warning = attempt.get("warning")
+    public_attempt["warning"] = (
+        _copy_fields(warning, {"code", "previous_attempt", "definite_failures", "message"})
+        if isinstance(warning, Mapping)
+        else None
+    )
+    tool["feedback"] = {
+        "schema_version": 1,
+        "execution": _copy_fields(
+            execution,
+            {
+                "status",
+                "stop_reason",
+                "acknowledged",
+                "action_executed",
+                "steps_used",
+                "episode_steps_used",
+                "remaining_steps",
+            },
+        ),
+        "outcome": public_outcome,
+        "attempt": public_attempt,
+    }
 
 
 def observation_payload(
@@ -336,6 +467,7 @@ def observation_payload(
     environment_success: bool | None,
     next_action_required: bool,
     feedback_mode: FeedbackMode = "differentiated",
+    externalize_public_result: Callable[[str, dict[str, Any]], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     """Build the JSON-safe observation recorded after one planner action.
 
@@ -357,6 +489,7 @@ def observation_payload(
             result,
             request=request,
             feedback_mode=feedback_mode,
+            externalize_public_result=externalize_public_result,
         )
     elif request is not None:
         payload["tool"] = {
@@ -386,6 +519,26 @@ _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 # result. Camera calibration and proposal review have separate budgets below;
 # errors and ordinary tool results retain the shared 1 KiB stream limit.
 MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
+# Episode-workspace pages are at most 8 KiB of UTF-8 text; the bound is measured on that text.
+MAX_WORKSPACE_RESULT_BYTES = 16 * 1024
+_WORKSPACE_TOOL_IDS = frozenset({"read", "ls", "grep", "find", "write"})
+# Workspace executor preflight codes whose messages are fixed strings.
+_WORKSPACE_REFUSAL_CODES = frozenset(
+    {
+        "content_limit",
+        "duplicate_call",
+        "invalid_arguments",
+        "invalid_content",
+        "invalid_pattern",
+        "path_forbidden",
+        "path_unavailable",
+        "protocol_limit",
+        "snapshot_mismatch",
+        "tool_call_limit",
+        "workspace_busy",
+        "workspace_quota",
+    }
+)
 # Three full-precision camera calibrations need about 2 KiB. Keep their matrices
 # structured within 8 KiB; a single back-projected point fits the shared 1 KiB.
 MAX_CAMERA_META_RESULT_BYTES = 8 * 1024
@@ -433,6 +586,10 @@ _PERCEPTION_ITEM_FIELDS = frozenset(
 _CAMERA_FIELDS = frozenset({"width", "height", "intrinsics", "extrinsics"})
 _PRIMITIVE_RESULT_FIELDS = frozenset(
     {
+        "profile",
+        "arm",
+        "gripper_opening_normalized",
+        "jaw_opening_m",
         "stop_reason",
         "episode_steps_used",
         "error_unit",
@@ -447,11 +604,14 @@ _PRIMITIVE_RESULT_FIELDS = frozenset(
         "gripper",
         "target",
         "final_eef_pos",
+        "initial_eef_pos",
+        "eef_delta_m",
         "final_yaw_rad",
     }
 )
 _BACK_PROJECT_FIELDS = frozenset(
     {
+        "offset_target_world_xyz",
         "camera",
         "pixel",
         "image_size",
@@ -463,12 +623,16 @@ _BACK_PROJECT_FIELDS = frozenset(
 )
 
 
-def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict[str, Any]:
+def _project_tool_result(
+    tool_id: str, output: Mapping[str, Any] | None, *, bound_rows: bool = True
+) -> dict[str, Any]:
     """Select each tool's public fields; absent output exposes no result."""
 
     if output is None:
         return {}
 
+    if tool_id == "read_robotics_skill":
+        return _copy_fields(output, {"name", "document", "version", "simulator_steps_executed"})
     if tool_id in {_VLA_TOOL_ID, "control_arm", "control_body"}:
         if output.get("review_protocol") == "gpt6_vla_review_v1":
             return _project_review_result(output)
@@ -482,9 +646,143 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
                     "command_completed",
                 },
             )
+        result = _copy_fields(
+            output,
+            {
+                "actions_executed",
+                "simulator_steps_executed",
+                "episode_steps_used",
+                "stop_reason",
+                "requested_max_actions",
+                "effective_max_actions",
+                "episode_steps_before",
+                "min_vla_actions",
+            },
+        )
+        if isinstance(output.get("chunk_motion"), Mapping):
+            result["chunk_motion"] = _project_chunk_motion(output["chunk_motion"])
+        if isinstance(output.get("measured_motion"), list):
+            result["measured_motion"] = [
+                _copy_fields(
+                    arm,
+                    {
+                        "arm",
+                        "frame",
+                        "eef_delta_m",
+                        "gripper_joint_positions_m",
+                        "gripper_opening_normalized",
+                        "jaw_opening_m",
+                    },
+                )
+                for arm in output["measured_motion"]
+                if isinstance(arm, Mapping)
+            ]
+            return (
+                _bound_result_rows(result, "measured_motion", MAX_OBSERVATION_STREAM_BYTES)
+                if bound_rows
+                else result
+            )
+        return result
+    if tool_id == "grasp_plan":
+        result = _copy_fields(
+            output,
+            {
+                "arm",
+                "frame",
+                "pose_point",
+                "measured_span_m",
+                "stop_reason",
+                "edge_check",
+                "target_to_edge_midpoint_m",
+            },
+        )
+        result["candidates"] = [
+            _copy_fields(
+                item,
+                {
+                    "candidate_id",
+                    "pregrasp_position_m",
+                    "grasp_position_m",
+                    "quaternion_xyzw",
+                    "jaw_width_m",
+                },
+            )
+            for item in output.get("candidates", [])
+            if isinstance(item, Mapping)
+        ]
+        return result
+    if tool_id == "execute_grasp":
+        result = _copy_fields(
+            output,
+            {
+                "attempts",
+                "execution_status",
+                "edge_check",
+                "target_to_edge_midpoint_m",
+                "measured_span_m",
+                "arm",
+                "stop_reason",
+                "simulator_steps_executed",
+                "episode_steps_used",
+                "progress_uncertain",
+            },
+        )
+        result["stages"] = [
+            _copy_fields(
+                item,
+                {
+                    "attempt",
+                    "stage",
+                    "stop_reason",
+                    "reached",
+                    "simulator_steps_executed",
+                    "position_error_m",
+                    "jaw_opening_m",
+                    "source_surface_displacement_m",
+                    "grasp_evidence",
+                    "requested_gripper_closed",
+                    "requested_lift_m",
+                    "measured_lift_m",
+                    "verification_lift_satisfied",
+                },
+            )
+            for item in output.get("stages", [])
+            if isinstance(item, Mapping)
+        ]
+        outcome = output.get("grasp_outcome")
+        if isinstance(outcome, Mapping):
+            result["grasp_outcome"] = _copy_fields(
+                outcome, {"state", "evidence", "held_evidence_available", "closure_obstructed"}
+            )
+        for raw, stage in zip(
+            (item for item in output.get("stages", []) if isinstance(item, Mapping)),
+            result["stages"],
+            strict=True,
+        ):
+            for key in ("measured_before", "measured_after"):
+                measured = raw.get(key)
+                if isinstance(measured, Mapping):
+                    stage[key] = _copy_fields(
+                        measured,
+                        {
+                            "episode_steps_used",
+                            "observation_timestamp",
+                            "jaw_opening_m",
+                            "tool_point_position_m",
+                        },
+                    )
+        return result
+    if tool_id == "read_feedback":
         return _copy_fields(
             output,
-            {"actions_executed", "simulator_steps_executed", "episode_steps_used", "stop_reason"},
+            {
+                "artifact_id",
+                "offset",
+                "next_offset",
+                "total_characters",
+                "text",
+                "untrusted_tool_data",
+            },
         )
     if tool_id in {"inspect_image", "review_history"}:
         return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
@@ -508,7 +806,11 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
         if "overlay" in output:
             result["overlay"] = _copy_fields(output["overlay"], {"camera"})
             result["instances_omitted"] = output.get("instances_omitted", 0)
-        return _bound_perception_items(result)
+        return (
+            _bound_result_rows(result, "items", MAX_PERCEPTION_RESULT_BYTES)
+            if bound_rows
+            else result
+        )
     if tool_id == "navigate_to":
         return _copy_fields(
             output,
@@ -537,11 +839,69 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
         cameras = output.get("cameras")
         return {"cameras": _agent_camera_views(cameras) if isinstance(cameras, Mapping) else []}
     if tool_id == "back_project":
-        return _copy_fields(output, _BACK_PROJECT_FIELDS)
+        result = _copy_fields(output, _BACK_PROJECT_FIELDS)
+        if isinstance(output.get("surface_pair"), Mapping):
+            result["surface_pair"] = _copy_fields(
+                output["surface_pair"],
+                {
+                    "second_pixel",
+                    "second_world_xyz",
+                    "midpoint_world_xyz",
+                    "span_m",
+                    "unit_direction_world",
+                },
+            )
+        if "target_ref" in output:
+            result["target_ref"] = _copy_fields(result, {"camera", "pixel", "episode_steps_used"})
+        return result
     return {}
 
 
-def _project_tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
+_GRASP_SELECTION_HINTS = {
+    "missing_target": "No grasp target. Supply either a fresh target or a current candidate_id.",
+    "ambiguous_target": "Both target and candidate_id were supplied. Remove one and retry.",
+    "unknown_candidate": (
+        "Unknown candidate_id. Choose an ID from the latest grasp plan or measure a fresh target."
+    ),
+    "stale_candidate": (
+        "The grasp plan is no longer current. Measure a fresh target and submit it directly "
+        "or plan again before choosing a candidate_id."
+    ),
+}
+
+
+def _project_chunk_motion(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """Expose only the public counters and per-arm measurement arrays."""
+    result = {}
+    if type(summary.get("chunks")) is int:
+        result["chunks"] = summary["chunks"]
+    actions = summary.get("chunk_actions")
+    if isinstance(actions, list) and all(type(n) is int for n in actions):
+        result["chunk_actions"] = actions
+    arms = summary.get("arms")
+    if isinstance(arms, list):
+        rows = []
+        for arm in arms:
+            if not isinstance(arm, Mapping) or "arm" not in arm:
+                continue
+            name = arm["arm"]
+            if name is not None and not isinstance(name, str):
+                continue
+            row = {"arm": name}
+            for field, types in (
+                ("eef_displacement_m", (int, float, type(None))),
+                ("gripper_closed", (bool, type(None))),
+                ("gripper_changes", (int,)),
+            ):
+                values = arm.get(field)
+                if isinstance(values, list) and all(type(value) in types for value in values):
+                    row[field] = values
+            rows.append(row)
+        result["arms"] = rows
+    return result
+
+
+def _project_tool_failure(tool_id: str, output: Mapping[str, Any] | None) -> dict[str, Any]:
     """Retain execution evidence without exposing untrusted exception details."""
 
     raw = output if output is not None else {}
@@ -552,6 +912,15 @@ def _project_tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
         # lost. Exact execution counters and uncertainty are mutually exclusive.
         failure["progress_uncertain"] = True
     else:
+        selection = raw.get("selection_error")
+        if (
+            tool_id == "execute_grasp"
+            and isinstance(selection, str)
+            and selection in _GRASP_SELECTION_HINTS
+        ):
+            failure["error"] = _GRASP_SELECTION_HINTS[selection]
+        elif tool_id == "execute_grasp" and raw.get("stop_reason") == "status_read_failed":
+            failure["error"] = "Could not read episode status after the confirmed grasp stage."
         # Stdout is tool-controlled data, so only non-boolean, non-negative
         # integers may cross the projection boundary as exact counters.
         for key in _EXECUTION_COUNTER_KEYS:
@@ -578,33 +947,26 @@ _BOUNDED_PAYLOAD_KEYS = (
 )
 
 
-def _bound_perception_items(result: dict[str, Any]) -> dict[str, Any]:
-    """Trim trailing perception items in place and return the same result dict.
+def _bound_result_rows(result: dict[str, Any], field: str, limit: int) -> dict[str, Any]:
+    """Keep the largest fitting prefix, preserving fixed fields and the omitted row count."""
 
-    ``count`` keeps the full provider item count and ``items_truncated`` names
-    how many items were dropped, so a cut result is always visible as such.
-    The largest fitting prefix is found by binary search: serialized size is
-    monotone in the kept-item count, and re-serializing a provider-sized
-    result once per dropped item would be quadratic.
-    """
-
-    def _size(value: Mapping[str, Any]) -> int:
+    def size(value: Mapping[str, Any]) -> int:
         return len(json.dumps(value, sort_keys=True).encode("utf-8"))
 
-    items = result["items"]
-    if _size(result) <= MAX_PERCEPTION_RESULT_BYTES:
+    rows = result[field]
+    if size(result) <= limit:
         return result
-    total = len(items)
-    low, high = 0, total
+    omitted = f"{field}_truncated"
+    low, high = 0, len(rows)
     while low < high:
         keep = (low + high + 1) // 2
-        probe = {**result, "items": items[:keep], "items_truncated": total - keep}
-        if _size(probe) <= MAX_PERCEPTION_RESULT_BYTES:
+        probe = {**result, field: rows[:keep], omitted: len(rows) - keep}
+        if size(probe) <= limit:
             low = keep
         else:
             high = keep - 1
-    result["items"] = items[:low]
-    result["items_truncated"] = total - low
+    result[field] = rows[:low]
+    result[omitted] = len(rows) - low
     return result
 
 
@@ -722,6 +1084,25 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             and payload.get("exit_code") == 0
         ):
             limit = MAX_CAMERA_META_RESULT_BYTES
+        elif (
+            key == "result"
+            and payload.get("tool_id") in _WORKSPACE_TOOL_IDS
+            and payload.get("exit_code") == 0
+        ):
+            limit = MAX_WORKSPACE_RESULT_BYTES
+            if isinstance(value, Mapping) and isinstance(value.get("text"), str):
+                # The worker bounds a page in UTF-8 bytes. Measuring its
+                # ASCII-escaped JSON instead would cut a non-ASCII page and
+                # lose its next-offset marker.
+                text = value["text"]
+        elif key == "result" and payload.get("tool_id") == "act":
+            # At most sixteen resolved waypoints plus their measured receipts.
+            limit = 16 * 1024
+        elif key == "result" and payload.get("tool_id") in {"grasp_plan", "execute_grasp"}:
+            # Two proposals or up to ten stage receipts need to stay structured.
+            limit = 8192 if payload.get("tool_id") == "execute_grasp" else 4096
+        elif key == "result" and payload.get("tool_id") == "read_feedback":
+            limit = 8 * 1024
         if len(text.encode("utf-8")) <= limit:
             continue
         if key in _EXECUTION_COUNTER_KEYS:

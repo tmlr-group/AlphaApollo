@@ -192,21 +192,11 @@ def run_workflow(
     execution_control=None,
     environment_binding: WorkflowEnvironmentBinding | None = None,
     workspace_binding: WorkflowWorkspaceBinding | None = None,
-    independent_inputs: bool = False,
 ) -> list[WorkflowResult]:
-    """Compose, execute, persist, and clean up one validated Workflow run.
-
-    ``independent_inputs`` uses execution.concurrency for independent feedback
-    loops with one serialized verification lane. It requires thread-safe runtimes,
-    no shared memory and no ensemble; the default batched path is unchanged.
-    """
+    """Compose, execute, persist, and clean up one validated Workflow run."""
 
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
-    if type(independent_inputs) is not bool:
-        raise TypeError("independent_inputs must be a boolean")
-    if independent_inputs and (config.memory is not None or config.workflow.ensemble is not None):
-        raise ConfigError("independent inputs require no shared memory or ensemble")
     binding_options = (
         {} if environment_binding is None else {"environment_binding": environment_binding}
     )
@@ -300,11 +290,7 @@ def run_workflow(
             memory=memory,
             step_observer=incremental.record,
         )
-        results = (
-            executor.run_independent(materialized_inputs, concurrency=config.execution.concurrency)
-            if independent_inputs
-            else executor.run_batch(materialized_inputs)
-        )
+        results = executor.run_batch(materialized_inputs)
         persist_results(config, results)
         return results
 

@@ -65,7 +65,11 @@ class RuntimeEnvironmentSocket:
             raise TypeError("Environment must expose step()")
         if on_terminal is not None and not callable(on_terminal):
             raise TypeError("on_terminal must be callable when provided")
+        project_reason = getattr(environment, "project_termination_reason", None)
+        if project_reason is not None and not callable(project_reason):
+            raise TypeError("Environment project_termination_reason must be callable")
         self._environment = environment
+        self._project_termination_reason = project_reason
         self._path = path
         self._on_terminal = on_terminal
         self._token = secrets.token_urlsafe(32)
@@ -93,7 +97,11 @@ class RuntimeEnvironmentSocket:
         self._server.settimeout(0.1)
         host, port = self._server.getsockname()
         try:
-            descriptor = json.dumps({"host": host, "port": port, "token": self._token})
+            endpoint: dict[str, Any] = {"host": host, "port": port, "token": self._token}
+            if getattr(environment, "records_compaction_summary", False) is True:
+                # Tells the Pi extension to send compaction summaries; others never do.
+                endpoint["compaction_summary"] = True
+            descriptor = json.dumps(endpoint)
             file_descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(file_descriptor, "w", encoding="utf-8") as endpoint_file:
                 endpoint_file.write(descriptor)
@@ -232,15 +240,18 @@ class RuntimeEnvironmentSocket:
                     if specs is None
                     else [spec.to_openai_tool() for spec in specs if spec.model_visible]
                 )
-                self._send_response(
-                    connection,
-                    {
-                        "tools": tools,
-                        "supports_tool_rejections": callable(
-                            getattr(self._environment, "reject_tool_call", None)
-                        ),
-                    },
-                )
+                payload: dict[str, Any] = {"tools": tools}
+                if callable(getattr(self._environment, "reject_tool_call", None)):
+                    payload["supports_tool_rejections"] = True
+                self._send_response(connection, payload)
+                return
+            if request.get("method") == "record_compaction_summary":
+                # Not a tool call: the agent's own context summary, written to
+                # its episode workspace when the Environment keeps one.
+                record = getattr(self._environment, "record_compaction_summary", None)
+                summary = request.get("summary")
+                recorded = callable(record) and isinstance(summary, str) and record(summary) is True
+                self._send_response(connection, {"recorded": recorded})
                 return
             action = request.get("action")
             if not isinstance(action, Mapping):
@@ -250,13 +261,20 @@ class RuntimeEnvironmentSocket:
                 if terminal_reason is not None:
                     self._rejected_post_termination_calls += 1
             if terminal_reason is not None:
+                public_reason = terminal_reason
+                if self._project_termination_reason is not None:
+                    public_reason = self._project_termination_reason(terminal_reason)
+                    if not isinstance(public_reason, str) or not public_reason.strip():
+                        raise TypeError(
+                            "Environment public termination reason must be nonempty text"
+                        )
                 self._send_response(
                     connection,
                     _error_response(
                         "environment_terminated",
                         _TERMINATED_GUIDANCE,
                         retryable=False,
-                        termination_reason=terminal_reason,
+                        termination_reason=public_reason,
                     ),
                 )
                 return

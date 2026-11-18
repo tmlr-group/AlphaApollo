@@ -77,6 +77,7 @@ class NativeWorker:
         self.success = False
         self.score = 0.0
         self.observation = None
+        self.depth_frames = {}
         self.kinematics = None
         self.native_horizon = {**TASK_HORIZONS, **MEMORY_HORIZONS}[case["task"]]
         self.horizon = self.native_horizon + extra_steps
@@ -87,6 +88,7 @@ class NativeWorker:
             action_horizon=50,
             frame="environment_origin",
             gripper_semantics="continuous_0_closed_1_open",
+            gripper_command_protocol="named_gripper_command.v1",
             task=case["runtime_task"],
             max_episode_steps=self.horizon,
             harness_revision=harness.REVISION,
@@ -110,13 +112,36 @@ class NativeWorker:
             cam_high=images.get("cam_head", images.get("cam_high")),
             cam_left_wrist=images["cam_left_wrist"],
             cam_right_wrist=images["cam_right_wrist"],
+            # Keep the native gripper command channels in the canonical policy stream.
             states=native["state"],
             instruction=native["task_description"],
             eef_positions=poses[:, :3],
             eef_quaternions_wxyz=poses[:, 3:],
         )
+        # Only this official text field crosses the boundary from extra_info.
+        for source in (native, raw):
+            extra = source.get("extra_info")
+            if isinstance(extra, dict) and "detailed_instruction" in extra:
+                observation["detailed_instruction"] = extra["detailed_instruction"]
+                break
         if any(observation[name] is None for name in ("cam_high", "states")):
             raise ValueError("Native harness omitted required camera/state")
+        capture = getattr(self.benchmark._env, "capture_manager", None)
+        if hasattr(capture, "_apollo_projection"):
+            from alphaapollo.domains.robotics.runtime.backends.robodojo.geometry import depth_frames
+
+            self.depth_frames = depth_frames(self.benchmark._env, raw["vision"])
+            observation["camera_calibration"] = {
+                name: params for name, (_, params) in self.depth_frames.items()
+            }
+            observation["metric_depth_cameras"] = [
+                name for name, (depth, _) in self.depth_frames.items() if depth is not None
+            ]
+            if "fixed_camera" in observation["metric_depth_cameras"]:
+                # Physical slider positions are an additional diagnostic measurement.
+                observation["finger_joint_positions_m"] = np.asarray(
+                    [manager.get_end_effector_real_val(robots[arm])[0] for arm in ("left", "right")]
+                )
         self.observation = observation
 
     def _reset(self, args):
@@ -253,16 +278,38 @@ class NativeWorker:
                 raise ValueError("Worker episode/step identity mismatch")
             if op == "teacher_observation":
                 return self.observation
+            if op == "depth_sample":
+                frame = self.depth_frames.get(args["camera"])
+                if frame is None or frame[0] is None:
+                    return {"error": "calibrated depth unavailable in this view"}
+                depth, calibration = frame
+                x, y = args["pixel_x"], args["pixel_y"]
+                if not (
+                    type(x) is int
+                    and type(y) is int
+                    and 0 <= x < depth.shape[1]
+                    and 0 <= y < depth.shape[0]
+                ):
+                    return {"error": "pixel outside the current RGB image"}
+                z = float(depth[y, x])
+                if not np.isfinite(z) or z <= 0:
+                    return {"error": "no finite foreground depth at this pixel"}
+                return {"step_id": self.steps, "depth_m": z, **calibration}
             if op == "chunk_step":
                 return self._step(args)
-            if op == "eef_joint_target":
+            if op in {"eef_joint_target", "eef_joint_target_numeric"}:
                 from alphaapollo.domains.robotics.runtime.backends.robodojo.kinematics import (
                     DualKinematics,
                 )
 
                 if self.kinematics is None:
                     self.kinematics = DualKinematics(self.benchmark._env)
-                return self.kinematics.target(args["targets"])
+                target = (
+                    self.kinematics.target_numeric
+                    if op == "eef_joint_target_numeric"
+                    else self.kinematics.target
+                )
+                return target(args["targets"])
             if op == "finish_pilot":
                 return self._finish(args["reason"])
             raise ValueError(f"Unknown worker operation: {op}")
@@ -299,6 +346,8 @@ def main():
     parser.add_argument("--eval-seed", required=True, type=int)
     parser.add_argument("--port", required=True, type=int)
     parser.add_argument("--resume-layout-cursor", type=int)
+    parser.add_argument("--enable-depth", action="store_true")
+    parser.add_argument("--enable-calibration", action="store_true")
     args = parser.parse_args()
     panel = native_panel(
         native_checkout=args.native_checkout,
@@ -321,7 +370,11 @@ def main():
             install_capture_reset,
         )
 
-        install_capture_reset(TiledCaptureManager)
+        install_capture_reset(
+            TiledCaptureManager,
+            enable_depth=args.enable_depth,
+            enable_calibration=args.enable_calibration,
+        )
         # Conveyor scenes need this extension before environment construction.
         if args.task in {"match_and_pick_from_conveyor", "pick_from_conveyor_by_image"}:
             benchmark._launch_app()

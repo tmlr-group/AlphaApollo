@@ -46,6 +46,8 @@ def validate_config(config):
         reserved={
             "--task",
             "--eval-seed",
+            "--enable-depth",
+            "--enable-calibration",
             "--output",
             "--port",
             "--eval-manifest",
@@ -129,12 +131,19 @@ def validate_config(config):
                 "RoboDojo does not support the single-arm reviewed VLA control method"
             )
         unsupported = set(spec.capabilities.tool_ids) - {
+            "act",
             "control_arm",
             "vla_act",
             "finish",
             "view_env_state",
+            "view_camera_meta",
             "inspect_image",
+            "back_project",
+            "locate",
+            "grasp_plan",
+            "execute_grasp",
             "review_history",
+            "read_robotics_skill",
             "set_gripper",
             "retreat",
             "move_to",

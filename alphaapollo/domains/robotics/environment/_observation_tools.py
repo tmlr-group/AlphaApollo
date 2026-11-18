@@ -81,6 +81,12 @@ class ObservationTools:
                         f"unknown camera {camera!r} for observation {id_}; available: "
                         f"{[v.name for v in item.observation.rgb_views]}"
                     )
+                if (
+                    inspecting
+                    and "artifact_id" in args
+                    and args["artifact_id"] != views[0].artifact_ref.id
+                ):
+                    raise ToolArgumentError("image reference does not match this retained frame")
                 frames.append(
                     {
                         "observation_id": id_,

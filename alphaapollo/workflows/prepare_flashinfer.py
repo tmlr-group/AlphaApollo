@@ -46,6 +46,11 @@ def prepare(config_path, output):
         path = Path(options["data"][name]).expanduser()
         options["data"][name] = str((source.parent / path).resolve())
     tasks = load_tasks(options["data"])
+    if not tasks:
+        raise ValueError("FlashInfer preparation requires at least one task")
+    # The existing repeated-run entry point gives each task its own Workflow.
+    # An explicit limit selects that path even with one sample and no post-scorer.
+    raw["execution"]["limit"] = len(tasks)
     output = Path(output).resolve()
     # Refuse reuse: failures and partially prepared directories remain inspectable.
     output.mkdir(parents=True, exist_ok=False)

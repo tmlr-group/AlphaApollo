@@ -265,8 +265,8 @@ class RoutedToolBridge:
             if identity in visited or identity in self._closed_child_ids:
                 continue
             visited.add(identity)
-            close = getattr(bridge, "close", None)
             try:
+                close = getattr(bridge, "close", None)
                 if callable(close):
                     close()
             except BaseException as exc:  # noqa: BLE001 - close every owned child

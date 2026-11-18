@@ -118,6 +118,15 @@ parallel-call aggregate is marked `synthesized: true` because its summed reward
 and last observation are a projection, while each component transition remains
 embedded unchanged.
 
+An Environment may expose `project_termination_reason(reason) -> str` to project
+the reason in that closed-environment error. The result must be nonempty text;
+a failed projection never falls back to the private reason. Robotics always
+projects `environment_terminated`, including through its evaluation adapter,
+because native verdicts are private. There is no agent or configuration override.
+Environments without this capability keep their existing reason. The Runtime
+retains the original transition and notifies its operator callback with the
+original reason; only the rejected tool response uses this public projection.
+
 For Environment-owned tool loops, Claude Code uses `tools: []`, and pi uses
 `tool_mode: no_builtin`. Native `codex exec` retains its own execution tools;
 the trajectory separates their activity from authoritative Environment transitions.
@@ -459,6 +468,15 @@ Explicit deadlines and measured counting durations appear in `context_budgets`
 as `tokenize_timeout_ms` and `tokenize_elapsed_ms`. A counting timeout still stops
 before generation without trimming history or changing the output-token budget.
 
+A `429` from `/tokenize` receives at most three retries with exponential backoff
+and jitter. `Retry-After` seconds and dates are respected within the same original
+counting deadline; waiting does not reset it or the outer session deadline.
+Cancellation interrupts both requests and waits. Other counting errors fail
+immediately, and this recovery never replays chat generation. Retried counts add
+`tokenize_attempts` and `tokenize_retry_wait_ms` to `context_budgets`; numeric
+attempt/wait diagnostics also appear in native stderr, without request bodies,
+headers, credentials or endpoint URLs.
+
 An explicit `session.timeout_s: null` removes the native CLI wall deadline; omission
 retains the 600-second default. Use it when the owning episode supplies its own
 completion and cancellation lifecycle, such as a step-budget-only evaluation.
@@ -508,3 +526,48 @@ the extension is loaded even without MCP, images or sampling overrides.
 Native-tool sessions, discovery-enabled sessions and empty caller prompts retain
 Pi's native prompt behavior. This does not sanitize caller-provided text, tool
 results, or private audit files; those remain separate data boundaries.
+
+
+### Experimental public lifecycle continuation
+
+For a timed Robotics Environment, an explicit Pi session may opt into one
+in-session follow-up after an assistant stops while the latest public receipt
+still says the environment is active, native steps remain, and the tool-call
+budget allows another call:
+
+```yaml
+runtimes:
+  robot_agent:
+    type: external
+    options:
+      agent: pi
+      # Keep the existing model, tools, provider and sampling configuration.
+      session:
+        experimental_public_lifecycle_continuation: true
+```
+
+The default is `false`. The Environment must supply its original controller
+wall deadline; a missing deadline or public receipt fails before the model call.
+The Environment supplies the initial receipt separately from the prompt and recalled
+memory. The deadline includes initialization, model requests and tools. Model-time-excluding
+diagnostics are unsupported and must not be combined with this experiment.
+
+The bridge queues at most one public lifecycle message in the existing Pi
+AgentSession. It preserves the process, run ID, transcript, VLA session, spent
+costs, original deadline and native-step limit. It neither resets an environment
+nor automatically executes an action. The message contains only public lifecycle
+and budget counters, never evaluator success, score or hidden state. A tool RPC
+without a new receipt invalidates the previous one. Native termination, exhausted
+budgets, cancellation and provider errors do not trigger continuation.
+
+This covers both an ordinary textual final and a reasoning-only EOS with no
+answer or tool call. These are different model behaviors; do not manufacture a
+missing answer or classify both as a visual task-success judgment. A second final
+ends normally and remains incomplete/invalid when the native environment has not
+ended. Existing evaluation and success criteria remain authoritative.
+
+This is an experimental protocol condition, not an effectiveness claim. Keep it
+separate from prompt-only lifecycle reminders when comparing conditions, and
+record the explicit session option in the frozen configuration. A continuation
+can consume more of the original budget and may turn an incomplete episode into
+a valid failure; improved task success requires a complete predeclared comparison.

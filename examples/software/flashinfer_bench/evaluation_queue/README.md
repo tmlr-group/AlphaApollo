@@ -47,13 +47,15 @@ In the CPU orchestration sandbox, mount the queue inbox writable at
 on the trusted orchestrator's Python path. Mount an empty `/history` for a new
 run; historical replay is not part of the new Pi1.5.0 protocol.
 
-Before `run_workflow(config, independent_inputs=True)`, invoke:
+Before the standard `run(config)` entry point, invoke:
 
 ```python
 import queue_client
 import evolving_feedback
 queue_client.install()
 evolving_feedback.install()
+from alphaapollo.workflows.run import run
+run(config)  # Prepared execution.limit selects independent per-task workflows.
 ```
 
 Keep these modules, queue files, workloads and credentials outside the inner Pi
