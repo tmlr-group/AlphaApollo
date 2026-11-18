@@ -89,6 +89,20 @@ def _alphaapollo_runtime() -> dict[str, Any]:
     }
 
 
+def test_independent_external_inputs_persist_all_results(tmp_path: Path) -> None:
+    from alphaapollo.records.workflow import WorkflowInput
+    from alphaapollo.workflows.run import run_workflow
+
+    config = _config(tmp_path, execution={"concurrency": 3})
+    results = run_workflow(
+        config,
+        inputs=[WorkflowInput(str(i), "public problem") for i in range(3)],
+        independent_inputs=True,
+    )
+    assert [result.input_id for result in results] == ["0", "1", "2"]
+    assert len(list(config.output.directory.glob("workflow-step-*.json"))) == 3
+
+
 class TestRuntimeResourceValidation:
     def test_external_runtime_is_accepted(self, tmp_path: Path) -> None:
         workflow_resources._validate_composition_config(_config(tmp_path))
@@ -265,7 +279,7 @@ class TestRuntimeResourceValidation:
             reuse_workspace=True,
             reuse_session=True,
         )
-        with pytest.raises(ConfigError, match="verified only for agent 'codex'"):
+        with pytest.raises(ConfigError, match="supports only codex and pi"):
             workflow_resources._validate_composition_config(
                 parse_run_config(unverified, base_dir=tmp_path)
             )

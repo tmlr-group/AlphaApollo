@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 
@@ -83,6 +85,124 @@ class FakeMemory:
 
     def finalize_output(self, *args, output, **kwargs):
         return output
+
+
+def _independent_workflow():
+    return Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "independent",
+                "roles": [
+                    {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+                    {"id": "judge", "target": "judge"},
+                ],
+                "steps": [
+                    {"id": "solve", "kind": "agent", "role": "solver"},
+                    {"id": "check", "kind": "verifier", "role": "judge", "output": True},
+                ],
+                "entry_step": "solve",
+                "transitions": [{"source": "solve", "target": "check"}],
+            }
+        )
+    )
+
+
+def test_independent_fast_input_is_scored_before_slow_generation_finishes():
+    scored = threading.Event()
+
+    def answer(task):
+        if task.metadata["workflow_input_id"] == "slow":
+            assert scored.wait(3), "fast scoring was blocked behind slow generation"
+        return task.prompt
+
+    def verdict(request):
+        if request.metadata["workflow_input_id"] == "fast":
+            scored.set()
+        return "pass"
+
+    executor = WorkflowExecutor(
+        _independent_workflow(), {"runtime": FakeRuntime(answer)}, {"judge": FakeVerifier(verdict)}
+    )
+    results = executor.run_independent(
+        [WorkflowInput("slow", "slow"), WorkflowInput("fast", "fast")], concurrency=2
+    )
+    assert [r.input_id for r in results] == ["slow", "fast"]
+
+
+def test_independent_verification_never_overlaps():
+    active = 0
+    maximum = 0
+    lock = threading.Lock()
+
+    def verdict(request):
+        nonlocal active, maximum
+        with lock:
+            active += 1
+            maximum = max(maximum, active)
+        time.sleep(0.02)
+        with lock:
+            active -= 1
+        return "pass"
+
+    executor = WorkflowExecutor(
+        _independent_workflow(),
+        {"runtime": FakeRuntime(lambda t: t.prompt)},
+        {"judge": FakeVerifier(verdict)},
+    )
+    results = executor.run_independent(
+        [WorkflowInput(str(i), str(i)) for i in range(6)], concurrency=6
+    )
+    assert len(results) == 6
+    assert maximum == 1
+
+
+def test_independent_failure_does_not_cancel_other_input_steps():
+    records = []
+
+    def answer(task):
+        if task.metadata["workflow_input_id"] == "bad":
+            raise RuntimeError("generation failed")
+        return task.prompt
+
+    executor = WorkflowExecutor(
+        _independent_workflow(),
+        {"runtime": FakeRuntime(answer)},
+        {"judge": FakeVerifier(lambda r: "pass")},
+        step_observer=records.append,
+    )
+    with pytest.raises(WorkflowExecutionError, match="'bad'") as error:
+        executor.run_independent(
+            [WorkflowInput("bad", "bad"), WorkflowInput("good", "good")], concurrency=2
+        )
+    assert str(error.value.__cause__) == "generation failed"
+    assert any(record.step_id == "check" for record in records)
+
+
+def test_independent_feedback_revision_does_not_wait_for_slow_input():
+    revised = threading.Event()
+
+    def answer(task):
+        if task.metadata["workflow_input_id"] == "slow" and ":propose:" in task.task_id:
+            assert revised.wait(3), "fast input could not revise before slow input finished"
+        if task.metadata["workflow_input_id"] == "fast" and ":repaired:" in task.task_id:
+            assert "feedback:" in task.prompt
+            revised.set()
+        return "candidate"
+
+    executor = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(_branching_config())),
+        {"runtime": FakeRuntime(answer)},
+        {"judge": FakeVerifier(lambda request: "fail")},
+    )
+    assert (
+        len(
+            executor.run_independent(
+                [WorkflowInput("slow", "slow"), WorkflowInput("fast", "fast")], concurrency=2
+            )
+        )
+        == 2
+    )
 
 
 def _single_agent_config(step_id="solve"):

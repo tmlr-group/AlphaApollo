@@ -17,7 +17,9 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -84,6 +86,22 @@ class _ExecutionSlot:
         return (self.input_index, self.branch_index)
 
 
+class _SerializedVerifier(Verifier):
+    """Share one verification lane across independently progressing inputs."""
+
+    def __init__(self, verifier: Verifier, lock) -> None:
+        self._verifier = verifier
+        self._lock = lock
+
+    def select_candidate_ref(self, request):
+        with self._lock:
+            return self._verifier.select_candidate_ref(request)
+
+    def verify_batch(self, requests):
+        with self._lock:
+            return self._verifier.verify_batch(requests)
+
+
 class WorkflowExecutor:
     """Interpret one immutable plan over injected Runtime and Verifier registries.
 
@@ -142,6 +160,67 @@ class WorkflowExecutor:
         if not isinstance(workflow_input, WorkflowInput):
             raise TypeError("workflow_input must be a WorkflowInput")
         return self.run_batch((workflow_input,))[0]
+
+    def run_independent(
+        self, inputs: Sequence[WorkflowInput], *, concurrency: int
+    ) -> list[WorkflowResult]:
+        """Advance each input independently, with globally serialized verification.
+
+        Runtimes must support concurrent calls for distinct inputs. A worker owns
+        one input through its entire feedback loop; results retain input order.
+        Shared memory and ensembles are deliberately excluded from this opt-in
+        path. An input failure does not cancel other inputs or discard their
+        observed steps; errors are raised after those workers finish.
+        """
+        if type(concurrency) is not int or concurrency < 1:
+            raise ValueError("concurrency must be a positive integer")
+        if self._memory is not None or self.workflow.ensemble_replicas != 1:
+            raise ValueError("independent execution requires no shared memory or ensemble")
+        if self._stop_condition is not None:
+            raise ValueError("independent execution does not accept a shared stop_condition")
+        materialized = _coerce_inputs(inputs)
+        _validate_unique_input_ids(materialized)
+        if not materialized:
+            return []
+        verification_lock = threading.RLock()
+        observer_lock = threading.Lock()
+        verifiers = {
+            name: _SerializedVerifier(verifier, verification_lock)
+            for name, verifier in self._verifiers.items()
+        }
+
+        def observe(record: StepResult) -> None:
+            if self._step_observer is not None:
+                with observer_lock:
+                    self._step_observer(record)
+
+        def execute(item: WorkflowInput) -> WorkflowResult:
+            return WorkflowExecutor(
+                self.workflow,
+                self._runtimes,
+                verifiers,
+                step_observer=observe,
+                branch_index=self._branch_index,
+            ).run(item)
+
+        results: dict[int, WorkflowResult] = {}
+        errors: list[tuple[int, Exception]] = []
+        with ThreadPoolExecutor(max_workers=min(concurrency, len(materialized))) as pool:
+            futures = {pool.submit(execute, item): index for index, item in enumerate(materialized)}
+            for future in as_completed(futures):
+                index = futures[future]
+                try:
+                    results[index] = future.result()
+                except Exception as exc:
+                    errors.append((index, exc))
+        if errors:
+            errors.sort(key=lambda pair: pair[0])
+            failed = ", ".join(repr(materialized[index].input_id) for index, _ in errors)
+            raise WorkflowExecutionError(
+                f"independent inputs failed: {failed}; other inputs completed; "
+                "inspect recorded steps and the underlying error"
+            ) from errors[0][1]
+        return [results[index] for index in range(len(materialized))]
 
     def run_batch(self, inputs: Sequence[WorkflowInput]) -> list[WorkflowResult]:
         """Execute inputs while batching slots at identical Workflow steps."""
