@@ -1,13 +1,13 @@
 # Software Evaluation Settings
 
 FlashInfer-Bench tests GPU kernel generation and feedback-based optimization.
-The current experiment asks whether Pi improves candidates over ten revisions
+The current experiment asks whether Pi improves candidates over ten rounds
 on the five KDA / MLSys contest definitions.
 
 ## Shared settings
 
 The model/context settings follow the current
-[Math evaluation settings](../math/eval_setting.md). Software uses native **Pi 1.5.0**;
+[Math evaluation settings](https://github.com/tmlr-group/AlphaApollo/blob/18e6a8fafeed6eef33c7dc41f31d3fefcb249695/docs/domains/math/eval_setting.md). Software uses native **Pi 1.5.0**;
 this does not change other domains or relabel older experiment artifacts.
 
 | Setting | FlashInfer-Bench |
