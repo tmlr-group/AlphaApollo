@@ -12,14 +12,21 @@ runtimes:
           base_url: ${oc.env:ALPHAAPOLLO_AGENT_BASE_URL}
           api_key: ${oc.env:ALPHAAPOLLO_AGENT_API_KEY,EMPTY}
           max_retries: 0
-          timeout: 120
+          timeout: 1800
           return_token_ids: false
+          context_limit: 131072
       model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL}
       tools: [control_arm, vla_act, finish]
       sampling:
-        temperature: 0.0
-        max_tokens: 2048
-        provider_options: {}
+        temperature: 1.0
+        top_p: 0.95
+        seed: 0
+        max_tokens: 131072
+        provider_options:
+          reasoning_effort: medium
+          extra_body:
+            chat_template_kwargs:
+              enable_thinking: true
       max_turns: 160
       image_history_messages: 1
 driver:
