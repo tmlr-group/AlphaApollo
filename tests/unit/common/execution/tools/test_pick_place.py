@@ -1135,6 +1135,42 @@ def test_a_later_move_whose_object_left_with_an_earlier_one_is_skipped(robot, mo
 
 
 @pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
+def test_a_hidden_later_pick_beside_an_object_already_taken_is_skipped(robot, monkeypatch):
+    rpc, episode, tools = robot
+    # v36a T1 l0: a pepper split into two regions by the parked right arm's finger;
+    # the chain took the larger part, then closed on the empty point (57 steps).
+    rpc.objects.append([0.32, -0.16, 0.775])
+
+    def surfaces(self, camera):
+        regions = [
+            {"id": index + 1, "centre_xyz": [x, y, z + 0.01], "height_m": 0.02, "length_m": 0.04,
+             "width_m": 0.03, "long_axis_yaw_rad": 0.0, "pixel": [320, 240], "bbox": [300, 220, 340, 260]}
+            for index, (x, y, z) in enumerate(rpc.objects)
+        ]
+        return {"episode_steps_used": self.status().episode_steps_used, "support_plane_z_m": 0.765,
+                "image_size": [640, 480], "regions": regions}
+
+    monkeypatch.setattr(type(episode), "surface_objects", surfaces)
+
+    _, result = invoke(
+        tools,
+        arm="right",
+        pick=point(0.32, -0.16, 0.785),
+        object_length_m=0.04,
+        place=point(0.10, -0.05, 0.775),
+        park=True,
+        then=[{"arm": "right", "pick": point(0.29, -0.16, 0.785), "object_length_m": 0.02,
+               "place": point(0.10, -0.05, 0.775)}],
+    )
+
+    # The parked hand hides the second point, so the map cannot confirm it is empty;
+    # the object right beside it has just been carried away.
+    assert [m["outcome"] for m in result["moves"]] == ["placed", "pick_gone"]
+    assert "earlier move" in result["moves"][1]["note"]
+    assert episode.status().episode_steps_used == result["simulator_steps_executed"]
+
+
+@pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
 def test_a_stale_reference_anywhere_in_a_sequence_refuses_the_call(robot, monkeypatch):
     rpc, episode, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])

@@ -1490,13 +1490,14 @@ class PrimitiveTools:
         summaries: list[dict[str, Any]] = []
         used = 0
         last: dict[str, Any] = {}
+        taken: list[Mapping[str, Any]] = []  # earlier moves that carried their object away
         for index, move in enumerate(moves):
             if index:
                 if self.episode.status().done or (limit is not None and limit - used < 20):
                     break
                 observation = self.episode.observe()
                 self._named_arm, self._other_targets = None, {}
-                gone = self._pick_gone(move, observation)
+                gone = self._pick_gone(move, observation, taken)
                 if gone is not None:
                     summaries.append({"move": index, "outcome": "pick_gone", "simulator_steps_executed": 0, "note": gone})
                     continue
@@ -1532,6 +1533,7 @@ class PrimitiveTools:
             )
             if last.get("outcome") != "placed":
                 break
+            taken.append(move)
         payload = {
             **last,
             "moves": summaries,
@@ -2497,7 +2499,12 @@ class PrimitiveTools:
                 outcome = "parked"
         return finish(outcome)
 
-    def _pick_gone(self, move: Mapping[str, Any], observation: PublicRobotObservation) -> str | None:
+    def _pick_gone(
+        self,
+        move: Mapping[str, Any],
+        observation: PublicRobotObservation,
+        taken: Sequence[Mapping[str, Any]] = (),
+    ) -> str | None:
         """Why a later move of a sequence is skipped, or None to run it.
 
         Its object can leave with an earlier move (one object measured as several
@@ -2516,6 +2523,19 @@ class PrimitiveTools:
             except (TypeError, ValueError):  # no measured orientation: the flange stands in
                 pass
             if math.hypot(hand[0] - pick["x"], hand[1] - pick["y"]) <= _HAND_SHADOW_M:
+                # A hand can hide the point, so an empty map proves nothing, unless an
+                # earlier move took an object touching it: a finger at its reset pose
+                # split one pepper into two regions (v36a T1 l0).
+                length = float(move.get("object_length_m", 0.0))
+                for earlier in taken:
+                    other = earlier.get("pick")
+                    reach = 0.5 * (length + float(earlier.get("object_length_m", 0.0))) + 0.01
+                    if other is not None and math.hypot(other["x"] - pick["x"], other["y"] - pick["y"]) <= reach:
+                        return (
+                            "nothing is measured at this pick point any more and an earlier move "
+                            "of this call took the object right beside it (probably the same "
+                            "object, split by a hand in front of it); skipped without moving"
+                        )
                 return None
         return (
             f"nothing is measured within {_SNAP_RADIUS_M * 100:.0f} cm of this pick point any more "
