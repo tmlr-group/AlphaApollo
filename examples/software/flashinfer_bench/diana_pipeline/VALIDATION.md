@@ -82,3 +82,9 @@ Raw logs are retained outside Git, with SHA-256:
 - `sync-apollo-20261118.log`: `8acdf1ef8529c26725b6179317606c4cd9838563070cd71b80ce51c5823005be`
 - `sync-apollo-pi-20261118.log`: `3f4442aa9a76b9cff3bb4e2ef3e13f99497344ffe22a59f6f5317ef14c20343d`
 - `sync-apollo-native-20261118.log`: `b4674d51dfdcf345b22d07253970361f861a7a6f43c890577e654df00198f59b`
+
+Final pre-push refresh also includes main `ded36aa15d18a517bc7834459a712573040c317b`
+(two ALE documentation commits). The refresh changes only
+`docs/domains/math/ale.md`; runtime and tests are unchanged from the candidate
+above. The documentation diff and whitespace checks pass, so the recorded
+runtime checks apply unchanged.
