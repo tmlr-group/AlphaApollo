@@ -52,10 +52,12 @@ billing evidence.
 Create `ALPHAAPOLLO_PI_AUDIT_DIR` as an existing private directory (mode 0700).
 Keep provider audit records outside the agent workspace. The runtime disables
 native tools and discovery and exposes only the declared robotics tools.
-The templates set compaction to 32,144 reserved / 20,000 recent tokens, with at
-most three transient retries and zero SDK retries. The run requests `xhigh`,
-temperature 0, top-p 1, generation seed 7, four image-bearing messages and a
-262,144-token context. Output tokens come from the remaining context. Verify
+The templates follow the [shared settings](../../docs/domains/shared_setting.md):
+compaction reserves 16,384 tokens and keeps 20,000 recent tokens, with at most
+three transient retries and zero SDK retries. The run requests `medium`,
+temperature 1, top-p 0.95, generation seed 0, four image-bearing messages and a
+131,072-token context (`context_limit` and the model's `contextWindow`). Output
+tokens come from the remaining context. Verify
 the actual request parameters and tokenizer acknowledgements in the audit.
 
 With those prerequisites set, run one condition:
