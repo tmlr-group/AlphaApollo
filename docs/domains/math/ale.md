@@ -14,7 +14,7 @@
 | Judge container | 1 CPU quota (100 ms per 100 ms), 2 GiB memory, networking disabled |
 | Judge workers | `num_workers=8`, `reuse_containers=true`. Up to 8 cases in parallel per evaluation |
 
-[Official inputs and judge setup](../../../examples/math/ale_bench/README.md)
+[Official inputs and judge setup](../../../examples/math/ale_bench/README.md#repository-local-official-inputs)
 
 ### Program limits per test case
 
@@ -44,11 +44,10 @@ memory. [Container settings](https://github.com/SakanaAI/ALE-Bench/blob/f7d92790
 | --- | --- |
 | Model and reasoning | `model=qwen3.8-27b-fp8`, `reasoning_effort=medium` |
 | Sampling | `temperature=1`, `top_p=0.95`, `top_k=20`, `seed=0` |
-| Context | 131,072 tokens per request, including input and output |
-| Output limit | 131,072 minus the token count of the complete input |
+| Target context window | 131,072 tokens (input + output) |
 
-Send the model, reasoning effort, sampling parameters and computed output token
-limit explicitly in each generation request.
+Send the model, reasoning effort and sampling parameters explicitly in each
+generation request.
 
 ## Direct
 
@@ -64,10 +63,10 @@ limit explicitly in each generation request.
 | --- | --- |
 | Agent | Pi Coding Agent `1.5.0` |
 | Rounds per task | 5 (1 initial proposal + 4 revisions) |
-| Turns per round | At most 128 |
+| Turns per round | At most 128 agent turns |
 | Tools | Pi file and shell tools, no separate tool-call cap |
 | Tool limits | Bash timeout 600 seconds per call, Pi tool output defaults |
-| Context | Pi `models.json` sets `contextWindow=131072`. The Apollo Pi runtime sets `session.context_limit=131072` and computes the output budget |
+| Pi context window | `contextWindow=131072` in Pi's `models.json` |
 | Compaction | `enabled=true`, `reserveTokens=16384`, `keepRecentTokens=20000` |
 | Round state | Fresh conversation in the same task workspace, with the latest source and previous round's public feedback |
 | Public evaluation | All 50 official public cases (seeds 0–49) per round, up to 250 case evaluations per task |
@@ -79,10 +78,10 @@ limit explicitly in each generation request.
 | --- | --- |
 | Agent | Pi Coding Agent `1.5.0` through Apollo (`type: external`, `agent: pi`) |
 | Rounds per task | 5 (1 initial proposal + 4 revisions) |
-| Round budget | At most 128 agent turns through the experiment's Pi turn limiter |
+| Turns per round | At most 128 agent turns through the experiment's Pi turn limiter |
 | Round timeout | `session.timeout_s=null` |
 | Pi model context | `models.json` sets `contextWindow=131072` for Pi's estimated token budget and compaction |
-| Per-request context | Apollo run YAML sets `runtimes.<role>.options.session.context_limit=131072` and uses the provider's `/tokenize` count to set the output limit |
+| Exact per-request cap | `runtimes.<role>.options.session.context_limit=131072` in the Apollo run YAML |
 | Compaction | `enabled=true`, `reserveTokens=16384`, `keepRecentTokens=20000` |
 | Round state | Fresh conversation in the same task workspace, with the latest source and full public feedback history |
 | Public evaluation | All 50 official public cases (seeds 0–49) per round, up to 250 case evaluations per task |
