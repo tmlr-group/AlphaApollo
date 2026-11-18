@@ -2,7 +2,7 @@
 
 | Document | Purpose |
 |---|---|
-| [eval_setting.md](eval_setting.md) | Shared evaluation settings for RoboDojo, LIBERO-Pro and RoboCasa: model, budgets, tiers, tools, VLA, simulator version and protocol rules |
+| [eval_setting.md](eval_setting.md) | Evaluation settings for RoboDojo, LIBERO-Pro and RoboCasa: budgets, tiers, tools, VLA, simulator version and protocol rules; agent and model settings are in [shared_setting.md](../shared_setting.md) |
 
 ## evaluation/
 
