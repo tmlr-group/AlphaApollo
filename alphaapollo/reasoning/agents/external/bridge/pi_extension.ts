@@ -123,12 +123,13 @@ export async function fitContext(
   const field = "max_completion_tokens" in payload ? "max_completion_tokens" : "max_tokens";
   const requested = payload[field];
   if (kind === "compaction" && (!Number.isSafeInteger(requested) || (requested as number) < 1)) {
-    throw new Error("native compaction must supply its reserved summary budget");
+    throw new Error("native compaction must supply its summary output budget");
   }
   const maxTokens = kind === "compaction" ? Math.min(requested as number, remaining) : remaining;
   return {
     payload: { ...payload, [field]: maxTokens },
     budget: { context_limit: limit, prompt_tokens: count, max_tokens: maxTokens, kind,
+      ...(kind === "compaction" ? { requested_max_tokens: requested } : {}),
       ...(tokenizeTimeoutMs === undefined ? {} : {
         tokenize_timeout_ms: tokenizeTimeoutMs,
         tokenize_elapsed_ms: Math.ceil(performance.now() - started),
@@ -573,6 +574,23 @@ class McpStdioClient {
 }
 
 export default async function (pi: ExtensionAPI) {
+  // Bound one fresh prompt's native model/tool loop, independently of workflow revisions.
+  const maxTurnsRaw = process.env.ALPHAAPOLLO_PI_MAX_TURNS;
+  const maxTurns = maxTurnsRaw === undefined ? undefined : Number(maxTurnsRaw);
+  let completedTurns = 0;
+  let turnBudgetExhausted = false;
+  if (maxTurns !== undefined) {
+    if (!Number.isSafeInteger(maxTurns) || maxTurns < 1) throw new Error("invalid max_turns");
+    pi.on("turn_end", (event, context) => {
+      // Pi emits an extra aborted turn when abort() stops its next loop iteration.
+      if (turnBudgetExhausted) return;
+      completedTurns += 1;
+      if (completedTurns >= maxTurns && event.message.stopReason === "toolUse") {
+        turnBudgetExhausted = true;
+        context.abort();
+      }
+    });
+  }
   const declared = JSON.parse(process.env[ENV_KEY] ?? "{}") as Record<string, StdioServer>;
   const initialContentPath = process.env[INITIAL_CONTENT_ENV_KEY];
   const contextRaw = process.env[CONTEXT_ENV_KEY];
@@ -584,7 +602,7 @@ export default async function (pi: ExtensionAPI) {
   // PiSession validates these options before starting Pi. Keep this opt-in so
   // configured-default sessions retain the provider's own sampling behavior.
   const samplingRaw = process.env[SAMPLING_ENV_KEY];
-  let sampling: Record<string, number> | undefined;
+  let sampling: Record<string, number | string> | undefined;
   let samplingFailure: string | undefined;
   if (contextRaw !== undefined && (!Number.isSafeInteger(contextLimit) || contextLimit! < 1)) {
     samplingFailure = "invalid context_limit";
@@ -987,6 +1005,11 @@ export default async function (pi: ExtensionAPI) {
 
   pi.on("session_shutdown", async (_event, context) => {
     try {
+      if (maxTurns !== undefined) {
+        const budget = {max_turns: maxTurns, completed_turns: completedTurns, exhausted: turnBudgetExhausted};
+        process.stderr.write(`ALPHAAPOLLO_PI_TURN_BUDGET:${JSON.stringify(budget)}\n`);
+        recordAudit({type: "turn_budget", ...budget}, context);
+      }
       if (audit !== undefined) {
         recordAudit({ type: "session_snapshot", entries: context.sessionManager.getEntries() }, context);
       }

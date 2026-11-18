@@ -263,13 +263,20 @@ export default function(pi) {
     assert all(body.get("reasoning_effort") == "xhigh" for body in requests)
     if context_audit:
         assert len(tokenize_requests) == len(requests)
-        for body in requests:
-            assert (
-                body["max_tokens"] == 262044 if body.get("tools") else body["max_tokens"] <= 26214
-            )
         budgets = outcome.provider_metadata["context_budgets"]
         assert len(budgets) == len(requests)
         assert {b["kind"] for b in budgets} == {"generation", "compaction"}
+        for body, budget in zip(requests, budgets, strict=True):
+            assert body["max_tokens"] == budget["max_tokens"]
+            remaining = 262144 - budget["prompt_tokens"]
+            if budget["kind"] == "generation":
+                assert body["max_tokens"] == remaining == 262044
+            else:
+                # Pi 1.5 summaries use the model output limit, not reserveTokens.
+                # Preserve the SDK request and enforce the exact context bound.
+                requested = budget["requested_max_tokens"]
+                assert type(requested) is int and requested > 0
+                assert body["max_tokens"] == min(requested, remaining)
         if tokenize_timeout_s is not None:
             assert all(b["tokenize_timeout_ms"] == 30000 for b in budgets)
             if summary_error == "slow-tokenize":

@@ -1030,6 +1030,12 @@ def test_pi_extension_contract(contract: Path) -> None:
         {"seed": 1.5},
         {"seed": 2**53},
         {"seed": True},
+        {"top_k": 0},
+        {"top_k": -2},
+        {"top_k": 1.5},
+        {"top_k": True},
+        {"reasoning_effort": 1},
+        {"reasoning_effort": "typo"},
         {"typo": 1},
     ],
 )

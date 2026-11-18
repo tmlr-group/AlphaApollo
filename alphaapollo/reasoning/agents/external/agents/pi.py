@@ -103,6 +103,8 @@ INITIAL_CONTENT_ENV = "ALPHAAPOLLO_INITIAL_CONTENT_PATH"
 IMAGE_HISTORY_ENV = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES"
 
 #: Explicit OpenAI Chat Completions overrides, applied by the bundled extension.
+MAX_TURNS_ENV = "ALPHAAPOLLO_PI_MAX_TURNS"
+_TURN_BUDGET_PREFIX = "ALPHAAPOLLO_PI_TURN_BUDGET:"
 SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
 CONTEXT_ENV = "ALPHAAPOLLO_PI_CONTEXT_LIMIT"
 TOKENIZE_TIMEOUT_ENV = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS"
@@ -130,6 +132,7 @@ _SESSION_ENV_KEYS = (
     INITIAL_CONTENT_ENV,
     IMAGE_HISTORY_ENV,
     SAMPLING_ENV,
+    MAX_TURNS_ENV,
     CONTEXT_ENV,
     TOKENIZE_TIMEOUT_ENV,
     AUDIT_ENV,
@@ -152,21 +155,41 @@ def _private_audit_root(path: str | Path) -> Path:
     return root
 
 
-def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | float]:
+def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | float | str]:
     if sampling is None:
         return {}
     if not isinstance(sampling, Mapping):
         raise TypeError("sampling must be a mapping")
-    unknown = set(sampling) - {"temperature", "top_p", "seed", "max_tokens"}
+    unknown = set(sampling) - {
+        "temperature",
+        "top_p",
+        "top_k",
+        "seed",
+        "max_tokens",
+        "reasoning_effort",
+    }
     if unknown:
         raise ValueError(f"unsupported Pi sampling fields: {sorted(unknown)}")
     result = dict(sampling)
     for name, value in result.items():
+        if name == "reasoning_effort":
+            if not isinstance(value, str) or value not in {
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+            }:
+                raise ValueError("sampling.reasoning_effort must be a supported effort level")
+            continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"sampling.{name} must be a number")
-        if name in ("seed", "max_tokens"):
+        if name in ("seed", "max_tokens", "top_k"):
             if not isinstance(value, int) or abs(value) > 2**53 - 1:
                 raise ValueError(f"sampling.{name} must be a JavaScript-safe integer")
+            if name == "top_k" and value != -1 and value < 1:
+                raise ValueError("sampling.top_k must be positive or -1 (disabled)")
             if name == "max_tokens" and value < 1:
                 raise ValueError("sampling.max_tokens must be positive")
         elif not math.isfinite(value):
@@ -314,6 +337,7 @@ class PiSession:
         configured_default: bool = False,
         image_history_messages: int | None = None,
         sampling: Mapping[str, Any] | None = None,
+        max_turns: int | None = None,
         context_limit: int | None = None,
         tokenize_timeout_s: float | None = None,
         audit_directory: str | Path | None = None,
@@ -358,6 +382,11 @@ class PiSession:
         self._conversation_system: str | None = None
         self._conversation_started = False
         self._run_lock = threading.Lock()
+        if max_turns is not None and (
+            type(max_turns) is not int or not 1 <= max_turns <= 2**53 - 1
+        ):
+            raise ValueError("max_turns must be a positive JavaScript-safe integer")
+        self._max_turns = max_turns
         self._sampling = _normalize_sampling(sampling)
         if context_limit is not None:
             if type(context_limit) is not int or not 1 <= context_limit <= 2**53 - 1:
@@ -422,6 +451,10 @@ class PiSession:
             if scoped_env is None:
                 scoped_env = _clean_session_environment(os.environ)
             scoped_env[IMAGE_HISTORY_ENV] = str(image_history_messages)
+        if max_turns is not None:
+            if scoped_env is None:
+                scoped_env = _clean_session_environment(os.environ)
+            scoped_env[MAX_TURNS_ENV] = str(max_turns)
         if self._sampling:
             if scoped_env is None:
                 scoped_env = _clean_session_environment(os.environ)
@@ -494,6 +527,7 @@ class PiSession:
             or self._initial_content_path is not None
             or self._image_history_messages is not None
             or self._sampling
+            or self._max_turns is not None
             or self._context_limit is not None
             or self._audit_directory is not None
             or self._exact_system_prompt(task)
@@ -845,6 +879,46 @@ class PiSession:
                     "sampling": dict(self._sampling),
                     "sampling_applied_requests": applied,
                 },
+            )
+        if self._max_turns is not None and not (run.timed_out or run.cancelled):
+            acknowledgements = [
+                json.loads(line.removeprefix(_TURN_BUDGET_PREFIX))
+                for line in run.stderr.splitlines()
+                if line.startswith(_TURN_BUDGET_PREFIX)
+            ]
+            if len(acknowledgements) != 1:
+                raise RuntimeError("pi extension did not acknowledge max_turns exactly once")
+            budget = acknowledgements[0]
+            if (
+                not isinstance(budget, dict)
+                or budget.get("max_turns") != self._max_turns
+                or type(budget.get("completed_turns")) is not int
+                or not 0 <= budget["completed_turns"] <= self._max_turns
+                or type(budget.get("exhausted")) is not bool
+                or budget["exhausted"]
+                and budget["completed_turns"] != self._max_turns
+            ):
+                raise RuntimeError("pi turn budget acknowledgement does not match configuration")
+            metadata = outcome.provider_metadata
+            # Native Pi 0.85 emits a synthetic zero-token error after ctx.abort().
+            # Accept only that exact, budget-attested stop, never a provider failure.
+            native_budget_abort = (
+                metadata.get("provider_error") == "This operation was aborted"
+                and metadata.get("assistant_message_end_count") == self._max_turns + 1
+                and metadata.get("usage_by_message", [{}])[-1].get("totalTokens") == 0
+                and not metadata.get("missing_agent_settled")
+                and not metadata.get("extension_errors")
+                and not metadata.get("identity_error")
+                and not metadata.get("image_isolation_errors")
+            )
+            outcome = replace(
+                outcome,
+                termination_reason="truncated"
+                if budget["exhausted"]
+                and run.returncode == 0
+                and (outcome.termination_reason == "final" or native_budget_abort)
+                else outcome.termination_reason,
+                provider_metadata={**metadata, "turn_budget": budget},
             )
         if self._configured_default:
             outcome = _verify_configured_default_identity(outcome)
