@@ -16,6 +16,13 @@ from alphadiana.data_preprocess.robotics.protocols.robodojo_panel import case_id
 
 from alphaapollo.domains.robotics.runtime.backends.harness import REVISION as HARNESS_REVISION
 from alphaapollo.domains.robotics.runtime.backends.robodojo.adapter import RoboDojoBackend
+from alphaapollo.domains.robotics.runtime.backends.robodojo.rdsim_hostenv import (
+    check_gpu,
+    check_launch_root,
+    check_shutdown_timeout,
+    preflight,
+    uses_launcher,
+)
 from alphaapollo.domains.robotics.runtime.backends.robodojo.rpc import connect_robodojo
 from alphaapollo.domains.robotics.runtime.episode import (
     ActionDispatchExpired,
@@ -59,8 +66,13 @@ class ManagedRoboDojoBackend:
     def __init__(self, *, worker, policy, root, artifact_root, eval_seed):
         if type(worker.get("require_exact_layout", False)) is not bool:
             raise TypeError("require_exact_layout must be a boolean")
+        preflight(worker["worker_command"])  # rd-sim launch mode only; raises before any start
+        check_shutdown_timeout(worker["worker_command"], policy.options["shutdown_timeout_s"])
+        check_gpu(worker["worker_command"])
         self.worker, self.policy = worker, policy
-        self.root = Path(root) / "native"
+        # Absolute: worker arguments and RPC paths must also resolve inside an rd-sim container.
+        self.root = Path(root).absolute() / "native"
+        check_launch_root(worker["worker_command"], self.root)
         self.store = ArtifactStore(Path(artifact_root))
         self.eval_seed = eval_seed
         panel = json.loads(Path(worker["evaluation_panel"]).read_text())
@@ -82,6 +94,7 @@ class ManagedRoboDojoBackend:
         self._has_run_worker = False
         self._worker_task = None
         self._worker_process = None
+        self._rdsim_output = None  # worker --output in rd-sim launch mode (its records' prefix)
         self._broken = False
         self._fatal_error = None
 
@@ -188,6 +201,7 @@ class ManagedRoboDojoBackend:
                 str(self._episode_root / "case.json"),
             ],
         )
+        self._rdsim_output = native if uses_launcher(self.worker["worker_command"]) else None
         self._worker_process = process
         self._worker_task = case["runtime_task"]
         deadline = time.monotonic() + self.worker["startup_timeout_s"]
@@ -273,6 +287,35 @@ class ManagedRoboDojoBackend:
     def termination_reason(self):
         return self._backend.termination_reason
 
+    def _rdsim_evidence(self, files):
+        """rd-sim launch mode: add the launcher's records to ``files``; return their problems.
+
+        ``<output>-rdsim.json`` must exist and hold the manifest check made when rd-sim started:
+        a missing record or check means the run was never checked, which is not the same as a
+        check that passed. ``<output>-rdsim-final.json`` appears once the worker has ended.
+        """
+        errors = []
+        for name, key, required in (
+            ("rdsim.json", "manifest_check_at_start", True),
+            ("rdsim-final.json", "manifest_check", False),
+        ):
+            path = Path(f"{self._rdsim_output}-{name}")
+            if not path.exists():
+                if required:
+                    errors.append(f"rd-sim record {path.name} is missing; the run was not checked")
+                continue
+            try:
+                content = path.read_bytes()
+                files[name] = {"path": str(path), "sha256": hashlib.sha256(content).hexdigest()}
+                check = json.loads(content).get(key)
+                if not isinstance(check, dict):
+                    errors.append(f"rd-sim record {path.name} has no {key}")
+                elif check.get("problems"):
+                    errors.append(f"rd-sim {key}: " + "; ".join(check["problems"]))
+            except (ValueError, OSError, AttributeError) as exc:
+                errors.append(f"rd-sim record {path.name}: {exc}")
+        return errors
+
     def finish_episode(self):
         evidence = {"policy_metadata": self.policy.metadata, "files": {}}
         errors = []
@@ -330,6 +373,10 @@ class ManagedRoboDojoBackend:
                     except (ValueError, OSError) as exc:
                         errors.append(f"native evidence {relative}: {exc}")
                         native_outcome = None
+        if self._rdsim_output is not None:
+            errors += self._rdsim_evidence(evidence["files"])
+        if self._worker_process is None:
+            self._rdsim_output = None  # the worker is gone; a new one writes its own records
         evidence["native_outcome"] = native_outcome
         evidence["cleanup_errors"] = errors
         self._episode_root = None

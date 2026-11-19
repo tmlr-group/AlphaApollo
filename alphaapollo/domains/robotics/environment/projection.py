@@ -300,6 +300,15 @@ def agent_tool_response_payload(
         for key in ("ok", "call_id", "tool_id", "status", "exit_code", "attempted")
         if key in raw
     }
+    if isinstance(result, ToolResponse) and result.tool_id in _WORKSPACE_TOOL_IDS:
+        # Workspace files are public by construction and answer in plain text,
+        # including the workspace's own fixed refusal messages.
+        if result.exit_code == 0:
+            payload["result"] = {"text": result.stdout}
+        else:
+            payload["error"] = result.stderr or "workspace operation failed"
+            payload["isError"] = True
+        return _bound_agent_payload(payload)
     if isinstance(result, ToolResponse):
         if result.tool_id == "locate":
             from alphaapollo.domains.robotics.tools.locate_tool import LocateResponse
@@ -356,6 +365,15 @@ def agent_tool_response_payload(
         payload["got"] = deepcopy(request.arguments)
     elif result.code == "unknown_tool":
         payload["error"] = "unknown robotics tool: choose an available tool"
+    elif (
+        result.stage == "policy"
+        and result.tool_id in _WORKSPACE_TOOL_IDS
+        and result.code in _WORKSPACE_REFUSAL_CODES
+    ):
+        # Workspace refusals are fixed, task-independent text the agent can act
+        # on (for example a missing current SHA-256 when replacing a note).
+        # Listed by code so a new policy message is never forwarded unreviewed.
+        payload["error"] = result.message
     else:
         payload["error"] = "robotics tool request rejected"
     payload["isError"] = True
@@ -501,6 +519,26 @@ _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 # result. Camera calibration and proposal review have separate budgets below;
 # errors and ordinary tool results retain the shared 1 KiB stream limit.
 MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
+# Episode-workspace pages are at most 8 KiB of UTF-8 text; the bound is measured on that text.
+MAX_WORKSPACE_RESULT_BYTES = 16 * 1024
+_WORKSPACE_TOOL_IDS = frozenset({"read", "ls", "grep", "find", "write"})
+# Workspace executor preflight codes whose messages are fixed strings.
+_WORKSPACE_REFUSAL_CODES = frozenset(
+    {
+        "content_limit",
+        "duplicate_call",
+        "invalid_arguments",
+        "invalid_content",
+        "invalid_pattern",
+        "path_forbidden",
+        "path_unavailable",
+        "protocol_limit",
+        "snapshot_mismatch",
+        "tool_call_limit",
+        "workspace_busy",
+        "workspace_quota",
+    }
+)
 # Three full-precision camera calibrations need about 2 KiB. Keep their matrices
 # structured within 8 KiB; a single back-projected point fits the shared 1 KiB.
 MAX_CAMERA_META_RESULT_BYTES = 8 * 1024
@@ -618,8 +656,11 @@ def _project_tool_result(
                 "requested_max_actions",
                 "effective_max_actions",
                 "episode_steps_before",
+                "min_vla_actions",
             },
         )
+        if isinstance(output.get("chunk_motion"), Mapping):
+            result["chunk_motion"] = _project_chunk_motion(output["chunk_motion"])
         if isinstance(output.get("measured_motion"), list):
             result["measured_motion"] = [
                 _copy_fields(
@@ -829,6 +870,37 @@ _GRASP_SELECTION_HINTS = {
 }
 
 
+def _project_chunk_motion(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """Expose only the public counters and per-arm measurement arrays."""
+    result = {}
+    if type(summary.get("chunks")) is int:
+        result["chunks"] = summary["chunks"]
+    actions = summary.get("chunk_actions")
+    if isinstance(actions, list) and all(type(n) is int for n in actions):
+        result["chunk_actions"] = actions
+    arms = summary.get("arms")
+    if isinstance(arms, list):
+        rows = []
+        for arm in arms:
+            if not isinstance(arm, Mapping) or "arm" not in arm:
+                continue
+            name = arm["arm"]
+            if name is not None and not isinstance(name, str):
+                continue
+            row = {"arm": name}
+            for field, types in (
+                ("eef_displacement_m", (int, float, type(None))),
+                ("gripper_closed", (bool, type(None))),
+                ("gripper_changes", (int,)),
+            ):
+                values = arm.get(field)
+                if isinstance(values, list) and all(type(value) in types for value in values):
+                    row[field] = values
+            rows.append(row)
+        result["arms"] = rows
+    return result
+
+
 def _project_tool_failure(tool_id: str, output: Mapping[str, Any] | None) -> dict[str, Any]:
     """Retain execution evidence without exposing untrusted exception details."""
 
@@ -1012,6 +1084,17 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             and payload.get("exit_code") == 0
         ):
             limit = MAX_CAMERA_META_RESULT_BYTES
+        elif (
+            key == "result"
+            and payload.get("tool_id") in _WORKSPACE_TOOL_IDS
+            and payload.get("exit_code") == 0
+        ):
+            limit = MAX_WORKSPACE_RESULT_BYTES
+            if isinstance(value, Mapping) and isinstance(value.get("text"), str):
+                # The worker bounds a page in UTF-8 bytes. Measuring its
+                # ASCII-escaped JSON instead would cut a non-ASCII page and
+                # lose its next-offset marker.
+                text = value["text"]
         elif key == "result" and payload.get("tool_id") == "act":
             # At most sixteen resolved waypoints plus their measured receipts.
             limit = 16 * 1024

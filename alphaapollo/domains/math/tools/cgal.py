@@ -44,8 +44,8 @@ CGAL_SURFACE_REMESH_SPEC = ToolSpec(
         "Use only to simplify or locally remesh an existing .ply/.off surface mesh in the "
         "external Agent workspace. Requires rootless Podman and the prebuilt "
         "alphaapollo-cgal-remesh:6.1.1 image. Each call starts a networkless container; outputs "
-        "persist in the Agent workspace but are not visible to python_execute. Enabling CGAL "
-        "limits the shared bridge to four total calls. Stdout returns a digest-bound receipt "
+        "persist in the Agent workspace but are not visible to python_execute. "
+        "Stdout returns a digest-bound receipt "
         "and preview metrics; only the Verifier scores or accepts the mesh. Example: remesh "
         "incumbent.ply to a fresh candidate-r1.ply so the champion is preserved."
     ),

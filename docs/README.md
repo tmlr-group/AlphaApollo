@@ -78,6 +78,9 @@ attempt. Workflow resume and task-service recovery have distinct entry points.
 
 ### Robotics and Software
 
+- [Shared evaluation settings](domains/shared_setting.md) give the Pi Coding
+  Agent version, Qwen sampling, context, compaction and Qwen server used by every
+  domain.
 - [Robotics examples](../examples/robotics/README.md),
   [simulator setup](guides/environments/robotics.md) and
   [shared robotics harness](guides/environments/robotics-harness.md) cover
@@ -88,6 +91,8 @@ attempt. Workflow resume and task-service recovery have distinct entry points.
 - [Software examples](../examples/software/README.md) cover workspace and
   application tasks. The [standalone recipes](../examples/basic/standalone_domains/README.md)
   include executable repair and its evidence boundary.
+- [Software evaluation settings](domains/software/eval_setting.md) describe
+  FlashInfer-Bench task sets, Pi feedback revisions and evaluation reporting.
 
 ## Provider integrations
 

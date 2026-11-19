@@ -17,11 +17,16 @@ from alphacore.generation.vla.base import PublicVLAAdapter
 
 from alphaapollo.domains.robotics.environment import RobotEnvironment
 from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction, _EpisodeDeadline
+from alphaapollo.domains.robotics.planning.methods._agentic.idle_fallback import (
+    IdleFallbackEnvironment,
+    IdleFallbackPolicy,
+)
 from alphaapollo.domains.robotics.tools.locate_tool import LocatePolicy, locate_spec
 from alphaapollo.domains.robotics.tools.perception import (
     PerceptionCapabilities,
     perception_tool_spec,
 )
+from alphaapollo.domains.robotics.tools.vla import VLAStallPolicy
 from alphaapollo.tool_execution.environments import EnvironmentState
 
 if TYPE_CHECKING:
@@ -155,10 +160,16 @@ class AgentEpisodeSession:
         vla_action_receipts: bool = False,
         public_time_budget: bool = False,
         arm_names: tuple[str, ...] = (),
+        min_vla_actions: int | None = None,
+        idle_fallback: IdleFallbackPolicy | None = None,
+        vla_stall_policy: VLAStallPolicy | None = None,
+        workspace: Mapping[str, Any] | None = None,
         locate_policy: LocatePolicy | None = None,
         prompt_layers=None,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
+        # Opt-in per-episode workspace (image, python, timeout_s, archive_dir).
+        self._workspace = dict(workspace) if workspace is not None else None
         self._prompt_layers = None
         if prompt_layers is not None:
             from alphaapollo.domains.robotics.prompt_layers import check_skill_grant, normalize
@@ -195,6 +206,25 @@ class AgentEpisodeSession:
         if vla_action_receipts and ("vla_act" not in self._tool_ids or vla_review):
             raise ValueError("vla_action_receipts requires vla_act without VLA review")
         self._vla_action_receipts = vla_action_receipts
+        if min_vla_actions is not None:
+            min_vla_actions = _positive_int(min_vla_actions, name="min_vla_actions")
+            if "vla_act" not in self._tool_ids or vla_review:
+                raise ValueError("min_vla_actions requires unreviewed vla_act")
+            if min_vla_actions > max_vla_actions:
+                raise ValueError("min_vla_actions must be <= max_vla_actions")
+        self._min_vla_actions = min_vla_actions
+        if idle_fallback is not None:
+            if not isinstance(idle_fallback, IdleFallbackPolicy):
+                raise TypeError("idle_fallback must be IdleFallbackPolicy")
+            if "vla_act" not in self._tool_ids or vla_review:
+                raise ValueError("idle_fallback requires unreviewed vla_act")
+        self._idle_fallback = idle_fallback
+        if vla_stall_policy is not None:
+            if not isinstance(vla_stall_policy, VLAStallPolicy):
+                raise TypeError("vla_stall_policy must be VLAStallPolicy")
+            if "vla_act" not in self._tool_ids or vla_review:
+                raise ValueError("vla_stall_policy requires unreviewed vla_act")
+        self._vla_stall_policy = vla_stall_policy
         if type(public_time_budget) is not bool:
             raise TypeError("public_time_budget must be a boolean")
         self._public_time_budget = public_time_budget
@@ -443,6 +473,7 @@ class AgentEpisode:
         self.interaction = interaction
         self._provider: AgenticVLAProvider | None = None
         self._evidence_environment: RobotEnvironment | None = None
+        self._idle_fallback: IdleFallbackEnvironment | None = None
         self._result: AgentResult | None = None
         self._closed = False
         self._completed = False
@@ -512,9 +543,20 @@ class AgentEpisode:
         )
 
     def environment_factory(self, _task: object) -> object:
-        return _EvaluationFinishEnvironment(
-            self._build_environment(), episode_task_id=self.task.task_id
+        robot = self._build_environment()
+        environment = _EvaluationFinishEnvironment(robot, episode_task_id=self.task.task_id)
+        policy = self._session._idle_fallback
+        if policy is None:
+            return environment
+        self._idle_fallback = IdleFallbackEnvironment(
+            environment,
+            policy=policy,
+            instruction=self.task.prompt,
+            max_actions=self._session._max_vla_actions,
+            deadline_monotonic=self.interaction.deadline_monotonic,
+            session=lambda: robot.session,
         )
+        return self._idle_fallback
 
     def episode_done(self) -> bool:
         """Read the single Agent's episode boundary without adding a turn counter."""
@@ -621,6 +663,11 @@ class AgentEpisode:
             vla_default_max_actions=self._session._max_vla_actions,
             vla_max_actions_limit=self._session._max_vla_actions,
             vla_action_receipts=self._session._vla_action_receipts,
+            vla_min_actions=self._session._min_vla_actions,
+            vla_deadline_monotonic=(
+                interaction.deadline_monotonic if self._session._idle_fallback else None
+            ),
+            vla_stall_policy=self._session._vla_stall_policy,
             overrides=overrides,
             locate_policy=self._session._locate_policy,
             episode_deadline_monotonic=interaction.deadline_monotonic,
@@ -669,14 +716,14 @@ class AgentEpisode:
             finish_tool_id="finish" if "finish" in self._session._tool_ids else None,
             max_turns=self._session._runtime_max_turns,
             max_episode_steps=interaction.policy_horizon,
-            deadline_monotonic=(
-                interaction.deadline_monotonic if self._session._public_time_budget else None
-            ),
+            deadline_monotonic=interaction.deadline_monotonic,
+            publish_remaining_time=self._session._public_time_budget,
             tool_timeout_s=self._session._tool_timeout_s,
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,
             action_feedback=self._session._action_feedback,
             episode_execution_id=interaction.episode_execution_id,
+            **self._episode_workspace(),
             act_motion_policies=self._session._act_motion_policies,
             **(
                 {
@@ -698,6 +745,38 @@ class AgentEpisode:
         self._evidence_environment = environment
         return environment
 
+    def _episode_workspace(self) -> dict[str, Any]:
+        """Build this episode's own workspace; it is never shared between episodes."""
+
+        options = self._session._workspace
+        if options is None:
+            return {}
+        import hashlib
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        from alphaapollo.tool_execution.tools.episode_workspace import (
+            WORKSPACE_README,
+            PodmanEpisodeWorkspaceExecutor,
+        )
+
+        kit = Path(tempfile.mkdtemp(prefix="apollo-robokit-"))
+        try:
+            (kit / "robokit").mkdir()
+            (kit / "robokit/README.md").write_text(WORKSPACE_README, encoding="utf-8")
+            # The executor keeps the registered text; the directory is not needed after.
+            workspace = PodmanEpisodeWorkspaceExecutor(
+                str(kit),
+                {"robokit/README.md": hashlib.sha256(WORKSPACE_README.encode()).hexdigest()},
+                image=options["image"],
+                python_executable=options.get("python", "/usr/local/bin/python"),
+                timeout_s=options.get("timeout_s", 20),
+            )
+        finally:
+            shutil.rmtree(kit)
+        return {"workspace": workspace, "workspace_archive_dir": options.get("archive_dir")}
+
     def completed_evidence(self) -> dict[str, Any]:
         from alphaapollo.reasoning.agents.evidence import agent_trajectory_record
 
@@ -706,6 +785,8 @@ class AgentEpisode:
         }
         if self._evidence_environment is not None:
             evidence["robotics_execution"] = self._evidence_environment.execution_evidence
+        if self._idle_fallback is not None:
+            evidence["idle_fallback"] = self._idle_fallback.audit
         if self._result is not None:
             workflow = self._result.metadata.get("workflow")
             if workflow is not None:

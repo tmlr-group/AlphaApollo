@@ -1,0 +1,73 @@
+# Integration evidence — 2026-11-19
+
+Base: Apollo main `468dfcd22`. Scope: this opt-in FlashInfer example only;
+shared runtime, workflow, tools, scorer and running experiment remain unchanged.
+The independent example is Class A; successful GPU profiling is a separate,
+separate acceptance condition, not an inferred pass from unit tests.
+The later operator-controlled profiling witness below supersedes the initial
+permission failure only for that isolated invocation.
+
+Completed checks:
+
+- Eight local regression checks passed, including real stdio MCP initialization,
+  tool discovery/calls, source identity rejection, missing-worker timeout,
+  and explicit operator-preflight failure (no numerical score).
+- Real Pi 1.5.0 RPC discovered both original skills with automatic skill discovery
+  disabled and explicit paths supplied. Neither upstream SKILL.md was edited.
+- Real Pi 1.5.0 SDK loaded Apollo's actual MCP extension and our actual stdio
+  server; active tool names include both `ncu_profile` and `ncu_report`.
+  This regression covers an observed first-attempt failure: listing only the
+  builtin tools filtered out the registered NCU tools. The explicit allowlist
+  now includes both extension names. This SDK check makes no model request.
+- Independent agent executed the documented remote CPU environment witness:
+  exit0, `APOLLO_KDA_CPU_ENV_PASS`; actual Apollo runtime/session construction,
+  skill git identities, explicit argv and absence of CUDA devices checked.
+- Linux memory guard checks: normal exit, intentional 96MiB allocation against
+  a32MiB reactive limit (`runtime_oom_na`), and deadline (`runtime_timeout_na`).
+  These are explicit failures, not zero scores. Production smoke limit is32GiB.
+- A two-round regression preserves the same runtime scope and serializes the
+  structured Diana feedback into the next prompt. This uses recorded-shape
+  fixtures, not a claim that a real two-round GPU experiment completed.
+- Ruff check/format and diff whitespace checks pass.
+
+Initial hardware limitation: a qpool-owned idle A100 PCIe40GB ran a seeded CUDA
+operation successfully, but NCU2025.1.1 returned `ERR_NVGPUCTRPERM` because GPU
+performance counters require administrator access. No driver setting was changed.
+The tool reports this real preflight failure with an evidence hash. No candidate
+profile or profiler-guided speedup is claimed.
+
+The first generation attempt was stopped after discovering the tool allowlist
+issue, before official scoring. Its inputs, raw model responses and stop reason
+are preserved. The corrected attempt uses a new identity and fresh workspace.
+Neither attempt belongs to the existing three-task, three-seed result set.
+A completed one-task official score will be recorded separately; this document
+is not evidence that generation or official evaluation has finished.
+
+Local regression scripts and raw machine-specific deployment evidence are kept
+outside the repository, following the user's preference not to publish tests,
+credentials or machine paths. No tests were disabled to obtain these results.
+
+## Operator-controlled counter access witness
+
+After explicit authorization, an A100 with driver 610.43.02 and NCU 2025.1.1
+produced a real report from the unchanged Pi-submitted Triton profiling harness.
+The normal-user and CAP_PERFMON-only probes still returned ERR_NVGPUCTRPERM.
+The working path used an isolated mount/PID/network/IPC/UTS sandbox, then dropped
+to the ordinary user with only CAP_SYS_ADMIN retained for profiling. A seccomp
+filter rejected mount, namespace switching, kernel-module operations and ptrace.
+Only the qpool-assigned GPU device and the private output directory were exposed.
+The driver restriction remained RmProfilingAdminOnly=1; no global module setting,
+sudoers entry, binary file capability or model service was changed.
+
+The unchanged harness completed with exit 0, about 1.10 GB peak process-tree RSS
+under a 32 GiB reactive limit, and 10.71 seconds wall time under a 120 second
+limit. NCU collected the fused RMSNorm kernel over ten passes; its 96,400-byte
+report was successfully imported and contained actual counter metrics.
+Harness SHA256: `8a858df09cd750d65e08f3c633a67c00da92eeabb95ef739403bb273cdffa5e6`.
+Report SHA256: `cb852f992600e4ab26701a7da8902fd059f98ffd6c3732b106d040991e7fef0c`.
+
+This diagnostic replay used Python 3.10 / Torch 2.11+cu130, not the frozen official
+scorer environment. It is evidence of counter access and profiling, not an official
+speed score or proof of evolving improvement. The original failed tool responses
+remain unchanged. Automatic MCP-worker activation is separate from this manual,
+operator-supervised invocation; Pi itself was not granted elevated privileges.

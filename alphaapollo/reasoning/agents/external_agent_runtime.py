@@ -311,6 +311,7 @@ def _external_initial_prompt(
     prompt: str,
     workspace: Path,
     memory_context: object = None,
+    environment_metadata: Mapping[str, Any] | None = None,
 ) -> str:
     """Project one Environment-owned initial observation for an external CLI.
 
@@ -337,14 +338,24 @@ def _external_initial_prompt(
     # evidence of evaluator-only data.  Wrapping it also keeps this second gate
     # aligned with DefaultEnvironment and RobotEnvironment.
     ensure_safe_environment_input({"model_input": {"role": "environment", "content": observation}})
-    if isinstance(observation, str):
-        return observation
     prepare = getattr(session, "prepare_initial_observation", None)
+    accepts_metadata = (
+        callable(prepare)
+        and _accepts_keyword(prepare, "environment_metadata")
+        and "environment_metadata" in inspect.signature(prepare).parameters
+    )
+    if isinstance(observation, str) and not accepts_metadata:
+        return observation
     if not callable(prepare):
         raise TypeError(
             f"{type(session).__name__} does not support a non-text Environment initial observation"
         )
-    prepared = prepare(observation, prompt=prompt, workspace=workspace)
+    prepared = prepare(
+        observation,
+        prompt=prompt,
+        workspace=workspace,
+        **({"environment_metadata": environment_metadata} if accepts_metadata else {}),
+    )
     if not isinstance(prepared, str):
         raise TypeError("prepare_initial_observation must return a string prompt")
     return prepared
@@ -639,6 +650,17 @@ def _continuation_messages(draft: _TurnDraft) -> list[dict[str, Any]]:
             message["name"] = event.tool_id
         messages.append(message)
     return messages
+
+
+def _notify_agent_exit(environment: Any, reason: str) -> None:
+    """Tell an Environment with an ``agent_exited(reason)`` hook that the Agent run ended."""
+
+    def notify(raw: Any) -> None:
+        hook = getattr(raw, "agent_exited", None)
+        if callable(hook):
+            hook(reason)
+
+    environment.submit(notify)
 
 
 def _environment_outcome(outcome: ExternalRunOutcome) -> ExternalRunOutcome:
@@ -1337,6 +1359,7 @@ class ExternalAgentRuntime(AgentRuntime):
                                     prompt=session_task.prompt,
                                     workspace=workspaces[index],
                                     memory_context=task.metadata.get("agent_memory_context"),
+                                    environment_metadata=environment_init.metadata,
                                 ),
                             )
                         else:
@@ -1420,7 +1443,13 @@ class ExternalAgentRuntime(AgentRuntime):
                                 environment_socket.rejected_post_termination_calls
                             )
                             transitions = list(environment_socket.transitions)
-                        if (not transitions or not transitions[-1].done) and (
+                        live = not transitions or not transitions[-1].done
+                        reason = outcome.termination_reason
+                        completed = reason in {"final", "truncated"}
+                        if live and not completed:
+                            # Disable handoff before projecting any partial final generation.
+                            _notify_agent_exit(environment, reason)
+                        if live and (
                             self._environment_mode in FINAL_RESPONSE_MODES
                             or _has_unbound_generation(
                                 outcome.events,
@@ -1443,6 +1472,11 @@ class ExternalAgentRuntime(AgentRuntime):
                                     environment.step(action)
                                 )
                             )
+                        if completed and (not transitions or not transitions[-1].done):
+                            # An Environment may finish a still-live Episode itself
+                            # once the Agent has exited. Its own evidence records
+                            # what it did; the Agent trajectory is unchanged.
+                            _notify_agent_exit(environment, reason)
                     result = project_outcome(
                         session_task,
                         outcome,

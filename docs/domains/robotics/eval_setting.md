@@ -4,46 +4,17 @@ RoboDojo is the main benchmark for daily iteration.
 
 ## Shared settings
 
+Agent, LLM, context, compaction and the Qwen server follow the [shared settings](../shared_setting.md).
+
 | Setting | All datasets |
 |---|---|
-| Agent | **Pi Coding Agent 0.85.1** |
-| LLM | **Qwen3.8 27B FP8**; `xhigh`; temperature **0**; top_p **1**; generation seed **7** |
-| Context | **262,144 tokens**; output budget comes from the remaining context |
-| Compaction | Enabled; `reserveTokens=32144`, `keepRecentTokens=20000`; nominal trigger **230,000 tokens** |
-| Images | Keep all images in the latest **4 image-bearing messages**, including every camera view in each message |
-| Memory | Fresh conversation/workspace per episode. Use persistent memory only when it is part of the method being tested |
-| Retries | Up to **3** retries for transient model/API errors, within the episode deadline; SDK retries **0**. No automatic episode reruns |
-| Execution | Maximize parallelism; one attempt per selected scene |
+| Images | **TBD**~~Keep all images in the latest **4 image-bearing messages**, including every camera view in each message~~ |
+| Memory | Fresh conversation/workspace per episode.|
+| Turn | Depends |
 
 Episode time starts before per-episode environment initialization/reset and includes model queueing, compaction, tools and retries. Shared startup and finalization are separate. Stop on native termination or budget exhaustion. Budget exhaustion is a failure; record infrastructure errors separately.
 
 Compare methods under the same settings and record their code, model and configuration versions. Counts below are **per method, per tier**; overlapping cases are not added together.
-
-### Qwen server
-
-A100-2 GPUs **4–7** run two **TP2** replicas with **vLLM 0.23.0**. The command below uses their running parameters, checked on 2026-11-12. Run it in the existing vLLM environment and set the local FP8 checkpoint path.
-
-```bash
-QWEN_MODEL_DIR="/path/to/Qwen3.8-27B-FP8"
-
-for replica in "4,5:18950:0.90" "6,7:18951:0.75"; do
-  IFS=: read -r gpu_devices service_port memory_fraction <<< "$replica"
-  CUDA_VISIBLE_DEVICES="$gpu_devices" vllm serve "$QWEN_MODEL_DIR" \
-    --host 127.0.0.1 --port "$service_port" \
-    --served-model-name qwen3.8-27b-fp8 \
-    --tensor-parallel-size 2 --dtype bfloat16 \
-    --max-model-len 262144 \
-    --gpu-memory-utilization "$memory_fraction" \
-    --max-num-seqs 32 --max-num-batched-tokens 8192 \
-    --enable-prefix-caching --no-enable-log-requests \
-    --enable-auto-tool-choice --tool-call-parser qwen3_coder \
-    --reasoning-parser qwen3 --seed 42 \
-    > "qwen-${service_port}.log" 2>&1 &
-done
-wait
-```
-
-Use the existing endpoints when they are already running. Clients use model ID `qwen3.8-27b-fp8` and send `reasoning_effort="xhigh"`, temperature **0**, top_p **1** and request seed **7**. The server seed **42** is separate. `bfloat16` is the compute dtype; the checkpoint supplies FP8 weights.
 
 ### When to use each setting
 
@@ -81,6 +52,38 @@ A **group** is a scene bank; a **layout** is one scene within it. Initial simula
 Single/Fast/Formal use standard layouts. Full Set uses **25 standard + 25 randomized episodes** per group for each of the 12 Generalization tasks, and 50 for each other task: **42 × 50 × 3 = 6,300**. [Official coverage](https://robodojo-benchmark.com/doc/usage/quick-evaluation/#complete-evaluation)
 
 Each Fast episode has its own **100-minute clock starting before initialization**, including simulator reset, model queueing/calls, tool execution, retries and compaction. Concurrency does not share or defer these episode clocks. Record post-episode artifact finalization and cleanup separately. The extra 1,000 steps in Formal/Full are our custom budget, so report their results separately from Fast.
+
+### Simulator version
+
+RoboDojo pins **Isaac Sim 5.1.0** and **IsaacLab 0.54.3** (the `third_party/IsaacLab` submodule), with cuRobo, **torch 2.7.0+cu128** and **numpy 1.26.0** ([`scripts/install.sh`](https://github.com/RoboDojo-Benchmark/RoboDojo/blob/fbfbbcb3801397fa00dcffaef3ca64d97c3fe76f/scripts/install.sh)).
+
+- Formal and leaderboard-comparable results must use this stack.
+- Results from any other simulator version, such as Isaac Sim 6 containers, are **development-only** and must be labeled with that version. Known difference: Isaac Sim 6 removes `SingleClothPrim`, so `fold_clothes` (T8) cannot run.
+- Paired comparisons are valid only within the same simulator version and the same batch.
+
+### Hardware and run-to-run variation
+
+- Isaac Sim 5.1 does not support GPUs without RT cores ([Installation Issues](https://robodojo-benchmark.com/doc/common-issue/installation/)), so official runs require RTX GPUs.
+- RoboDojo renders camera frames with stochastic RTX ray tracing at 1 sample per pixel, so frames differ from run to run. The VLA consumes these frames, so its actions diverge from step 0, while replaying a fixed action sequence reproduces the same physics. The official docs also note that Isaac Sim GPU simulation is not fully deterministic and recommend repeated runs ([Evaluation Issues](https://robodojo-benchmark.com/doc/common-issue/evaluation/)).
+- Single-run comparisons are therefore noisy. Use repeats and same-batch paired designs.
+- Non-RTX datacenter GPUs (A800/A100) are under evaluation. Until an equivalence study passes, do not mix their results with RTX results. No conclusion has been drawn yet.
+
+### Protocol rules
+
+These follow the [Agent Track compliance review](evaluation/robodojo-agent-track-compliance.md).
+
+| Rule | Setting |
+|---|---|
+| Episode budget | Wall clock **6,000 s** (the 100-minute Fast limit), measured from before environment initialization. Native success criteria are unchanged |
+| Task text | The planner sees only the official **Detail Description**, verbatim. System prompt and tool descriptions are identical across tasks |
+| Privileged information | No ground truth and no scorer output reach the agent during an episode |
+| Observations | Declare the setting with every result: RGB, RGB + calibration, or RGB-D. Depth is an optional switch, off by default; RGB-D results are labeled and reported separately |
+| Memory | No cross-episode memory in reported results |
+| Task identity | No branching on task, seed or layout |
+| Groups | Group **0**: development. Group **1**: frozen candidates (`eval_seed=1`; layout id = rollout slot). Group **2**: not used for development or candidate selection |
+| Seeds | In AlphaApollo profiles, `simulator_seed` names the layout group and must equal the case `eval_seed`; the planner rejects a mismatch |
+| Failures | Record every invalid or failed episode with its reason; never drop or silently rerun one |
+| Reference | Rerun the VLA-only reference whenever the environment or the VLA path changes |
 
 **Tools (9)**
 

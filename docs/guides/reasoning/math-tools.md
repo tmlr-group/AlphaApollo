@@ -150,10 +150,8 @@ The same MCP server accepts multiple sequential calls. Interpreter/Engine state
 follows the tool-specific rules below; a later Workflow round may reuse the
 Agent workspace while starting a fresh Agent/MCP invocation.
 
-CGAL's 600-second bridge ceiling and four-call budget remain deliberately
-load-bearing. If CGAL is part of a mixed grant, the one routed bridge applies
-that four-call budget globally to the session; this preserves its existing
-resource bound instead of letting a mixed configuration bypass it.
+A grant containing CGAL uses a 600-second timeout per tool call. Use the
+workflow or bridge configuration to set tool call budgets.
 
 ## Tool-specific differences that remain load-bearing
 
@@ -187,8 +185,8 @@ The reviewed parameter semantics, receipt behavior, cleanup, licensing, and
 historical evidence are frozen in Weikai's
 [CGAL interface handoff](https://github.com/tmlr-group/AlphaApollo/blob/a09d9fd039c0ece89014268bda9a144c68df710a/docs/research/math-hebe-handoff-20260911/CGAL.md).
 The canonical `ToolSpec` now exposes its load-bearing `focus`, `batch_faces`,
-`target_edge_scale`, output-replacement, workspace, four-call-budget, and
-Verifier-ownership meanings directly to the Agent.
+`target_edge_scale`, output-replacement, workspace, and Verifier-ownership
+meanings directly to the Agent.
 
 ### MATLAB
 

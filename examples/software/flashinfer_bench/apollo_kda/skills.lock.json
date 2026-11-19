@@ -1,0 +1,7 @@
+{
+  "kda_revision": "acdd79343c5e9d0c7cb96289f26fd3f1051ce785",
+  "skills": [
+    {"name": "KernelWiki", "repository": "https://github.com/mit-han-lab/KernelWiki.git", "revision": "76d27b56f804e7e7295d4c570e1e5d7eef4b0a75"},
+    {"name": "ncu-report-skill", "repository": "https://github.com/mit-han-lab/ncu-report-skill.git", "revision": "d1887948c7d53690cfe6605f59c1329b8a1c6bb5"}
+  ]
+}

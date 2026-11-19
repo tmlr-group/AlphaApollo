@@ -1,0 +1,110 @@
+defaults:
+- _self_
+dataset:
+  format: jsonl
+  id_key: id
+  input_key: problem
+  path: prepared/tasks.jsonl
+environment:
+  type: none
+execution:
+  concurrency: 5
+  resume: false
+  samples: 1
+output:
+  directory: runs/flashinfer
+  format: jsonl
+runtimes:
+  solver:
+    options:
+      agent: pi
+      model: ${oc.env:FLASHINFER_MODEL}
+      candidate_file: main.py
+      concurrency: 5
+      reuse_workspace: true
+      reuse_session: false
+      keep_workspaces: true
+      session:
+        provider: ${oc.env:FLASHINFER_PI_PROVIDER}
+        thinking: medium
+        timeout_s: null
+        isolate_discovery: true
+        context_limit: 131072
+        sampling:
+          temperature: 1.0
+          top_p: 0.95
+          seed: 0
+    type: external
+verifiers:
+  benchmark:
+    options:
+      name: software.flashinfer_bench
+      config:
+        data:
+          dataset_root: ${oc.env:FLASHINFER_DATASET_ROOT}
+          manifest_path: ${oc.env:FLASHINFER_MANIFEST}
+          stage: full
+          language: triton
+        revision_budget: 9
+        allow_execution: false
+    type: custom
+version: 1
+workflow:
+  version: 1
+  name: flashinfer_pi_feedback
+  roles:
+  - id: algorithm_engineer
+    target: solver
+    system_prompt: Implement the GPU kernel in main.py. Use your tools to inspect
+      and edit that file. Follow the task interface exactly. Official evaluation consumes
+      a frozen snapshot of main.py, not your final reply. Do not access benchmark
+      files, optimized solutions, evaluator artifacts or run GPU timing yourself.
+      Your file and shell tools run in a CPU-only sandbox. CUDA devices are deliberately
+      unavailable there; do not probe devices, use sudo, install GPU packages, or try
+      to change the sandbox. Write the kernel without local GPU execution and submit
+      it for the external official GPU evaluator; its feedback arrives between revisions.
+      Leave the complete source in main.py and reply with a brief status.
+  - id: verifier
+    target: benchmark
+  steps:
+  - id: propose
+    kind: agent
+    role: algorithm_engineer
+    input_template: '{problem}'
+  - id: evaluate
+    kind: verifier
+    role: verifier
+  - id: revise
+    kind: agent
+    role: algorithm_engineer
+    input_template: '{problem}
+
+
+      Previous candidate:
+
+      {candidate}
+
+
+      Official feedback:
+
+      {feedback}
+
+
+      Revise main.py using this feedback. Leave a complete source file.'
+  - id: finish
+    kind: verifier
+    role: verifier
+    output: true
+  entry_step: propose
+  transitions:
+  - source: propose
+    target: evaluate
+  - source: evaluate
+    target: revise
+    condition: always
+    max_iterations: ${verifiers.benchmark.options.config.revision_budget}
+  - source: evaluate
+    target: finish
+    condition: always
+  - source: revise
+    target: evaluate

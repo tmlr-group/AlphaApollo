@@ -526,3 +526,48 @@ the extension is loaded even without MCP, images or sampling overrides.
 Native-tool sessions, discovery-enabled sessions and empty caller prompts retain
 Pi's native prompt behavior. This does not sanitize caller-provided text, tool
 results, or private audit files; those remain separate data boundaries.
+
+
+### Experimental public lifecycle continuation
+
+For a timed Robotics Environment, an explicit Pi session may opt into one
+in-session follow-up after an assistant stops while the latest public receipt
+still says the environment is active, native steps remain, and the tool-call
+budget allows another call:
+
+```yaml
+runtimes:
+  robot_agent:
+    type: external
+    options:
+      agent: pi
+      # Keep the existing model, tools, provider and sampling configuration.
+      session:
+        experimental_public_lifecycle_continuation: true
+```
+
+The default is `false`. The Environment must supply its original controller
+wall deadline; a missing deadline or public receipt fails before the model call.
+The Environment supplies the initial receipt separately from the prompt and recalled
+memory. The deadline includes initialization, model requests and tools. Model-time-excluding
+diagnostics are unsupported and must not be combined with this experiment.
+
+The bridge queues at most one public lifecycle message in the existing Pi
+AgentSession. It preserves the process, run ID, transcript, VLA session, spent
+costs, original deadline and native-step limit. It neither resets an environment
+nor automatically executes an action. The message contains only public lifecycle
+and budget counters, never evaluator success, score or hidden state. A tool RPC
+without a new receipt invalidates the previous one. Native termination, exhausted
+budgets, cancellation and provider errors do not trigger continuation.
+
+This covers both an ordinary textual final and a reasoning-only EOS with no
+answer or tool call. These are different model behaviors; do not manufacture a
+missing answer or classify both as a visual task-success judgment. A second final
+ends normally and remains incomplete/invalid when the native environment has not
+ended. Existing evaluation and success criteria remain authoritative.
+
+This is an experimental protocol condition, not an effectiveness claim. Keep it
+separate from prompt-only lifecycle reminders when comparing conditions, and
+record the explicit session option in the frozen configuration. A continuation
+can consume more of the original budget and may turn an incomplete episode into
+a valid failure; improved task success requires a complete predeclared comparison.

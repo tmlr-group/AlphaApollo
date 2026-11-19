@@ -16,8 +16,8 @@
             "text",
             "image"
           ],
-          "contextWindow": 262144,
-          "maxTokens": 262144,
+          "contextWindow": 131072,
+          "maxTokens": 131072,
           "thinkingLevelMap": {
             "xhigh": "xhigh"
           },

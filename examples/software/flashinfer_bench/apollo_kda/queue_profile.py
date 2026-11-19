@@ -1,0 +1,43 @@
+"""CPU-side NCU launcher: immutable request to an operator-owned profiling worker."""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--queue", type=Path, required=True)
+    p.add_argument("--wait-seconds", type=float, default=600)
+    p.add_argument("run", type=Path)
+    a = p.parse_args()
+    if a.wait_seconds <= 0:
+        raise ValueError("Positive wait bound required")
+    request = json.loads((a.run / "request.json").read_text())
+    request["harness_source"] = (a.run / "harness.py").read_text()
+    identifier = request["id"]
+    if len(identifier) != 32 or any(c not in "0123456789abcdef" for c in identifier):
+        raise ValueError("Invalid profiling id")
+    request_path = a.queue / "inbox" / (identifier + ".json")
+    temp = request_path.with_suffix(".tmp")
+    with temp.open("x") as f:
+        json.dump(request, f)
+    temp.replace(request_path)
+    response = a.queue / "outbox" / (identifier + ".json")
+    deadline = time.monotonic() + a.wait_seconds
+    while not response.exists() and time.monotonic() < deadline:
+        time.sleep(1)
+    if response.exists():
+        data = json.loads(response.read_text())
+        if data.get("id") != identifier or data.get("sha256") != request["sha256"]:
+            raise ValueError("Profiling response identity mismatch")
+        result = data["result"]
+        (a.run / "summary.txt").write_text(data.get("summary", "")[:24000])
+    else:
+        result = {"status": "profiling_queue_timeout", "reason": "No worker response; not a score"}
+    (a.run / "result.json").write_text(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

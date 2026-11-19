@@ -50,10 +50,13 @@ class PodmanBoundedWorkspaceExecutor(PodmanReadOnlyWorkspaceExecutor):
 
     _kind = "rootless_podman_bounded_write"
     _writable_mounts = frozenset({"/workspace"})
+    _public_prefixes = ("robokit/",)
 
     def __init__(self, root, files, **options):
-        if any(not name.startswith("robokit/") for name in files):
-            raise ValueError("public files must be registered beneath robokit/")
+        if any(not name.startswith(self._public_prefixes) for name in files):
+            raise ValueError(
+                "public files must be registered beneath " + ", ".join(self._public_prefixes)
+            )
         super().__init__(root, files, **options)
         self.catalog = ToolCatalog((*WORKSPACE_SPECS, WRITE_SPEC))
         self._written = {}

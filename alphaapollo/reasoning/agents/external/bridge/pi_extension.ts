@@ -31,12 +31,49 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync, writeSync } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, writeSync } from "node:fs";
 import { lstat, open, realpath, unlink } from "node:fs/promises";
+import { connect } from "node:net";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const ENV_KEY = "ALPHAAPOLLO_MCP_SERVERS";
+// Written by the Runtime's environment socket into Pi's working directory.
+const ENVIRONMENT_ENDPOINT = ".alphaapollo-environment.json";
+const COMPACTION_SUMMARY_MAX_CHARS = 65536;
+
+// Send the compaction summary to the Environment, which writes it to the
+// episode workspace's summary.md. Best effort: it never blocks compaction.
+// Only an endpoint that advertises `compaction_summary` is contacted, so runs
+// without an episode workspace make no extra connection.
+function sendCompactionSummary(summary: string): Promise<void> {
+  return new Promise((done) => {
+    let endpoint: { host?: unknown; port?: unknown; token?: unknown; compaction_summary?: unknown };
+    try {
+      endpoint = JSON.parse(readFileSync(resolve(process.cwd(), ENVIRONMENT_ENDPOINT), "utf8"));
+    } catch {
+      done();
+      return;
+    }
+    const { host, port, token, compaction_summary: accepted } = endpoint ?? {};
+    if (accepted !== true || host !== "127.0.0.1" || !Number.isInteger(port) || typeof token !== "string") {
+      done();
+      return;
+    }
+    // Cut by code point so a surrogate pair is never split into invalid UTF-8.
+    const text = Array.from(summary).slice(0, COMPACTION_SUMMARY_MAX_CHARS).join("");
+    const socket = connect({ host, port: port as number });
+    const finish = () => { socket.destroy(); done(); };
+    socket.setTimeout(5000, finish);
+    socket.on("error", finish);
+    socket.on("data", (chunk) => { if (chunk.includes(10)) finish(); });
+    socket.on("connect", () => {
+      socket.write(`${JSON.stringify({
+        token, method: "record_compaction_summary", summary: text,
+      })}\n`);
+    });
+  });
+}
 const INITIAL_CONTENT_ENV_KEY = "ALPHAAPOLLO_INITIAL_CONTENT_PATH";
 const IMAGE_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES";
 const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
@@ -613,7 +650,62 @@ class McpStdioClient {
   }
 }
 
+/** Experimental one-shot continuation. Only bridge-owned public receipts update state. */
+export class PublicLifecycleContinuation {
+  private used = false;
+  private receipt: Record<string, unknown> | undefined;
+  private deadline: number | undefined;
+  constructor(raw?: string) {
+    if (raw === undefined) return;
+    const context = JSON.parse(raw);
+    if (typeof context.deadline_unix_s !== "number" || !Number.isFinite(context.deadline_unix_s)) {
+      throw new Error("public lifecycle continuation requires the original deadline");
+    }
+    this.deadline = context.deadline_unix_s;
+    this.receipt = context.receipt;
+  }
+  observe(content: McpContentBlock[] | undefined): void {
+    if (this.deadline === undefined) return;
+    // A new tool result without a public lifecycle receipt invalidates the old one.
+    this.receipt = undefined;
+    for (const block of content ?? []) {
+      if (block.type !== "text") continue;
+      try {
+        let value = JSON.parse(block.text);
+        // Robotics tool results wrap the receipt as a JSON string under "content".
+        if (value !== null && typeof value === "object" && !Array.isArray(value) &&
+            typeof value.environment_terminated !== "boolean" && typeof value.content === "string") {
+          value = JSON.parse(value.content);
+        }
+        if (value !== null && typeof value === "object" && !Array.isArray(value) &&
+            typeof value.environment_terminated === "boolean") this.receipt = value;
+      } catch { /* ordinary non-robotic tool text is not lifecycle authority */ }
+    }
+  }
+  feedback(stopReason: string | undefined, now = Date.now() / 1000): string | undefined {
+    let r = this.receipt;
+    // Receipts that omit remaining_steps carry the two counters it is derived from.
+    if (r !== undefined && r.remaining_steps === undefined && Number.isSafeInteger(r.max_episode_steps) &&
+        Number.isSafeInteger(r.episode_steps_used)) {
+      r = { ...r, remaining_steps: (r.max_episode_steps as number) - (r.episode_steps_used as number) };
+    }
+    if (this.used || stopReason !== "stop" || this.deadline === undefined ||
+        this.deadline <= now || r?.environment_terminated !== false || r.next_action_required !== true || r.remaining_calls === 0 ||
+        !Number.isSafeInteger(r.remaining_steps) || (r.remaining_steps as number) <= 0 ||
+        !Number.isSafeInteger(r.episode_steps_used) || (r.episode_steps_used as number) < 0 ||
+        !Number.isSafeInteger(r.max_episode_steps) ||
+        r.remaining_steps !== (r.max_episode_steps as number) - (r.episode_steps_used as number)) return;
+    this.used = true;
+    const receipt = { environment_terminated: false, next_action_required: true,
+      episode_steps_used: r.episode_steps_used, max_episode_steps: r.max_episode_steps,
+      remaining_steps: r.remaining_steps, remaining_time_s: Math.floor(this.deadline - now) };
+    return "Public environment lifecycle feedback: " + JSON.stringify(receipt) +
+      "\nThe current environment remains active. Continue this same episode using the available tools if appropriate. This feedback does not assert task success.";
+  }
+}
+
 export default async function (pi: ExtensionAPI) {
+  const lifecycle = new PublicLifecycleContinuation(process.env.ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE);
   const declared = JSON.parse(process.env[ENV_KEY] ?? "{}") as Record<string, StdioServer>;
   const initialContentPath = process.env[INITIAL_CONTENT_ENV_KEY];
   const contextRaw = process.env[CONTEXT_ENV_KEY];
@@ -646,9 +738,49 @@ export default async function (pi: ExtensionAPI) {
       throw error;
     }
   };
-  if (audit !== undefined) {
-    pi.on("session_compact", (event, context) => { recordAudit(event, context); });
+  // A print-mode invocation is one Workflow round, even when its transcript is resumed.
+  const maxTurnsRaw = process.env.ALPHAAPOLLO_PI_MAX_TURNS;
+  const maxTurns = maxTurnsRaw === undefined ? undefined : Number(maxTurnsRaw);
+  let turns = 0;
+  let turnBudgetStopped = false;
+  if (maxTurns !== undefined) {
+    if (!Number.isSafeInteger(maxTurns) || maxTurns < 1) throw new Error("invalid max_turns");
+    pi.on("turn_start", (_event, context) => {
+      if (turns >= maxTurns) context.abort();
+    });
+    pi.on("turn_end", (event, context) => {
+      if (turns >= maxTurns) return;
+      turns += 1;
+      if (turns === maxTurns && event.message.role === "assistant" &&
+          event.message.stopReason === "toolUse") {
+        turnBudgetStopped = true;
+        context.abort();
+      }
+    });
+    if (!requestOptionsConfigured) {
+      pi.on("session_before_compact", () => turnBudgetStopped ? { cancel: true } : undefined);
+    }
+    pi.on("agent_settled", () => {
+      process.stderr.write(`ALPHAAPOLLO_PI_TURN_BUDGET:${JSON.stringify({
+        max_turns: maxTurns, turns, stopped: turnBudgetStopped,
+      })}\n`);
+    });
   }
+  pi.on("agent_end", (event, context) => {
+    if (maxTurns !== undefined && turns >= maxTurns) return;
+    const last = [...event.messages].reverse().find((message) => message.role === "assistant");
+    const feedback = lifecycle.feedback(last?.role === "assistant" ? last.stopReason : undefined);
+    if (feedback === undefined) return;
+    recordAudit({ type: "public_lifecycle_continuation", feedback, pi_run_id: process.env.ALPHAAPOLLO_PI_RUN_ID, session_id: context.sessionManager.getSessionId() }, context);
+    // Queue within this AgentSession, preserving process, run ID, transcript and costs.
+    pi.sendUserMessage(feedback, { deliverAs: "followUp", expandPromptTemplates: false });
+  });
+  // Both native and Apollo-handled compaction end with session_compact.
+  pi.on("session_compact", async (event, context) => {
+    if (audit !== undefined) recordAudit(event, context);
+    const summary = (event as { compactionEntry?: { summary?: unknown } }).compactionEntry?.summary;
+    if (typeof summary === "string" && summary.trim()) await sendCompactionSummary(summary);
+  });
   if (samplingRaw !== undefined) {
     try {
       sampling = JSON.parse(samplingRaw);
@@ -717,6 +849,7 @@ export default async function (pi: ExtensionAPI) {
       }
     });
     pi.on("session_before_compact", async (event, context) => {
+      if (turnBudgetStopped) return { cancel: true };
       // Pi 0.80.10's native summarizer bypasses the Agent's onPayload and
       // message_end hooks. Reuse its compaction algorithm, but account for and
       // configure every summary request just like an ordinary agent request.
@@ -818,7 +951,9 @@ export default async function (pi: ExtensionAPI) {
         // hooks. Record that refusal through the owning Environment now, not
         // by replaying the arguments through the ordinary execution endpoint.
         try {
+          lifecycle.observe(undefined);
           const result = await rejectionOwners.get(call.name)!.callTool(call.name, call.args, true);
+          lifecycle.observe(result.content);
           if (result.isError !== true) throw new Error("refusal transport returned success");
         } catch (error) {
           context.abort();
@@ -1013,7 +1148,9 @@ export default async function (pi: ExtensionAPI) {
         async execute(_toolCallId: string, params: unknown) {
           const call = pendingCalls.get(_toolCallId);
           if (call) call.entered = true;
+          lifecycle.observe(undefined);
           const result = await client.callTool(tool.name, params);
+          lifecycle.observe(result.content);
           // MCP and pi use the same text/image wire shape. Keep both kinds so
           // pi can place returned camera frames in the next model request.
           const content = (result.content ?? []).filter(isPiContent);

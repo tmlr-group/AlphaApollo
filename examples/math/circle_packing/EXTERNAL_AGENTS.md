@@ -87,9 +87,9 @@ Codex's native tools remain available; this mode is not a tool-exclusive ablatio
 
 `bash` and `python_execute` share a separate sandbox filesystem. CGAL, MATLAB,
 and Sage use the Agent workspace; Regina carries explicit state in its arguments.
-Do not assume sandbox files are visible to host tools. Including CGAL retains
-the existing four-call global budget per invocation. Each invocation, including
-an auxiliary paradigm request or a resumed Codex turn, gets a fresh tool owner.
+Do not assume sandbox files are visible to host tools. Each invocation,
+including an auxiliary paradigm request or a resumed Codex turn, gets a fresh
+tool owner.
 
 Offline coverage includes all three adapters, Top-K/AdaEvolve orchestration,
 all Math tool schemas/routes, and failure/cleanup paths. Opt-in container tests
