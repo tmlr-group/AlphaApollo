@@ -35,8 +35,8 @@ def descendants(pid, rows, known):
 
 
 def run(argv, log, *, memory_bytes, timeout_seconds, check=None):
-    if memory_bytes <= 0 or timeout_seconds <= 0:
-        raise ValueError("Explicit positive limits required")
+    if memory_bytes <= 0 or (timeout_seconds is not None and timeout_seconds <= 0):
+        raise ValueError("Positive memory and positive-or-null wall-clock limit required")
     child = subprocess.Popen(argv, stdout=log, stderr=log, start_new_session=True)
     started, peak, failure, known = time.monotonic(), 0, None, {}
     try:
@@ -46,7 +46,7 @@ def run(argv, log, *, memory_bytes, timeout_seconds, check=None):
             peak = max(peak, sum(rows[p]["rss"] for p in known))
             if peak > memory_bytes:
                 failure = "runtime_oom_na"
-            elif time.monotonic() - started > timeout_seconds:
+            elif timeout_seconds is not None and time.monotonic() - started > timeout_seconds:
                 failure = "runtime_timeout_na"
             elif check is not None and not check():
                 failure = "lease_lost_na"
