@@ -31,6 +31,13 @@ and provide a nested sandboxed Pi executable. The Pi sandbox must exclude
 benchmark data, reference solutions, operator credentials and the official
 scoring queue. Do not point `pi_cli` at an unrestricted host process.
 
+Prepare task metadata using the scorer's frozen dataset and its sandbox paths
+(including `/dataset` for `dataset_root` in the current worker), not the host
+location of that dataset. The worker compares the complete frozen binding and
+rejects mismatches before evaluating the candidate. Preserve such failures and
+use a new scoring request identity after correcting a path mapping; reuse the
+exact candidate bytes rather than generating another candidate.
+
 The runtime configuration supplies `run_id`, `rounds`, `model`, `provider`,
 `thinking`, `max_turns`, `context_limit`, `sampling`, `system`, `pi_cli`,
 `skills_directory`, `audit_directory`, `workspace_root`, `ncu_config`,
