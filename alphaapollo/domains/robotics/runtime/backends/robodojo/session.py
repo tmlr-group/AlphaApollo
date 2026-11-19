@@ -19,9 +19,9 @@ from alphaapollo.domains.robotics.runtime.backends.robodojo.adapter import RoboD
 from alphaapollo.domains.robotics.runtime.backends.robodojo.rdsim_hostenv import (
     check_gpu,
     check_launch_root,
-    check_shutdown_timeout,
     preflight,
     uses_launcher,
+    worker_shutdown_timeout,
 )
 from alphaapollo.domains.robotics.runtime.backends.robodojo.rpc import connect_robodojo
 from alphaapollo.domains.robotics.runtime.episode import (
@@ -67,7 +67,11 @@ class ManagedRoboDojoBackend:
         if type(worker.get("require_exact_layout", False)) is not bool:
             raise TypeError("require_exact_layout must be a boolean")
         preflight(worker["worker_command"])  # rd-sim launch mode only; raises before any start
-        check_shutdown_timeout(worker["worker_command"], policy.options["shutdown_timeout_s"])
+        # An external shared policy declares no shutdown budget; the worker then gets a default
+        # that also covers the rd-sim launcher's teardown bound.
+        shutdown_timeout_s = worker_shutdown_timeout(
+            worker["worker_command"], policy.options.get("shutdown_timeout_s")
+        )
         check_gpu(worker["worker_command"])
         self.worker, self.policy = worker, policy
         # Absolute: worker arguments and RPC paths must also resolve inside an rd-sim container.
@@ -84,10 +88,7 @@ class ManagedRoboDojoBackend:
         if self.panel["eval_seed"] != eval_seed:
             raise ValueError("RoboDojo panel group differs from evaluation Profile")
         self._backend = None
-        # An external shared policy declares no shutdown budget; the worker keeps the default.
-        self._processes = ManagedProcesses(
-            shutdown_timeout_s=policy.options.get("shutdown_timeout_s", 20.0)
-        )
+        self._processes = ManagedProcesses(shutdown_timeout_s=shutdown_timeout_s)
         self._episode_root = None
         self._closed = False
         self._policy_task = None

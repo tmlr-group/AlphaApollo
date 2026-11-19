@@ -125,21 +125,38 @@ def check_launch_root(worker_command, native_root, environ=None):
         )
 
 
+def _teardown_bound(environ):
+    grace = _launch_config(environ).get("teardown_grace_s", 10)
+    if type(grace) is not int or grace < 1:
+        raise ValueError(f"teardown_grace_s must be a positive integer, got {grace!r}")
+    return grace + LAUNCHER_TEARDOWN_S
+
+
 def check_shutdown_timeout(worker_command, shutdown_timeout_s, environ=None):
     """In rd-sim launch mode, ``shutdown_timeout_s`` must exceed the launcher's own teardown bound
     (``teardown_grace_s + 10``; teardown_grace_s from ``RDSIM_LAUNCH_CONFIG``, default 10), or the
     harness kills the launcher before it has emptied rd-sim's session."""
     if not uses_launcher(worker_command):
         return
-    grace = _launch_config(os.environ if environ is None else environ).get("teardown_grace_s", 10)
-    if type(grace) is not int or grace < 1:
-        raise ValueError(f"teardown_grace_s must be a positive integer, got {grace!r}")
-    bound = grace + LAUNCHER_TEARDOWN_S
+    bound = _teardown_bound(os.environ if environ is None else environ)
     if not shutdown_timeout_s > bound:
         raise ValueError(
             f"shutdown_timeout_s ({shutdown_timeout_s}) must exceed teardown_grace_s + "
             f"{LAUNCHER_TEARDOWN_S} ({bound}) in rd-sim launch mode"
         )
+
+
+def worker_shutdown_timeout(worker_command, declared, environ=None):
+    """The worker's shutdown budget: the policy's ``shutdown_timeout_s`` when it declares one
+    (checked against the rd-sim teardown bound), else a default. An external shared policy
+    declares none; then a native worker keeps 20 s and an rd-sim launched worker gets its
+    teardown bound plus 10 s, so the harness never kills the launcher mid-teardown."""
+    if declared is not None:
+        check_shutdown_timeout(worker_command, declared, environ)
+        return declared
+    if not uses_launcher(worker_command):
+        return 20.0
+    return float(_teardown_bound(os.environ if environ is None else environ) + 10)
 
 
 def check_gpu(worker_command, environ=None):
