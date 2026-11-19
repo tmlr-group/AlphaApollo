@@ -16,7 +16,7 @@ class Profiler:
         if not self.launcher or not all(isinstance(x, str) and x for x in self.launcher):
             raise ValueError("An explicit bounded GPU launcher argv is required")
 
-    def profile(self, harness_source, question):
+    def profile(self, harness_source, question, kernel_name=None):
         if (
             not isinstance(harness_source, str)
             or not 0 < len(harness_source.encode()) <= 1024 * 1024
@@ -24,6 +24,10 @@ class Profiler:
             raise ValueError("Provide a standalone Python harness up to 1 MiB")
         if not isinstance(question, str) or not 0 < len(question) <= 4096:
             raise ValueError("A bounded profiling question is required")
+        if kernel_name is not None and (
+            not isinstance(kernel_name, str) or not 0 < len(kernel_name) <= 256
+        ):
+            raise ValueError("kernel_name must be a bounded NCU kernel filter")
         run_id = uuid.uuid4().hex
         run = self.root / run_id
         run.mkdir(mode=0o700)
@@ -33,6 +37,8 @@ class Profiler:
             "question": question,
             "sha256": hashlib.sha256(harness_source.encode()).hexdigest(),
         }
+        if kernel_name is not None:
+            request["kernel_name"] = kernel_name
         (run / "request.json").write_text(json.dumps(request))
         # The launcher must fence the GPU, sandbox the untrusted harness, and bound
         # its process tree. It receives only this run path, never model arguments.
@@ -85,6 +91,10 @@ def serve(profiler):
                 "properties": {
                     "harness_source": {"type": "string"},
                     "question": {"type": "string"},
+                    "kernel_name": {
+                        "type": "string",
+                        "description": "Optional NCU kernel-name filter, e.g. regex:my_kernel",
+                    },
                 },
                 "required": ["harness_source", "question"],
                 "additionalProperties": False,
