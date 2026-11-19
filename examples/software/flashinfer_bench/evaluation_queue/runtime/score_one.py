@@ -57,7 +57,9 @@ def main():
     response = AgentResponse(
         answer=job["answer"], raw_output=job["answer"], wall_time_sec=job["wall_time_sec"]
     )
-    scorer = FlashInferScorer()
+    from nonfinite_evidence import scorer_type
+
+    scorer = scorer_type(FlashInferScorer, job.get("evidence_encoding"))()
     scorer.setup({"allow_execution": True})
     try:
         scorer.validate_task(task)
