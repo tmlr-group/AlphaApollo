@@ -71,7 +71,9 @@ def main():
             )
             record = summarize(score, folder)
             (folder / "result.json").write_text(json.dumps(record, indent=2))
-            feedback = "Official feedback from the previous candidate:\n" + record["feedback"]
+            feedback = "Official feedback from the previous candidate:\n" + json.dumps(
+                record["feedback"], ensure_ascii=False
+            )
             feedback += "\nImprove the existing main.py, retaining correctness."
         (root / "status.json").write_text(
             json.dumps({"status": "complete", "rounds": config["rounds"]})
