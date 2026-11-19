@@ -7,7 +7,7 @@ currently unmet acceptance condition, not an inferred pass from unit tests.
 
 Completed checks:
 
-- Seven local regression checks passed, including real stdio MCP initialization,
+- Eight local regression checks passed, including real stdio MCP initialization,
   tool discovery/calls, source identity rejection, missing-worker timeout,
   and explicit operator-preflight failure (no numerical score).
 - Real Pi 1.5.0 RPC discovered both original skills with automatic skill discovery
@@ -23,6 +23,9 @@ Completed checks:
 - Linux memory guard checks: normal exit, intentional 96MiB allocation against
   a32MiB reactive limit (`runtime_oom_na`), and deadline (`runtime_timeout_na`).
   These are explicit failures, not zero scores. Production smoke limit is32GiB.
+- A two-round regression preserves the same runtime scope and serializes the
+  structured Diana feedback into the next prompt. This uses recorded-shape
+  fixtures, not a claim that a real two-round GPU experiment completed.
 - Ruff check/format and diff whitespace checks pass.
 
 Real hardware limitation: a qpool-owned idle A100 PCIe40GB ran a seeded CUDA
