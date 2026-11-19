@@ -60,10 +60,12 @@ class QueueBridge:
         return sorted(found.values(), key=lambda j: (j["mtime"], j["key"]))
 
     def accept(self, delivery):
+        if not isinstance(delivery, dict):
+            raise ValueError("Expected result envelope")
         key, answer = delivery["key"], delivery["answer"]
         if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
             raise ValueError("Invalid job key")
-        if answer.get("status") not in ("complete", "blocked"):
+        if not isinstance(answer, dict) or answer.get("status") not in ("complete", "blocked"):
             raise ValueError("Invalid result status")
         if answer["status"] == "complete" and not isinstance(answer.get("result"), dict):
             raise ValueError("Missing scorer result")
