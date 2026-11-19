@@ -1,6 +1,7 @@
 # Prompt provenance
 
-Adapted from FlashInfer-Bench baseline commit `780e8878661afd9b4e974c03882912d3041098c9`, Apache-2.0 (see LICENSE).
+Adapted from [flashinfer-ai/mlsys26-agent-baseline](https://github.com/flashinfer-ai/mlsys26-agent-baseline/tree/780e8878661afd9b4e974c03882912d3041098c9),
+commit `780e8878661afd9b4e974c03882912d3041098c9`, Apache-2.0 (see LICENSE).
 The source files are `prompt/proposer_prompt.py` and `prompt/tuner_prompt.py`.
 
 Only the proposer problem statement and Triton instruction, and the tuner problem
