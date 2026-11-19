@@ -7,31 +7,43 @@ import time
 from pathlib import Path
 
 
-def tree_rss(pid):
-    records = []
+def processes():
+    rows = {}
     for path in Path("/proc").glob("[0-9]*/stat"):
         try:
             fields = path.read_text().rsplit(")", 1)[1].split()
-            records.append((int(path.parent.name), int(fields[1]), int(fields[2]), int(fields[21])))
+            rows[int(path.parent.name)] = {
+                "parent": int(fields[1]),
+                "group": int(fields[2]),
+                "start": int(fields[19]),
+                "rss": int(fields[21]) * os.sysconf("SC_PAGE_SIZE"),
+            }
         except (OSError, ValueError, IndexError):
             continue
-    owned = {pid}
+    return rows
+
+
+def descendants(pid, rows, known):
+    owned = {p for p, start in known.items() if rows.get(p, {}).get("start") == start}
+    owned.add(pid)
     while True:
-        more = {p for p, parent, group, _ in records if parent in owned or group == pid}
+        more = {p for p, r in rows.items() if r["parent"] in owned or r["group"] == pid}
         if more <= owned:
             break
         owned.update(more)
-    return sum(rss for p, _, _, rss in records if p in owned) * os.sysconf("SC_PAGE_SIZE")
+    return {p: rows[p]["start"] for p in owned if p in rows}
 
 
 def run(argv, log, *, memory_bytes, timeout_seconds, check=None):
     if memory_bytes <= 0 or timeout_seconds <= 0:
         raise ValueError("Explicit positive limits required")
     child = subprocess.Popen(argv, stdout=log, stderr=log, start_new_session=True)
-    started, peak, failure = time.monotonic(), 0, None
+    started, peak, failure, known = time.monotonic(), 0, None, {}
     try:
         while child.poll() is None:
-            peak = max(peak, tree_rss(child.pid))
+            rows = processes()
+            known = descendants(child.pid, rows, known)
+            peak = max(peak, sum(rows[p]["rss"] for p in known))
             if peak > memory_bytes:
                 failure = "runtime_oom_na"
             elif time.monotonic() - started > timeout_seconds:
@@ -42,12 +54,17 @@ def run(argv, log, *, memory_bytes, timeout_seconds, check=None):
                 break
             time.sleep(0.25)
     finally:
-        # Clean up only this invocation's dedicated process group, including
-        # children that survived a normally exiting leader.
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        # Nested Pi/NCU subprocesses may create new sessions. Kill verified
+        # descendants too, not just the leader's process group; never old PIDs.
+        rows = processes()
+        known = descendants(child.pid, rows, known)
+        for pid, start in reversed(list(known.items())):
+            if processes().get(pid, {}).get("start") != start:
+                continue
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         child.wait()
     return {
         "status": failure or ("complete" if child.returncode == 0 else "execution_error"),
