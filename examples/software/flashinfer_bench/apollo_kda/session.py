@@ -38,7 +38,7 @@ def make_runtime(config):
                 "ncu_report",
             ),
             isolate_discovery=True,
-            continuation=True,
+            continuation=config.get("reuse_session", True),
             max_turns=config["max_turns"],
             context_limit=config["context_limit"],
             sampling=config["sampling"],
@@ -65,6 +65,6 @@ def make_runtime(config):
         keep_workspaces=True,
         candidate_file="main.py",
         reuse_workspace=True,
-        reuse_session=True,
+        reuse_session=config.get("reuse_session", True),
         concurrency=1,
     )

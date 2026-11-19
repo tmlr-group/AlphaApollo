@@ -2,6 +2,7 @@
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import sys
 import time
@@ -39,15 +40,23 @@ def main():
     task = SimpleNamespace(**task_spec)
     runtime = make_runtime(config)
     feedback = ""
+    history = []
     try:
         for round_index in range(config["rounds"]):
             folder = root / f"round-{round_index + 1:02d}"
             folder.mkdir()
             prompt = task.problem if round_index == 0 else feedback
+            if config.get("prompt_profile"):
+                from prompt_profile import render
+
+                prompt = render(config, task, round_index + 1, history)
             prompt += (
                 "\nLeave the complete candidate in main.py. "
                 "Use the supplied skills and NCU tools when useful."
             )
+            task.metadata["flashinfer"]["prompt_sha256"] = hashlib.sha256(
+                prompt.encode()
+            ).hexdigest()
             request = AgentTask(
                 task_id=f"{config['run_id']}/{round_index}",
                 system=config["system"],
@@ -69,10 +78,18 @@ def main():
             score = evaluate(
                 config, task, result.final_text, folder, {"seconds": time.monotonic() - started}
             )
-            record = summarize(score, folder)
+            record = {
+                "round": round_index + 1,
+                "source_sha256": hashlib.sha256(result.final_text.encode()).hexdigest(),
+                **summarize(score, folder),
+            }
             (folder / "result.json").write_text(json.dumps(record, indent=2))
             feedback = "Official feedback from the previous candidate:\n" + json.dumps(
                 record["feedback"], ensure_ascii=False
+            )
+            history.append(
+                f"### {round_index + 1}-th attempt:\n```python\n{result.final_text}\n```\n"
+                f"### Runtime Metrics:\n{json.dumps(record['feedback'])}"
             )
             feedback += "\nImprove the existing main.py, retaining correctness."
         (root / "status.json").write_text(
