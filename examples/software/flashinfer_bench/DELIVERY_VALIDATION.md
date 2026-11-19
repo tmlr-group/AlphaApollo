@@ -5,13 +5,14 @@ Verified implementation: `280be5a0c259c24ddeb2d9080857afede0311097`.
 The follow-up commits document this implementation and normalize the tuner
 template trailing blank line; the same 35 checks passed again on the final content.
 
-Delivery is a focused branch. All changed paths are under
+The initial delivery was a focused branch. All changed paths are under
 `examples/software/flashinfer_bench/`; no shared Apollo, Diana, biology, robotics
 or math code is changed. This range is treated as **class B** for main integration:
 it includes experiment timing selection, artifact serialization and authenticated
 remote queue transport. Keeping it in an example directory does not waive those
 checks. Main integration requires the repository's independent human-review gate.
-No main merge or production deployment is claimed here.
+This record describes the initial branch validation. Subsequent main integration
+and checks are recorded separately; main integration does not deploy the code.
 
 ## Executed checks
 
@@ -69,5 +70,5 @@ was performed for this consolidation. Existing live experiments retain their
 frozen code. CPU fixtures and historical measurement replay validate the tools;
 they do not certify this new branch's GPU deployment or establish model efficacy.
 The full unrelated Bio/Robotics/Math suites were not run because no code outside
-the FlashInfer example was changed. Remote main post-merge checks are not applicable
-to this branch-only delivery and must run if it is subsequently integrated.
+the FlashInfer example was changed. Remote main post-merge checks must run on the actual integration SHA; this
+pre-integration record does not itself claim they have passed.
