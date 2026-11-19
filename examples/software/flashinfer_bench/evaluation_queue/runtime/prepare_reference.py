@@ -13,13 +13,13 @@ def main():
     from flashinfer_bench.bench.runner.isolated_runner import SubprocessWorker
     from flashinfer_bench.data import Workload
 
-    task, _ = load_task()
+    task, job = load_task()
     scorer = FlashInferScorer()
     scorer.setup({"allow_execution": True})
     try:
         scorer.validate_task(task)
         runtime = scorer._runtime
-        apply_policy(runtime)
+        apply_policy(runtime, job)
         env = reference_cache.environment()
         reference_cache.install(env, prepare=True)
         binding = task.metadata["flashinfer"]

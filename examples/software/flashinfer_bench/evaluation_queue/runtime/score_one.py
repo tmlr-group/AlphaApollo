@@ -63,7 +63,7 @@ def main():
         scorer.validate_task(task)
         from evaluation_policy import apply_policy
 
-        policy = apply_policy(scorer._runtime)
+        policy = apply_policy(scorer._runtime, job)
         Path("/output/evaluation-policy.json").write_text(json.dumps(policy, indent=2))
         result = scorer.score(task, response)
         result.metadata["reference_timing_policy"] = {
