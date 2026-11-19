@@ -1,7 +1,7 @@
 """Explicit experiment-only provider fields missing from Diana runtime_settings."""
 
 
-def prepare(body, path, sampling):
+def prepare(body, path, sampling, allowed_seeds=(0,)):
     if body.get("model") != "qwen3.8-27b-fp8" or not isinstance(body.get("messages"), list):
         raise ValueError("Unexpected model or messages")
     if path == "/tokenize":
@@ -17,7 +17,8 @@ def prepare(body, path, sampling):
         sent[key] = value
     if not (
         1 <= sent.get("max_tokens", sent.get("max_completion_tokens", 0)) <= 131072
-        and sent.get("seed") == 0
+        and type(sent.get("seed")) is int
+        and sent["seed"] in allowed_seeds
         and sent.get("temperature") == 1
         and sent.get("top_p") == 0.95
         and sent.get("top_k") == 20
