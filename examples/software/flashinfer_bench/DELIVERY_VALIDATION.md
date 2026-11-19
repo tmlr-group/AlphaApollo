@@ -2,7 +2,8 @@
 
 Repository: AlphaApollo-v3-dev. Base: `7579aeb80`.
 Verified implementation: `280be5a0c259c24ddeb2d9080857afede0311097`.
-The following documentation commit changes only documentation/provenance links.
+The follow-up commits document this implementation and normalize the tuner
+template trailing blank line; the same 35 checks passed again on the final content.
 
 Delivery is a focused branch. All changed paths are under
 `examples/software/flashinfer_bench/`; no shared Apollo, Diana, biology, robotics
@@ -26,7 +27,7 @@ On macOS, Python 3.13, Node 22 and installed Pi 1.5.0:
   remaining-context budget and sampling fields. Diana source: `f830c018`.
 - Independent chains inherit exact prior code and workload feedback; unique seed
   roots/request identities; legacy seed-zero relay behavior; explicit seeds 0/1/2;
-  prompt templates byte-identical to the deployed adaptation.
+  prompt text matches the deployed adaptation apart from trailing blank lines.
 - Legacy timing unchanged when omitted; explicit timing accepted only as 3/100/5.
   Reference preparation and candidate scoring both consume the job protocol.
 - Nonfinite artifacts serialize with explicit sidecars, do not mutate input traces

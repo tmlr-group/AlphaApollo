@@ -58,4 +58,3 @@ Previously, you have generated the following custom kernels and got the followin
 <Previous Kernels and Metrics>
 {previous_kernels_and_metrics}
 </Previous Kernels and Metrics>
-
