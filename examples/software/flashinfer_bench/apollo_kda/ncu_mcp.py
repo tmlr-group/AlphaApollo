@@ -68,25 +68,78 @@ def main():
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
     profiler = Profiler(config["report_root"], config["launcher"])
-    from mcp.server.fastmcp import FastMCP
+    serve(profiler)
 
-    server = FastMCP("flashinfer-ncu")
 
-    @server.tool()
-    def ncu_profile(harness_source: str, question: str) -> dict:
-        """Profile a standalone Python harness; state shapes and question explicitly.
+def serve(profiler):
+    """The newline-delimited stdio MCP transport used by Apollo's Pi extension."""
+    import sys
 
-        This is diagnostic profiling, NOT official correctness or speed scoring.
-        GPU availability/permissions may fail; inspect the returned status.
-        """
-        return profiler.profile(harness_source, question)
-
-    @server.tool()
-    def ncu_report(run_id: str) -> dict:
-        """Read a retained profiling result and bounded NCU summary."""
-        return profiler.report(run_id)
-
-    server.run(transport="stdio")
+    catalog = [
+        {
+            "name": "ncu_profile",
+            "description": "Profile a standalone Python harness. "
+            "Diagnostic only, not official scoring. GPU/permission failures remain explicit.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "harness_source": {"type": "string"},
+                    "question": {"type": "string"},
+                },
+                "required": ["harness_source", "question"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "ncu_report",
+            "description": "Read a retained NCU result and summary.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"run_id": {"type": "string"}},
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+        },
+    ]
+    for line in sys.stdin:
+        request = json.loads(line)
+        if "id" not in request:
+            continue
+        method = request.get("method")
+        if method == "initialize":
+            result = {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "flashinfer-ncu", "version": "1.0.0"},
+            }
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": catalog}
+        elif method == "tools/call":
+            try:
+                params = request["params"]
+                functions = {"ncu_profile": profiler.profile, "ncu_report": profiler.report}
+                answer = functions[params["name"]](**params.get("arguments", {}))
+                result = {
+                    "content": [{"type": "text", "text": json.dumps(answer)}],
+                    "isError": False,
+                }
+            except Exception as exc:
+                result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+        else:
+            print(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request["id"],
+                        "error": {"code": -32601, "message": "Method not found"},
+                    }
+                ),
+                flush=True,
+            )
+            continue
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 
 
 if __name__ == "__main__":
