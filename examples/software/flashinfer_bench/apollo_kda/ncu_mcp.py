@@ -17,7 +17,10 @@ class Profiler:
             raise ValueError("An explicit bounded GPU launcher argv is required")
 
     def profile(self, harness_source, question):
-        if not isinstance(harness_source, str) or not 0 < len(harness_source.encode()) <= 1024 * 1024:
+        if (
+            not isinstance(harness_source, str)
+            or not 0 < len(harness_source.encode()) <= 1024 * 1024
+        ):
             raise ValueError("Provide a standalone Python harness up to 1 MiB")
         if not isinstance(question, str) or not 0 < len(question) <= 4096:
             raise ValueError("A bounded profiling question is required")
@@ -25,18 +28,23 @@ class Profiler:
         run = self.root / run_id
         run.mkdir(mode=0o700)
         (run / "harness.py").write_text(harness_source)
-        request = {"id": run_id, "question": question,
-                   "sha256": hashlib.sha256(harness_source.encode()).hexdigest()}
+        request = {
+            "id": run_id,
+            "question": question,
+            "sha256": hashlib.sha256(harness_source.encode()).hexdigest(),
+        }
         (run / "request.json").write_text(json.dumps(request))
         # The launcher must fence the GPU, sandbox the untrusted harness, and bound
         # its process tree. It receives only this run path, never model arguments.
         with (run / "launcher.log").open("xb") as log:
-            result = subprocess.run([*self.launcher, str(run)], stdout=log, stderr=log,
-                                    check=False)
+            result = subprocess.run([*self.launcher, str(run)], stdout=log, stderr=log, check=False)
         output = run / "result.json"
         if not output.is_file():
-            record = {"status": "infrastructure_error", "exit_code": result.returncode,
-                      "reason": "Profiler launcher produced no result"}
+            record = {
+                "status": "infrastructure_error",
+                "exit_code": result.returncode,
+                "reason": "Profiler launcher produced no result",
+            }
             output.write_text(json.dumps(record))
         return self.report(run_id)
 
@@ -47,8 +55,11 @@ class Profiler:
         result = json.loads((run / "result.json").read_text())
         # Raw reports remain operator evidence; expose only the bounded summary.
         summary = run / "summary.txt"
-        return {"id": run_id, "result": result,
-                "summary": summary.read_text()[:24000] if summary.is_file() else ""}
+        return {
+            "id": run_id,
+            "result": result,
+            "summary": summary.read_text()[:24000] if summary.is_file() else "",
+        }
 
 
 def main():

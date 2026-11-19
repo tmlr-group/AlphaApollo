@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from session import make_runtime
 
 EXAMPLE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(EXAMPLE / 'diana_pipeline'))
+sys.path.insert(0, str(EXAMPLE / "diana_pipeline"))
 from runner import evaluate, summarize  # noqa: E402
 
 
@@ -30,46 +30,58 @@ def main():
     from alphaapollo.reasoning.agents.agent_runtime import AgentTask
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('config', type=Path)
+    parser.add_argument("config", type=Path)
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
-    root = Path(config['output_directory'])
+    root = Path(config["output_directory"])
     root.mkdir(parents=True, exist_ok=False)
-    task_spec = json.loads(Path(config['task_file']).read_text())
+    task_spec = json.loads(Path(config["task_file"]).read_text())
     task = SimpleNamespace(**task_spec)
     runtime = make_runtime(config)
-    feedback = ''
+    feedback = ""
     try:
-        for round_index in range(config['rounds']):
-            folder = root / f'round-{round_index + 1:02d}'
+        for round_index in range(config["rounds"]):
+            folder = root / f"round-{round_index + 1:02d}"
             folder.mkdir()
             prompt = task.problem if round_index == 0 else feedback
-            prompt += '\nLeave the complete candidate in main.py. Use the supplied skills and NCU tools when useful.'
-            request = AgentTask(
-                task_id=f"{config['run_id']}/{round_index}", system=config['system'], prompt=prompt,
-                metadata={'workflow_name': config['run_id'], 'workflow_input_id': task.task_id,
-                          'branch_index': 0}, round_index=round_index,
+            prompt += (
+                "\nLeave the complete candidate in main.py. "
+                "Use the supplied skills and NCU tools when useful."
             )
-            (folder / 'input.json').write_text(json.dumps(plain(request), indent=2))
+            request = AgentTask(
+                task_id=f"{config['run_id']}/{round_index}",
+                system=config["system"],
+                prompt=prompt,
+                metadata={
+                    "workflow_name": config["run_id"],
+                    "workflow_input_id": task.task_id,
+                    "branch_index": 0,
+                },
+                round_index=round_index,
+            )
+            (folder / "input.json").write_text(json.dumps(plain(request), indent=2))
             started = time.monotonic()
             result = runtime.run_batch([request])[0]
-            (folder / 'trajectory.json').write_text(json.dumps(plain(result), indent=2))
-            if result.termination_reason not in {'final', 'truncated', 'max_turns'}:
-                raise RuntimeError(f'Agent failed: {result.termination_reason}')
-            (folder / 'candidate.py').write_text(result.final_text)
-            score = evaluate(config, task, result.final_text, folder,
-                             {'seconds': time.monotonic() - started})
+            (folder / "trajectory.json").write_text(json.dumps(plain(result), indent=2))
+            if result.termination_reason not in {"final", "truncated", "max_turns"}:
+                raise RuntimeError(f"Agent failed: {result.termination_reason}")
+            (folder / "candidate.py").write_text(result.final_text)
+            score = evaluate(
+                config, task, result.final_text, folder, {"seconds": time.monotonic() - started}
+            )
             record = summarize(score, folder)
-            (folder / 'result.json').write_text(json.dumps(record, indent=2))
-            feedback = 'Official feedback from the previous candidate:\n' + record['feedback']
-            feedback += '\nImprove the existing main.py, retaining correctness.'
-        (root / 'status.json').write_text(json.dumps({'status': 'complete', 'rounds': config['rounds']}))
+            (folder / "result.json").write_text(json.dumps(record, indent=2))
+            feedback = "Official feedback from the previous candidate:\n" + record["feedback"]
+            feedback += "\nImprove the existing main.py, retaining correctness."
+        (root / "status.json").write_text(
+            json.dumps({"status": "complete", "rounds": config["rounds"]})
+        )
     except Exception as exc:
-        (root / 'status.json').write_text(json.dumps({'status': 'failed', 'error': str(exc)}))
+        (root / "status.json").write_text(json.dumps({"status": "failed", "error": str(exc)}))
         raise
     finally:
         runtime.close()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

@@ -20,21 +20,41 @@ def make_runtime(config):
 
     def session():
         return PiSession(
-            cli=config["pi_cli"], model=config["model"], provider=config["provider"],
-            thinking=config["thinking"], timeout_s=None,
-            tool_mode="allowlist", tools=("read", "write", "edit", "bash", "grep", "find", "ls"),
-            isolate_discovery=True, continuation=True, max_turns=config["max_turns"],
-            context_limit=config["context_limit"], sampling=config["sampling"],
-            audit_directory=audit, extra_args=extra, env=env,
-            mcp_servers={"flashinfer_ncu": {
-                "command": sys.executable,
-                "args": [str(Path(__file__).with_name("ncu_mcp.py")),
-                         "--config", config["ncu_config"]],
-            }},
+            cli=config["pi_cli"],
+            model=config["model"],
+            provider=config["provider"],
+            thinking=config["thinking"],
+            timeout_s=None,
+            tool_mode="allowlist",
+            tools=("read", "write", "edit", "bash", "grep", "find", "ls"),
+            isolate_discovery=True,
+            continuation=True,
+            max_turns=config["max_turns"],
+            context_limit=config["context_limit"],
+            sampling=config["sampling"],
+            audit_directory=audit,
+            extra_args=extra,
+            env=env,
+            mcp_servers={
+                "flashinfer_ncu": {
+                    "command": sys.executable,
+                    "args": [
+                        str(Path(__file__).with_name("ncu_mcp.py")),
+                        "--config",
+                        config["ncu_config"],
+                    ],
+                }
+            },
         )
 
     return ExternalAgentRuntime(
-        session, agent="pi", model=config["model"],
-        workspace_root=config["workspace_root"], keep_workspaces=True,
-        candidate_file="main.py", reuse_workspace=True, reuse_session=True, concurrency=1,
+        session,
+        agent="pi",
+        model=config["model"],
+        workspace_root=config["workspace_root"],
+        keep_workspaces=True,
+        candidate_file="main.py",
+        reuse_workspace=True,
+        reuse_session=True,
+        concurrency=1,
     )
