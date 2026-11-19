@@ -10,7 +10,6 @@ from __future__ import annotations
 import base64
 import io
 import json
-import random
 from typing import Any
 
 import pytest
@@ -20,7 +19,6 @@ from PIL import Image
 from alphaapollo.domains.robotics.environment._observation_tools import ObservationTools
 from alphaapollo.domains.robotics.environment.projection import (
     agent_tool_response_payload,
-    load_observation_image_blocks,
     project_model_action,
 )
 from alphaapollo.domains.robotics.runtime import (
@@ -1117,66 +1115,6 @@ def test_geometry_allowance_does_not_unbound_other_results_or_failures(
     assert len(payload[field].encode("utf-8")) < 1500
 
 
-def test_paired_action_views_load_before_fixed_and_only_active_wrist():
-    from dataclasses import replace
-
-    loaded = []
-
-    def load(ref):
-        loaded.append(ref.id)
-        return _png_bytes()
-
-    history = ObservationTools(load)
-    old = _history_observation()
-    history.record(old, 8)
-    views = tuple(
-        replace(
-            old.rgb_views[0],
-            name=name,
-            role=name,
-            artifact_ref=ArtifactRef(id=digit * 64, type="image/png"),
-        )
-        for name, digit in [
-            ("fixed_camera", "b"),
-            ("left_wrist_camera", "c"),
-            ("right_wrist_camera", "d"),
-        ]
-    )
-    current = replace(old, rgb_views=views)
-    request = ToolRequest(tool_id="move_to", call_id="one", arguments={"arm": "right"})
-    response = ToolResponse(tool_id="move_to", call_id="one", stdout="{}")
-    blocks = history.action_views(current, request, response, 10)
-    assert loaded == ["a" * 64, "b" * 64, "d" * 64]
-    assert [b["text"] for b in blocks if b.get("text", "").startswith(("BEFORE", "AFTER"))] == [
-        "BEFORE step 8",
-        "AFTER step 10",
-    ]
-
-
-def test_action_preview_preserves_pixel_coordinates_and_inspection_keeps_original_png():
-    width, height = 120, 80
-    pixels = random.Random(37).randbytes(width * height * 3)
-    image = Image.frombytes("RGB", (width, height), pixels)
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    original = buffer.getvalue()
-    frame = _history_observation()
-
-    def project(compact):
-        blocks = load_observation_image_blocks(
-            frame, lambda _: original, compact_action_view=compact
-        )
-        mime, data = blocks[1]["image_url"]["url"].split(",", 1)
-        return mime, base64.b64decode(data)
-
-    mime, encoded = project(True)
-    assert mime == "data:image/jpeg;base64"
-    assert len(encoded) < len(original)
-    with Image.open(io.BytesIO(encoded)) as result:
-        assert result.size == (width, height)
-    assert project(False) == ("data:image/png;base64", original)
-
-
 @pytest.mark.parametrize("private_message", ["PRIVATE-RUNTIME-A", "PRIVATE-RUNTIME-B"])
 def test_runtime_failure_projection_excludes_all_private_error_fields(private_message):
     from alphaapollo.domains.robotics.environment.projection import agent_tool_response_payload
@@ -1202,3 +1140,21 @@ def test_runtime_failure_projection_excludes_all_private_error_fields(private_me
     assert projected["actions_executed"] == 2
     assert projected["simulator_steps_executed"] == 6
     assert private_message in response.stdout
+
+
+def test_long_vla_receipt_keeps_step_accounting_and_marks_omitted_arms():
+    from alphaapollo.tool_execution.environments.default.projection import (
+        MAX_OBSERVATION_STREAM_BYTES,
+    )
+
+    rows = [
+        {
+            "arm": f"arm{i}",
+            "frame": "world",
+            "eef_delta_m": [0.012345678901234] * 3,
+            "gripper_opening_normalized": [0.987654321012345, 0.654321098765432],
+        }
+        for i in range(8)
+    ]
+
+

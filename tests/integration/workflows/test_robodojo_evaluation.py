@@ -681,61 +681,12 @@ def test_claude_code_recipe_grants_the_robodojo_default_tool_set(prepared):
     assert raw["driver"]["options"]["max_vla_actions"] == 50
 
 
-@pytest.mark.parametrize("depth", [False, True])
-def test_progress_recipe_grants_match_observation_condition(prepared, monkeypatch, depth):
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
-    name = "robodojo_progress_depth" if depth else "robodojo_progress"
-    raw = compose_config_mapping(Path("examples/robotics/configs/runs") / f"{name}.yaml")
-    validate_composition_config(parse_run_config(raw))
-    tools = raw["runtimes"]["robot_agent"]["options"]["tools"]
-    assert set(tools) == {"inspect_image", "move_to", "control_arm", "set_gripper", "vla_act"} | (
-        {"back_project"} if depth else set()
-    )
-    if depth:
-        raw["environment"]["options"]["backend"]["options"]["enable_depth"] = False
-        with pytest.raises(ConfigError, match="enable_depth"):
-            validate_composition_config(parse_run_config(raw))
-
-
-def test_sam3_grasp_recipe_adds_visual_search_to_same_grasp_condition(prepared, monkeypatch):
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
-    monkeypatch.setenv("ALPHAAPOLLO_SAM3_ENDPOINT", "http://localhost:8003/mcp")
-    recipes = Path("examples/robotics/configs/runs")
-    base = compose_config_mapping(recipes / "robodojo_grasp.yaml")
-    raw = compose_config_mapping(recipes / "robodojo_grasp_sam3.yaml")
-    validate_composition_config(parse_run_config(raw))
-    tools = raw["runtimes"]["robot_agent"]["options"]["tools"]
-    assert set(tools) == set(base["runtimes"]["robot_agent"]["options"]["tools"]) | {
-        "segment",
-        "detect_objects",
-    }
-    assert raw["driver"]["options"]["system_prompt"] == base["driver"]["options"]["system_prompt"]
-    assert raw["environment"] == base["environment"]
-
-
-def test_rgb_triangulation_requires_calibration_and_no_depth_grant(prepared, monkeypatch):
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
-    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_progress.yaml"))
-    raw["runtimes"]["robot_agent"]["options"]["tools"].append("triangulate")
-    backend = raw["environment"]["options"]["backend"]["options"]
-    with pytest.raises(ConfigError, match="calibrated RoboDojo"):
-        validate_composition_config(parse_run_config(raw))
-    backend["enable_calibration"] = True
-    validate_composition_config(parse_run_config(raw))
-    raw["runtimes"]["robot_agent"]["options"]["tools"].append("back_project")
-    with pytest.raises(ConfigError, match="enable_depth"):
-        validate_composition_config(parse_run_config(raw))
-
-
 def test_monocular_depth_grants_depth_tools_only_in_the_rgb_calibration_setting(
     prepared, monkeypatch
 ):
     monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
     monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
-    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_progress.yaml"))
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_pi05_agentic.yaml"))
     raw["runtimes"]["robot_agent"]["options"]["tools"].append("locate_objects")
     backend = raw["environment"]["options"]["backend"]["options"]
     backend.pop("enable_depth", None)
@@ -749,6 +700,7 @@ def test_monocular_depth_grants_depth_tools_only_in_the_rgb_calibration_setting(
     backend["enable_depth"] = True
     with pytest.raises(ConfigError, match="without enable_depth"):
         validate_composition_config(parse_run_config(raw))
+
 
 def test_next_episode_can_reuse_a_retired_worker_port(prepared, peers):
     with socket.socket() as listener:

@@ -7,8 +7,9 @@ The simulator in `third_party/webshop/` was copied from:
 - Source path: `agent_system/environments/env_package/webshop/webshop`
 - Snapshot date: 2026-07-17
 
-The upstream files in that directory were copied byte-for-byte except for the
-platform-specific `web_agent_site/envs/chromedriver` binary. AlphaApollo's text
+The upstream runtime in that directory was copied without the platform-specific
+`web_agent_site/envs/chromedriver` binary. The vendor README files link to the
+original WebShop project's illustrations. AlphaApollo's text
 environment does not use that browser driver; users of the Selenium web-site
 environment should install a ChromeDriver compatible with their local browser.
 The original Ray wrapper at

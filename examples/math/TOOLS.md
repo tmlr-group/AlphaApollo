@@ -109,9 +109,7 @@ Codex, Claude Code, and Pi Math evolution also support these grants with
 bridge executes calls while the Circle Packing Environment scores final
 candidates. See the [Circle Packing recipe](circle_packing/EXTERNAL_AGENTS.md).
 
-When `cgal_surface_remesh` is included, its existing four-call safety budget is
-the global budget for that routed bridge, including mixed grants. Split CGAL
-into a separate Agent session if another experiment needs more non-CGAL calls.
+A grant containing `cgal_surface_remesh` uses a 600-second timeout per tool call.
 
 For a native AlphaApollo runtime, `python_execute` can be granted with the
 ordinary built-in tools under `environment.type: default`. Host professional

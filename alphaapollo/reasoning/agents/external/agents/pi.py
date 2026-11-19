@@ -47,6 +47,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -76,6 +77,7 @@ __all__ = [
     "TOKENIZE_TIMEOUT_ENV",
     "AUDIT_ENV",
     "MODEL_CALLS_ENV",
+    "RUN_ID_ENV",
     "SERVERS_ENV",
     "CodexViaPiSession",
     "PiConfiguredDefaultIdentity",
@@ -111,6 +113,12 @@ AUDIT_ENV = "ALPHAAPOLLO_PI_AUDIT_PATH"
 #: Ask the bundled extension to bracket each model request on stderr.
 MODEL_CALLS_ENV = "ALPHAAPOLLO_PI_REPORT_MODEL_CALLS"
 EXACT_SYSTEM_ENV = "ALPHAAPOLLO_PI_EXACT_SYSTEM_PROMPT"
+
+#: Opaque per-invocation identifier available to operator-configured model headers.
+RUN_ID_ENV = "ALPHAAPOLLO_PI_RUN_ID"
+_TURN_LIMIT_ENV = "ALPHAAPOLLO_PI_MAX_TURNS"
+_TURN_BUDGET_PREFIX = "ALPHAAPOLLO_PI_TURN_BUDGET:"
+_PUBLIC_LIFECYCLE_ENV = "ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE"
 _CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:"
 _SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
 #: The bundled extension ends a run deliberately after idle tool results; Pi then
@@ -138,6 +146,9 @@ _SESSION_ENV_KEYS = (
     AUDIT_ENV,
     MODEL_CALLS_ENV,
     EXACT_SYSTEM_ENV,
+    RUN_ID_ENV,
+    _TURN_LIMIT_ENV,
+    _PUBLIC_LIFECYCLE_ENV,
 )
 
 
@@ -160,7 +171,9 @@ def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | f
         return {}
     if not isinstance(sampling, Mapping):
         raise TypeError("sampling must be a mapping")
-    unknown = set(sampling) - {"temperature", "top_p", "seed", "max_tokens", "skip_special_tokens"}
+    unknown = set(sampling) - {
+        "temperature", "top_p", "top_k", "seed", "max_tokens", "skip_special_tokens"
+    }
     if unknown:
         raise ValueError(f"unsupported Pi sampling fields: {sorted(unknown)}")
     result = dict(sampling)
@@ -174,11 +187,13 @@ def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | f
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"sampling.{name} must be a number")
-        if name in ("seed", "max_tokens"):
+        if name in ("seed", "top_k", "max_tokens"):
             if not isinstance(value, int) or abs(value) > 2**53 - 1:
                 raise ValueError(f"sampling.{name} must be a JavaScript-safe integer")
             if name == "max_tokens" and value < 1:
                 raise ValueError("sampling.max_tokens must be positive")
+            if name == "top_k" and value < -1:
+                raise ValueError("sampling.top_k must be at least -1")
         elif not math.isfinite(value):
             raise ValueError(f"sampling.{name} must be finite")
         elif name == "temperature" and not 0 <= value <= 2:
@@ -303,7 +318,7 @@ def probe_pi_configured_default(cli: str = "pi") -> PiConfiguredDefaultIdentity:
 
 
 class PiSession:
-    """One headless ``pi -p --mode json`` invocation per task."""
+    """One headless Pi invocation per task step, optionally continuing its conversation."""
 
     # Constructor and composition share the defaults recorded in run identity.
     CONFIG_DEFAULTS = {"timeout_s": 600}
@@ -326,6 +341,9 @@ class PiSession:
         context_limit: int | None = None,
         tokenize_timeout_s: float | None = None,
         audit_directory: str | Path | None = None,
+        experimental_public_lifecycle_continuation: bool = False,
+        continuation: bool = False,
+        max_turns: int | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
@@ -344,6 +362,18 @@ class PiSession:
             raise ValueError(
                 "configured_default cannot be combined with explicit model or request options"
             )
+        if not isinstance(continuation, bool):
+            raise TypeError("continuation must be a bool")
+        if max_turns is not None and (
+            type(max_turns) is not int or not 1 <= max_turns <= 2**53 - 1
+        ):
+            raise ValueError("max_turns must be a positive JavaScript-safe integer")
+        self._max_turns = max_turns
+        self._continuation = continuation
+        self._conversation_directory: tempfile.TemporaryDirectory[str] | None = None
+        self._conversation_context: tuple[Path, str] | None = None
+        self._conversation_id: str | None = None
+        self._conversation_failed = False
         self._sampling = _normalize_sampling(sampling)
         if context_limit is not None:
             if type(context_limit) is not int or not 1 <= context_limit <= 2**53 - 1:
@@ -388,7 +418,15 @@ class PiSession:
         tool_names = tuple(str(tool) for tool in tools)
         if tool_mode == "allowlist" and not tool_names:
             raise ValueError("tool_mode 'allowlist' requires at least one tool name")
+        if not isinstance(experimental_public_lifecycle_continuation, bool):
+            raise TypeError("experimental_public_lifecycle_continuation must be a bool")
+        self._public_lifecycle_enabled = experimental_public_lifecycle_continuation
+        self._public_lifecycle_context: dict[str, Any] | None = None
         servers = normalize_mcp_servers(mcp_servers)
+        if self._public_lifecycle_enabled and not servers:
+            raise ValueError(
+                "experimental_public_lifecycle_continuation requires an Environment MCP bridge"
+            )
         scoped_env = _clean_session_environment(env) if env is not None else None
         server_declaration: str | None = None
         if servers:
@@ -425,6 +463,22 @@ class PiSession:
             extra_args=extra_args,
             runner=runner,
         )
+        if continuation and any(
+            arg.split("=", 1)[0]
+            in {
+                "--session",
+                "--session-dir",
+                "--session-id",
+                "--continue",
+                "--resume",
+                "--fork",
+                "--no-session",
+                "-c",
+                "-r",
+            }
+            for arg in self._settings.extra_args
+        ):
+            raise ValueError("Pi continuation owns its session selection")
         self._bridged = bool(servers)
         self._server_declaration = server_declaration
         self._model = model
@@ -438,10 +492,20 @@ class PiSession:
         self._closed = False
         self._initial_content_path: Path | None = None
 
+    @property
+    def supports_continuation(self) -> bool:
+        return self._continuation
+
     def argv(self, task: AgentTask) -> list[str]:
         """Build the exact command line, exposed so tests can assert isolation."""
 
-        argv = [self._settings.cli, "-p", "--mode", "json", "--no-session", "--no-approve"]
+        argv = [self._settings.cli, "-p", "--mode", "json"]
+        if self._conversation_directory is None:
+            argv.append("--no-session")
+        else:
+            directory = self._conversation_directory.name
+            argv.extend(("--session-dir", directory, "--session", str(self._conversation_path())))
+        argv.append("--no-approve")
         if self._isolate_discovery:
             argv.extend(("--no-skills", "--no-prompt-templates", "--no-context-files"))
         if task.system:
@@ -464,6 +528,7 @@ class PiSession:
             or self._image_history_messages is not None
             or self._sampling
             or self._context_limit is not None
+            or self._max_turns is not None
             or self._audit_directory is not None
             or self._exact_system_prompt(task)
         ):
@@ -495,15 +560,103 @@ class PiSession:
             raise RuntimeError("PiSession is closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
-        settings = self._settings
-        if self._exact_system_prompt(task):
-            run_env = (
-                dict(settings.env)
-                if settings.env is not None
-                else _clean_session_environment(os.environ)
+        if not self._continuation:
+            return self._run_once(task, workspace=workspace, cancel=cancel)
+        if self._conversation_failed:
+            raise RuntimeError("cannot resume a failed Pi conversation")
+
+        resolved_workspace = workspace.resolve()
+        resumed = self._conversation_id is not None
+        try:
+            if resumed:
+                if self._conversation_context != (resolved_workspace, task.system):
+                    raise RuntimeError(
+                        "Pi continuation requires the original workspace and system prompt"
+                    )
+                if self._saved_conversation_id(resolved_workspace) != self._conversation_id:
+                    raise RuntimeError("saved Pi conversation identity changed")
+            else:
+                self._conversation_directory = tempfile.TemporaryDirectory(
+                    prefix="alphaapollo-pi-conversation-"
+                )
+                self._conversation_context = (resolved_workspace, task.system)
+            outcome = self._run_once(task, workspace=workspace, cancel=cancel)
+            if outcome.termination_reason not in {"final", "truncated"}:
+                raise RuntimeError(
+                    f"Pi conversation round failed ({outcome.termination_reason}, "
+                    f"run {outcome.provider_metadata['pi_run_id']})"
+                )
+            identity = self._saved_conversation_id(resolved_workspace)
+            if outcome.provider_metadata.get("session_id") != identity or (
+                resumed and identity != self._conversation_id
+            ):
+                raise RuntimeError("Pi returned a different conversation than expected")
+            self._conversation_id = identity
+            return replace(
+                outcome,
+                provider_metadata={
+                    **outcome.provider_metadata,
+                    "conversation_continued": resumed,
+                },
             )
+        except BaseException:
+            self._conversation_failed = True
+            raise
+
+    def _conversation_path(self) -> Path:
+        assert self._conversation_directory is not None
+        return Path(self._conversation_directory.name) / "conversation.jsonl"
+
+    def _saved_conversation_id(self, workspace: Path) -> str:
+        path = self._conversation_path()
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(descriptor, encoding="utf-8") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ValueError("conversation file is not regular")
+                header = json.loads(stream.readline(64 * 1024))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("Pi continuation requires an intact saved conversation") from exc
+        if (
+            not isinstance(header, dict)
+            or header.get("type") != "session"
+            or header.get("cwd") != str(workspace)
+            or not isinstance(header.get("id"), str)
+            or not header["id"]
+        ):
+            raise RuntimeError("saved Pi conversation header does not match the workspace")
+        return header["id"]
+
+    def _run_once(
+        self,
+        task: AgentTask,
+        *,
+        workspace: Path,
+        cancel: threading.Event | None,
+    ) -> ExternalRunOutcome:
+        # A session object can run several tasks. Bind routing to this CLI
+        # invocation, keeping one ID through its provider retries/compaction.
+        run_id = secrets.token_hex(16)
+        run_env = (
+            dict(self._settings.env)
+            if self._settings.env is not None
+            else _clean_session_environment(os.environ)
+        )
+        run_env[RUN_ID_ENV] = run_id
+        if self._max_turns is not None:
+            run_env[_TURN_LIMIT_ENV] = str(self._max_turns)
+        if self._public_lifecycle_enabled:
+            lifecycle = self._public_lifecycle_context
+            self._public_lifecycle_context = None
+            if lifecycle is None:
+                raise ValueError(
+                    "public lifecycle continuation requires a prepared public Environment receipt "
+                    "and original deadline"
+                )
+            run_env[_PUBLIC_LIFECYCLE_ENV] = json.dumps(lifecycle)
+        if self._exact_system_prompt(task):
             run_env[EXACT_SYSTEM_ENV] = task.system
-            settings = replace(settings, env=run_env)
+        settings = replace(self._settings, env=run_env)
         audit = None
         if self._audit_directory is not None:
             root = _private_audit_root(self._audit_directory)
@@ -515,7 +668,13 @@ class PiSession:
             with (audit / "task.json").open("x", encoding="utf-8") as stream:
                 os.fchmod(stream.fileno(), 0o600)
                 json.dump(
-                    {"task_id": task.task_id, "system": task.system, "prompt": task.prompt}, stream
+                    {
+                        "task_id": task.task_id,
+                        "system": task.system,
+                        "prompt": task.prompt,
+                        "pi_run_id": run_id,
+                    },
+                    stream,
                 )
             run_env = (
                 dict(settings.env)
@@ -605,6 +764,9 @@ class PiSession:
                 f"multimodal observation{detail}"
             )
         outcome = parse_mode_json(run.stdout)
+        outcome = replace(
+            outcome, provider_metadata={**outcome.provider_metadata, "pi_run_id": run_id}
+        )
         if audit is not None:
             if not (audit / "events.jsonl").stat().st_size and not (
                 run.timed_out or run.cancelled or run.returncode != 0
@@ -770,7 +932,44 @@ class PiSession:
         # placeholders. Do not retain the original JSONL-sized image copies
         # through outcome finalization.
         run = replace(run, stdout="")
-        return finalize_outcome(outcome, run, timeout_s=self._settings.timeout_s)
+        finalized = finalize_outcome(outcome, run, timeout_s=self._settings.timeout_s)
+        if self._max_turns is None or run.timed_out or run.cancelled or run.returncode != 0:
+            return finalized
+
+        budgets = [
+            json.loads(line.removeprefix(_TURN_BUDGET_PREFIX))
+            for line in run.stderr.splitlines()
+            if line.startswith(_TURN_BUDGET_PREFIX)
+        ]
+        if not budgets:
+            raise RuntimeError("Pi extension did not acknowledge max_turns")
+        (budget,) = budgets
+        if (
+            not isinstance(budget, dict)
+            or budget.get("max_turns") != self._max_turns
+            or type(budget.get("turns")) is not int
+            or not 0 <= budget["turns"] <= self._max_turns
+            or type(budget.get("stopped")) is not bool
+            or (budget["stopped"] and budget["turns"] != self._max_turns)
+        ):
+            raise RuntimeError("Pi extension reported an invalid turn budget")
+        metadata = {**finalized.provider_metadata, "turn_budget": budget}
+        # Pi may emit one zero-usage assistant error when the last tool turn
+        # aborts the pending follow-up before its provider request is sent.
+        budget_abort = metadata.get("provider_error") == "This operation was aborted"
+        stopped = (
+            budget["stopped"]
+            and not run.cleanup_incomplete
+            and not metadata.get("extension_errors")
+            and (finalized.termination_reason == "final" or budget_abort)
+        )
+        if stopped and budget_abort:
+            metadata["turn_budget_abort"] = metadata.pop("provider_error")
+        return replace(
+            finalized,
+            termination_reason="truncated" if stopped else finalized.termination_reason,
+            provider_metadata=metadata,
+        )
 
     def prepare_initial_observation(
         self,
@@ -778,6 +977,7 @@ class PiSession:
         *,
         prompt: str,
         workspace: Path,
+        environment_metadata: Mapping[str, Any] | None = None,
     ) -> str:
         """Stage rich Environment input for the extension's first-turn hook."""
 
@@ -790,7 +990,32 @@ class PiSession:
         if not isinstance(workspace, Path):
             raise TypeError("workspace must be a Path")
 
-        blocks = list(mcp_content_blocks(observation))
+        blocks = (
+            [{"type": "text", "text": observation}]
+            if isinstance(observation, str)
+            else list(mcp_content_blocks(observation))
+        )
+        if self._public_lifecycle_enabled:
+            metadata = environment_metadata or {}
+            if metadata.get("exclude_model_time") is True:
+                raise ValueError(
+                    "public lifecycle continuation requires wall time including model calls"
+                )
+            deadline = metadata.get("deadline_monotonic")
+            if type(deadline) not in (int, float) or not math.isfinite(deadline):
+                raise ValueError(
+                    "public lifecycle continuation requires the original wall-time deadline"
+                )
+            receipt = metadata.get("public_lifecycle_receipt")
+            if not isinstance(receipt, Mapping):
+                raise ValueError(
+                    "public lifecycle continuation requires a public Environment lifecycle receipt"
+                )
+            # Python and the Pi process share Unix time, not a monotonic clock origin.
+            self._public_lifecycle_context = {
+                "deadline_unix_s": time.time() + (deadline - time.monotonic()),
+                "receipt": dict(receipt),
+            }
         initial_prompt = prompt
         if blocks[0]["type"] == "text" and blocks[0]["text"].strip():
             initial_prompt = blocks.pop(0)["text"]
@@ -831,6 +1056,9 @@ class PiSession:
         if self._initial_content_path is not None:
             self._initial_content_path.unlink(missing_ok=True)
             self._initial_content_path = None
+        if self._conversation_directory is not None:
+            self._conversation_directory.cleanup()
+            self._conversation_directory = None
         self._closed = True
 
 
@@ -891,7 +1119,6 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     unhandled: list[str] = []
     usage_by_message: list[Any] = []
     seen_call_ids: set[str] = set()
-    result_ids: set[str] = set()
     final_text = ""
     settled = False
     assistant_identities: list[tuple[str, str]] = []
@@ -917,22 +1144,8 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
             metadata.update(session_id=record.get("id"), session_version=record.get("version"))
         elif record_type == "message_end":
             message = record.get("message")
-            # Pi may emit only a toolResult message for local schema rejection.
-            # Preserve it once so the Runtime can revalidate the rejected arguments.
-            if (
-                isinstance(message, Mapping)
-                and message.get("role") == "toolResult"
-                and message.get("isError") is True
-                and isinstance(message.get("toolCallId"), str)
-                and message["toolCallId"] in seen_call_ids
-                and message["toolCallId"] not in result_ids
-            ):
-                event = _tool_result_event(
-                    {**message, "result": {"content": message.get("content")}}
-                )
-                if event.content.startswith(f'Validation failed for tool "{event.tool_id}":'):
-                    result_ids.add(event.call_id)
-                    events.append(event)
+            # `user` and `toolResult` roles repeat input we already have; only the
+            # assistant record describes what the agent produced.
             if isinstance(message, Mapping) and message.get("role") == "assistant":
                 stop_reason = message.get("stopReason")
                 last_assistant_stop_reason = (
@@ -985,11 +1198,7 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
                 seen_call_ids.add(event.tool_call.id)
                 events.append(event)
         elif record_type == "tool_execution_end":
-            event = _tool_result_event(record)
-            if event.call_id is None or event.call_id not in result_ids:
-                events.append(event)
-                if event.call_id is not None:
-                    result_ids.add(event.call_id)
+            events.append(_tool_result_event(record))
             image_isolation_error = _image_isolation_error(record, jsonl_line=number)
             if image_isolation_error is not None:
                 image_isolation_errors.append(image_isolation_error)

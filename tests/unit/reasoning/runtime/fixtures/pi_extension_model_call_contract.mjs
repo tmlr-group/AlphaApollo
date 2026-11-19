@@ -16,13 +16,23 @@ const writes = [];
 const originalWrite = process.stderr.write.bind(process.stderr);
 process.stderr.write = (chunk) => { writes.push(String(chunk)); return true; };
 const markers = () => writes.filter((line) => line.startsWith("ALPHAAPOLLO_MODEL_CALL:"));
+// Pi calls every handler registered for an event (the bridge registers its own
+// message_end, agent_end and session_compact hooks too); the first defined result counts.
 const load = async () => {
-  const handlers = new Map();
+  const registered = new Map();
   await loadExtension({
-    on(name, handler) { handlers.set(name, handler); },
+    on(name, handler) { registered.set(name, [...(registered.get(name) ?? []), handler]); },
     setActiveTools() {},
   });
-  return handlers;
+  return {
+    has: (name) => registered.has(name),
+    get: (name) => (...args) => {
+      const results = (registered.get(name) ?? []).map((handler) => handler(...args));
+      const first = (values) => values.find((value) => value !== undefined);
+      return results.some((value) => value instanceof Promise)
+        ? Promise.all(results).then(first) : first(results);
+    },
+  };
 };
 // A second provider API: timing must work without the openai-completions request path.
 let aborted = 0;
@@ -30,10 +40,9 @@ const context = { model: { api: "anthropic-messages" }, abort() { aborted += 1; 
 const payload = { model: "test", messages: [{ role: "user", content: "hi" }] };
 
 try {
-  // Reporting is opt-in: without the switch no request or message hook is installed.
+  // Reporting is opt-in: without the switch no request hook is installed.
   const silent = await load();
   assert.equal(silent.has("before_provider_request"), false);
-  assert.equal(silent.has("message_end"), false);
 
   process.env.ALPHAAPOLLO_PI_REPORT_MODEL_CALLS = "1";
   const handlers = await load();
@@ -48,8 +57,8 @@ try {
   end({ message: { role: "user" } }, context);
   end({ message: { role: "toolResult" } }, context);
   assert.equal(markers().length, 1);
-  end({ message: { role: "assistant" } }, context);
-  end({ message: { role: "assistant" } }, context);
+  end({ message: { role: "assistant", content: [] } }, context);
+  end({ message: { role: "assistant", content: [] } }, context);
   assert.deepEqual(markers(), ["ALPHAAPOLLO_MODEL_CALL:begin\n", "ALPHAAPOLLO_MODEL_CALL:end\n"]);
 
   // Pi's native summarizer is bracketed by its compaction events and not replaced.
@@ -57,7 +66,7 @@ try {
   handlers.get("session_compact")({}, context);
   // A failed summary emits no session_compact; the end of the run closes it.
   await handlers.get("session_before_compact")({ preparation: {} }, context);
-  handlers.get("agent_end")({}, context);
+  handlers.get("agent_end")({ messages: [] }, context);
   assert.deepEqual(markers().slice(2), [
     "ALPHAAPOLLO_MODEL_CALL:begin\n",
     "ALPHAAPOLLO_MODEL_CALL:end\n",
@@ -83,7 +92,7 @@ try {
     configured.get("before_provider_request")({ payload }, openai),
     { ...payload, temperature: 0.5 },
   );
-  configured.get("message_end")({ message: { role: "assistant" } }, openai);
+  configured.get("message_end")({ message: { role: "assistant", content: [] } }, openai);
   assert.deepEqual(markers().slice(8), [
     "ALPHAAPOLLO_MODEL_CALL:begin\n",
     "ALPHAAPOLLO_MODEL_CALL:end\n",

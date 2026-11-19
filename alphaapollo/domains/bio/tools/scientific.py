@@ -37,6 +37,10 @@ from alphaapollo.domains.bio.tools.database_retrieval import (
     DatabaseRetriever,
 )
 from alphaapollo.domains.bio.tools.evidence import BioSandboxReceipt
+from alphaapollo.domains.bio.tools.knowledge_graph import (
+    KnowledgeGraphQuery,
+    KnowledgeGraphQueryInput,
+)
 from alphaapollo.domains.bio.tools.research_protocol import (
     RESEARCH_TOOL_IDS,
     ExperimentInterpretation,
@@ -207,6 +211,15 @@ def _schema(model: type[BaseModel]) -> dict[str, Any]:
 
 _TOOL_DEFINITIONS = (
     (
+        "bio_kg_query",
+        "Explore cited KG neighborhoods for task candidates using operator-bound entity IDs. "
+        "Returns source relations and directions, snapshot provenance, coverage and mapping "
+        "status. Traversal is undirected exploration, not a causal path or perturbation score. "
+        "Experimental effect/test edges are excluded. Unmapped/no_match describes coverage, "
+        "not zero biological effect. Maximum two hops and 100 edges across all candidates.",
+        KnowledgeGraphQueryInput,
+    ),
+    (
         "record_experiment_plan",
         "Lock the hypothesis, ordered STATE allocation, prediction and falsification condition "
         "before state_predict. One immutable plan per research round.",
@@ -359,6 +372,7 @@ _TASK_BOUND_TOOL_IDS = frozenset(
         *RESEARCH_TOOL_IDS,
         "bio_database_retrieve",
         "feature_lookup",
+        "bio_kg_query",
         "anndata_qc",
         "differential_expression",
         "pathway_enrich",
@@ -462,6 +476,7 @@ class BioScientificToolExecutor:
         chemistry_sandbox_suite: BioChemistrySandboxSuite | None = None,
         response_matrix_sandbox: BioToolSandbox | None = None,
         database_retriever: DatabaseRetriever | None = None,
+        knowledge_graph: KnowledgeGraphQuery | None = None,
         retrieval_sandbox: BioRetrievalSandbox | None = None,
         research_journal: ResearchJournal | None = None,
         research_binding: RoundBinding | None = None,
@@ -489,6 +504,8 @@ class BioScientificToolExecutor:
             raise ValueError(
                 "bio_database_retrieve requires exactly one task-bound database retriever"
             )
+        if ("bio_kg_query" in allowed) != (knowledge_graph is not None):
+            raise ValueError("bio_kg_query requires exactly one task-bound KG backend")
         enabled_analysis = allowed.intersection(ANALYSIS_TOOL_IDS)
         if enabled_analysis and analysis_sandbox_suite is None:
             raise ValueError(f"{sorted(enabled_analysis)!r} require an analysis sandbox suite")
@@ -534,11 +551,14 @@ class BioScientificToolExecutor:
             or not set(ranking_candidates).issubset(candidates)
         ):
             raise ValueError("ranking_candidate_ids must be a non-empty unique frozen subset")
+        if knowledge_graph is not None and knowledge_graph.candidate_ids != frozenset(candidates):
+            raise ValueError("KG bindings must cover exactly the frozen task candidates")
 
         self._store = artifact_store
         self._research_journal = research_journal
         self._research_binding = research_binding
         self._database_retriever = database_retriever
+        self._knowledge_graph = knowledge_graph
         self._state_predictor = state_predictor
         self._state_basal_artifact = state_basal_artifact
         self._benchmark_validator = benchmark_validator
@@ -560,6 +580,11 @@ class BioScientificToolExecutor:
     @property
     def allowed_tool_ids(self) -> frozenset[str]:
         return self._allowed
+
+    def close(self) -> None:
+        """Release the KG snapshot owned by this executor/bridge."""
+        if self._knowledge_graph is not None:
+            self._knowledge_graph.close()
 
     @property
     def catalog(self) -> ToolCatalog:
@@ -592,6 +617,18 @@ class BioScientificToolExecutor:
             return self._error(request, "invalid_arguments", exit_code=2)
 
         try:
+            if request.tool_id == "bio_kg_query":
+                if not set(arguments.candidate_ids).issubset(self._frozen_candidates):
+                    raise ValueError("KG candidates must belong to the frozen task")
+                data = self._knowledge_graph.query(arguments)
+                return self._store_result(
+                    request,
+                    context,
+                    kind="knowledge_graph",
+                    revision="bio-kg-curation-v1",
+                    input_ids=(),
+                    data=data,
+                )
             if request.tool_id in RESEARCH_TOOL_IDS:
                 _ensure_no_host_paths(arguments.model_dump(mode="json"))
                 if request.tool_id == "record_experiment_plan":

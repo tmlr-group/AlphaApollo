@@ -33,6 +33,7 @@ PERCEPTION_TOOL_IDS = _PERCEPTION_TOOL_IDS
 # The controller proxy forwards public camera/depth inspection on the same
 # episode. Backends must enable depth to serve ``back_project``.
 EVALUATION_TOOL_IDS = (
+    "act",
     "control_arm",
     "control_body",
     "navigate_to",
@@ -40,14 +41,15 @@ EVALUATION_TOOL_IDS = (
     *_PRIMITIVE_TOOL_IDS,
     _VIEW_ENV_STATE_TOOL_ID,
     "view_camera_meta",
-    "triangulate",
     "back_project",
     "locate_objects",
+    "locate",
     "grasp_plan",
     "execute_grasp",
     "inspect_image",
     "review_history",
     *_PERCEPTION_TOOL_IDS,
+    "read_robotics_skill",
     _FINISH_TOOL_ID,
 )
 # A runner built without an explicit grant keeps the minimal one, so widening

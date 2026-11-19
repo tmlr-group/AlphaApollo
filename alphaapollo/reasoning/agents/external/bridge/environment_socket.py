@@ -97,7 +97,11 @@ class RuntimeEnvironmentSocket:
         self._server.settimeout(0.1)
         host, port = self._server.getsockname()
         try:
-            descriptor = json.dumps({"host": host, "port": port, "token": self._token})
+            endpoint: dict[str, Any] = {"host": host, "port": port, "token": self._token}
+            if getattr(environment, "records_compaction_summary", False) is True:
+                # Tells the Pi extension to send compaction summaries; others never do.
+                endpoint["compaction_summary"] = True
+            descriptor = json.dumps(endpoint)
             file_descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(file_descriptor, "w", encoding="utf-8") as endpoint_file:
                 endpoint_file.write(descriptor)
@@ -236,7 +240,18 @@ class RuntimeEnvironmentSocket:
                     if specs is None
                     else [spec.to_openai_tool() for spec in specs if spec.model_visible]
                 )
-                self._send_response(connection, {"tools": tools})
+                payload: dict[str, Any] = {"tools": tools}
+                if callable(getattr(self._environment, "reject_tool_call", None)):
+                    payload["supports_tool_rejections"] = True
+                self._send_response(connection, payload)
+                return
+            if request.get("method") == "record_compaction_summary":
+                # Not a tool call: the agent's own context summary, written to
+                # its episode workspace when the Environment keeps one.
+                record = getattr(self._environment, "record_compaction_summary", None)
+                summary = request.get("summary")
+                recorded = callable(record) and isinstance(summary, str) and record(summary) is True
+                self._send_response(connection, {"recorded": recorded})
                 return
             action = request.get("action")
             if not isinstance(action, Mapping):
@@ -266,8 +281,14 @@ class RuntimeEnvironmentSocket:
             # A backend may move the robot before step() or its projection
             # raises. From this point onward, any failure makes the physical
             # state uncertain and must close the action boundary.
+            if request.get("method") == "reject_tool_call":
+                execute = getattr(self._environment, "reject_tool_call", None)
+                if not callable(execute):
+                    raise TypeError("Environment does not support external tool refusals")
+            else:
+                execute = self._environment.step
             action_attempted = True
-            transition = normalize_environment_transition(self._environment.step(action))
+            transition = normalize_environment_transition(execute(action))
             with self._state_lock:
                 self._transitions.append(transition)
                 if transition.done:
@@ -377,6 +398,8 @@ class RuntimeEnvironmentSocket:
 class EnvironmentSocketToolBridge:
     """Child-process ToolBridge that carries an action over the task socket."""
 
+    supports_tool_rejections = False
+
     def __init__(self, path: Path | str, *, timeout_s: float | None = None) -> None:
         if timeout_s is not None and (
             isinstance(timeout_s, bool)
@@ -431,6 +454,7 @@ class EnvironmentSocketToolBridge:
         if "error" in response:
             raise RuntimeError("Environment tool catalog request failed")
         tools = response.get("tools")
+        self.supports_tool_rejections = response.get("supports_tool_rejections") is True
         if tools is None:
             return None  # Legacy Environments use the canonical static catalog.
         return tuple(
@@ -443,7 +467,13 @@ class EnvironmentSocketToolBridge:
         )
 
     def dispatch(self, action: Any, _context: Any) -> _RemoteToolResult:
-        response = self._request({"action": action})
+        return self._tool_result(self._request({"action": action}))
+
+    def reject_tool_call(self, action: Any) -> _RemoteToolResult:
+        return self._tool_result(self._request({"method": "reject_tool_call", "action": action}))
+
+    @staticmethod
+    def _tool_result(response: Mapping[str, Any]) -> _RemoteToolResult:
         error = response.get("error")
         if isinstance(error, Mapping):
             return _RemoteToolResult(

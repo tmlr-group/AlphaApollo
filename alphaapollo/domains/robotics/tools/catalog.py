@@ -1,15 +1,16 @@
 """Robotics tool declarations, including Environment-owned control and observation tools."""
 
+from alphaapollo.domains.robotics.tools.act import ACT_SPEC
 from alphaapollo.domains.robotics.tools.control_arm import CONTROL_ARM_SPEC
 from alphaapollo.domains.robotics.tools.control_body import CONTROL_BODY_SPEC
 from alphaapollo.domains.robotics.tools.grasp import GRASP_SPECS
 from alphaapollo.domains.robotics.tools.inspection import (
     BACK_PROJECT_SPEC,
     LOCATE_OBJECTS_SPEC,
-    TRIANGULATE_SPEC,
     VIEW_CAMERA_META_SPEC,
     VIEW_ENV_STATE_SPEC,
 )
+from alphaapollo.domains.robotics.tools.locate_tool import LOCATE_SPEC
 from alphaapollo.domains.robotics.tools.navigation import NAVIGATE_TO_SPEC
 from alphaapollo.domains.robotics.tools.observations import OBSERVATION_TOOL_SPECS
 from alphaapollo.domains.robotics.tools.perception import DETECT_OBJECTS_SPEC, SEGMENT_SPEC
@@ -50,7 +51,9 @@ FINISH_SPEC = ToolSpec(
     adaptations=("Handled by RobotEnvironment, not by a model provider.",),
 )
 
-ROBOTICS_EXECUTABLE_SPECS = (
+ROBOTICS_EXPERIMENTAL_SPECS = (ACT_SPEC, LOCATE_SPEC)
+
+DEFAULT_ROBOTICS_EXECUTABLE_SPECS = (
     CONTROL_ARM_SPEC,
     CONTROL_BODY_SPEC,
     NAVIGATE_TO_SPEC,
@@ -58,7 +61,6 @@ ROBOTICS_EXECUTABLE_SPECS = (
     SEGMENT_SPEC,
     DETECT_OBJECTS_SPEC,
     VIEW_ENV_STATE_SPEC,
-    TRIANGULATE_SPEC,
     VIEW_CAMERA_META_SPEC,
     BACK_PROJECT_SPEC,
     LOCATE_OBJECTS_SPEC,
@@ -67,6 +69,6 @@ ROBOTICS_EXECUTABLE_SPECS = (
     MOVE_TO_SPEC,
     PICK_PLACE_SPEC,
     ROTATE_WRIST_SPEC,
-    *GRASP_SPECS,
 )
+ROBOTICS_EXECUTABLE_SPECS = (*DEFAULT_ROBOTICS_EXECUTABLE_SPECS, *GRASP_SPECS)
 ROBOTICS_TOOL_SPECS = (FINISH_SPEC, *ROBOTICS_EXECUTABLE_SPECS, *OBSERVATION_TOOL_SPECS)

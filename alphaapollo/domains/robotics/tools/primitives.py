@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -43,6 +43,10 @@ from alphaapollo.domains.robotics.runtime import (
     is_robot_inspection_episode,
     read_robot_action_capabilities,
 )
+from alphaapollo.domains.robotics.runtime.episode import (
+    ActionDispatchExpired,
+    execute_with_dispatch_guard,
+)
 from alphaapollo.domains.robotics.runtime.evidence import record_handler
 from alphaapollo.domains.robotics.runtime.pose import (
     local_to_world,
@@ -52,7 +56,9 @@ from alphaapollo.domains.robotics.runtime.pose import (
     x5_orientation,
 )
 from alphaapollo.domains.robotics.tools._shared import (
+    GripperCommandPreconditionResponse,
     ToolArgumentError,
+    back_project_pixel,
     jaw_openings_m,
     last_gripper_command,
     object_schema,
@@ -126,7 +132,8 @@ _HOLD_GRIPPER = {
         "type": "boolean",
         "description": (
             "True commands closed, false commands open. Omit to preserve the last "
-            "validated gripper command from any tool or policy. If unknown, specify "
+            "validated boolean gripper command. A continuous-opening policy command "
+            "does not establish that boolean. If unknown, specify "
             "this explicitly or call set_gripper first. This is not grasp verification."
         ),
     }
@@ -137,7 +144,7 @@ SET_GRIPPER_SPEC = ToolSpec(
     description=(
         "Open or close the gripper in place by holding the command for a few "
         "simulator steps. Completion means the command ran, not that an object "
-        "was grasped. For a manual grasp, test-lift and inspect whether the object follows."
+        "was grasped. Inspect the result before lifting."
     ),
     parameters=object_schema(
         {
@@ -179,6 +186,43 @@ RETREAT_SPEC = ToolSpec(
 MOVE_TO_SPEC = ToolSpec(
     tool_id="move_to",
     description=(
+        "Servo the end effector to a world-frame position in meters, closing "
+        "on proprioceptive feedback. Corrects orientation drift and preserves "
+        "the last known gripper command unless hold_gripper_closed is supplied. "
+        "This is bounded servo control, not collision-free path planning. "
+        "Prefer several short moves of a few "
+        "centimeters over one long traversal, and approach targets from "
+        "above: move at carry height first, then descend vertically. Use "
+        "view_env_state for the current position."
+    ),
+    parameters=object_schema(
+        {
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+            "z": {"type": "number"},
+            "max_steps": {"type": "integer", "minimum": 1, "maximum": 200},
+            "tolerance_m": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.1},
+            **_HOLD_GRIPPER,
+        },
+        required=("x", "y", "z"),
+    ),
+    source=PRIMITIVE_TOOL_SOURCE,
+)
+
+# Grounded-action variants are published only with the grounded grasp ablation
+# (back_project, grasp_plan or execute_grasp). Default grants keep the specs above.
+_GROUNDED_SET_GRIPPER_SPEC = replace(
+    SET_GRIPPER_SPEC,
+    description=(
+        "Open or close the gripper in place by holding the command for a few "
+        "simulator steps. Completion means the command ran, not that an object "
+        "was grasped. For a manual grasp, test-lift and inspect whether the object follows."
+    ),
+)
+
+_GROUNDED_MOVE_TO_SPEC = ToolSpec(
+    tool_id="move_to",
+    description=(
         "Move one end effector to XYZ in metres, preserving orientation by default and the last "
         "validated grip unless explicitly overridden. Choose absolute, relative to the "
         "starting pose in the world-frame axes, or relative in the starting gripper axes. "
@@ -215,17 +259,20 @@ MOVE_TO_SPEC = ToolSpec(
                     "selected axes."
                 ),
             },
-            "x": {"type": "number"},
-            "y": {"type": "number"},
-            "z": {"type": "number"},
-            "max_steps": {"type": "integer", "minimum": 1, "maximum": 200},
-            "tolerance_m": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.1},
-            **_HOLD_GRIPPER,
+            **MOVE_TO_SPEC.parameters["properties"],
         },
         required=("x", "y", "z"),
     ),
     source=PRIMITIVE_TOOL_SOURCE,
 )
+
+
+def grounded_primitive_spec(spec: ToolSpec) -> ToolSpec:
+    """Return the grounded-ablation contract for set_gripper and move_to."""
+    return {
+        "set_gripper": _GROUNDED_SET_GRIPPER_SPEC,
+        "move_to": _GROUNDED_MOVE_TO_SPEC,
+    }.get(spec.tool_id, spec)
 
 
 def measured_move_spec(spec: ToolSpec) -> ToolSpec:
@@ -626,14 +673,28 @@ NAMED_ARM_REQUIREMENTS = RobotActionRequirements(
 )
 
 
-def primitive_spec(spec: ToolSpec, arm_names: tuple[str, ...]) -> ToolSpec:
-    """Specialize the four primitives for measured environment-origin arm poses."""
+class _GripperCommandRequired(ToolArgumentError):
+    """Public parameter names only; no measured state or private exception detail."""
+
+    def __init__(self, parameters: tuple[str, ...]) -> None:
+        self.parameters = parameters
+        super().__init__("gripper command is unknown; specify " + ", ".join(parameters))
+
+
+def primitive_spec(
+    spec: ToolSpec, arm_names: tuple[str, ...], *, grounded: bool = False
+) -> ToolSpec:
+    """Specialize the four primitives for measured environment-origin arm poses.
+
+    ``grounded`` adds the grounded-grasp ablation's motion profile, grasp axes and
+    single opposite-gripper override; default grants keep the original schema.
+    """
     if not arm_names or len(set(arm_names)) != len(arm_names):
         raise ValueError("arm_names must be nonempty and unique")
     if spec.tool_id not in {item.tool_id for item in _PRIMITIVE_CATALOG.list_specs()}:
         raise ValueError(f"not a manipulation primitive: {spec.tool_id}")
     axes = {}
-    if spec.tool_id == "move_to":
+    if grounded and spec.tool_id == "move_to":
         direction = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
         axes["profile"] = {
             "type": "string",
@@ -652,11 +713,18 @@ def primitive_spec(spec: ToolSpec, arm_names: tuple[str, ...]) -> ToolSpec:
             "Use perpendicular vectors instead of quaternion_xyzw."
         }
     other_grip = {}
-    if len(arm_names) == 2:
+    if grounded and len(arm_names) == 2:
         other_grip["other_gripper_closed"] = {
             "type": "boolean",
-            "description": "Command the opposite gripper as in execute_grasp. True closes, "
-            "false opens. Omit to keep a known command. Use only one gripper override form.",
+            "description": "Command the opposite gripper. True closes, false opens. "
+            "Omit only when a prior semantic action established a boolean command. "
+            "After continuous-opening VLA actions provide this explicitly. "
+            + (
+                "Also provide hold_gripper_closed for the selected arm. "
+                if "hold_gripper_closed" in spec.parameters["properties"]
+                else ""
+            )
+            + "Use only one gripper override form.",
         }
     return ToolSpec(
         tool_id=spec.tool_id,
@@ -753,6 +821,12 @@ class PrimitiveTools:
     # Camera -> (step, ids) of the last surface map shown to the planner (locate_objects,
     # or the one region of a landed report). Ids are renumbered per map.
     published_maps: dict[str, tuple[int, frozenset]] | None = None
+    cancelled: Callable[[], bool] | None = None
+    # Grounded-grasp ablation contract: extended move_to/set_gripper schemas and
+    # measured arm, aperture and displacement fields in primitive results.
+    grounded: bool = False
+    _dispatch_deadline: float | None = field(default=None, init=False, repr=False)
+    _on_first_dispatch: Callable[[], None] | None = field(default=None, init=False, repr=False)
     _episode_steps_before: int | None = field(default=None, init=False, repr=False)
     _action_in_flight: bool = field(default=False, init=False, repr=False)
     _semantic_pose: bool = field(default=False, init=False, repr=False)
@@ -818,16 +892,37 @@ class PrimitiveTools:
             overrides = dict.fromkeys(other_names, request.arguments["other_gripper_closed"])
         if set(overrides) - other_names:
             raise ToolArgumentError("other_grippers_closed must name only non-selected arms")
+        if any(
+            state.end_effector_frame != "environment_origin" for state in observation.arms.values()
+        ):
+            raise PrimitiveFault("named-arm primitives require environment_origin poses")
+        missing: list[str] = []
+        if (
+            request.tool_id != SET_GRIPPER_SPEC.tool_id
+            and "hold_gripper_closed" not in request.arguments
+            and type(known.get(self._named_arm)) is not bool
+        ):
+            missing.append("hold_gripper_closed")
+        if any(type(overrides.get(name, known.get(name))) is not bool for name in other_names):
+            missing.append(
+                "other_gripper_closed"
+                if self.grounded and len(other_names) == 1
+                else "other_grippers_closed"
+            )
+        if missing:
+            raise _GripperCommandRequired(tuple(missing))
         for name, state in observation.arms.items():
-            if state.end_effector_frame != "environment_origin":
-                raise PrimitiveFault("named-arm primitives require environment_origin poses")
             if name == self._named_arm:
                 continue
             grip = overrides.get(name, known.get(name))
             if type(grip) is not bool:
                 raise ToolArgumentError(
                     f"gripper command for {name!r} is unknown; specify "
-                    + ("other_gripper_closed" if len(other_names) == 1 else "other_grippers_closed")
+                    + (
+                        "other_gripper_closed"
+                        if self.grounded and len(other_names) == 1
+                        else "other_grippers_closed"
+                    )
                 )
             self._other_targets[name] = {
                 "position": list(state.end_effector_position_m),
@@ -843,9 +938,7 @@ class PrimitiveTools:
         else:
             closed = self._last_grip()
             if type(closed) is not bool:
-                raise PrimitiveFault(
-                    "gripper command is unknown; specify hold_gripper_closed or call set_gripper"
-                )
+                raise _GripperCommandRequired(("hold_gripper_closed",))
         return 1.0 if closed else -1.0
 
     # -- shared plumbing ------------------------------------------------------
@@ -891,7 +984,9 @@ class PrimitiveTools:
         *,
         position: Sequence[float] | None = None,
         orientation: Sequence[float] | None = None,
-    ) -> PublicRobotTransition:
+    ) -> PublicRobotTransition | None:
+        if self.cancelled is not None and self.cancelled():
+            raise InterruptedError("primitive cancelled before sending an action")
         action = RobotAction(
             kind="continuous",
             arguments={"values": [float(v) for v in values]},
@@ -924,21 +1019,31 @@ class PrimitiveTools:
         # reached the robot even though no transition came back to us.  The
         # outer failure envelope must report progress as uncertain rather than
         # inviting a retry with a fabricated zero-step result.
-        self._action_in_flight = True
+        if _expired(self._dispatch_deadline):
+            return None
         try:
-            transition = self.episode.execute(action)
-        except Exception:
-            raise
-        else:
-            self._action_in_flight = False
-            return transition
+            transition = execute_with_dispatch_guard(self.episode, action, self._begin_dispatch)
+        except ActionDispatchExpired:
+            return None
+        self._action_in_flight = False
+        return transition
+
+    def _begin_dispatch(self) -> None:
+        if _expired(self._dispatch_deadline):
+            raise ActionDispatchExpired("primitive deadline expired before sending an action")
+        if self._on_first_dispatch is not None:
+            self._on_first_dispatch()
+            self._on_first_dispatch = None
+        self._action_in_flight = True
 
     @staticmethod
     def _raise_if_no_progress(tool_id: str, used: int) -> None:
         """Mirror ``vla_act``: partial progress is a result, none is a timeout."""
 
         if used == 0:
-            raise TimeoutError(f"{tool_id} timeout budget exhausted before any action executed")
+            raise ActionDispatchExpired(
+                f"{tool_id} timeout budget exhausted before any action executed"
+            )
 
     def _failure_progress(self) -> tuple[dict[str, int], bool]:
         """Return counters only when the episode snapshot remains trustworthy."""
@@ -992,7 +1097,7 @@ class PrimitiveTools:
             "episode_steps_used": self.episode.status().episode_steps_used,
             "stop_reason": stop_reason,
         }
-        if self._named_arm is not None:
+        if self.grounded and self._named_arm is not None:
             arm = self.episode.observe().arms[self._named_arm]
             payload.update(arm=self._named_arm, gripper_opening_normalized=arm.gripper_opening)
             gap = jaw_openings_m(self.episode).get(self._named_arm)
@@ -1035,6 +1140,10 @@ class PrimitiveTools:
                 position=position,
                 orientation=orientation,
             )
+            if transition is None:
+                self._raise_if_no_progress(request.tool_id, used)
+                stop_reason = "timeout"
+                break
             used = self._consume_steps(used, transition, limit=steps)
             if transition.done:
                 stop_reason = "episode_terminal"
@@ -1113,6 +1222,10 @@ class PrimitiveTools:
                 position=(np.asarray(current) + delta).tolist(),
                 orientation=next_orientation,
             )
+            if transition is None:
+                self._raise_if_no_progress(request.tool_id, used)
+                stop_reason = "timeout"
+                break
             used = self._consume_steps(used, transition, limit=max_steps)
             max_position_drift = max(
                 max_position_drift, math.dist(initial_position, self._eef_pos())
@@ -1153,8 +1266,14 @@ class PrimitiveTools:
             extra={
                 **({"profile": profile} if "profile" in request.arguments else {}),
                 "target": list(target),
-                "initial_eef_pos": list(initial_position),
-                "eef_delta_m": (np.asarray(self._eef_pos()) - initial_position).tolist(),
+                **(
+                    {
+                        "initial_eef_pos": list(initial_position),
+                        "eef_delta_m": (np.asarray(self._eef_pos()) - initial_position).tolist(),
+                    }
+                    if self.grounded
+                    else {}
+                ),
                 "final_eef_pos": list(self._eef_pos()),
                 "error_unit": "rad" if rotating else "m",
                 "position_error_m": position_error,
@@ -2674,12 +2793,25 @@ class PrimitiveTools:
 
     # -- dispatch -------------------------------------------------------------
     @record_handler
-    def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
+    def execute(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+        *,
+        deadline: float | None = None,
+        on_first_dispatch: Callable[[], None] | None = None,
+    ) -> ToolResponse:
         self._episode_steps_before = None
         self._action_in_flight = False
         self._named_arm = None
         self._other_targets = {}
         try:
+            timeout_s = context.effective_timeout_s()
+            if timeout_s is not None:
+                local_deadline = _monotonic() + timeout_s
+                deadline = local_deadline if deadline is None else min(deadline, local_deadline)
+            self._dispatch_deadline = deadline
+            self._on_first_dispatch = on_first_dispatch
             initial_status = self.episode.status()
             self._episode_steps_before = initial_status.episode_steps_used
             capabilities = read_robot_action_capabilities(self.episode)
@@ -2709,10 +2841,14 @@ class PrimitiveTools:
                     deadline=None if timeout_s is None else _monotonic() + timeout_s,
                 )
             catalog = _PRIMITIVE_CATALOG
+            if self.grounded:
+                catalog = ToolCatalog(
+                    grounded_primitive_spec(spec) for spec in _PRIMITIVE_CATALOG.list_specs()
+                )
             if observation is not None and observation.arms:
                 catalog = ToolCatalog(
-                    primitive_spec(spec, tuple(observation.arms))
-                    for spec in _PRIMITIVE_CATALOG.list_specs()
+                    primitive_spec(spec, tuple(observation.arms), grounded=self.grounded)
+                    for spec in catalog.list_specs()
                 )
             if request.tool_id == "move_to" and self.allow_target_ref:
                 catalog = ToolCatalog(
@@ -2730,11 +2866,6 @@ class PrimitiveTools:
                 self._named_arm is not None
                 or self.action_requirements(capabilities) is CONTROL_ARM_ACTION_REQUIREMENTS
             )
-            # One deadline spans the whole primitive, servo loop included. It is
-            # only ever checked between actions: an action already sent to the
-            # robot is never abandoned, so the counters stay exact.
-            timeout_s = context.effective_timeout_s()
-            deadline = None if timeout_s is None else _monotonic() + timeout_s
             if request.tool_id == SET_GRIPPER_SPEC.tool_id:
                 return self._set_gripper(request, context, deadline=deadline)
             if request.tool_id == RETREAT_SPEC.tool_id:
@@ -2781,9 +2912,7 @@ class PrimitiveTools:
                         raise ToolArgumentError(
                             "target_ref requires a calibrated depth observation"
                         )
-                    point = self.episode.back_project(
-                        camera=ref["camera"], pixel_x=ref["pixel"]["x"], pixel_y=ref["pixel"]["y"]
-                    )
+                    point = back_project_pixel(self.episode, ref["camera"], ref["pixel"])
                     if point.steps_used != initial_status.episode_steps_used:
                         raise ToolArgumentError("stale measured target")
                     target += point.world_xyz
@@ -2819,8 +2948,18 @@ class PrimitiveTools:
                 )
             if request.tool_id == ROTATE_WRIST_SPEC.tool_id:
                 return self._rotate_wrist(request, context, deadline=deadline)
+        except _GripperCommandRequired as exc:
+            executed, progress_uncertain = self._failure_progress()
+            response = runtime_failure(
+                request, exc, executed=executed, progress_uncertain=progress_uncertain
+            )
+            return GripperCommandPreconditionResponse(response, required_parameters=exc.parameters)
         except Exception as exc:  # noqa: BLE001 - primitive faults are episode data
             executed, progress_uncertain = self._failure_progress()
+            if isinstance(exc, ActionDispatchExpired) and not progress_uncertain:
+                return runtime_failure(
+                    request, exc, executed={**executed, "stop_reason": "timeout"}
+                )
             return runtime_failure(
                 request,
                 exc,
@@ -2828,6 +2967,8 @@ class PrimitiveTools:
                 progress_uncertain=progress_uncertain,
             )
         finally:
+            self._dispatch_deadline = None
+            self._on_first_dispatch = None
             self._episode_steps_before = None
             self._action_in_flight = False
         raise ValueError(f"PrimitiveTools cannot execute {request.tool_id!r}")
@@ -2847,5 +2988,6 @@ __all__ = [
     "RETREAT_SPEC",
     "ROTATE_WRIST_SPEC",
     "SET_GRIPPER_SPEC",
+    "grounded_primitive_spec",
     "primitive_spec",
 ]

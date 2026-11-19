@@ -165,6 +165,27 @@ def test_duplicate_service_receipts_reject_instead_of_double_counting(evidence):
     }
 
 
+def test_legacy_dispatch_refusal_and_retry_can_share_a_policy_index(evidence):
+    rows = evidence["execution"]["boundaries"]["occurrences"]
+    retry = rows[2]
+    refusal = dict(retry, status="raised", failure_stage="pre_dispatch", steps_after=0)
+    retry["id"] = "episode/occurrence/4"
+    rows.insert(2, refusal)
+    original = deepcopy(evidence)
+    result = project_robotics_accounting(evidence)
+    assert result["status"] == "available"
+    assert result["metrics"]["native_action_attempts"]["value"] == 1
+    assert result["metrics"]["confirmed_policy_steps"]["value"] == 1
+    assert evidence == original
+
+
+def test_dispatch_refusal_cannot_hide_a_consumed_step(evidence):
+    evidence["action_attempts"] = []
+    row = evidence["execution"]["boundaries"]["occurrences"][2]
+    row.update(kind="native_dispatch_refusal", status="raised", failure_stage="pre_dispatch")
+    assert project_robotics_accounting(evidence)["rejection"]["code"] == "invalid_dispatch_refusal"
+
+
 def test_pending_native_action_has_partial_coverage_without_inventing_confirmed_steps(evidence):
     evidence["action_attempts"] = []
     row = evidence["execution"]["boundaries"]["occurrences"][2]

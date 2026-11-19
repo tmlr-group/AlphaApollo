@@ -5,14 +5,14 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 from alphacore.environments.robotics.schemas import RobotActionRequirements
 
 from alphaapollo.domains.robotics.runtime import RobotAction, RobotEpisode, is_robot_episode
 from alphaapollo.domains.robotics.runtime.evidence import record_handler
-from alphaapollo.domains.robotics.runtime.pose import rotate_quaternion, rotation_error, vector
+from alphaapollo.domains.robotics.runtime.pose import rotation_error, vector
 from alphaapollo.domains.robotics.tools._shared import (
     ToolArgumentError,
     object_schema,
@@ -52,15 +52,18 @@ CONTROL_ARM_ACTION_REQUIREMENTS = RobotActionRequirements(
 CONTROL_ARM_SPEC = ToolSpec(
     tool_id="control_arm",
     description=(
-        "Control one or both measured end effectors in free space. Supply absolute XYZ "
-        "(metres in the observation frame), unit quaternion xyzw and explicit grip for "
-        "each arm. Copy episode_steps_used to reject stale targets. For named arms, "
-        "targets must include EVERY arm; both move in the same native step. "
-        "Choose mode=until_reached for a full pose: steps is a cap of 1–200, each "
-        "command is bounded, and feedback reports measured pose error, arrival, stall "
-        "or budget stop. Arrival tolerances are 1 cm and 0.05 rad for every arm. "
-        "Default mode=duration holds a nearby target (within 0.05 m and 0.35 rad) "
-        "for 1–10 steps. Neither mode provides collision avoidance or verifies a grasp."
+        "Control the robot in the latest observation's EEF frame. "
+        "Supply an absolute XYZ target (meters), "
+        "absolute unit quaternion in xyzw order, gripper command, and 1–10 native steps. "
+        "Targets must be within 0.05 m and 0.35 rad of the current EEF pose. "
+        "The environment backend converts the target to native control each step; "
+        "reaching the target is not guaranteed. "
+        "command_completed reports duration completion, not target arrival; stop_reason "
+        "distinguishes completion, step limits, timeout and episode termination. "
+        "Copy episode_steps_used from the latest observation to prevent stale actions."
+        " For observations with named arms, instead supply targets mapping EVERY observed "
+        "arm name to position/quaternion_xyzw/gripper_closed; both arms move in the same "
+        "native step. Never mix targets with the single-arm fields."
     ),
     parameters=object_schema(
         {
@@ -77,8 +80,7 @@ CONTROL_ARM_SPEC = ToolSpec(
                 "maxItems": 4,
             },
             "gripper_closed": {"type": "boolean"},
-            "steps": {"type": "integer", "minimum": 1, "maximum": 200},
-            "mode": {"type": "string", "enum": ["duration", "until_reached"]},
+            "steps": {"type": "integer", "minimum": 1, "maximum": 10},
             "episode_steps_used": {"type": "integer", "minimum": 0},
             "reason": {"type": "string", "description": "Non-empty explanation of this action."},
         },
@@ -92,9 +94,7 @@ def control_arm_spec(arm_names: tuple[str, ...]) -> ToolSpec:
     """Specialize the existing tool schema for the backend's measured arms."""
     if not arm_names or len(set(arm_names)) != len(arm_names):
         raise ValueError("arm_names must be nonempty and unique")
-    common = {
-        key: CONTROL_ARM_SPEC.parameters["properties"][key] for key in (*_COMMON_FIELDS, "mode")
-    }
+    common = {key: CONTROL_ARM_SPEC.parameters["properties"][key] for key in _COMMON_FIELDS}
     return ToolSpec(
         tool_id=CONTROL_ARM_SPEC.tool_id,
         description=CONTROL_ARM_SPEC.description,
@@ -112,42 +112,9 @@ def control_arm_spec(arm_names: tuple[str, ...]) -> ToolSpec:
     )
 
 
-def _pose_step(args, observation):
-    """Resolve a bounded next command and the remaining error for each measured arm."""
-    dual = "targets" in args
-    targets = args["targets"] if dual else {"primary": args}
-    states = observation.arms if dual else {"primary": observation.proprioception}
-    commands, errors = {}, {}
-    for name, target in targets.items():
-        state = states[name]
-        position = vector(state.end_effector_position_m, 3, "measured position")
-        delta = vector(target["position"], 3, "position") - position
-        rotation = rotation_error(target["quaternion_xyzw"], state.end_effector_quaternion_xyzw)
-        distance, angle = float(np.linalg.norm(delta)), float(np.linalg.norm(rotation))
-        errors[name] = {"position_error_m": distance, "orientation_error_rad": angle}
-        commands[name] = {
-            "position": (position + delta * min(1.0, 0.03 / max(distance, 1e-12))).tolist(),
-            "quaternion_xyzw": rotate_quaternion(
-                state.end_effector_quaternion_xyzw, rotation * min(1.0, 0.125 / max(angle, 1e-12))
-            ),
-            "gripper_closed": target["gripper_closed"],
-        }
-    error = max(
-        max(e["position_error_m"] / 0.01, e["orientation_error_rad"] / 0.05)
-        for e in errors.values()
-    )
-    return ({"targets": commands} if dual else commands["primary"]), errors, error
-
-
-_HOLD_POSITION_M = 0.005
-_HOLD_ROTATION_RAD = 0.05
-_HOLD_NOTE_AFTER = 3
-
-
 @dataclass
 class DirectPoseTool:
     episode: RobotEpisode
-    _holds: int = field(default=0, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not is_robot_episode(self.episode):
@@ -167,15 +134,10 @@ class DirectPoseTool:
             try:
                 dual = "targets" in args
                 expected = set(_COMMON_FIELDS) | ({"targets"} if dual else set(_TARGET_FIELDS))
-                if set(args) - {"mode"} != expected:
+                if set(args) != expected:
                     raise ValueError("control_arm requires exactly its declared arguments")
-                mode = args.get("mode", "duration")
-                if mode not in ("duration", "until_reached"):
-                    raise ValueError("unknown control_arm mode")
-                servo = mode == "until_reached"
-                cap = 200 if servo else 10
-                if type(args["steps"]) is not int or not 1 <= args["steps"] <= cap:
-                    raise ValueError(f"steps must be an integer from 1 to {cap}")
+                if type(args["steps"]) is not int or not 1 <= args["steps"] <= 10:
+                    raise ValueError("steps must be an integer from 1 to 10")
                 if (
                     type(args["episode_steps_used"]) is not int
                     or args["episode_steps_used"] != initial.episode_steps_used
@@ -199,8 +161,6 @@ class DirectPoseTool:
                         raise ValueError("named-arm observations require explicit targets")
                     pairs = [(args, observation.proprioception)]
                     action_arguments = {key: args[key] for key in _TARGET_FIELDS}
-                # A duration command whose targets are the current poses holds still.
-                still = not servo
                 for target, proprio in pairs:
                     if proprio is None:
                         raise ValueError("control_arm requires EEF proprioception")
@@ -220,15 +180,11 @@ class DirectPoseTool:
                     rotation = rotation_error(
                         target["quaternion_xyzw"], proprio.end_effector_quaternion_xyzw
                     )
-                    if not servo and (
+                    if (
                         np.linalg.norm(delta) > 0.05 + 1e-9
                         or np.linalg.norm(rotation) > 0.35 + 1e-9
                     ):
                         raise ValueError("target exceeds the 0.05 m / 0.35 rad per-call bounds")
-                    still = still and (
-                        np.linalg.norm(delta) <= _HOLD_POSITION_M
-                        and np.linalg.norm(rotation) <= _HOLD_ROTATION_RAD
-                    )
             except (ValueError, TypeError, KeyError) as exc:
                 raise ToolArgumentError(str(exc)) from exc
             limit = context.effective_max_steps(args["steps"])
@@ -237,11 +193,6 @@ class DirectPoseTool:
             timeout = context.effective_timeout_s()
             deadline = None if timeout is None else time.monotonic() + timeout
             stop_reason = "command_completed" if limit == args["steps"] else "step_limit"
-            receipt = {}
-            if servo:
-                stop_reason = "step_limit"
-                action_arguments, errors, best_error = _pose_step(args, observation)
-                last_progress = 0
             while used < limit:
                 if deadline is not None and time.monotonic() >= deadline:
                     if used == 0:
@@ -264,29 +215,9 @@ class DirectPoseTool:
                     raise RuntimeError("control_arm requires exactly one native step per execute")
                 used += 1
                 in_flight = False
-                if servo:
-                    action_arguments, errors, error = _pose_step(args, transition.observation)
-                    receipt = {"pose_errors": errors, "reached": error <= 1.0}
                 if transition.done:
                     stop_reason = "episode_terminal"
                     break
-                if servo:
-                    if error <= 1.0:
-                        stop_reason = "target_reached"
-                        break
-                    if error < best_error - 0.05:
-                        best_error, last_progress = error, used
-                    elif used - last_progress >= 20:
-                        stop_reason = "stalled"
-                        break
-            self._holds = self._holds + 1 if still and stop_reason != "episode_terminal" else 0
-            if self._holds >= _HOLD_NOTE_AFTER:
-                receipt["repeated_hold"] = (
-                    f"{self._holds} holds in a row while the episode continues. The environment "
-                    "ends the episode as soon as the task is achieved, so it is not achieved yet "
-                    "and holding will not change that. Measure again and fix what is not exactly "
-                    "as the task requires."
-                )
             return ToolResponse(
                 call_id=request.call_id,
                 tool_id=request.tool_id,
@@ -295,8 +226,7 @@ class DirectPoseTool:
                         "simulator_steps_executed": used,
                         "episode_steps_used": self.episode.status().episode_steps_used,
                         "stop_reason": stop_reason,
-                        "command_completed": receipt.get("reached", used == args["steps"]),
-                        **receipt,
+                        "command_completed": used == args["steps"],
                     }
                 ),
             )

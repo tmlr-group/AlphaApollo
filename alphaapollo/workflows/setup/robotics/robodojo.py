@@ -134,20 +134,20 @@ def validate_config(config):
                 "RoboDojo does not support the single-arm reviewed VLA control method"
             )
         unsupported = set(spec.capabilities.tool_ids) - {
+            "act",
             "control_arm",
             "vla_act",
             "finish",
             "view_env_state",
             "view_camera_meta",
-            "triangulate",
             "inspect_image",
             "back_project",
             "locate_objects",
+            "locate",
             "grasp_plan",
             "execute_grasp",
-            "segment",
-            "detect_objects",
             "review_history",
+            "read_robotics_skill",
             "set_gripper",
             "retreat",
             "move_to",

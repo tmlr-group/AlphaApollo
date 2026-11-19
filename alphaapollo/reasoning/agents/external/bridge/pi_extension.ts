@@ -31,11 +31,49 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync, writeSync } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, writeSync } from "node:fs";
 import { lstat, open, realpath, unlink } from "node:fs/promises";
+import { connect } from "node:net";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 const ENV_KEY = "ALPHAAPOLLO_MCP_SERVERS";
+// Written by the Runtime's environment socket into Pi's working directory.
+const ENVIRONMENT_ENDPOINT = ".alphaapollo-environment.json";
+const COMPACTION_SUMMARY_MAX_CHARS = 65536;
+
+// Send the compaction summary to the Environment, which writes it to the
+// episode workspace's summary.md. Best effort: it never blocks compaction.
+// Only an endpoint that advertises `compaction_summary` is contacted, so runs
+// without an episode workspace make no extra connection.
+function sendCompactionSummary(summary: string): Promise<void> {
+  return new Promise((done) => {
+    let endpoint: { host?: unknown; port?: unknown; token?: unknown; compaction_summary?: unknown };
+    try {
+      endpoint = JSON.parse(readFileSync(resolve(process.cwd(), ENVIRONMENT_ENDPOINT), "utf8"));
+    } catch {
+      done();
+      return;
+    }
+    const { host, port, token, compaction_summary: accepted } = endpoint ?? {};
+    if (accepted !== true || host !== "127.0.0.1" || !Number.isInteger(port) || typeof token !== "string") {
+      done();
+      return;
+    }
+    // Cut by code point so a surrogate pair is never split into invalid UTF-8.
+    const text = Array.from(summary).slice(0, COMPACTION_SUMMARY_MAX_CHARS).join("");
+    const socket = connect({ host, port: port as number });
+    const finish = () => { socket.destroy(); done(); };
+    socket.setTimeout(5000, finish);
+    socket.on("error", finish);
+    socket.on("data", (chunk) => { if (chunk.includes(10)) finish(); });
+    socket.on("connect", () => {
+      socket.write(`${JSON.stringify({
+        token, method: "record_compaction_summary", summary: text,
+      })}\n`);
+    });
+  });
+}
 const INITIAL_CONTENT_ENV_KEY = "ALPHAAPOLLO_INITIAL_CONTENT_PATH";
 const IMAGE_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES";
 const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
@@ -73,10 +111,9 @@ const CONTINUATION_PREFIX = "ALPHAAPOLLO_PI_CONTINUATION:";
 // Shared with alphaapollo.reasoning.model_call_clock; the host pauses its budget in between.
 const MODEL_CALL_PREFIX = "ALPHAAPOLLO_MODEL_CALL:";
 const CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:";
-const TOKENIZE_RETRY_PREFIX = "ALPHAAPOLLO_PI_TOKENIZE_RETRY:";
-const TOKENIZE_RETRIES = 3;
 const SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:";
 const SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:";
+const TOKENIZE_RETRY_PREFIX = "ALPHAAPOLLO_PI_TOKENIZE_RETRY:";
 const COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:";
 const COMPACTION_RETRY_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_RETRY:";
 const COMPACTION_FAILURE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_FAILURE:";
@@ -87,6 +124,7 @@ const MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024;
 const MAX_BUFFERED_TOOL_IMAGE_RESULTS = 128;
 const OMITTED_IMAGES_TEXT = "[earlier image content omitted]";
 const MCP_ERROR_DETAILS_KEY = "alphaapolloMcpError";
+const REJECTION_META_KEY = "alphaapollo/rejected-tool-call";
 
 /** vLLM counting follows Core's OpenAI-compatible render contract. No history trimming. */
 export async function fitContext(
@@ -136,43 +174,47 @@ export async function fitContext(
   headers.set("Content-Type", "application/json");
   if (auth.apiKey && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${auth.apiKey}`);
   const started = performance.now();
+  const timeoutMs = tokenizeTimeoutMs ?? 10000;
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal === undefined ? deadline : AbortSignal.any([deadline, signal]);
   const body = JSON.stringify(countedPayload);
-  // A shared gateway can rate-limit or briefly fail the count. A failed count
-  // aborts the request, which the native retry does not repeat, so a transient
-  // failure is retried here a bounded number of times (the delay counts against
-  // the episode clock like any other retry).
-  let response: Response | undefined;
-  for (let attempt = 0; ; attempt++) {
-    const deadline = AbortSignal.timeout(tokenizeTimeoutMs ?? 10000);
-    let failure: string;
+  const maxAttempts = 4;
+  let attempts = 0;
+  let retryWaitMs = 0;
+  let response: Response;
+  while (true) {
+    requestSignal.throwIfAborted();
+    attempts += 1;
+    response = await fetch(url, { method: "POST", headers, body, signal: requestSignal });
+    if (response.status !== 429) break;
+    // Release the rejected connection before waiting; never replay generation.
+    await response.body?.cancel();
+    requestSignal.throwIfAborted();
+    const retryAfter = response.headers.get("Retry-After");
+    const seconds = retryAfter === null || retryAfter.trim() === "" ? NaN : Number(retryAfter);
+    const afterMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 :
+      Math.max(0, Date.parse(retryAfter ?? "") - Date.now()) || 0;
+    const baseMs = 250 * 2 ** (attempts - 1);
+    const waitMs = Math.min(timeoutMs, Math.max(baseMs, afterMs) + Math.random() * baseMs / 2);
+    console.error(TOKENIZE_RETRY_PREFIX + JSON.stringify({ kind, attempt: attempts,
+      max_attempts: maxAttempts, retry_planned: attempts < maxAttempts,
+      wait_ms: attempts < maxAttempts ? Math.ceil(waitMs) : 0,
+      elapsed_ms: Math.ceil(performance.now() - started) }));
+    if (attempts === maxAttempts) throw new Error("context_limit tokenize failed: HTTP 429");
+    const waiting = performance.now();
     try {
-      response = await fetch(url, {
-        method: "POST", headers, body,
-        signal: signal === undefined ? deadline : AbortSignal.any([deadline, signal]),
-      });
-      if (response.ok) break;
-      failure = `HTTP ${response.status}`;
-      if (response.status !== 429 && response.status < 500) {
-        throw new Error(`context_limit tokenize failed: ${failure}`);
-      }
+      await delay(waitMs, undefined, { signal: requestSignal });
     } catch (error) {
-      // The configured deadline and a cancelled session are final.
-      if (signal?.aborted || (error instanceof Error && (error.name === "TimeoutError" ||
-          error.message.startsWith("context_limit")))) {
-        throw error;
-      }
-      failure = error instanceof Error ? error.message : String(error);
+      requestSignal.throwIfAborted();
+      throw error;
     }
-    if (attempt >= TOKENIZE_RETRIES) throw new Error(`context_limit tokenize failed: ${failure}`);
-    const after = Number(response?.headers.get("retry-after"));
-    const delayMs = Number.isFinite(after) && after > 0
-      ? Math.min(after * 1000, 30000) : 2000 * 2 ** attempt;
-    process.stderr.write(`${TOKENIZE_RETRY_PREFIX}${JSON.stringify({ attempt: attempt + 1, failure, delay_ms: delayMs })}\n`);
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-    if (signal?.aborted) throw new Error("context_limit tokenize aborted");
-    response = undefined;
+    retryWaitMs += performance.now() - waiting;
   }
-  const counted = await response!.json() as { count?: unknown; max_model_len?: unknown };
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`context_limit tokenize failed: HTTP ${response.status}`);
+  }
+  const counted = await response.json() as { count?: unknown; max_model_len?: unknown };
   const count = counted?.count;
   const serverLimit = counted?.max_model_len;
   if (!Number.isSafeInteger(count) || (count as number) < 1 ||
@@ -190,6 +232,11 @@ export async function fitContext(
   return {
     payload: { ...payload, [field]: maxTokens },
     budget: { context_limit: limit, prompt_tokens: count, max_tokens: maxTokens, kind,
+      ...(attempts === 1 ? {} : {
+        tokenize_attempts: attempts,
+        tokenize_retry_wait_ms: Math.ceil(retryWaitMs),
+        tokenize_elapsed_ms: Math.ceil(performance.now() - started),
+      }),
       ...(tokenizeTimeoutMs === undefined ? {} : {
         tokenize_timeout_ms: tokenizeTimeoutMs,
         tokenize_elapsed_ms: Math.ceil(performance.now() - started),
@@ -678,7 +725,7 @@ class McpStdioClient {
   }
 
   async listTools(): Promise<
-    Array<{ name: string; description?: string; inputSchema: Record<string, unknown> }>
+    Array<{ name: string; description?: string; inputSchema: Record<string, unknown>; _meta?: Record<string, unknown> }>
   > {
     return (await this.request("tools/list"))?.tools ?? [];
   }
@@ -686,8 +733,12 @@ class McpStdioClient {
   callTool(
     name: string,
     args: unknown,
+    rejected = false,
   ): Promise<{ content?: McpContentBlock[]; isError?: boolean }> {
-    return this.request("tools/call", { name, arguments: args ?? {} });
+    return this.request("tools/call", {
+      name, arguments: args ?? {},
+      ...(rejected ? { _meta: { [REJECTION_META_KEY]: true } } : {}),
+    });
   }
 
   close(): void {
@@ -696,7 +747,62 @@ class McpStdioClient {
   }
 }
 
+/** Experimental one-shot continuation. Only bridge-owned public receipts update state. */
+export class PublicLifecycleContinuation {
+  private used = false;
+  private receipt: Record<string, unknown> | undefined;
+  private deadline: number | undefined;
+  constructor(raw?: string) {
+    if (raw === undefined) return;
+    const context = JSON.parse(raw);
+    if (typeof context.deadline_unix_s !== "number" || !Number.isFinite(context.deadline_unix_s)) {
+      throw new Error("public lifecycle continuation requires the original deadline");
+    }
+    this.deadline = context.deadline_unix_s;
+    this.receipt = context.receipt;
+  }
+  observe(content: McpContentBlock[] | undefined): void {
+    if (this.deadline === undefined) return;
+    // A new tool result without a public lifecycle receipt invalidates the old one.
+    this.receipt = undefined;
+    for (const block of content ?? []) {
+      if (block.type !== "text") continue;
+      try {
+        let value = JSON.parse(block.text);
+        // Robotics tool results wrap the receipt as a JSON string under "content".
+        if (value !== null && typeof value === "object" && !Array.isArray(value) &&
+            typeof value.environment_terminated !== "boolean" && typeof value.content === "string") {
+          value = JSON.parse(value.content);
+        }
+        if (value !== null && typeof value === "object" && !Array.isArray(value) &&
+            typeof value.environment_terminated === "boolean") this.receipt = value;
+      } catch { /* ordinary non-robotic tool text is not lifecycle authority */ }
+    }
+  }
+  feedback(stopReason: string | undefined, now = Date.now() / 1000): string | undefined {
+    let r = this.receipt;
+    // Receipts that omit remaining_steps carry the two counters it is derived from.
+    if (r !== undefined && r.remaining_steps === undefined && Number.isSafeInteger(r.max_episode_steps) &&
+        Number.isSafeInteger(r.episode_steps_used)) {
+      r = { ...r, remaining_steps: (r.max_episode_steps as number) - (r.episode_steps_used as number) };
+    }
+    if (this.used || stopReason !== "stop" || this.deadline === undefined ||
+        this.deadline <= now || r?.environment_terminated !== false || r.next_action_required !== true || r.remaining_calls === 0 ||
+        !Number.isSafeInteger(r.remaining_steps) || (r.remaining_steps as number) <= 0 ||
+        !Number.isSafeInteger(r.episode_steps_used) || (r.episode_steps_used as number) < 0 ||
+        !Number.isSafeInteger(r.max_episode_steps) ||
+        r.remaining_steps !== (r.max_episode_steps as number) - (r.episode_steps_used as number)) return;
+    this.used = true;
+    const receipt = { environment_terminated: false, next_action_required: true,
+      episode_steps_used: r.episode_steps_used, max_episode_steps: r.max_episode_steps,
+      remaining_steps: r.remaining_steps, remaining_time_s: Math.floor(this.deadline - now) };
+    return "Public environment lifecycle feedback: " + JSON.stringify(receipt) +
+      "\nThe current environment remains active. Continue this same episode using the available tools if appropriate. This feedback does not assert task success.";
+  }
+}
+
 export default async function (pi: ExtensionAPI) {
+  const lifecycle = new PublicLifecycleContinuation(process.env.ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE);
   const declared = JSON.parse(process.env[ENV_KEY] ?? "{}") as Record<string, StdioServer>;
   const initialContentPath = process.env[INITIAL_CONTENT_ENV_KEY];
   const contextRaw = process.env[CONTEXT_ENV_KEY];
@@ -739,14 +845,11 @@ export default async function (pi: ExtensionAPI) {
       throw error;
     }
   };
-  if (audit !== undefined || reportModelCalls) {
-    pi.on("message_end", (event, context) => {
+  if (reportModelCalls) {
+    // The bridge's own message_end hook below records the audit entry.
+    pi.on("message_end", (event) => {
       if ((event as { message?: { role?: unknown } }).message?.role === "assistant") reportModelCall("end");
-      recordAudit(event, context);
     });
-  }
-  if (audit !== undefined) {
-    pi.on("session_compact", (event, context) => { recordAudit(event, context); });
   }
   const auditTiming = audit !== undefined && process.env[AUDIT_TIMING_ENV_KEY] === "1";
   const recordTiming = (point: string, context: { abort(): void }, extra: Record<string, unknown> = {}): void => {
@@ -770,6 +873,49 @@ export default async function (pi: ExtensionAPI) {
       recordTiming("tool_result", context, { toolCallId: (event as { toolCallId?: unknown }).toolCallId });
     });
   }
+  // A print-mode invocation is one Workflow round, even when its transcript is resumed.
+  const maxTurnsRaw = process.env.ALPHAAPOLLO_PI_MAX_TURNS;
+  const maxTurns = maxTurnsRaw === undefined ? undefined : Number(maxTurnsRaw);
+  let turns = 0;
+  let turnBudgetStopped = false;
+  if (maxTurns !== undefined) {
+    if (!Number.isSafeInteger(maxTurns) || maxTurns < 1) throw new Error("invalid max_turns");
+    pi.on("turn_start", (_event, context) => {
+      if (turns >= maxTurns) context.abort();
+    });
+    pi.on("turn_end", (event, context) => {
+      if (turns >= maxTurns) return;
+      turns += 1;
+      if (turns === maxTurns && event.message.role === "assistant" &&
+          event.message.stopReason === "toolUse") {
+        turnBudgetStopped = true;
+        context.abort();
+      }
+    });
+    if (!requestOptionsConfigured) {
+      pi.on("session_before_compact", () => turnBudgetStopped ? { cancel: true } : undefined);
+    }
+    pi.on("agent_settled", () => {
+      process.stderr.write(`ALPHAAPOLLO_PI_TURN_BUDGET:${JSON.stringify({
+        max_turns: maxTurns, turns, stopped: turnBudgetStopped,
+      })}\n`);
+    });
+  }
+  pi.on("agent_end", (event, context) => {
+    if (maxTurns !== undefined && turns >= maxTurns) return;
+    const last = [...event.messages].reverse().find((message) => message.role === "assistant");
+    const feedback = lifecycle.feedback(last?.role === "assistant" ? last.stopReason : undefined);
+    if (feedback === undefined) return;
+    recordAudit({ type: "public_lifecycle_continuation", feedback, pi_run_id: process.env.ALPHAAPOLLO_PI_RUN_ID, session_id: context.sessionManager.getSessionId() }, context);
+    // Queue within this AgentSession, preserving process, run ID, transcript and costs.
+    pi.sendUserMessage(feedback, { deliverAs: "followUp", expandPromptTemplates: false });
+  });
+  // Both native and Apollo-handled compaction end with session_compact.
+  pi.on("session_compact", async (event, context) => {
+    if (audit !== undefined) recordAudit(event, context);
+    const summary = (event as { compactionEntry?: { summary?: unknown } }).compactionEntry?.summary;
+    if (typeof summary === "string" && summary.trim()) await sendCompactionSummary(summary);
+  });
   if (samplingRaw !== undefined) {
     try {
       sampling = JSON.parse(samplingRaw);
@@ -840,6 +986,7 @@ export default async function (pi: ExtensionAPI) {
       }
     });
     pi.on("session_before_compact", async (event, context) => {
+      if (turnBudgetStopped) return { cancel: true };
       // Pi 0.80.10's native summarizer bypasses the Agent's onPayload and
       // message_end hooks. Reuse its compaction algorithm, but account for and
       // configure every summary request just like an ordinary agent request.
@@ -934,6 +1081,39 @@ export default async function (pi: ExtensionAPI) {
 
   const clients: McpStdioClient[] = [];
   const owners = new Map<string, string>();
+  const rejectionOwners = new Map<string, McpStdioClient>();
+  const pendingCalls = new Map<string, { name: string; args: unknown; entered: boolean }>();
+  pi.on("message_end", async (event, context) => {
+    recordAudit(event, context);
+    const message = event.message;
+    if (message.role === "assistant") {
+      for (const block of message.content) {
+        if (block.type === "toolCall" && rejectionOwners.has(block.name)) {
+          pendingCalls.set(block.id, {
+            name: block.name, args: structuredClone(block.arguments), entered: false,
+          });
+        }
+      }
+    } else if (message.role === "toolResult") {
+      const call = pendingCalls.get(message.toolCallId);
+      pendingCalls.delete(message.toolCallId);
+      if (call && !call.entered && message.isError) {
+        // Pi validates before execute() and before its tool_call/tool_result
+        // hooks. Record that refusal through the owning Environment now, not
+        // by replaying the arguments through the ordinary execution endpoint.
+        try {
+          lifecycle.observe(undefined);
+          const result = await rejectionOwners.get(call.name)!.callTool(call.name, call.args, true);
+          lifecycle.observe(result.content);
+          if (result.isError !== true) throw new Error("refusal transport returned success");
+        } catch (error) {
+          context.abort();
+          process.exitCode = 1;
+          throw error;
+        }
+      }
+    }
+  });
   let initialContent: PiContent[] | undefined;
   let initialContentRejected = false;
   let initialContentInjected = false;
@@ -1339,13 +1519,22 @@ export default async function (pi: ExtensionAPI) {
         throw new Error(`tool ${tool.name} is offered by both ${previous} and ${label}`);
       }
       owners.set(tool.name, label);
+      const recordsRejections = tool._meta?.[REJECTION_META_KEY] === true;
+      if (recordsRejections) rejectionOwners.set(tool.name, client);
       pi.registerTool({
         name: tool.name,
         label: tool.name,
         description: tool.description ?? tool.name,
         parameters: tool.inputSchema as any,
+        // One Environment owns physical state and accounting. A rejected call
+        // must be recorded before a later sibling is allowed to move the robot.
+        ...(recordsRejections ? { executionMode: "sequential" as const } : {}),
         async execute(_toolCallId: string, params: unknown) {
+          const call = pendingCalls.get(_toolCallId);
+          if (call) call.entered = true;
+          lifecycle.observe(undefined);
           const result = await client.callTool(tool.name, params);
+          lifecycle.observe(result.content);
           // MCP and pi use the same text/image wire shape. Keep both kinds so
           // pi can place returned camera frames in the next model request.
           const content = (result.content ?? []).filter(isPiContent);
@@ -1365,6 +1554,8 @@ export default async function (pi: ExtensionAPI) {
         recordAudit({ type: "session_snapshot", entries: context.sessionManager.getEntries() }, context);
       }
     } finally {
+      pendingCalls.clear();
+      rejectionOwners.clear();
       bufferedToolContent.clear();
       seenToolCallIds.clear();
       initialContent = undefined;

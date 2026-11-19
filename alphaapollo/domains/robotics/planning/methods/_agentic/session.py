@@ -17,11 +17,16 @@ from alphacore.generation.vla.base import PublicVLAAdapter
 
 from alphaapollo.domains.robotics.environment import RobotEnvironment
 from alphaapollo.domains.robotics.planning.interaction import EpisodeInteraction, _EpisodeDeadline
-from alphaapollo.domains.robotics.tools.observations import inspect_image_spec
+from alphaapollo.domains.robotics.planning.methods._agentic.idle_fallback import (
+    IdleFallbackEnvironment,
+    IdleFallbackPolicy,
+)
+from alphaapollo.domains.robotics.tools.locate_tool import LocatePolicy, locate_spec
 from alphaapollo.domains.robotics.tools.perception import (
     PerceptionCapabilities,
     perception_tool_spec,
 )
+from alphaapollo.domains.robotics.tools.vla import VLAStallPolicy
 from alphaapollo.tool_execution.environments import EnvironmentState
 
 if TYPE_CHECKING:
@@ -148,13 +153,21 @@ class AgentEpisodeSession:
         perception_capabilities: PerceptionCapabilities | None = None,
         perception_provider_identity: Mapping[str, Any] | None = None,
         image_frame: str = "upright",
-        paired_action_views: bool = False,
-        identify_regions: Callable[[str], Mapping[int, str] | None] | None = None,
         vla_review: bool = False,
         require_original_vla_instruction: bool = False,
+        action_feedback: bool = False,
+        act_motion_policies: bool = False,
+        vla_action_receipts: bool = False,
+        public_time_budget: bool = False,
         arm_names: tuple[str, ...] = (),
+        min_vla_actions: int | None = None,
+        idle_fallback: IdleFallbackPolicy | None = None,
+        vla_stall_policy: VLAStallPolicy | None = None,
+        workspace: Mapping[str, Any] | None = None,
+        locate_policy: LocatePolicy | None = None,
+        prompt_layers=None,
+        identify_regions: Callable[[str], Mapping[int, str] | None] | None = None,
         task_requirements: Mapping[str, Sequence[str]] | None = None,
-        task_descriptions: Mapping[str, str] | None = None,
     ) -> None:
         # Declared per-task requirement lines (by native task name), appended to the
         # system prompt as their own section. An opt-in observation condition: the
@@ -163,15 +176,20 @@ class AgentEpisodeSession:
             str(name): tuple(str(line) for line in lines)
             for name, lines in (task_requirements or {}).items()
         }
-        # Declared official task descriptions (by native task name), given to the
-        # model verbatim after the episode instruction; the system prompt stays
-        # identical across tasks. Recorded in method identity.
-        self._task_descriptions = {
-            str(name): str(text) for name, text in (task_descriptions or {}).items()
-        }
-        self._paired_action_views = paired_action_views
         self._identify_regions = identify_regions
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
+        # Opt-in per-episode workspace (image, python, timeout_s, archive_dir).
+        self._workspace = dict(workspace) if workspace is not None else None
+        self._prompt_layers = None
+        if prompt_layers is not None:
+            from alphaapollo.domains.robotics.prompt_layers import check_skill_grant, normalize
+            from alphaapollo.domains.robotics.prompt_layers import system_prompt as layered_system
+
+            self._prompt_layers = normalize(prompt_layers)
+            check_skill_grant(self._prompt_layers, self._tool_ids)
+            system_prompt = layered_system(system_prompt, self._prompt_layers, self._tool_ids)
+        elif "read_robotics_skill" in self._tool_ids:
+            raise ValueError("read_robotics_skill requires opt-in L4")
         if type(vla_review) is not bool:
             raise TypeError("vla_review must be a boolean")
         if vla_review and set(self._tool_ids) not in (
@@ -185,8 +203,49 @@ class AgentEpisodeSession:
         if require_original_vla_instruction and "vla_act" not in self._tool_ids:
             raise ValueError("require_original_vla_instruction requires vla_act")
         self._require_original_vla_instruction = require_original_vla_instruction
+        if type(action_feedback) is not bool:
+            raise TypeError("action_feedback must be a boolean")
+        self._action_feedback = action_feedback
+        if type(act_motion_policies) is not bool:
+            raise TypeError("act_motion_policies must be a boolean")
+        if act_motion_policies and "act" not in self._tool_ids:
+            raise ValueError("act_motion_policies requires an explicit act grant")
+        self._act_motion_policies = act_motion_policies
+        if type(vla_action_receipts) is not bool:
+            raise TypeError("vla_action_receipts must be a boolean")
+        if vla_action_receipts and ("vla_act" not in self._tool_ids or vla_review):
+            raise ValueError("vla_action_receipts requires vla_act without VLA review")
+        self._vla_action_receipts = vla_action_receipts
+        if min_vla_actions is not None:
+            min_vla_actions = _positive_int(min_vla_actions, name="min_vla_actions")
+            if "vla_act" not in self._tool_ids or vla_review:
+                raise ValueError("min_vla_actions requires unreviewed vla_act")
+            if min_vla_actions > max_vla_actions:
+                raise ValueError("min_vla_actions must be <= max_vla_actions")
+        self._min_vla_actions = min_vla_actions
+        if idle_fallback is not None:
+            if not isinstance(idle_fallback, IdleFallbackPolicy):
+                raise TypeError("idle_fallback must be IdleFallbackPolicy")
+            if "vla_act" not in self._tool_ids or vla_review:
+                raise ValueError("idle_fallback requires unreviewed vla_act")
+        self._idle_fallback = idle_fallback
+        if vla_stall_policy is not None:
+            if not isinstance(vla_stall_policy, VLAStallPolicy):
+                raise TypeError("vla_stall_policy must be VLAStallPolicy")
+            if "vla_act" not in self._tool_ids or vla_review:
+                raise ValueError("vla_stall_policy requires unreviewed vla_act")
+        self._vla_stall_policy = vla_stall_policy
+        if type(public_time_budget) is not bool:
+            raise TypeError("public_time_budget must be a boolean")
+        self._public_time_budget = public_time_budget
         self._arm_names = arm_names
         self._image_frame = image_frame
+        if ("locate" in self._tool_ids) != (locate_policy is not None):
+            raise ValueError("locate requires an explicit grant and operator policy together")
+        if locate_policy is not None and not isinstance(locate_policy, LocatePolicy):
+            raise TypeError("locate_policy must be LocatePolicy")
+        self._locate_policy = locate_policy
+        locate_segment = locate_policy is not None and "segment" in locate_policy.methods
         granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
         if perception_provider is not None:
             from alphaapollo.domains.robotics.tools.perception import (
@@ -199,9 +258,9 @@ class AgentEpisodeSession:
         # grant without a provider would fail at the first call, mid-episode,
         # and a provider without a grant means an operator asked for perception
         # and the Agent will never see it.
-        if granted_perception and perception_provider is None:
+        if (granted_perception or locate_segment) and perception_provider is None:
             raise ValueError(f"granting {list(granted_perception)} requires a perception provider")
-        if perception_provider is not None and not granted_perception:
+        if perception_provider is not None and not (granted_perception or locate_segment):
             raise ValueError(
                 "a perception provider was supplied but no perception tool is granted; "
                 f"grant one of {list(_PERCEPTION_TOOL_IDS)} or remove the provider"
@@ -249,6 +308,10 @@ class AgentEpisodeSession:
         self._quarantine = quarantine
         self._memory = memory
         self._tool_specs = self._resolve_tool_specs()
+        if action_feedback:
+            from alphaapollo.domains.robotics.environment.action_feedback import feedback_spec
+
+            self._tool_specs = tuple(feedback_spec(spec) for spec in self._tool_specs)
         self._current_episode: AgentEpisode | None = None
 
     def settle_episode_memory(self, *, episode_id: str, accepted: bool) -> None:
@@ -291,12 +354,35 @@ class AgentEpisodeSession:
             ROBOTICS_TOOL_SPECS,
             vla_act_spec,
         )
+        from alphaapollo.domains.robotics.tools.catalog import ROBOTICS_EXPERIMENTAL_SPECS
 
-        granted = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in self._tool_ids)
-        narrowed = vla_act_spec(max_actions_limit=self._max_vla_actions)
+        granted = tuple(
+            spec
+            for spec in (*ROBOTICS_TOOL_SPECS, *ROBOTICS_EXPERIMENTAL_SPECS)
+            if spec.tool_id in self._tool_ids
+        )
+        if self._locate_policy is not None:
+            granted = tuple(
+                locate_spec(self._locate_policy) if spec.tool_id == "locate" else spec
+                for spec in granted
+            )
+        if "read_robotics_skill" in self._tool_ids:
+            from alphaapollo.domains.robotics.prompt_layers import skill_spec
+
+            granted += (skill_spec(self._tool_ids),)
+        narrowed = vla_act_spec(
+            max_actions_limit=self._max_vla_actions, action_receipts=self._vla_action_receipts
+        )
         published = tuple(
             narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted
         )
+        from alphaapollo.domains.robotics.tools.grasp import GROUNDED_TOOL_IDS
+
+        grounded = bool(GROUNDED_TOOL_IDS.intersection(self._tool_ids))
+        if grounded:
+            from alphaapollo.domains.robotics.tools.primitives import grounded_primitive_spec
+
+            published = tuple(grounded_primitive_spec(spec) for spec in published)
         if self._arm_names:
             from alphaapollo.domains.robotics.tools.control_arm import control_arm_spec
             from alphaapollo.domains.robotics.tools.primitives import primitive_spec
@@ -304,7 +390,7 @@ class AgentEpisodeSession:
             published = tuple(
                 control_arm_spec(self._arm_names)
                 if spec.tool_id == "control_arm"
-                else primitive_spec(spec, self._arm_names)
+                else primitive_spec(spec, self._arm_names, grounded=grounded)
                 if spec.tool_id in {"set_gripper", "retreat", "move_to", "rotate_wrist"}
                 else spec
                 for spec in published
@@ -316,12 +402,15 @@ class AgentEpisodeSession:
                 measured_move_spec(spec) if spec.tool_id == "move_to" else spec
                 for spec in published
             )
-        return tuple(
-            inspect_image_spec(spec, self._tool_ids)
-            if spec.tool_id == "inspect_image"
-            else perception_tool_spec(spec, self._perception_capabilities)
-            for spec in published
+        published = tuple(
+            perception_tool_spec(spec, self._perception_capabilities) for spec in published
         )
+        if self._prompt_layers is not None:
+            from alphaapollo.domains.robotics.prompt_layers import enabled, tool_spec
+
+            if enabled(self._prompt_layers, "L3"):
+                published = tuple(tool_spec(spec) for spec in published)
+        return published
 
     @contextmanager
     def episode(self, interaction: EpisodeInteraction) -> Iterator[AgentEpisode]:
@@ -394,6 +483,7 @@ class AgentEpisode:
         self.interaction = interaction
         self._provider: AgenticVLAProvider | None = None
         self._evidence_environment: RobotEnvironment | None = None
+        self._idle_fallback: IdleFallbackEnvironment | None = None
         self._result: AgentResult | None = None
         self._closed = False
         self._completed = False
@@ -404,10 +494,18 @@ class AgentEpisode:
         interaction = self.interaction
 
         task = interaction.task
+        instruction = task.instruction
+        if task.benchmark == "robodojo":
+            from alphaapollo.domains.robotics.robodojo_requirements import planner_instruction
+
+            instruction = planner_instruction(
+                task.backend_metadata.get("native_task"),
+                interaction.observation.backend_metadata.get("detailed_instruction"),
+            )
         metadata = dict(task.backend_metadata)
         metadata.pop("initial_state_index", None)
         payload = {
-            "instruction": task.instruction,
+            "instruction": instruction,
             "benchmark": task.benchmark,
             "environment_version": task.environment_version,
             "backend_metadata": metadata,
@@ -419,8 +517,10 @@ class AgentEpisode:
             "session_id": episode_id,
             "actor": "robotics-agent",
         }
-        if self._session._require_original_vla_instruction or (
-            "vla_act" in self._session._tool_ids and not self._session._vla_review
+        if (
+            self._session._require_original_vla_instruction
+            or ("vla_act" in self._session._tool_ids and not self._session._vla_review)
+            or {"grasp_plan", "execute_grasp"}.intersection(self._session._tool_ids)
         ):
             task_metadata["agent_tool_schemas_from_environment"] = True
         # Rollouts of one benchmark task are separate prepared rows -- one per
@@ -434,7 +534,7 @@ class AgentEpisode:
             # content and the Environment never sees it.
             recalled = self._session._memory.recall(
                 task_key=self._task_key,
-                instruction=task.instruction,
+                instruction=instruction,
                 episode_id=episode_id,
             )
             if recalled:
@@ -451,7 +551,7 @@ class AgentEpisode:
         self.task = AgentTask(
             task_id=task.task_id,
             system=system,
-            prompt=task.instruction,
+            prompt=instruction,
             tools=self._session._tool_ids,
             # Carries session_id and actor, plus recalled memory when a
             # session is configured; built before the call so the
@@ -461,9 +561,20 @@ class AgentEpisode:
         )
 
     def environment_factory(self, _task: object) -> object:
-        return _EvaluationFinishEnvironment(
-            self._build_environment(), episode_task_id=self.task.task_id
+        robot = self._build_environment()
+        environment = _EvaluationFinishEnvironment(robot, episode_task_id=self.task.task_id)
+        policy = self._session._idle_fallback
+        if policy is None:
+            return environment
+        self._idle_fallback = IdleFallbackEnvironment(
+            environment,
+            policy=policy,
+            instruction=self.task.prompt,
+            max_actions=self._session._max_vla_actions,
+            deadline_monotonic=self.interaction.deadline_monotonic,
+            session=lambda: robot.session,
         )
+        return self._idle_fallback
 
     def episode_done(self) -> bool:
         """Read the single Agent's episode boundary without adding a turn counter."""
@@ -515,6 +626,12 @@ class AgentEpisode:
             if self._session._adapter is None
             else AgenticVLAProvider(
                 adapter=self._session._adapter,
+                fixed_native_instruction=(
+                    interaction.task.instruction
+                    if interaction.task.benchmark == "robodojo"
+                    and self._session._require_original_vla_instruction
+                    else None
+                ),
                 prediction_horizon=self._session._prediction_horizon,
                 replan_steps=(
                     self._session._prediction_horizon
@@ -552,7 +669,7 @@ class AgentEpisode:
                 overrides["control_body"] = reviewed
         executors = build_robotics_tool_executors(
             episode=episode,
-            tool_ids=self._session._tool_ids,
+            tool_ids=tuple(t for t in self._session._tool_ids if t != "read_robotics_skill"),
             vla_provider=provider,
             perception_provider=(
                 None
@@ -563,7 +680,17 @@ class AgentEpisode:
             perception_provider_identity=self._session._perception_provider_identity,
             vla_default_max_actions=self._session._max_vla_actions,
             vla_max_actions_limit=self._session._max_vla_actions,
+            vla_action_receipts=self._session._vla_action_receipts,
+            vla_min_actions=self._session._min_vla_actions,
+            vla_deadline_monotonic=(
+                interaction.deadline_monotonic if self._session._idle_fallback else None
+            ),
+            vla_stall_policy=self._session._vla_stall_policy,
             overrides=overrides,
+            locate_policy=self._session._locate_policy,
+            episode_deadline_monotonic=interaction.deadline_monotonic,
+            act_motion_policies=self._session._act_motion_policies,
+            act_episode_deadline_monotonic=interaction.deadline_monotonic,
         )
 
         bridge = ExecutorToolBridge(
@@ -587,18 +714,19 @@ class AgentEpisode:
             layout = capabilities.native_layout if capabilities is not None else None
             narrowed = vla_act_spec(
                 max_actions_limit=self._session._max_vla_actions,
+                action_receipts=self._session._vla_action_receipts,
                 supports_gripper_handoff=(
                     layout is not None and layout.binary_gripper_channel is not None
                 ),
             )
             if self._session._require_original_vla_instruction:
                 parameters = thaw_json(narrowed.parameters)
-                parameters["properties"]["instruction"]["enum"] = [interaction.task.instruction]
+                parameters["properties"]["instruction"]["enum"] = [self.task.prompt]
                 narrowed = replace(narrowed, parameters=parameters)
             tool_specs = [narrowed if spec.tool_id == "vla_act" else spec for spec in tool_specs]
         environment = RobotEnvironment(
             episode=episode,
-            instruction=interaction.task.instruction,
+            instruction=self.task.prompt,
             task_id=interaction.task.task_id,
             benchmark=interaction.task.benchmark,
             tool_bridge=bridge,
@@ -607,18 +735,66 @@ class AgentEpisode:
             max_turns=self._session._runtime_max_turns,
             max_episode_steps=interaction.policy_horizon,
             deadline_monotonic=interaction.deadline_monotonic,
+            publish_remaining_time=self._session._public_time_budget,
             tool_timeout_s=self._session._tool_timeout_s,
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,
-            paired_action_views=self._session._paired_action_views,
+            action_feedback=self._session._action_feedback,
             identify_regions=self._session._identify_regions,
             episode_execution_id=interaction.episode_execution_id,
-            task_description=self._session._task_descriptions.get(
-                str(interaction.task.backend_metadata.get("task_name", ""))
+            **self._episode_workspace(),
+            act_motion_policies=self._session._act_motion_policies,
+            **(
+                {
+                    "prompt_layers": self._session._prompt_layers,
+                    "original_time_budget_s": interaction.public_time_budget_s,
+                    "vla_public_facts": {
+                        "prediction_horizon": self._session._prediction_horizon,
+                        "replan_steps": self._session._prediction_horizon
+                        if self._session._vla_review
+                        else self._session._replan_steps,
+                    }
+                    if "vla_act" in self._session._tool_ids
+                    else None,
+                }
+                if self._session._prompt_layers is not None
+                else {}
             ),
         )
         self._evidence_environment = environment
         return environment
+
+    def _episode_workspace(self) -> dict[str, Any]:
+        """Build this episode's own workspace; it is never shared between episodes."""
+
+        options = self._session._workspace
+        if options is None:
+            return {}
+        import hashlib
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        from alphaapollo.tool_execution.tools.episode_workspace import (
+            WORKSPACE_README,
+            PodmanEpisodeWorkspaceExecutor,
+        )
+
+        kit = Path(tempfile.mkdtemp(prefix="apollo-robokit-"))
+        try:
+            (kit / "robokit").mkdir()
+            (kit / "robokit/README.md").write_text(WORKSPACE_README, encoding="utf-8")
+            # The executor keeps the registered text; the directory is not needed after.
+            workspace = PodmanEpisodeWorkspaceExecutor(
+                str(kit),
+                {"robokit/README.md": hashlib.sha256(WORKSPACE_README.encode()).hexdigest()},
+                image=options["image"],
+                python_executable=options.get("python", "/usr/local/bin/python"),
+                timeout_s=options.get("timeout_s", 20),
+            )
+        finally:
+            shutil.rmtree(kit)
+        return {"workspace": workspace, "workspace_archive_dir": options.get("archive_dir")}
 
     def completed_evidence(self) -> dict[str, Any]:
         from alphaapollo.reasoning.agents.evidence import agent_trajectory_record
@@ -628,6 +804,8 @@ class AgentEpisode:
         }
         if self._evidence_environment is not None:
             evidence["robotics_execution"] = self._evidence_environment.execution_evidence
+        if self._idle_fallback is not None:
+            evidence["idle_fallback"] = self._idle_fallback.audit
         if self._result is not None:
             workflow = self._result.metadata.get("workflow")
             if workflow is not None:
@@ -675,7 +853,7 @@ class AgentEpisode:
         if self._session._memory is not None:
             self._session._memory.stage(
                 task_key=self._task_key,
-                instruction=interaction.task.instruction,
+                instruction=self.task.prompt,
                 episode_id=interaction.reset_context.episode_id,
                 result=result,
             )

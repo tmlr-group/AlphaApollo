@@ -139,6 +139,9 @@ class GraspRPC(ServoRPC):
             if self.measured_fingers:
                 # Each finger travels up to 25 mm; a held object stops them part way.
                 reply["finger_joint_positions_m"] = [[0.025 * v, 0.025 * v] for v in self.opening]
+                # Measured pad gaps are published with calibrated depth only.
+                reply.setdefault("metric_depth_cameras", ["fixed_camera"])
+                reply.setdefault("camera_calibration", {"fixed_camera": {}})
             else:
                 # Older workers report only the policy vector (normalized fallback).
                 reply.pop("finger_joint_positions_m", None)

@@ -381,19 +381,10 @@ def _validate_external_runtime_resource(
             "tool_result_feedback",
             "max_observation_stream_bytes",
             "environment_mode",
-            "robot_planner_experiment",
         },
         required={"agent", "model"},
         where=f"{where}.options",
     )
-    if "robot_planner_experiment" in options and (
-        options["robot_planner_experiment"] not in ("background", "policy")
-        or options.get("agent") != "pi"
-        or options.get("environment_mode", "tool_loop") != "tool_loop"
-    ):
-        raise ConfigError(
-            "robot_planner_experiment requires a Pi tool loop with background or policy mode"
-        )
     agent = _non_empty_string(options["agent"], f"{where}.options.agent")
     if agent not in _external_agents():
         raise ConfigError(
@@ -442,10 +433,8 @@ def _validate_external_runtime_resource(
         raise ConfigError(f"{where}.options.reuse_session must be a bool")
     if options.get("reuse_session", False) and not options.get("reuse_workspace", False):
         raise ConfigError(f"{where}.options.reuse_session requires reuse_workspace")
-    if options.get("reuse_session", False) and agent != "codex":
-        raise ConfigError(
-            f"{where}.options.reuse_session is currently verified only for agent 'codex'"
-        )
+    if options.get("reuse_session", False) and agent not in {"codex", "pi"}:
+        raise ConfigError(f"{where}.options.reuse_session is supported for agents 'codex' and 'pi'")
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
     from alphaapollo.tool_execution.tools.base import TOOL_RESULT_FEEDBACK_MODES
@@ -544,9 +533,9 @@ def _external_session_options(
                 f"{where}.options.max_observation_stream_bytes requires AlphaApollo tool grants"
             )
     if options.get("reuse_session", False):
-        if options["agent"] != "codex":
+        if options["agent"] not in {"codex", "pi"}:
             raise ConfigError(
-                f"{where}.options.reuse_session is currently verified only for agent 'codex'"
+                f"{where}.options.reuse_session is supported for agents 'codex' and 'pi'"
             )
         session["continuation"] = True
     if mode in FINAL_RESPONSE_MODES:
@@ -714,16 +703,6 @@ def _external_session_options(
             raise ConfigError(
                 f"{where} agent {agent!r} has no verified exclusive Environment tool mode"
             )
-    experiment = options.get("robot_planner_experiment")
-    if experiment:
-        from alphaapollo.reasoning.agents.external.bridge.robot_planner import validate_robot_grant
-
-        if not environment_backed:
-            raise ConfigError("robot_planner_experiment requires an episode-owned tool grant")
-        try:
-            validate_robot_grant(tool_ids)
-        except ValueError as exc:
-            raise ConfigError(str(exc)) from exc
     if not tool_ids:
         return session
     declared = dict(session.get("mcp_servers") or {})
@@ -750,8 +729,6 @@ def _external_session_options(
             environment_socket=ENVIRONMENT_SOCKET_NAME,
             tool_result_feedback=tool_result_feedback,
         )
-        if experiment:
-            declared[BRIDGE_SERVER_NAME]["args"].extend(("--robot-planner-experiment", experiment))
     else:
         from alphaapollo.domains.math.tools import math_bridge_limits
         from alphaapollo.tool_execution.tools.web import web_environment
@@ -1139,7 +1116,6 @@ def _build_external_runtime(
         reuse_session=options["reuse_session"],
         environment_mode=options["environment_mode"],
         tool_bridge_factory=tool_factory,
-        robot_planner_experiment=options.get("robot_planner_experiment"),
     )
 
 

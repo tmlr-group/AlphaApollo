@@ -17,6 +17,10 @@ from alphadiana.data_preprocess.robotics.protocols.robodojo_panel import case_id
 from alphaapollo.domains.robotics.runtime.backends.harness import REVISION as HARNESS_REVISION
 from alphaapollo.domains.robotics.runtime.backends.robodojo.adapter import RoboDojoBackend
 from alphaapollo.domains.robotics.runtime.backends.robodojo.rpc import connect_robodojo
+from alphaapollo.domains.robotics.runtime.episode import (
+    ActionDispatchExpired,
+    execute_with_dispatch_guard,
+)
 from alphaapollo.domains.robotics.runtime.services import ManagedProcesses
 from alphaapollo.tool_execution.workspace import ArtifactStore
 
@@ -205,8 +209,13 @@ class ManagedRoboDojoBackend:
         return self._backend.observe()
 
     def execute(self, action):
+        return self.execute_guarded(action, before_dispatch=None)
+
+    def execute_guarded(self, action, *, before_dispatch):
         try:
-            return self._backend.execute(action)
+            return execute_with_dispatch_guard(self._backend, action, before_dispatch)
+        except ActionDispatchExpired:
+            raise
         except BaseException as error:
             self._broken = True
             self._fatal_error = error
@@ -240,6 +249,16 @@ class ManagedRoboDojoBackend:
 
     def reach_check(self, *, arm, waypoints):
         return self._backend.reach_check(arm=arm, waypoints=waypoints)
+    def grasp_geometry(self):
+        if not self.worker.get("enable_depth"):
+            return None
+        return self._backend.grasp_geometry()
+
+    def gripper_command_specs(self):
+        return self._backend.gripper_command_specs()
+
+    def motion_declaration(self):
+        return self._backend.motion_declaration()
 
     def action_capabilities(self):
         return self._backend.action_capabilities()

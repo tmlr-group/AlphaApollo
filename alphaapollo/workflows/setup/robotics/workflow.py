@@ -227,14 +227,18 @@ class RoboticsWorkflowMethod:
         if self._single_agent:
             for runtime in self.runtimes.values():
                 runtime.episode_system = task.system
-        # Only explicit public attribution enters Workflow templates. The reset
-        # selection travels through the existing private task_payload channel.
+        # Stage tasks inherit the episode's public context and schema binding.
+        # The reset selection travels through the private task_payload channel.
         workflow_input = WorkflowInput(
             input_id=str(task.metadata.get("session_id", task.task_id)),
             problem=task.prompt,
             metadata={
                 key: json_value(task.metadata[key])
-                for key in ("session_id", "agent_memory_context")
+                for key in (
+                    "session_id",
+                    "agent_memory_context",
+                    "agent_tool_schemas_from_environment",
+                )
                 if key in task.metadata
             },
             task_payload=task.task_payload,
