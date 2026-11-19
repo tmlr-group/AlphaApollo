@@ -24,8 +24,10 @@ No global tool registry, shared runtime or other domain is modified.
 
 `run_one.py CONFIG` consumes an operator-prepared single task (`task_id`,
 `problem`, `metadata`), freezes `main.py`, and uses the existing Diana queue
-client and feedback classification. Each successful revision continues the
-same Pi conversation. Official scoring remains external. This runner does not
+client and feedback classification. By default, revisions continue the same Pi conversation. Set `reuse_session`
+to `false` for a new Pi session each round while retaining the workspace. Set
+`prompt_profile` to `official-baseline-pi-3x100x5-v1` to reuse the existing
+Proposer/Tuner templates and provide prior candidate code and measured feedback. Official scoring remains external. This runner does not
 provide a security boundary itself: launch it under the existing outer sandbox
 and provide a nested sandboxed Pi executable. The Pi sandbox must exclude
 benchmark data, reference solutions, operator credentials and the official
@@ -48,9 +50,11 @@ process. Keep paths and credentials in private deployment configuration.
 ## NCU tools
 
 The MCP server uses the stdio protocol supported by Apollo Pi, with no additional
-Python MCP dependency. `ncu_profile(harness_source, question)` freezes a standalone
+Python MCP dependency. `ncu_profile(harness_source, question, kernel_name=None)` freezes a standalone
 Python profiling harness, then calls an operator-configured launcher. The model
-cannot choose launcher commands or GPU identifiers. `ncu_report(run_id)` returns
+cannot choose launcher commands or GPU identifiers. An optional `kernel_name`
+filter is retained in the immutable request for the operator launcher; it must
+be passed as an argv value, never interpolated into a shell command. `ncu_report(run_id)` returns
 the retained status and a bounded summary. Neither tool returns an official score.
 
 For CPU-only agents, configure `ncu_mcp.py --config FILE` with:
