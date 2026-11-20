@@ -69,6 +69,12 @@ def test_protocol_name_matches_diana():
     assert FAST_PROTOCOL == fast10.PROTOCOL
 
 
+def test_fast_profile_pins_the_preregistered_decoding():
+    profile = parse_robot_evaluation_profile(yaml.safe_load(PROFILE.read_text()))
+    assert (profile.prediction_horizon, profile.replan_steps) == (50, 10)
+    assert (fast10.PREDICTION_HORIZON, fast10.REPLAN_STEPS) == (50, 10)
+
+
 @pytest.mark.parametrize(
     "recipe,driver,timeout",
     [
@@ -134,5 +140,29 @@ def test_fast_profile_rejects_other_protocols(field, value):
     profile = yaml.safe_load(PROFILE.read_text())
     parse_robot_evaluation_profile(profile)
     profile[field] = value
+    with pytest.raises(ConfigError):
+        parse_robot_evaluation_profile(profile)
+
+
+def test_official_loop_is_a_separate_direct_only_diagnostic(fast_env):
+    config = configure_execution(
+        load_configured_robotics(RUNS / "robodojo_fast10_direct_officialloop.yaml"), 5
+    )
+    robodojo.validate_config(config)
+    episodes = _plan(config)
+    assert config.evaluation_profile.profile_id == "robodojo_fast10_officialloop_v1"
+    assert len(episodes) == 10
+    assert {(e.prediction_horizon, e.replan_steps) for e in episodes} == {(50, 50)}
+    agent = load_configured_robotics(
+        RUNS / "robodojo_fast10_agentic.yaml",
+        overrides=[
+            "evaluation_profile.profile_id=robodojo_fast10_officialloop_v1",
+            "evaluation_profile.replan_steps=50",
+        ],
+    )
+    with pytest.raises(ConfigError, match="Direct VLA check only"):
+        robodojo.validate_config(agent)
+    profile = yaml.safe_load(PROFILE.read_text())
+    profile["profile_id"] = "robodojo_fast10_officialloop_v1"
     with pytest.raises(ConfigError):
         parse_robot_evaluation_profile(profile)

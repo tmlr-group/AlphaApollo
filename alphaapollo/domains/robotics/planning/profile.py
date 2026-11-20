@@ -261,15 +261,18 @@ class RobotEvaluationProfile:
             )
         memory_comparison = self.profile_id == "robodojo_harness_memory60_v1"
         official_robodojo = self.profile_id == "robodojo_official_v1"
-        fast_robodojo = self.profile_id == "robodojo_fast10_v1"
+        # The Fast cases, and their diagnostic official-client decoding loop.
+        official_loop = self.profile_id == "robodojo_fast10_officialloop_v1"
+        fast_robodojo = official_loop or self.profile_id == "robodojo_fast10_v1"
         if fast_robodojo and (
             self.simulator_seed != 1
-            or self.replan_steps != 10
+            or self.replan_steps != (50 if official_loop else 10)
             or self.episode_timeout_s not in (None, 6000)
         ):
             raise ProfileError(
                 "The RoboDojo Fast subset uses layout group 1, ten-step replanning "
-                "and, when set, the 6000 s episode clock"
+                "(50 for its diagnostic official loop) and, when set, the 6000 s "
+                "episode clock"
             )
         if self.benchmark == "robodojo" and (
             self.initial_state_selection != "rollout_index"
@@ -281,7 +284,7 @@ class RobotEvaluationProfile:
             or self.prediction_horizon != 50
             or (
                 self.replan_steps != 50
-                if memory_comparison or official_robodojo
+                if memory_comparison or official_robodojo or official_loop
                 else self.replan_steps > 15
             )
             or (memory_comparison and self.simulator_seed != 0)
