@@ -42,6 +42,7 @@ class KnowledgeGraphQuery:
         max_database_bytes: int = 8 * 1024**3,
     ):
         # Keep Diana optional for Apollo users who do not enable KG tools.
+        from alphadiana.bio.content import ContentReference
         from alphadiana.bio.knowledge_graph import KnowledgeGraphSnapshot
         from alphadiana.bio.score_artifact import BoundFile
 
@@ -69,7 +70,13 @@ class KnowledgeGraphQuery:
                 json.dumps(bindings, sort_keys=True, separators=(",", ":")).encode()
             ).hexdigest()
         )
-        ref = snapshot if isinstance(snapshot, BoundFile) else BoundFile.model_validate(snapshot)
+        if isinstance(snapshot, Mapping) and "sha256" not in snapshot:
+            ref = ContentReference.model_validate(snapshot)
+            if ref.format != "json":
+                raise ValueError("KG manifest references require JSON format")
+        else:
+            # Existing prepare_snapshot exports include legacy provenance metadata.
+            ref = snapshot if isinstance(snapshot, BoundFile) else BoundFile.model_validate(snapshot)
         self._snapshot = KnowledgeGraphSnapshot(
             ref,
             base=base,
