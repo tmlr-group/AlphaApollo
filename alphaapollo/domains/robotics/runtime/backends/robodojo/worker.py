@@ -32,6 +32,11 @@ from alphaapollo.domains.robotics.runtime.backends import harness
 from alphaapollo.domains.robotics.runtime.backends.robodojo import protocol
 from alphaapollo.domains.robotics.runtime.backends.robodojo.control import Control
 
+# Diana's robodojo_fast5x50 PROTOCOL (named so older Diana installs still import):
+# the official streams of the Fast tasks, scored with the official exclusion rule.
+FAST_OFFICIAL_LOOP_PROTOCOL = "robodojo_fast5x50_officialloop_v1"
+OFFICIAL_EXCLUSION_PANELS = {OFFICIAL_PROTOCOL, FAST_OFFICIAL_LOOP_PROTOCOL}
+
 
 def _write(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
@@ -245,7 +250,7 @@ class NativeWorker:
         unstable = (
             self.done
             and not self.poisoned
-            and self.panel["panel_id"] == OFFICIAL_PROTOCOL
+            and self.panel["panel_id"] in OFFICIAL_EXCLUSION_PANELS
             and 0 in getattr(self.benchmark._env, "unstable_envs", set())
         )
         outcome = dict(
@@ -265,7 +270,7 @@ class NativeWorker:
             metric_authority="vla-evaluation-harness",
             harness_revision=harness.REVISION,
         )
-        if self.panel["panel_id"] == OFFICIAL_PROTOCOL:
+        if self.panel["panel_id"] in OFFICIAL_EXCLUSION_PANELS:
             outcome["native_unstable"] = unstable
         _write(self.output / "evaluation_outcome.json", outcome)
         return outcome
