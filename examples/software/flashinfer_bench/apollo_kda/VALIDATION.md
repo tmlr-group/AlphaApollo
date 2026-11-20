@@ -71,3 +71,29 @@ scorer environment. It is evidence of counter access and profiling, not an offic
 speed score or proof of evolving improvement. The original failed tool responses
 remain unchanged. Automatic MCP-worker activation is separate from this manual,
 operator-supervised invocation; Pi itself was not granted elevated privileges.
+
+## Profiling integration v2 — 2026-11-20
+
+Base: `d13ebdf1a` (current main when implementation started). Scope: only this
+example directory; no shared Apollo/Pi code, model/scoring/budget changes or live
+experiment deployment. Class A independent opt-in example integration under
+DEVELOPMENT.md; old runs remain pinned. New manifests must identify guard use.
+
+Implementation split: candidate packaging; complete report transport/pagination;
+repetition protection; transport regressions; Pi contract and operating guidance.
+
+Observed local checks: Python3.12 stdlib unittest9 tests passed; Node built-in
+runner2 tests passed; actual installed Pi1.5.0 loader/ExtensionRunner witness
+`PI_1_5_GUARD_CONTRACT_PASS`; Ruff0.15.6 affected-directory check and format.
+Tests cover frozen imports from a separate cwd, real inspect source, symlink and
+size rejection, Unicode reports over24k through worker→queue→MCP, old summaries,
+invalid offsets, caching invalidation and infrastructure retry, repeated reads,
+changed files, distinct pages, read-only shell inspection and batch-stop signals.
+
+The first plain `uv run` attempted project dependency resolution and failed on
+existing mutually incompatible Robotics transformer extras. No product dependency
+or lockfile was changed; checks use `uv run --no-project` with pinned Ruff and
+stdlib unittest. Full repository/Robotics suites and GPU profiling were not run:
+the changed example has no shared imports into those domains, and the current
+GPU experiment must remain undisturbed. CPU fixture success is not a claimed
+new real-GPU or research-effectiveness result.
