@@ -248,11 +248,16 @@ class NativeWorker:
             and self.panel["panel_id"] == OFFICIAL_PROTOCOL
             and 0 in getattr(self.benchmark._env, "unstable_envs", set())
         )
+        # A clean stop before native termination keeps the native success and
+        # score read at that step; Apollo decides whether that stop is a
+        # protocol stop (scored) or a censored budget (excluded).
         outcome = dict(
             status="native_unstable_excluded"
             if unstable
             else "native_completed"
             if self.done
+            else "native_stopped"
+            if not self.poisoned
             else "incomplete",
             complete=self.done,
             valid_for_success_rate=self.done and not self.poisoned and not unstable,

@@ -157,7 +157,9 @@ def test_protocol_changes_rejected_before_resources(official_config, change):
 
 
 @pytest.mark.parametrize("official_protocol", [True, False])
-@pytest.mark.parametrize("done,poisoned", [(True, False), (False, False), (True, True)])
+@pytest.mark.parametrize(
+    "done,poisoned", [(True, False), (False, False), (True, True), (False, True)]
+)
 def test_native_unstable_exclusion_only_applies_to_official_protocol(
     tmp_path, official_protocol, done, poisoned
 ):
@@ -177,8 +179,15 @@ def test_native_unstable_exclusion_only_applies_to_official_protocol(
     excluded = official_protocol and done and not poisoned
     assert outcome["valid_for_success_rate"] is (done and not poisoned and not excluded)
     assert outcome["status"] == (
-        "native_unstable_excluded" if excluded else "native_completed" if done else "incomplete"
+        "native_unstable_excluded"
+        if excluded
+        else "native_completed"
+        if done
+        else "incomplete"
+        if poisoned
+        else "native_stopped"  # a clean stop keeps the native state read at that step
     )
+    assert outcome["native_success"] is False and outcome["score"] == 0.2
 
 
 def test_official_harness_recipe_preserves_native_coverage(monkeypatch, tmp_path):
