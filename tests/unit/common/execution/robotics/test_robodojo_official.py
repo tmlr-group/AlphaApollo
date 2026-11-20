@@ -156,19 +156,25 @@ def test_protocol_changes_rejected_before_resources(official_config, change):
         validate_composition_config(parse_robotics_run_config(raw))
 
 
-@pytest.mark.parametrize("official_protocol", [True, False])
+@pytest.mark.parametrize(
+    "panel_id,official_protocol",
+    [
+        (official.PROTOCOL, True),
+        ("robodojo_fast5x50_officialloop_v1", True),
+        ("apollo_robodojo_panel60_v2", False),
+        ("robodojo_fast10_v1", False),
+    ],
+)
 @pytest.mark.parametrize(
     "done,poisoned", [(True, False), (False, False), (True, True), (False, True)]
 )
 def test_native_unstable_exclusion_only_applies_to_official_protocol(
-    tmp_path, official_protocol, done, poisoned
+    tmp_path, panel_id, official_protocol, done, poisoned
 ):
     from alphaapollo.domains.robotics.runtime.backends.robodojo.worker import NativeWorker
 
     worker = object.__new__(NativeWorker)
-    worker.panel = {
-        "panel_id": official.PROTOCOL if official_protocol else "apollo_robodojo_panel60_v2"
-    }
+    worker.panel = {"panel_id": panel_id}
     worker.benchmark = SimpleNamespace(
         _env=SimpleNamespace(unstable_envs={0}), _current_layout_id=3
     )
@@ -188,6 +194,20 @@ def test_native_unstable_exclusion_only_applies_to_official_protocol(
         else "native_stopped"  # a clean stop keeps the native state read at that step
     )
     assert outcome["native_success"] is False and outcome["score"] == 0.2
+    if official_protocol:
+        assert outcome["native_unstable"] is excluded
+    else:
+        assert "native_unstable" not in outcome
+
+
+def test_fast_official_loop_panel_name_matches_diana():
+    from alphadiana.data_preprocess.robotics.protocols import robodojo_fast5x50
+
+    from alphaapollo.domains.robotics.runtime.backends.robodojo.worker import (
+        FAST_OFFICIAL_LOOP_PROTOCOL,
+    )
+
+    assert FAST_OFFICIAL_LOOP_PROTOCOL == robodojo_fast5x50.PROTOCOL
 
 
 def test_official_harness_recipe_preserves_native_coverage(monkeypatch, tmp_path):

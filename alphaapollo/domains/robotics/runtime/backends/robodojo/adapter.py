@@ -21,8 +21,10 @@ from alphaapollo.domains.robotics.runtime.backends.robodojo.control import Contr
 from alphaapollo.domains.robotics.runtime.backends.robodojo.observation import Observation
 from alphaapollo.domains.robotics.runtime.backends.robodojo.rpc import _PROTOCOL_SHA256
 
-# Diana's robodojo_fast10.PROTOCOL; named here so older Diana installs still import.
+# Diana's robodojo_fast10 and robodojo_fast5x50 PROTOCOLs, named here so older
+# Diana installs still import. Only fast10 requires each case's exact layout.
 FAST_PROTOCOL = "robodojo_fast10_v1"
+FAST_OFFICIAL_LOOP_PROTOCOL = "robodojo_fast5x50_officialloop_v1"
 
 
 class RoboDojoBackend(Control, Observation):
@@ -107,6 +109,7 @@ class RoboDojoBackend(Control, Observation):
                 MEMORY_PROTOCOL,
                 OFFICIAL_PROTOCOL,
                 FAST_PROTOCOL,
+                FAST_OFFICIAL_LOOP_PROTOCOL,
             }
             if self._expected_harness_revision is not None and (
                 meta.get("harness_revision") != self._expected_harness_revision

@@ -72,7 +72,7 @@ def validate_config(config):
         config.execution.engine != "harness" or config.driver.type != "direct"
     ):
         raise ConfigError("Official RoboDojo requires native harness Direct execution")
-    if profile.profile_id == "robodojo_fast10_officialloop_v1" and config.driver.type != "direct":
+    if profile.profile_id == "robodojo_fast5x50_officialloop_v1" and config.driver.type != "direct":
         raise ConfigError("The Fast official-loop diagnostic is a Direct VLA check only")
     backend = _nested_resource(config.environment.options["backend"], where="backend")
     if backend.type != "robodojo" or profile.benchmark != "robodojo":
