@@ -1,0 +1,13 @@
+defaults:
+  - robodojo_pi05_agentic
+  - override /robotics/profiles@evaluation_profile: robodojo/fast10_v1
+  - _self_
+
+# Method template for an agent on the RoboDojo Fast subset. AlphaDiana's
+# alphadiana.integrations.apollo.robodojo_fast10 writes one recipe per Fast case
+# on top of this file (task, rollout and layout restart). Replace the runtime,
+# tools and prompt to define another method.
+evaluation_profile:
+  episode_timeout_s: 6000
+execution:
+  run_id: robodojo-fast10-agentic
