@@ -15,6 +15,8 @@ def make_runtime(config):
     audit = Path(config["audit_directory"]).resolve()
     audit.mkdir(parents=True, exist_ok=True, mode=0o700)
     extra = [arg for p in skill_paths for arg in ("--skill", str(p))]
+    if config.get("repeat_guard", False):
+        extra.extend(("-e", str(Path(__file__).with_name("repeat_guard.mjs"))))
     env = dict(os.environ)
     env.update(config.get("environment", {}))
 

@@ -9,9 +9,11 @@ from pathlib import Path
 
 
 class Profiler:
-    def __init__(self, root, launcher, *, workspace=None):
+    def __init__(self, root, launcher, *, workspace=None, deduplicate=False):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        self.deduplicate = deduplicate
+        self.completed = {}
         self.workspace = Path(workspace).resolve() if workspace is not None else None
         self.launcher = tuple(launcher)
         if not self.launcher or not all(isinstance(x, str) and x for x in self.launcher):
@@ -34,6 +36,11 @@ class Profiler:
             from candidate_snapshot import package
 
             harness_source, candidate_sha256 = package(harness_source, self.workspace)
+        fingerprint = hashlib.sha256(json.dumps([harness_source, kernel_name]).encode()).hexdigest()
+        if self.deduplicate and fingerprint in self.completed:
+            answer = self.report(self.completed[fingerprint])
+            answer["reused"] = True
+            return answer
         run_id = uuid.uuid4().hex
         run = self.root / run_id
         run.mkdir(mode=0o700)
@@ -60,7 +67,14 @@ class Profiler:
                 "reason": "Profiler launcher produced no result",
             }
             output.write_text(json.dumps(record))
-        return self.report(run_id)
+        answer = self.report(run_id)
+        if self.deduplicate and answer["result"].get("status") in {
+            "complete",
+            "execution_error",
+            "missing_report",
+        }:
+            self.completed[fingerprint] = run_id
+        return answer
 
     def report(self, run_id, offset=0, limit=12000):
         if len(run_id) != 32 or any(c not in "0123456789abcdef" for c in run_id):
@@ -106,6 +120,7 @@ def main():
         config["report_root"],
         config["launcher"],
         workspace=Path.cwd() if config.get("snapshot_candidate", False) else None,
+        deduplicate=config.get("deduplicate_profiles", False),
     )
     serve(profiler)
 
