@@ -1,6 +1,5 @@
 """The optional KG backend uses the same executor, artifacts and MCP serving path."""
 
-import hashlib
 import json
 import os
 import sys
@@ -41,7 +40,6 @@ def composition(tmp_path):
                     "process": {
                         "path": str(path),
                         "reference_path": str(reference),
-                        "sha256": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
                     }
                 },
             }
@@ -69,9 +67,8 @@ def call(executor, arguments):
 @pytest.mark.parametrize("legacy_export", [False, True])
 def test_function_call_publishes_provenance_mapping_and_artifact(tmp_path, legacy_export):
     config = composition(tmp_path)
-    published_id = config["snapshot"]["sha256"]
-    if not legacy_export:
-        del config["snapshot"]["sha256"]
+    if legacy_export:
+        config["snapshot"]["sha256"] = "sha256:" + "a" * 64
     executor = make_kg_executor(config)
     try:
         response, payload = call(executor, {"candidate_ids": ["TASK_A", "TASK_B"], "max_hops": 2})
@@ -79,8 +76,10 @@ def test_function_call_publishes_provenance_mapping_and_artifact(tmp_path, legac
         result = payload["result"]
         assert len(result["edges"]) == 2
         assert [c["status"] for c in result["candidates"]] == ["evidence", "unmapped"]
-        assert result["snapshot_digest"] == published_id
-        assert len(result["binding_digest"]) == 71
+        assert result["schema_version"] == 2
+        assert result["sources"][0]["revision"] == "constructed-v1"
+        assert result["candidates"][0]["node_ids"] == config["candidate_nodes"]["TASK_A"]
+        assert not {"snapshot_digest", "database_digest", "binding_digest"} & result.keys()
         assert str(tmp_path) not in json.dumps(payload)
         store = ArtifactStore(config["artifact_root"])
         assert json.loads(store.get(response.artifacts[0]))["data"] == result
@@ -95,7 +94,6 @@ def test_function_call_publishes_provenance_mapping_and_artifact(tmp_path, legac
 
 def test_manifest_without_hash_still_requires_matching_reference(tmp_path):
     config = composition(tmp_path)
-    del config["snapshot"]["sha256"]
     manifest = Path(config["snapshot"]["path"])
     values = json.loads(manifest.read_bytes())
     values["node_count"] += 1

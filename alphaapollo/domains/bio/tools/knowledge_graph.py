@@ -6,8 +6,6 @@ that a task's gene symbol is the same entity as a drug/protein/source-local ID.
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -42,9 +40,7 @@ class KnowledgeGraphQuery:
         max_database_bytes: int = 8 * 1024**3,
     ):
         # Keep Diana optional for Apollo users who do not enable KG tools.
-        from alphadiana.bio.content import ContentReference
-        from alphadiana.bio.knowledge_graph import KnowledgeGraphSnapshot
-        from alphadiana.bio.score_artifact import BoundFile
+        from alphadiana.bio.knowledge_graph import KGFileReference, KnowledgeGraphSnapshot
 
         if not isinstance(candidate_nodes, Mapping) or not candidate_nodes:
             raise ValueError("KG access requires task candidate bindings")
@@ -64,23 +60,8 @@ class KnowledgeGraphQuery:
             bindings[candidate] = tuple(nodes)
         self._bindings = bindings
         self.candidate_ids = frozenset(bindings)
-        self.binding_digest = (
-            "sha256:"
-            + hashlib.sha256(
-                json.dumps(bindings, sort_keys=True, separators=(",", ":")).encode()
-            ).hexdigest()
-        )
-        if isinstance(snapshot, Mapping) and "sha256" not in snapshot:
-            ref = ContentReference.model_validate(snapshot)
-            if ref.format != "json":
-                raise ValueError("KG manifest references require JSON format")
-        else:
-            # Existing prepare_snapshot exports include legacy provenance metadata.
-            ref = (
-                snapshot if isinstance(snapshot, BoundFile) else BoundFile.model_validate(snapshot)
-            )
         self._snapshot = KnowledgeGraphSnapshot(
-            ref,
+            KGFileReference.model_validate(snapshot),
             base=base,
             max_database_bytes=max_database_bytes,
         )
@@ -130,7 +111,6 @@ class KnowledgeGraphQuery:
             }
             for c in request.candidate_ids
         ]
-        result["binding_digest"] = self.binding_digest
         return result
 
 
