@@ -1614,3 +1614,36 @@ def test_pi_plain_environment_prompt_is_unchanged(tmp_path):
         )
         == "task\n\nplain receipt"
     )
+
+
+def _pi_agent_dir(tmp_path: Path, settings: dict[str, Any] | None) -> dict[str, str]:
+    agent_dir = tmp_path / "pi-agent"
+    agent_dir.mkdir()
+    if settings is not None:
+        (agent_dir / "settings.json").write_text(json.dumps(settings))
+    return {**os.environ, "PI_CODING_AGENT_DIR": str(agent_dir)}
+
+
+def test_pi_records_its_effective_compaction_settings(tmp_path, recorded_empty_stream):
+    from alphaapollo.reasoning.agents.external.agents.pi import PI_DEFAULT_COMPACTION
+
+    env = _pi_agent_dir(tmp_path, {"compaction": {"keepRecentTokens": 30000}})
+    session = PiSession(env=env, runner=_Recorder(stdout=recorded_empty_stream))
+    outcome = session._run_once(_task(), workspace=tmp_path, cancel=None)
+    assert outcome.provider_metadata["compaction_settings"] == {
+        **PI_DEFAULT_COMPACTION,
+        "keepRecentTokens": 30000,
+    }
+
+
+def test_pi_refuses_a_run_whose_compaction_differs_from_the_declared(tmp_path):
+    from alphaapollo.reasoning.agents.external.agents.pi import PI_DEFAULT_COMPACTION
+
+    recorder = _Recorder()
+    env = _pi_agent_dir(tmp_path, {"compaction": {"enabled": False}})
+    session = PiSession(env=env, compaction=PI_DEFAULT_COMPACTION, runner=recorder)
+    with pytest.raises(RuntimeError, match="compaction settings"):
+        session._run_once(_task(), workspace=tmp_path, cancel=None)
+    assert recorder.argv == []
+    with pytest.raises(ValueError, match="compaction"):
+        PiSession(compaction={"enabled": True})

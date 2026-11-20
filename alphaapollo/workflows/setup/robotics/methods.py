@@ -984,6 +984,8 @@ def _agent_method_identity(
                 "session_timeout_s": session["timeout_s"],
                 "post_termination_grace_s": runtime_options["post_termination_grace_s"],
                 "thinking": session.get("thinking"),
+                "context_limit": session.get("context_limit"),
+                "compaction": session.get("compaction"),
                 "sandbox": session["sandbox"] if runtime_options["agent"] == "codex" else None,
                 "session_config_sha256": hashlib.sha256(
                     json.dumps(raw_session, sort_keys=True, separators=(",", ":")).encode()

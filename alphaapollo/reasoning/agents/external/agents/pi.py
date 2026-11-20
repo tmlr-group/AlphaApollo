@@ -185,6 +185,35 @@ def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | f
     return result
 
 
+# Pi Coding Agent's own compaction defaults (docs/domains/shared_setting.md).
+PI_DEFAULT_COMPACTION = {"enabled": True, "reserveTokens": 16384, "keepRecentTokens": 20000}
+
+
+def _normalize_compaction(value: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(value, Mapping) or set(value) != set(PI_DEFAULT_COMPACTION):
+        raise ValueError(f"compaction must set exactly {sorted(PI_DEFAULT_COMPACTION)}")
+    if type(value["enabled"]) is not bool or any(
+        type(value[name]) is not int or value[name] < 1
+        for name in ("reserveTokens", "keepRecentTokens")
+    ):
+        raise ValueError("compaction needs a boolean and two positive token counts")
+    return dict(value)
+
+
+def pi_compaction_settings(env: Mapping[str, str]) -> dict[str, Any]:
+    """Pi's effective compaction: its agent settings.json over Pi's defaults."""
+    root = env.get("PI_CODING_AGENT_DIR") or str(Path.home() / ".pi" / "agent")
+    path = Path(root) / "settings.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        settings = {}
+    configured = settings.get("compaction", {}) if isinstance(settings, Mapping) else None
+    if not isinstance(configured, Mapping):
+        raise RuntimeError(f"Pi settings {path} hold no compaction mapping")
+    return {name: configured.get(name, default) for name, default in PI_DEFAULT_COMPACTION.items()}
+
+
 def _clean_session_environment(source: Mapping[str, str]) -> dict[str, str]:
     cleaned = dict(source)
     for name in _SESSION_ENV_KEYS:
@@ -322,6 +351,7 @@ class PiSession:
         sampling: Mapping[str, Any] | None = None,
         context_limit: int | None = None,
         tokenize_timeout_s: float | None = None,
+        compaction: Mapping[str, Any] | None = None,
         audit_directory: str | Path | None = None,
         experimental_public_lifecycle_continuation: bool = False,
         continuation: bool = False,
@@ -363,6 +393,8 @@ class PiSession:
             if "max_tokens" in self._sampling:
                 raise ValueError("context_limit and sampling.max_tokens are mutually exclusive")
         self._context_limit = context_limit
+        # Pi compacts by its own settings file; a declared value is verified per run.
+        self._compaction = None if compaction is None else _normalize_compaction(compaction)
         self._tokenize_timeout_ms = None
         if tokenize_timeout_s is not None:
             if context_limit is None:
@@ -621,6 +653,11 @@ class PiSession:
             else _clean_session_environment(os.environ)
         )
         run_env[RUN_ID_ENV] = run_id
+        compaction = pi_compaction_settings(run_env)
+        if self._compaction is not None and compaction != self._compaction:
+            raise RuntimeError(
+                f"Pi compaction settings {compaction} differ from the declared {self._compaction}"
+            )
         if self._max_turns is not None:
             run_env[_TURN_LIMIT_ENV] = str(self._max_turns)
         if self._public_lifecycle_enabled:
@@ -832,6 +869,10 @@ class PiSession:
                     **({"compaction_error": compaction_failure} if compaction_failure else {}),
                 },
             )
+        outcome = replace(
+            outcome,
+            provider_metadata={**outcome.provider_metadata, "compaction_settings": compaction},
+        )
         if self._sampling:
             applied = 0
             for line in run.stderr.splitlines():

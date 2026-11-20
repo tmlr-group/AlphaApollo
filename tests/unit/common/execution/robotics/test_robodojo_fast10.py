@@ -43,6 +43,7 @@ def _prepared_env(tmp_path, monkeypatch, catalog, **selection):
         dataset_name="prepared",
         **selection,
     )
+    (tmp_path / "pi-audit").mkdir(mode=0o700)
     for name, value in {
         "ALPHAAPOLLO_ROBODOJO_DATASET": build.root,
         "ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT": tmp_path / "artifacts",
@@ -54,6 +55,7 @@ def _prepared_env(tmp_path, monkeypatch, catalog, **selection):
         "APOLLO_ROBODOJO_CHECKPOINT_SHA256": "0" * 64,
         "ALPHAAPOLLO_AGENT_BASE_URL": "http://127.0.0.1:9/v1",
         "ALPHAAPOLLO_AGENT_MODEL": "constructed",
+        "ALPHAAPOLLO_PI_AUDIT_DIR": tmp_path / "pi-audit",
     }.items():
         monkeypatch.setenv(name, str(value))
     return tmp_path
@@ -182,3 +184,27 @@ def test_official_loop_is_a_separate_direct_only_diagnostic(official_loop_env):
     profile["profile_id"] = "robodojo_fast5x50_officialloop_v1"
     with pytest.raises(ConfigError):
         parse_robot_evaluation_profile(profile)
+
+
+def test_agentic_recipe_follows_the_shared_settings(fast_env):
+    from alphaapollo.reasoning.agents.external.agents.pi import PI_DEFAULT_COMPACTION
+
+    config = load_configured_robotics(RUNS / "robodojo_fast10_agentic.yaml")
+    robodojo.validate_config(config)
+    runtime = config.runtimes["robot_agent"]
+    assert runtime.type == "external" and runtime.options["agent"] == "pi"
+    session = runtime.options["session"]
+    assert session["context_limit"] == 131072
+    assert session["thinking"] == "medium"
+    assert session["sampling"] == {"temperature": 1, "top_p": 0.95, "seed": 0}
+    assert (
+        session["compaction"]
+        == PI_DEFAULT_COMPACTION
+        == {
+            "enabled": True,
+            "reserveTokens": 16384,
+            "keepRecentTokens": 20000,
+        }
+    )
+    assert config.driver.options["max_vla_actions"] == 15
+    assert len(_plan(config)) == 10
