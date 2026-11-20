@@ -94,7 +94,8 @@ class TransportTests(unittest.TestCase):
                 patch.object(sys, "argv", ["ncu_launcher", "--config", str(config), str(run)]),
             ):
                 ncu_launcher.main()
-            self.assertEqual((run / "report.txt").read_text(), "metric" * 10000 + "\n")
+            self.assertTrue((run / "report.txt").read_text().startswith("metric" * 10000 + "\n"))
+            self.assertTrue((run / "report.txt").read_text().endswith("profiler stdout\n"))
 
 
 if __name__ == "__main__":

@@ -65,6 +65,8 @@ def main():
                         timeout=config["timeout_seconds"],
                     )
                 if imported.returncode == 0:
+                    with (folder / "report.txt.tmp").open("a") as output:
+                        output.write("\n\n=== Harness and profiler log ===\n" + text)
                     (folder / "report.txt.tmp").replace(folder / "report.txt")
                 else:
                     result["report_import_error"] = imported.returncode

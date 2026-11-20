@@ -68,11 +68,16 @@ class Profiler:
             }
             output.write_text(json.dumps(record))
         answer = self.report(run_id)
-        if self.deduplicate and answer["result"].get("status") in {
-            "complete",
-            "execution_error",
-            "missing_report",
-        }:
+        if (
+            self.deduplicate
+            and "report_import_error" not in answer["result"]
+            and answer["result"].get("status")
+            in {
+                "complete",
+                "execution_error",
+                "missing_report",
+            }
+        ):
             self.completed[fingerprint] = run_id
         return answer
 
