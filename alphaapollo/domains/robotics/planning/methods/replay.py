@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.domains.robotics.runtime import RobotAction
+from alphaapollo.records.values import _thaw_json
 
 __all__ = ["ReplayActions", "ReplayEvaluationMethod", "ReplayRunOutcome", "load_replay_actions"]
 
@@ -32,13 +33,22 @@ class ReplayActions:
     source_format: str
     sha256: str
     actions: tuple[RobotAction, ...]
+    # A native trace keeps the case it was recorded for: the prepared case and the
+    # worker's verified ``evaluation_case`` from its ``reset.json``.
+    recording: Mapping[str, Any] | None = None
 
     def identity(self) -> dict[str, Any]:
-        return {
+        identity = {
             "source_format": self.source_format,
             "actions_sha256": self.sha256,
             "action_count": len(self.actions),
         }
+        if self.recording is not None:
+            identity["case_id"] = self.recording["case"].get("case_id")
+            identity["recording_sha256"] = hashlib.sha256(
+                json.dumps(self.recording, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+        return identity
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +105,31 @@ def _scripted_actions(rows: list[dict[str, Any]]) -> tuple[RobotAction, ...]:
     return tuple(actions)
 
 
+def _recording(trace: Path) -> dict[str, Any]:
+    """Find the recording's case.json and reset.json beside the trace or its worker dir.
+
+    ``replay_compare freeze`` writes all three into one directory; a worker
+    episode keeps ``case.json`` one level above ``worker/``.
+    """
+
+    def find(name: str, *places: Path) -> dict[str, Any]:
+        for place in places:
+            if (place / name).is_file():
+                value = json.loads((place / name).read_text(encoding="utf-8"))
+                if isinstance(value, dict):
+                    return value
+        raise ValueError(f"a native trace needs its recording's {name} beside it")
+
+    folder = trace.resolve().parent
+    case = find("case.json", folder, folder.parent).get("case")
+    evaluation_case = find("reset.json", folder).get("metadata", {}).get("evaluation_case")
+    if not isinstance(case, dict) or not isinstance(evaluation_case, dict):
+        raise ValueError("the recording's case.json/reset.json lack the case identity")
+    if evaluation_case.get("case_id") != case.get("case_id"):
+        raise ValueError("the recording's case.json and reset.json name different cases")
+    return {"case": case, "evaluation_case": evaluation_case}
+
+
 def load_replay_actions(path: str | Path, *, expected_sha256: str) -> ReplayActions:
     """Read and verify one replay file; any defect fails before a simulator starts."""
 
@@ -113,7 +148,9 @@ def load_replay_actions(path: str | Path, *, expected_sha256: str) -> ReplayActi
     if not rows:
         raise ValueError("replay file contains no actions")
     if all("executed_action" in row for row in rows):
-        return ReplayActions(NATIVE_TRACE, digest, _native_trace_actions(rows))
+        return ReplayActions(
+            NATIVE_TRACE, digest, _native_trace_actions(rows), _recording(Path(path))
+        )
     if all("kind" in row and set(row) <= {"kind", "arguments"} for row in rows):
         return ReplayActions(SCRIPTED, digest, _scripted_actions(rows))
     raise ValueError(
@@ -135,8 +172,16 @@ class ReplayEvaluationMethod:
         self._replay = replay
 
     def run_episode(self, interaction: Any) -> ReplayRunOutcome:
-        if self._replay.source_format == NATIVE_TRACE and interaction.raw_step_origin != 0:
-            raise RuntimeError("a native trace replay requires settling_steps=0")
+        if self._replay.source_format == NATIVE_TRACE:
+            if interaction.raw_step_origin != 0:
+                raise RuntimeError("a native trace replay requires settling_steps=0")
+            native = _thaw_json(interaction.reset.info).get("native_reset") or {}
+            live = (native.get("metadata") or {}).get("evaluation_case")
+            if live != self._replay.recording["evaluation_case"]:
+                raise RuntimeError(
+                    "the replay trace was recorded for a different case: "
+                    f"{self._replay.recording['case'].get('case_id')!r}"
+                )
         executed = 0
         for action in self._replay.actions:
             if interaction.terminal or interaction.horizon_exhausted:
