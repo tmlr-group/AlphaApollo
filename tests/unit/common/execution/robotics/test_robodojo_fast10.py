@@ -80,6 +80,7 @@ def test_fast_profile_pins_the_preregistered_decoding():
     [
         ("robodojo_fast10_direct.yaml", "direct", None),
         ("robodojo_fast10_agentic.yaml", "agent", 6000),
+        ("robodojo_general_served.yaml", "agent", 6000),
     ],
 )
 def test_direct_and_agent_recipes_plan_the_frozen_cases(fast_env, recipe, driver, timeout):

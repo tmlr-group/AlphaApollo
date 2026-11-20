@@ -798,7 +798,6 @@ def test_claude_code_recipe_grants_the_robodojo_default_tool_set(prepared):
 
 
 def test_general_served_recipe_grants_only_the_generic_interface(prepared, monkeypatch):
-    monkeypatch.setenv("ALPHAAPOLLO_SERVED_MODEL_LABEL", "diana-pi-qwen")
     raw = compose_config_mapping(
         Path("examples/robotics/configs/runs/robodojo_general_served.yaml")
     )
@@ -815,7 +814,13 @@ def test_general_served_recipe_grants_only_the_generic_interface(prepared, monke
     }
     backend = raw["environment"]["options"]["backend"]["options"]
     assert backend["enable_calibration"] is True and not backend.get("enable_depth", False)
-    assert raw["evaluation_profile"]["episode_timeout_s"] == 6000
+    profile = raw["evaluation_profile"]
+    assert profile["profile_id"] == "robodojo_fast10_v1"
+    assert (profile["prediction_horizon"], profile["replan_steps"]) == (50, 10)
+    assert profile["episode_timeout_s"] == 6000
+    # Episodes attach to the shared VLA service instead of each starting one.
+    assert raw["deployment"]["options"]["lifecycle"] == "external"
+    assert "command" not in raw["deployment"]["options"]
 
 
 def test_next_episode_can_reuse_a_retired_worker_port(prepared, peers):
