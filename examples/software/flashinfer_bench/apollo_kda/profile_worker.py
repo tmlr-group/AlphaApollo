@@ -59,7 +59,7 @@ def process(path, queue, config):
         )
         result = json.loads((folder / "result.json").read_text())
     summary = folder / "summary.txt"
-    full = folder / "report.txt"
+    analysis = folder / "analysis.json"
     publish(
         queue / "outbox" / path.name,
         {
@@ -67,7 +67,7 @@ def process(path, queue, config):
             "sha256": request["sha256"],
             "result": result,
             "summary": summary.read_text()[:24000] if summary.is_file() else "",
-            "report_text": full.read_text() if full.is_file() else None,
+            "analysis": json.loads(analysis.read_text()) if analysis.is_file() else None,
         },
     )
 

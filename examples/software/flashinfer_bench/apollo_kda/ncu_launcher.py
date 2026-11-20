@@ -49,30 +49,20 @@ def main():
             (folder / "summary.txt").write_text(text[-24000:])
             report = folder / "report.ncu-rep"
             if report.is_file():
-                importer = config.get(
-                    "report_import_argv", ["ncu", "--import", "{report}", "--page", "details"]
-                )
-                argv = [part.replace("{report}", str(report)) for part in importer]
-                with (
-                    (folder / "report.txt.tmp").open("w") as output,
-                    (folder / "report-import.log").open("w") as error,
-                ):
-                    imported = subprocess.run(
-                        argv,
-                        stdout=output,
-                        stderr=error,
-                        check=False,
-                        timeout=config["timeout_seconds"],
+                argv = config["report_analysis_argv"]
+                argv = [
+                    part.replace("{report}", str(report)).replace(
+                        "{output}", str(folder / "analysis.json")
                     )
-                if imported.returncode == 0:
-                    with (folder / "report.txt.tmp").open("a") as output:
-                        output.write("\n\n=== Harness and profiler log ===\n" + text)
-                    (folder / "report.txt.tmp").replace(folder / "report.txt")
-                else:
-                    result["report_import_error"] = imported.returncode
-            else:
-                # Complete diagnostic log, including failures and no-match runs.
-                (folder / "report.txt").write_text(text)
+                    for part in argv
+                ]
+                with (folder / "report-analysis.log").open("w") as log:
+                    parsed = subprocess.run(
+                        argv, stdout=log, stderr=log, check=False, timeout=config["timeout_seconds"]
+                    )
+                if parsed.returncode or not (folder / "analysis.json").exists():
+                    result["report_analysis_error"] = parsed.returncode or "missing analysis"
+
     except Exception as exc:
         result = {"status": "infrastructure_error", "reason": str(exc)}
     (folder / "result.json").write_text(json.dumps(result, indent=2))

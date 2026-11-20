@@ -1,6 +1,6 @@
-import json
+"""Repeated requests are not blocked or replaced by cached observations."""
+
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,32 +9,21 @@ from unittest.mock import patch
 from ncu_mcp import Profiler
 
 
-class DedupTests(unittest.TestCase):
-    def test_same_candidate_cached_but_changes_and_infrastructure_retried(self):
+class RepeatTests(unittest.TestCase):
+    def test_identical_requests_execute_independently(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "main.py").write_text("x=1")
-            profiler = Profiler(
-                root / "reports", [sys.executable], workspace=root, deduplicate=True
-            )
-            status = "execution_error"
+            p = Profiler(tmp, ["unused"])
 
             def launch(argv, **kwargs):
-                (Path(argv[-1]) / "result.json").write_text(json.dumps({"status": status}))
+                (Path(argv[-1]) / "result.json").write_text('{"status":"complete"}')
                 return subprocess.CompletedProcess(argv, 0)
 
-            with patch("ncu_mcp.subprocess.run", side_effect=launch) as mocked:
-                a = profiler.profile("import main", "first")
-                b = profiler.profile("import main", "same computation, new wording")
-                self.assertEqual(a["id"], b["id"])
-                self.assertTrue(b["reused"])
-                self.assertEqual(mocked.call_count, 1)
-                (root / "main.py").write_text("x=2")
-                self.assertNotEqual(profiler.profile("import main", "changed")["id"], a["id"])
-                status = "gpu_unavailable"
-                for _ in range(2):
-                    profiler.profile("import main; print(main.x)", "retry infra")
-                self.assertEqual(mocked.call_count, 4)
+            with patch("ncu_mcp.subprocess.run", side_effect=launch) as run:
+                a = p.profile("pass", "question")
+                b = p.profile("pass", "question")
+            self.assertEqual(run.call_count, 2)
+            self.assertNotEqual(a["id"], b["id"])
+            self.assertNotIn("reused", b)
 
 
 if __name__ == "__main__":

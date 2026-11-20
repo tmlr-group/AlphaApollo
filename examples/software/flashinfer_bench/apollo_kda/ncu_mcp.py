@@ -1,6 +1,7 @@
 """Task-scoped NCU MCP tools; an operator-owned launcher controls GPU execution."""
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import subprocess
@@ -9,11 +10,9 @@ from pathlib import Path
 
 
 class Profiler:
-    def __init__(self, root, launcher, *, workspace=None, deduplicate=False):
+    def __init__(self, root, launcher, *, workspace=None):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
-        self.deduplicate = deduplicate
-        self.completed = {}
         self.workspace = Path(workspace).resolve() if workspace is not None else None
         self.launcher = tuple(launcher)
         if not self.launcher or not all(isinstance(x, str) and x for x in self.launcher):
@@ -36,11 +35,6 @@ class Profiler:
             from candidate_snapshot import package
 
             harness_source, candidate_sha256 = package(harness_source, self.workspace)
-        fingerprint = hashlib.sha256(json.dumps([harness_source, kernel_name]).encode()).hexdigest()
-        if self.deduplicate and fingerprint in self.completed:
-            answer = self.report(self.completed[fingerprint])
-            answer["reused"] = True
-            return answer
         run_id = uuid.uuid4().hex
         run = self.root / run_id
         run.mkdir(mode=0o700)
@@ -67,53 +61,69 @@ class Profiler:
                 "reason": "Profiler launcher produced no result",
             }
             output.write_text(json.dumps(record))
-        answer = self.report(run_id)
-        if (
-            self.deduplicate
-            and "report_import_error" not in answer["result"]
-            and answer["result"].get("status")
-            in {
-                "complete",
-                "execution_error",
-                "missing_report",
-            }
-        ):
-            self.completed[fingerprint] = run_id
-        return answer
+        return self.report(run_id)
 
-    def report(self, run_id, offset=0, limit=12000):
+    def report(self, run_id, action=None, metric=None):
         if len(run_id) != 32 or any(c not in "0123456789abcdef" for c in run_id):
             raise ValueError("Invalid run id")
+        if action is not None and (type(action) is not int or action < 0):
+            raise ValueError("action must be a nonnegative action index")
+        if metric is not None and (not isinstance(metric, str) or not 0 < len(metric) <= 256):
+            raise ValueError("metric must be a metric name or glob of up to 256 characters")
         run = self.root / run_id
         result = json.loads((run / "result.json").read_text())
-        if type(offset) is not int or offset < 0:
-            raise ValueError("offset must be a nonnegative character offset")
-        if type(limit) is not int or not 1 <= limit <= 24000:
-            raise ValueError("limit must be between 1 and 24000 characters")
-        full = run / "report.txt"
-        report = full if full.is_file() else run / "summary.txt"
-        # Page bounded chunks without reading an entire long report into memory.
-        text = ""
-        more = False
-        if report.is_file():
-            with report.open() as stream:
-                remaining = offset
-                while remaining:
-                    chunk = stream.read(min(remaining, 65536))
-                    if not chunk:
-                        break
-                    remaining -= len(chunk)
-                text = stream.read(limit)
-                more = bool(stream.read(1))
-        return {
-            "id": run_id,
-            "result": result,
-            "summary": text,
-            "offset": offset,
-            "next_offset": offset + len(text) if more else None,
-            "full_report_available": full.is_file(),
-            "guidance": "Read next_offset to continue; repeating a page reveals no new text.",
-        }
+        answer = {"id": run_id, "result": result}
+        log = run / "summary.txt"
+        if log.exists():
+            answer["harness_log"] = log.read_text()
+        path = run / "analysis.json"
+        if not path.exists():
+            answer["analysis_available"] = False
+            return answer
+        data = json.loads(path.read_text())
+        answer.update(
+            analysis_available=True, parser=data["parser"], action_count=len(data["actions"])
+        )
+        actions = data["actions"]
+        if action is None:
+            answer["actions"] = [
+                {
+                    "index": a["index"],
+                    "name": a["name"],
+                    "metrics": {
+                        n: a["metrics"].get(n)
+                        for n in (
+                            "gpu__time_duration.sum",
+                            "launch__grid_size",
+                            "launch__block_size",
+                            "sm__throughput.avg.pct_of_peak_sustained_elapsed",
+                            "dram__bytes_read.sum.per_second",
+                        )
+                    },
+                }
+                for a in actions
+            ]
+            if metric is not None:
+                raise ValueError("Select an action to query metrics")
+        else:
+            if action >= len(actions):
+                raise ValueError("Unknown action index")
+            selected = actions[action]
+            if metric is None:
+                names = data["key_metric_names"]
+                metrics = {n: selected["metrics"].get(n) for n in names}
+            else:
+                metrics = {
+                    n: v for n, v in selected["metrics"].items() if fnmatch.fnmatchcase(n, metric)
+                }
+            answer["action"] = {
+                "index": action,
+                "name": selected["name"],
+                "metrics": metrics,
+                "rules": selected["rules"],
+                "rule_error": selected.get("rule_error"),
+            }
+        return answer
 
 
 def main():
@@ -125,7 +135,6 @@ def main():
         config["report_root"],
         config["launcher"],
         workspace=Path.cwd() if config.get("snapshot_candidate", False) else None,
-        deduplicate=config.get("deduplicate_profiles", False),
     )
     serve(profiler)
 
@@ -137,11 +146,9 @@ def serve(profiler):
     catalog = [
         {
             "name": "ncu_profile",
-            "description": "Profile a standalone Python harness. "
-            "Diagnostic only, not official scoring. GPU/permission failures remain explicit."
+            "description": "Run a standalone Python harness with Nsight Compute."
             + (
-                " Current main.py is snapshotted automatically; use import main. "
-                "Do not import absolute workspace paths or embed candidate code."
+                " Current main.py is available through import main."
                 if profiler.workspace is not None
                 else ""
             ),
@@ -161,14 +168,15 @@ def serve(profiler):
         },
         {
             "name": "ncu_report",
-            "description": "Read retained NCU text by character offset. Follow next_offset "
-            "until null for the full report. Repeating the same page adds no information.",
+            "description": "Query metrics parsed by the NVIDIA ncu_report Python API. "
+            "Without action: kernel launch overview. With action: upstream key metrics and rules. "
+            "An optional metric name or glob selects other collected metrics.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "run_id": {"type": "string"},
-                    "offset": {"type": "integer", "minimum": 0},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 24000},
+                    "action": {"type": "integer", "minimum": 0},
+                    "metric": {"type": "string"},
                 },
                 "required": ["run_id"],
                 "additionalProperties": False,

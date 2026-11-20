@@ -12,7 +12,7 @@ from ncu_mcp import Profiler
 
 
 class TransportTests(unittest.TestCase):
-    def test_full_import_survives_worker_queue_and_mcp_pages(self):
+    def test_structured_analysis_survives_worker_queue_and_mcp(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             queue = root / "queue"
@@ -32,14 +32,14 @@ class TransportTests(unittest.TestCase):
             (queue / "inbox" / (ident + ".json")).write_text(
                 json.dumps({**request, "harness_source": source})
             )
-            expected = "NCU kernel metric µs\n" * 5000 + "FINAL KERNEL"
+            expected = {"parser": "NVIDIA ncu_report", "key_metric_names": [], "actions": []}
             config = {"report_root": str(root / "worker"), "launcher_config": "unused"}
 
             def launcher(argv, **kwargs):
                 folder = Path(argv[-1])
                 (folder / "result.json").write_text('{"status":"complete"}')
-                (folder / "summary.txt").write_text(expected[:24000])
-                (folder / "report.txt").write_text(expected)
+                (folder / "summary.txt").write_text("harness log")
+                (folder / "analysis.json").write_text(json.dumps(expected))
                 return subprocess.CompletedProcess(argv, 0)
 
             with patch("profile_worker.subprocess.run", side_effect=launcher):
@@ -55,15 +55,12 @@ class TransportTests(unittest.TestCase):
                 check=True,
             )
             profiler = Profiler(agent, ["unused"])
-            text = ""
-            offset = 0
-            while offset is not None:
-                page = profiler.report(ident, offset)
-                text += page["summary"]
-                offset = page["next_offset"]
-            self.assertEqual(text, expected)
+            result = profiler.report(ident)
+            self.assertEqual(result["actions"], [])
+            self.assertEqual(result["parser"], expected["parser"])
+            self.assertTrue(result["analysis_available"])
 
-    def test_launcher_exports_full_text_with_operator_importer(self):
+    def test_launcher_runs_operator_python_analysis(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             run = root / ("c" * 32)
@@ -78,7 +75,11 @@ class TransportTests(unittest.TestCase):
                         "sandbox_argv": ["unused"],
                         "memory_bytes": 1024,
                         "timeout_seconds": 10,
-                        "report_import_argv": [sys.executable, "-c", "print('metric' * 10000)"],
+                        "report_analysis_argv": [
+                            sys.executable,
+                            "-c",
+                            "import pathlib;pathlib.Path(r'{output}').write_text('{}')",
+                        ],
                     }
                 )
             )
@@ -94,8 +95,8 @@ class TransportTests(unittest.TestCase):
                 patch.object(sys, "argv", ["ncu_launcher", "--config", str(config), str(run)]),
             ):
                 ncu_launcher.main()
-            self.assertTrue((run / "report.txt").read_text().startswith("metric" * 10000 + "\n"))
-            self.assertTrue((run / "report.txt").read_text().endswith("profiler stdout\n"))
+            self.assertEqual(json.loads((run / "analysis.json").read_text()), {})
+            self.assertFalse((run / "report.txt").exists())
 
 
 if __name__ == "__main__":

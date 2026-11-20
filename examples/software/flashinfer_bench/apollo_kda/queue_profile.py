@@ -34,8 +34,8 @@ def main():
             raise ValueError("Profiling response identity mismatch")
         result = data["result"]
         (a.run / "summary.txt").write_text(data.get("summary", "")[:24000])
-        if isinstance(data.get("report_text"), str):
-            (a.run / "report.txt").write_text(data["report_text"])
+        if isinstance(data.get("analysis"), dict):
+            (a.run / "analysis.json").write_text(json.dumps(data["analysis"]))
     else:
         result = {"status": "profiling_queue_timeout", "reason": "No worker response; not a score"}
     (a.run / "result.json").write_text(json.dumps(result))
