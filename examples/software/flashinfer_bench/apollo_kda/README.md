@@ -97,19 +97,16 @@ conversation support is composed from Apollo's existing implementation, but a
 one-round run alone cannot validate the feedback-continuation path. Keep this
 new attempt separate from the existing three-task, three-seed experiment.
 
-## Profiling integration v2 (new runs only)
+## Python API integration (new runs only)
 
-These options are scoped to this FlashInfer example. Do not upgrade the checkout
-or configuration of an in-flight experiment. Use a new run identity and record
-these flags in its manifest; loop termination changes the search trajectory.
-Existing settings continue to work without enabling the new guard or snapshot.
+These changes are scoped to this FlashInfer example. Do not upgrade an in-flight
+experiment. Use a new run identity; removing a loop guard changes its trajectory.
 
 In the NCU MCP configuration, enable:
 
 ```json
 {
-  "snapshot_candidate": true,
-  "deduplicate_profiles": true
+  "snapshot_candidate": true
 }
 ```
 
@@ -118,56 +115,39 @@ workspace working directory. Each request freezes **only `main.py`** (no directo
 mount or recursive upload), rejects symlinks/nonregular files, records its SHA256,
 and packages it with the harness. The combined encoded harness is limited to
 1 MiB. Inside the GPU sandbox, `import main` and `inspect.getsource` work against
-real temporary `.py` files. The model should not copy/base64 the candidate or use
-absolute workspace imports. Additional local modules are intentionally unsupported.
+real temporary `.py` files. Additional local modules are intentionally unsupported.
 The existing sandbox, qpool fencing, RSS/wall limits and official scorer remain
 operator-owned; this packaging does not grant the model more host access.
 
-With deduplication enabled, an identical packaged candidate/harness/kernel filter
-reuses its completed diagnostic within that MCP process. The reply explicitly
-sets `reused: true`; it is not a new measurement. Changing only the question does
-not rerun identical code. Changes to candidate/harness/filter generate a new job.
-Infrastructure, queue and GPU-availability failures are not cached. This cache
-is diagnostic-only and is never used for official scoring or baseline timing.
+The repeated-call extension and profiling result cache are removed. Each model
+request runs independently within the existing Pi call budget. Frozen earlier
+experiments keep their original copied code and settings.
 
-Full textual reports are retained by `ncu_launcher.py`, transported unchanged by
-`profile_worker.py` and `queue_profile.py`, and paged by:
+NCU reports are parsed by NVIDIA's `ncu_report` Python API, using the pinned
+upstream `ncu_utils.dump_all_metrics` helper unchanged for every kernel launch.
+The upstream key-metric list is retained; unavailable metrics remain null and
+are not inferred from other hardware. Raw `.ncu-rep` and all-metric JSON remain
+archived. The model receives structured data, not CLI text pages:
 
 ```text
-ncu_report(run_id, offset=0, limit=12000)
+ncu_report(run_id)                               # launch overview
+ncu_report(run_id, action=0)                     # upstream key metrics + rules
+ncu_report(run_id, action=0, metric="dram__*")    # collected matching metrics
 ```
 
-Follow `next_offset` until it is null. Offsets count Unicode characters; pages are
-limited to24,000 characters. `full_report_available: false` honestly identifies
-legacy summary-only artifacts; no missing text can be recovered from those alone.
-The raw `.ncu-rep` stays in operator storage. The launcher defaults to
-`ncu --import {report} --page details`; set operator-only `report_import_argv` if
-NCU import must run inside a diagnostic container. It is an argv list, never a
-model-selected command. Import failures remain explicit. Workerless deployments
-and private dispatchers must adopt the same complete `report_text` response field;
-updating only the MCP consumer cannot recover text discarded by an old worker.
-
-In the FlashInfer runtime configuration, enable `repeat_guard: true`. This loads
-only the adjacent `repeat_guard.mjs`, through Pi1.5's existing extension API.
-After three identical tool results with unchanged candidate/harness files, the
-next identical read/report/profile request is blocked with an actionable message.
-Three ignored guard warnings request Pi's native tool-batch termination; Pi stops
-only when all finalized tools in that batch request termination. Existing
-`max_turns` is unchanged; blocked calls grant no extra budget and fabricate no
-score. The candidate still must pass normal submission and official evaluation.
-A different report offset or changed file is permitted. Simple literal
-head/tail/cat/wc inspections of `.py` files are guarded too; arbitrary shell
-commands are not cached or blocked based on their output. This is a bounded
-repetition heuristic, not a guarantee of model improvement or a security boundary.
+Configure the operator-only `report_analysis_argv` with Python, `ncu_analysis.py`,
+`--report {report}`, `--output {output}`, `--helpers <pinned-skill>/helpers`, and
+`--api <ncu>/extras/python`. Parsing runs without GPU permission. A failed parser
+is recorded as `report_analysis_error`; execution errors are preserved even when
+partial reports can be parsed. No fallback silently sends the full CLI report.
+The worker/queue transport carries `analysis` JSON plus the diagnostic harness
+log. Private dispatchers must implement this producer contract before deployment.
 
 CPU regression checks (from repository root):
 
 ```bash
 python3 -m unittest discover -s examples/software/flashinfer_bench/apollo_kda -p 'test_*.py'
-node --test examples/software/flashinfer_bench/apollo_kda/test_repeat_guard.mjs
-node examples/software/flashinfer_bench/apollo_kda/verify_pi_guard.mjs /path/to/installed/pi-coding-agent
 ```
 
-The last command verifies actual Pi1.5 extension loading and tool-hook semantics
-without model or GPU requests. The CPU transport tests use a synthetic NCU importer;
-they verify lossless transport, not real GPU counter availability or effectiveness.
+These tests cover transport and query behavior. A real `.ncu-rep` Python API
+witness and independent model-task smoke are required for runtime acceptance.

@@ -97,3 +97,21 @@ stdlib unittest. Full repository/Robotics suites and GPU profiling were not run:
 the changed example has no shared imports into those domains, and the current
 GPU experiment must remain undisturbed. CPU fixture success is not a claimed
 new real-GPU or research-effectiveness result.
+
+## Python API integration — 2026-11-20
+
+Class A independent example, based on e909e3f92. Removed the repeat-guard
+extension and diagnostic cache; removed full-text paging and its model guidance.
+The minimal main.py/skills/NCU invocation instructions and existing task budget
+remain. Upstream skills/helpers are unchanged. New operator parser invokes the
+NVIDIA Python API and upstream dump_all_metrics for all launches; structured
+queries select launch and metric names/globs. No shared modules were edited.
+
+Local Python unittest9 checks and affected-directory Ruff pass. The independent
+A100-2 CPU doc witness passed with real Pi1.5.0 and no repeat extension. An
+existing raw seeded Triton NCU report parsed successfully into5 actions. This
+is a real parser witness, not evidence that a new model task has completed.
+NCU2025.1.1 lacks rule_results_as_dicts; missing rule support is explicitly
+reported and never replaced by invented diagnostics or a full-text fallback.
+New GPU witness and one-task smoke are tracked separately in the private
+flashinfer-apollo-kda-api-20261120 run; old experiments remain unchanged.
