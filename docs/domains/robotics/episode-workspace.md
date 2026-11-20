@@ -115,6 +115,42 @@ frames, including a call the schema rejects; only a `read` of an image under
 `obs/` attaches that image. The frames
 of the last step stay in the planner's image history instead of being repeated.
 
+### Pi's own file tools (`file_tools: pi`)
+
+With `file_tools: pi` the five tools are Pi Coding Agent's own `read`, `ls`,
+`grep`, `find` and `write`: the model sees Pi's descriptions and schemas and
+gets Pi's output, paging (2000 lines or 50 KB per `read`, with the next
+offset) and error text. Only where the files live changes:
+
+- Each call is still one Environment step, like any workspace call: receipts,
+  the 256-call bound, refusal codes and records are unchanged.
+- The workspace executor runs Pi's tool code with Node on the host
+  (`pi_file_tools.mjs`). Every file access inside it is one fixed operation in
+  the episode container (`_pi_operations.py`) on a `/workspace` path, so the
+  container mounts remain the boundary. Pi's path resolution only checks
+  whether a host path exists (macOS file-name variants); it never reads one.
+- Pi's `grep` starts ripgrep. The runner points Pi's agent directory at a
+  private temporary one whose `bin/rg` forwards the argument list to the
+  container's `search` operation. That operation accepts only the exact list
+  Pi's `grep` builds (fixed flags, `--ignore-case`, `--fixed-strings`,
+  `--glob`, pattern, path) and answers in ripgrep's JSON format. Patterns are
+  Python regular expressions, which differ from ripgrep's Rust syntax in rare
+  constructs.
+- `find` uses fd's glob rules as Pi applies them: a pattern without `/`
+  matches file and directory names, a pattern with `/` matches the full path.
+- `write` keeps the workspace rules (`notes/<name>` and `scripts/<name>`, 16
+  KiB per write, 32 files and 256 KiB per episode) but, like Pi, replaces an
+  existing file without a SHA-256. It never creates directories.
+- Images under `obs/` are returned as Pi returns them, without resizing, so
+  they stay the frames the planner received.
+- The [memory aids](#memory-aids-opt-in) work the same way: Pi's `read` opens
+  the paths an image pointer names, and notes written with Pi's `write` choose
+  the key frames.
+
+Each call starts Node once (about 0.25 s) and makes 2 to 3 container
+operations (about 0.15 s each). `prepare` runs Pi's `ls` once, so a missing
+Node or Pi package fails the episode before the model is called.
+
 ## Limits
 
 | Item | Bound |
@@ -139,6 +175,9 @@ driver:
       python: /usr/local/bin/python   # or /usr/bin/python3
       timeout_s: 20
       archive_dir: /abs/path/archive  # optional: copy each episode before removal
+      file_tools: apollo              # or pi, with node and pi_package (see above)
+      # node: /abs/path/bin/node
+      # pi_package: /abs/path/node_modules/@earendil-works/pi-coding-agent
 runtimes:
   robot_agent:
     options:
@@ -149,8 +188,10 @@ Granting a workspace tool without the option, or the option without a tool, is
 a configuration error. The method identity records the layout version, the
 image ID, the granted workspace tools and `interface_sha256`, a digest of the
 workspace README and the granted tool specs, so a change to what the agent is
-told changes the identity. The archive and interpreter paths are locations and
-stay out of it.
+told changes the identity. With `file_tools: pi`, `interface_sha256` covers
+Pi's tool specs, and `workspace.file_tools` records the Pi version and a digest
+of the adapter (`pi_file_tools.mjs`, `_pi_operations.py`). The archive,
+interpreter, Node and Pi package paths are locations and stay out of it.
 
 With `archive_dir`, the Environment copies the harness files and agent notes to
 `<archive_dir>/<environment_execution_id>/` just before the workspace is
