@@ -115,3 +115,12 @@ NCU2025.1.1 lacks rule_results_as_dicts; missing rule support is explicitly
 reported and never replaced by invented diagnostics or a full-text fallback.
 New GPU witness and one-task smoke are tracked separately in the private
 flashinfer-apollo-kda-api-20261120 run; old experiments remain unchanged.
+
+Single-task acceptance subsequently passed: independent A10040GB seeded Triton
+profile parsed by NVIDIA Python API, then RMSNorm seed0 one round, official7/7
+correctness. Native evidence:14 assistant calls,3 profiling jobs,5 structured
+metric queries; no offset pagination. Two queries omitted action and returned
+explicit parameter errors before the model corrected them; failures retained.
+The original NCU skill was read. Ten local tests and Ruff passed. This establishes
+integration only, not better evolving performance. Runtime files were SHA256
+matched to7103eb286 before acceptance; only this evidence paragraph changed after.
