@@ -259,6 +259,14 @@ def test_pi_tools_run_against_the_workspace(executor):
 
 
 @needs_pi
+def test_notes_written_with_pi_choose_key_frames(executor):
+    note = "- [obs/call_0001] red block under the left cup | cup moves\n"
+    assert run(executor, "write", "k1", path="notes/facts.md", content=note)[0] == 0
+    # protect_key_frames reads the same record of agent files that Pi's write updates.
+    assert executor._cited_calls() == {1}
+
+
+@needs_pi
 @pytest.mark.skipif(
     os.getenv("ALPHAAPOLLO_RUN_REAL_PODMAN") != "1", reason="explicit real Podman opt-in required"
 )
