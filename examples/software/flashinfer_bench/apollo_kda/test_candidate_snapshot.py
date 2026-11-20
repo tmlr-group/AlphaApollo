@@ -15,7 +15,11 @@ class SnapshotTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "main.py").write_text("def answer():\n    return 42\n")
-            harness = "from __future__ import annotations\nimport main, inspect\nassert main.answer() == 42\nassert 'return 42' in inspect.getsource(main.answer)\nprint('PASS')"
+            harness = (
+                "from __future__ import annotations\nimport main, inspect\n"
+                "assert main.answer() == 42\n"
+                "assert 'return 42' in inspect.getsource(main.answer)\nprint('PASS')"
+            )
             source, sha = package(harness, root)
             (root / "main.py").write_text("raise RuntimeError('mutated')")
             (root / "harness.py").write_text(source)
