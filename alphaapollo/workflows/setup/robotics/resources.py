@@ -560,10 +560,14 @@ def _bind_managed_robodojo_resources(
         "action_layout": ACTION_LAYOUT.to_dict(),
         "openpi_source_revision": OPENPI_REVISION,
     }
+    if policy_options.get("lifecycle") == "external":
+        deployment_type = "task_worker_shared_policy"
+    elif policy_options.get("reuse_for_task"):
+        deployment_type = "task_worker_task_policy"
+    else:
+        deployment_type = "task_worker_episode_policy"
     deployment_identity = {
-        "type": "task_worker_task_policy"
-        if policy_options.get("reuse_for_task")
-        else "task_worker_episode_policy",
+        "type": deployment_type,
         "checkpoint_sha256": policy_options["checkpoint_sha256"],
         "checkpoint_identity_verified": False,
         "policy_rng_seed": 0,

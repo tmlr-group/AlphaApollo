@@ -103,6 +103,12 @@ def prepared(tmp_path, monkeypatch):
         format="jsonl",
         task_payload_path=str(dataset.private_splits["test"]),
     )
+    # These CPU peers must coexist with real services on the validation host.
+    with socket.socket() as worker_socket, socket.socket() as policy_socket:
+        worker_socket.bind(("127.0.0.1", 0))
+        policy_socket.bind(("127.0.0.1", 0))
+        raw["environment"]["options"]["backend"]["options"]["port"] = worker_socket.getsockname()[1]
+        raw["deployment"]["options"]["port"] = policy_socket.getsockname()[1]
     raw["execution"]["coverage"].update(tasks=["robodojo:6:build_tower"], rollouts=[0, 1])
     return SimpleNamespace(dataset=dataset, panel=panel, raw=raw)
 
@@ -180,7 +186,9 @@ def test_invalid_configuration_precedes_native_start(prepared, kind):
     elif kind == "formal":
         raw["execution"]["scope"] = "formal"
     elif kind == "bad_port":
-        raw["deployment"]["options"]["port"] = 19113
+        raw["deployment"]["options"]["port"] = raw["environment"]["options"]["backend"]["options"][
+            "port"
+        ]
     else:
         raw["environment"]["options"]["backend"]["options"]["worker_command"] = [
             "worker",
@@ -189,6 +197,96 @@ def test_invalid_configuration_precedes_native_start(prepared, kind):
         ]
     with pytest.raises(ConfigError):
         validate_composition_config(parse_run_config(raw))
+
+
+EXTERNAL_POLICY = {
+    "lifecycle": "external",
+    "checkpoint_sha256": "a" * 64,
+    "port": 18830,
+    "startup_timeout_s": 180,
+    "infer_timeout_s": 300,
+}
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        ({}, None),
+        ({"command": ["/prepared/policy"]}, "managed-only"),
+        ({"checkpoint": "/prepared/checkpoint"}, "managed-only"),
+        ({"shutdown_timeout_s": 20}, "managed-only"),
+        ({"reuse_for_task": True}, "managed-only"),
+        ({"lifecycle": "shared"}, "lifecycle"),
+    ],
+)
+def test_external_policy_recipe_admits_only_session_fields(prepared, extra, message):
+    raw = copy.deepcopy(prepared.raw)
+    raw["deployment"]["options"] = {**EXTERNAL_POLICY, **extra}
+    config = parse_run_config(raw)
+    if message is None:
+        validate_composition_config(config)
+        return
+    with pytest.raises(ConfigError, match=message):
+        validate_composition_config(config)
+
+
+def test_external_policy_episodes_attach_to_the_shared_service(prepared, peers, monkeypatch):
+    from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import (
+        ROBODOJO_SHARED_IMPLEMENTATION,
+    )
+
+    class SharedPeer(Policy):
+        def __init__(self, session):
+            super().__init__()
+            self.session = session
+            self.closed = False
+            self._ws = self
+
+        def infer(self, inputs):
+            result = super().infer(inputs)
+            result["service_id"] = "shared-service"
+            result["policy_identity"]["session_id"] = self.session
+            return result
+
+        def close(self):
+            self.closed = True
+
+        def get_server_metadata(self):
+            return {
+                **super().get_server_metadata(),
+                "policy_rng_seed": 0,
+                "implementation": ROBODOJO_SHARED_IMPLEMENTATION,
+                "max_batch": 2,
+                "service_id": "shared-service",
+                "session_id": self.session,
+            }
+
+    sessions = []
+
+    def connect(**kwargs):
+        assert kwargs == {"host": "127.0.0.1", "port": 18830, "startup_timeout_s": 180}
+        sessions.append(SharedPeer(f"session-{len(sessions)}"))
+        return sessions[-1]
+
+    monkeypatch.setattr(serving, "connect_robodojo_policy", connect)
+    prepared.raw["deployment"]["options"] = dict(EXTERNAL_POLICY)
+    config = parse_run_config(prepared.raw)
+    report = run_robotics_evaluation(config)
+    rows = result_rows(config)
+    assert report["coverage"]["valid_success"] == 2
+    assert all(row["result"]["validity"] == "VALID" for row in rows)
+    # No policy process is launched or stopped; each episode is one session on the service.
+    assert peers.policies == [] and len(peers.workers) == 1
+    assert len(sessions) == 2 and all(peer.closed and peer.index == 1 for peer in sessions)
+    ordered = sorted(rows, key=lambda r: r["episode"]["rollout_index"])
+    for row, peer in zip(ordered, sessions, strict=True):
+        evidence = row["execution"]["boundaries"]["robodojo"]
+        assert evidence["policy_metadata"]["session_id"] == peer.session
+        identity = json.loads(Path(evidence["files"]["policy-identity.json"]["path"]).read_text())
+        assert identity["service_id"] == "shared-service"
+        assert identity["session_id"] == peer.session
+    manifest = json.loads((Path(config.output.directory) / "run_manifest.json").read_text())
+    assert manifest["deployment"]["type"] == "task_worker_shared_policy"
 
 
 @pytest.fixture
@@ -926,3 +1024,17 @@ def test_exact_layout_configuration_rejects_non_boolean_before_launch(prepared, 
     with pytest.raises(ValueError, match="require_exact_layout must be a boolean"):
         run_robotics_evaluation(parse_run_config(prepared.raw))
     assert not peers.launched
+
+
+def test_memory60_external_policy_is_rejected_before_resource_acquisition(prepared):
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_memory_direct.yaml"))
+    raw["deployment"]["options"] = dict(EXTERNAL_POLICY)
+    with pytest.raises(ConfigError, match="Memory60 task-scoped RNG"):
+        validate_composition_config(parse_run_config(raw))
+
+
+def test_memory60_managed_task_session_remains_supported(prepared):
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_memory_direct.yaml"))
+    config = parse_run_config(raw)
+    validate_composition_config(config)
+    assert config.deployment.options["reuse_for_task"] is True

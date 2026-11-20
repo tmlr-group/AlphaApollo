@@ -57,46 +57,57 @@ def validate_config(config):
     )
     if config.deployment is None or config.deployment.type != "robodojo_native":
         raise ConfigError("RoboDojo requires deployment.type=robodojo_native")
+    managed_only = {"command", "checkpoint", "shutdown_timeout_s", "reuse_for_task"}
     policy = dict(
         _closed_options(
             config.deployment.options,
-            allowed={
-                "command",
-                "checkpoint",
-                "checkpoint_sha256",
-                "port",
-                "startup_timeout_s",
-                "infer_timeout_s",
-                "shutdown_timeout_s",
-                "reuse_for_task",
-            },
-            required={"command", "checkpoint", "checkpoint_sha256", "port"},
+            allowed=managed_only
+            | {"lifecycle", "checkpoint_sha256", "port", "startup_timeout_s", "infer_timeout_s"},
+            required={"checkpoint_sha256", "port"},
             where="deployment.options",
         )
     )
-    policy["command"] = _command(
-        policy["command"],
-        name="policy command",
-        reserved={
-            "--port",
-            "--host",
-            "--checkpoint",
-            "--identity-output",
-        },
-    )
-    if type(policy.get("reuse_for_task", False)) is not bool:
-        raise ConfigError("reuse_for_task must be a boolean")
-    if policy.get("reuse_for_task") and (
-        profile.profile_id != "robodojo_harness_memory60_v1"
-        or config.driver.type != "direct"
-        or profile.replan_steps != 50
-    ):
-        raise ConfigError("Task-scoped policy is reserved for the Memory Direct VLA comparison")
+    # Managed recipes keep their recorded option set; only an explicit lifecycle is stored.
+    lifecycle = policy.get("lifecycle", "managed")
+    if lifecycle not in {"managed", "external"}:
+        raise ConfigError("deployment.options.lifecycle must be 'managed' or 'external'")
+    if lifecycle == "external":
+        if profile.profile_id == "robodojo_harness_memory60_v1":
+            raise ConfigError(
+                "External RoboDojo policy does not support Memory60 task-scoped RNG; "
+                "use the managed deployment with reuse_for_task=true"
+            )
+        # The operator starts one shared service; the episode only opens a session on it.
+        forbidden = sorted(managed_only & policy.keys())
+        if forbidden:
+            raise ConfigError(f"external RoboDojo policy rejects managed-only fields: {forbidden}")
+    else:
+        missing = sorted({"command", "checkpoint"} - policy.keys())
+        if missing:
+            raise ConfigError(f"deployment.options is missing required keys: {missing}")
+        policy["command"] = _command(
+            policy["command"],
+            name="policy command",
+            reserved={
+                "--port",
+                "--host",
+                "--checkpoint",
+                "--identity-output",
+            },
+        )
+        if type(policy.get("reuse_for_task", False)) is not bool:
+            raise ConfigError("reuse_for_task must be a boolean")
+        if policy.get("reuse_for_task") and (
+            profile.profile_id != "robodojo_harness_memory60_v1"
+            or config.driver.type != "direct"
+            or profile.replan_steps != 50
+        ):
+            raise ConfigError("Task-scoped policy is reserved for the Memory Direct VLA comparison")
+        if not isinstance(policy["checkpoint"], str) or not policy["checkpoint"].strip():
+            raise ConfigError("RoboDojo checkpoint must be a path")
     for key in ("native_checkout", "evaluation_panel"):
         if not isinstance(worker[key], str) or not worker[key].strip():
             raise ConfigError(f"RoboDojo {key} must be a path")
-    if not isinstance(policy["checkpoint"], str) or not policy["checkpoint"].strip():
-        raise ConfigError("RoboDojo checkpoint must be a path")
     digest = policy["checkpoint_sha256"]
     if (
         not isinstance(digest, str)
@@ -110,12 +121,14 @@ def validate_config(config):
         or policy["port"] == worker["port"]
     ):
         raise ConfigError("RoboDojo policy requires a distinct valid port")
-    for values, key, default in (
+    timeouts = [
         (worker, "startup_timeout_s", 300.0),
         (policy, "startup_timeout_s", 180.0),
         (policy, "infer_timeout_s", 300.0),
-        (policy, "shutdown_timeout_s", 20.0),
-    ):
+    ]
+    if lifecycle == "managed":
+        timeouts.append((policy, "shutdown_timeout_s", 20.0))
+    for values, key, default in timeouts:
         number = values.setdefault(key, default)
         if type(number) not in (int, float) or not math.isfinite(number) or number <= 0:
             raise ConfigError(f"RoboDojo {key} must be finite and positive")

@@ -1,11 +1,14 @@
-"""Recipe-scoped Pi0.5 deployment with owned startup, inference and cleanup."""
+"""Recipe-scoped Pi0.5 deployment: owned per episode, or one shared external service."""
 
+import json
 import socket
 from pathlib import Path
 
 from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import ACTION_LAYOUT
 
 from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import (
+    ROBODOJO_OWNED_IMPLEMENTATION,
+    ROBODOJO_SHARED_IMPLEMENTATION,
     RoboDojoOpenPIAdapter,
     connect_robodojo_policy,
 )
@@ -18,26 +21,39 @@ class RoboDojoPolicy:
 
     def __init__(self, *, options, load_artifact):
         self.options = options
+        self.lifecycle = options.get("lifecycle", "managed")
         self._load = load_artifact
-        self._processes = ManagedProcesses(shutdown_timeout_s=options["shutdown_timeout_s"])
+        self._processes = ManagedProcesses(
+            shutdown_timeout_s=options.get("shutdown_timeout_s", 20.0)
+        )
         self._client = self._adapter = None
         self.metadata = None
         self._failed = False
         self._process = None
 
+    @property
+    def external(self):
+        return self.lifecycle == "external"
+
     def _require_running(self):
+        if self.external:
+            return
         if self._process is None or self._process.poll() is not None:
             self._failed = True
             raise RuntimeError("Owned RoboDojo policy process exited; refusing another service")
 
+    def _write_identity(self, directory):
+        (Path(directory) / "policy-identity.json").write_text(
+            json.dumps(self.metadata, indent=2) + "\n"
+        )
+
     def start(self, directory):
+        if self.external:
+            self._attach(directory)
+            return
         if self.options.get("reuse_for_task") and self._adapter is not None and not self._failed:
             self._require_running()
-            import json
-
-            (Path(directory) / "policy-identity.json").write_text(
-                json.dumps(self.metadata, indent=2)
-            )
+            self._write_identity(directory)
             return
         if self._client is not None or self._processes.active:
             raise RuntimeError("Previous policy episode must be closed before startup")
@@ -68,6 +84,9 @@ class RoboDojoPolicy:
             ],
         )
         self._require_running()
+        self._connect()
+
+    def _connect(self):
         self._client = connect_robodojo_policy(
             host="127.0.0.1",
             port=self.options["port"],
@@ -81,7 +100,43 @@ class RoboDojoPolicy:
             policy=self._client,
             load_artifact=self._load,
             checkpoint_sha256=self.options["checkpoint_sha256"],
+            implementation=ROBODOJO_OWNED_IMPLEMENTATION,
         )
+
+    def _attach(self, directory):
+        """Open one session on the operator-owned shared service; never spawn or probe."""
+        if self._client is not None:
+            raise RuntimeError("Previous policy session must be closed before startup")
+        self._failed = False
+        try:
+            self._client = connect_robodojo_policy(
+                host="127.0.0.1",
+                port=self.options["port"],
+                startup_timeout_s=self.options["startup_timeout_s"],
+            )
+            metadata = self._client.get_server_metadata()
+            if metadata.get("implementation") != ROBODOJO_SHARED_IMPLEMENTATION:
+                raise ValueError("External RoboDojo policy must be the shared harness service")
+            if metadata.get("checkpoint_sha256") != self.options["checkpoint_sha256"]:
+                raise ValueError("Shared RoboDojo policy serves a different checkpoint")
+            if type(metadata.get("max_batch")) is not int or metadata["max_batch"] < 2:
+                raise ValueError("Shared RoboDojo policy must run with max_batch >= 2")
+            if metadata.get("policy_rng_seed") != 0:
+                raise ValueError("RoboDojo requires a fresh seed-0 policy session")
+            session = metadata.get("session_id")
+            if not isinstance(session, str) or not session:
+                raise ValueError("Shared RoboDojo policy did not assign a session")
+            self.metadata = metadata
+            self._adapter = RoboDojoOpenPIAdapter(
+                policy=self._client,
+                load_artifact=self._load,
+                checkpoint_sha256=self.options["checkpoint_sha256"],
+                implementation=ROBODOJO_SHARED_IMPLEMENTATION,
+            )
+            self._write_identity(directory)
+        except BaseException:
+            self.close()
+            raise
 
     def infer(self, *, observation, prompt):
         if self._adapter is None or self._failed:

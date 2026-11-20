@@ -129,6 +129,19 @@ def test_shutdown_timeout_must_exceed_teardown_bound(tmp_path):
         hostenv.check_shutdown_timeout(LAUNCH, 99, env)
 
 
+def test_external_policy_worker_gets_a_shutdown_budget_past_the_bound(tmp_path):
+    """An external shared policy declares no shutdown_timeout_s (lifecycle: external)."""
+    cfg = tmp_path / "launch.json"
+    cfg.write_text('{"teardown_grace_s": 20}')
+    env = {"RDSIM_LAUNCH_CONFIG": str(cfg)}
+    assert hostenv.worker_shutdown_timeout(LAUNCH, None, env) == 40.0
+    assert hostenv.worker_shutdown_timeout(LAUNCH, None, {}) == 30.0
+    assert hostenv.worker_shutdown_timeout(["python3", "-m", "worker"], None, env) == 20.0
+    assert hostenv.worker_shutdown_timeout(LAUNCH, 31, env) == 31  # a declared budget stays
+    with pytest.raises(ValueError, match=r"\(30\)"):
+        hostenv.worker_shutdown_timeout(LAUNCH, 30, env)
+
+
 def test_teardown_bound_matches_the_launcher():
     """The launcher may take grace + KILL_AFTER_S, then STRAGGLER_WAIT_S for leftover processes."""
     from alphaapollo.domains.robotics.runtime.backends.robodojo import rdsim_launch

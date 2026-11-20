@@ -49,3 +49,63 @@ def test_checkpoint_content_identity_includes_normalizer(tmp_path):
     first = checkpoint_identity(tmp_path)
     norm.write_text('{"changed": true}')
     assert checkpoint_identity(tmp_path)["checkpoint_sha256"] != first["checkpoint_sha256"]
+
+
+@pytest.mark.parametrize(
+    "options, max_batch, policy_name, buckets",
+    [
+        ({}, 3, "power_of_two", [1, 2, 3]),
+        ({"fixed_max_batch": False}, 3, "power_of_two", [1, 2, 3]),
+        ({"fixed_max_batch": True}, 2, "fixed_max_batch", [2]),
+        ({"fixed_max_batch": True}, 5, "fixed_max_batch", [5]),
+    ],
+)
+def test_shared_serve_records_the_actual_sampler_configuration(
+    monkeypatch, tmp_path, options, max_batch, policy_name, buckets
+):
+    import json
+    import sys
+    from types import SimpleNamespace
+
+    from alphaapollo.domains.robotics.policy.serving import robodojo_server
+
+    model_policy = SimpleNamespace(_sample_kwargs={}, _rng=None)
+    identity = {"checkpoint_sha256": "a" * 64}
+    monkeypatch.setattr(robodojo_server, "checkpoint_identity", lambda _: identity)
+    monkeypatch.setattr(
+        robodojo_server.harness,
+        "resolve",
+        lambda *args: lambda **kwargs: SimpleNamespace(_policy=model_policy),
+    )
+    seen = []
+
+    class Service:
+        def __init__(self, engine, *, metadata, **kwargs):
+            self.metadata = {**metadata, "service_id": "fixture", "max_batch": max_batch}
+            seen.append((engine, self.metadata))
+
+        def serve_forever(self):
+            pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "alphaapollo.domains.robotics.policy.serving.harness",
+        SimpleNamespace(SharedPolicyService=Service),
+    )
+    output = tmp_path / "identity.json"
+    robodojo_server.serve(
+        checkpoint="fixture",
+        identity_output=output,
+        shared=True,
+        port=18001,
+        harness_port=18002,
+        max_batch=max_batch,
+        **options,
+    )
+    engine, metadata = seen[0]
+    assert engine.buckets == buckets
+    assert engine.sampler_bucket_policy == policy_name
+    assert metadata["sampler_bucket_policy"] == policy_name
+    assert metadata["sampler_buckets"] == buckets
+    assert metadata["warmup_inferences"] == 1
+    assert json.loads(output.read_text()) == metadata
