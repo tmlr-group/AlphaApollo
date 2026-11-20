@@ -276,12 +276,19 @@ def _resolve_agent_capabilities(
     )
 
 
+# Opt-in in-episode memory aids, each switchable for ablations:
+# image_pointers names the workspace copy of each new observation's frames;
+# protect_key_frames removes the initial and note-cited frames last;
+# facts_guide adds the same note-taking guide to the README for every task.
+WORKSPACE_MEMORY_AIDS = ("image_pointers", "protect_key_frames", "facts_guide")
+
+
 def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]:
     """Validate the opt-in episode workspace before any resource is built."""
 
     options = _closed_options(
         value,
-        allowed={"image", "python", "timeout_s", "archive_dir"},
+        allowed={"image", "python", "timeout_s", "archive_dir", "memory_aids"},
         required={"image"},
         where="driver.options.workspace",
     )
@@ -299,9 +306,20 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
     archive = options.get("archive_dir")
     if archive is not None and (not isinstance(archive, str) or not Path(archive).is_absolute()):
         raise ConfigError("driver.options.workspace.archive_dir must be an absolute path")
+    aids = _closed_options(
+        options.get("memory_aids", {}),
+        allowed=set(WORKSPACE_MEMORY_AIDS),
+        required=set(),
+        where="driver.options.workspace.memory_aids",
+    )
+    if any(type(flag) is not bool for flag in aids.values()):
+        raise ConfigError("driver.options.workspace.memory_aids values must be booleans")
     resolved = {"image": image, "python": python, "timeout_s": timeout}
     if archive is not None:
         resolved["archive_dir"] = archive
+    enabled = [name for name in WORKSPACE_MEMORY_AIDS if aids.get(name)]
+    if enabled:
+        resolved["memory_aids"] = enabled
     return resolved
 
 
@@ -1144,12 +1162,18 @@ def _agent_method_identity(
         # What the agent can read and write changes the method. Locations
         # (archive, interpreter path) do not; the image ID pins the interpreter.
         # The interface digest changes whenever the README or a tool spec does.
+        aids = spec.workspace.get("memory_aids", [])
         method_identity["workspace"] = {
             "layout": "episode_workspace_v1",
             "image": spec.workspace["image"],
             "tools": list(spec.capabilities.workspace_tool_ids),
-            "interface_sha256": workspace_interface_sha256(spec.capabilities.workspace_tool_ids),
+            "interface_sha256": workspace_interface_sha256(
+                spec.capabilities.workspace_tool_ids, facts_guide="facts_guide" in aids
+            ),
         }
+        if aids:
+            # Absent when none is enabled, so earlier identities stay unchanged.
+            method_identity["workspace"]["memory_aids"] = list(aids)
     if pi_configured_default:
         method_identity.update(
             agent="pi",

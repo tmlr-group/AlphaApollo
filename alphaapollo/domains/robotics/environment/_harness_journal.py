@@ -106,10 +106,14 @@ class HarnessJournal:
         *,
         load_artifact: Callable[[Any], bytes] | None,
         image_frame: str,
+        image_pointers: bool = False,
     ) -> None:
         self._workspace = workspace
         self._load_artifact = load_artifact
         self._image_frame = image_frame
+        self._image_pointers = image_pointers
+        # Frame files written by the latest start/turn, until the Environment takes them.
+        self._new_frames: list[str] = []
         self._last_obs: str | None = None
         # Error text -> occurrences. A full receipts file fails on every later
         # call, so repeats are counted rather than listed or logged again.
@@ -129,10 +133,26 @@ class HarnessJournal:
         observation: Any,
         context: Mapping[str, Any] | None = None,
     ) -> None:
+        self._new_frames = []
         self._guard(self._start, instruction, payload, observation, context)
 
     def turn(self, evidence: Mapping[str, Any], transition: Any, observation: Any) -> None:
+        self._new_frames = []
         self._guard(self._turn, evidence, transition, observation)
+
+    def take_image_pointer(self) -> dict[str, str] | None:
+        """A text block naming the frames the last start/turn wrote, at most once.
+
+        The Environment places it before those frames. When the runtime later
+        drops the images from its context, this text stays, so the model can
+        still read the frames from the workspace. Only files actually written
+        are named; ``None`` when pointers are off or no frame was written.
+        """
+
+        frames, self._new_frames = self._new_frames, []
+        if not self._image_pointers or not frames:
+            return None
+        return {"type": "text", "text": f"These camera frames are saved as {', '.join(frames)}."}
 
     def report_incomplete(self) -> None:
         """Log once, at the end of the episode, that the record has gaps."""
@@ -294,6 +314,7 @@ class HarnessJournal:
             {"seq": sequence, "sim_step": sim_step, "dir": directory, "files": files},
         )
         self._last_obs = directory
+        self._new_frames = [f"{directory}/{name}" for name in files if name != "state.json"]
         return directory
 
     def _guard(self, function: Callable[..., Any], *args: Any) -> Any:

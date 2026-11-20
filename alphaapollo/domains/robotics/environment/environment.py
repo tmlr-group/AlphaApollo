@@ -207,10 +207,14 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         readonly_workspace: Any | None = None,
         workspace: Any | None = None,
         workspace_archive_dir: str | None = None,
+        workspace_image_pointers: bool = False,
     ) -> None:
         if type(act_motion_intent) is not bool:
             raise TypeError("act_motion_intent must be boolean")
         self._act_motion_intent = act_motion_intent
+        # Checked before the workspace is claimed or wrapped below.
+        if type(workspace_image_pointers) is not bool:
+            raise TypeError("workspace_image_pointers must be boolean")
         if type(act_motion_policies) is not bool:
             raise TypeError("act_motion_policies must be boolean")
         self._act_motion_policies = act_motion_policies
@@ -391,8 +395,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
 
             # Harness-written episode files (receipts, frames, summary) in the workspace.
             self._harness = HarnessJournal(
-                workspace, load_artifact=load_artifact, image_frame=image_frame
+                workspace,
+                load_artifact=load_artifact,
+                image_frame=image_frame,
+                image_pointers=workspace_image_pointers,
             )
+        if workspace_image_pointers and self._harness is None:
+            raise ValueError("workspace_image_pointers requires an episode workspace")
         self._boundary_journal = ExecutionJournal(self._environment_execution_id)
         self._execution_turns: list[dict[str, Any]] = []
         self._execution_lock = Lock()
@@ -648,6 +657,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     observation=public_observation,
                     context=initial_observation.get("prompt_layers"),
                 )
+                pointer = self._harness.take_image_pointer()
+                if pointer is not None and image_blocks:
+                    image_blocks = (pointer, *image_blocks)
             observation_text = format_observation(initial_observation)
             model_content = initial_model_content(
                 instruction=self._instruction,
@@ -828,6 +840,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         if self._harness is not None:
             self._harness.turn(evidence, transition, self._harness_observation)
             self._harness_observation = None
+            pointer = self._harness.take_image_pointer()
+            feedback = self._feedback
+            if pointer is not None and feedback is not None and feedback.image_blocks:
+                # Frames are written only by a step that also set this turn's feedback.
+                self._feedback = replace(feedback, image_blocks=(pointer, *feedback.image_blocks))
         self._publish_execution_turn(evidence)
         return replace(
             transition,

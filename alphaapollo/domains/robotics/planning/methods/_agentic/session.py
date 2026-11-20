@@ -168,7 +168,7 @@ class AgentEpisodeSession:
         prompt_layers=None,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
-        # Opt-in per-episode workspace (image, python, timeout_s, archive_dir).
+        # Opt-in per-episode workspace (image, python, timeout_s, archive_dir, memory_aids).
         self._workspace = dict(workspace) if workspace is not None else None
         self._prompt_layers = None
         if prompt_layers is not None:
@@ -757,25 +757,32 @@ class AgentEpisode:
         from pathlib import Path
 
         from alphaapollo.tool_execution.tools.episode_workspace import (
-            WORKSPACE_README,
             PodmanEpisodeWorkspaceExecutor,
+            workspace_readme,
         )
 
+        aids = set(options.get("memory_aids", ()))
+        readme = workspace_readme(facts_guide="facts_guide" in aids)
         kit = Path(tempfile.mkdtemp(prefix="apollo-robokit-"))
         try:
             (kit / "robokit").mkdir()
-            (kit / "robokit/README.md").write_text(WORKSPACE_README, encoding="utf-8")
+            (kit / "robokit/README.md").write_text(readme, encoding="utf-8")
             # The executor keeps the registered text; the directory is not needed after.
             workspace = PodmanEpisodeWorkspaceExecutor(
                 str(kit),
-                {"robokit/README.md": hashlib.sha256(WORKSPACE_README.encode()).hexdigest()},
+                {"robokit/README.md": hashlib.sha256(readme.encode()).hexdigest()},
                 image=options["image"],
                 python_executable=options.get("python", "/usr/local/bin/python"),
                 timeout_s=options.get("timeout_s", 20),
+                keep_key_frames="protect_key_frames" in aids,
             )
         finally:
             shutil.rmtree(kit)
-        return {"workspace": workspace, "workspace_archive_dir": options.get("archive_dir")}
+        return {
+            "workspace": workspace,
+            "workspace_archive_dir": options.get("archive_dir"),
+            "workspace_image_pointers": "image_pointers" in aids,
+        }
 
     def completed_evidence(self) -> dict[str, Any]:
         from alphaapollo.reasoning.agents.evidence import agent_trajectory_record

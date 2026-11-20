@@ -17,6 +17,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 import threading
 from collections.abc import Iterable
 from pathlib import Path
@@ -103,14 +104,30 @@ You may write text to notes/<name> and scripts/<name> with `write`; scripts are 
 Page long files with `read` offset. Reading obs/call_N/<camera>.png attaches the image.
 Everything here is discarded when the episode ends.
 """
+# Opt-in memory aid; like the README, the same text for every task.
+FACTS_GUIDE = """
+Older images leave your context; notes/ stays readable for the whole episode. When you
+see something you may need later that could become hidden, leave the view or change,
+write it to notes/facts.md right away, one line per fact, citing the obs/call_N it was
+seen in. Keep your progress there too, and update a line when it stops being true:
+
+- [obs/call_N] <what you saw> | <what could make it stop being true>
+- [progress] <what is done and what remains>
+"""
 
 
-def interface_sha256(tool_ids: Iterable[str]) -> str:
+def workspace_readme(*, facts_guide: bool = False) -> str:
+    """The README the agent reads, with the opt-in facts guide appended."""
+
+    return WORKSPACE_README + FACTS_GUIDE if facts_guide else WORKSPACE_README
+
+
+def interface_sha256(tool_ids: Iterable[str], *, facts_guide: bool = False) -> str:
     """Digest of what the agent is told: the README and the granted tool specs."""
 
     granted = set(tool_ids)
     tools = [spec.to_openai_tool() for spec in EPISODE_SPECS if spec.tool_id in granted]
-    contract = {"readme": WORKSPACE_README, "tools": tools}
+    contract = {"readme": workspace_readme(facts_guide=facts_guide), "tools": tools}
     return hashlib.sha256(
         json.dumps(contract, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -118,6 +135,7 @@ def interface_sha256(tool_ids: Iterable[str]) -> str:
 
 _WORKER = Path(__file__).with_name("_episode_worker.py")
 _BOUNDED_CORE = Path(__file__).with_name("_bounded_write_worker.py")
+_CITED_CALL = re.compile(r"obs/call_(\d{4,6})")
 
 
 class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
@@ -129,9 +147,12 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
     _output_bytes = 8192 + 128
     _capture_bytes = 65536
 
-    def __init__(self, root, files, *, max_calls=256, **options):
+    def __init__(self, root, files, *, max_calls=256, keep_key_frames=False, **options):
+        if type(keep_key_frames) is not bool:
+            raise TypeError("keep_key_frames must be boolean")
         super().__init__(root, files, max_calls=max_calls, **options)
         self.catalog = ToolCatalog(EPISODE_SPECS)
+        self._keep_key_frames = keep_key_frames
         self._harness: HarnessArea | None = None
         self._images: dict[str, tuple[str, bytes]] = {}
         self._current_call: str | None = None
@@ -170,6 +191,20 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         with self._image_lock:
             return self._images.pop(call_id, None)
 
+    def _cited_calls(self) -> set[int]:
+        """The obs/call_N directories the agent's notes cite.
+
+        The harness area asks during a harness write, which holds the lock
+        that also serializes the agent's ``write``.
+        """
+
+        return {
+            int(match.group(1))
+            for path, text in self._files.items()
+            if path.startswith("notes/")
+            for match in _CITED_CALL.finditer(text)
+        }
+
     def _area(self) -> HarnessArea:
         if self._harness is None:
             raise RuntimeError("episode workspace is not prepared")
@@ -200,7 +235,10 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
 
     # -- container layout --------------------------------------------------
     def _configure_mounts(self, data, reader, metadata):
-        self._harness = HarnessArea(self._temporary / "harness")
+        self._harness = HarnessArea(
+            self._temporary / "harness",
+            cited_calls=self._cited_calls if self._keep_key_frames else None,
+        )
         agent = self._temporary / "agent"
         agent.mkdir(mode=0o700)
         for name in ("notes", "scripts"):
