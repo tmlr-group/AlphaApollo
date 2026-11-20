@@ -281,7 +281,8 @@ def _resolve_agent_capabilities(
 # image_pointers names the workspace copy of each new observation's frames;
 # protect_key_frames removes the initial and note-cited frames last;
 # facts_guide adds the same note-taking guide to the README for every task.
-WORKSPACE_MEMORY_AIDS = ("image_pointers", "protect_key_frames", "facts_guide")
+# compaction_guide summarizes a compaction as one episode, with a fixed robot focus.
+WORKSPACE_MEMORY_AIDS = ("image_pointers", "protect_key_frames", "facts_guide", "compaction_guide")
 
 
 def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]:
@@ -328,6 +329,16 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
     if archive is not None:
         resolved["archive_dir"] = archive
     enabled = [name for name in WORKSPACE_MEMORY_AIDS if aids.get(name)]
+    session = runtime.options.get("session") or {}
+    if "compaction_guide" in enabled and not (
+        session.get("context_limit") is not None or session.get("sampling")
+    ):
+        # Only the extension's own compaction request (sampling or context_limit)
+        # carries the guide; Pi's unconfigured native summary would ignore it.
+        raise ConfigError(
+            "driver.options.workspace.memory_aids.compaction_guide requires the Pi session "
+            "to set context_limit or sampling"
+        )
     if enabled:
         resolved["memory_aids"] = enabled
     file_tools = options.get("file_tools", "apollo")
@@ -1199,7 +1210,10 @@ def _agent_method_identity(
             "image": spec.workspace["image"],
             "tools": list(spec.capabilities.workspace_tool_ids),
             "interface_sha256": workspace_interface_sha256(
-                spec.capabilities.workspace_tool_ids, pi_tools, facts_guide="facts_guide" in aids
+                spec.capabilities.workspace_tool_ids,
+                pi_tools,
+                facts_guide="facts_guide" in aids,
+                compaction="compaction_guide" in aids,
             ),
         }
         if aids:

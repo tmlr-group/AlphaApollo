@@ -120,6 +120,30 @@ seen in. Keep your progress there too, and update a line when it stops being tru
 """
 
 
+# Opt-in memory aid: the focus added to Pi's own compaction prompt, the same
+# for every task. Tested on a recorded RoboDojo compaction (docs, memory aids).
+COMPACTION_GUIDE = (
+    "This conversation is one continuous robot episode: a single task message followed by "
+    "tool calls that act on the scene. Earlier and later parts may be summarized separately "
+    "and joined, so describe only what these messages show; never say the agent is waiting "
+    "for a first observation or is blocked unless a message says so. Record: what the task "
+    "requires; the latest observed state of the scene and the robot, with the call it was "
+    "observed in, separating what was measured or verified from what was assumed; what was "
+    "tried, what failed and why; the remaining step budget if a message reports it. Mark "
+    "identifiers that can change between calls (region ids, observation ids, image "
+    "references) as possibly stale. Details stay in the episode workspace: "
+    "/workspace/receipts.jsonl has every tool call and its result, /workspace/obs/call_N/ "
+    "the camera frames, /workspace/notes/ the agent's own notes."
+)
+_COMPACTION_FACTS = " Facts the agent recorded are in /workspace/notes/facts.md."
+
+
+def compaction_guide(*, facts_guide: bool = False) -> str:
+    """The compaction focus; it names notes/facts.md when the facts guide is on."""
+
+    return COMPACTION_GUIDE + _COMPACTION_FACTS if facts_guide else COMPACTION_GUIDE
+
+
 def workspace_readme(*, facts_guide: bool = False) -> str:
     """The README the agent reads, with the opt-in facts guide appended."""
 
@@ -127,9 +151,14 @@ def workspace_readme(*, facts_guide: bool = False) -> str:
 
 
 def interface_sha256(
-    tool_ids: Iterable[str], pi_tools: PiFileTools | None = None, *, facts_guide: bool = False
+    tool_ids: Iterable[str],
+    pi_tools: PiFileTools | None = None,
+    *,
+    facts_guide: bool = False,
+    compaction: bool = False,
 ) -> str:
-    """Digest of what the agent is told: the README and the granted tool specs.
+    """Digest of what the agent is told: the README, the granted tool specs and,
+    with the compaction guide, the focus its context summaries are written with.
 
     With Pi's file tools it also covers the Pi version and our adapter, which
     together decide what the tools return.
@@ -141,6 +170,8 @@ def interface_sha256(
     contract: dict = {"readme": workspace_readme(facts_guide=facts_guide), "tools": tools}
     if pi_tools is not None:
         contract["pi_file_tools"] = pi_tools.identity()
+    if compaction:
+        contract["compaction_guide"] = compaction_guide(facts_guide=facts_guide)
     return hashlib.sha256(
         json.dumps(contract, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()

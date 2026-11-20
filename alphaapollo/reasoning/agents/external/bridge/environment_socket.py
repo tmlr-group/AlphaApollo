@@ -101,6 +101,10 @@ class RuntimeEnvironmentSocket:
             if getattr(environment, "records_compaction_summary", False) is True:
                 # Tells the Pi extension to send compaction summaries; others never do.
                 endpoint["compaction_summary"] = True
+            guide = getattr(environment, "compaction_guide", None)
+            if isinstance(guide, str) and guide.strip():
+                # The Pi extension adds this focus to its compaction requests.
+                endpoint["compaction_guide"] = guide
             descriptor = json.dumps(endpoint)
             file_descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(file_descriptor, "w", encoding="utf-8") as endpoint_file:

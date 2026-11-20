@@ -167,6 +167,23 @@ def test_interface_digest_follows_the_granted_contract():
     # The facts guide is part of what the agent is told.
     assert digest == episode_workspace.interface_sha256(("read", "ls"), facts_guide=False)
     assert digest != episode_workspace.interface_sha256(("read", "ls"), facts_guide=True)
+    # So is the focus its context summaries are written with.
+    guided = episode_workspace.interface_sha256(("read", "ls"), compaction=True)
+    assert guided != digest
+    both = episode_workspace.interface_sha256(("read", "ls"), facts_guide=True, compaction=True)
+    assert both not in {digest, guided}
+
+
+def test_compaction_guide_is_the_same_for_every_task():
+    from alphaapollo.tool_execution.tools.episode_workspace import (
+        COMPACTION_GUIDE,
+        compaction_guide,
+    )
+
+    assert compaction_guide() == COMPACTION_GUIDE
+    assert "/workspace/receipts.jsonl" in COMPACTION_GUIDE and "stale" in COMPACTION_GUIDE
+    assert "facts.md" not in COMPACTION_GUIDE
+    assert compaction_guide(facts_guide=True).endswith("/workspace/notes/facts.md.")
 
 
 def test_facts_guide_extends_the_same_readme_for_every_task():

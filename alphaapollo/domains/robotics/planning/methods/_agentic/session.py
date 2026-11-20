@@ -758,6 +758,7 @@ class AgentEpisode:
 
         from alphaapollo.tool_execution.tools.episode_workspace import (
             PodmanEpisodeWorkspaceExecutor,
+            compaction_guide,
             workspace_readme,
         )
         from alphaapollo.tool_execution.tools.pi_file_tools import PiFileTools
@@ -788,6 +789,11 @@ class AgentEpisode:
             "workspace": workspace,
             "workspace_archive_dir": options.get("archive_dir"),
             "workspace_image_pointers": "image_pointers" in aids,
+            "workspace_compaction_guide": (
+                compaction_guide(facts_guide="facts_guide" in aids)
+                if "compaction_guide" in aids
+                else None
+            ),
         }
 
     def completed_evidence(self) -> dict[str, Any]:
