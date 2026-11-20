@@ -519,8 +519,9 @@ _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 # result. Camera calibration and proposal review have separate budgets below;
 # errors and ordinary tool results retain the shared 1 KiB stream limit.
 MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
-# Episode-workspace pages are at most 8 KiB of UTF-8 text; the bound is measured on that text.
-MAX_WORKSPACE_RESULT_BYTES = 16 * 1024
+# Episode-workspace pages are at most 8 KiB of UTF-8 text, or 50 KB with Pi's own
+# file tools (pi_file_tools.py); the bound is measured on that text.
+MAX_WORKSPACE_RESULT_BYTES = 64 * 1024
 _WORKSPACE_TOOL_IDS = frozenset({"read", "ls", "grep", "find", "write"})
 # Workspace executor preflight codes whose messages are fixed strings.
 _WORKSPACE_REFUSAL_CODES = frozenset(

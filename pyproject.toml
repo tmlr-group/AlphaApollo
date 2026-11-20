@@ -222,6 +222,8 @@ include-package-data = true
 "alphaapollo.prompts.resources.environments" = ["*.yaml"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.
 "alphaapollo.reasoning.agents.external.bridge" = ["*.ts"]
+# Runs Pi's own file tools for the episode workspace (pi_file_tools.py).
+"alphaapollo.tool_execution.tools" = ["pi_file_tools.mjs"]
 
 [tool.setuptools.packages.find]
 where = ["."]
