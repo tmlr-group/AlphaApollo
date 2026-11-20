@@ -760,6 +760,7 @@ class AgentEpisode:
             PodmanEpisodeWorkspaceExecutor,
             workspace_readme,
         )
+        from alphaapollo.tool_execution.tools.pi_file_tools import PiFileTools
 
         aids = set(options.get("memory_aids", ()))
         readme = workspace_readme(facts_guide="facts_guide" in aids)
@@ -775,6 +776,11 @@ class AgentEpisode:
                 python_executable=options.get("python", "/usr/local/bin/python"),
                 timeout_s=options.get("timeout_s", 20),
                 keep_key_frames="protect_key_frames" in aids,
+                pi_tools=(
+                    PiFileTools(options["node"], options["pi_package"])
+                    if options.get("file_tools") == "pi"
+                    else None
+                ),
             )
         finally:
             shutil.rmtree(kit)
