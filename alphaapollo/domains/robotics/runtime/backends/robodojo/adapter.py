@@ -13,6 +13,9 @@ from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import (
 from alphadiana.data_preprocess.robotics.protocols.robodojo_memory import (
     PROTOCOL as MEMORY_PROTOCOL,
 )
+from alphadiana.data_preprocess.robotics.protocols.robodojo_official import (
+    PROTOCOL as OFFICIAL_PROTOCOL,
+)
 
 from alphaapollo.domains.robotics.runtime.backends.robodojo.control import Control
 from alphaapollo.domains.robotics.runtime.backends.robodojo.observation import Observation
@@ -96,7 +99,11 @@ class RoboDojoBackend(Control, Observation):
             }
             if any(meta.get(k) != v for k, v in expected.items()):
                 raise ValueError("RoboDojo worker task/embodiment metadata does not match")
-            evaluated = task.backend_metadata.get("protocol") in {PROTOCOL, MEMORY_PROTOCOL}
+            evaluated = task.backend_metadata.get("protocol") in {
+                PROTOCOL,
+                MEMORY_PROTOCOL,
+                OFFICIAL_PROTOCOL,
+            }
             if self._expected_harness_revision is not None and (
                 meta.get("harness_revision") != self._expected_harness_revision
                 or meta.get("episode_lifecycle") != "task"

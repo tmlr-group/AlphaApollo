@@ -580,7 +580,9 @@ def test_setup_rejects_an_installed_legacy_cli_before_serving(tmp_path: Path) ->
     site_packages = _create_offline_venv(environment)
     metadata = next(site_packages.glob("alphacore_cli-*.dist-info/METADATA"))
     content = metadata.read_text()
-    content = content.replace("Version: 0.2.1", "Version: 0.2.0")
+    content = content.replace(
+        f"Version: {importlib.metadata.version('alphacore-cli')}", "Version: 0.2.0"
+    )
     metadata.write_text(content)
     result, log = _setup_with_existing_environment(tmp_path, environment)
     assert result.returncode != 0

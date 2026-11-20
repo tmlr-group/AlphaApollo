@@ -20,6 +20,12 @@ from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import PRO
 from alphadiana.data_preprocess.robotics.protocols.robodojo_memory import (
     TASK_HORIZONS as MEMORY_HORIZONS,
 )
+from alphadiana.data_preprocess.robotics.protocols.robodojo_official import (
+    PROTOCOL as OFFICIAL_PROTOCOL,
+)
+from alphadiana.data_preprocess.robotics.protocols.robodojo_official import (
+    TASK_HORIZONS as OFFICIAL_HORIZONS,
+)
 from alphadiana.data_preprocess.robotics.protocols.robodojo_panel import case_identity, native_panel
 
 from alphaapollo.domains.robotics.runtime.backends import harness
@@ -79,7 +85,9 @@ class NativeWorker:
         self.observation = None
         self.depth_frames = {}
         self.kinematics = None
-        self.native_horizon = {**TASK_HORIZONS, **MEMORY_HORIZONS}[case["task"]]
+        self.native_horizon = {**TASK_HORIZONS, **MEMORY_HORIZONS, **OFFICIAL_HORIZONS}[
+            case["task"]
+        ]
         self.horizon = self.native_horizon + extra_steps
         self.metadata = dict(
             simulator="RoboDojo",
@@ -232,10 +240,22 @@ class NativeWorker:
 
     def _finish(self, reason):
         self.finished = True
+        # The native official evaluator excludes support-arm instability from
+        # the score denominator. Other runtime errors remain errors, not exclusions.
+        unstable = (
+            self.done
+            and not self.poisoned
+            and self.panel["panel_id"] == OFFICIAL_PROTOCOL
+            and 0 in getattr(self.benchmark._env, "unstable_envs", set())
+        )
         outcome = dict(
-            status="native_completed" if self.done else "incomplete",
+            status="native_unstable_excluded"
+            if unstable
+            else "native_completed"
+            if self.done
+            else "incomplete",
             complete=self.done,
-            valid_for_success_rate=self.done and not self.poisoned,
+            valid_for_success_rate=self.done and not self.poisoned and not unstable,
             native_control_steps=self.steps,
             native_step_limit=self.horizon,
             native_success=self.success,
@@ -245,6 +265,8 @@ class NativeWorker:
             metric_authority="vla-evaluation-harness",
             harness_revision=harness.REVISION,
         )
+        if self.panel["panel_id"] == OFFICIAL_PROTOCOL:
+            outcome["native_unstable"] = unstable
         _write(self.output / "evaluation_outcome.json", outcome)
         return outcome
 
@@ -339,6 +361,30 @@ def _prepare_native_imports(native_checkout):
     importlib.import_module("utils.load_file")
 
 
+def serve_connection(connection, worker):
+    """Negotiate transport over metadata; never replay a simulator operation."""
+    allow_msgpack = False
+    while True:
+        try:
+            request, codec = protocol.receive_frame(connection, allow_msgpack=allow_msgpack)
+        except EOFError:
+            return
+        reply = dict(version=protocol.VERSION, id=request.get("id"))
+        try:
+            if request.get("version") != protocol.VERSION:
+                raise ValueError("Worker RPC version mismatch")
+            result = worker.dispatch(request["op"], request["args"])
+            if request["op"] == "metadata":
+                result = {**result, "rpc_codecs": protocol.available_codecs()}
+                allow_msgpack = protocol.MSGPACK in result["rpc_codecs"]
+            reply.update(ok=True, result=result)
+        except Exception as error:
+            reply.update(ok=False, error=f"{type(error).__name__}: {error}")
+            protocol.send(connection, reply, codec=codec)
+            raise
+        protocol.send(connection, reply, codec=codec)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("task", "output", "eval-manifest", "case-file", "native-checkout"):
@@ -388,23 +434,7 @@ def main():
             listener.listen(1)
             connection, _ = listener.accept()
             with connection:
-                while True:
-                    try:
-                        request = protocol.receive(connection)
-                    except EOFError:
-                        break
-                    reply = dict(version=protocol.VERSION, id=request.get("id"))
-                    try:
-                        if request.get("version") != protocol.VERSION:
-                            raise ValueError("Worker RPC version mismatch")
-                        reply.update(
-                            ok=True, result=worker.dispatch(request["op"], request["args"])
-                        )
-                    except Exception as error:
-                        reply.update(ok=False, error=f"{type(error).__name__}: {error}")
-                        protocol.send(connection, reply)
-                        raise
-                    protocol.send(connection, reply)
+                serve_connection(connection, worker)
     finally:
         benchmark.cleanup()
 

@@ -252,6 +252,128 @@ class Policy:
         )
 
 
+class SharedPolicy(Policy):
+    producer = "fresh"
+
+    def get_server_metadata(self):
+        return {
+            **super().get_server_metadata(),
+            "implementation": "native_harness_batched_v1",
+            "server_id": "owned",
+            "session_id": "fresh",
+            "policy_rng_seed": 0,
+            "session_rng": "post_native_warmup",
+            "alphaapollo": {"harness_service_id": "native"},
+        }
+
+    def infer(self, inputs):
+        response = super().infer(inputs)
+        if self.producer is not None:
+            response["policy_identity"]["session_id"] = self.producer
+        return response
+
+
+@pytest.mark.parametrize("producer", [None, "foreign"])
+def test_shared_openpi_rejects_unverified_producer(setup, producer):
+    peer = SharedPolicy()
+    peer.producer = producer
+    adapter = RoboDojoOpenPIAdapter(
+        policy=peer, load_artifact=setup.store.get, checkpoint_sha256="a" * 64, server_id="owned"
+    )
+    with pytest.raises(ValueError, match="producing session"):
+        adapter.infer(observation=setup.episode.observe(), prompt="test")
+
+
+def test_memory_rollout_records_first_validated_chunk(setup, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from alphaapollo.domains.robotics.policy.serving import robodojo
+
+    peer = SharedPolicy()
+    peer.producer = "model-session"
+    peer._ws = Mock()
+    monkeypatch.setattr(robodojo, "connect_robodojo_policy", lambda **kwargs: peer)
+    policy = robodojo.RoboDojoPolicy(
+        options=dict(
+            port=1234,
+            startup_timeout_s=1,
+            shutdown_timeout_s=1,
+            checkpoint_sha256="a" * 64,
+            reuse_for_task=True,
+        ),
+        load_artifact=setup.store.get,
+        server_id="owned",
+    )
+
+    def infer(*, invalid=False):
+        prediction = policy.iter_infer(observation=setup.episode.observe(), prompt="test")
+        response = peer.infer(next(prediction))
+        response.update(
+            alphaapollo_harness_service_id="native",
+            alphaapollo_policy_scope="task",
+            alphaapollo_policy_session_id=peer.producer,
+        )
+        if invalid:
+            response["actions"][0, 0] = np.nan
+        try:
+            prediction.send(response)
+        except StopIteration as done:
+            return done.value
+        pytest.fail("Expected one action chunk")
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    try:
+        policy.start(first)
+        assert policy.metadata["session_id"] == "fresh"
+        assert policy.metadata["inference_session_id"] is None
+        assert infer().metadata["inference_index"] == 0
+        assert infer().metadata["inference_index"] == 1
+        recorded = json.loads((first / "policy-identity.json").read_text())
+        assert recorded["session_id"] == "fresh"
+        assert (recorded["inference_session_id"], recorded["first_inference_index"]) == (
+            "model-session",
+            0,
+        )
+        policy.start(second)
+        with pytest.raises(ValueError, match="finite 50x14"):
+            infer(invalid=True)
+        recorded = json.loads((second / "policy-identity.json").read_text())
+        assert recorded["session_id"] == "fresh"
+        assert (
+            recorded["inference_session_id"] is None and recorded["first_inference_index"] is None
+        )
+    finally:
+        policy.close()
+
+
+def test_episode_sampling_reaches_robodojo_policy_and_evidence(setup):
+    from alphaapollo.domains.robotics.policy.sampling import episode_sampling
+
+    class EpisodePolicy(SharedPolicy):
+        def get_server_metadata(self):
+            return {
+                **super().get_server_metadata(),
+                "session_rng": "episode_v1",
+                "alphaapollo": {"sampling": "episode_v1"},
+            }
+
+        def infer(self, inputs):
+            response = super().infer(inputs)
+            return {**response, "alphaapollo_sampling": inputs["alphaapollo_sampling"]}
+
+    policy = EpisodePolicy()
+    adapter = RoboDojoOpenPIAdapter(
+        policy=policy, load_artifact=setup.store.get, checkpoint_sha256="a" * 64, server_id="owned"
+    )
+    with episode_sampling(suite="robodojo", task_uid="task", rollout_index=3, seed=7):
+        result = adapter.infer(observation=setup.episode.observe(), prompt="build the tower")
+    assert result.metadata["sampling"] == policy.inputs["alphaapollo_sampling"]
+    assert result.metadata["sampling"]["index"] == 0
+    assert result.metadata["inference_session_id"] == "fresh"
+
+
 def test_policy_images_state_quaternion_and_continuous_grippers(setup):
     policy = Policy()
     adapter = RoboDojoOpenPIAdapter(
@@ -410,6 +532,104 @@ def test_external_panel_worker_preserves_native_rpc_compatibility(tmp_path):
         assert any(op == "reset" for op, _ in rpc.calls)
     finally:
         backend.close()
+
+
+def test_harness_request_generator_matches_single_request_inference(setup):
+    """iter_infer yields the same request infer() sends and validates the same response."""
+    policy = Policy()
+    served = {
+        **policy.get_server_metadata(),
+        "alphaapollo": {"harness_service_id": "service-1"},
+    }
+    policy.get_server_metadata = lambda: served
+    adapter = RoboDojoOpenPIAdapter(
+        policy=policy, load_artifact=setup.store.get, checkpoint_sha256="a" * 64
+    )
+    observation = setup.episode.observe()
+    prediction = adapter.iter_infer(observation=observation, prompt="build the tower")
+    request = next(prediction)
+    assert set(request) == {"state", "prompt", "images"}
+    np.testing.assert_allclose(request["state"], np.arange(14) / 20)
+    assert request["prompt"] == "build the tower"
+    response = {
+        **policy.infer(request),
+        "alphaapollo_harness_service_id": "service-1",
+        "alphaapollo_policy_scope": "context",
+        "alphaapollo_policy_session_id": "producer-1",
+    }
+    response["policy_identity"]["session_id"] = "producer-1"
+    with pytest.raises(StopIteration) as finished:
+        prediction.send(response)
+    result = finished.value.value
+    assert result.metadata["inference_session_id"] == "producer-1"
+    assert len(result.actions) == 50 and result.metadata["inference_index"] == 0
+    assert result.actions[0].arguments["values"][13] == pytest.approx(0.7)
+    # The next request continues the per-adapter sequence exactly like infer().
+    second = adapter.infer(observation=setup.episode.observe(), prompt="build the tower")
+    assert second.metadata["inference_index"] == 1
+
+
+def test_harness_request_generator_rejects_foreign_or_unidentified_services(setup):
+    policy = Policy()
+    adapter = RoboDojoOpenPIAdapter(
+        policy=policy, load_artifact=setup.store.get, checkpoint_sha256="a" * 64
+    )
+    observation = setup.episode.observe()
+    # A server without a harness service identity cannot serve harness execution ...
+    prediction = adapter.iter_infer(observation=observation, prompt="build the tower")
+    with pytest.raises(ValueError, match="--harness-port"):
+        next(prediction)
+    # ... but the legacy connection path remains available to the same adapter.
+    legacy = adapter.iter_infer(observation=observation, prompt="x", require_harness=False)
+    request = next(legacy)
+    with pytest.raises(StopIteration):
+        legacy.send(policy.infer(request))
+    served = {**policy.get_server_metadata(), "alphaapollo": {"harness_service_id": "service-1"}}
+    policy.get_server_metadata = lambda: served
+    adapter = RoboDojoOpenPIAdapter(
+        policy=policy, load_artifact=setup.store.get, checkpoint_sha256="a" * 64
+    )
+    prediction = adapter.iter_infer(observation=observation, prompt="build the tower")
+    request = next(prediction)
+    with pytest.raises(ValueError, match="different model-service"):
+        prediction.send({**policy.infer(request), "alphaapollo_harness_service_id": "other"})
+    with pytest.raises(RuntimeError, match="fresh server"):
+        adapter.infer(observation=observation, prompt="build the tower")
+
+
+@pytest.mark.parametrize(
+    ("scope", "session", "model_session"),
+    [
+        ("context", "task-session", "task-session"),
+        ("task", "", ""),
+        ("task", "other-task", "other-task"),
+        ("task", "task-session", "foreign"),
+    ],
+)
+def test_memory_stream_rejects_wrong_scope_or_changed_producer(
+    setup, scope, session, model_session
+):
+    policy = Policy()
+    metadata = {**policy.get_server_metadata(), "alphaapollo": {"harness_service_id": "native"}}
+    policy.get_server_metadata = lambda: metadata
+    adapter = RoboDojoOpenPIAdapter(
+        policy=policy, load_artifact=setup.store.get, checkpoint_sha256="a" * 64, task_session=True
+    )
+    for index, (reply_scope, producer) in enumerate([("task", "task-session"), (scope, session)]):
+        prediction = adapter.iter_infer(observation=setup.episode.observe(), prompt="test")
+        response = {
+            **policy.infer(next(prediction)),
+            "alphaapollo_harness_service_id": "native",
+            "alphaapollo_policy_scope": reply_scope,
+            "alphaapollo_policy_session_id": producer,
+        }
+        response["policy_identity"]["session_id"] = "task-session" if index == 0 else model_session
+        if index == 0:
+            with pytest.raises(StopIteration):
+                prediction.send(response)
+        else:
+            with pytest.raises(ValueError, match="producing .*session"):
+                prediction.send(response)
 
 
 class _ReplacementLayoutRPC(NativeRPC):
