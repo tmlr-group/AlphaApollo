@@ -204,14 +204,15 @@ runtime keeps only the most recent image messages and replaces older images
 with a placeholder, the initial observation included. Tasks that need something
 seen early (what a cover hides, an order of events, an earlier layout) then
 depend on the agent finding the frames again or having written the fact down.
-Three aids help with this. Each is off by default and can be enabled on its own
+Four aids help with this. Each is off by default and can be enabled on its own
 for ablations:
 
 ```yaml
 driver:
   options:
     workspace:
-      memory_aids: {image_pointers: true, protect_key_frames: true, facts_guide: true}
+      memory_aids: {image_pointers: true, protect_key_frames: true, facts_guide: true,
+                    compaction_guide: true}
 ```
 
 | Aid | Effect |
@@ -219,12 +220,51 @@ driver:
 | `image_pointers` | The images of each new observation, the initial one included, are preceded by one text block that names the files the harness wrote for them, for example `These camera frames are saved as obs/call_0012/head_camera.png, obs/call_0012/wrist_camera.png.` When the runtime drops the images, this text stays, so the agent can `read` them again. Only files that were actually written are named. |
 | `protect_key_frames` | When `obs/` must shrink, `obs/call_0000` and the earliest 16 other `obs/call_N` directories cited anywhere in `notes/` are removed after all other directories, and the directory just written is removed last. Citations are read again at every removal. Key frames still count toward the bounds, so they are removed when nothing else is left. |
 | `facts_guide` | Appends one paragraph, the same for every task, to `robokit/README.md`: write what may later become hidden, leave the view or change to `notes/facts.md` when it is seen, one line per fact as `- [obs/call_N] <what you saw> \| <what could make it stop being true>`, and progress as `- [progress] <what is done and what remains>`. |
+| `compaction_guide` | Changes how Pi summarizes the context when it compacts (see below). Requires the Pi session to set `context_limit` or `sampling`, the path where the Pi extension issues the summary request itself. |
+
+### Compaction guide
+
+A robot episode is one long Pi turn: the task message, then tool calls. When the
+context reaches Pi's limit, Pi summarizes the task message alone as "history" and
+the tool calls as a separate "split-turn" prefix, and joins the two. The history
+part then reads as if nothing had happened yet. In the one compaction seen in
+#676 runs, it said "Awaiting first observation image" while the other part said
+all objects were sorted.
+
+With `compaction_guide`, the Environment writes a fixed focus (`COMPACTION_GUIDE`
+in `episode_workspace.py`) into the endpoint file the Pi extension already
+reads. At compaction the extension then:
+
+- summarizes the task message and the split-turn prefix together, as one history;
+- passes the focus to Pi's own `compact()` as its custom instructions, which Pi
+  appends to its summary prompt as "Additional focus". The focus asks for the
+  latest observed state with the call it came from, what was verified versus
+  assumed, what failed, the remaining step budget, which identifiers may be
+  stale, and where the details are in the workspace. With `facts_guide` it also
+  names `notes/facts.md`.
+
+Pi's own summary format, its kept recent messages and its file lists are
+unchanged. The audit records a `compaction_guide` event for each guided
+compaction.
+
+The choice was tested by re-running Pi 1.5.0's `compact()` with Qwen3.8-27B
+(thinking medium) on the recorded input of that #676 compaction (115,860
+tokens). Each variant ran twice:
+
+| Variant | History part says nothing has happened yet | Current state correct | Stale ids flagged, workspace named |
+|---|---|---|---|
+| Pi as is | 2 of 2 | yes | no |
+| Focus only | 2 of 2 | yes | yes |
+| One history, no focus | 0 of 2 | yes | no |
+| One history with the focus (this aid) | 0 of 2 | yes | yes, 2 of 2 name the workspace; 1 of 2 marks ids stale |
 
 The method identity lists the enabled aids under `workspace.memory_aids`, and
-`facts_guide` also changes `interface_sha256`. Without `memory_aids`, the
-identity, the README and the observations are unchanged. The aids add no
-information: the pointers name files built from frames the planner already
-received, and the key frames are chosen only by the agent's own notes.
+`facts_guide` and `compaction_guide` also change `interface_sha256`. Without
+`memory_aids`, the identity, the README, the observations and compaction are
+unchanged. The aids add no information: the pointers name files built from
+frames the planner already received, the key frames are chosen only by the
+agent's own notes, and the compaction guide is the same text for every task and
+only shapes the summary of what the agent already saw.
 
 ## Compliance
 
