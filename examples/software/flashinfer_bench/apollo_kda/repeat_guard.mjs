@@ -17,6 +17,11 @@ function fingerprint(cwd, input) {
   try {
     const paths = readdirSync(cwd).filter(n => n.endsWith('.py')).sort().map(n => resolve(cwd, n));
     if (typeof input.path === 'string') paths.push(resolve(cwd, input.path));
+    if (typeof input.command === 'string') {
+      for (const token of input.command.split(/[;\s]+/)) {
+        if (token.endsWith('.py')) paths.push(resolve(cwd, token));
+      }
+    }
     let bytes = 0;
     const parts = [];
     for (const path of [...new Set(paths)]) {
@@ -39,7 +44,12 @@ export default function repeatGuard(pi) {
   pi.on('tool_call', (event, context) => {
     // Arbitrary bash can have external side effects; never suppress it solely
     // because its stdout repeats. Package/profile caching handles expensive NCU.
-    if (!monitored.has(event.toolName)) return;
+    const command = event.input.command;
+    const readonlyInspection = event.toolName === 'bash' && typeof command === 'string'
+      && !/[|&<>$`"'\\\n]/.test(command)
+      && command.split(';').every(part => /^(head|tail|cat|wc|echo)(\s|$)/.test(part.trim()))
+      && command.split(/[;\s]+/).some(token => token.endsWith('.py'));
+    if (!monitored.has(event.toolName) && !readonlyInspection) return;
     const files = fingerprint(context.cwd, event.input);
     if (files === null) return;
     const key = digest(JSON.stringify([event.toolName, stable(event.input), files]));

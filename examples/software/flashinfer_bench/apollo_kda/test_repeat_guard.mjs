@@ -31,3 +31,23 @@ test('unchanged reads blocked, warnings terminate, code edits and pages reset', 
     assert.equal(hooks.tool_call(call,{cwd}),undefined);
   } finally {rmSync(cwd,{recursive:true});}
 });
+
+test('read-only harness inspection loop is guarded, changed external file is allowed', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'fi-shell-'));
+  const outside = mkdtempSync(join(tmpdir(), 'fi-harness-'));
+  try {
+    const path = join(outside,'harness.py');
+    writeFileSync(path,'x=1');
+    const hooks={};
+    guard({on:(name,fn)=>{hooks[name]=fn;}});
+    const event={toolName:'bash',toolCallId:'b',input:{command:`head -c 300 ${path}; echo; tail -c 300 ${path}`}};
+    for(let i=0;i<3;i++) {
+      assert.equal(hooks.tool_call(event,{cwd}),undefined);
+      hooks.tool_result({toolCallId:'b',content:[{type:'text',text:'x=1'}]});
+    }
+    assert.equal(hooks.tool_call(event,{cwd}).block,true);
+    writeFileSync(path,'x=2');
+    assert.equal(hooks.tool_call(event,{cwd}),undefined);
+    assert.equal(hooks.tool_call({...event,input:{command:'python train.py'}},{cwd}),undefined);
+  } finally {rmSync(cwd,{recursive:true});rmSync(outside,{recursive:true});}
+});
