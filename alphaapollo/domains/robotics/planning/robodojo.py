@@ -62,6 +62,17 @@ def finalize_robodojo(result, evidence):
                     failure_stage=EpisodeFailureStage.FINALIZATION,
                     error="Native state at the protocol stop disagrees with the episode",
                 )
+            else:
+                # The worker cannot tell a protocol stop from a censored budget,
+                # so its own valid_for_success_rate stays false. Record why this
+                # episode is nevertheless a scored failure in the success rate.
+                changes["execution_evidence"]["robodojo"] = {
+                    **evidence,
+                    "scored_protocol_stop": {
+                        "terminal_reason": result.terminal_reason,
+                        "counts_in_success_rate": True,
+                    },
+                }
         elif native_outcome.get("valid_for_success_rate") is not True:
             changes.update(
                 validity=EpisodeValidity.EVIDENCE_INVALID,
