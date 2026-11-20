@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 
 class KnowledgeGraphQueryInput(BaseModel):
@@ -28,6 +29,12 @@ class KnowledgeGraphQueryInput(BaseModel):
         return self
 
 
+class GraphRAGQueryInput(KnowledgeGraphQueryInput):
+    question: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)
+    ] = ""
+
+
 class KnowledgeGraphQuery:
     """Own one admitted snapshot and a frozen candidate-to-node mapping."""
 
@@ -38,6 +45,7 @@ class KnowledgeGraphQuery:
         base: Path,
         candidate_nodes: Mapping[str, Sequence[str]],
         max_database_bytes: int = 8 * 1024**3,
+        graphrag: Mapping | None = None,
     ):
         # Keep Diana optional for Apollo users who do not enable KG tools.
         from alphadiana.bio.knowledge_graph import KGFileReference, KnowledgeGraphSnapshot
@@ -65,6 +73,8 @@ class KnowledgeGraphQuery:
             base=base,
             max_database_bytes=max_database_bytes,
         )
+        self._retrieval = None
+        self.input_model = KnowledgeGraphQueryInput
         try:
             nodes = sorted({n for values in bindings.values() for n in values})
             for offset in range(0, len(nodes), 50):
@@ -72,12 +82,27 @@ class KnowledgeGraphQuery:
                     "missing_node_ids"
                 ]:
                     raise ValueError("KG binding names a node absent from the pinned snapshot")
+            if graphrag is not None:
+                try:
+                    from .graphrag import GraphRAGLocal
+                except ModuleNotFoundError as exc:
+                    if exc.name == "graphrag":
+                        raise ValueError(
+                            "install the bio-graphrag extra on Python 3.11–3.13"
+                        ) from exc
+                    raise
+                self._retrieval = GraphRAGLocal(self._snapshot, bindings, graphrag)
+                self.input_model = GraphRAGQueryInput
         except BaseException:
             self.close()
             raise
 
     def close(self):
-        self._snapshot.close()
+        try:
+            if self._retrieval is not None:
+                self._retrieval.close()
+        finally:
+            self._snapshot.close()
 
     def query(self, request: KnowledgeGraphQueryInput) -> dict:
         if not set(request.candidate_ids) <= self.candidate_ids:
@@ -87,13 +112,18 @@ class KnowledgeGraphQuery:
             raise ValueError("select fewer candidates: KG query allows at most 50 bound nodes")
         # An all-unmapped request still checks that the resource is open and
         # publishes the same snapshot provenance as every other request.
+        question = request.question if isinstance(request, GraphRAGQueryInput) else ""
+        if question and self._retrieval is None:
+            raise ValueError("GraphRAG queries require the configured retrieval profile")
         result = self._snapshot.query(
             nodes,
             max_hops=request.max_hops,
-            max_edges=request.max_edges,
+            max_edges=100 if question else request.max_edges,
             relations=request.relations,
         )
         result.pop("missing_node_ids")
+        if question:
+            self._retrieval.select(result, nodes, question, request.max_edges)
         incident = {e[k] for e in result["edges"] for k in ("subject", "object")}
         result["candidates"] = [
             {
@@ -120,13 +150,14 @@ def make_kg_executor(config):
     from alphaapollo.tool_execution import ArtifactStore
 
     required = {"snapshot", "candidate_nodes", "artifact_root"}
-    if not required <= set(config) or set(config) - required - {"max_database_bytes"}:
+    if not required <= set(config) or set(config) - required - {"max_database_bytes", "graphrag"}:
         raise ValueError("KG composition requires snapshot, candidate_nodes and artifact_root")
     store = ArtifactStore(config["artifact_root"])
     backend = KnowledgeGraphQuery(
         config["snapshot"],
         base=Path.cwd(),
         candidate_nodes=config["candidate_nodes"],
+        graphrag=config.get("graphrag"),
         max_database_bytes=config.get("max_database_bytes", 8 * 1024**3),
     )
     try:
