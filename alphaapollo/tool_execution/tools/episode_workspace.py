@@ -95,6 +95,9 @@ WORKSPACE_README = """# Episode workspace
   images (as you saw them) and state.json. The oldest obs/call_N/ directories are
   removed when space runs out; the index lists only those that remain.
 - summary.md: your own context summary, written after a context compaction.
+- entities.jsonl: one line per measured `locate` result: the query, method, cameras,
+  point_m with its frame and uncertainty, and the obs/call_N it was measured on, which
+  may since have been removed like any other old obs/call_N/.
 
 You may write text to notes/<name> and scripts/<name> with `write`; scripts are never run.
 Page long files with `read` offset. Reading obs/call_N/<camera>.png attaches the image.

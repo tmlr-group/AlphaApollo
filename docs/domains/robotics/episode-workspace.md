@@ -14,7 +14,7 @@ episode.
   CONTEXT.md                task text and prompt layers, written once at init
   receipts.jsonl            one line per tool call
   summary.md                the agent's context summary, after each compaction
-  entities.jsonl            reserved for the object registry (written by locate, not yet wired)
+  entities.jsonl            object registry: one line per measured locate result
   obs/index.jsonl           one line per new observation
   obs/call_NNNN/            frames of the call that produced a new observation
     <camera>.png|jpg        the frames exactly as the planner received them
@@ -67,6 +67,15 @@ no information channel:
   endpoint file advertises `compaction_summary: true`, which the socket writes
   only for an Environment with an episode workspace; other runs make no extra
   connection.
+- `entities.jsonl`: one line per `locate` call whose public result is
+  `measured`: `seq`, `sim_step`, `call_id`, `query` (segment queries),
+  `obs` (the `obs/call_N` the frames came from), and the public SceneRef fields
+  `ref_id`, `frame`, `point_m`, `uncertainty_m`, `cameras`, `method`,
+  `issued_step`. `obs` (and a receipt's `obs_before`) is null when the robot
+  has moved since the last frames were stored; the directory it names may later
+  be removed when space runs out. Ambiguous and rejected results
+  are not registered. The registry is written by the harness only;
+  corrections belong in `notes/`.
 
 No reward, score, success verdict or simulator state is read. Harness write
 failures never end the episode. They are reported in

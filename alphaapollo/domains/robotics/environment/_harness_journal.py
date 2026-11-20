@@ -33,6 +33,8 @@ _CALL_DIR = re.compile(r"call_\d+")
 # Distinct error kinds kept in evidence; repeats only raise a count.
 _MAX_ERROR_KINDS = 32
 _EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png"}
+# Public SceneRef fields of a measured locate result kept in entities.jsonl.
+_ENTITY_FIELDS = ("ref_id", "frame", "point_m", "uncertainty_m", "cameras", "method", "issued_step")
 
 
 def public_payload(observation_text: object) -> dict[str, Any]:
@@ -197,6 +199,10 @@ class HarnessJournal:
         before, after = evidence.get("episode_steps_before"), evidence.get("episode_steps_after")
         obs_before, obs_after = self._last_obs, None
         moved = isinstance(before, int) and isinstance(after, int) and after > before
+        if moved:
+            # The stored frames no longer show the scene; until new ones are
+            # written, later receipts and entities point at no frames.
+            self._last_obs = None
         if moved and observation is not None and not transition.done:
             # A failed frame write must not also lose this call's receipt.
             try:
@@ -219,6 +225,35 @@ class HarnessJournal:
                 "obs_after": obs_after,
             },
         )
+        try:
+            self._record_entity(sequence, after, request, payload)
+        except Exception as exc:  # noqa: BLE001 - the receipt is already written
+            self._record_error(exc)
+
+    def _record_entity(
+        self, sequence: int, sim_step: Any, request: Mapping[str, Any], payload: Mapping[str, Any]
+    ) -> None:
+        """One registry line per measured locate result, as the model received it."""
+
+        if request.get("tool_id") != "locate":
+            return
+        tool = payload.get("tool")
+        result = tool.get("result") if isinstance(tool, Mapping) else None
+        if not isinstance(result, Mapping) or result.get("status") != "measured":
+            return
+        reference = result.get("reference")
+        if not isinstance(reference, Mapping):
+            return
+        entry = {
+            "seq": sequence,
+            "sim_step": sim_step,
+            "call_id": request.get("call_id"),
+            "query": result.get("query"),
+            # locate moves nothing, so the latest frames are the ones it measured.
+            "obs": self._last_obs,
+        }
+        entry.update({key: reference[key] for key in _ENTITY_FIELDS if key in reference})
+        self._workspace.append("entities.jsonl", entry)
 
     def _put_summary(self, text: str) -> None:
         # A lone surrogate from the runtime becomes "?" instead of failing the
