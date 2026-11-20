@@ -164,15 +164,13 @@ if (process.argv[2] === "--server") {
       },
       { cwd },
     );
-    // The bridge marker is kept so the adapter can tell a failed bridged call from
-    // a call that pi refused before reaching the bridge.
-    assert.deepEqual(markedFailure, { isError: true, details: { alphaapolloMcpError: true } });
+    assert.deepEqual(markedFailure, { isError: true, details: {} });
     assert.deepEqual({ ...failedObservation, ...markedFailure }, {
       content: [
         { type: "image", data: "aW1hZ2UtYnl0ZXM=", mimeType: "image/png" },
         { type: "text", text: "camera failed" },
       ],
-      details: { alphaapolloMcpError: true },
+      details: {},
       isError: true,
     });
 
