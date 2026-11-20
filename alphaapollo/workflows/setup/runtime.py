@@ -532,6 +532,8 @@ def _external_session_options(
             raise ConfigError(
                 f"{where}.options.max_observation_stream_bytes requires AlphaApollo tool grants"
             )
+    if options["agent"] == "served" and not (environment_backed and mode == "tool_loop"):
+        raise ConfigError(f"{where} agent 'served' requires an Environment-owned tool loop")
     if options.get("reuse_session", False):
         if options["agent"] not in {"codex", "pi"}:
             raise ConfigError(
@@ -694,6 +696,15 @@ def _external_session_options(
             session["isolate_discovery"] = True
         elif agent == "codex":
             pass  # Native tool activity is recorded separately from Environment steps.
+        elif agent == "served":
+            # The outside agent reaches this Environment only through
+            # bridge.served_relay; no Apollo-declared server or native tool exists.
+            for key in ("tools", "extra_args", "mcp_servers"):
+                if session.get(key):
+                    raise ConfigError(
+                        f"{where}.options.session.{key} must be empty for a served agent"
+                    )
+            return session
         elif agent == "fake":
             if tool_ids:
                 raise ConfigError(

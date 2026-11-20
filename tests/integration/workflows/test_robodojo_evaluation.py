@@ -797,6 +797,27 @@ def test_claude_code_recipe_grants_the_robodojo_default_tool_set(prepared):
     assert raw["driver"]["options"]["max_vla_actions"] == 50
 
 
+def test_general_served_recipe_grants_only_the_generic_interface(prepared, monkeypatch):
+    monkeypatch.setenv("ALPHAAPOLLO_SERVED_MODEL_LABEL", "diana-pi-qwen")
+    raw = compose_config_mapping(
+        Path("examples/robotics/configs/runs/robodojo_general_served.yaml")
+    )
+    validate_composition_config(parse_run_config(raw))
+    runtime = raw["runtimes"]["robot_agent"]["options"]
+    assert runtime["agent"] == "served"
+    assert set(runtime["tools"]) == {
+        "view_env_state",
+        "view_camera_meta",
+        "inspect_image",
+        "review_history",
+        "control_arm",
+        "finish",
+    }
+    backend = raw["environment"]["options"]["backend"]["options"]
+    assert backend["enable_calibration"] is True and not backend.get("enable_depth", False)
+    assert raw["evaluation_profile"]["episode_timeout_s"] == 6000
+
+
 def test_next_episode_can_reuse_a_retired_worker_port(prepared, peers):
     with socket.socket() as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
