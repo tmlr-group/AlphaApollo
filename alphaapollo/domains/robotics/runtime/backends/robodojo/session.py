@@ -19,6 +19,7 @@ from alphaapollo.domains.robotics.runtime.backends.robodojo.adapter import RoboD
 from alphaapollo.domains.robotics.runtime.backends.robodojo.rdsim_hostenv import (
     check_gpu,
     check_launch_root,
+    check_native_checkout,
     preflight,
     uses_launcher,
     worker_shutdown_timeout,
@@ -84,6 +85,7 @@ class ManagedRoboDojoBackend:
         self.store = ArtifactStore(Path(artifact_root))
         self.eval_seed = eval_seed
         panel = json.loads(Path(worker["evaluation_panel"]).read_text())
+        check_native_checkout(worker["worker_command"], worker["native_checkout"], panel)
         self.panel = native_panel(
             native_checkout=worker["native_checkout"],
             eval_seed=eval_seed,

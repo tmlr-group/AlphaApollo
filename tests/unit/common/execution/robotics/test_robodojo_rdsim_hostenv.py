@@ -180,3 +180,84 @@ def test_check_gpu_requires_an_explicit_gpu_in_rd_sim_mode(tmp_path):
     cfg.write_text(json.dumps({"root": "/r", "gpu": 0}))
     hostenv.check_gpu(command, env)
     hostenv.check_gpu(["python3", "-m", "worker"], {})  # native mode: no requirement
+
+
+def _robodojo_checkout(tmp_path):
+    """A committed checkout with one digested source and one layout, and its panel."""
+    import subprocess
+
+    checkout = tmp_path / "RoboDojo"
+    (checkout / "env").mkdir(parents=True)
+    (checkout / "env/scene.py").write_text("X = 1\n")
+    layout = checkout / "Assets/Eval_Layout/RoboDojo/arx_x5/0/stack_bowls_0.json"
+    layout.parent.mkdir(parents=True)
+    layout.write_text("{}")
+    git = ["git", "-C", str(checkout), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(git + ["init", "-q"], check=True)
+    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(git + ["commit", "-qm", "pin"], check=True)
+    panel = {
+        "native_source_files": [{"path": "env/scene.py", "sha256": "x"}],
+        "layout_candidates": {
+            "stack_bowls": [
+                {
+                    "layout": {"path": str(layout.relative_to(checkout)), "sha256": "y"},
+                    "native_support_trajectories": [],
+                }
+            ]
+        },
+    }
+    return checkout, layout, panel
+
+
+RDSIM_COMMAND = ["python3", "rdsim_launch.py", "-m", "worker"]
+
+
+def test_rd_sim_mode_accepts_a_clean_checkout_and_unrelated_files(tmp_path):
+    checkout, _, panel = _robodojo_checkout(tmp_path)
+    hostenv.check_native_checkout(RDSIM_COMMAND, checkout, panel)
+    (checkout / "env/notes.txt").write_text("not digested")  # suffix the panel ignores
+    (checkout / "README.md").write_text("outside the panel's paths")
+    hostenv.check_native_checkout(RDSIM_COMMAND, checkout, panel)
+
+
+@pytest.mark.parametrize("change", ["modified", "deleted", "untracked", "layout"])
+def test_rd_sim_mode_refuses_a_patched_checkout(tmp_path, change):
+    checkout, layout, panel = _robodojo_checkout(tmp_path)
+    if change == "modified":
+        (checkout / "env/scene.py").write_text("X = 2\n")
+    elif change == "deleted":
+        (checkout / "env/scene.py").unlink()
+    elif change == "untracked":
+        (checkout / "env/patch.py").write_text("")
+    else:
+        layout.write_text('{"patched": true}')
+    with pytest.raises(ValueError, match="has local changes in files the evaluation panel"):
+        hostenv.check_native_checkout(RDSIM_COMMAND, checkout, panel)
+    hostenv.check_native_checkout(["python3", "-m", "worker"], checkout, panel)  # native mode
+
+
+def test_rd_sim_backend_refuses_a_patched_checkout_at_config_load(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from alphaapollo.domains.robotics.runtime.backends.robodojo import session
+
+    checkout, _, panel = _robodojo_checkout(tmp_path)
+    (checkout / "env/scene.py").write_text("X = 2\n")
+    panel_path = tmp_path / "panel.json"
+    panel_path.write_text(json.dumps(panel))
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"root": str(tmp_path), "gpu": 0}))
+    monkeypatch.setenv("RDSIM_LAUNCH_CONFIG", str(cfg))
+    monkeypatch.setattr(session, "preflight", lambda command: None)
+    monkeypatch.setattr(session, "native_panel", lambda **kw: pytest.fail("checked too late"))
+    worker = {
+        "worker_command": ["python3", str(BACKEND / "rdsim_launch.py"), "-m", "worker"],
+        "evaluation_panel": str(panel_path),
+        "native_checkout": str(checkout),
+    }
+    policy = SimpleNamespace(options={"shutdown_timeout_s": 30})
+    with pytest.raises(ValueError, match="env/scene.py"):
+        session.ManagedRoboDojoBackend(
+            worker=worker, policy=policy, root=tmp_path, artifact_root=tmp_path, eval_seed=0
+        )

@@ -448,6 +448,8 @@ def peers(monkeypatch):
 
     monkeypatch.setattr(services.os, "getpgid", getpgid)
     monkeypatch.setattr(services.os, "killpg", killpg)
+    # fake processes have no harness to outlive; the real watchdog is covered by unit tests
+    monkeypatch.setattr(services.ManagedProcesses, "_watch", lambda self, process: None)
     monkeypatch.setattr(robodojo, "connect_robodojo", lambda **kw: state.workers[-1])
     monkeypatch.setattr(serving, "connect_robodojo_policy", lambda **kw: state.policies[-1])
     return state

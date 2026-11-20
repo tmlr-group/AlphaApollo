@@ -175,6 +175,80 @@ def check_gpu(worker_command, environ=None):
         )
 
 
+# Directories (and suffixes) alphadiana's ``native_panel`` digests in the RoboDojo checkout.
+PANEL_SOURCE_DIRS = ("env", "env_cfg", "task/RoboDojo", "utils", "src/eval_client")
+PANEL_SOURCE_SUFFIXES = (".py", ".yml", ".yaml")
+GIT_TIMEOUT_S = 60
+
+
+def _panel_files(panel):
+    """Every checkout-relative path the frozen panel digests: sources, layouts, trajectories."""
+    paths = {r["path"] for r in panel.get("native_source_files") or ()}
+    for rows in (panel.get("layout_candidates") or {}).values():
+        for row in rows:
+            paths.add(row["layout"]["path"])
+            paths.update(t["path"] for t in row.get("native_support_trajectories") or ())
+    return paths
+
+
+def _dirty_paths(checkout):
+    """Paths ``git status`` reports (tracked changes and untracked files), renames both ways."""
+    out = subprocess.run(
+        ["git", "-C", str(checkout), "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        capture_output=True,
+        timeout=GIT_TIMEOUT_S,
+        check=True,
+    ).stdout.decode()
+    tokens, paths = out.split("\0"), []
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        paths.append(entry[3:])
+        if entry[0] in "RC" and i < len(tokens):  # the rename/copy source follows
+            paths.append(tokens[i])
+            i += 1
+    return paths
+
+
+def check_native_checkout(worker_command, checkout, panel):
+    """In rd-sim launch mode the host RoboDojo checkout must be clean where the panel looks.
+
+    The container verifies the frozen panel against the image's unpatched RoboDojo. A panel
+    built from a locally modified checkout passes the host check (it digests the same patched
+    files) and fails only inside the container, after the simulator has started. Refuse it at
+    config load: no modified, deleted or untracked file under the panel's source directories or
+    among the layouts and trajectories it digests.
+    """
+    if not uses_launcher(worker_command):
+        return
+    try:
+        dirty = _dirty_paths(checkout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(
+            f"cannot check RoboDojo checkout {checkout} for local changes: {exc}"
+        ) from exc
+    digested = _panel_files(panel)
+    hits = sorted(
+        path
+        for path in set(dirty)
+        if path in digested
+        or (
+            path.endswith(PANEL_SOURCE_SUFFIXES)
+            and any(path.startswith(d + "/") for d in PANEL_SOURCE_DIRS)
+        )
+    )
+    if hits:
+        shown = ", ".join(hits[:10]) + (f" (+{len(hits) - 10} more)" if len(hits) > 10 else "")
+        raise ValueError(
+            f"RoboDojo checkout {checkout} has local changes in files the evaluation panel "
+            f"digests: {shown}. rd-sim runs the image's unmodified RoboDojo, so this panel would "
+            "fail inside the container; restore the checkout and regenerate the panel from it"
+        )
+
+
 def preflight(worker_command, python=None, source=SOURCE_ROOT):
     """Raise before any worker starts when an rd-sim host env cannot run the agent bridge.
 
