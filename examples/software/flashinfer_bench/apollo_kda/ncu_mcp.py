@@ -9,9 +9,10 @@ from pathlib import Path
 
 
 class Profiler:
-    def __init__(self, root, launcher):
+    def __init__(self, root, launcher, *, workspace=None):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        self.workspace = Path(workspace).resolve() if workspace is not None else None
         self.launcher = tuple(launcher)
         if not self.launcher or not all(isinstance(x, str) and x for x in self.launcher):
             raise ValueError("An explicit bounded GPU launcher argv is required")
@@ -28,6 +29,11 @@ class Profiler:
             not isinstance(kernel_name, str) or not 0 < len(kernel_name) <= 256
         ):
             raise ValueError("kernel_name must be a bounded NCU kernel filter")
+        candidate_sha256 = None
+        if self.workspace is not None:
+            from candidate_snapshot import package
+
+            harness_source, candidate_sha256 = package(harness_source, self.workspace)
         run_id = uuid.uuid4().hex
         run = self.root / run_id
         run.mkdir(mode=0o700)
@@ -37,6 +43,8 @@ class Profiler:
             "question": question,
             "sha256": hashlib.sha256(harness_source.encode()).hexdigest(),
         }
+        if candidate_sha256 is not None:
+            request["candidate_sha256"] = candidate_sha256
         if kernel_name is not None:
             request["kernel_name"] = kernel_name
         (run / "request.json").write_text(json.dumps(request))
@@ -73,7 +81,10 @@ def main():
     parser.add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
-    profiler = Profiler(config["report_root"], config["launcher"])
+    profiler = Profiler(
+        config["report_root"], config["launcher"],
+        workspace=Path.cwd() if config.get("snapshot_candidate", False) else None,
+    )
     serve(profiler)
 
 
@@ -85,7 +96,10 @@ def serve(profiler):
         {
             "name": "ncu_profile",
             "description": "Profile a standalone Python harness. "
-            "Diagnostic only, not official scoring. GPU/permission failures remain explicit.",
+            "Diagnostic only, not official scoring. GPU/permission failures remain explicit."
+            + (" Current main.py is snapshotted automatically; use import main. "
+               "Do not import absolute workspace paths or embed candidate code."
+               if profiler.workspace is not None else ""),
             "inputSchema": {
                 "type": "object",
                 "properties": {
