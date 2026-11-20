@@ -706,6 +706,38 @@ def test_exact_layout_gate_refuses_only_requested_replacements_before_observatio
         backend.close()
 
 
+@pytest.mark.parametrize("offset", [0, 1])
+def test_fast_subset_always_requires_its_exact_layout(tmp_path, offset):
+    from dataclasses import replace
+
+    from alphaapollo.domains.robotics.runtime.backends.robodojo.adapter import FAST_PROTOCOL
+
+    rpc = _ReplacementLayoutRPC()
+    rpc.offset = offset
+    rpc.rollout = 1
+    backend = RoboDojoBackend(client=rpc, artifact_store=ArtifactStore(tmp_path / "artifacts"))
+    fast_task = replace(
+        task(),
+        backend_metadata={
+            "native_task": "build_tower",
+            "protocol": FAST_PROTOCOL,
+            "max_episode_steps": 1050,
+            "case": {"case_id": "fixed-case", "rollout_index": 1},
+            "panel_sha256": "a" * 64,
+        },
+    )
+    try:
+        if offset:
+            with pytest.raises(ValueError, match="replacement layout"):
+                backend.reset(fast_task, EpisodeResetContext("fixed", 1, 7))
+            assert rpc.closed and not rpc.actions
+        else:
+            result = backend.reset(fast_task, EpisodeResetContext("fixed", 1, 7))
+            assert result.info["native_reset"]["metadata"]["layout_id"] == 1
+    finally:
+        backend.close()
+
+
 def test_exact_layout_gate_survives_task_stream_advance(tmp_path):
     rpc = _ReplacementLayoutRPC()
     backend = RoboDojoBackend(
