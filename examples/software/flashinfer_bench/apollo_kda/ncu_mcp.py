@@ -62,17 +62,38 @@ class Profiler:
             output.write_text(json.dumps(record))
         return self.report(run_id)
 
-    def report(self, run_id):
+    def report(self, run_id, offset=0, limit=12000):
         if len(run_id) != 32 or any(c not in "0123456789abcdef" for c in run_id):
             raise ValueError("Invalid run id")
         run = self.root / run_id
         result = json.loads((run / "result.json").read_text())
-        # Raw reports remain operator evidence; expose only the bounded summary.
-        summary = run / "summary.txt"
+        if type(offset) is not int or offset < 0:
+            raise ValueError("offset must be a nonnegative character offset")
+        if type(limit) is not int or not 1 <= limit <= 24000:
+            raise ValueError("limit must be between 1 and 24000 characters")
+        full = run / "report.txt"
+        report = full if full.is_file() else run / "summary.txt"
+        # Page bounded chunks without reading an entire long report into memory.
+        text = ""
+        more = False
+        if report.is_file():
+            with report.open() as stream:
+                remaining = offset
+                while remaining:
+                    chunk = stream.read(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                text = stream.read(limit)
+                more = bool(stream.read(1))
         return {
             "id": run_id,
             "result": result,
-            "summary": summary.read_text()[:24000] if summary.is_file() else "",
+            "summary": text,
+            "offset": offset,
+            "next_offset": offset + len(text) if more else None,
+            "full_report_available": full.is_file(),
+            "guidance": "Read next_offset to continue; repeating a page reveals no new text.",
         }
 
 
@@ -82,7 +103,8 @@ def main():
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
     profiler = Profiler(
-        config["report_root"], config["launcher"],
+        config["report_root"],
+        config["launcher"],
         workspace=Path.cwd() if config.get("snapshot_candidate", False) else None,
     )
     serve(profiler)
@@ -97,9 +119,12 @@ def serve(profiler):
             "name": "ncu_profile",
             "description": "Profile a standalone Python harness. "
             "Diagnostic only, not official scoring. GPU/permission failures remain explicit."
-            + (" Current main.py is snapshotted automatically; use import main. "
-               "Do not import absolute workspace paths or embed candidate code."
-               if profiler.workspace is not None else ""),
+            + (
+                " Current main.py is snapshotted automatically; use import main. "
+                "Do not import absolute workspace paths or embed candidate code."
+                if profiler.workspace is not None
+                else ""
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -116,10 +141,15 @@ def serve(profiler):
         },
         {
             "name": "ncu_report",
-            "description": "Read a retained NCU result and summary.",
+            "description": "Read retained NCU text by character offset. Follow next_offset "
+            "until null for the full report. Repeating the same page adds no information.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"run_id": {"type": "string"}},
+                "properties": {
+                    "run_id": {"type": "string"},
+                    "offset": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 24000},
+                },
                 "required": ["run_id"],
                 "additionalProperties": False,
             },

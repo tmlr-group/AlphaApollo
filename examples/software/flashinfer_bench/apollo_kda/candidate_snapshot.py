@@ -23,7 +23,7 @@ def package(harness, workspace):
     diagnostic = base64.b64encode(harness.encode()).decode("ascii")
     # Real .py files preserve inspect.getsource for Triton JIT. Neither an agent
     # workspace mount nor model-authored base64 is needed in the GPU sandbox.
-    source = f'''import base64, os, runpy, sys, tempfile
+    source = f"""import base64, os, runpy, sys, tempfile
 from pathlib import Path
 with tempfile.TemporaryDirectory(prefix="ncu-candidate-") as directory:
     root = Path(directory)
@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix="ncu-candidate-") as directory:
     sys.path.insert(0, directory)
     os.chdir(directory)
     runpy.run_path(str(root / "profile_harness.py"), run_name="__main__")
-'''
+"""
     if len(source.encode()) > LIMIT:
         raise ValueError("Packaged candidate and harness exceed 1 MiB")
     return source, hashlib.sha256(candidate).hexdigest()

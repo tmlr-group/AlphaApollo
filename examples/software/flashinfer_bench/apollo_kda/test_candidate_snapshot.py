@@ -19,7 +19,13 @@ class SnapshotTests(unittest.TestCase):
             source, sha = package(harness, root)
             (root / "main.py").write_text("raise RuntimeError('mutated')")
             (root / "harness.py").write_text(source)
-            result = subprocess.run([sys.executable, str(root / "harness.py")], cwd="/", capture_output=True, text=True, check=True)
+            result = subprocess.run(
+                [sys.executable, str(root / "harness.py")],
+                cwd="/",
+                capture_output=True,
+                text=True,
+                check=True,
+            )
             self.assertEqual(result.stdout.strip(), "PASS")
             self.assertEqual(len(sha), 64)
 
@@ -42,13 +48,17 @@ class SnapshotTests(unittest.TestCase):
             root = Path(tmp)
             (root / "main.py").write_text("VALUE = 7")
             profiler = Profiler(root / "reports", [sys.executable], workspace=root)
+
             def launch(argv, **kwargs):
                 run = Path(argv[-1])
                 (run / "result.json").write_text('{"status":"complete"}')
                 self.assertIn("candidate_sha256", json.loads((run / "request.json").read_text()))
                 return subprocess.CompletedProcess(argv, 0)
+
             with patch("ncu_mcp.subprocess.run", side_effect=launch):
-                self.assertEqual(profiler.profile("import main", "check")['result']['status'], 'complete')
+                self.assertEqual(
+                    profiler.profile("import main", "check")["result"]["status"], "complete"
+                )
 
 
 if __name__ == "__main__":

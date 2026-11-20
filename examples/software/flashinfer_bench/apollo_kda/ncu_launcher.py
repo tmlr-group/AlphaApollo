@@ -47,6 +47,30 @@ def main():
             if result["status"] == "complete" and not (folder / "report.ncu-rep").is_file():
                 result["status"] = "missing_report"
             (folder / "summary.txt").write_text(text[-24000:])
+            report = folder / "report.ncu-rep"
+            if report.is_file():
+                importer = config.get(
+                    "report_import_argv", ["ncu", "--import", "{report}", "--page", "details"]
+                )
+                argv = [part.replace("{report}", str(report)) for part in importer]
+                with (
+                    (folder / "report.txt.tmp").open("w") as output,
+                    (folder / "report-import.log").open("w") as error,
+                ):
+                    imported = subprocess.run(
+                        argv,
+                        stdout=output,
+                        stderr=error,
+                        check=False,
+                        timeout=config["timeout_seconds"],
+                    )
+                if imported.returncode == 0:
+                    (folder / "report.txt.tmp").replace(folder / "report.txt")
+                else:
+                    result["report_import_error"] = imported.returncode
+            else:
+                # Complete diagnostic log, including failures and no-match runs.
+                (folder / "report.txt").write_text(text)
     except Exception as exc:
         result = {"status": "infrastructure_error", "reason": str(exc)}
     (folder / "result.json").write_text(json.dumps(result, indent=2))
