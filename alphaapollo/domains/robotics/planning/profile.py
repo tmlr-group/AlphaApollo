@@ -260,19 +260,26 @@ class RobotEvaluationProfile:
                 "50-action predictions, five-step replanning and no retries"
             )
         memory_comparison = self.profile_id == "robodojo_harness_memory60_v1"
+        official_robodojo = self.profile_id == "robodojo_official_v1"
         if self.benchmark == "robodojo" and (
             self.initial_state_selection != "rollout_index"
             or self.simulator_seed_scope != "episode"
             or self.simulator_seed not in (0, 1, 2)
             or self.invalid_episode_retries != 0
-            or self.rollouts_per_task != (15 if memory_comparison else 6)
+            or self.rollouts_per_task
+            != (50 if official_robodojo else 15 if memory_comparison else 6)
             or self.prediction_horizon != 50
-            or (self.replan_steps != 50 if memory_comparison else self.replan_steps > 15)
+            or (
+                self.replan_steps != 50
+                if memory_comparison or official_robodojo
+                else self.replan_steps > 15
+            )
             or (memory_comparison and self.simulator_seed != 0)
         ):
             raise ProfileError(
                 "RoboDojo requires six panel cases and replan_steps<=15, or Memory "
-                "comparison with 15 cases and replan_steps=50; episode layout group, "
+                "comparison with 15 cases, or official 50 cases; the latter two "
+                "require replan_steps=50. Episode layout group, "
                 "50-action chunks and no retries are required"
             )
 

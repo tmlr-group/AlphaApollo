@@ -1,9 +1,9 @@
 """Native camera and measured dual-arm observation projection."""
 
 from datetime import datetime, timezone
-from io import BytesIO
 
 import numpy as np
+from alphacore.environments.robotics.imaging import encode_png
 from alphacore.environments.robotics.schemas import PublicRobotArmState, RobotObservation
 
 from alphaapollo.domains.robotics.runtime.backends.robodojo.control import _array
@@ -40,8 +40,6 @@ class Observation:
         )
 
     def _convert_observation(self, raw):
-        from PIL import Image
-
         states = _array(raw["states"], (14,), "state")
         poses = _array(raw["eef_positions"], (2, 3), "EEF positions")
         quats = _array(raw["eef_quaternions_wxyz"], (2, 4), "EEF rotations")
@@ -76,10 +74,9 @@ class Observation:
             rgb = np.asarray(raw[native])
             if rgb.dtype != np.uint8 or rgb.ndim != 3 or rgb.shape[2] != 3:
                 raise ValueError(f"RoboDojo {native} must be uint8 HWC RGB")
-            encoded = BytesIO()
-            Image.fromarray(rgb).save(encoded, format="PNG")
+            encoded = encode_png(rgb, source="RoboDojo")
             artifact = self._store.put(
-                encoded.getvalue(),
+                encoded,
                 type_="image/png",
                 created_by="robodojo-backend",
             )

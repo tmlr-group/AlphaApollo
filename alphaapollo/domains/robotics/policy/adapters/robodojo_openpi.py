@@ -104,11 +104,16 @@ class RoboDojoOpenPIAdapter:
         load_artifact,
         checkpoint_sha256: str,
         implementation: str = ROBODOJO_OWNED_IMPLEMENTATION,
+        server_id: str | None = None,
+        task_session: bool = False,
     ):
         self._policy = policy
         self._load = load_artifact
         self._digest = checkpoint_sha256
         metadata = policy.get_server_metadata()
+        self._server_metadata = metadata
+        self._task_session = task_session
+        self._harness_session_id = None
         expected = {
             "checkpoint_sha256": checkpoint_sha256,
             "config": ROBODOJO_POLICY_CONFIG,
@@ -117,9 +122,22 @@ class RoboDojoOpenPIAdapter:
             "backend": "OpenPI/JAX",
             "inferences": 0,
             "harness_revision": REVISION,
-            "implementation": implementation,
+            "implementation": "native_harness_batched_v1" if server_id else implementation,
             "warmup_inferences": 1,
         }
+        if server_id is not None:
+            sampling = metadata.get("alphaapollo", {}).get("sampling")
+            if sampling not in (None, "episode_v1"):
+                raise ValueError("Unsupported RoboDojo sampling protocol")
+            if task_session and sampling is not None:
+                raise ValueError("Memory60 requires the continuous post-warmup policy RNG")
+            expected.update(
+                server_id=server_id,
+                session_rng="episode_v1" if sampling else "post_native_warmup",
+                policy_rng_seed=0,
+            )
+            if not isinstance(metadata.get("session_id"), str) or not metadata["session_id"]:
+                raise ValueError("Shared RoboDojo policy omitted session identity")
         if any(metadata.get(k) != v for k, v in expected.items()):
             raise ValueError("RoboDojo requires a fresh identified native pi05 server")
         self._service_id = self._session_id = None
@@ -153,13 +171,60 @@ class RoboDojoOpenPIAdapter:
             self._sampler_buckets = list(expected_buckets)
         elif self._sampler_buckets is not None:
             raise ValueError("RoboDojo sampler buckets require a sampler bucket policy")
+        self._connection_session_id = (
+            metadata["session_id"] if server_id is not None else self._session_id
+        )
         self._index = 0
         self._failed = False
 
     def infer(self, *, observation, prompt):
         inputs, views = self._request(observation=observation, prompt=prompt)
         try:
-            return self._result(self._policy.infer(inputs), views)
+            from alphaapollo.domains.robotics.policy.sampling import infer_with_sampling
+
+            return self._result(
+                infer_with_sampling(self._policy, inputs, self._server_metadata), views
+            )
+        except BaseException:
+            self._failed = True
+            raise
+
+    def iter_infer(self, *, observation, prompt, require_harness: bool = True):
+        """Yield the model request for a harness connection and validate its response.
+
+        The harness runner performs the inference; this adapter only owns the
+        request layout, the response contract and the service identity check.
+        """
+        from alphaapollo.domains.robotics.policy.sampling import prediction_request
+
+        service_id = self._server_metadata.get("alphaapollo", {}).get("harness_service_id")
+        if require_harness and (not isinstance(service_id, str) or not service_id):
+            raise ValueError(
+                "Harness evaluation requires an identified native RoboDojo model service; "
+                "start it with --harness-port"
+            )
+        inputs, views = self._request(observation=observation, prompt=prompt)
+        try:
+            response = yield from prediction_request(inputs, self._server_metadata)
+            if require_harness and response.get("alphaapollo_harness_service_id") != service_id:
+                raise ValueError("Harness inference came from a different model-service instance")
+            if not require_harness:
+                return self._result(
+                    response, views, expected_session_id=self._connection_session_id
+                )
+            session_id = response.get("alphaapollo_policy_session_id")
+            scope = "task" if self._task_session else "context"
+            if (
+                not isinstance(session_id, str)
+                or not session_id
+                or response.get("alphaapollo_policy_scope") != scope
+            ):
+                raise ValueError("RoboDojo inference omitted the expected producing policy session")
+            if self._harness_session_id is not None and session_id != self._harness_session_id:
+                raise ValueError("RoboDojo producing policy session changed during its stream")
+            result = self._result(response, views, expected_session_id=session_id)
+            self._harness_session_id = session_id
+            return result
         except BaseException:
             self._failed = True
             raise
@@ -194,6 +259,8 @@ class RoboDojoOpenPIAdapter:
         return {"state": np.asarray(state, np.float32), "prompt": prompt, "images": images}, views
 
     def _result(self, response, views, *, expected_session_id=None):
+        if expected_session_id is None:
+            expected_session_id = self._connection_session_id
         identity = response.get("policy_identity", {})
         if (
             identity.get("checkpoint_sha256") != self._digest
@@ -233,6 +300,12 @@ class RoboDojoOpenPIAdapter:
             provider="robodojo_openpi",
             model=ROBODOJO_POLICY_CONFIG,
             metadata={
+                **({"inference_session_id": expected_session_id} if expected_session_id else {}),
+                **(
+                    {"sampling": response["alphaapollo_sampling"]}
+                    if "alphaapollo_sampling" in response
+                    else {}
+                ),
                 **(
                     {"service_id": self._service_id, "inference_session_id": self._session_id}
                     if self._service_id is not None

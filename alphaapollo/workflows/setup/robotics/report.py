@@ -87,51 +87,7 @@ def build_report_from_directory(
 
     manifest, plan = read_robotics_episode_plan(root)
     entries = plan["entries"]
-    readbacks = [
-        (
-            entry,
-            read_episode(
-                root,
-                entry,
-                manifest_digest=plan["run_manifest_digest"],
-                evaluator_identity=manifest["evaluator"]["identity"],
-            ),
-        )
-        for entry in entries
-    ]
-    records = [item.record for _, item in readbacks if item.record is not None]
-    options = dict(
-        model=manifest["method_identity"],
-        config_digest=plan["run_manifest_digest"],
-        seed_base=plan["seed_base"],
-        k=plan["rollouts_per_task"],
-        code_sha=manifest["evaluator"]["identity"],
-        decoding=plan["decoding"],
-        robotics_schedule=robotics_episode_schedule(entries),
-    )
-    if records:
-        report = build_report(records, **options)
-    else:
-        report = {
-            "type": "robotics_evaluation",
-            "status": "no_validated_records",
-            "provenance": {
-                "n_records": 0,
-                "profile_id": manifest["profile"]["profile_id"],
-                "profile_digest": manifest["profile"]["profile_digest"],
-                "driver_identity": manifest["method_identity"],
-                "run_manifest_digest": plan["run_manifest_digest"],
-                "requested_scope": manifest["requested_scope"],
-            },
-            "suites": {},
-            "tasks": {},
-            "invalid_episodes": [],
-            "overall": {
-                "status": "UNAVAILABLE",
-                "success_rate": None,
-                "reason": "no_validated_records",
-            },
-        }
+    records: list[RoboticsRecord] = []
     counts = Counter(
         expected=len(entries),
         observed=0,
@@ -142,7 +98,15 @@ def build_report_from_directory(
         rejected=0,
     )
     coverage, accounting, artifacts = [], {}, {}
-    for entry, item in readbacks:
+    for entry in entries:
+        item = read_episode(
+            root,
+            entry,
+            manifest_digest=plan["run_manifest_digest"],
+            evaluator_identity=manifest["evaluator"]["identity"],
+        )
+        if item.record is not None:
+            records.append(item.record)
         episode = entry["episode"]
         row = {key: episode[key] for key in ("episode_id", "suite", "task_uid", "rollout_index")}
         if item.rejection is not None:
@@ -175,6 +139,39 @@ def build_report_from_directory(
                 item.evidence, artifact_root
             )
         coverage.append(row)
+        del item
+    options = dict(
+        model=manifest["method_identity"],
+        config_digest=plan["run_manifest_digest"],
+        seed_base=plan["seed_base"],
+        k=plan["rollouts_per_task"],
+        code_sha=manifest["evaluator"]["identity"],
+        decoding=plan["decoding"],
+        robotics_schedule=robotics_episode_schedule(entries),
+    )
+    if records:
+        report = build_report(records, **options)
+    else:
+        report = {
+            "type": "robotics_evaluation",
+            "status": "no_validated_records",
+            "provenance": {
+                "n_records": 0,
+                "profile_id": manifest["profile"]["profile_id"],
+                "profile_digest": manifest["profile"]["profile_digest"],
+                "driver_identity": manifest["method_identity"],
+                "run_manifest_digest": plan["run_manifest_digest"],
+                "requested_scope": manifest["requested_scope"],
+            },
+            "suites": {},
+            "tasks": {},
+            "invalid_episodes": [],
+            "overall": {
+                "status": "UNAVAILABLE",
+                "success_rate": None,
+                "reason": "no_validated_records",
+            },
+        }
     report["coverage"] = {**dict(counts), "excluded": counts["rejected"], "episodes": coverage}
     planned_records = {(root / entry["result"]).resolve() for entry in entries}
     extra_records = []

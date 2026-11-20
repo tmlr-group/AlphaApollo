@@ -149,3 +149,60 @@ def test_reused_policy_checks_process_before_preserving_rng_state(tmp_path):
     with pytest.raises(RuntimeError, match="unavailable"):
         deployment.infer(observation=Mock(), prompt="task")
     deployment._adapter.infer.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("server_id", "stale-instance"),
+        ("session_rng", "global"),
+        ("inferences", 1),
+        ("session_id", ""),
+        ("warmup_inferences", 0),
+    ],
+)
+def test_shared_handshake_rejects_stale_or_incompatible_sessions(field, value):
+    from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import RoboDojoOpenPIAdapter
+    from tests.unit.common.execution.robotics.test_robodojo_backend import Policy
+
+    metadata = {
+        **Policy().get_server_metadata(),
+        "implementation": "native_harness_batched_v1",
+        "server_id": "owned",
+        "session_id": "fresh",
+        "session_rng": "post_native_warmup",
+        "policy_rng_seed": 0,
+    }
+    peer = Mock(get_server_metadata=lambda: metadata)
+    RoboDojoOpenPIAdapter(
+        policy=peer, load_artifact=Mock(), checkpoint_sha256="a" * 64, server_id="owned"
+    )
+    metadata[field] = value
+    with pytest.raises(ValueError):
+        RoboDojoOpenPIAdapter(
+            policy=peer, load_artifact=Mock(), checkpoint_sha256="a" * 64, server_id="owned"
+        )
+
+
+def test_episode_sampling_requires_consistent_robodojo_handshake():
+    from alphaapollo.domains.robotics.policy.adapters.robodojo_openpi import RoboDojoOpenPIAdapter
+    from tests.unit.common.execution.robotics.test_robodojo_backend import Policy
+
+    metadata = {
+        **Policy().get_server_metadata(),
+        "implementation": "native_harness_batched_v1",
+        "server_id": "owned",
+        "session_id": "fresh",
+        "policy_rng_seed": 0,
+        "session_rng": "episode_v1",
+        "alphaapollo": {"sampling": "episode_v1"},
+    }
+    peer = Mock(get_server_metadata=lambda: metadata)
+    RoboDojoOpenPIAdapter(
+        policy=peer, load_artifact=Mock(), checkpoint_sha256="a" * 64, server_id="owned"
+    )
+    metadata["session_rng"] = "post_native_warmup"
+    with pytest.raises(ValueError):
+        RoboDojoOpenPIAdapter(
+            policy=peer, load_artifact=Mock(), checkpoint_sha256="a" * 64, server_id="owned"
+        )

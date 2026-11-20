@@ -59,11 +59,15 @@ class ManagedRoboDojoBackend:
         is never expected to be free.
         """
         ports = [] if reuse_worker else [self.worker["port"]]
-        if not self.policy.active and not getattr(self.policy, "external", False):
+        if (
+            not self.policy.active
+            and not getattr(self.policy, "external", False)
+            and getattr(self.policy, "server_id", None) is None
+        ):
             ports.append(self.policy.options["port"])
         return ports
 
-    def __init__(self, *, worker, policy, root, artifact_root, eval_seed):
+    def __init__(self, *, worker, policy, root, artifact_root, eval_seed, isolate_processes=True):
         if type(worker.get("require_exact_layout", False)) is not bool:
             raise TypeError("require_exact_layout must be a boolean")
         preflight(worker["worker_command"])  # rd-sim launch mode only; raises before any start
@@ -88,7 +92,10 @@ class ManagedRoboDojoBackend:
         if self.panel["eval_seed"] != eval_seed:
             raise ValueError("RoboDojo panel group differs from evaluation Profile")
         self._backend = None
-        self._processes = ManagedProcesses(shutdown_timeout_s=shutdown_timeout_s)
+        self._processes = ManagedProcesses(
+            shutdown_timeout_s=shutdown_timeout_s,
+            isolate_processes=isolate_processes,
+        )
         self._episode_root = None
         self._closed = False
         self._policy_task = None

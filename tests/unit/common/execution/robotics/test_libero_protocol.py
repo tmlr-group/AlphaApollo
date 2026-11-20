@@ -13,6 +13,72 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.mark.parametrize("render_mode", ["native", "single_sample"])
+def test_native_reset_prefix_matches_serial_reset_after_prior_actions(render_mode):
+    """Run separately in the LIBERO and Pro images before promoting episode mode.
+
+    This check exercises native reset and settling, including prior action
+    effects; it cannot certify a checkpoint or all task/layout combinations.
+    """
+    import copy
+
+    import mujoco
+    import numpy as np
+
+    from alphaapollo.domains.robotics.runtime.backends.libero.adapter import load
+    from alphaapollo.domains.robotics.runtime.backends.libero.observation import (
+        single_sample_reset_observation,
+    )
+
+    benchmark_name = os.environ.get("ALPHAAPOLLO_LIBERO_PARITY_BENCHMARK", "libero")
+    suite = "libero_spatial" if benchmark_name == "libero" else "libero_spatial_object"
+    options = {"benchmark": benchmark_name, "suite": suite, "seed": 7}
+    observations = []
+    integration_states = []
+    for execute_prior_actions in (True, False):
+        benchmark = load(**options)
+        try:
+            task = benchmark.get_tasks()[0]
+            for index in range(4):
+                asyncio.run(benchmark.start_episode({**task, "episode_idx": index}))
+                if render_mode == "single_sample":
+                    single_sample_reset_observation(benchmark.native_env(), benchmark.result().obs)
+                if index == 3 or execute_prior_actions:
+                    for _ in range(10):
+                        if benchmark.result().done:
+                            break
+                        benchmark.execute_action({"actions": [0.0] * 6 + [-1.0]})
+                if index == 3:
+                    observations.append(copy.deepcopy(benchmark.result().obs))
+                    # Include velocities, controls and warm-start state, which
+                    # matching camera/proprio observations alone cannot verify.
+                    sim = benchmark.native_env().env.sim
+                    state_spec = mujoco.mjtState.mjSTATE_INTEGRATION
+                    state = np.empty(mujoco.mj_stateSize(sim.model._model, state_spec))
+                    mujoco.mj_getState(sim.model._model, sim.data._data, state, state_spec)
+                    assert np.isfinite(state).all(), "non-finite native integration state"
+                    integration_states.append(state)
+                elif execute_prior_actions:
+                    for _ in range(3):
+                        if benchmark.result().done:
+                            break
+                        benchmark.execute_action({"actions": [0.01] * 6 + [-1.0]})
+        finally:
+            benchmark.cleanup()
+    np.testing.assert_array_equal(
+        integration_states[0], integration_states[1], err_msg="native integration state"
+    )
+    for key in (
+        "agentview_image",
+        "robot0_eye_in_hand_image",
+        "robot0_joint_pos",
+        "robot0_eef_pos",
+        "robot0_eef_quat",
+        "robot0_gripper_qpos",
+    ):
+        np.testing.assert_array_equal(observations[0][key], observations[1][key], err_msg=key)
+
+
 def test_real_harness_task_stream_preserves_reset_step_and_cleanup():
     import torch
 
@@ -201,7 +267,8 @@ def test_real_harness_gripper_matches_native_lifelong_settling(gripper):
         native.close()
 
 
-def test_real_rgb_only_harness_supports_depth_grounding(tmp_path):
+@pytest.mark.parametrize("render_mode", ["native", "single_sample"])
+def test_real_rgb_only_harness_supports_depth_grounding(tmp_path, render_mode):
     import math
 
     from alphacore.environments.robotics.schemas import EpisodeResetContext, RobotAction, RobotTask
@@ -223,10 +290,21 @@ def test_real_rgb_only_harness_supports_depth_grounding(tmp_path):
             "action_format": "libero_7d",
         },
     )
-    backend = LiberoBackend(artifact_store=ArtifactStore(tmp_path / "artifacts"), enable_depth=True)
+    backend = LiberoBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        enable_depth=True,
+        render_mode=render_mode,
+    )
     try:
         for episode in range(2):
             backend.reset(task, EpisodeResetContext(f"depth-{episode}", episode, 7))
+            environment = backend.observe().backend_metadata["environment"]
+            if render_mode == "single_sample":
+                assert environment["rendering"]["offscreen_samples"] == 0
+                assert environment["rendering"]["renderer"]
+                assert environment["diagnostic_only"]
+            else:
+                assert "rendering" not in environment
             for step in range(2):
                 if step:
                     backend.execute(
@@ -240,3 +318,42 @@ def test_real_rgb_only_harness_supports_depth_grounding(tmp_path):
                 assert not backend.observe().backend_metadata.get("depth_warnings")
     finally:
         backend.close()
+
+
+def test_single_sample_refresh_preserves_native_state_and_repeated_pixels():
+    import mujoco
+    import numpy as np
+
+    from alphaapollo.domains.robotics.runtime.backends.libero.adapter import load
+    from alphaapollo.domains.robotics.runtime.backends.libero.observation import (
+        single_sample_reset_observation,
+    )
+
+    benchmark_name = os.environ.get("ALPHAAPOLLO_LIBERO_PARITY_BENCHMARK", "libero")
+    suite = "libero_spatial" if benchmark_name == "libero" else "libero_spatial_object"
+    benchmark = load(benchmark=benchmark_name, suite=suite, seed=7)
+    try:
+        task = benchmark.get_tasks()[0]
+        for episode in range(2):
+            asyncio.run(benchmark.start_episode({**task, "episode_idx": episode}))
+            environment = benchmark.native_env()
+            sim = environment.sim
+            spec = mujoco.mjtState.mjSTATE_INTEGRATION
+            before = np.empty(mujoco.mj_stateSize(sim.model._model, spec))
+            after = np.empty_like(before)
+            mujoco.mj_getState(sim.model._model, sim.data._data, before, spec)
+            raw = benchmark.result().obs
+            first, metadata = single_sample_reset_observation(environment, raw)
+            for _ in range(16):
+                refreshed, repeated_metadata = single_sample_reset_observation(environment, raw)
+                assert repeated_metadata == metadata
+                for name in raw:
+                    if name.endswith("_image"):
+                        np.testing.assert_array_equal(refreshed[name], first[name])
+                    else:
+                        np.testing.assert_array_equal(refreshed[name], raw[name])
+            mujoco.mj_getState(sim.model._model, sim.data._data, after, spec)
+            np.testing.assert_array_equal(after, before)
+            assert benchmark.steps() == 0
+    finally:
+        benchmark.cleanup()

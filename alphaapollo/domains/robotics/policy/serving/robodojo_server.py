@@ -88,6 +88,9 @@ def serve(
     harness_port: int | None = None,
     stats_output: Path | None = None,
     fixed_max_batch: bool = False,
+    server_id=None,
+    rng_mode="connection",
+    fixed_batch=None,
 ) -> None:
     """Serve one pinned policy with the original checkpoint and loopback restrictions.
 
@@ -98,6 +101,18 @@ def serve(
     """
     if host != "127.0.0.1":
         raise ValueError("RoboDojo policy serving requires host 127.0.0.1")
+    if server_id is not None and shared:
+        raise ValueError("server_id selects a run-owned Direct service; omit shared")
+    if fixed_batch is not None:
+        if type(fixed_batch) is not bool:
+            raise ValueError("fixed_batch must be a boolean")
+        if fixed_max_batch and not fixed_batch:
+            raise ValueError("fixed_batch conflicts with fixed_max_batch")
+        fixed_max_batch = fixed_batch
+    if rng_mode not in {"connection", "episode"}:
+        raise ValueError("rng_mode must be connection or episode")
+    if rng_mode != "connection" and server_id is None:
+        raise ValueError("Episode RNG diagnostics require --server-id")
     if type(fixed_max_batch) is not bool:
         raise ValueError("fixed_max_batch must be a boolean")
     options = dict(
@@ -109,7 +124,11 @@ def serve(
         stats_output=stats_output,
         fixed_max_batch=fixed_max_batch,
     )
-    if shared:
+    if server_id is not None:
+        from .predict import validate_batch_options
+
+        validate_batch_options(max_batch, window_ms, max_pending, request_timeout_s)
+    elif shared:
         from .predict import validate_service_options
 
         validate_service_options(
@@ -141,33 +160,64 @@ def serve(
         harness_revision=harness.REVISION,
         implementation=ROBODOJO_OWNED_IMPLEMENTATION,
     )
-    if shared:
+    if shared or server_id is not None:
         from .harness import SharedPolicyService
         from .openpi_batch import OpenPIBatchPolicy
 
-        engine = OpenPIBatchPolicy(
-            model._policy,
-            max_batch=max_batch,
-            checkpoint_sha256=identity["checkpoint_sha256"],
-            fixed_max_batch=fixed_max_batch,
-        )
-        service = SharedPolicyService(
+        if server_id is None:
+            engine = OpenPIBatchPolicy(
+                model._policy,
+                max_batch=max_batch,
+                checkpoint_sha256=identity["checkpoint_sha256"],
+                fixed_max_batch=fixed_max_batch,
+            )
+        else:
+            from .direct_openpi import DirectOpenPIBatchPolicy
+
+            engine = DirectOpenPIBatchPolicy(
+                model._policy,
+                max_batch=max_batch,
+                rng_mode=rng_mode,
+                checkpoint_sha256=identity["checkpoint_sha256"],
+                fixed_max_batch=fixed_max_batch,
+            )
+            metadata.update(
+                implementation="native_harness_batched_v1",
+                server_id=server_id,
+                session_rng="episode_v1" if rng_mode == "episode" else "post_native_warmup",
+                fixed_batch=fixed_max_batch,
+                max_batch=max_batch,
+                window_ms=window_ms,
+                max_pending=max_pending,
+                request_timeout_s=request_timeout_s,
+                buckets=engine.buckets,
+            )
+            if rng_mode == "episode":
+                metadata["alphaapollo"] = {"sampling": "episode_v1"}
+        service_type = SharedPolicyService
+        if harness_port is None and server_id is not None:
+            from .batch_server import BatchPolicyServer
+
+            service_type = BatchPolicyServer
+        service = service_type(
             engine,
             metadata=dict(
                 metadata,
-                implementation=ROBODOJO_SHARED_IMPLEMENTATION,
+                implementation=ROBODOJO_SHARED_IMPLEMENTATION
+                if server_id is None
+                else "native_harness_batched_v1",
                 load_seconds=time.monotonic() - started,
                 sampler_bucket_policy=engine.sampler_bucket_policy,
                 sampler_buckets=list(engine.buckets),
             ),
             host=host,
             port=port,
-            harness_port=harness_port,
             max_batch=max_batch,
             window_ms=window_ms,
             max_pending=max_pending,
             request_timeout_s=request_timeout_s,
             stats_output=stats_output,
+            **({"harness_port": harness_port} if harness_port is not None else {}),
         )
         identity_output.write_text(json.dumps(service.metadata, indent=2) + "\n")
         service.serve_forever()

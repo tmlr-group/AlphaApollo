@@ -911,6 +911,12 @@ shared Direct/Agent evaluation using `control_arm` and `vla_act`. Each episode
 owns a fresh native worker and Pi0.5 server. Budget-censored short tests are
 excluded from success rates; formal benchmark certification remains unsupported.
 
+## Native Direct VLA evaluation
+
+Use Diana as the evaluation entry point and Apollo as the native harness runtime.
+See the [migration guide](../../docs/environments/direct-vla-native-harness.md).
+The official RoboDojo recipe is [robodojo_official_harness.yaml](configs/runs/robodojo_official_harness.yaml); select matching official metadata and checkpoint separately.
+
 ## Shared RoboDojo policy
 
 See [the shared-service guide](../../docs/guides/robodojo-shared-vla.md) for independent serial runs sharing an external VLA.

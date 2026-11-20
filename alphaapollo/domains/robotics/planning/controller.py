@@ -17,7 +17,7 @@ from __future__ import annotations
 import signal
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
@@ -576,10 +576,45 @@ def _run_robot_episode(
     retry_ordinal: int = 0,
     deadline_started: float | None = None,
 ) -> EpisodeResult:
-    """Run one Episode, recording each Driver attempt before freezing its result."""
+    """Drive the shared protocol under the synchronous caller's deadline owner."""
+
+    episode = iterate_robot_episode(
+        spec, method, backend, retry_ordinal=retry_ordinal, deadline_started=deadline_started
+    )
+    try:
+        request = next(episode)
+        while True:
+            try:
+                decision = method.decide(request)
+            except (Exception, _EpisodeDeadline) as exc:
+                request = episode.throw(exc)
+            else:
+                request = episode.send(decision)
+    except StopIteration as finished:
+        return finished.value
+    finally:
+        episode.close()
+
+
+def iterate_robot_episode(
+    spec: EpisodeSpec,
+    method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod,
+    backend: RobotBackend,
+    *,
+    retry_ordinal: int = 0,
+    deadline_started: float | None = None,
+) -> Generator[DriverRequest, DriverDecision, EpisodeResult]:
+    """Yield decisions to a runner while retaining reset, budgets and result ownership.
+
+    Each yield supplies a DriverRequest; send back its DriverDecision or throw
+    the prediction error. The return value is the canonical EpisodeResult.
+    Interactive methods execute inside the existing interaction scope.
+    """
 
     if not isinstance(spec, EpisodeSpec):
         raise TypeError("spec must be an EpisodeSpec")
+    if spec.episode_timeout_s is not None and deadline_started is None:
+        raise ValueError("episode_timeout_s requires the synchronous run_robot_episode owner")
     _non_negative_int(retry_ordinal, path="$.retry_ordinal")
     episode_execution_id = str(uuid4())
     journal = ExecutionJournal(
@@ -691,29 +726,36 @@ def _run_robot_episode(
             ),
         )
         phase = _MethodPhaseState()
+        from alphaapollo.domains.robotics.policy.sampling import episode_sampling
+
         try:
-            if isinstance(method, InteractiveRoboticsEvaluationMethod):
-                _run_interactive_phase(
-                    spec,
-                    method,
-                    backend,
-                    interaction,
-                    phase=phase,
-                    driver_attempts=driver_attempts,
-                    settling_attempt_count=len(settling_attempts),
-                    episode_execution_id=episode_execution_id,
-                )
-            else:
-                _run_decision_phase(
-                    spec,
-                    method,
-                    backend,
-                    interaction,
-                    phase=phase,
-                    driver_attempts=driver_attempts,
-                    journal=journal,
-                    episode_execution_id=episode_execution_id,
-                )
+            with episode_sampling(
+                suite=spec.suite,
+                task_uid=spec.task_uid,
+                rollout_index=spec.rollout_index,
+                seed=spec.reset_seed,
+            ):
+                if isinstance(method, InteractiveRoboticsEvaluationMethod):
+                    _run_interactive_phase(
+                        spec,
+                        method,
+                        backend,
+                        interaction,
+                        phase=phase,
+                        driver_attempts=driver_attempts,
+                        settling_attempt_count=len(settling_attempts),
+                        episode_execution_id=episode_execution_id,
+                    )
+                else:
+                    yield from _run_decision_phase(
+                        spec,
+                        backend,
+                        interaction,
+                        phase=phase,
+                        driver_attempts=driver_attempts,
+                        journal=journal,
+                        episode_execution_id=episode_execution_id,
+                    )
         finally:
             # The helper's active stage survives both ordinary errors and interrupts.
             stage = phase.stage
@@ -864,7 +906,6 @@ def _run_interactive_phase(
 
 def _run_decision_phase(
     spec: EpisodeSpec,
-    method: RoboticsEvaluationMethod,
     backend: RobotBackend,
     interaction: EpisodeInteraction,
     *,
@@ -891,7 +932,7 @@ def _run_decision_phase(
         cursor_before = interaction.policy_steps
         try:
             with execution_scope(journal, f"{episode_execution_id}/driver/{request.call_index}"):
-                candidate_decision = method.decide(request)
+                candidate_decision = yield request
             if isinstance(candidate_decision, DriverDecision):
                 decision = candidate_decision
             _validate_driver_did_not_mutate_backend(

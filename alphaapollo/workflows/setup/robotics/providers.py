@@ -535,3 +535,20 @@ class PolicyProviderAdapter:
             raise
         except Exception as exc:
             raise PolicyPredictionError(str(exc)) from exc
+
+    def iter_infer(self, *, observation, prompt):
+        """Use the public provider request/result contract over a harness connection."""
+        from alphacore.generation.vla.result import VLAResult
+
+        from alphaapollo.domains.robotics.runtime import RobotAction
+        from alphaapollo.domains.robotics.tools import VLARequest
+
+        response = yield VLARequest(
+            prompt, observation, max_actions=self.prediction_horizon
+        ).to_payload()
+        return VLAResult(
+            actions=tuple(RobotAction(**action) for action in response["robot_actions"]),
+            provider=response["provider"],
+            model=response.get("model"),
+            metadata=response.get("metadata", {}),
+        )

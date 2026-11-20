@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 from alphadiana.data_preprocess import OutputFormat, read_records
 from alphadiana.data_preprocess.robotics import prepare_robodojo
+from alphadiana.data_preprocess.robotics.protocols import robodojo_memory as memory_panel
 from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import (
     GENERALIZATION_TASKS,
     ROBODOJO_REVISION,
@@ -39,15 +40,18 @@ from tests.unit.common.execution.robotics.test_robodojo_backend import NativeRPC
 
 
 @pytest.fixture
-def prepared(tmp_path, monkeypatch):
+def prepared(tmp_path, monkeypatch, request):
+    memory = getattr(request, "param", None) == "memory60"
+    horizons = memory_panel.TASK_HORIZONS if memory else TASK_HORIZONS
     cases = []
     source = tmp_path / "native"
     tasks = source / "task/RoboDojo/tasks"
     tasks.mkdir(parents=True)
-    for index, (task, horizon) in enumerate(TASK_HORIZONS.items()):
-        for rollout in range(6):
-            random = task in GENERALIZATION_TASKS and rollout >= 3
-            layout = rollout % 3 if task in GENERALIZATION_TASKS else rollout
+    for index, (task, horizon) in enumerate(horizons.items()):
+        for rollout in range(15 if memory else 6):
+            generalization = not memory and task in GENERALIZATION_TASKS
+            random = generalization and rollout >= 3
+            layout = rollout % 3 if generalization else rollout
             variant = "random" if random else "standard"
             native = task + ("_random" if random else "")
             (tasks / f"{native}.py").write_text(
@@ -84,6 +88,7 @@ def prepared(tmp_path, monkeypatch):
         native_checkout=source,
         output_root=tmp_path / "data",
         output_format=OutputFormat.JSONL,
+        memory=memory,
     )
     env = {
         "APOLLO_ROBODOJO_CHECKOUT": str(source),
@@ -97,7 +102,8 @@ def prepared(tmp_path, monkeypatch):
     }
     for key, value in env.items():
         monkeypatch.setenv(key, value)
-    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_pi05_direct.yaml"))
+    recipe = "robodojo_memory_harness.yaml" if memory else "robodojo_pi05_direct.yaml"
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs") / recipe)
     raw["dataset"].update(
         path=str(dataset.public_splits["test"]),
         format="jsonl",
@@ -109,7 +115,9 @@ def prepared(tmp_path, monkeypatch):
         policy_socket.bind(("127.0.0.1", 0))
         raw["environment"]["options"]["backend"]["options"]["port"] = worker_socket.getsockname()[1]
         raw["deployment"]["options"]["port"] = policy_socket.getsockname()[1]
-    raw["execution"]["coverage"].update(tasks=["robodojo:6:build_tower"], rollouts=[0, 1])
+    raw["execution"]["coverage"].update(
+        tasks=["robodojo:0:cover_blocks" if memory else "robodojo:6:build_tower"], rollouts=[0, 1]
+    )
     return SimpleNamespace(dataset=dataset, panel=panel, raw=raw)
 
 
@@ -431,6 +439,14 @@ def peers(monkeypatch):
             raise ProcessLookupError
         state.killed.append(pid)
 
+    def getpgid(pid):
+        # Constructed peers represent owned session leaders. Model the kernel
+        # ownership lookup used by Core, as well as the signal below.
+        if pid not in {process.pid for process in state.launched}:
+            raise ProcessLookupError
+        return pid
+
+    monkeypatch.setattr(services.os, "getpgid", getpgid)
     monkeypatch.setattr(services.os, "killpg", killpg)
     monkeypatch.setattr(robodojo, "connect_robodojo", lambda **kw: state.workers[-1])
     monkeypatch.setattr(serving, "connect_robodojo_policy", lambda **kw: state.policies[-1])
