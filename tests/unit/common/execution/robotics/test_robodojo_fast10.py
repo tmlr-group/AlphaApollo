@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 from alphadiana.data_preprocess.robotics import prepare_robodojo
+from alphadiana.data_preprocess.robotics.protocols import robodojo_fast5x50 as fast5x50
 from alphadiana.data_preprocess.robotics.protocols import robodojo_fast10 as fast10
 from alphadiana.data_preprocess.robotics.protocols import robodojo_panel as panels
 
@@ -22,26 +23,25 @@ RUNS = ROOT / "examples/robotics/configs/runs"
 PROFILE = ROOT / "alphaapollo/configs/robotics/profiles/robodojo/fast10_v1.yaml"
 
 
-@pytest.fixture
-def fast_env(tmp_path, monkeypatch):
+def _prepared_env(tmp_path, monkeypatch, catalog, **selection):
     native = tmp_path / "native"
     monkeypatch.setattr(panels, "git_output", lambda *a: panels.ROBODOJO_REVISION)
-    for case in fast10.case_specs():
-        for layout in range(3):
+    for case in catalog.case_specs():
+        for layout in range(case["layout_id"] + 2):
             name = f"{case['runtime_task']}_{layout}.json"
             path = native / "Assets/Eval_Layout/RoboDojo/arx_x5/1" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("{}")
         module = native / "task/RoboDojo/tasks" / f"{case['runtime_task']}.py"
         module.parent.mkdir(parents=True, exist_ok=True)
-        horizon = fast10.TASK_HORIZONS[case["task"]]
+        horizon = catalog.TASK_HORIZONS[case["task"]]
         module.write_text(f"class Task:\n def reset(self):\n  self.step_lim = {horizon}\n")
     build = prepare_robodojo.prepare(
         native_checkout=native,
         eval_seed=1,
         output_root=tmp_path / "prepared",
-        dataset_name="robodojo_fast10",
-        fast=True,
+        dataset_name="prepared",
+        **selection,
     )
     for name, value in {
         "ALPHAAPOLLO_ROBODOJO_DATASET": build.root,
@@ -57,6 +57,16 @@ def fast_env(tmp_path, monkeypatch):
     }.items():
         monkeypatch.setenv(name, str(value))
     return tmp_path
+
+
+@pytest.fixture
+def fast_env(tmp_path, monkeypatch):
+    return _prepared_env(tmp_path, monkeypatch, fast10, fast=True)
+
+
+@pytest.fixture
+def official_loop_env(tmp_path, monkeypatch):
+    return _prepared_env(tmp_path, monkeypatch, fast5x50, official_loop=True)
 
 
 def _plan(config):
@@ -144,25 +154,31 @@ def test_fast_profile_rejects_other_protocols(field, value):
         parse_robot_evaluation_profile(profile)
 
 
-def test_official_loop_is_a_separate_direct_only_diagnostic(fast_env):
-    config = configure_execution(
-        load_configured_robotics(RUNS / "robodojo_fast10_direct_officialloop.yaml"), 5
-    )
+def test_official_loop_is_a_separate_direct_only_diagnostic(official_loop_env):
+    config = load_configured_robotics(RUNS / "robodojo_fast5x50_direct_officialloop.yaml")
     robodojo.validate_config(config)
     episodes = _plan(config)
-    assert config.evaluation_profile.profile_id == "robodojo_fast10_officialloop_v1"
-    assert len(episodes) == 10
+    assert config.driver.type == "direct"
+    assert config.evaluation_profile.profile_id == "robodojo_fast5x50_officialloop_v1"
+    cases = [e.task.backend_metadata["case"] for e in episodes]
+    specs = {spec["case_id"]: spec for spec in fast5x50.case_specs()}
+    assert sorted(c["case_id"] for c in cases) == sorted(specs)
+    assert all(dict(c, **specs[c["case_id"]]) == dict(c) for c in cases)
     assert {(e.prediction_horizon, e.replan_steps) for e in episodes} == {(50, 50)}
+    for episode, case in zip(episodes, cases, strict=True):
+        assert episode.initial_state_index == case["layout_id"]
+        assert episode.rollout_index == case["rollout_index"]
     agent = load_configured_robotics(
         RUNS / "robodojo_fast10_agentic.yaml",
         overrides=[
-            "evaluation_profile.profile_id=robodojo_fast10_officialloop_v1",
+            "evaluation_profile.profile_id=robodojo_fast5x50_officialloop_v1",
+            "evaluation_profile.rollouts_per_task=50",
             "evaluation_profile.replan_steps=50",
         ],
     )
     with pytest.raises(ConfigError, match="Direct VLA check only"):
         robodojo.validate_config(agent)
     profile = yaml.safe_load(PROFILE.read_text())
-    profile["profile_id"] = "robodojo_fast10_officialloop_v1"
+    profile["profile_id"] = "robodojo_fast5x50_officialloop_v1"
     with pytest.raises(ConfigError):
         parse_robot_evaluation_profile(profile)
