@@ -37,6 +37,21 @@ def _write(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
 
 
+# Measured robot state after each step, so two replays of one trace can be compared
+# step by step. The reply to the evaluator keeps its original fields.
+_TRACE_STATE = ("states", "eef_positions", "eef_quaternions_wxyz", "finger_joint_positions_m")
+
+
+def _trace_row(row, observation):
+    state = {
+        name: np.asarray(observation[name], dtype=np.float64).tolist()
+        for name in _TRACE_STATE
+        if observation.get(name) is not None
+    }
+    finite = all(np.isfinite(np.asarray(value)).all() for value in state.values())
+    return {**row, "observed_state": state if finite else None}
+
+
 class NativeWorker:
     """Preserve one benchmark's layout cursor across independently recorded episodes."""
 
@@ -235,7 +250,7 @@ class NativeWorker:
             score=self.score,
         )
         with (self.output / "actions.jsonl").open("a") as stream:
-            stream.write(json.dumps(row, allow_nan=False) + "\n")
+            stream.write(json.dumps(_trace_row(row, self.observation), allow_nan=False) + "\n")
         return dict(episode_id=self.episode_id, step_id=self.steps, steps=[row])
 
     def _finish(self, reason):

@@ -174,6 +174,11 @@ def _validate_robotics_evaluation_config(config: RoboticsRunConfig) -> _Robotics
             "harness-backed LIBERO evaluations require "
             "evaluation_profile.initial_state_selection='task_stream'"
         )
+    if driver_type == "replay":
+        replay = methods._replay_method_spec(config.driver)
+        if backend.type != "fake":
+            raise ConfigError("replay supports the RoboDojo worker backend or a fake Backend")
+        return _RoboticsEvaluationSpec(backend=backend, method=replay)
     if driver_type == "fake":
         methods._fake_evaluation_method_spec(config.driver)
         if backend.type != "fake":
@@ -730,8 +735,12 @@ def _compose_resources(
     pi_configured_default, pi_runner_version = methods._probe_agent_runtime(
         method_spec.single_agent if isinstance(method_spec, methods._WorkflowMethodSpec) else None
     )
-    if config.driver.type == "fake":
-        evaluation_method, method_identity = methods._build_fake_evaluation_method(config.driver)
+    if config.driver.type in {"fake", "replay"} and backend_resource.type == "fake":
+        evaluation_method, method_identity = (
+            methods._build_fake_evaluation_method(config.driver)
+            if config.driver.type == "fake"
+            else methods._build_replay_evaluation_method(method_spec)
+        )
         backend_options = _thaw_json(backend_resource.options)
         return RobotEvaluationResources(
             evaluation_method=evaluation_method,

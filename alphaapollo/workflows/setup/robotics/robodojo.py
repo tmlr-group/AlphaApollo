@@ -294,6 +294,8 @@ def validate_config(config):
             raise ConfigError(
                 f"RoboDojo dual-arm backend does not support tools {sorted(unsupported)}"
             )
+    elif config.driver.type == "replay":
+        spec = methods._replay_method_spec(config.driver)
     else:
-        raise ConfigError("RoboDojo requires direct or agent driver")
+        raise ConfigError("RoboDojo requires direct, agent or replay driver")
     return worker, policy, spec
