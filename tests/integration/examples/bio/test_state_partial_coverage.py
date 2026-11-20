@@ -266,7 +266,9 @@ class ConstructedMetrics:
     recall_at_fdr: float = 0.3
 
 
-@pytest.mark.parametrize("tamper_scores", [False, "scores", "decimal", "capture", "preflight"])
+@pytest.mark.parametrize(
+    "tamper_scores", [False, "scores", "decimal", "capture", "preflight", "extra_episode_field"]
+)
 def test_grade_keeps_unsupported_candidates_in_scoring(
     composition, tmp_path, monkeypatch, tamper_scores
 ):
@@ -409,6 +411,8 @@ def test_grade_keeps_unsupported_candidates_in_scoring(
             if tamper_scores == "decimal":
                 entry["scores_content"]["A"] = 0.1
             lock["episodes"] = entries
+        elif tamper_scores == "extra_episode_field":
+            lock["episodes"][0]["episode"].append("unexpected")
         elif tamper_scores == "capture":
             del lock["content_version"]
         else:

@@ -123,8 +123,14 @@ def grade(args):
     # This whole loop finishes before any TEST claim is consumed.
     for entry in lock["episodes"]:
         raw_episode = entry["episode"]
-        episode = [*raw_episode[:3], int(raw_episode[3])]
-        require(raw_episode[3] == recipe.dataset.repeat_seed, "unexpected episode seed")
+        require(
+            isinstance(raw_episode, list)
+            and len(raw_episode) == 4
+            and type(raw_episode[3]) is not bool
+            and raw_episode[3] == recipe.dataset.repeat_seed,
+            "invalid episode identity",
+        )
+        episode = [*raw_episode[:3], recipe.dataset.repeat_seed]
         ident, hallmark, method, seed = episode
         require(
             ident in by_id

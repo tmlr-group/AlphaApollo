@@ -76,7 +76,9 @@ class KnowledgeGraphQuery:
                 raise ValueError("KG manifest references require JSON format")
         else:
             # Existing prepare_snapshot exports include legacy provenance metadata.
-            ref = snapshot if isinstance(snapshot, BoundFile) else BoundFile.model_validate(snapshot)
+            ref = (
+                snapshot if isinstance(snapshot, BoundFile) else BoundFile.model_validate(snapshot)
+            )
         self._snapshot = KnowledgeGraphSnapshot(
             ref,
             base=base,
