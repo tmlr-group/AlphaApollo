@@ -87,7 +87,8 @@ WORKSPACE_README = """# Episode workspace
 
 /workspace is this episode's record, kept by the harness and read-only to you:
 
-- CONTEXT.md: the task.
+- CONTEXT.md: the task text you were given and, when you received them at the start,
+  the prompt layers (robot card, task requirements, skills).
 - receipts.jsonl: one line per tool call, with its arguments and the result you received.
   It stops growing at 4 MiB.
 - obs/index.jsonl: one line per new observation. obs/call_N/ holds that step's camera

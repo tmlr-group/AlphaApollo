@@ -608,12 +608,6 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 ),
             )
             self._add_observation_context(initial_observation, public_observation)
-            if self._harness is not None:
-                self._harness.start(
-                    instruction=self._instruction,
-                    payload=initial_observation,
-                    observation=public_observation,
-                )
             if self._prompt_layers is not None:
                 from alphaapollo.domains.robotics.prompt_layers import (
                     UNKNOWN,
@@ -647,6 +641,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     }
                 self._initial_prompt_context = deepcopy(context_layers)
                 initial_observation["prompt_layers"] = context_layers
+            if self._harness is not None:
+                self._harness.start(
+                    instruction=self._instruction,
+                    payload=initial_observation,
+                    observation=public_observation,
+                    context=initial_observation.get("prompt_layers"),
+                )
             observation_text = format_observation(initial_observation)
             model_content = initial_model_content(
                 instruction=self._instruction,

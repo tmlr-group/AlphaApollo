@@ -11,7 +11,7 @@ episode.
 
 ```
 /workspace/                 harness area, mounted read-only into the container
-  CONTEXT.md                task text, written once at init
+  CONTEXT.md                task text and prompt layers, written once at init
   receipts.jsonl            one line per tool call
   summary.md                the agent's context summary, after each compaction
   entities.jsonl            reserved for the object registry (written by locate, not yet wired)
@@ -45,7 +45,12 @@ directory; file tools and rejected calls do not. The initial observation is
 Everything comes from what the model already received, so the workspace adds
 no information channel:
 
-- `CONTEXT.md`: `## Task` and the instruction given to the planner.
+- `CONTEXT.md`: `## Task` with the instruction given to the planner (for
+  RoboDojo, the official Detail Description verbatim), then `## Prompt layers`
+  with the prompt layers the planner received in its first observation, as
+  indented JSON with the same content, when `prompt_layers` is enabled (L1
+  robot card, L2 task requirements, L4 skill summaries).
+  `obs/call_0000/state.json` leaves the prompt layers out.
 - `receipts.jsonl`: `seq`, `sim_step` (cumulative simulator steps after the
   call), `call_id`, `tool`, `args`, `disposition`, `result` (the public tool
   projection the model saw), `done`, `obs_before`, `obs_after`. For workspace
@@ -148,5 +153,5 @@ The layout follows the Agent Track constraints in the
 [compliance review](evaluation/robodojo-agent-track-compliance.md): one fresh workspace per
 episode with no sharing between concurrent episodes, only model-visible content,
 and `robokit/README.md` identical for every task. `CONTEXT.md` contains exactly
-the instruction the planner receives; switching that instruction to the official
-Detail Description is tracked separately.
+the task text and prompt layers the planner receives; for RoboDojo the task text
+is the official Detail Description.

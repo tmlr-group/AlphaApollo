@@ -119,8 +119,15 @@ class HarnessJournal:
 
         return [{"error": error, "count": count} for error, count in self._errors.items()]
 
-    def start(self, *, instruction: str, payload: Mapping[str, Any], observation: Any) -> None:
-        self._guard(self._start, instruction, payload, observation)
+    def start(
+        self,
+        *,
+        instruction: str,
+        payload: Mapping[str, Any],
+        observation: Any,
+        context: Mapping[str, Any] | None = None,
+    ) -> None:
+        self._guard(self._start, instruction, payload, observation, context)
 
     def turn(self, evidence: Mapping[str, Any], transition: Any, observation: Any) -> None:
         self._guard(self._turn, evidence, transition, observation)
@@ -166,8 +173,20 @@ class HarnessJournal:
         return self._guard(self._workspace.export, destination)
 
     # -- writers ---------------------------------------------------------
-    def _start(self, instruction: str, payload: Mapping[str, Any], observation: Any) -> None:
-        self._workspace.put("CONTEXT.md", f"## Task\n\n{instruction.strip()}\n".encode())
+    def _start(
+        self,
+        instruction: str,
+        payload: Mapping[str, Any],
+        observation: Any,
+        context: Mapping[str, Any] | None,
+    ) -> None:
+        text = f"## Task\n\n{instruction.strip()}\n"
+        if context:
+            # The prompt layers sent with the first observation (robot card, task
+            # requirements, skills), kept so they can be read again after compaction.
+            layers = json.dumps(context, ensure_ascii=False, indent=2, sort_keys=True)
+            text += f"\n## Prompt layers\n\n```json\n{layers}\n```\n"
+        self._workspace.put("CONTEXT.md", text.encode())
         self._write_observation(0, 0, payload, observation)
 
     def _turn(self, evidence: Mapping[str, Any], transition: Any, observation: Any) -> None:
@@ -226,7 +245,10 @@ class HarnessJournal:
                 continue
             files.append(name)
         # Exactly the observation fields the model received with this step.
-        state = {key: value for key, value in payload.items() if key != "tool"}
+        # The prompt layers of the first observation are kept in CONTEXT.md.
+        state = {
+            key: value for key, value in payload.items() if key not in ("tool", "prompt_layers")
+        }
         self._workspace.put(
             f"{directory}/state.json",
             json.dumps(_bounded(state), ensure_ascii=False, sort_keys=True).encode(),
