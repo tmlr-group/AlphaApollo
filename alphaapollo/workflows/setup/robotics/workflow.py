@@ -20,6 +20,7 @@ from alphaapollo.domains.robotics.planning.methods.agentic import (
     AgentEpisodeSession,
     AgenticRunFailure,
     AgenticRunOutcome,
+    context_exhaustion_stop,
 )
 from alphaapollo.reasoning.agents import AgentResult, AgentRuntime, AgentTask, AgentTurn
 from alphaapollo.reasoning.agents.evidence import agent_trajectory_record, json_value
@@ -202,6 +203,9 @@ class RoboticsWorkflowMethod:
                 interaction.raise_if_fatal()
                 return outcome
         except Exception as exc:
+            stop = context_exhaustion_stop(exc)
+            if stop is not None and interaction.fatal_error is None:
+                return stop
             interaction.latch_fatal(exc)
             raise
 

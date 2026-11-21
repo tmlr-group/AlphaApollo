@@ -273,6 +273,7 @@ def _execute(request: dict, directory: Path) -> dict:
                 "inference_count": len(evidence["driver_attempts"]),
                 "error": native.get("error"),
                 "evidence_path": str(path.relative_to(directory)),
+                "profile_id": config.evaluation_profile.profile_id,
             }
             if episode["benchmark"] == "robodojo":
                 native_outcome = (
@@ -310,6 +311,7 @@ def _execute(request: dict, directory: Path) -> dict:
             "inference_count": 0,
             "error": "episode did not finalize before the batch ended",
             "evidence_path": None,
+            "profile_id": config.evaluation_profile.profile_id,
         }
     complete = (
         failure is None and not unexpected and all(entry["completed"] for entry in results.values())

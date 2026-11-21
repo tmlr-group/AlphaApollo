@@ -30,6 +30,7 @@ import pytest
         "transient_timeout",
         "cancel_inflight",
         "invalid_count",
+        "exhausted",
     ],
 )
 def test_tokenizer_rate_limit_recovery_is_bounded_and_preserves_counting(tmp_path, scenario):
@@ -89,7 +90,8 @@ const server = createServer(async (request, response) => {
   if (scenario === "deadline") response.setHeader("Retry-After", "3600");
   response.writeHead(status, { "Content-Type": "application/json" });
   response.end(JSON.stringify(status === 200 ? {
-    count: scenario === "invalid_count" ? 0 : 123, max_model_len: 262144,
+    count: scenario === "invalid_count" ? 0 : scenario === "exhausted" ? 262149 : 123,
+    max_model_len: 262144,
   } : { error: "fixture-only rejection" }));
   if (scenario === "cancel") {
     setTimeout(() => controller.abort(new Error("fixture cancellation")), 25);
@@ -148,6 +150,11 @@ if (["recover", "retry_after", "transient"].some(prefix => scenario.startsWith(p
     assert.equal(attempts.length, 1);
     assert.equal(failure.name, "TimeoutError");
     assert.ok(elapsed < 1000, "Retry-After must not reset or exceed the original deadline");
+  } else if (scenario === "exhausted") {
+    assert.equal(attempts.length, 1);
+    // pi.py parses these counts into the auditable context-exhaustion record.
+    assert.equal(failure.message, "prompt exhausts context_limit; history was not " +
+      "truncated (prompt_tokens=262149, context_limit=262144)");
   } else {
     assert.equal(attempts.length, 1, "other HTTP failures are not retried");
     const expected = scenario === "invalid_count" ? /invalid count/ : new RegExp(scenario.slice(4));

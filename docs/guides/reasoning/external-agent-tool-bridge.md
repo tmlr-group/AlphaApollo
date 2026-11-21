@@ -458,6 +458,12 @@ Native compaction summaries retain their explicit reserve-based output budget,
 fitted to the remaining context. Invalid counts, a smaller server context and
 counting failures stop execution before generation; history is never trimmed.
 `context_budgets` retains the actual counts and limits for generation and summaries.
+When a session declares an enabled `compaction` and a counted prompt still does not
+fit `context_limit`, PiSession raises `PiContextExhausted`, whose `context_exhaustion`
+records the prompt count, the limit and the compaction settings. A robotics episode
+scores it as a valid failure: a `context_tokens` method budget, agent termination
+`context_exhausted_after_compaction` (AlphaDiana-dev#332). Without declared compaction
+the same stop remains a plain error and the episode is system-invalid.
 
 With `context_limit`, `session.tokenize_timeout_s` sets the timeout of each counting
 attempt (default 60 seconds; for example, `300` for very large image histories). All

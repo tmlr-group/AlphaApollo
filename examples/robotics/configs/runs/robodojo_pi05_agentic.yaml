@@ -3,6 +3,12 @@ defaults:
   - /runtime@runtimes.robot_agent: alphaapollo
   - _self_
 
+# Native-runtime agent. Its model, context and sampling follow
+# docs/domains/shared_setting.md, but the native runtime has no compaction: a
+# conversation that outgrows context_limit fails ("prompt exhausts
+# context_limit"). For shared-setting runs use the Pi runtime, as
+# robodojo_fast10_agentic.yaml does.
+
 runtimes:
   robot_agent:
     options:
