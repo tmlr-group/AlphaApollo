@@ -468,9 +468,9 @@ class RoboticsRunConfig:
                 "robotics_evaluation execution requires scoring.type='robotics_episode'"
             )
         driver_type = self.driver.type
-        if driver_type not in {"fake", "direct", "agent"}:
+        if driver_type not in {"fake", "direct", "agent", "replay"}:
             raise ConfigError(
-                "robotics_evaluation driver.type must be 'fake', 'direct', or 'agent'"
+                "robotics_evaluation driver.type must be 'fake', 'direct', 'agent', or 'replay'"
             )
         if self.workflow is not None:
             if driver_type != "agent":
@@ -487,7 +487,7 @@ class RoboticsRunConfig:
                     f"driver.options fields: {sorted(conflicts)}"
                 )
             _require_positive_int(self.driver.options.get("max_turns"), "driver.options.max_turns")
-        if driver_type in {"fake", "direct"} and runtimes:
+        if driver_type in {"fake", "direct", "replay"} and runtimes:
             raise ConfigError(f"robotics_evaluation {driver_type} driver requires runtimes: {{}}")
         if driver_type == "direct" and self.deployment is None and self.policy is None:
             raise ConfigError("direct driver requires deployment or policy")
@@ -496,6 +496,8 @@ class RoboticsRunConfig:
         if driver_type == "fake":
             if self.deployment is not None or self.policy is not None:
                 raise ConfigError("robotics_evaluation fake driver rejects deployment or policy")
+        if driver_type == "replay" and self.execution.scope != "diagnostic":
+            raise ConfigError("robotics_evaluation replay driver is diagnostic-only")
         if driver_type == "agent" and self.workflow is None:
             runtime = self.driver.options.get("runtime")
             _require_non_empty_string(runtime, "driver.options.runtime")

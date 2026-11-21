@@ -37,6 +37,59 @@ def _write(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
 
 
+# Measured robot and object state after reset and after each step, so two replays
+# of one trace can be compared step by step. The reply to the evaluator keeps its
+# original fields.
+_TRACE_STATE = ("states", "eef_positions", "eef_quaternions_wxyz", "finger_joint_positions_m")
+_ENV_ROOT = "/World/envs/env_0"
+
+
+def _rigid_body_paths():
+    """Rigid-body prims of env 0, listed once per reset as rdsim_agent_check lists them."""
+    import omni.usd
+    from pxr import Usd, UsdPhysics
+
+    prim = omni.usd.get_context().get_stage().GetPrimAtPath(_ENV_ROOT)
+    if not prim or not prim.IsValid():
+        raise RuntimeError(f"RoboDojo stage has no {_ENV_ROOT}")
+    return [str(p.GetPath()) for p in Usd.PrimRange(prim) if p.HasAPI(UsdPhysics.RigidBodyAPI)]
+
+
+def _body_poses(env, paths):
+    """Rigid-body poses in the environment frame (world minus the env origin)."""
+    from omni.physx import get_physx_interface
+
+    physx = get_physx_interface()
+    origin = env.env_origins[0]
+    origin = np.asarray(origin.detach().cpu().numpy() if hasattr(origin, "detach") else origin)
+    poses = {}
+    for path in paths:
+        pose = physx.get_rigidbody_transformation(path)
+        if pose and pose.get("ret_val", True):
+            poses[path[len(_ENV_ROOT) :]] = {
+                "pos": (np.asarray(pose["position"], dtype=np.float64) - origin).tolist(),
+                "quat_xyzw": np.asarray(pose["rotation"], dtype=np.float64).tolist(),
+            }
+    return poses
+
+
+def _observed_state(observation, bodies):
+    state = {
+        name: np.asarray(observation[name], dtype=np.float64).tolist()
+        for name in _TRACE_STATE
+        if observation.get(name) is not None
+    }
+    numbers = list(state.values())
+    numbers += [[*b["pos"], *b["quat_xyzw"]] for b in (bodies or {}).values()]
+    if not all(np.isfinite(np.asarray(value, dtype=np.float64)).all() for value in numbers):
+        return None
+    return {**state, "bodies": bodies}
+
+
+def _trace_row(row, observation, bodies=None):
+    return {**row, "observed_state": _observed_state(observation, bodies)}
+
+
 class NativeWorker:
     """Preserve one benchmark's layout cursor across independently recorded episodes."""
 
@@ -203,6 +256,14 @@ class NativeWorker:
             ),
         )
         _write(self.output / "reset.json", result)
+        try:
+            self._body_paths = _rigid_body_paths()
+        except Exception:  # Outside Isaac, or a stage without env_0: record no bodies.
+            self._body_paths = None
+        _write(
+            self.output / "initial_state.json",
+            {"observed_state": _observed_state(self.observation, self._bodies())},
+        )
         _write(
             self.output / "initial_observation_fingerprint.json",
             {
@@ -212,6 +273,15 @@ class NativeWorker:
             },
         )
         return result
+
+    def _bodies(self):
+        """Object poses for the trace; a probe failure records none, never fails a step."""
+        if getattr(self, "_body_paths", None) is None:
+            return None
+        try:
+            return _body_poses(self.benchmark._env, self._body_paths)
+        except Exception:
+            return None
 
     def _step(self, args):
         if self.done or len(args["actions"]) != 1:
@@ -235,7 +305,10 @@ class NativeWorker:
             score=self.score,
         )
         with (self.output / "actions.jsonl").open("a") as stream:
-            stream.write(json.dumps(row, allow_nan=False) + "\n")
+            stream.write(
+                json.dumps(_trace_row(row, self.observation, self._bodies()), allow_nan=False)
+                + "\n"
+            )
         return dict(episode_id=self.episode_id, step_id=self.steps, steps=[row])
 
     def _finish(self, reason):

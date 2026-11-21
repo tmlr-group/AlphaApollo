@@ -867,6 +867,37 @@ def _build_fake_evaluation_method(
     }
 
 
+def _replay_method_spec(resource: ResourceConfig) -> object:
+    """Load and verify the replay file once at the composition boundary."""
+
+    from alphaapollo.domains.robotics.planning.methods.replay import load_replay_actions
+
+    options = _closed_options(
+        _thaw_json(resource.options),
+        allowed={"actions", "actions_sha256"},
+        required={"actions", "actions_sha256"},
+        where="driver.options",
+    )
+    path = _non_empty_string_value(options["actions"], "driver.options.actions")
+    if not Path(path).is_absolute():
+        raise ConfigError("driver.options.actions must be an absolute path")
+    digest = options["actions_sha256"]
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ConfigError("driver.options.actions_sha256 must be a SHA-256 digest")
+    try:
+        return load_replay_actions(path, expected_sha256=digest)
+    except (OSError, ValueError, TypeError) as exc:
+        raise ConfigError(f"invalid replay actions: {exc}") from exc
+
+
+def _build_replay_evaluation_method(
+    replay: object,
+) -> tuple[InteractiveRoboticsEvaluationMethod, Mapping[str, Any]]:
+    from alphaapollo.domains.robotics.planning.methods.replay import ReplayEvaluationMethod
+
+    return ReplayEvaluationMethod(replay), {"driver": "replay", **replay.identity()}
+
+
 def _probe_agent_runtime(spec: _AgentMethodSpec | None) -> tuple[bool, str | None]:
     """Resolve configured Pi identity before policy or simulator acquisition."""
 
@@ -911,6 +942,8 @@ def _build_evaluation_method(
     """Assemble a method using already validated configuration and live policy."""
 
     assert config.driver is not None
+    if config.driver.type == "replay":
+        return _build_replay_evaluation_method(method_spec)
     if config.driver.type == "direct":
         from alphaapollo.domains.robotics.planning import DirectEvaluationMethod
 
