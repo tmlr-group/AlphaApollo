@@ -20,8 +20,10 @@ from alphaapollo.domains.robotics.planning.methods._agentic.grants import (
     validate_evaluation_tool_ids,
 )
 from alphaapollo.domains.robotics.planning.methods._agentic.outcome import (
+    CONTEXT_EXHAUSTED_AFTER_COMPACTION,
     AgenticRunFailure,
     AgenticRunOutcome,
+    context_exhaustion_stop,
 )
 from alphaapollo.domains.robotics.planning.methods._agentic.runner import (
     AgentEpisodeRunner,
@@ -36,6 +38,7 @@ from alphaapollo.domains.robotics.planning.methods._agentic.workflow_session imp
 )
 
 __all__ = [
+    "CONTEXT_EXHAUSTED_AFTER_COMPACTION",
     "EVALUATION_TOOL_IDS",
     "PERCEPTION_TOOL_IDS",
     "AgentEpisodeRunner",
@@ -47,5 +50,6 @@ __all__ = [
     "EpisodeMemory",
     "RuntimeAgentEpisodeRunner",
     "WorkflowEpisodeSession",
+    "context_exhaustion_stop",
     "validate_evaluation_tool_ids",
 ]

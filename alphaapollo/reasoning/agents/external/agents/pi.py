@@ -42,6 +42,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import stat
 import subprocess
@@ -78,6 +79,7 @@ __all__ = [
     "SERVERS_ENV",
     "CodexViaPiSession",
     "PiConfiguredDefaultIdentity",
+    "PiContextExhausted",
     "PiSession",
     "parse_mode_json",
     "probe_pi_cli_version",
@@ -198,6 +200,48 @@ def _normalize_compaction(value: Mapping[str, Any]) -> dict[str, Any]:
     ):
         raise ValueError("compaction needs a boolean and two positive token counts")
     return dict(value)
+
+
+_CONTEXT_EXHAUSTED = re.compile(
+    r"prompt exhausts context_limit; history was not truncated "
+    r"\(prompt_tokens=(\d+), context_limit=(\d+)\)"
+)
+
+
+class PiContextExhausted(RuntimeError):
+    """The counted prompt still exceeds context_limit although compaction is enabled.
+
+    ``context_exhaustion`` is the auditable record a caller may score as the
+    method exhausting its declared context budget (AlphaDiana-dev#332).
+    """
+
+    def __init__(self, message: str, *, context_exhaustion: Mapping[str, Any]) -> None:
+        self.context_exhaustion = dict(context_exhaustion)
+        super().__init__(message)
+
+
+def _request_options_failure(
+    detail: str, *, context_limit: int | None, compaction: Mapping[str, Any] | None
+) -> RuntimeError:
+    message = "pi request options failed: " + detail
+    match = _CONTEXT_EXHAUSTED.search(detail)
+    if (
+        match is None
+        or compaction is None
+        or compaction.get("enabled") is not True
+        or context_limit is None
+        or int(match.group(2)) != context_limit
+        or int(match.group(1)) < context_limit
+    ):
+        return RuntimeError(message)
+    return PiContextExhausted(
+        message,
+        context_exhaustion={
+            "context_limit": context_limit,
+            "prompt_tokens": int(match.group(1)),
+            "compaction": dict(compaction),
+        },
+    )
 
 
 def pi_compaction_settings(env: Mapping[str, str]) -> dict[str, Any]:
@@ -799,8 +843,10 @@ class PiSession:
                 and (self._context_limit is not None or self._audit_directory is not None)
                 and not (run.timed_out or run.cancelled)
             ):
-                raise RuntimeError(
-                    "pi request options failed: " + line.removeprefix(_SAMPLING_FAILURE_PREFIX)
+                raise _request_options_failure(
+                    line.removeprefix(_SAMPLING_FAILURE_PREFIX),
+                    context_limit=self._context_limit,
+                    compaction=self._compaction,
                 )
             if line.startswith(_CONTEXT_BUDGET_PREFIX):
                 budget = json.loads(line.removeprefix(_CONTEXT_BUDGET_PREFIX))

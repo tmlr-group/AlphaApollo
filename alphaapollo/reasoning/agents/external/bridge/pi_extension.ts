@@ -192,7 +192,10 @@ export async function fitContext(
     throw new Error("context_limit tokenize returned invalid count or smaller server context");
   }
   const remaining = limit - (count as number);
-  if (remaining < 1) throw new Error("prompt exhausts context_limit; history was not truncated");
+  if (remaining < 1) {
+    throw new Error("prompt exhausts context_limit; history was not truncated " +
+      `(prompt_tokens=${count}, context_limit=${limit})`);
+  }
   const field = "max_completion_tokens" in payload ? "max_completion_tokens" : "max_tokens";
   const requested = payload[field];
   if (kind === "compaction" && (!Number.isSafeInteger(requested) || (requested as number) < 1)) {

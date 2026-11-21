@@ -1108,7 +1108,11 @@ def _parse_driver_outcome(
 
 
 def _interactive_stop_reason(termination_reason: str) -> DriverStopReason:
-    if termination_reason in {"max_turns", "method_budget_exhausted"}:
+    if termination_reason in {
+        "max_turns",
+        "method_budget_exhausted",
+        "context_exhausted_after_compaction",
+    }:
         return DriverStopReason.METHOD_BUDGET_EXHAUSTED
     if termination_reason in {"completed", "final", "finish", "finished", "model_output"}:
         return DriverStopReason.COMPLETED
@@ -1132,18 +1136,20 @@ def _validate_auditable_method_budget(evidence: Mapping[str, object]) -> None:
         )
     limit = budget["limit"]
     used = budget["used"]
+    # A turn budget stops exactly at its limit; a context budget is exhausted once
+    # the counted prompt no longer fits the declared context window.
     if (
-        budget["kind"] not in ("agent_turns", "environment_turns")
+        budget["kind"] not in ("agent_turns", "environment_turns", "context_tokens")
         or isinstance(limit, bool)
         or not isinstance(limit, int)
         or limit <= 0
         or isinstance(used, bool)
         or not isinstance(used, int)
-        or used != limit
+        or (used < limit if budget["kind"] == "context_tokens" else used != limit)
         or budget["exhausted"] is not True
     ):
         raise _EpisodeEvidenceError(
-            "method_budget does not prove exact exhaustion of the declared turn limit",
+            "method_budget does not prove exhaustion of the declared method budget",
             stage=EpisodeFailureStage.DRIVER,
         )
 
