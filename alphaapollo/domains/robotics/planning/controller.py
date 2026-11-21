@@ -794,6 +794,13 @@ def iterate_robot_episode(
         terminal_reason = "system_invalid"
         error = _exception_text(exc)
 
+    # An agent's bridge thread may still be stepping (e.g. after the deadline);
+    # wait for its in-flight step and refuse later ones before freezing.
+    if interaction is not None and not interaction.close_action_window():
+        validity = EpisodeValidity.EVIDENCE_INVALID
+        failure_stage = stage
+        terminal_reason = "evidence_invalid"
+        error = "an in-flight native action did not return before the Episode closed"
     # Freeze only after Driver finally blocks have completed their attempt records.
     policy_actions, policy_attempts = _project_policy_evidence(interaction)
     return EpisodeResult(
