@@ -48,6 +48,7 @@ from alphaapollo.tool_execution.tools.episode_workspace import (
 from alphaapollo.tool_execution.tools.episode_workspace import (
     interface_sha256 as workspace_interface_sha256,
 )
+from alphaapollo.tool_execution.tools.pi_file_tools import PiFileTools
 from alphaapollo.workflows.config import (
     ConfigError,
     MemoryConfig,
@@ -285,7 +286,8 @@ def _resolve_agent_capabilities(
 # image_pointers names the workspace copy of each new observation's frames;
 # protect_key_frames removes the initial and note-cited frames last;
 # facts_guide adds the same note-taking guide to the README for every task.
-WORKSPACE_MEMORY_AIDS = ("image_pointers", "protect_key_frames", "facts_guide")
+# compaction_guide summarizes a compaction as one episode, with a fixed robot focus.
+WORKSPACE_MEMORY_AIDS = ("image_pointers", "protect_key_frames", "facts_guide", "compaction_guide")
 
 
 def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]:
@@ -293,7 +295,16 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
 
     options = _closed_options(
         value,
-        allowed={"image", "python", "timeout_s", "archive_dir", "memory_aids"},
+        allowed={
+            "image",
+            "python",
+            "timeout_s",
+            "archive_dir",
+            "memory_aids",
+            "file_tools",
+            "node",
+            "pi_package",
+        },
         required={"image"},
         where="driver.options.workspace",
     )
@@ -323,9 +334,39 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
     if archive is not None:
         resolved["archive_dir"] = archive
     enabled = [name for name in WORKSPACE_MEMORY_AIDS if aids.get(name)]
+    session = runtime.options.get("session") or {}
+    if "compaction_guide" in enabled and not (
+        session.get("context_limit") is not None or session.get("sampling")
+    ):
+        # Only the extension's own compaction request (sampling or context_limit)
+        # carries the guide; Pi's unconfigured native summary would ignore it.
+        raise ConfigError(
+            "driver.options.workspace.memory_aids.compaction_guide requires the Pi session "
+            "to set context_limit or sampling"
+        )
     if enabled:
         resolved["memory_aids"] = enabled
+    file_tools = options.get("file_tools", "apollo")
+    if file_tools not in {"apollo", "pi"}:
+        raise ConfigError("driver.options.workspace.file_tools must be 'apollo' or 'pi'")
+    if file_tools == "pi":
+        # Pi's own read/ls/grep/find/write; their file operations run in the container.
+        try:
+            PiFileTools(options.get("node"), options.get("pi_package"))
+        except ValueError as exc:
+            raise ConfigError(f"driver.options.workspace: {exc}") from exc
+        resolved.update(file_tools="pi", node=options["node"], pi_package=options["pi_package"])
+    elif "node" in options or "pi_package" in options:
+        raise ConfigError("driver.options.workspace.node and pi_package require file_tools: pi")
     return resolved
+
+
+def workspace_pi_tools(workspace: Mapping[str, Any] | None) -> PiFileTools | None:
+    """The Pi file tools a validated workspace option selects, if any."""
+
+    if workspace is None or workspace.get("file_tools") != "pi":
+        return None
+    return PiFileTools(workspace["node"], workspace["pi_package"])
 
 
 def _grounded_grasp_identity(tool_ids: Sequence[str]) -> dict[str, Any]:
@@ -1241,17 +1282,23 @@ def _agent_method_identity(
         # (archive, interpreter path) do not; the image ID pins the interpreter.
         # The interface digest changes whenever the README or a tool spec does.
         aids = spec.workspace.get("memory_aids", [])
+        pi_tools = workspace_pi_tools(spec.workspace)
         method_identity["workspace"] = {
             "layout": "episode_workspace_v1",
             "image": spec.workspace["image"],
             "tools": list(spec.capabilities.workspace_tool_ids),
             "interface_sha256": workspace_interface_sha256(
-                spec.capabilities.workspace_tool_ids, facts_guide="facts_guide" in aids
+                spec.capabilities.workspace_tool_ids,
+                pi_tools,
+                facts_guide="facts_guide" in aids,
+                compaction="compaction_guide" in aids,
             ),
         }
         if aids:
             # Absent when none is enabled, so earlier identities stay unchanged.
             method_identity["workspace"]["memory_aids"] = list(aids)
+        if pi_tools is not None:
+            method_identity["workspace"]["file_tools"] = {"kind": "pi", **pi_tools.identity()}
     if pi_configured_default:
         method_identity.update(
             agent="pi",
@@ -1361,9 +1408,10 @@ def _build_robotics_workflow_method(
         **({"prompt_layers": spec.prompt_layers} if spec.prompt_layers is not None else {}),
     )
     specs = {spec.tool_id: spec for spec in session.tool_specs()}
+    pi_tools = workspace_pi_tools(single_agent.workspace if single_agent is not None else None)
     specs.update(
         (workspace_spec.tool_id, workspace_spec)
-        for workspace_spec in EPISODE_SPECS
+        for workspace_spec in (EPISODE_SPECS if pi_tools is None else pi_tools.specs)
         if workspace_spec.tool_id in capabilities.workspace_tool_ids
     )
     runtimes: dict[str, Any] = {}

@@ -115,6 +115,42 @@ frames, including a call the schema rejects; only a `read` of an image under
 `obs/` attaches that image. The frames
 of the last step stay in the planner's image history instead of being repeated.
 
+### Pi's own file tools (`file_tools: pi`)
+
+With `file_tools: pi` the five tools are Pi Coding Agent's own `read`, `ls`,
+`grep`, `find` and `write`: the model sees Pi's descriptions and schemas and
+gets Pi's output, paging (2000 lines or 50 KB per `read`, with the next
+offset) and error text. Only where the files live changes:
+
+- Each call is still one Environment step, like any workspace call: receipts,
+  the 256-call bound, refusal codes and records are unchanged.
+- The workspace executor runs Pi's tool code with Node on the host
+  (`pi_file_tools.mjs`). Every file access inside it is one fixed operation in
+  the episode container (`_pi_operations.py`) on a `/workspace` path, so the
+  container mounts remain the boundary. Pi's path resolution only checks
+  whether a host path exists (macOS file-name variants); it never reads one.
+- Pi's `grep` starts ripgrep. The runner points Pi's agent directory at a
+  private temporary one whose `bin/rg` forwards the argument list to the
+  container's `search` operation. That operation accepts only the exact list
+  Pi's `grep` builds (fixed flags, `--ignore-case`, `--fixed-strings`,
+  `--glob`, pattern, path) and answers in ripgrep's JSON format. Patterns are
+  Python regular expressions, which differ from ripgrep's Rust syntax in rare
+  constructs.
+- `find` uses fd's glob rules as Pi applies them: a pattern without `/`
+  matches file and directory names, a pattern with `/` matches the full path.
+- `write` keeps the workspace rules (`notes/<name>` and `scripts/<name>`, 16
+  KiB per write, 32 files and 256 KiB per episode) but, like Pi, replaces an
+  existing file without a SHA-256. It never creates directories.
+- Images under `obs/` are returned as Pi returns them, without resizing, so
+  they stay the frames the planner received.
+- The [memory aids](#memory-aids-opt-in) work the same way: Pi's `read` opens
+  the paths an image pointer names, and notes written with Pi's `write` choose
+  the key frames.
+
+Each call starts Node once (about 0.25 s) and makes 2 to 3 container
+operations (about 0.15 s each). `prepare` runs Pi's `ls` once, so a missing
+Node or Pi package fails the episode before the model is called.
+
 ## Limits
 
 | Item | Bound |
@@ -139,6 +175,9 @@ driver:
       python: /usr/local/bin/python   # or /usr/bin/python3
       timeout_s: 20
       archive_dir: /abs/path/archive  # optional: copy each episode before removal
+      file_tools: apollo              # or pi, with node and pi_package (see above)
+      # node: /abs/path/bin/node
+      # pi_package: /abs/path/node_modules/@earendil-works/pi-coding-agent
 runtimes:
   robot_agent:
     options:
@@ -149,8 +188,10 @@ Granting a workspace tool without the option, or the option without a tool, is
 a configuration error. The method identity records the layout version, the
 image ID, the granted workspace tools and `interface_sha256`, a digest of the
 workspace README and the granted tool specs, so a change to what the agent is
-told changes the identity. The archive and interpreter paths are locations and
-stay out of it.
+told changes the identity. With `file_tools: pi`, `interface_sha256` covers
+Pi's tool specs, and `workspace.file_tools` records the Pi version and a digest
+of the adapter (`pi_file_tools.mjs`, `_pi_operations.py`). The archive,
+interpreter, Node and Pi package paths are locations and stay out of it.
 
 With `archive_dir`, the Environment copies the harness files and agent notes to
 `<archive_dir>/<environment_execution_id>/` just before the workspace is
@@ -163,14 +204,15 @@ runtime keeps only the most recent image messages and replaces older images
 with a placeholder, the initial observation included. Tasks that need something
 seen early (what a cover hides, an order of events, an earlier layout) then
 depend on the agent finding the frames again or having written the fact down.
-Three aids help with this. Each is off by default and can be enabled on its own
+Four aids help with this. Each is off by default and can be enabled on its own
 for ablations:
 
 ```yaml
 driver:
   options:
     workspace:
-      memory_aids: {image_pointers: true, protect_key_frames: true, facts_guide: true}
+      memory_aids: {image_pointers: true, protect_key_frames: true, facts_guide: true,
+                    compaction_guide: true}
 ```
 
 | Aid | Effect |
@@ -178,12 +220,51 @@ driver:
 | `image_pointers` | The images of each new observation, the initial one included, are preceded by one text block that names the files the harness wrote for them, for example `These camera frames are saved as obs/call_0012/head_camera.png, obs/call_0012/wrist_camera.png.` When the runtime drops the images, this text stays, so the agent can `read` them again. Only files that were actually written are named. |
 | `protect_key_frames` | When `obs/` must shrink, `obs/call_0000` and the earliest 16 other `obs/call_N` directories cited anywhere in `notes/` are removed after all other directories, and the directory just written is removed last. Citations are read again at every removal. Key frames still count toward the bounds, so they are removed when nothing else is left. |
 | `facts_guide` | Appends one paragraph, the same for every task, to `robokit/README.md`: write what may later become hidden, leave the view or change to `notes/facts.md` when it is seen, one line per fact as `- [obs/call_N] <what you saw> \| <what could make it stop being true>`, and progress as `- [progress] <what is done and what remains>`. |
+| `compaction_guide` | Changes how Pi summarizes the context when it compacts (see below). Requires the Pi session to set `context_limit` or `sampling`, the path where the Pi extension issues the summary request itself. |
+
+### Compaction guide
+
+A robot episode is one long Pi turn: the task message, then tool calls. When the
+context reaches Pi's limit, Pi summarizes the task message alone as "history" and
+the tool calls as a separate "split-turn" prefix, and joins the two. The history
+part then reads as if nothing had happened yet. In the one compaction seen in
+#676 runs, it said "Awaiting first observation image" while the other part said
+all objects were sorted.
+
+With `compaction_guide`, the Environment writes a fixed focus (`COMPACTION_GUIDE`
+in `episode_workspace.py`) into the endpoint file the Pi extension already
+reads. At compaction the extension then:
+
+- summarizes the task message and the split-turn prefix together, as one history;
+- passes the focus to Pi's own `compact()` as its custom instructions, which Pi
+  appends to its summary prompt as "Additional focus". The focus asks for the
+  latest observed state with the call it came from, what was verified versus
+  assumed, what failed, the remaining step budget, which identifiers may be
+  stale, and where the details are in the workspace. With `facts_guide` it also
+  names `notes/facts.md`.
+
+Pi's own summary format, its kept recent messages and its file lists are
+unchanged. The audit records a `compaction_guide` event for each guided
+compaction.
+
+The choice was tested by re-running Pi 1.5.0's `compact()` with Qwen3.8-27B
+(thinking medium) on the recorded input of that #676 compaction (115,860
+tokens). Each variant ran twice:
+
+| Variant | History part says nothing has happened yet | Current state correct | Stale ids flagged, workspace named |
+|---|---|---|---|
+| Pi as is | 2 of 2 | yes | no |
+| Focus only | 2 of 2 | yes | yes |
+| One history, no focus | 0 of 2 | yes | no |
+| One history with the focus (this aid) | 0 of 2 | yes | yes, 2 of 2 name the workspace; 1 of 2 marks ids stale |
 
 The method identity lists the enabled aids under `workspace.memory_aids`, and
-`facts_guide` also changes `interface_sha256`. Without `memory_aids`, the
-identity, the README and the observations are unchanged. The aids add no
-information: the pointers name files built from frames the planner already
-received, and the key frames are chosen only by the agent's own notes.
+`facts_guide` and `compaction_guide` also change `interface_sha256`. Without
+`memory_aids`, the identity, the README, the observations and compaction are
+unchanged. The aids add no information: the pointers name files built from
+frames the planner already received, the key frames are chosen only by the
+agent's own notes, and the compaction guide is the same text for every task and
+only shapes the summary of what the agent already saw.
 
 ## Compliance
 

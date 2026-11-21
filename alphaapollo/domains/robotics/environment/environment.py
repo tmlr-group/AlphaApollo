@@ -216,6 +216,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         workspace: Any | None = None,
         workspace_archive_dir: str | None = None,
         workspace_image_pointers: bool = False,
+        workspace_compaction_guide: str | None = None,
     ) -> None:
         if type(act_motion_intent) is not bool:
             raise TypeError("act_motion_intent must be boolean")
@@ -223,6 +224,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         # Checked before the workspace is claimed or wrapped below.
         if type(workspace_image_pointers) is not bool:
             raise TypeError("workspace_image_pointers must be boolean")
+        if workspace_compaction_guide is not None and (
+            not isinstance(workspace_compaction_guide, str)
+            or not workspace_compaction_guide.strip()
+        ):
+            raise TypeError("workspace_compaction_guide must be non-empty text")
         if type(act_motion_policies) is not bool:
             raise TypeError("act_motion_policies must be boolean")
         self._act_motion_policies = act_motion_policies
@@ -410,6 +416,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             )
         if workspace_image_pointers and self._harness is None:
             raise ValueError("workspace_image_pointers requires an episode workspace")
+        if workspace_compaction_guide is not None and self._harness is None:
+            raise ValueError("workspace_compaction_guide requires an episode workspace")
+        self._compaction_guide = workspace_compaction_guide
         self._boundary_journal = ExecutionJournal(self._environment_execution_id)
         self._execution_turns: list[dict[str, Any]] = []
         self._execution_lock = Lock()
@@ -1174,6 +1183,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         """Whether this Environment keeps a workspace that stores summaries."""
 
         return self._harness is not None
+
+    @property
+    def compaction_guide(self) -> str | None:
+        """The focus for the agent's context summaries, when the memory aid is on."""
+
+        return self._compaction_guide
 
     def record_compaction_summary(self, summary: str) -> bool:
         """Write the agent's context-compaction summary to the workspace."""
