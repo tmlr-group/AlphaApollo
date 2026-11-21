@@ -625,9 +625,13 @@ def test_the_planner_sees_a_call_that_moved_nothing():
     from alphaapollo.domains.robotics.environment.projection import _project_tool_result
 
     note = {"repeats": 2, "note": "nothing moved"}
-    shown = _project_tool_result("move_to", {"reached": True, "simulator_steps_executed": 0, "no_motion": note})
+    shown = _project_tool_result(
+        "move_to", {"reached": True, "simulator_steps_executed": 0, "no_motion": note}
+    )
 
     assert shown["no_motion"] == note
+
+
 def test_default_grants_keep_grounded_parameters_opt_in():
     """Default-off grounded actions publish the exact schemas of the #697 base.
 

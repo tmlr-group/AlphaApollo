@@ -68,12 +68,19 @@ class GraspRPC(ServoRPC):
             home = np.array([-0.30, -0.35] if index == 0 else [0.30, -0.35])
             rows = []
             for leg, waypoint in enumerate(kwargs["waypoints"]):
-                short = max(0.0, float(np.linalg.norm(np.asarray(waypoint["position"][:2]) - home)) - self.reach)
+                short = max(
+                    0.0,
+                    float(np.linalg.norm(np.asarray(waypoint["position"][:2]) - home)) - self.reach,
+                )
                 if leg == 1 and len(self.ik_calls) <= self.ik_blocked_calls:
                     short = 0.05
                 rows.append(
-                    {"reached": short == 0.0, "position_error_m": round(short, 4),
-                     "orientation_error_rad": 0.0, "iterations": 1}
+                    {
+                        "reached": short == 0.0,
+                        "position_error_m": round(short, 4),
+                        "orientation_error_rad": 0.0,
+                        "iterations": 1,
+                    }
                 )
             return {"step_id": kwargs["step_id"], "physical_steps": 0, "waypoints": rows}
         if op == "eef_joint_target":
@@ -81,14 +88,18 @@ class GraspRPC(ServoRPC):
             for index, name in enumerate(("left", "right")):
                 target = dict(kwargs["targets"][name])
                 w, x, y, z = target["quaternion_wxyz"]
-                if self.miss_at_wrist is not None and abs(
-                    float(np.dot([x, y, z, w], self.miss_at_wrist))
-                ) > 0.999:
+                if (
+                    self.miss_at_wrist is not None
+                    and abs(float(np.dot([x, y, z, w], self.miss_at_wrist))) > 0.999
+                ):
                     target["position"] = [target["position"][0] + 0.015, *target["position"][1:]]
                 if self.floor_z is not None:
                     below = self.floor_z - float(_pad_centre(target)[2])
                     if below > 0:
-                        target["position"] = [*target["position"][:2], target["position"][2] + below]
+                        target["position"] = [
+                            *target["position"][:2],
+                            target["position"][2] + below,
+                        ]
                 if np.max(np.abs(self.joints[index])) > 0.5:
                     target["position"] = list(self.positions[index])
                 else:
@@ -266,7 +277,10 @@ def test_route_check_refuses_an_unreachable_place_before_moving(robot):
 
     assert result["outcome"] == "place_unreachable" and result["stages"] == []
     assert result["simulator_steps_executed"] == 0 == episode.status().episode_steps_used
-    assert {entry["blocked_at"] for entry in result["reach_check"]} <= {"place_above", "place_release"}
+    assert {entry["blocked_at"] for entry in result["reach_check"]} <= {
+        "place_above",
+        "place_release",
+    }
     assert result["other_arm"] == "left" and rpc.held == [None, None]
 
 
@@ -326,7 +340,10 @@ def test_a_move_the_named_arm_cannot_reach_is_made_by_the_other_arm(robot):
     _, result = invoke(tools, pick=point(0.20, -0.15, 0.785), place=point(-0.30, 0.05, 0.84))
 
     assert result["outcome"] == "placed" and result["arm"] == "left"
-    assert result["arm_switch"] == {"requested_arm": "right", "requested_outcome": "place_unreachable"}
+    assert result["arm_switch"] == {
+        "requested_arm": "right",
+        "requested_outcome": "place_unreachable",
+    }
     assert result["simulator_steps_executed"] == episode.status().episode_steps_used
 
 
@@ -335,7 +352,9 @@ def test_a_move_neither_arm_reaches_alone_is_relayed_through_the_handover_point(
     rpc.reach = 0.40  # each arm reaches its own side and the middle, not the far side
     rpc.objects.append([0.30, -0.15, 0.775])
 
-    _, result = invoke(tools, arm="right", pick=point(0.30, -0.15, 0.785), place=point(-0.30, -0.05, 0.775))
+    _, result = invoke(
+        tools, arm="right", pick=point(0.30, -0.15, 0.785), place=point(-0.30, -0.05, 0.775)
+    )
 
     assert result["outcome"] == "placed" and result["arm"] == "left"
     relay = result["relay"]
@@ -365,18 +384,37 @@ def test_a_relay_looks_again_for_an_object_its_first_arm_hid(robot, monkeypatch)
     def surfaces(self, camera):
         # The right arm hides the table in front of it unless it is home.
         hidden = np.linalg.norm(np.asarray(rpc.positions[1][:2]) - _RESET[1][:2]) > 0.05
-        regions = [] if hidden else [
-            {"id": index + 1, "centre_xyz": [x, y, z + 0.01], "height_m": 0.02, "length_m": 0.03,
-             "width_m": 0.03, "long_axis_yaw_rad": 0.0, "pixel": [320, 240], "bbox": [300, 220, 340, 260]}
-            for index, (x, y, z) in enumerate(rpc.objects)
-        ]
+        regions = (
+            []
+            if hidden
+            else [
+                {
+                    "id": index + 1,
+                    "centre_xyz": [x, y, z + 0.01],
+                    "height_m": 0.02,
+                    "length_m": 0.03,
+                    "width_m": 0.03,
+                    "long_axis_yaw_rad": 0.0,
+                    "pixel": [320, 240],
+                    "bbox": [300, 220, 340, 260],
+                }
+                for index, (x, y, z) in enumerate(rpc.objects)
+            ]
+        )
         step = self.status().episode_steps_used
-        return {"episode_steps_used": step, "support_plane_z_m": 0.765, "image_size": [640, 480], "regions": regions}
+        return {
+            "episode_steps_used": step,
+            "support_plane_z_m": 0.765,
+            "image_size": [640, 480],
+            "regions": regions,
+        }
 
     monkeypatch.setattr(rpc, "request", rolling)
     monkeypatch.setattr(type(episode), "surface_objects", surfaces)
 
-    _, result = invoke(tools, arm="right", pick=point(0.30, -0.15, 0.785), place=point(-0.30, -0.05, 0.775))
+    _, result = invoke(
+        tools, arm="right", pick=point(0.30, -0.15, 0.785), place=point(-0.30, -0.05, 0.775)
+    )
 
     assert result["outcome"] == "placed" and "retry" not in result
     assert result["relay"]["looked_again"]["landed"]["seen"] is True
@@ -392,14 +430,20 @@ def test_a_relay_is_tried_when_both_arms_refuse_the_place(robot, monkeypatch):
     def lift_blocked(op, **kwargs):
         # The right arm reaches down to a pick far on the left, but not the raised lift above it.
         reply = plan(op, **kwargs)
-        if op == "ik_plan" and kwargs["arm"] == "right" and kwargs["waypoints"][0]["position"][0] < -0.1:
+        if (
+            op == "ik_plan"
+            and kwargs["arm"] == "right"
+            and kwargs["waypoints"][0]["position"][0] < -0.1
+        ):
             if len(reply["waypoints"]) > 2:
                 reply["waypoints"][2].update(reached=False, position_error_m=0.05)
         return reply
 
     monkeypatch.setattr(rpc, "request", lift_blocked)
 
-    _, result = invoke(tools, arm="left", pick=point(-0.15, -0.25, 0.785), place=point(0.30, -0.05, 0.775))
+    _, result = invoke(
+        tools, arm="left", pick=point(-0.15, -0.25, 0.785), place=point(0.30, -0.05, 0.775)
+    )
 
     assert result["outcome"] == "placed" and result["arm"] == "right"
     assert (result["relay"]["pick_arm"], result["relay"]["place_arm"]) == ("left", "right")
@@ -671,12 +715,19 @@ def test_the_other_arm_takes_a_pick_the_requested_arm_reaches_only_off_axis(robo
     monkeypatch.setattr(rpc, "request", left_reaches_only_unturned)
 
     _, result = invoke(
-        tools, arm="left", pick=point(0.0, -0.15, 0.785), long_axis_yaw_deg=45, object_length_m=0.07,
+        tools,
+        arm="left",
+        pick=point(0.0, -0.15, 0.785),
+        long_axis_yaw_deg=45,
+        object_length_m=0.07,
         place=point(0.0, -0.05, 0.77),
     )
 
     assert result["outcome"] == "placed" and result["arm"] == "right"
-    assert result["arm_switch"]["reason"] == "aligned_grasp" and result["arm_switch"]["requested_arm"] == "left"
+    assert (
+        result["arm_switch"]["reason"] == "aligned_grasp"
+        and result["arm_switch"]["requested_arm"] == "left"
+    )
 
 
 def test_the_only_arm_that_reaches_a_pick_off_axis_still_takes_it(robot, monkeypatch):
@@ -703,7 +754,11 @@ def test_the_only_arm_that_reaches_a_pick_off_axis_still_takes_it(robot, monkeyp
     monkeypatch.setattr(rpc, "request", right_reaches_only_unturned)
 
     _, result = invoke(
-        tools, arm="left", pick=point(0.25, -0.15, 0.785), long_axis_yaw_deg=45, object_length_m=0.07,
+        tools,
+        arm="left",
+        pick=point(0.25, -0.15, 0.785),
+        long_axis_yaw_deg=45,
+        object_length_m=0.07,
         place=point(0.20, -0.05, 0.77),
     )
 
@@ -733,7 +788,9 @@ def test_a_held_object_is_moved_at_the_slower_lead(robot):
         return original(op, **kwargs)
 
     rpc.request = record
-    _, result = invoke(tools, arm="left", pick=point(-0.20, -0.15, 0.785), place=point(-0.10, 0.05, 0.77))
+    _, result = invoke(
+        tools, arm="left", pick=point(-0.20, -0.15, 0.785), place=point(-0.10, 0.05, 0.77)
+    )
 
     assert result["outcome"] == "placed"
     steps = [
@@ -767,10 +824,22 @@ def _surfaces(step):
         "support_plane_z_m": 0.765,
         "image_size": [640, 480],
         "regions": [
-            {"id": 3, "centre_xyz": [-0.20, -0.15, 0.785], "height_m": 0.02, "length_m": 0.09,
-             "width_m": 0.03, "long_axis_yaw_rad": 0.5},
-            {"id": 5, "centre_xyz": [-0.25, -0.20, 0.770], "height_m": 0.005, "length_m": 0.1,
-             "width_m": 0.1, "long_axis_yaw_rad": 0.0},
+            {
+                "id": 3,
+                "centre_xyz": [-0.20, -0.15, 0.785],
+                "height_m": 0.02,
+                "length_m": 0.09,
+                "width_m": 0.03,
+                "long_axis_yaw_rad": 0.5,
+            },
+            {
+                "id": 5,
+                "centre_xyz": [-0.25, -0.20, 0.770],
+                "height_m": 0.005,
+                "length_m": 0.1,
+                "width_m": 0.1,
+                "long_axis_yaw_rad": 0.0,
+            },
         ],
     }
 
@@ -788,7 +857,10 @@ def test_region_references_take_height_and_axis_from_measurement(robot, monkeypa
 
     assert result["outcome"] == "placed"
     assert result["measured_targets"]["pick"] == {
-        "region": 3, "top_xyz": [-0.2, -0.15, 0.785], "size_m": [0.09, 0.03, 0.02], "long_axis_yaw_deg": 29,
+        "region": 3,
+        "top_xyz": [-0.2, -0.15, 0.785],
+        "size_m": [0.09, 0.03, 0.02],
+        "long_axis_yaw_deg": 29,
     }
     assert result["measured_targets"]["place"] == {"region": 5, "top_xyz": [-0.25, -0.2, 0.77]}
 
@@ -881,10 +953,26 @@ def _landing_surfaces(step):
         "image_size": [640, 480],
         "regions": [
             # The empty target pad is not taken for the object.
-            {"id": 1, "centre_xyz": [-0.10, -0.10, 0.770], "height_m": 0.005, "length_m": 0.07,
-             "width_m": 0.07, "long_axis_yaw_rad": 0.0, "pixel": [300, 260], "bbox": [280, 240, 320, 280]},
-            {"id": 2, "centre_xyz": [-0.10, -0.04, 0.785], "height_m": 0.02, "length_m": 0.05,
-             "width_m": 0.03, "long_axis_yaw_rad": 0.0, "pixel": [300, 220], "bbox": [290, 210, 310, 230]},
+            {
+                "id": 1,
+                "centre_xyz": [-0.10, -0.10, 0.770],
+                "height_m": 0.005,
+                "length_m": 0.07,
+                "width_m": 0.07,
+                "long_axis_yaw_rad": 0.0,
+                "pixel": [300, 260],
+                "bbox": [280, 240, 320, 280],
+            },
+            {
+                "id": 2,
+                "centre_xyz": [-0.10, -0.04, 0.785],
+                "height_m": 0.02,
+                "length_m": 0.05,
+                "width_m": 0.03,
+                "long_axis_yaw_rad": 0.0,
+                "pixel": [300, 220],
+                "bbox": [290, 210, 310, 230],
+            },
         ],
     }
 
@@ -893,12 +981,13 @@ def _landing_surfaces(step):
 def test_a_place_reports_where_the_object_was_measured_afterwards(robot, monkeypatch):
     rpc, episode, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])
-    monkeypatch.setattr(
-        type(episode), "surface_objects", lambda self, camera: _landing_surfaces(0)
-    )
+    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _landing_surfaces(0))
 
     _, result = invoke(
-        tools, pick=point(-0.20, -0.15, 0.785), object_height_m=0.02, place=point(-0.10, -0.10, 0.77)
+        tools,
+        pick=point(-0.20, -0.15, 0.785),
+        object_height_m=0.02,
+        place=point(-0.10, -0.10, 0.77),
     )
 
     assert result["outcome"] == "placed"
@@ -920,7 +1009,10 @@ def test_a_place_with_nothing_raised_nearby_says_so(robot, monkeypatch):
     monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: empty)
 
     _, result = invoke(
-        tools, pick=point(-0.20, -0.15, 0.785), object_height_m=0.02, place=point(-0.10, -0.10, 0.77)
+        tools,
+        pick=point(-0.20, -0.15, 0.785),
+        object_height_m=0.02,
+        place=point(-0.10, -0.10, 0.77),
     )
 
     assert result["landed"]["seen"] is False
@@ -955,7 +1047,8 @@ def test_region_ids_count_only_from_a_map_the_planner_was_shown(robot, monkeypat
     rpc, episode, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])
     monkeypatch.setattr(
-        type(episode), "surface_objects",
+        type(episode),
+        "surface_objects",
         lambda self, camera: _shown(self.status().episode_steps_used),
     )
 
@@ -971,7 +1064,11 @@ def test_region_ids_count_only_from_a_map_the_planner_was_shown(robot, monkeypat
 
     # The move returned the map measured after it; an id from the step-0 map is stale.
     steps = episode.status().episode_steps_used
-    assert placed["landed"]["region_ref"] == {"id": 3, "episode_steps_used": steps, "camera": "fixed_camera"}
+    assert placed["landed"]["region_ref"] == {
+        "id": 3,
+        "episode_steps_used": steps,
+        "camera": "fixed_camera",
+    }
     _, old = invoke(tools, pick_region={"id": 5, "episode_steps_used": 0})
     assert old["outcome"] == "stale_region_ref"
     assert f"latest fixed_camera surface map shown is from step {steps}" in old["note"]
@@ -983,14 +1080,20 @@ def test_a_landed_region_ref_can_be_picked_again(robot, monkeypatch):
     rpc, episode, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])
     monkeypatch.setattr(
-        type(episode), "surface_objects",
+        type(episode),
+        "surface_objects",
         lambda self, camera: _landing_surfaces(self.status().episode_steps_used),
     )
 
     _, first = invoke(
-        tools, pick=point(-0.20, -0.15, 0.785), object_height_m=0.02, place=point(-0.10, -0.10, 0.77)
+        tools,
+        pick=point(-0.20, -0.15, 0.785),
+        object_height_m=0.02,
+        place=point(-0.10, -0.10, 0.77),
     )
-    _, again = invoke(tools, pick_region=first["landed"]["region_ref"], place=point(-0.10, -0.10, 0.77))
+    _, again = invoke(
+        tools, pick_region=first["landed"]["region_ref"], place=point(-0.10, -0.10, 0.77)
+    )
 
     assert again["outcome"] != "stale_region_ref"
     assert again["measured_targets"]["pick"]["region"] == first["landed"]["region_ref"]["id"]
@@ -1001,7 +1104,9 @@ def test_a_descent_stopped_far_above_the_grasp_is_reported_without_another_yaw(r
     rpc.objects.append([-0.20, -0.15, 0.775])
     rpc.floor_z = 0.85  # below the hover, 8 cm above the grasp
 
-    _, result = invoke(tools, arm="left", pick=point(-0.20, -0.15, 0.785), place=point(-0.10, -0.10, 0.77))
+    _, result = invoke(
+        tools, arm="left", pick=point(-0.20, -0.15, 0.785), place=point(-0.10, -0.10, 0.77)
+    )
 
     assert result["outcome"] == "pick_blocked"
     names = [stage["stage"] for stage in result["stages"]]
@@ -1018,8 +1123,12 @@ def test_a_stall_that_repeats_at_another_yaw_ends_the_yaw_retries(robot):
     rpc.floor_z = 0.79
 
     _, result = invoke(
-        tools, arm="left", pick=point(-0.20, -0.15, 0.785), place=point(-0.10, -0.10, 0.77),
-        long_axis_yaw_deg=30, object_length_m=0.05,
+        tools,
+        arm="left",
+        pick=point(-0.20, -0.15, 0.785),
+        place=point(-0.10, -0.10, 0.77),
+        long_axis_yaw_deg=30,
+        object_length_m=0.05,
     )
 
     descents = [stage for stage in result["stages"] if stage["stage"] == "descend"]
@@ -1033,8 +1142,13 @@ def test_a_stall_that_repeats_at_another_yaw_ends_the_yaw_retries(robot):
 def test_the_planner_sees_the_landed_report_and_stale_reference_note():
     from alphaapollo.domains.robotics.environment.projection import _project_tool_result
 
-    landed = {"seen": True, "top_xyz": [-0.1, -0.04, 0.785], "offset_from_place_m": 0.06,
-              "off_target": True, "region_ref": {"id": 2, "episode_steps_used": 40, "camera": "fixed_camera"}}
+    landed = {
+        "seen": True,
+        "top_xyz": [-0.1, -0.04, 0.785],
+        "offset_from_place_m": 0.06,
+        "off_target": True,
+        "region_ref": {"id": 2, "episode_steps_used": 40, "camera": "fixed_camera"},
+    }
     shown = _project_tool_result(
         "pick_place", {"outcome": "placed", "landed": landed, "note": "n", "internal": 1}
     )
@@ -1046,8 +1160,12 @@ def test_the_planner_sees_an_arm_switch_and_a_relay():
     from alphaapollo.domains.robotics.environment.projection import _project_tool_result
 
     switch = {"requested_arm": "right", "requested_outcome": "place_unreachable"}
-    relay = {"pick_arm": "right", "place_arm": "left", "handover_xyz": [0.0, -0.28, 0.765],
-             "first_leg": {"outcome": "placed", "simulator_steps_executed": 120}}
+    relay = {
+        "pick_arm": "right",
+        "place_arm": "left",
+        "handover_xyz": [0.0, -0.28, 0.765],
+        "first_leg": {"outcome": "placed", "simulator_steps_executed": 120},
+    }
     shown = _project_tool_result(
         "pick_place", {"outcome": "placed", "arm_switch": switch, "relay": relay, "internal": 1}
     )
@@ -1056,8 +1174,14 @@ def test_the_planner_sees_an_arm_switch_and_a_relay():
 
 
 def _two_objects(step):
-    region = dict(pixel=[320, 240], bbox=[300, 220, 340, 260], height_m=0.02, length_m=0.03,
-                  width_m=0.03, long_axis_yaw_rad=0.0)
+    region = dict(
+        pixel=[320, 240],
+        bbox=[300, 220, 340, 260],
+        height_m=0.02,
+        length_m=0.03,
+        width_m=0.03,
+        long_axis_yaw_rad=0.0,
+    )
     return {
         "episode_steps_used": step,
         "support_plane_z_m": 0.765,
@@ -1065,8 +1189,14 @@ def _two_objects(step):
         "regions": [
             {**region, "id": 3, "centre_xyz": [-0.20, -0.15, 0.785]},
             {**region, "id": 4, "centre_xyz": [-0.10, -0.20, 0.785]},
-            {**region, "id": 5, "centre_xyz": [-0.25, -0.05, 0.770], "height_m": 0.005,
-             "length_m": 0.1, "width_m": 0.1},
+            {
+                **region,
+                "id": 5,
+                "centre_xyz": [-0.25, -0.05, 0.770],
+                "height_m": 0.005,
+                "length_m": 0.1,
+                "width_m": 0.1,
+            },
         ],
     }
 
@@ -1083,12 +1213,19 @@ def test_further_moves_run_in_one_call_from_one_shown_map(robot, monkeypatch):
         arm="left",
         pick_region={"id": 3, "episode_steps_used": 0},
         place_region={"id": 5, "episode_steps_used": 0},
-        then=[{"arm": "left", "pick_region": {"id": 4, "episode_steps_used": 0},
-               "place_region": {"id": 5, "episode_steps_used": 0}}],
+        then=[
+            {
+                "arm": "left",
+                "pick_region": {"id": 4, "episode_steps_used": 0},
+                "place_region": {"id": 5, "episode_steps_used": 0},
+            }
+        ],
     )
 
     assert [move["outcome"] for move in result["moves"]] == ["placed", "placed"]
-    assert result["simulator_steps_executed"] == sum(m["simulator_steps_executed"] for m in result["moves"])
+    assert result["simulator_steps_executed"] == sum(
+        m["simulator_steps_executed"] for m in result["moves"]
+    )
     # Each move reports how far the held object turned.
     assert all("object_turned_deg" in move for move in result["moves"])
     assert episode.status().episode_steps_used == result["simulator_steps_executed"]
@@ -1109,8 +1246,10 @@ def test_a_sequence_stops_at_the_first_move_that_is_not_placed(robot, monkeypatc
         arm="left",
         pick_region={"id": 3, "episode_steps_used": 0},
         place=place,
-        then=[{"arm": "left", "pick_region": {"id": 4, "episode_steps_used": 0}, "place": place},
-              {"arm": "left", "pick_region": {"id": 3, "episode_steps_used": 0}, "place": place}],
+        then=[
+            {"arm": "left", "pick_region": {"id": 4, "episode_steps_used": 0}, "place": place},
+            {"arm": "left", "pick_region": {"id": 3, "episode_steps_used": 0}, "place": place},
+        ],
     )
 
     assert [move["outcome"] for move in result["moves"]] == ["placed", "empty_grasp"]
@@ -1132,12 +1271,24 @@ def test_a_later_move_whose_object_left_with_an_earlier_one_is_skipped(robot, mo
 
     def surfaces(self, camera):
         regions = [
-            {"id": index + 1, "centre_xyz": [x, y, z + 0.01], "height_m": 0.02, "length_m": 0.03,
-             "width_m": 0.03, "long_axis_yaw_rad": 0.0, "pixel": [320, 240], "bbox": [300, 220, 340, 260]}
+            {
+                "id": index + 1,
+                "centre_xyz": [x, y, z + 0.01],
+                "height_m": 0.02,
+                "length_m": 0.03,
+                "width_m": 0.03,
+                "long_axis_yaw_rad": 0.0,
+                "pixel": [320, 240],
+                "bbox": [300, 220, 340, 260],
+            }
             for index, (x, y, z) in enumerate(rpc.objects)
         ]
-        return {"episode_steps_used": self.status().episode_steps_used, "support_plane_z_m": 0.765,
-                "image_size": [640, 480], "regions": regions}
+        return {
+            "episode_steps_used": self.status().episode_steps_used,
+            "support_plane_z_m": 0.765,
+            "image_size": [640, 480],
+            "regions": regions,
+        }
 
     monkeypatch.setattr(rpc, "request", carried_along)
     monkeypatch.setattr(type(episode), "surface_objects", surfaces)
@@ -1148,8 +1299,10 @@ def test_a_later_move_whose_object_left_with_an_earlier_one_is_skipped(robot, mo
         arm="left",
         pick=point(-0.20, -0.15, 0.785),
         place=place,
-        then=[{"arm": "left", "pick": point(-0.18, -0.15, 0.785), "place": place},
-              {"arm": "left", "pick": point(-0.10, -0.20, 0.785), "place": place}],
+        then=[
+            {"arm": "left", "pick": point(-0.18, -0.15, 0.785), "place": place},
+            {"arm": "left", "pick": point(-0.10, -0.20, 0.785), "place": place},
+        ],
     )
 
     assert [m["outcome"] for m in result["moves"]] == ["placed", "pick_gone", "placed"]
@@ -1166,12 +1319,24 @@ def test_a_hidden_later_pick_beside_an_object_already_taken_is_skipped(robot, mo
 
     def surfaces(self, camera):
         regions = [
-            {"id": index + 1, "centre_xyz": [x, y, z + 0.01], "height_m": 0.02, "length_m": 0.04,
-             "width_m": 0.03, "long_axis_yaw_rad": 0.0, "pixel": [320, 240], "bbox": [300, 220, 340, 260]}
+            {
+                "id": index + 1,
+                "centre_xyz": [x, y, z + 0.01],
+                "height_m": 0.02,
+                "length_m": 0.04,
+                "width_m": 0.03,
+                "long_axis_yaw_rad": 0.0,
+                "pixel": [320, 240],
+                "bbox": [300, 220, 340, 260],
+            }
             for index, (x, y, z) in enumerate(rpc.objects)
         ]
-        return {"episode_steps_used": self.status().episode_steps_used, "support_plane_z_m": 0.765,
-                "image_size": [640, 480], "regions": regions}
+        return {
+            "episode_steps_used": self.status().episode_steps_used,
+            "support_plane_z_m": 0.765,
+            "image_size": [640, 480],
+            "regions": regions,
+        }
 
     monkeypatch.setattr(type(episode), "surface_objects", surfaces)
 
@@ -1182,8 +1347,14 @@ def test_a_hidden_later_pick_beside_an_object_already_taken_is_skipped(robot, mo
         object_length_m=0.04,
         place=point(0.10, -0.05, 0.775),
         park=True,
-        then=[{"arm": "right", "pick": point(0.29, -0.16, 0.785), "object_length_m": 0.02,
-               "place": point(0.10, -0.05, 0.775)}],
+        then=[
+            {
+                "arm": "right",
+                "pick": point(0.29, -0.16, 0.785),
+                "object_length_m": 0.02,
+                "place": point(0.10, -0.05, 0.775),
+            }
+        ],
     )
 
     # The parked hand hides the second point, so the map cannot confirm it is empty;
@@ -1205,8 +1376,13 @@ def test_a_stale_reference_anywhere_in_a_sequence_refuses_the_call(robot, monkey
         arm="left",
         pick_region={"id": 3, "episode_steps_used": 0},
         place={"x": -0.25, "y": -0.05, "z": 0.77},
-        then=[{"arm": "left", "pick_region": {"id": 9, "episode_steps_used": 0},
-               "place": {"x": -0.25, "y": -0.05, "z": 0.77}}],
+        then=[
+            {
+                "arm": "left",
+                "pick_region": {"id": 9, "episode_steps_used": 0},
+                "place": {"x": -0.25, "y": -0.05, "z": 0.77},
+            }
+        ],
     )
 
     assert result["outcome"] == "stale_region_ref" and result["simulator_steps_executed"] == 0
@@ -1219,8 +1395,14 @@ def _basket_surfaces(step, size):
         "support_plane_z_m": 0.765,
         "image_size": [640, 480],
         "regions": [
-            {"id": 7, "centre_xyz": [0.13, -0.35, 0.80], "height_m": 0.035, "length_m": size,
-             "width_m": size, "long_axis_yaw_rad": 0.0},
+            {
+                "id": 7,
+                "centre_xyz": [0.13, -0.35, 0.80],
+                "height_m": 0.035,
+                "length_m": size,
+                "width_m": size,
+                "long_axis_yaw_rad": 0.0,
+            },
         ],
     }
 
@@ -1229,11 +1411,17 @@ def test_an_out_of_reach_basket_centre_is_entered_toward_the_arm(robot, monkeypa
     rpc, episode, tools = robot
     rpc.reach = 0.40  # the left arm's base is at x -0.30: the basket centre is 3 cm too far
     rpc.objects.append([-0.20, -0.15, 0.775])
-    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _basket_surfaces(0, 0.20))
+    monkeypatch.setattr(
+        type(episode), "surface_objects", lambda self, camera: _basket_surfaces(0, 0.20)
+    )
 
     _, result = invoke(
-        tools, arm="left", pick=point(-0.20, -0.15, 0.785), object_height_m=0.02,
-        object_length_m=0.04, place_region={"id": 7, "episode_steps_used": 0},
+        tools,
+        arm="left",
+        pick=point(-0.20, -0.15, 0.785),
+        object_height_m=0.02,
+        object_length_m=0.04,
+        place_region={"id": 7, "episode_steps_used": 0},
     )
 
     assert result["outcome"] == "placed"
@@ -1246,11 +1434,17 @@ def test_a_small_out_of_reach_region_is_reached_by_a_relay(robot, monkeypatch):
     rpc, episode, tools = robot
     rpc.reach = 0.40
     rpc.objects.append([-0.20, -0.15, 0.775])
-    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _basket_surfaces(0, 0.07))
+    monkeypatch.setattr(
+        type(episode), "surface_objects", lambda self, camera: _basket_surfaces(0, 0.07)
+    )
 
     _, result = invoke(
-        tools, arm="left", pick=point(-0.20, -0.15, 0.785), object_height_m=0.02,
-        object_length_m=0.04, place_region={"id": 7, "episode_steps_used": 0},
+        tools,
+        arm="left",
+        pick=point(-0.20, -0.15, 0.785),
+        object_height_m=0.02,
+        object_length_m=0.04,
+        place_region={"id": 7, "episode_steps_used": 0},
     )
 
     # No point inside a basket this small is in the left arm's reach: the right arm places.
@@ -1264,12 +1458,16 @@ def test_a_move_returns_the_fresh_map_whose_ids_the_next_call_can_use(robot, mon
     rpc, episode, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])
     monkeypatch.setattr(
-        type(episode), "surface_objects",
+        type(episode),
+        "surface_objects",
         lambda self, camera: _landing_surfaces(self.status().episode_steps_used),
     )
 
     _, first = invoke(
-        tools, pick=point(-0.20, -0.15, 0.785), object_height_m=0.02, place=point(-0.10, -0.10, 0.77)
+        tools,
+        pick=point(-0.20, -0.15, 0.785),
+        object_height_m=0.02,
+        place=point(-0.10, -0.10, 0.77),
     )
     steps = episode.status().episode_steps_used
 
@@ -1278,7 +1476,8 @@ def test_a_move_returns_the_fresh_map_whose_ids_the_next_call_can_use(robot, mon
     assert first["regions"][1]["centre_xyz"] == [-0.1, -0.04, 0.785]
     # Region 1 was not the landed object, yet its id is valid now without locate_objects.
     _, again = invoke(
-        tools, pick_region={"id": 2, "episode_steps_used": steps},
+        tools,
+        pick_region={"id": 2, "episode_steps_used": steps},
         place_region={"id": 1, "episode_steps_used": steps},
     )
     assert again["outcome"] != "stale_region_ref"
@@ -1308,8 +1507,16 @@ def _offset_then_true(step):
         "support_plane_z_m": 0.765,
         "image_size": [640, 480],
         "regions": [
-            {"id": 3, "centre_xyz": [x, -0.15, 0.785], "height_m": 0.02, "length_m": 0.03,
-             "width_m": 0.03, "long_axis_yaw_rad": 0.0, "pixel": [320, 240], "bbox": [300, 220, 340, 260]},
+            {
+                "id": 3,
+                "centre_xyz": [x, -0.15, 0.785],
+                "height_m": 0.02,
+                "length_m": 0.03,
+                "width_m": 0.03,
+                "long_axis_yaw_rad": 0.0,
+                "pixel": [320, 240],
+                "bbox": [300, 220, 340, 260],
+            },
         ],
     }
 
@@ -1319,13 +1526,17 @@ def test_an_empty_grasp_is_retried_once_on_the_object_measured_again(robot, monk
     rpc, episode, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])
     monkeypatch.setattr(
-        type(episode), "surface_objects",
+        type(episode),
+        "surface_objects",
         lambda self, camera: _offset_then_true(self.status().episode_steps_used),
     )
     locate(tools)
 
     _, result = invoke(
-        tools, arm="left", pick_region={"id": 3, "episode_steps_used": 0}, place=point(-0.10, -0.10, 0.77)
+        tools,
+        arm="left",
+        pick_region={"id": 3, "episode_steps_used": 0},
+        place=point(-0.10, -0.10, 0.77),
     )
 
     assert result["retry"]["attempted"] and result["retry"]["first_outcome"] == "empty_grasp"
@@ -1341,7 +1552,10 @@ def test_no_retry_without_a_similar_top_nearby(robot, monkeypatch):
     locate(tools)
 
     _, result = invoke(
-        tools, arm="left", pick_region={"id": 3, "episode_steps_used": 0}, place=point(-0.10, -0.10, 0.77)
+        tools,
+        arm="left",
+        pick_region={"id": 3, "episode_steps_used": 0},
+        place=point(-0.10, -0.10, 0.77),
     )
 
     assert result["outcome"] == "empty_grasp"
@@ -1350,11 +1564,28 @@ def test_no_retry_without_a_similar_top_nearby(robot, monkeypatch):
 
 def _finger_after_motion(step):
     # After the first attempt an open finger hangs 4 cm beside the missed pick point.
-    regions = [] if step == 0 else [
-        {"id": 1, "centre_xyz": [-0.16, -0.15, 0.885], "height_m": 0.12, "length_m": 0.013,
-         "width_m": 0.0, "long_axis_yaw_rad": 1.57, "pixel": [330, 240], "bbox": [325, 200, 335, 280]},
-    ]
-    return {"episode_steps_used": step, "support_plane_z_m": 0.765, "image_size": [640, 480], "regions": regions}
+    regions = (
+        []
+        if step == 0
+        else [
+            {
+                "id": 1,
+                "centre_xyz": [-0.16, -0.15, 0.885],
+                "height_m": 0.12,
+                "length_m": 0.013,
+                "width_m": 0.0,
+                "long_axis_yaw_rad": 1.57,
+                "pixel": [330, 240],
+                "bbox": [325, 200, 335, 280],
+            },
+        ]
+    )
+    return {
+        "episode_steps_used": step,
+        "support_plane_z_m": 0.765,
+        "image_size": [640, 480],
+        "regions": regions,
+    }
 
 
 @pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
@@ -1362,14 +1593,19 @@ def test_a_retry_does_not_take_a_finger_for_the_missed_object(robot, monkeypatch
     rpc, episode, tools = robot
     rpc.objects.append([-0.30, -0.25, 0.775])  # nothing at the pick point
     monkeypatch.setattr(
-        type(episode), "surface_objects",
+        type(episode),
+        "surface_objects",
         lambda self, camera: _finger_after_motion(self.status().episode_steps_used),
     )
 
     # The size comes with the move (as when a chained move was resolved from a region),
     # not from a measurement at the pick point.
     _, result = invoke(
-        tools, arm="left", pick=point(-0.20, -0.15, 0.785), object_height_m=0.04, object_length_m=0.02,
+        tools,
+        arm="left",
+        pick=point(-0.20, -0.15, 0.785),
+        object_height_m=0.04,
+        object_length_m=0.02,
         place=point(-0.10, -0.10, 0.77),
     )
 
@@ -1385,8 +1621,16 @@ def _car_then_tipped(step):
         "support_plane_z_m": 0.765,
         "image_size": [640, 480],
         "regions": [
-            {"id": 3, "centre_xyz": [-0.20, -0.15, 0.765 + tall], "height_m": tall, "length_m": 0.07,
-             "width_m": 0.039, "long_axis_yaw_rad": 0.0, "pixel": [320, 240], "bbox": [300, 220, 340, 260]},
+            {
+                "id": 3,
+                "centre_xyz": [-0.20, -0.15, 0.765 + tall],
+                "height_m": tall,
+                "length_m": 0.07,
+                "width_m": 0.039,
+                "long_axis_yaw_rad": 0.0,
+                "pixel": [320, 240],
+                "bbox": [300, 220, 340, 260],
+            },
         ],
     }
 
@@ -1397,24 +1641,38 @@ def test_a_slipped_object_that_tipped_over_is_still_retried(robot, monkeypatch):
     rpc.objects.append([-0.20, -0.15, 0.775])
     rpc.slip_after_close = True
     monkeypatch.setattr(
-        type(episode), "surface_objects",
+        type(episode),
+        "surface_objects",
         lambda self, camera: _car_then_tipped(self.status().episode_steps_used),
     )
     locate(tools)
 
     _, result = invoke(
-        tools, arm="left", pick_region={"id": 3, "episode_steps_used": 0}, place=point(-0.10, -0.10, 0.77)
+        tools,
+        arm="left",
+        pick_region={"id": 3, "episode_steps_used": 0},
+        place=point(-0.10, -0.10, 0.77),
     )
 
-    assert result["retry"]["attempted"] is True and result["retry"]["first_outcome"] == "grasp_slipped"
+    assert (
+        result["retry"]["attempted"] is True and result["retry"]["first_outcome"] == "grasp_slipped"
+    )
     assert episode.status().episode_steps_used == result["simulator_steps_executed"]
 
 
 def _offset_with_pad(step):
     surfaces = _offset_then_true(step)
     surfaces["regions"].append(
-        {"id": 4, "centre_xyz": [-0.10, -0.10, 0.770], "height_m": 0.005, "length_m": 0.07,
-         "width_m": 0.07, "long_axis_yaw_rad": 0.0, "pixel": [300, 260], "bbox": [280, 240, 320, 280]}
+        {
+            "id": 4,
+            "centre_xyz": [-0.10, -0.10, 0.770],
+            "height_m": 0.005,
+            "length_m": 0.07,
+            "width_m": 0.07,
+            "long_axis_yaw_rad": 0.0,
+            "pixel": [300, 260],
+            "bbox": [280, 240, 320, 280],
+        }
     )
     return surfaces
 
@@ -1424,13 +1682,16 @@ def test_a_retry_keeps_the_place_region_resolved_before_the_first_attempt(robot,
     rpc, episode, tools = robot
     rpc.objects.append([-0.20, -0.15, 0.775])
     monkeypatch.setattr(
-        type(episode), "surface_objects",
+        type(episode),
+        "surface_objects",
         lambda self, camera: _offset_with_pad(self.status().episode_steps_used),
     )
     locate(tools)
 
     _, result = invoke(
-        tools, arm="left", pick_region={"id": 3, "episode_steps_used": 0},
+        tools,
+        arm="left",
+        pick_region={"id": 3, "episode_steps_used": 0},
         place_region={"id": 4, "episode_steps_used": 0},
     )
 
@@ -1445,10 +1706,26 @@ def _basket_with_item(step):
         "support_plane_z_m": 0.765,
         "image_size": [640, 480],
         "regions": [
-            {"id": 4, "centre_xyz": [-0.29, 0.05, 0.842], "height_m": 0.077, "length_m": 0.247,
-             "width_m": 0.173, "long_axis_yaw_rad": 3.0, "pixel": [195, 176], "bbox": [125, 140, 257, 211],
-             "on_top": [{"centre_xyz": [-0.27, 0.06, 0.80], "height_above_support_m": 0.03, "length_m": 0.04,
-                         "width_m": 0.03, "long_axis_yaw_rad": 0.0, "offset_xy_m": [0.02, 0.01]}]},
+            {
+                "id": 4,
+                "centre_xyz": [-0.29, 0.05, 0.842],
+                "height_m": 0.077,
+                "length_m": 0.247,
+                "width_m": 0.173,
+                "long_axis_yaw_rad": 3.0,
+                "pixel": [195, 176],
+                "bbox": [125, 140, 257, 211],
+                "on_top": [
+                    {
+                        "centre_xyz": [-0.27, 0.06, 0.80],
+                        "height_above_support_m": 0.03,
+                        "length_m": 0.04,
+                        "width_m": 0.03,
+                        "long_axis_yaw_rad": 0.0,
+                        "offset_xy_m": [0.02, 0.01],
+                    }
+                ],
+            },
         ],
     }
 
@@ -1460,7 +1737,10 @@ def test_a_container_is_refused_as_a_pick_before_any_motion(robot, monkeypatch):
     locate(tools)
 
     _, result = invoke(
-        tools, arm="left", pick_region={"id": 4, "episode_steps_used": 0}, place=point(-0.10, -0.10, 0.77)
+        tools,
+        arm="left",
+        pick_region={"id": 4, "episode_steps_used": 0},
+        place=point(-0.10, -0.10, 0.77),
     )
 
     assert result["outcome"] == "not_graspable" and result["simulator_steps_executed"] == 0
@@ -1473,10 +1753,26 @@ def _scene_with_arm_base(step):
         "support_plane_z_m": 0.765,
         "image_size": [640, 480],
         "regions": [
-            {"id": 1, "centre_xyz": [0.272, -0.441, 0.883], "height_m": 0.118, "length_m": 0.083,
-             "width_m": 0.052, "long_axis_yaw_rad": 1.4, "pixel": [527, 436], "bbox": [480, 400, 570, 470]},
-            {"id": 2, "centre_xyz": [0.27, -0.30, 0.883], "height_m": 0.118, "length_m": 0.083,
-             "width_m": 0.052, "long_axis_yaw_rad": 1.4, "pixel": [520, 380], "bbox": [480, 360, 560, 400]},
+            {
+                "id": 1,
+                "centre_xyz": [0.272, -0.441, 0.883],
+                "height_m": 0.118,
+                "length_m": 0.083,
+                "width_m": 0.052,
+                "long_axis_yaw_rad": 1.4,
+                "pixel": [527, 436],
+                "bbox": [480, 400, 570, 470],
+            },
+            {
+                "id": 2,
+                "centre_xyz": [0.27, -0.30, 0.883],
+                "height_m": 0.118,
+                "length_m": 0.083,
+                "width_m": 0.052,
+                "long_axis_yaw_rad": 1.4,
+                "pixel": [520, 380],
+                "bbox": [480, 360, 560, 400],
+            },
         ],
     }
 
@@ -1484,11 +1780,16 @@ def _scene_with_arm_base(step):
 @pytest.mark.parametrize("robot", [("locate_objects",)], indirect=True)
 def test_the_robot_base_is_refused_as_a_pick(robot, monkeypatch):
     rpc, episode, tools = robot
-    monkeypatch.setattr(type(episode), "surface_objects", lambda self, camera: _scene_with_arm_base(0))
+    monkeypatch.setattr(
+        type(episode), "surface_objects", lambda self, camera: _scene_with_arm_base(0)
+    )
     locate(tools)
 
     _, base = invoke(
-        tools, arm="right", pick_region={"id": 1, "episode_steps_used": 0}, place=point(0.10, -0.10, 0.77)
+        tools,
+        arm="right",
+        pick_region={"id": 1, "episode_steps_used": 0},
+        place=point(0.10, -0.10, 0.77),
     )
 
     assert base["outcome"] == "not_graspable" and "robot" in base["note"]
@@ -1501,11 +1802,26 @@ def _pad_with_digit(step):
         "support_plane_z_m": 0.765,
         "image_size": [640, 480],
         "regions": [
-            {"id": 4, "centre_xyz": [-0.17, -0.12, 0.785], "height_m": 0.02, "length_m": 0.072,
-             "width_m": 0.072, "long_axis_yaw_rad": 0.0, "pixel": [300, 260], "bbox": [280, 240, 320, 280],
-             "on_top": [{"centre_xyz": [-0.20, -0.15, 0.786], "height_above_support_m": 0.016,
-                         "length_m": 0.045, "width_m": 0.03, "long_axis_yaw_rad": 0.0,
-                         "offset_xy_m": [-0.03, -0.03]}]},
+            {
+                "id": 4,
+                "centre_xyz": [-0.17, -0.12, 0.785],
+                "height_m": 0.02,
+                "length_m": 0.072,
+                "width_m": 0.072,
+                "long_axis_yaw_rad": 0.0,
+                "pixel": [300, 260],
+                "bbox": [280, 240, 320, 280],
+                "on_top": [
+                    {
+                        "centre_xyz": [-0.20, -0.15, 0.786],
+                        "height_above_support_m": 0.016,
+                        "length_m": 0.045,
+                        "width_m": 0.03,
+                        "long_axis_yaw_rad": 0.0,
+                        "offset_xy_m": [-0.03, -0.03],
+                    }
+                ],
+            },
         ],
     }
 
@@ -1517,14 +1833,34 @@ def _watch_with_bumps(step):
         "support_plane_z_m": 0.765,
         "image_size": [640, 480],
         "regions": [
-            {"id": 3, "centre_xyz": [-0.26, -0.155, 0.783], "height_m": 0.018, "length_m": 0.05,
-             "width_m": 0.022, "long_axis_yaw_rad": 0.0, "pixel": [190, 262], "bbox": [180, 254, 204, 272],
-             "on_top": [{"centre_xyz": [-0.24, -0.147, 0.783], "height_above_support_m": 0.01,
-                         "length_m": 0.02, "width_m": 0.006, "long_axis_yaw_rad": 0.0,
-                         "offset_xy_m": [0.021, 0.008]},
-                        {"centre_xyz": [-0.277, -0.166, 0.784], "height_above_support_m": 0.012,
-                         "length_m": 0.032, "width_m": 0.013, "long_axis_yaw_rad": 0.0,
-                         "offset_xy_m": [-0.013, -0.011]}]},
+            {
+                "id": 3,
+                "centre_xyz": [-0.26, -0.155, 0.783],
+                "height_m": 0.018,
+                "length_m": 0.05,
+                "width_m": 0.022,
+                "long_axis_yaw_rad": 0.0,
+                "pixel": [190, 262],
+                "bbox": [180, 254, 204, 272],
+                "on_top": [
+                    {
+                        "centre_xyz": [-0.24, -0.147, 0.783],
+                        "height_above_support_m": 0.01,
+                        "length_m": 0.02,
+                        "width_m": 0.006,
+                        "long_axis_yaw_rad": 0.0,
+                        "offset_xy_m": [0.021, 0.008],
+                    },
+                    {
+                        "centre_xyz": [-0.277, -0.166, 0.784],
+                        "height_above_support_m": 0.012,
+                        "length_m": 0.032,
+                        "width_m": 0.013,
+                        "long_axis_yaw_rad": 0.0,
+                        "offset_xy_m": [-0.013, -0.011],
+                    },
+                ],
+            },
         ],
     }
 
@@ -1537,7 +1873,10 @@ def test_a_small_object_with_parts_on_top_is_picked_itself(robot, monkeypatch):
     locate(tools)
 
     _, result = invoke(
-        tools, arm="left", pick_region={"id": 3, "episode_steps_used": 0}, place=point(-0.10, -0.10, 0.77)
+        tools,
+        arm="left",
+        pick_region={"id": 3, "episode_steps_used": 0},
+        place=point(-0.10, -0.10, 0.77),
     )
 
     assert result["outcome"] == "placed"
@@ -1552,7 +1891,10 @@ def test_a_pick_region_carrying_one_item_picks_that_item(robot, monkeypatch):
     locate(tools)
 
     _, result = invoke(
-        tools, arm="left", pick_region={"id": 4, "episode_steps_used": 0}, place=point(-0.10, -0.10, 0.77)
+        tools,
+        arm="left",
+        pick_region={"id": 4, "episode_steps_used": 0},
+        place=point(-0.10, -0.10, 0.77),
     )
 
     assert result["outcome"] == "placed"

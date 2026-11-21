@@ -1474,7 +1474,11 @@ class PrimitiveTools:
                     if item is not None and ref.get("on_top") is not None:
                         resting = item.get("on_top") or []
                         index = ref["on_top"]
-                        item = resting[index] if isinstance(index, int) and 0 <= index < len(resting) else None
+                        item = (
+                            resting[index]
+                            if isinstance(index, int) and 0 <= index < len(resting)
+                            else None
+                        )
                 if item is None:
                     if shown is None:
                         note = f"no {camera} surface map has been shown this episode"
@@ -1567,7 +1571,9 @@ class PrimitiveTools:
                     args["object_height_m"] = height
                     args["object_length_m"] = float(item["length_m"])
                     summary["size_m"] = [
-                        round(float(item["length_m"]), 3), round(float(item["width_m"]), 3), round(height, 3)
+                        round(float(item["length_m"]), 3),
+                        round(float(item["width_m"]), 3),
+                        round(height, 3),
                     ]
                     if item["length_m"] >= 1.2 * max(item["width_m"], 1e-6):
                         args["long_axis_yaw_deg"] = math.degrees(float(item["long_axis_yaw_rad"]))
@@ -1618,7 +1624,14 @@ class PrimitiveTools:
                 self._named_arm, self._other_targets = None, {}
                 gone = self._pick_gone(move, observation, taken)
                 if gone is not None:
-                    summaries.append({"move": index, "outcome": "pick_gone", "simulator_steps_executed": 0, "note": gone})
+                    summaries.append(
+                        {
+                            "move": index,
+                            "outcome": "pick_gone",
+                            "simulator_steps_executed": 0,
+                            "note": gone,
+                        }
+                    )
                     continue
             if limit is not None:
                 move["max_steps"] = min(int(move.get("max_steps", 260)), limit - used)
@@ -1638,8 +1651,13 @@ class PrimitiveTools:
                     **{
                         key: last[key]
                         for key in (
-                            "landed", "measured_targets", "place_shift", "turn_limited", "retry",
-                            "arm_switch", "relay",
+                            "landed",
+                            "measured_targets",
+                            "place_shift",
+                            "turn_limited",
+                            "retry",
+                            "arm_switch",
+                            "relay",
                         )
                         if key in last
                     },
@@ -1691,7 +1709,9 @@ class PrimitiveTools:
         def attempt(arguments: dict[str, Any]) -> dict[str, Any]:
             result = json.loads(
                 self._pick_place_retrying(
-                    ToolRequest(call_id=request.call_id, tool_id=request.tool_id, arguments=arguments),
+                    ToolRequest(
+                        call_id=request.call_id, tool_id=request.tool_id, arguments=arguments
+                    ),
                     context,
                     self.episode.observe(),
                     deadline=deadline,
@@ -1710,7 +1730,9 @@ class PrimitiveTools:
 
         def reply(result: dict[str, Any]) -> ToolResponse:
             return ToolResponse(
-                call_id=request.call_id, tool_id=request.tool_id, stdout=json.dumps(result, sort_keys=True)
+                call_id=request.call_id,
+                tool_id=request.tool_id,
+                stdout=json.dumps(result, sort_keys=True),
             )
 
         first = attempt(args)
@@ -1768,7 +1790,13 @@ class PrimitiveTools:
         handover = {"x": float(x), "y": float(y), "z": table_z}
         budget = int(args.get("max_steps", 260))
         place_keys = {"place", "_place_footprint", "turn_deg", "release_height_m", "park"}
-        pick_keys = {"pick", "object_height_m", "object_length_m", "long_axis_yaw_deg", "_pinch_fraction"}
+        pick_keys = {
+            "pick",
+            "object_height_m",
+            "object_length_m",
+            "long_axis_yaw_deg",
+            "_pinch_fraction",
+        }
         blocked_leg = None
         for picker, placer in pairs:
             first_leg = {key: value for key, value in args.items() if key not in place_keys} | {
@@ -1783,7 +1811,9 @@ class PrimitiveTools:
             }
             # Both legs' routes are checked before either moves: an object left at the
             # handover point by a relay that cannot finish would be worse than a refusal.
-            probes = [attempt({**leg_args, "_route_only": True}) for leg_args in (first_leg, second_leg)]
+            probes = [
+                attempt({**leg_args, "_route_only": True}) for leg_args in (first_leg, second_leg)
+            ]
             blocked_leg = next(
                 (
                     name
@@ -1824,7 +1854,9 @@ class PrimitiveTools:
             relay["looked_again"] = {"park_steps": parked_steps, "landed": landed}
             if self.episode.status().done:
                 leg["relay"] = relay
-                leg["simulator_steps_executed"] = int(leg.get("simulator_steps_executed", 0)) + parked_steps
+                leg["simulator_steps_executed"] = (
+                    int(leg.get("simulator_steps_executed", 0)) + parked_steps
+                )
                 return reply(leg)
         top = (
             landed["top_xyz"]
@@ -1841,7 +1873,9 @@ class PrimitiveTools:
         )
         final["relay"] = relay
         final["simulator_steps_executed"] = (
-            int(leg.get("simulator_steps_executed", 0)) + parked_steps + int(final.get("simulator_steps_executed", 0))
+            int(leg.get("simulator_steps_executed", 0))
+            + parked_steps
+            + int(final.get("simulator_steps_executed", 0))
         )
         return reply(final)
 
@@ -1898,7 +1932,11 @@ class PrimitiveTools:
                         item["centre_xyz"][0] - failed[0], item["centre_xyz"][1] - failed[1]
                     )
                     # A slipped object may have tipped onto an end: up to its length tall.
-                    tallest = max(size[0], size[2]) if size is not None and first["outcome"] == "grasp_slipped" else None
+                    tallest = (
+                        max(size[0], size[2])
+                        if size is not None and first["outcome"] == "grasp_slipped"
+                        else None
+                    )
                     similar = size is None or (
                         float(item["length_m"]) <= 2.0 * max(size[0], 0.01)
                         and float(item.get("height_above_support_m", item.get("height_m", 0.0)))
@@ -1906,7 +1944,12 @@ class PrimitiveTools:
                     )
                     # An empty grasp at a point measured again in the same place would fail again.
                     moved = first["outcome"] != "empty_grasp" or distance > 0.01
-                    if distance <= _RETRY_RADIUS_M and similar and moved and (target is None or distance < target[1]):
+                    if (
+                        distance <= _RETRY_RADIUS_M
+                        and similar
+                        and moved
+                        and (target is None or distance < target[1])
+                    ):
                         target = (item, distance)
         if target is None:
             first["retry"] = {
@@ -1914,14 +1957,24 @@ class PrimitiveTools:
                 "note": "no similar top measured within 5 cm of the failed pick (or none moved after an empty grasp)",
             }
             return ToolResponse(
-                call_id=response.call_id, tool_id=response.tool_id, stdout=json.dumps(first, sort_keys=True)
+                call_id=response.call_id,
+                tool_id=response.tool_id,
+                stdout=json.dumps(first, sort_keys=True),
             )
         item, _ = target
         x, y, z = (float(v) for v in item["centre_xyz"])
         arguments = {
             key: value
             for key, value in args.items()
-            if key not in {"pick_region", "pick", "object_height_m", "object_length_m", "long_axis_yaw_deg", "then"}
+            if key
+            not in {
+                "pick_region",
+                "pick",
+                "object_height_m",
+                "object_length_m",
+                "long_axis_yaw_deg",
+                "then",
+            }
         }
         arguments.update(
             _accept_off_axis=True,
@@ -1953,10 +2006,13 @@ class PrimitiveTools:
         )
         if first.get("measured_targets"):
             second["measured_targets"] = {
-                **first["measured_targets"], **second.get("measured_targets", {})
+                **first["measured_targets"],
+                **second.get("measured_targets", {}),
             }
         return ToolResponse(
-            call_id=response.call_id, tool_id=response.tool_id, stdout=json.dumps(second, sort_keys=True)
+            call_id=response.call_id,
+            tool_id=response.tool_id,
+            stdout=json.dumps(second, sort_keys=True),
         )
 
     def _pick_place(
@@ -1971,7 +2027,11 @@ class PrimitiveTools:
         if isinstance(resolved, ToolResponse):
             return resolved
         args, measured_targets = resolved
-        if self.allow_surface_snap and args.get("pick") is not None and "pick" not in measured_targets:
+        if (
+            self.allow_surface_snap
+            and args.get("pick") is not None
+            and "pick" not in measured_targets
+        ):
             # A copied pick point is snapped to the nearest freshly measured top within
             # 3 cm, so height, size and axis come from depth, not from copied numbers.
             snapped = self._snap_pick(args["pick"])
@@ -1986,7 +2046,9 @@ class PrimitiveTools:
                     "snapped_from_m": round(distance, 3),
                     "top_xyz": [round(x, 3), round(y, 3), round(z, 3)],
                     "size_m": [
-                        round(float(item["length_m"]), 3), round(float(item["width_m"]), 3), round(height, 3)
+                        round(float(item["length_m"]), 3),
+                        round(float(item["width_m"]), 3),
+                        round(height, 3),
                     ],
                 }
                 if item["length_m"] >= 1.2 * max(item["width_m"], 1e-6):
@@ -2301,15 +2363,23 @@ class PrimitiveTools:
             if place is not None:
                 surface = np.array([place["x"], place["y"], place["z"]], dtype=float)
                 release = surface + [0.0, 0.0, release_height()]
-                above = surface + [0.0, 0.0, max(_CARRY_CLEARANCE_M, release[2] - surface[2] + 0.04)]
+                above = surface + [
+                    0.0,
+                    0.0,
+                    max(_CARRY_CLEARANCE_M, release[2] - surface[2] + 0.04),
+                ]
                 pitched_place = tilted_pick or (
                     math.hypot(surface[0] - home[0][0], surface[1] - home[0][1]) > _TOP_DOWN_REACH_M
                 )
-                turned = (yaw if pick is not None else 0.0) + math.radians(float(args.get("turn_deg", 0.0)))
+                turned = (yaw if pick is not None else 0.0) + math.radians(
+                    float(args.get("turn_deg", 0.0))
+                )
                 turned = (turned + math.pi) % (2 * math.pi) - math.pi
                 if pitched_place:
                     turned = max(-_PITCHED_YAW_LIMIT_RAD, min(_PITCHED_YAW_LIMIT_RAD, turned))
-                wrist = rotate_quaternion(pitched if pitched_place else top_down, [0.0, 0.0, turned])
+                wrist = rotate_quaternion(
+                    pitched if pitched_place else top_down, [0.0, 0.0, turned]
+                )
                 legs += [("place_above", above, wrist), ("place_release", release, wrist)]
             return legs
 
@@ -2331,7 +2401,8 @@ class PrimitiveTools:
                         waypoints=[
                             {
                                 "position": (
-                                    np.asarray(point) - local_to_world(_X5_PAD_CENTRE_LOCAL_M, wrist)
+                                    np.asarray(point)
+                                    - local_to_world(_X5_PAD_CENTRE_LOCAL_M, wrist)
                                 ).tolist(),
                                 "quaternion_xyzw": list(wrist),
                             }
@@ -2354,11 +2425,13 @@ class PrimitiveTools:
                 reach_log.append(
                     {
                         "wrist_yaw_deg": round(math.degrees(yaw)),
-                        **({"place_shift_m": round(place["shift_m"], 3)} if place and "shift_m" in place else {}),
-                        "blocked_at": blocked[0] if blocked else None,
                         **(
-                            {"short_by_m": blocked[1]["position_error_m"]} if blocked else {}
+                            {"place_shift_m": round(place["shift_m"], 3)}
+                            if place and "shift_m" in place
+                            else {}
                         ),
+                        "blocked_at": blocked[0] if blocked else None,
+                        **({"short_by_m": blocked[1]["position_error_m"]} if blocked else {}),
                     }
                 )
                 if blocked is None:
@@ -2377,7 +2450,9 @@ class PrimitiveTools:
                 verdict = "place"
                 continue
             verdict = (
-                predict() if callable(check) and (pick is not None or place is not None) else "clear"
+                predict()
+                if callable(check) and (pick is not None or place is not None)
+                else "clear"
             )
             if verdict != "place":
                 break
@@ -2388,7 +2463,9 @@ class PrimitiveTools:
             place = centre
             return finish("place_unreachable")
         if pick is not None and "long_axis_yaw_deg" in args and wrist_yaws:
-            offset = min(abs((wrist_yaws[0] - yaw + math.pi / 2) % math.pi - math.pi / 2) for yaw in grasps)
+            offset = min(
+                abs((wrist_yaws[0] - yaw + math.pi / 2) % math.pi - math.pi / 2) for yaw in grasps
+            )
             notes["grasp_offset_deg"] = round(math.degrees(offset))
             if (
                 not args.get("_route_only")
@@ -2568,7 +2645,10 @@ class PrimitiveTools:
                 turned_deg = round(math.degrees(target_yaw - held_yaw), 0)
                 opening["object_turned_deg"] = turned_deg
                 requested = float(args.get("turn_deg", 0.0))
-                if "turn_deg" in args and abs((turned_deg - requested + 180.0) % 360.0 - 180.0) > 5.0:
+                if (
+                    "turn_deg" in args
+                    and abs((turned_deg - requested + 180.0) % 360.0 - 180.0) > 5.0
+                ):
                     notes["turn_limited"] = (
                         f"asked {requested:.0f} deg, turned {turned_deg:.0f} deg: at this place "
                         "the tilted wrist stays within 40 deg of straight ahead. The arm whose "
@@ -2651,7 +2731,9 @@ class PrimitiveTools:
         for state in observation.arms.values():
             hand = np.asarray(state.end_effector_position_m, dtype=float)
             try:
-                hand = hand + local_to_world(_X5_PAD_CENTRE_LOCAL_M, state.end_effector_quaternion_xyzw)
+                hand = hand + local_to_world(
+                    _X5_PAD_CENTRE_LOCAL_M, state.end_effector_quaternion_xyzw
+                )
             except (TypeError, ValueError):  # no measured orientation: the flange stands in
                 pass
             if math.hypot(hand[0] - pick["x"], hand[1] - pick["y"]) <= _HAND_SHADOW_M:
@@ -2662,7 +2744,10 @@ class PrimitiveTools:
                 for earlier in taken:
                     other = earlier.get("pick")
                     reach = 0.5 * (length + float(earlier.get("object_length_m", 0.0))) + 0.01
-                    if other is not None and math.hypot(other["x"] - pick["x"], other["y"] - pick["y"]) <= reach:
+                    if (
+                        other is not None
+                        and math.hypot(other["x"] - pick["x"], other["y"] - pick["y"]) <= reach
+                    ):
                         return (
                             "nothing is measured at this pick point any more and an earlier move "
                             "of this call took the object right beside it (probably the same "
@@ -2691,7 +2776,9 @@ class PrimitiveTools:
             candidates.extend(region.get("on_top") or [region])
         best = None
         for item in candidates:
-            distance = math.hypot(item["centre_xyz"][0] - point["x"], item["centre_xyz"][1] - point["y"])
+            distance = math.hypot(
+                item["centre_xyz"][0] - point["x"], item["centre_xyz"][1] - point["y"]
+            )
             if distance <= _SNAP_RADIUS_M and (best is None or distance < best[1]):
                 best = (item, distance)
         return best

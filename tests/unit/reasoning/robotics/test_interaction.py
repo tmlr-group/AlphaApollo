@@ -457,6 +457,8 @@ def test_proxy_forwards_the_read_only_reach_check() -> None:
     bare.reset(_task(), _context())
     with pytest.raises(RuntimeError, match="does not expose a reach check"):
         bare.reach_check(arm="left", waypoints=[])
+
+
 @pytest.mark.parametrize("unrecorded", [False, True])
 def test_grasp_geometry_proxy_checks_raw_steps_before_and_after_read(unrecorded):
     from alphaapollo.domains.robotics.runtime.backends.robodojo.grasp_geometry import (

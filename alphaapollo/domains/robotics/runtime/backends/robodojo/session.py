@@ -284,6 +284,7 @@ class ManagedRoboDojoBackend:
 
     def reach_check(self, *, arm, waypoints):
         return self._backend.reach_check(arm=arm, waypoints=waypoints)
+
     def grasp_geometry(self):
         if not self.worker.get("enable_depth"):
             return None

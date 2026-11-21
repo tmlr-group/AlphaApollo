@@ -100,7 +100,9 @@ class ArmFK:
             raise ValueError("Robot joint lies outside the bounded valid interval")
         return np.clip(joints + delta, low, high).astype(np.float32)
 
-    def plan(self, joints, limits, root, goals, *, tol_m=0.008, tol_rad=0.06, patience=12, max_iter=400):
+    def plan(
+        self, joints, limits, root, goals, *, tol_m=0.008, tol_rad=0.06, patience=12, max_iter=400
+    ):
         """Predict where repeated bounded steps toward each goal end, without moving.
 
         Iterates the same per-step projection the servo uses, so a goal the servo

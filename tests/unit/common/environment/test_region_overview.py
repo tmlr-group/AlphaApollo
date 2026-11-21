@@ -127,4 +127,9 @@ def test_a_pick_place_result_carrying_a_fresh_map_is_shown_the_same_way(tmp_path
 
     assert blocks is not None and "NUMBERED REGIONS" in blocks[0]["text"]
     # A pick_place result without a map keeps the ordinary feedback views.
-    assert region_overview_blocks(observation, lambda ref: store[ref.id], _outcome(tool_id="pick_place")) is None
+    assert (
+        region_overview_blocks(
+            observation, lambda ref: store[ref.id], _outcome(tool_id="pick_place")
+        )
+        is None
+    )
