@@ -365,6 +365,40 @@ class NativeWorker:
             )
         return dict(episode_id=self.episode_id, step_id=self.steps, steps=[row])
 
+    def _graded_score(self):
+        """Official tiered score, read once after the episode's last action.
+
+        Evaluation side only: this goes to ``evaluation_outcome.json`` and never
+        into a step reply. The pinned harness reads the score only on the step
+        that ends the episode natively, so stops before that read it here. A
+        failed read is recorded as missing, never as zero.
+        """
+        missing = dict(
+            native_score=None, native_score_raw=None, score_tiers_completed=None, score_tiers=None
+        )
+        if self.poisoned:
+            return {**missing, "native_score_error": "worker_state_uncertain"}
+        env = self.benchmark._env
+        try:
+            if not hasattr(env, "get_score"):
+                # Official rule (eval_env.run_eval): without score tiers a
+                # failed episode scores 0.
+                return {**missing, "native_score": float(self.success), "native_score_error": None}
+            manager = env.reward_manager
+            raw = float(manager.get_score()[0])
+            if not np.isfinite(raw):
+                raise ValueError("nonfinite score")
+            return dict(
+                # Official episode score: 1.0 on success, else the gated score / 100.
+                native_score=1.0 if self.success else raw / 100.0,
+                native_score_raw=raw,
+                score_tiers_completed=int(manager.score_completed_count[0]),
+                score_tiers=[float(tier) for tier in manager.score_meta[0]["gradient"]],
+                native_score_error=None,
+            )
+        except Exception as error:  # noqa: BLE001 - scoring must never fail the episode
+            return {**missing, "native_score_error": f"{type(error).__name__}: {error}"}
+
     def _finish(self, reason):
         self.finished = True
         # The native official evaluator excludes support-arm instability from
@@ -396,6 +430,7 @@ class NativeWorker:
             reason=reason,
             metric_authority="vla-evaluation-harness",
             harness_revision=harness.REVISION,
+            **self._graded_score(),
         )
         if self.panel["panel_id"] in OFFICIAL_EXCLUSION_PANELS:
             outcome["native_unstable"] = unstable
