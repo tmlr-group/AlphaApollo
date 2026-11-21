@@ -27,7 +27,11 @@ def worker(tmp_path, monkeypatch):
             get_end_effector_real_val=lambda r: {0: [0.01, 0.011]},
             get_real_endpose=lambda r: [[0, 0, 0, 1, 0, 0, 0]],
         )
-        reward_manager = SimpleNamespace(get_score=lambda: [25])
+        reward_manager = SimpleNamespace(
+            get_score=lambda: [25],
+            score_completed_count=[1],
+            score_meta=[{"mode": "transition", "gradient": [25, 100]}],
+        )
         failed_layouts = {0}
         motion_error = False
 
@@ -199,6 +203,7 @@ def test_native_termination_partial_score_and_task_cursor_preserved(worker, tmp_
     assert [e[0] for e in worker.test_events][-3:] == ["action", "termination", "observe"]
     outcome = active(worker, "finish_pilot", reason="terminal")
     assert outcome["valid_for_success_rate"] and outcome["score"] == 0.25
+    assert outcome["native_score"] == 0.25 and outcome["native_score_raw"] == 25
     second = tmp_path / "second"
     second.mkdir()
     case = worker.panel["cases"][1]
@@ -226,6 +231,90 @@ def test_budget_stop_is_not_a_measured_failure(worker):
     worker.dispatch("reset", {"seed": 0})
     outcome = active(worker, "finish_pilot", reason="decision_budget")
     assert not outcome["complete"] and not outcome["valid_for_success_rate"]
+
+
+_GRADED = ("native_score", "native_score_raw", "score_tiers_completed", "score_tiers")
+
+
+def test_stop_before_native_end_records_graded_score_only_on_the_evaluation_side(worker):
+    worker.test_env.is_episode_end = lambda: False
+    worker.test_env.reward_manager = SimpleNamespace(
+        get_score=lambda: [40.0],
+        score_completed_count=[2],
+        score_meta=[{"mode": "transition", "gradient": [15, 40, 100]}],
+    )
+    worker.dispatch("reset", {"seed": 0})
+    reply = active(worker, "chunk_step", actions=[[0] * 14])
+    # The harness scores only native termination; the step reply carries no tier state.
+    assert reply["steps"][0]["score"] == 0.0
+    trace = (worker.output / "actions.jsonl").read_text()
+    assert not any(name in json.dumps(reply) or name in trace for name in _GRADED)
+    outcome = active(worker, "finish_pilot", reason="stopped_before_native_terminal")
+    assert outcome["status"] == "native_stopped" and outcome["score"] == 0.0
+    expected = dict(
+        native_score=0.4,
+        native_score_raw=40.0,
+        score_tiers_completed=2,
+        score_tiers=[15.0, 40.0, 100.0],
+        native_score_error=None,
+    )
+    assert {key: outcome[key] for key in expected} == expected
+    stored = json.loads((worker.output / "evaluation_outcome.json").read_text())
+    assert {key: stored[key] for key in expected} == expected
+
+
+def test_native_success_scores_one(worker):
+    worker.test_env.success = [True]
+    worker.dispatch("reset", {"seed": 0})
+    active(worker, "chunk_step", actions=[[0] * 14])
+    assert active(worker, "finish_pilot", reason="terminal")["native_score"] == 1.0
+
+
+def test_paired_score_counts_achieved_checks(worker):
+    worker.test_env.reward_manager = SimpleNamespace(
+        get_score=lambda: [20.0],
+        score_completed_count=[0],
+        score_achieved=[[20]],
+        score_meta=[{"mode": "paired", "gradient": [20, 80]}],
+    )
+    worker.dispatch("reset", {"seed": 0})
+    outcome = active(worker, "finish_pilot", reason="stopped_before_native_terminal")
+    assert outcome["native_score"] == 0.2
+    assert outcome["score_tiers_completed"] == 1
+
+
+def test_invalid_tier_metadata_keeps_the_measured_score(worker):
+    worker.test_env.reward_manager = SimpleNamespace(
+        get_score=lambda: [25.0],
+        score_completed_count=[1],
+        score_meta=[{"mode": "transition", "gradient": [float("nan"), 100]}],
+    )
+    worker.dispatch("reset", {"seed": 0})
+    outcome = active(worker, "finish_pilot", reason="stopped_before_native_terminal")
+    assert outcome["native_score"] == 0.25 and outcome["native_score_raw"] == 25
+    assert outcome["score_tiers"] is None and outcome["native_score_error"]
+
+
+def test_native_success_keeps_its_score_when_reward_manager_is_unavailable(worker):
+    worker.test_env.success = [True]
+    worker.dispatch("reset", {"seed": 0})
+    active(worker, "chunk_step", actions=[[0] * 14])
+    worker.test_env.reward_manager = None
+    outcome = active(worker, "finish_pilot", reason="terminal")
+    assert outcome["native_score"] == 1.0
+    assert outcome["native_score_raw"] is None and outcome["native_score_error"]
+
+
+def test_failed_score_read_is_missing_not_zero_and_never_fails_the_episode(worker):
+    def broken():
+        raise RuntimeError("reward manager unavailable")
+
+    worker.test_env.reward_manager = SimpleNamespace(get_score=broken)
+    worker.dispatch("reset", {"seed": 0})
+    outcome = active(worker, "finish_pilot", reason="stopped_before_native_terminal")
+    assert not worker.poisoned and outcome["status"] == "native_stopped"
+    assert all(outcome[name] is None for name in _GRADED)
+    assert outcome["native_score_error"] == "RuntimeError: reward manager unavailable"
 
 
 def test_wrong_step_rejected_before_motion(worker):

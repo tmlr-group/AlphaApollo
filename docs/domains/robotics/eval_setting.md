@@ -71,6 +71,20 @@ Each Fast episode has its own **100-minute clock starting before initialization*
 - **Tier notation.** "Group 1 / layouts 0, 1" = group directory 1 (eval seed 1), layout IDs 0 and 1. Single = 1 episode; Fast = 5 tasks × 2 layouts = 10; Formal = 5 tasks × groups 0/1/2 × layouts 0/1 = 30. Single/Fast/Formal use standard layouts only (no `_random`). Group 2 stays out of daily iteration as a held-out set, mirroring the official hidden-layout check.
 - **Scoring.** Agent Track averages exclude the Open dimension ([protocol](https://robodojo-benchmark.com/leaderboard/protocol)). Report **Avg. (w/o Open)** when comparing with the leaderboard.
 
+### Reported metrics
+
+Report three classes of metrics. Diana's `robotics_summary(records)` gives all three per run (`primary`, `replacements`) and per native task (`per_task`).
+
+| Class | Definition | Per-episode record |
+|---|---|---|
+| Success rate | Official 0/1 success over valid episodes | `native_success` in `worker/evaluation_outcome.json`; Diana `correct` |
+| Graded score | Official tiered score registered by each task's `get_score()`: 1.0 on success, otherwise the reward manager's gated score / 100, as in RoboDojo's `run_eval` and `summarize_result.py` | `evaluation_outcome.json`: `native_score` (0–1), `native_score_raw` (0–100, as the reward manager returns it), `score_tiers_completed`, `score_tiers`, `native_score_error`; Diana `score` |
+| Process metrics | Diagnostics derived from existing run records | `execution.boundaries.robodojo.process_metrics` in `episode.json`; Diana `score_metadata.process_metrics` |
+
+- **When the graded score is read.** The worker reads `env.reward_manager` once, when the episode is finished: native termination, accepted `finish`, turn budget, or wall clock while the worker is alive. It is never part of a step reply, tool result, workspace file or prompt. The older `score` field keeps the harness value, which is nonzero only when the episode ends natively.
+- **Coverage.** `native_score_error` records reward-manager read errors. Official success determines a score of 1.0 even when the tier details are unavailable. A partial score already read from the manager stays in the record if tier details fail. An episode killed before the worker finishes has no outcome file and remains unscored. Diana uses `native_score` when available (`score_metadata.score_source: native_graded`) and uses 0/1 success otherwise (`success_fallback`). `mean_graded_score` averages graded episodes, and `graded_missing` counts valid episodes without a graded score.
+- **Process metrics.** The record includes `env_steps`, `env_step_limit` and the controller's `stop_reason`. Episodes with a wall-clock budget record `wall_time_s`, and the model-call clock also records `model_time_s`. Model diagnostics include `model_turns`, `input_tokens` (includes cached reads), `cached_input_tokens` (Pi `cacheRead`) and `output_tokens` when available. The tool ledger provides `tool_calls`, `tool_calls_by_tool`, `tool_calls_by_disposition` and `invalid_call_rate` (rejected / calls). Dispositions are `ok` for successful calls, `rejected` for malformed, refused or budget-rejected calls, and `error` for failed or interrupted calls. Decision-only drivers record zero tool calls. The summary averages each recorded metric over valid episodes and counts stop reasons.
+
 ### Simulator version
 
 RoboDojo pins **Isaac Sim 5.1.0** and **IsaacLab 0.54.3** (the `third_party/IsaacLab` submodule), with cuRobo, **torch 2.7.0+cu128** and **numpy 1.26.0** ([`scripts/install.sh`](https://github.com/RoboDojo-Benchmark/RoboDojo/blob/fbfbbcb3801397fa00dcffaef3ca64d97c3fe76f/scripts/install.sh)).

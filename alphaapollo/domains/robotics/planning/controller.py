@@ -870,8 +870,7 @@ def iterate_robot_episode(
         failure_stage = stage
         terminal_reason = "evidence_invalid"
         error = "an in-flight native action did not return before the Episode closed"
-    if deadline_evidence is None and model_calls is not None:
-        # Record the excluded time for every Episode, not only exhausted ones.
+    if deadline_evidence is None and deadline_started is not None:
         deadline_evidence = _wall_time_evidence(spec, started, model_calls, exhausted=False)
     # Freeze only after Driver finally blocks have completed their attempt records.
     policy_actions, policy_attempts = _project_policy_evidence(interaction)

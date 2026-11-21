@@ -1,5 +1,6 @@
 """Reconcile native RoboDojo evidence with the controller's episode result."""
 
+from collections.abc import Mapping
 from dataclasses import replace
 
 from alphaapollo.domains.robotics.planning.controller import (
@@ -31,7 +32,85 @@ def _scored_stop(result, native_outcome) -> bool:
     )
 
 
+def _tool_call_class(turn) -> str | None:
+    """ok / rejected / error for one recorded tool call; None for a text turn."""
+    normalization = turn.get("normalization")
+    if normalization not in {"request", "malformed"}:
+        return None
+    if normalization == "malformed" or turn.get("disposition") in {"rejected", "budget_rejected"}:
+        return "rejected"
+    response = turn.get("tool_response")
+    if (
+        turn.get("completion") != "returned"
+        or "tool_error" in turn
+        or (isinstance(response, Mapping) and response.get("exit_code") not in {0, None})
+    ):
+        return "error"
+    return "ok"
+
+
+def process_metrics(result) -> dict:
+    """Diagnostics derived from the episode's existing records, for evaluation only."""
+    usage, by_tool = {}, {}
+    by_class = {"ok": 0, "rejected": 0, "error": 0}
+    driver_mode = result.execution_evidence.get("metadata", {}).get("driver_mode")
+    tool_counts_known = driver_mode == "decision"
+    for attempt in result.driver_attempts:
+        decision = attempt.decision
+        if decision is None:
+            continue
+        for key, value in decision.usage.items():
+            usage[key] = usage.get(key, 0) + value
+        agent = decision.evidence.get("agent")
+        ledger = agent.get("robotics_execution") if isinstance(agent, Mapping) else None
+        turns = ledger.get("turns") if isinstance(ledger, Mapping) else None
+        if not isinstance(turns, (list, tuple)):
+            continue
+        tool_counts_known = True
+        for turn in turns:
+            kind = _tool_call_class(turn)
+            if kind is None:
+                continue
+            by_class[kind] += 1
+            request = turn.get("request")
+            tool = request.get("tool_id") if isinstance(request, Mapping) else None
+            tool = tool if isinstance(tool, str) else "<malformed>"
+            by_tool[tool] = by_tool.get(tool, 0) + 1
+    metrics = {
+        "env_steps": result.policy_steps,
+        "env_step_limit": result.spec.task.backend_metadata.get("max_episode_steps"),
+        "stop_reason": result.terminal_reason,
+    }
+    if tool_counts_known:
+        calls = sum(by_class.values())
+        metrics.update(
+            tool_calls=calls,
+            tool_calls_by_tool=by_tool,
+            tool_calls_by_disposition=by_class,
+            invalid_call_rate=by_class["rejected"] / calls if calls else None,
+        )
+    clock = result.execution_evidence.get("wall_time_budget")
+    if isinstance(clock, Mapping):
+        metrics["wall_time_s"] = clock.get("elapsed_s")
+        if "excluded_model_call_s" in clock:
+            metrics["model_time_s"] = clock["excluded_model_call_s"]
+    for name, key in (
+        ("model_turns", "agent_turns"),
+        ("input_tokens", "prompt_tokens"),
+        ("cached_input_tokens", "cacheRead"),
+        ("output_tokens", "completion_tokens"),
+    ):
+        if key in usage:
+            metrics[name] = usage[key]
+    return metrics
+
+
 def finalize_robodojo(result, evidence):
+    try:
+        metrics = process_metrics(result)
+    except Exception as exc:  # noqa: BLE001 - diagnostics never change the outcome
+        metrics = {"error": f"{type(exc).__name__}: {exc}"}
+    evidence = {**evidence, "process_metrics": metrics}
     native_outcome = evidence["native_outcome"]
     errors = evidence["cleanup_errors"]
     changes = {"execution_evidence": {**dict(result.execution_evidence), "robodojo": evidence}}

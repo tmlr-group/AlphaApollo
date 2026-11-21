@@ -365,6 +365,49 @@ class NativeWorker:
             )
         return dict(episode_id=self.episode_id, step_id=self.steps, steps=[row])
 
+    def _graded_score(self):
+        """Official tiered score, read once after the episode's last action.
+
+        Evaluation side only: this goes to ``evaluation_outcome.json`` and never
+        into a step reply. The pinned harness reads the score only on the step
+        that ends the episode natively, so stops before that read it here.
+        """
+        fields = dict(
+            native_score=None,
+            native_score_raw=None,
+            score_tiers_completed=None,
+            score_tiers=None,
+            native_score_error=None,
+        )
+        if self.poisoned:
+            return {**fields, "native_score_error": "worker_state_uncertain"}
+        if self.success:
+            fields["native_score"] = 1.0
+        try:
+            env = self.benchmark._env
+            if not hasattr(env, "get_score"):
+                return {**fields, "native_score": float(self.success)}
+            manager = env.reward_manager
+            raw = float(manager.get_score()[0])
+            if not 0 <= raw <= 100:
+                raise ValueError("native score outside [0, 100]")
+            fields["native_score_raw"] = raw
+            if not self.success:
+                fields["native_score"] = raw / 100.0
+            meta = manager.score_meta[0]
+            tiers = [float(tier) for tier in meta["gradient"]]
+            if not all(np.isfinite(tier) for tier in tiers):
+                raise ValueError("nonfinite score tier")
+            fields["score_tiers_completed"] = (
+                len(manager.score_achieved[0])
+                if meta["mode"] == "paired"
+                else int(manager.score_completed_count[0])
+            )
+            fields["score_tiers"] = tiers
+        except Exception as error:  # noqa: BLE001 - scoring must never fail the episode
+            fields["native_score_error"] = f"{type(error).__name__}: {error}"
+        return fields
+
     def _finish(self, reason):
         self.finished = True
         # The native official evaluator excludes support-arm instability from
@@ -396,6 +439,7 @@ class NativeWorker:
             reason=reason,
             metric_authority="vla-evaluation-harness",
             harness_revision=harness.REVISION,
+            **self._graded_score(),
         )
         if self.panel["panel_id"] in OFFICIAL_EXCLUSION_PANELS:
             outcome["native_unstable"] = unstable
