@@ -55,6 +55,7 @@ from alphaapollo.reasoning.agents.environment_lifecycle import (
     normalize_environment_init,
 )
 from alphaapollo.reasoning.agents.trajectory_slot import _TrajectorySlot
+from alphaapollo.reasoning.model_call_clock import model_call
 from alphaapollo.records.runtime_events import (
     RuntimeObserver,
     RuntimeStage,
@@ -568,7 +569,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 if self._execution_control is not None:
                     self._execution_control.check()
                 started = time.perf_counter()
-                responses = list(self._generation.generate_batch(requests))
+                with model_call():
+                    responses = list(self._generation.generate_batch(requests))
                 self._observe(
                     RuntimeStage.GENERATE,
                     tuple(slot.task for slot in active_slots),
@@ -771,7 +773,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             provider_options=provider_options,
             routing_key=task.routing_key,
         )
-        responses = list(self._generation.generate_batch((request,)))
+        with model_call():
+            responses = list(self._generation.generate_batch((request,)))
         _validate_generation_responses((request,), responses)
         return responses[0]
 

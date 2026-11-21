@@ -166,7 +166,17 @@ class AgentEpisodeSession:
         workspace: Mapping[str, Any] | None = None,
         locate_policy: LocatePolicy | None = None,
         prompt_layers=None,
+        identify_regions: Callable[[str], Mapping[int, str] | None] | None = None,
+        task_requirements: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
+        # Declared per-task requirement lines (by native task name), appended to the
+        # system prompt as their own section. An opt-in observation condition: the
+        # lines are public-language clarifications, recorded in method identity.
+        self._task_requirements = {
+            str(name): tuple(str(line) for line in lines)
+            for name, lines in (task_requirements or {}).items()
+        }
+        self._identify_regions = identify_regions
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         # Opt-in per-episode workspace (image, python, timeout_s, archive_dir, memory_aids).
         self._workspace = dict(workspace) if workspace is not None else None
@@ -536,9 +546,17 @@ class AgentEpisode:
             if recalled:
                 task_metadata["agent_memory_context"] = recalled
 
+        system = self._session._system_prompt
+        requirements = self._session._task_requirements.get(str(metadata.get("task_name", "")))
+        if requirements:
+            system += (
+                "\n\n## Additional task requirements\n\n"
+                "These clarify the task instruction.\n\n"
+                + "\n".join(f"- {line}" for line in requirements)
+            )
         self.task = AgentTask(
             task_id=task.task_id,
-            system=self._session._system_prompt,
+            system=system,
             prompt=instruction,
             tools=self._session._tool_ids,
             # Carries session_id and actor, plus recalled memory when a
@@ -728,6 +746,7 @@ class AgentEpisode:
             load_artifact=self._session._load_artifact,
             image_frame=self._session._image_frame,
             action_feedback=self._session._action_feedback,
+            identify_regions=self._session._identify_regions,
             episode_execution_id=interaction.episode_execution_id,
             **self._episode_workspace(),
             act_motion_policies=self._session._act_motion_policies,

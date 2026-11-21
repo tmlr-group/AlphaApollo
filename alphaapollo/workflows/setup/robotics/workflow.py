@@ -94,10 +94,15 @@ class _RecordedStageRuntime(AgentRuntime):
         self._invocations = invocations
         self._session = session
         self._single_agent = single_agent
+        # The single Agent's role prompt is the session prompt; the episode task
+        # extends it per task (declared task requirements), so that one is used.
+        self.episode_system: str | None = None
 
     def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
         if len(tasks) != 1:
             raise ValueError("a Robotics Workflow stage requires exactly one invocation")
+        if self._single_agent and self.episode_system:
+            tasks = [replace(tasks[0], system=self.episode_system)]
         invocation = _StageInvocation(self._name, tasks[0])
         self._invocations.append(invocation)
         try:
@@ -223,6 +228,9 @@ class RoboticsWorkflowMethod:
             raise RuntimeError("Workflow verifiers have not been bound")
         self._invocations.clear()
         self._verifier_invocations.clear()
+        if self._single_agent:
+            for runtime in self.runtimes.values():
+                runtime.episode_system = task.system
         # Stage tasks inherit the episode's public context and schema binding.
         # The reset selection travels through the private task_payload channel.
         workflow_input = WorkflowInput(

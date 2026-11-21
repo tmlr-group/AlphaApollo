@@ -797,6 +797,27 @@ def test_claude_code_recipe_grants_the_robodojo_default_tool_set(prepared):
     assert raw["driver"]["options"]["max_vla_actions"] == 50
 
 
+def test_monocular_depth_grants_depth_tools_only_in_the_rgb_calibration_setting(
+    prepared, monkeypatch
+):
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://localhost:18838/v1")
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "fixture-model")
+    raw = compose_config_mapping(Path("examples/robotics/configs/runs/robodojo_pi05_agentic.yaml"))
+    raw["runtimes"]["robot_agent"]["options"]["tools"].append("locate_objects")
+    backend = raw["environment"]["options"]["backend"]["options"]
+    backend.pop("enable_depth", None)
+    with pytest.raises(ConfigError, match="monocular_depth"):
+        validate_composition_config(parse_run_config(raw))
+    backend["monocular_depth"] = {"code": "/models/da2", "weights": "/models/da2.pth"}
+    with pytest.raises(ConfigError, match="enable_calibration"):
+        validate_composition_config(parse_run_config(raw))
+    backend["enable_calibration"] = True
+    validate_composition_config(parse_run_config(raw))
+    backend["enable_depth"] = True
+    with pytest.raises(ConfigError, match="without enable_depth"):
+        validate_composition_config(parse_run_config(raw))
+
+
 def test_general_served_recipe_grants_only_the_generic_interface(prepared, monkeypatch):
     raw = compose_config_mapping(
         Path("examples/robotics/configs/runs/robodojo_general_served.yaml")

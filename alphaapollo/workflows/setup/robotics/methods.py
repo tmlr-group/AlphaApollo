@@ -118,6 +118,8 @@ class _AgentMethodSpec:
     action_feedback: bool = False
     act_motion_policies: bool = False
     prompt_layers: Mapping[str, Any] | None = None
+    region_identification: Mapping[str, Any] | None = None
+    task_requirements: Mapping[str, tuple[str, ...]] | None = None
 
     @property
     def runtime(self) -> ResourceConfig:
@@ -204,11 +206,14 @@ def _resolve_agent_capabilities(
     if {"grasp_plan", "execute_grasp"}.intersection(granted):
         if benchmark != "robodojo" or "back_project" not in granted:
             raise ConfigError("X5 grasp tools require RoboDojo and back_project")
-    if "back_project" in granted:
+    depth_tools = sorted({"back_project", "locate_objects"}.intersection(granted))
+    if depth_tools:
         backend = config.environment.options.get("backend", {})
-        if not backend.get("options", {}).get("enable_depth", False):
+        backend_options = backend.get("options", {})
+        if not (backend_options.get("enable_depth") or backend_options.get("monocular_depth")):
             raise ConfigError(
-                "back_project requires environment.options.backend.options.enable_depth"
+                f"{depth_tools[0]} requires environment.options.backend.options.enable_depth"
+                " or monocular_depth"
             )
     if config.deployment is None and config.policy is None:
         if "vla_act" in granted:
@@ -495,6 +500,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "perception",
             "locate_policy",
             "image_frame",
+            "region_identification",
             "gpt6_review",
             "vla_review",
             "require_original_vla_instruction",
@@ -507,6 +513,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
             "public_time_budget",
             "workspace",
             "prompt_layers",
+            "task_requirements",
         },
         required={"runtime", "system_prompt"},
         where="driver.options",
@@ -574,6 +581,29 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         "finish",
     }:
         raise ConfigError("pixel-based tools require image_frame='upright'")
+    region_identification = driver_options.get("region_identification")
+    if region_identification is not None:
+        from alphaapollo.domains.robotics.environment.region_identity import RegionIdentifier
+
+        if not isinstance(region_identification, Mapping) or "locate_objects" not in granted:
+            raise ConfigError("region_identification requires a mapping and locate_objects")
+        try:
+            RegionIdentifier.from_options(region_identification)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+    task_requirements = driver_options.get("task_requirements")
+    if task_requirements is not None:
+        if not isinstance(task_requirements, Mapping) or not all(
+            isinstance(name, str)
+            and name
+            and isinstance(lines, list)
+            and all(isinstance(line, str) and line.strip() for line in lines)
+            for name, lines in task_requirements.items()
+        ):
+            raise ConfigError(
+                "driver.options.task_requirements must map task names to lists of non-empty strings"
+            )
+        task_requirements = {name: tuple(lines) for name, lines in task_requirements.items()}
     configured_default = (
         runtime.type == "external"
         and runtime_resources._uses_pi_configured_default(runtime_options)
@@ -622,6 +652,8 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         workspace=workspace,
         action_feedback=action_feedback,
         act_motion_policies=act_motion_policies,
+        region_identification=region_identification,
+        task_requirements=task_requirements,
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -1222,6 +1254,10 @@ def _agent_method_identity(
     if spec.public_time_budget:
         method_identity["public_time_budget"] = True
     method_identity.update(_grounded_grasp_identity(spec.capabilities.tool_ids))
+    if spec.task_requirements:
+        method_identity["task_requirements"] = {
+            name: list(lines) for name, lines in spec.task_requirements.items()
+        }
     if spec.vla_review:
         method_identity["control_protocol"] = {
             "name": "gpt6_vla_review_v1",
@@ -1338,10 +1374,12 @@ def _build_robotics_workflow_method(
             single_agent.system_prompt if single_agent is not None else "Robotics Workflow episode"
         ),
         image_frame=(single_agent.image_frame or "upright") if single_agent else "upright",
+        identify_regions=_region_identifier(single_agent),
         vla_review=single_agent.vla_review if single_agent else False,
         require_original_vla_instruction=(
             single_agent.require_original_vla_instruction if single_agent else False
         ),
+        task_requirements=single_agent.task_requirements if single_agent else None,
         action_feedback=single_agent.action_feedback if single_agent else False,
         act_motion_policies=single_agent.act_motion_policies if single_agent else False,
         vla_action_receipts=single_agent.vla_action_receipts if single_agent else False,
@@ -1526,3 +1564,12 @@ def _robotics_memory_identity(memory: object) -> dict[str, Any] | None:
             json.dumps(_jsonable(memory.persistent_config), sort_keys=True).encode("utf-8")
         ).hexdigest()
     return identity
+
+
+def _region_identifier(single_agent):
+    options = single_agent.region_identification if single_agent is not None else None
+    if options is None:
+        return None
+    from alphaapollo.domains.robotics.environment.region_identity import RegionIdentifier
+
+    return RegionIdentifier.from_options(options)

@@ -319,8 +319,13 @@ def build_robotics_tool_executors(
     clock = time.monotonic if clock is None else clock
     pending = (set(granted) & executable_ids) - set(supplied)
     perception_ids = pending & {"segment", "detect_objects"}
-    inspection_ids = pending & {"view_env_state", "view_camera_meta", "back_project"}
-    primitive_ids = pending & {"set_gripper", "retreat", "move_to", "rotate_wrist"}
+    inspection_ids = pending & {
+        "view_env_state",
+        "view_camera_meta",
+        "back_project",
+        "locate_objects",
+    }
+    primitive_ids = pending & {"set_gripper", "retreat", "move_to", "rotate_wrist", "pick_place"}
     # Check every missing dependency before constructing even an unrelated
     # family. The caller still owns all supplied providers on validation failure.
     if "vla_act" in pending and not isinstance(vla_provider, VLAProvider):
@@ -389,14 +394,20 @@ def build_robotics_tool_executors(
     if grasp_ids:
         grasp = GraspTools(episode)
         supplied.update({tool_id: grasp for tool_id in grasp_ids})
+    # Surface maps shown by locate_objects, so pick_place honours only ids it handed out.
+    published_maps: dict[str, tuple[int, frozenset]] | None = (
+        {} if "locate_objects" in inspection_ids and "pick_place" in primitive_ids else None
+    )
     if inspection_ids:
-        inspection = InspectionTools(episode=episode)
+        inspection = InspectionTools(episode=episode, published_maps=published_maps)
         supplied.update({tool_id: inspection for tool_id in inspection_ids})
     if primitive_ids:
         primitives = PrimitiveTools(
             episode=episode,
             allow_target_ref=grounded and "back_project" in granted,
             grounded=grounded,
+            allow_surface_snap="locate_objects" in granted,
+            published_maps=published_maps,
         )
         supplied.update({tool_id: primitives for tool_id in primitive_ids})
     if "act" in pending:
@@ -444,6 +455,7 @@ def build_robotics_tool_executors(
             "retreat",
             "move_to",
             "rotate_wrist",
+            "pick_place",
         }
     ):
         if tool_id in bound:

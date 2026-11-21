@@ -464,6 +464,9 @@ def _run_robotics_evaluation_replica(
         if profile.episode_timeout_s is None:
             # A new optional limit must not add a null key to existing manifests.
             resolved_profile.pop("episode_timeout_s")
+        if not profile.episode_timeout_excludes_model_calls:
+            resolved_profile.pop("episode_timeout_excludes_model_calls")
+
         backend_identity = dict(resources.backend_identity)
         if normalized.execution.concurrency > 1 or uses_harness(normalized):
             from alphaapollo.workflows.setup.robotics.jobs import parallel_identity

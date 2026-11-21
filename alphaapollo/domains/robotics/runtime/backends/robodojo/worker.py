@@ -98,7 +98,19 @@ def _trace_row(row, observation, bodies=None):
 class NativeWorker:
     """Preserve one benchmark's layout cursor across independently recorded episodes."""
 
-    def __init__(self, benchmark, panel, case_file, output, resume_layout_cursor=None):
+    def __init__(
+        self,
+        benchmark,
+        panel,
+        case_file,
+        output,
+        resume_layout_cursor=None,
+        depth_audit=False,
+        monocular=None,
+    ):
+        self.depth_audit = depth_audit
+        # RGB + calibration setting: depth comes from a monocular estimator, not the renderer.
+        self.monocular = monocular
         self.benchmark, self.panel = benchmark, panel
         self.resume_layout_cursor = resume_layout_cursor
         self.case = None
@@ -209,6 +221,43 @@ class NativeWorker:
                     [manager.get_end_effector_real_val(robots[arm])[0] for arm in ("left", "right")]
                 )
         self.observation = observation
+
+    def _depth_frame(self, camera):
+        """(depth, calibration) for a public camera: rendered depth, or estimated from RGB."""
+        frame = self.depth_frames.get(camera)
+        if frame is None or self.monocular is None:
+            return frame
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.observation import CAMERAS
+
+        native = {public: name for name, public in CAMERAS.items()}[camera]
+        _, calibration = frame
+        depth = self.monocular.depth(
+            (camera, self.steps),
+            self.observation[native],
+            calibration,
+            self.observation["eef_positions"],
+        )
+        return depth, calibration
+
+    def _save_depth_audit(self, camera, frame):
+        """Development label only: the frame a surface map was measured on, kept on the
+        evaluator side for offline checks of RGB-only estimators; never sent to the agent."""
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.observation import CAMERAS
+
+        native = {public: name for name, public in CAMERAS.items()}[camera]
+        depth, calibration = frame
+        folder = self.output / "depth-audit"
+        folder.mkdir(exist_ok=True)
+        np.savez_compressed(
+            folder / f"{self.episode_id}-s{self.steps:04d}-{camera}.npz",
+            rgb=np.asarray(self.observation[native]),
+            depth=np.asarray(depth, dtype=np.float32),
+            intrinsics=np.asarray(calibration["intrinsics"]),
+            extrinsics=np.asarray(calibration["extrinsics"]),
+            eef_positions=np.asarray(self.observation["eef_positions"]),
+            eef_quaternions_wxyz=np.asarray(self.observation["eef_quaternions_wxyz"]),
+            states=np.asarray(self.observation["states"]),
+        )
 
     def _reset(self, args):
         if self.episode_id is not None or args["seed"] != self.case["layout_id"]:
@@ -384,7 +433,7 @@ class NativeWorker:
             if op == "teacher_observation":
                 return self.observation
             if op == "depth_sample":
-                frame = self.depth_frames.get(args["camera"])
+                frame = self._depth_frame(args["camera"])
                 if frame is None or frame[0] is None:
                     return {"error": "calibrated depth unavailable in this view"}
                 depth, calibration = frame
@@ -400,6 +449,17 @@ class NativeWorker:
                 if not np.isfinite(z) or z <= 0:
                     return {"error": "no finite foreground depth at this pixel"}
                 return {"step_id": self.steps, "depth_m": z, **calibration}
+            if op == "surface_objects":
+                from alphaapollo.domains.robotics.runtime.backends.robodojo.geometry import (
+                    tabletop_objects,
+                )
+
+                frame = self._depth_frame(args["camera"])
+                if frame is None or frame[0] is None:
+                    return {"error": "calibrated depth unavailable in this view"}
+                if self.depth_audit:
+                    self._save_depth_audit(args["camera"], frame)
+                return {"step_id": self.steps, **tabletop_objects(*frame)}
             if op == "chunk_step":
                 return self._step(args)
             if op in {"eef_joint_target", "eef_joint_target_numeric"}:
@@ -415,6 +475,23 @@ class NativeWorker:
                     else self.kinematics.target
                 )
                 return target(args["targets"])
+            if op == "ik_plan":
+                from alphaapollo.domains.robotics.runtime.backends.robodojo.kinematics import (
+                    DualKinematics,
+                )
+
+                # Advisory and read-only: a failure is reported, never allowed to
+                # poison the worker the way a failed motion must.
+                try:
+                    if self.kinematics is None:
+                        self.kinematics = DualKinematics(self.benchmark._env)
+                    planned = self.kinematics.plan(args["arm"], args["waypoints"])
+                except Exception as error:  # noqa: BLE001
+                    return {
+                        "step_id": self.steps,
+                        "error": f"reach check failed: {type(error).__name__}",
+                    }
+                return {"step_id": self.steps, **planned}
             if op == "finish_pilot":
                 return self._finish(args["reason"])
             raise ValueError(f"Unknown worker operation: {op}")
@@ -477,7 +554,26 @@ def main():
     parser.add_argument("--resume-layout-cursor", type=int)
     parser.add_argument("--enable-depth", action="store_true")
     parser.add_argument("--enable-calibration", action="store_true")
+    parser.add_argument("--depth-audit", action="store_true")
+    parser.add_argument("--monocular-depth-code")
+    parser.add_argument("--monocular-depth-weights")
+    parser.add_argument("--monocular-depth-encoder", default="vits")
     args = parser.parse_args()
+    monocular = None
+    if args.monocular_depth_weights:
+        if args.enable_depth or not args.enable_calibration or not args.monocular_depth_code:
+            raise ValueError(
+                "monocular depth needs calibration, its code path and no rendered depth"
+            )
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.monocular import (
+            MonocularDepth,
+        )
+
+        monocular = MonocularDepth(
+            code=args.monocular_depth_code,
+            weights=args.monocular_depth_weights,
+            encoder=args.monocular_depth_encoder,
+        )
     panel = native_panel(
         native_checkout=args.native_checkout,
         eval_seed=args.eval_seed,
@@ -488,7 +584,13 @@ def main():
     benchmark = benchmark_type(root=args.native_checkout, tasks=[args.task], seed=args.eval_seed)
     try:
         worker = NativeWorker(
-            benchmark, panel, args.case_file, args.output, args.resume_layout_cursor
+            benchmark,
+            panel,
+            args.case_file,
+            args.output,
+            args.resume_layout_cursor,
+            depth_audit=args.depth_audit,
+            monocular=monocular,
         )
         if worker.case["runtime_task"] != args.task:
             raise ValueError("Worker task differs from frozen case")

@@ -49,6 +49,7 @@ from alphaapollo.domains.robotics.runtime.evidence import (
     execution_scope,
     occurrence,
 )
+from alphaapollo.reasoning.model_call_clock import ModelCallClock, activate_model_call_clock
 
 
 class EpisodeValidity(str, Enum):
@@ -149,10 +150,16 @@ class EpisodeSpec:
     driver_identity: str
     task: RobotTask
     episode_timeout_s: int | None = None
+    #: Pause the Episode deadline while a reporting agent waits on a model call.
+    episode_timeout_excludes_model_calls: bool = False
 
     def __post_init__(self) -> None:
         if self.episode_timeout_s is not None:
             _positive_int(self.episode_timeout_s, path="$.episode_timeout_s")
+        if not isinstance(self.episode_timeout_excludes_model_calls, bool):
+            raise TypeError("$.episode_timeout_excludes_model_calls must be a bool")
+        if self.episode_timeout_excludes_model_calls and self.episode_timeout_s is None:
+            raise ValueError("$.episode_timeout_excludes_model_calls requires $.episode_timeout_s")
         for name in (
             "episode_id",
             "profile_id",
@@ -222,6 +229,12 @@ class EpisodeSpec:
             **(
                 {"episode_timeout_s": self.episode_timeout_s}
                 if self.episode_timeout_s is not None
+                else {}
+            ),
+            # Present only when enabled, so existing Episode identities are unchanged.
+            **(
+                {"episode_timeout_excludes_model_calls": True}
+                if self.episode_timeout_excludes_model_calls
                 else {}
             ),
         }
@@ -552,9 +565,20 @@ def run_robot_episode(
     started = time.monotonic()
     try:
         signal.setitimer(signal.ITIMER_REAL, spec.episode_timeout_s)
-        return _run_robot_episode(
-            spec, method, backend, retry_ordinal=retry_ordinal, deadline_started=started
-        )
+        if not spec.episode_timeout_excludes_model_calls:
+            return _run_robot_episode(
+                spec, method, backend, retry_ordinal=retry_ordinal, deadline_started=started
+            )
+        # Leaving the activation resumes any open call before the finally below disarms.
+        with activate_model_call_clock(_pausing_model_call_clock()) as model_calls:
+            return _run_robot_episode(
+                spec,
+                method,
+                backend,
+                retry_ordinal=retry_ordinal,
+                deadline_started=started,
+                model_calls=model_calls,
+            )
     except _EpisodeDeadline as exc:
         # Native-phase expiry is handled inside the controller with a complete
         # action ledger. An interrupt during setup or evidence construction has
@@ -568,6 +592,48 @@ def run_robot_episode(
         signal.signal(signal.SIGALRM, previous)
 
 
+def _pausing_model_call_clock() -> ModelCallClock:
+    """Suspend the armed Episode alarm for the duration of each model call."""
+
+    remaining_s = 0.0
+
+    def pause() -> None:
+        nonlocal remaining_s
+        remaining_s, _interval = signal.getitimer(signal.ITIMER_REAL)
+        if remaining_s > 0:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+
+    def resume() -> None:
+        # Zero means the alarm had already fired; its exception is in flight.
+        if remaining_s > 0:
+            signal.setitimer(signal.ITIMER_REAL, remaining_s)
+
+    return ModelCallClock(on_pause=pause, on_resume=resume)
+
+
+def _wall_time_evidence(
+    spec: EpisodeSpec,
+    started: float,
+    model_calls: ModelCallClock | None,
+    *,
+    exhausted: bool,
+) -> dict[str, object]:
+    elapsed = time.monotonic() - started
+    evidence: dict[str, object] = {
+        "limit_s": spec.episode_timeout_s,
+        "elapsed_s": elapsed,
+        "exhausted": exhausted,
+    }
+    if model_calls is not None:
+        excluded = model_calls.excluded_s()
+        evidence.update(
+            excluded_model_call_s=excluded,
+            charged_s=max(0.0, elapsed - excluded),
+            model_calls=model_calls.calls,
+        )
+    return evidence
+
+
 def _run_robot_episode(
     spec: EpisodeSpec,
     method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod,
@@ -575,11 +641,17 @@ def _run_robot_episode(
     *,
     retry_ordinal: int = 0,
     deadline_started: float | None = None,
+    model_calls: ModelCallClock | None = None,
 ) -> EpisodeResult:
     """Drive the shared protocol under the synchronous caller's deadline owner."""
 
     episode = iterate_robot_episode(
-        spec, method, backend, retry_ordinal=retry_ordinal, deadline_started=deadline_started
+        spec,
+        method,
+        backend,
+        retry_ordinal=retry_ordinal,
+        deadline_started=deadline_started,
+        model_calls=model_calls,
     )
     try:
         request = next(episode)
@@ -603,6 +675,7 @@ def iterate_robot_episode(
     *,
     retry_ordinal: int = 0,
     deadline_started: float | None = None,
+    model_calls: ModelCallClock | None = None,
 ) -> Generator[DriverRequest, DriverDecision, EpisodeResult]:
     """Yield decisions to a runner while retaining reset, budgets and result ownership.
 
@@ -773,11 +846,7 @@ def iterate_robot_episode(
         outcome = EpisodeOutcome.FAILURE
         failure_stage = stage
         terminal_reason = "episode_wall_time_exhausted"
-        deadline_evidence = {
-            "limit_s": spec.episode_timeout_s,
-            "elapsed_s": time.monotonic() - started,
-            "exhausted": True,
-        }
+        deadline_evidence = _wall_time_evidence(spec, started, model_calls, exhausted=True)
     except (_EpisodeEvidenceError, RobotEvidenceError) as exc:
         validity = EpisodeValidity.EVIDENCE_INVALID
         failure_stage = exc.stage if isinstance(exc, _EpisodeEvidenceError) else stage
@@ -801,6 +870,9 @@ def iterate_robot_episode(
         failure_stage = stage
         terminal_reason = "evidence_invalid"
         error = "an in-flight native action did not return before the Episode closed"
+    if deadline_evidence is None and model_calls is not None:
+        # Record the excluded time for every Episode, not only exhausted ones.
+        deadline_evidence = _wall_time_evidence(spec, started, model_calls, exhausted=False)
     # Freeze only after Driver finally blocks have completed their attempt records.
     policy_actions, policy_attempts = _project_policy_evidence(interaction)
     return EpisodeResult(

@@ -60,6 +60,7 @@ from alphaapollo.domains.robotics.environment.projection import (
     perception_overlay,
     project_model_action,
     project_model_response,
+    region_overview_blocks,
 )
 from alphaapollo.domains.robotics.runtime import (
     PublicRobotObservation,
@@ -97,6 +98,12 @@ __all__ = ["RobotEnvironment"]
 
 ArtifactLoader = Callable[[Any], bytes]
 logger = logging.getLogger(__name__)
+
+# A tool call must end before the Episode deadline: the controller ends the Episode
+# there, and a motion still stepping then fails the run as a resource error instead
+# of a scored budget failure (g1v31 T3 l1: a pick_place started 44 s before the
+# deadline). The margin covers one post-motion measurement and a VLA chunk.
+_DEADLINE_MARGIN_S = 15.0
 
 _TERMINATION_ENVIRONMENT = "environment_terminated"
 _TERMINATION_TURNS = "max_turns_exhausted"
@@ -197,6 +204,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         catalog: ToolCatalog | None = None,
         image_frame: str = "upright",
         episode_execution_id: str | None = None,
+        identify_regions: Callable[[str], Mapping[int, str] | None] | None = None,
         feedback_budget: FeedbackBudget | None = None,
         feedback_artifact_store: Any = None,
         act_motion_intent: bool = False,
@@ -425,6 +433,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             max_episode_steps,
             name="max_episode_steps",
         )
+        self._identify_regions = identify_regions
         if type(publish_remaining_time) is not bool:
             raise TypeError("publish_remaining_time must be a boolean")
         # The deadline always reaches internal initialization metadata; only
@@ -1092,9 +1101,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             if status.done or budget_overrun or steps_exhausted or proposal_only:
                 image_blocks = ()
             elif image_blocks is None:
-                image_blocks = self._load_images(
-                    observation, overlay=perception_overlay(outcome), request=request
-                )
+                image_blocks = self._region_overview(observation, outcome)
+                if image_blocks is None:
+                    image_blocks = self._load_images(
+                        observation, overlay=perception_overlay(outcome), request=request
+                    )
         except Exception as exc:  # noqa: BLE001 - observation faults end only this Episode
             return self._fail_episode(exc, request=request, outcome=outcome)
 
@@ -1331,12 +1342,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             from alphaapollo.domains.robotics.environment.action_feedback import without_expect
 
             dispatched_request = without_expect(request)
+        timeout_s = self._tool_timeout_s
+        if self._deadline_monotonic is not None:
+            remaining = max(1.0, self._deadline_monotonic - time.monotonic() - _DEADLINE_MARGIN_S)
+            timeout_s = remaining if timeout_s is None else min(timeout_s, remaining)
         result = self._tool_bridge.dispatch(
             _bridge_action(dispatched_request),
-            session.execution_context(
-                timeout_s=self._tool_timeout_s,
-                max_steps=self._remaining_steps(),
-            ),
+            session.execution_context(timeout_s=timeout_s, max_steps=self._remaining_steps()),
         )
         if not isinstance(result, ToolBridgeResult):
             raise TypeError(
@@ -1396,6 +1408,20 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         return load_observation_image_blocks(
             observation, self._load_artifact, overlay=overlay, image_frame=self._image_frame
         )
+
+    def _region_overview(
+        self, observation: PublicRobotObservation, outcome: ToolResponse | ToolError | None
+    ) -> tuple[Mapping[str, Any], ...] | None:
+        """Annotated measurement view for locate_objects; never fails the Episode."""
+
+        if self._load_artifact is None or self._image_frame != "upright":
+            return None
+        try:
+            return region_overview_blocks(
+                observation, self._load_artifact, outcome, identify=self._identify_regions
+            )
+        except Exception:  # noqa: BLE001 - fall back to the ordinary feedback views
+            return None
 
     def _observe_episode(self) -> tuple[PublicRobotObservation, RobotEpisodeStatus]:
         """Snapshot status once and retain consumed steps even if observation fails."""

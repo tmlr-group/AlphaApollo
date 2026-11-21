@@ -66,6 +66,7 @@ from alphaapollo.reasoning.agents.external_agent_runtime import (
     encode_arguments,
     flatten_content_blocks,
 )
+from alphaapollo.reasoning.model_call_clock import active_model_call_clock
 
 __all__ = [
     "EXTENSION_PATH",
@@ -75,6 +76,7 @@ __all__ = [
     "CONTEXT_ENV",
     "TOKENIZE_TIMEOUT_ENV",
     "AUDIT_ENV",
+    "MODEL_CALLS_ENV",
     "RUN_ID_ENV",
     "SERVERS_ENV",
     "CodexViaPiSession",
@@ -109,6 +111,8 @@ SAMPLING_ENV = "ALPHAAPOLLO_PI_SAMPLING"
 CONTEXT_ENV = "ALPHAAPOLLO_PI_CONTEXT_LIMIT"
 TOKENIZE_TIMEOUT_ENV = "ALPHAAPOLLO_PI_TOKENIZE_TIMEOUT_MS"
 AUDIT_ENV = "ALPHAAPOLLO_PI_AUDIT_PATH"
+#: Ask the bundled extension to bracket each model request on stderr.
+MODEL_CALLS_ENV = "ALPHAAPOLLO_PI_REPORT_MODEL_CALLS"
 EXACT_SYSTEM_ENV = "ALPHAAPOLLO_PI_EXACT_SYSTEM_PROMPT"
 
 #: Opaque per-invocation identifier available to operator-configured model headers.
@@ -118,6 +122,9 @@ _TURN_BUDGET_PREFIX = "ALPHAAPOLLO_PI_TURN_BUDGET:"
 _PUBLIC_LIFECYCLE_ENV = "ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE"
 _CONTEXT_BUDGET_PREFIX = "ALPHAAPOLLO_PI_CONTEXT_BUDGET:"
 _SAMPLING_APPLIED_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_APPLIED:"
+#: The bundled extension ends a run deliberately after idle tool results; Pi then
+#: reports the cut stream as an aborted provider error.
+_IDLE_LIMIT_PREFIX = "ALPHAAPOLLO_PI_IDLE_LIMIT:"
 _SAMPLING_FAILURE_PREFIX = "ALPHAAPOLLO_PI_SAMPLING_FAILURE:"
 _COMPACTION_USAGE_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_USAGE:"
 _COMPACTION_RETRY_PREFIX = "ALPHAAPOLLO_PI_COMPACTION_RETRY:"
@@ -138,6 +145,7 @@ _SESSION_ENV_KEYS = (
     CONTEXT_ENV,
     TOKENIZE_TIMEOUT_ENV,
     AUDIT_ENV,
+    MODEL_CALLS_ENV,
     EXACT_SYSTEM_ENV,
     RUN_ID_ENV,
     _TURN_LIMIT_ENV,
@@ -159,16 +167,30 @@ def _private_audit_root(path: str | Path) -> Path:
     return root
 
 
-def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | float]:
+def _normalize_sampling(sampling: Mapping[str, Any] | None) -> dict[str, int | float | bool]:
     if sampling is None:
         return {}
     if not isinstance(sampling, Mapping):
         raise TypeError("sampling must be a mapping")
-    unknown = set(sampling) - {"temperature", "top_p", "top_k", "seed", "max_tokens"}
+    unknown = set(sampling) - {
+        "temperature",
+        "top_p",
+        "top_k",
+        "seed",
+        "max_tokens",
+        "skip_special_tokens",
+    }
     if unknown:
         raise ValueError(f"unsupported Pi sampling fields: {sorted(unknown)}")
     result = dict(sampling)
     for name, value in result.items():
+        if name == "skip_special_tokens":
+            # vLLM detokenization only; generation is unchanged. With the default
+            # (true) Qwen3.8 replies were observed to lose everything after the
+            # reasoning, so a valid tool call reached Pi as a thinking-only reply.
+            if not isinstance(value, bool):
+                raise ValueError("sampling.skip_special_tokens must be a boolean")
+            continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"sampling.{name} must be a number")
         if name in ("seed", "top_k", "max_tokens"):
@@ -593,8 +615,12 @@ class PiSession:
             # Keep robot runs deterministic: explicit extensions still load
             # with this flag, while user/project auto-discovery is disabled.
             argv.extend(("--no-extensions", "-e", str(EXTENSION_PATH)))
-        elif self._isolate_discovery:
-            argv.append("--no-extensions")
+        else:
+            if self._isolate_discovery:
+                argv.append("--no-extensions")
+            if active_model_call_clock() is not None:
+                # Only the timing report needs the extension; keep discovery as configured.
+                argv.extend(("-e", str(EXTENSION_PATH)))
         argv.extend(self._settings.extra_args)
         return argv
 
@@ -741,6 +767,16 @@ class PiSession:
                 else _clean_session_environment(os.environ)
             )
             run_env[AUDIT_ENV] = str(audit / "events.jsonl")
+            settings = replace(settings, env=run_env)
+        if active_model_call_clock() is not None:
+            # A budget owner excludes model-call time; the CLI runner forwards
+            # the extension's markers to that clock while Pi runs.
+            run_env = (
+                dict(settings.env)
+                if settings.env is not None
+                else _clean_session_environment(os.environ)
+            )
+            run_env[MODEL_CALLS_ENV] = "1"
             settings = replace(settings, env=run_env)
         initial_content_path = self._initial_content_path
         if initial_content_path is not None:
@@ -915,6 +951,21 @@ class PiSession:
                     **({"compaction_error": compaction_failure} if compaction_failure else {}),
                 },
             )
+        if (
+            outcome.termination_reason == "external_error"
+            and outcome.provider_metadata.get("assistant_stop_reason") == "error"
+            and "aborted" in str(outcome.provider_metadata.get("provider_error", "")).lower()
+            and any(line.startswith(_IDLE_LIMIT_PREFIX) for line in run.stderr.splitlines())
+            and not (run.timed_out or run.cancelled)
+        ):
+            # The harness stopped an agent that kept calling tools without acting. That
+            # is the agent's own outcome, not a provider fault: end it like a final reply.
+            outcome = replace(
+                outcome,
+                termination_reason="final",
+                provider_metadata={**outcome.provider_metadata, "harness_stop": "idle_limit"},
+            )
+
         outcome = replace(
             outcome,
             provider_metadata={**outcome.provider_metadata, "compaction_settings": compaction},

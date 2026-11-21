@@ -39,6 +39,15 @@ class Observation:
             observation_timestamp=self.observe().timestamp,
         )
 
+    def surface_objects(self, *, camera):
+        """Read-only segmentation of surfaces above the support plane in one depth view."""
+        reply = self._active_request("surface_objects", camera=camera)
+        if "error" in reply:
+            raise ValueError(reply["error"])
+        if reply.pop("step_id") != self.steps_used:
+            raise ValueError("surface map belongs to a different native step")
+        return reply
+
     def _convert_observation(self, raw):
         states = _array(raw["states"], (14,), "state")
         poses = _array(raw["eef_positions"], (2, 3), "EEF positions")

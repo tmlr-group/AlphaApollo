@@ -39,6 +39,7 @@ from alphaapollo.reasoning.agents.external.agents.pi import (
     EXTENSION_PATH,
     IMAGE_HISTORY_ENV,
     INITIAL_CONTENT_ENV,
+    MODEL_CALLS_ENV,
     RUN_ID_ENV,
     SAMPLING_ENV,
     SERVERS_ENV,
@@ -1144,6 +1145,13 @@ def _supports_transform_types() -> bool:
         FIXTURES / "pi_extension_sampling_contract.mjs",
         FIXTURES / "pi_extension_context_contract.mjs",
         FIXTURES / "pi_extension_tokenize_deadline_contract.mjs",
+        FIXTURES / "pi_extension_model_call_contract.mjs",
+        FIXTURES / "pi_extension_continuation_contract.mjs",
+        FIXTURES / "pi_extension_reasoning_window_contract.mjs",
+        FIXTURES / "pi_extension_idle_limit_contract.mjs",
+        FIXTURES / "pi_extension_idle_nudge_contract.mjs",
+        FIXTURES / "pi_extension_repetition_contract.mjs",
+        FIXTURES / "pi_extension_timing_contract.mjs",
         FIXTURES / "pi_extension_system_prompt_contract.mjs",
         FIXTURES / "pi_extension_public_lifecycle_contract.mjs",
         FIXTURES / "pi_extension_compaction_summary_contract.mjs",
@@ -1615,6 +1623,57 @@ def test_pi_plain_environment_prompt_is_unchanged(tmp_path):
         )
         == "task\n\nplain receipt"
     )
+
+
+def test_pi_sampling_accepts_skip_special_tokens() -> None:
+    session = PiSession(sampling={"temperature": 0, "seed": 7, "skip_special_tokens": False})
+
+    assert session._sampling == {"temperature": 0, "seed": 7, "skip_special_tokens": False}
+
+
+def test_pi_reports_model_calls_only_while_a_budget_clock_is_active(tmp_path) -> None:
+    from alphaapollo.reasoning.model_call_clock import ModelCallClock, activate_model_call_clock
+
+    recorder = _Recorder()
+    session = PiSession(env={MODEL_CALLS_ENV: "1"}, runner=recorder)
+    session.run(_task(), workspace=tmp_path)
+    assert MODEL_CALLS_ENV not in recorder.kwargs["env"]
+    assert str(EXTENSION_PATH) not in recorder.argv
+    with activate_model_call_clock(ModelCallClock()):
+        session.run(_task(), workspace=tmp_path)
+    # A plain session must load the reporting extension, not only set its switch.
+    assert recorder.kwargs["env"][MODEL_CALLS_ENV] == "1"
+    assert recorder.argv[-2:] == ["-e", str(EXTENSION_PATH)]
+    assert "--no-extensions" not in recorder.argv
+    session.run(_task(), workspace=tmp_path)
+    assert MODEL_CALLS_ENV not in recorder.kwargs["env"]
+    assert str(EXTENSION_PATH) not in recorder.argv
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_idle_limit_abort_ends_the_run_like_a_final_reply(tmp_path, marked):
+    identity = {"provider": "qwen", "model": "qwen3.8-27b"}
+    stream = _stream(
+        _assistant_message(
+            [{"type": "toolCall", "id": "c1", "name": "inspect_image", "arguments": {}}],
+            stopReason="toolUse",
+            **identity,
+        ),
+        _tool_result_record("c1", "inspect_image", [{"type": "text", "text": "same view"}]),
+        _assistant_message(
+            [], stopReason="error", errorMessage="This operation was aborted", **identity
+        ),
+    )
+    stderr = 'ALPHAAPOLLO_PI_IDLE_LIMIT:{"type": "alphaapollo_idle_limit"}\n' if marked else ""
+
+    outcome = PiSession(runner=_Recorder(stream, stderr)).run(_task(), workspace=tmp_path)
+
+    if marked:
+        assert outcome.termination_reason == "final"
+        assert outcome.provider_metadata["harness_stop"] == "idle_limit"
+    else:
+        # Without the harness marker an abort stays a provider error.
+        assert outcome.termination_reason == "external_error"
 
 
 def _pi_agent_dir(tmp_path: Path, settings: dict[str, Any] | None) -> dict[str, str]:

@@ -438,6 +438,27 @@ def test_backend_entry_does_not_infer_progress_when_counter_is_unavailable():
     assert attempt.error == "TimeoutError: execution result unknown"
 
 
+def test_proxy_forwards_the_read_only_reach_check() -> None:
+    class _ReachBackend(_CountingBackend):
+        def reach_check(self, *, arm, waypoints):  # type: ignore[no-untyped-def]
+            return [{"arm": arm, "reached": True, "n": len(waypoints)}]
+
+    interaction, backend = _started_interaction(backend_type=_ReachBackend)
+    proxy = interaction.attach_backend()
+    proxy.reset(_task(), _context())
+
+    assert proxy.reach_check(arm="left", waypoints=[{}, {}]) == [
+        {"arm": "left", "reached": True, "n": 2}
+    ]
+    assert backend.steps_used == 1 and interaction.policy_steps == 0
+
+    plain, _ = _started_interaction()
+    bare = plain.attach_backend()
+    bare.reset(_task(), _context())
+    with pytest.raises(RuntimeError, match="does not expose a reach check"):
+        bare.reach_check(arm="left", waypoints=[])
+
+
 @pytest.mark.parametrize("unrecorded", [False, True])
 def test_grasp_geometry_proxy_checks_raw_steps_before_and_after_read(unrecorded):
     from alphaapollo.domains.robotics.runtime.backends.robodojo.grasp_geometry import (

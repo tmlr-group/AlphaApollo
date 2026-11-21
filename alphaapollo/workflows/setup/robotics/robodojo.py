@@ -99,6 +99,9 @@ def validate_config(config):
             "--eval-seed",
             "--enable-depth",
             "--enable-calibration",
+            "--monocular-depth-code",
+            "--monocular-depth-weights",
+            "--monocular-depth-encoder",
             "--output",
             "--port",
             "--eval-manifest",
@@ -282,6 +285,7 @@ def validate_config(config):
             "view_camera_meta",
             "inspect_image",
             "back_project",
+            "locate_objects",
             "locate",
             "grasp_plan",
             "execute_grasp",
@@ -291,6 +295,7 @@ def validate_config(config):
             "retreat",
             "move_to",
             "rotate_wrist",
+            "pick_place",
         }
         if unsupported:
             raise ConfigError(

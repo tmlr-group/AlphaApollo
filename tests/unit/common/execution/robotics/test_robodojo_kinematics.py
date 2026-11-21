@@ -80,3 +80,20 @@ def test_dual_pose_projection_has_no_simulator_step_and_checks_measured_pose(rob
     manager.get_real_endpose = lambda r: [np.array([1, 0, 0, 1, 0, 0, 0])]
     with pytest.raises(ValueError, match="disagree"):
         solver.target(targets)
+
+
+def test_reach_plan_predicts_stalls_without_moving(robot):
+    path, names = robot
+    fk = ArmFK(path, names, "link0", "link6")
+    turn = np.eye(4)
+    turn[:3, :3] = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]  # 90 degrees about z
+    shifted = np.eye(4)
+    shifted[0, 3] = 0.1  # this chain only rotates in place
+
+    wide = fk.plan(np.zeros(6), np.tile([-1.0, 1.0], (6, 1)), np.eye(4), [turn, shifted])
+    tight = fk.plan(np.zeros(6), np.tile([-0.005, 0.005], (6, 1)), np.eye(4), [turn])
+
+    assert wide[0]["reached"] and wide[0]["orientation_error_rad"] < 0.06
+    # The second goal starts from the first one's joints and cannot be reached.
+    assert not wide[1]["reached"] and wide[1]["position_error_m"] == pytest.approx(0.1, abs=1e-3)
+    assert not tight[0]["reached"] and tight[0]["orientation_error_rad"] > 1.5
