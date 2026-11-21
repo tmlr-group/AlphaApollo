@@ -81,6 +81,8 @@ GRIPPER_MAX_STEPS = 12
 CONTACT_MIN_OPENING_M = 0.004
 WAIT_MAX_STEPS = 40
 LOCATE_MAX_REPROJECTION_PX = 3.0
+# Reported poses within this angle of fingers-straight-down/up use the vertical form.
+VERTICAL_SNAP_RAD = PROFILES["precision"]["tol_rad"]
 LOCATE_MIN_RAY_ANGLE_DEG = 1.0
 
 
@@ -467,14 +469,19 @@ def toolset_identity() -> dict[str, Any]:
 def _euler(rotation: Rotation) -> list[float]:
     """[roll, pitch, yaw] with R = Rz(yaw) Ry(pitch) Rx(roll).
 
-    At pitch = +-90 degrees only yaw - roll (or yaw + roll) is defined. Report
-    roll = 0 there so yaw alone carries the turn about the vertical axis.
+    Near pitch = +-90 degrees the three angles are ill-conditioned: a tilt of a
+    fraction of a degree swings roll and yaw together by large amounts, which
+    reads as a large turn. When the fingers point within VERTICAL_SNAP_RAD of
+    straight down or up (inside move's orientation tolerance), report the
+    vertical pose exactly: roll = 0, pitch = +-90 degrees, and yaw = the heading
+    of the closing direction, so yaw alone carries the turn about the vertical.
     """
 
     matrix = rotation.as_matrix()
-    pitch = math.asin(max(-1.0, min(1.0, -matrix[2, 0])))
-    if abs(math.cos(pitch)) < 1e-4:
+    if abs(matrix[2, 0]) >= math.cos(VERTICAL_SNAP_RAD):
+        pitch = math.copysign(math.pi / 2, -matrix[2, 0])
         return [0.0, pitch, math.atan2(-matrix[0, 1], matrix[1, 1])]
+    pitch = math.asin(max(-1.0, min(1.0, -matrix[2, 0])))
     roll = math.atan2(matrix[2, 1], matrix[2, 2])
     yaw = math.atan2(matrix[1, 0], matrix[0, 0])
     return [roll, pitch, yaw]

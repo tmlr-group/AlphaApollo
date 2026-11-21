@@ -134,6 +134,21 @@ def test_site_pose_round_trip(rpy):
         assert pose[3] == 0.0  # gimbal lock: yaw alone carries the vertical turn
 
 
+def test_near_vertical_pose_reports_the_heading_not_a_large_roll():
+    # 0.6 degrees from straight down, turned 0.3 rad about the vertical.
+    rotation = Rotation.from_euler("xyz", [1.173, 1.56, 1.173 + 0.3])
+    _, quat = dt.link_target([0, 0, 0.9], rotation)
+    pose = dt.site_pose([0, 0, 0.9], quat)
+    assert pose[3] == 0.0 and pose[4] == pytest.approx(math.pi / 2)
+    assert (dt.site_rotation(pose) * rotation.inv()).magnitude() <= dt.VERTICAL_SNAP_RAD
+    jaw = rotation.apply([0, 1, 0])
+    assert pose[5] == pytest.approx(math.atan2(-jaw[0], jaw[1]), abs=0.02)
+    tilted = Rotation.from_euler("xyz", [0.0, 1.3, 0.4])
+    assert dt.site_pose([0, 0, 0.9], dt.link_target([0, 0, 0.9], tilted)[1])[3:] == pytest.approx(
+        [0.0, 1.3, 0.4], abs=1e-6
+    )
+
+
 def test_pitch_down_points_fingers_down():
     rotation = dt.site_rotation([0, 0, 0, 0, math.pi / 2, 0.4])
     assert rotation.apply([1, 0, 0]) == pytest.approx([0, 0, -1], abs=1e-9)
