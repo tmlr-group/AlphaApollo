@@ -110,161 +110,179 @@ def validate_config(config):
         }
         | ({"--resume-layout-cursor"} if config.execution.concurrency > 1 else set()),
     )
-    if config.deployment is None or config.deployment.type != "robodojo_native":
-        raise ConfigError("RoboDojo requires deployment.type=robodojo_native")
-    policy = dict(
-        _closed_options(
-            config.deployment.options,
-            allowed={
-                "lifecycle",
-                "command",
-                "checkpoint",
-                "checkpoint_sha256",
-                "port",
-                "startup_timeout_s",
-                "infer_timeout_s",
-                "shutdown_timeout_s",
-                "reuse_for_task",
-                "shared",
-                "max_batch",
-                "window_ms",
-                "max_pending",
-                "harness_port",
-            },
-            required={"checkpoint_sha256", "port"},
-            where="deployment.options",
-        )
-    )
-    lifecycle = policy.get("lifecycle", "managed")
-    if lifecycle not in {"managed", "external"}:
-        raise ConfigError("deployment.options.lifecycle must be 'managed' or 'external'")
-    if lifecycle == "external":
-        if profile.profile_id in task_policy_profiles:
-            raise ConfigError(
-                "External RoboDojo policy does not support Memory60 task-scoped RNG; "
-                "use the managed deployment with reuse_for_task=true"
-            )
-        forbidden = sorted(
-            {
-                "command",
-                "checkpoint",
-                "shutdown_timeout_s",
-                "reuse_for_task",
-                "shared",
-                "max_batch",
-                "window_ms",
-                "max_pending",
-                "harness_port",
-            }
-            & policy.keys()
-        )
-        if forbidden:
-            raise ConfigError(f"external RoboDojo policy rejects managed-only fields: {forbidden}")
-        if config.execution.concurrency != 1 or config.execution.engine == "harness":
-            raise ConfigError(
-                "External RoboDojo policy currently supports one fresh episode per child"
-            )
-    else:
-        missing = sorted({"command", "checkpoint"} - policy.keys())
-        if missing:
-            raise ConfigError(f"deployment.options is missing required keys: {missing}")
-        policy["command"] = _command(
-            policy["command"],
-            name="policy command",
-            reserved={
-                "--port",
-                "--host",
-                "--checkpoint",
-                "--identity-output",
-                "--server-id",
-                "--stats-output",
-                "--max-batch",
-                "--window-ms",
-                "--max-pending",
-                "--request-timeout-s",
-                "--harness-port",
-            },
-        )
-        if type(policy.get("shared", False)) is not bool:
-            raise ConfigError("deployment.options.shared must be a boolean")
-        if policy.get("shared"):
-            from alphaapollo.domains.robotics.policy.serving.batching import validate_batch_options
-
-            if config.driver.type != "direct" or (
-                config.execution.concurrency <= 1 and config.execution.engine != "harness"
-            ):
-                raise ConfigError("Shared RoboDojo policy requires parallel Direct evaluation")
-            if policy.get("reuse_for_task") and config.execution.engine != "harness":
-                raise ConfigError("Shared task-scoped policy requires the native harness engine")
-            if profile.profile_id in task_policy_profiles and not policy.get("reuse_for_task"):
-                raise ConfigError(
-                    "Memory60/official shared Direct evaluation requires reuse_for_task=true"
-                )
-            policy.setdefault("max_batch", config.execution.concurrency)
-            policy.setdefault("window_ms", 10.0)
-            policy.setdefault("max_pending", max(128, config.execution.concurrency))
-            try:
-                validate_batch_options(
-                    policy["max_batch"], policy["window_ms"], policy["max_pending"]
-                )
-            except ValueError as error:
-                raise ConfigError(str(error)) from error
-            if policy["max_pending"] < config.execution.concurrency:
-                raise ConfigError("max_pending must cover all concurrent workers")
-        elif config.execution.concurrency != 1:
-            raise ConfigError("Parallel RoboDojo requires deployment.options.shared=true")
-        elif {"max_batch", "window_ms", "max_pending", "harness_port"} & policy.keys():
-            raise ConfigError("Batch options require deployment.options.shared=true")
-        _native_requirements(config, policy)
-        if type(policy.get("reuse_for_task", False)) is not bool:
-            raise ConfigError("reuse_for_task must be a boolean")
-        if policy.get("reuse_for_task") and (
-            profile.profile_id not in task_policy_profiles
-            or config.driver.type != "direct"
-            or profile.replan_steps != 50
-        ):
-            raise ConfigError(
-                "Task-scoped policy requires a Memory60 or official Direct VLA profile"
-            )
-        if not isinstance(policy["checkpoint"], str) or not policy["checkpoint"].strip():
-            raise ConfigError("RoboDojo checkpoint must be a path")
-    for key in ("native_checkout", "evaluation_panel"):
-        if not isinstance(worker[key], str) or not worker[key].strip():
-            raise ConfigError(f"RoboDojo {key} must be a path")
-    digest = policy["checkpoint_sha256"]
-    if (
-        not isinstance(digest, str)
-        or len(digest) != 64
-        or any(c not in "0123456789abcdef" for c in digest)
-    ):
-        raise ConfigError("RoboDojo checkpoint_sha256 must be a SHA256 digest")
-    if (
-        type(policy["port"]) is not int
-        or not 1 <= policy["port"] <= 65535
-        or worker["port"] <= policy["port"] < worker["port"] + config.execution.concurrency
-    ):
-        raise ConfigError("RoboDojo policy requires a distinct valid port")
-    if worker["port"] + config.execution.concurrency - 1 > 65535:
-        raise ConfigError("RoboDojo worker port range exceeds 65535")
-    harness_port = policy.get("harness_port")
-    if harness_port is not None and (
-        type(harness_port) is not int
-        or not 1 <= harness_port <= 65535
-        or harness_port == policy["port"]
-        or worker["port"] <= harness_port < worker["port"] + config.execution.concurrency
-    ):
-        raise ConfigError("RoboDojo harness_port must be a distinct valid port")
-    timeouts = [
-        (worker, "startup_timeout_s", 300.0),
-        (policy, "startup_timeout_s", 180.0),
-        (policy, "infer_timeout_s", 300.0),
-    ]
-    if lifecycle == "managed":
-        timeouts.append((policy, "shutdown_timeout_s", 20.0))
-    for values, key, default in timeouts:
-        number = values.setdefault(key, default)
+    if config.deployment is None and config.driver.type == "agent" and config.policy is None:
+        # A VLA-free agent method: no policy service is started or attached.
+        policy = None
+        number = worker.setdefault("startup_timeout_s", 300.0)
         if type(number) not in (int, float) or not math.isfinite(number) or number <= 0:
-            raise ConfigError(f"RoboDojo {key} must be finite and positive")
+            raise ConfigError("RoboDojo startup_timeout_s must be finite and positive")
+        if config.execution.concurrency != 1:
+            raise ConfigError("A RoboDojo agent without a VLA runs one episode per process")
+        for key in ("native_checkout", "evaluation_panel"):
+            if not isinstance(worker[key], str) or not worker[key].strip():
+                raise ConfigError(f"RoboDojo {key} must be a path")
+    else:
+        if config.deployment is None or config.deployment.type != "robodojo_native":
+            raise ConfigError("RoboDojo requires deployment.type=robodojo_native")
+        policy = dict(
+            _closed_options(
+                config.deployment.options,
+                allowed={
+                    "lifecycle",
+                    "command",
+                    "checkpoint",
+                    "checkpoint_sha256",
+                    "port",
+                    "startup_timeout_s",
+                    "infer_timeout_s",
+                    "shutdown_timeout_s",
+                    "reuse_for_task",
+                    "shared",
+                    "max_batch",
+                    "window_ms",
+                    "max_pending",
+                    "harness_port",
+                },
+                required={"checkpoint_sha256", "port"},
+                where="deployment.options",
+            )
+        )
+        lifecycle = policy.get("lifecycle", "managed")
+        if lifecycle not in {"managed", "external"}:
+            raise ConfigError("deployment.options.lifecycle must be 'managed' or 'external'")
+        if lifecycle == "external":
+            if profile.profile_id in task_policy_profiles:
+                raise ConfigError(
+                    "External RoboDojo policy does not support Memory60 task-scoped RNG; "
+                    "use the managed deployment with reuse_for_task=true"
+                )
+            forbidden = sorted(
+                {
+                    "command",
+                    "checkpoint",
+                    "shutdown_timeout_s",
+                    "reuse_for_task",
+                    "shared",
+                    "max_batch",
+                    "window_ms",
+                    "max_pending",
+                    "harness_port",
+                }
+                & policy.keys()
+            )
+            if forbidden:
+                raise ConfigError(
+                    f"external RoboDojo policy rejects managed-only fields: {forbidden}"
+                )
+            if config.execution.concurrency != 1 or config.execution.engine == "harness":
+                raise ConfigError(
+                    "External RoboDojo policy currently supports one fresh episode per child"
+                )
+        else:
+            missing = sorted({"command", "checkpoint"} - policy.keys())
+            if missing:
+                raise ConfigError(f"deployment.options is missing required keys: {missing}")
+            policy["command"] = _command(
+                policy["command"],
+                name="policy command",
+                reserved={
+                    "--port",
+                    "--host",
+                    "--checkpoint",
+                    "--identity-output",
+                    "--server-id",
+                    "--stats-output",
+                    "--max-batch",
+                    "--window-ms",
+                    "--max-pending",
+                    "--request-timeout-s",
+                    "--harness-port",
+                },
+            )
+            if type(policy.get("shared", False)) is not bool:
+                raise ConfigError("deployment.options.shared must be a boolean")
+            if policy.get("shared"):
+                from alphaapollo.domains.robotics.policy.serving.batching import (
+                    validate_batch_options,
+                )
+
+                if config.driver.type != "direct" or (
+                    config.execution.concurrency <= 1 and config.execution.engine != "harness"
+                ):
+                    raise ConfigError("Shared RoboDojo policy requires parallel Direct evaluation")
+                if policy.get("reuse_for_task") and config.execution.engine != "harness":
+                    raise ConfigError(
+                        "Shared task-scoped policy requires the native harness engine"
+                    )
+                if profile.profile_id in task_policy_profiles and not policy.get("reuse_for_task"):
+                    raise ConfigError(
+                        "Memory60/official shared Direct evaluation requires reuse_for_task=true"
+                    )
+                policy.setdefault("max_batch", config.execution.concurrency)
+                policy.setdefault("window_ms", 10.0)
+                policy.setdefault("max_pending", max(128, config.execution.concurrency))
+                try:
+                    validate_batch_options(
+                        policy["max_batch"], policy["window_ms"], policy["max_pending"]
+                    )
+                except ValueError as error:
+                    raise ConfigError(str(error)) from error
+                if policy["max_pending"] < config.execution.concurrency:
+                    raise ConfigError("max_pending must cover all concurrent workers")
+            elif config.execution.concurrency != 1:
+                raise ConfigError("Parallel RoboDojo requires deployment.options.shared=true")
+            elif {"max_batch", "window_ms", "max_pending", "harness_port"} & policy.keys():
+                raise ConfigError("Batch options require deployment.options.shared=true")
+            _native_requirements(config, policy)
+            if type(policy.get("reuse_for_task", False)) is not bool:
+                raise ConfigError("reuse_for_task must be a boolean")
+            if policy.get("reuse_for_task") and (
+                profile.profile_id not in task_policy_profiles
+                or config.driver.type != "direct"
+                or profile.replan_steps != 50
+            ):
+                raise ConfigError(
+                    "Task-scoped policy requires a Memory60 or official Direct VLA profile"
+                )
+            if not isinstance(policy["checkpoint"], str) or not policy["checkpoint"].strip():
+                raise ConfigError("RoboDojo checkpoint must be a path")
+        for key in ("native_checkout", "evaluation_panel"):
+            if not isinstance(worker[key], str) or not worker[key].strip():
+                raise ConfigError(f"RoboDojo {key} must be a path")
+        digest = policy["checkpoint_sha256"]
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(c not in "0123456789abcdef" for c in digest)
+        ):
+            raise ConfigError("RoboDojo checkpoint_sha256 must be a SHA256 digest")
+        if (
+            type(policy["port"]) is not int
+            or not 1 <= policy["port"] <= 65535
+            or worker["port"] <= policy["port"] < worker["port"] + config.execution.concurrency
+        ):
+            raise ConfigError("RoboDojo policy requires a distinct valid port")
+        if worker["port"] + config.execution.concurrency - 1 > 65535:
+            raise ConfigError("RoboDojo worker port range exceeds 65535")
+        harness_port = policy.get("harness_port")
+        if harness_port is not None and (
+            type(harness_port) is not int
+            or not 1 <= harness_port <= 65535
+            or harness_port == policy["port"]
+            or worker["port"] <= harness_port < worker["port"] + config.execution.concurrency
+        ):
+            raise ConfigError("RoboDojo harness_port must be a distinct valid port")
+        timeouts = [
+            (worker, "startup_timeout_s", 300.0),
+            (policy, "startup_timeout_s", 180.0),
+            (policy, "infer_timeout_s", 300.0),
+        ]
+        if lifecycle == "managed":
+            timeouts.append((policy, "shutdown_timeout_s", 20.0))
+        for values, key, default in timeouts:
+            number = values.setdefault(key, default)
+            if type(number) not in (int, float) or not math.isfinite(number) or number <= 0:
+                raise ConfigError(f"RoboDojo {key} must be finite and positive")
     spec = None
     if config.driver.type == "direct":
         _closed_options(
@@ -275,6 +293,10 @@ def validate_config(config):
         if spec.vla_review:
             raise ConfigError(
                 "RoboDojo does not support the single-arm reviewed VLA control method"
+            )
+        if policy is None and "vla_act" in spec.capabilities.tool_ids:
+            raise ConfigError(
+                "granting vla_act on RoboDojo requires deployment.type=robodojo_native"
             )
         unsupported = set(spec.capabilities.tool_ids) - {
             "act",
@@ -296,6 +318,11 @@ def validate_config(config):
             "move_to",
             "rotate_wrist",
             "pick_place",
+            "observe",
+            "move",
+            "grasp",
+            "release",
+            "wait",
         }
         if unsupported:
             raise ConfigError(

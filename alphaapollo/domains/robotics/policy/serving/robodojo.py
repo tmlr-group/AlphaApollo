@@ -17,6 +17,26 @@ from alphaapollo.domains.robotics.policy.openpi import _call_with_deadline
 from alphaapollo.domains.robotics.runtime.services import ManagedProcesses
 
 
+class NoRoboDojoPolicy:
+    """The policy slot of a VLA-free agent method: nothing is started or attached."""
+
+    action_layout = ACTION_LAYOUT
+    external = True
+    server_id = None
+    active = False
+    metadata = None
+    options: dict = {}
+
+    def start(self, directory):
+        return None
+
+    def close(self):
+        return None
+
+    def close_transport(self):
+        return None
+
+
 class RoboDojoPolicy:
     action_layout = ACTION_LAYOUT
 
