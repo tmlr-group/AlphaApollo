@@ -588,10 +588,16 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
                 "configured-default Pi robotics requires session.configured_default=true"
             )
         if not configured_default:
-            if runtime_options["agent"] not in {"claude_code", "codex", "codex_app_server", "pi"}:
+            if runtime_options["agent"] not in {
+                "claude_code",
+                "codex",
+                "codex_app_server",
+                "pi",
+                "served",
+            }:
                 raise ConfigError(
                     "external robotics requires agent 'claude_code', 'codex', "
-                    "'codex_app_server' or 'pi'"
+                    "'codex_app_server', 'pi' or 'served'"
                 )
             if config.execution.scope != "diagnostic":
                 raise ConfigError("external robotics runs are diagnostic-only")

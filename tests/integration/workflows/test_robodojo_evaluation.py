@@ -797,6 +797,32 @@ def test_claude_code_recipe_grants_the_robodojo_default_tool_set(prepared):
     assert raw["driver"]["options"]["max_vla_actions"] == 50
 
 
+def test_general_served_recipe_grants_only_the_generic_interface(prepared, monkeypatch):
+    raw = compose_config_mapping(
+        Path("examples/robotics/configs/runs/robodojo_general_served.yaml")
+    )
+    validate_composition_config(parse_run_config(raw))
+    runtime = raw["runtimes"]["robot_agent"]["options"]
+    assert runtime["agent"] == "served"
+    assert set(runtime["tools"]) == {
+        "view_env_state",
+        "view_camera_meta",
+        "inspect_image",
+        "review_history",
+        "control_arm",
+        "finish",
+    }
+    backend = raw["environment"]["options"]["backend"]["options"]
+    assert backend["enable_calibration"] is True and not backend.get("enable_depth", False)
+    profile = raw["evaluation_profile"]
+    assert profile["profile_id"] == "robodojo_fast10_v1"
+    assert (profile["prediction_horizon"], profile["replan_steps"]) == (50, 10)
+    assert profile["episode_timeout_s"] == 6000
+    # Episodes attach to the shared VLA service instead of each starting one.
+    assert raw["deployment"]["options"]["lifecycle"] == "external"
+    assert "command" not in raw["deployment"]["options"]
+
+
 def test_next_episode_can_reuse_a_retired_worker_port(prepared, peers):
     with socket.socket() as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

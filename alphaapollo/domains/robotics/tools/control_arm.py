@@ -11,6 +11,7 @@ import numpy as np
 from alphacore.environments.robotics.schemas import RobotActionRequirements
 
 from alphaapollo.domains.robotics.runtime import RobotAction, RobotEpisode, is_robot_episode
+from alphaapollo.domains.robotics.runtime.episode import ActionDispatchExpired
 from alphaapollo.domains.robotics.runtime.evidence import record_handler
 from alphaapollo.domains.robotics.runtime.pose import rotation_error, vector
 from alphaapollo.domains.robotics.tools._shared import (
@@ -200,17 +201,25 @@ class DirectPoseTool:
                     stop_reason = "timeout"
                     break
                 in_flight = True
-                transition = self.episode.execute(
-                    RobotAction(
-                        kind="eef_pose",
-                        arguments=action_arguments,
-                        provenance={
-                            "provider": "direct_eef",
-                            "tool": "control_arm",
-                            "reason": args["reason"],
-                        },
+                try:
+                    transition = self.episode.execute(
+                        RobotAction(
+                            kind="eef_pose",
+                            arguments=action_arguments,
+                            provenance={
+                                "provider": "direct_eef",
+                                "tool": "control_arm",
+                                "reason": args["reason"],
+                            },
+                        )
                     )
-                )
+                except ActionDispatchExpired:
+                    # Refused before dispatch (the Episode closed): nothing moved.
+                    in_flight = False
+                    if used == 0:
+                        raise
+                    stop_reason = "timeout"
+                    break
                 if transition.simulator_steps_executed != 1:
                     raise RuntimeError("control_arm requires exactly one native step per execute")
                 used += 1
