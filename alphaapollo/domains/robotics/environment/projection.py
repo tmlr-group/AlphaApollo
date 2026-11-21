@@ -1115,8 +1115,7 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             limit = MAX_REVIEW_RESULT_BYTES
         if (
             key == "result"
-            and payload.get("tool_id")
-            in {*_PERCEPTION_TOOL_IDS, "inspect_image", "locate_objects", "pick_place"}
+            and payload.get("tool_id") in {*_PERCEPTION_TOOL_IDS, "locate_objects", "pick_place"}
             and payload.get("exit_code") == 0
         ):
             limit = MAX_PERCEPTION_RESULT_BYTES
