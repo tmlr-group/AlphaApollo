@@ -27,6 +27,8 @@ import pytest
         "http500",
         "transient_502",
         "transient_reset",
+        "transient_timeout",
+        "cancel_inflight",
         "invalid_count",
     ],
 )
@@ -61,6 +63,14 @@ const server = createServer(async (request, response) => {
   if (["persistent", "cancel", "deadline"].includes(scenario)) status = 429;
   if (scenario.startsWith("http")) status = Number(scenario.slice(4));
   if (scenario === "transient_502" && attempts.length === 1) status = 502;
+  if (["transient_timeout", "cancel_inflight"].includes(scenario) && attempts.length === 1) {
+    // Hold the first count past the per-attempt timeout (or past the caller's cancel).
+    if (scenario === "cancel_inflight") {
+      setTimeout(() => controller.abort(new Error("fixture cancellation")), 25);
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    if (response.destroyed) return;
+  }
   if (scenario === "transient_reset" && attempts.length === 1) {
     request.socket.destroy();
     return;
@@ -104,7 +114,7 @@ const started = performance.now();
 let result, failure;
 try {
   result = await fitContext(payload, context, 262144, kind, controller.signal,
-    scenario === "deadline" ? 80 : 10000);
+    scenario === "deadline" ? 80 : scenario === "transient_timeout" ? 300 : 10000);
 } catch (error) { failure = error; }
 const elapsed = performance.now() - started;
 server.closeAllConnections();
@@ -177,6 +187,8 @@ console.log(JSON.stringify({ scenario, calls: attempts.length, elapsed_ms: Math.
     assert "count this exact payload" not in completed.stderr
     if scenario == "transient_502":
         assert [record["failure"] for record in records] == ["HTTP 502"]
+    if scenario == "transient_timeout":
+        assert [record["failure"] for record in records] == ["attempt timeout"]
     if scenario == "transient_reset":
         assert [record["failure"] for record in records] == ["connection error"]
     if scenario == "persistent":

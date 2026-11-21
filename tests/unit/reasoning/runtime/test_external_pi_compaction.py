@@ -60,8 +60,8 @@ def test_real_pi_compacts_and_accounts_for_every_request(
             if self.path == "/tokenize":
                 tokenize_requests.append(body)
                 if summary_error == "slow-tokenize" and len(tokenize_requests) == 1:
-                    time.sleep(11)  # A valid response exceeding the unchanged 10-second default.
-                status = 503 if summary_error == "tokenize" else 200
+                    time.sleep(11)  # A valid response exceeding the former 10-second default.
+                status = 500 if summary_error == "tokenize" else 200
                 if summary_error == "tokenize-transient" and len(tokenize_requests) <= 2:
                     status = 429
                 self.send_response(status)
@@ -232,11 +232,8 @@ export default function(pi) {
         env={**os.environ, "PI_CODING_AGENT_DIR": str(agent_dir), "PI_OFFLINE": "1"},
     )
     try:
-        if summary_error == "tokenize" or (
-            summary_error == "slow-tokenize" and tokenize_timeout_s is None
-        ):
-            expected_error = "tokenize failed" if summary_error == "tokenize" else "TimeoutError"
-            with pytest.raises(RuntimeError, match=expected_error):
+        if summary_error == "tokenize":
+            with pytest.raises(RuntimeError, match="tokenize failed"):
                 session.run(
                     AgentTask(
                         task_id="counting-failure", system="No tools may run.", prompt="Start."
