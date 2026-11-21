@@ -96,7 +96,15 @@ def test_vla_free_agent_composes_without_a_policy_service(prepared, monkeypatch)
         descriptions = {t["function"]["name"]: t["function"]["description"] for t in published[0]}
         assert descriptions["move"] == default_toolset.MOVE_DESCRIPTION
         assert descriptions["finish"] == default_toolset.FINISH_DESCRIPTION
-        assert resources is not None
+        from alphaapollo.domains.robotics.policy.serving.robodojo import NoRoboDojoPolicy
+        from alphaapollo.domains.robotics.runtime.backends.robodojo.session import (
+            ManagedRoboDojoBackend,
+        )
+
+        backend = resources.activate_backend()
+        assert isinstance(backend, ManagedRoboDojoBackend)
+        assert isinstance(backend.policy, NoRoboDojoPolicy)
+        assert resources.deployment_identity["type"] == "task_worker_no_policy"
 
     raw["runtimes"]["robot_agent"]["options"]["tools"].append("vla_act")
     with pytest.raises(ConfigError):

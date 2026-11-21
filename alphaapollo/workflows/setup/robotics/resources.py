@@ -778,7 +778,7 @@ def _compose_resources(
     assert config.evaluation_profile is not None
     owned: list[object] = []
     try:
-        if config.deployment is None:
+        if config.deployment is None and spec.robodojo_services is None:
             binding = _bind_provider_resources(
                 config, backend_resource=backend_resource, owned=owned
             )
