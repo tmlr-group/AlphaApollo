@@ -848,7 +848,10 @@ class DefaultToolset:
             if (
                 not isinstance(pose, list)
                 or len(pose) != 6
-                or any(type(v) not in (int, float) or not math.isfinite(v) for v in pose)
+                or any(
+                    isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                    for v in pose
+                )
             ):
                 raise _ModelError(
                     "bad_argument",
@@ -1062,7 +1065,8 @@ class DefaultToolset:
         numeric = None
         if opening is not None:
             if (
-                type(opening) not in (int, float)
+                isinstance(opening, bool)
+                or not isinstance(opening, (int, float))
                 or not math.isfinite(opening)
                 or not 0 <= opening <= GRIPPER_MAX_OPENING_M
             ):
