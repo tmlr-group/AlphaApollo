@@ -764,8 +764,10 @@ class AgentEpisode:
 
         from alphaapollo.tool_execution.tools.episode_workspace import (
             PodmanEpisodeWorkspaceExecutor,
+            compaction_guide,
             workspace_readme,
         )
+        from alphaapollo.tool_execution.tools.pi_file_tools import PiFileTools
 
         aids = set(options.get("memory_aids", ()))
         readme = workspace_readme(facts_guide="facts_guide" in aids)
@@ -781,6 +783,11 @@ class AgentEpisode:
                 python_executable=options.get("python", "/usr/local/bin/python"),
                 timeout_s=options.get("timeout_s", 20),
                 keep_key_frames="protect_key_frames" in aids,
+                pi_tools=(
+                    PiFileTools(options["node"], options["pi_package"])
+                    if options.get("file_tools") == "pi"
+                    else None
+                ),
             )
         finally:
             shutil.rmtree(kit)
@@ -788,6 +795,11 @@ class AgentEpisode:
             "workspace": workspace,
             "workspace_archive_dir": options.get("archive_dir"),
             "workspace_image_pointers": "image_pointers" in aids,
+            "workspace_compaction_guide": (
+                compaction_guide(facts_guide="facts_guide" in aids)
+                if "compaction_guide" in aids
+                else None
+            ),
         }
 
     def completed_evidence(self) -> dict[str, Any]:

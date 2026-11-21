@@ -74,6 +74,48 @@ function sendCompactionSummary(summary: string): Promise<void> {
     });
   });
 }
+// The robot compaction guide an Environment with an episode workspace may
+// advertise in its endpoint file (driver.options.workspace.memory_aids).
+export function endpointCompactionGuide(cwd: string = process.cwd()): string | undefined {
+  try {
+    const endpoint = JSON.parse(readFileSync(resolve(cwd, ENVIRONMENT_ENDPOINT), "utf8"));
+    const guide = endpoint?.compaction_guide;
+    return typeof guide === "string" && guide.trim() ? guide : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+type CompactionPreparation = {
+  messagesToSummarize: unknown[];
+  turnPrefixMessages: unknown[];
+  isSplitTurn: boolean;
+  [key: string]: unknown;
+};
+
+// A robot episode is one long turn: a task message, then tool calls. Pi then
+// summarizes the task message alone as "history" (which reads as if nothing
+// had happened yet) and the tool calls as a separate split-turn prefix. With
+// a guide, both parts are summarized together, and the guide is the custom
+// focus Pi appends to its own summary prompt.
+export function robotCompactionInputs(
+  preparation: CompactionPreparation, customInstructions: string | undefined, guide: string | undefined,
+): { preparation: CompactionPreparation; customInstructions: string | undefined; merged: boolean } {
+  if (guide === undefined) return { preparation, customInstructions, merged: false };
+  const merged = preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0;
+  return {
+    preparation: merged
+      ? {
+        ...preparation,
+        messagesToSummarize: [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages],
+        turnPrefixMessages: [],
+        isSplitTurn: false,
+      }
+      : preparation,
+    customInstructions: customInstructions ? `${guide}\n\n${customInstructions}` : guide,
+    merged,
+  };
+}
 const INITIAL_CONTENT_ENV_KEY = "ALPHAAPOLLO_INITIAL_CONTENT_PATH";
 const IMAGE_HISTORY_ENV_KEY = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES";
 const SAMPLING_ENV_KEY = "ALPHAAPOLLO_PI_SAMPLING";
@@ -897,9 +939,16 @@ export default async function (pi: ExtensionAPI) {
           recordAudit({ type: "compaction_retry", event: record }, context);
           process.stderr.write(`${COMPACTION_RETRY_PREFIX}${JSON.stringify(record)}\n`);
         };
+        const inputs = robotCompactionInputs(
+          event.preparation as unknown as CompactionPreparation, event.customInstructions,
+          endpointCompactionGuide(context.cwd),
+        );
+        if (inputs.customInstructions !== event.customInstructions) {
+          recordAudit({ type: "compaction_guide", merged_split_turn: inputs.merged }, context);
+        }
         const compaction = await compact(
-          event.preparation, context.model, auth.apiKey, auth.headers,
-          event.customInstructions, event.signal, pi.getThinkingLevel(),
+          inputs.preparation as any, context.model, auth.apiKey, auth.headers,
+          inputs.customInstructions, event.signal, pi.getThinkingLevel(),
           async (model, messages, options) => {
             const stream = streamSimple(model, messages, {
               ...options, maxRetries: 0,

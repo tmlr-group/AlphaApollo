@@ -88,6 +88,10 @@ class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
     def records_compaction_summary(self) -> bool:
         return getattr(self._environment, "records_compaction_summary", False) is True
 
+    @property
+    def compaction_guide(self) -> str | None:
+        return getattr(self._environment, "compaction_guide", None)
+
     def record_compaction_summary(self, summary: str) -> bool:
         return self._environment.record_compaction_summary(summary)
 
