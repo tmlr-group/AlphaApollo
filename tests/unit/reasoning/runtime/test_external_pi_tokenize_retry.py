@@ -24,7 +24,9 @@ import pytest
         "retry_after_date",
         "http400",
         "http401",
-        "http503",
+        "http500",
+        "transient_502",
+        "transient_reset",
         "invalid_count",
     ],
 )
@@ -58,6 +60,11 @@ const server = createServer(async (request, response) => {
   if (scenario.startsWith("recover") && attempts.length <= 2) status = 429;
   if (["persistent", "cancel", "deadline"].includes(scenario)) status = 429;
   if (scenario.startsWith("http")) status = Number(scenario.slice(4));
+  if (scenario === "transient_502" && attempts.length === 1) status = 502;
+  if (scenario === "transient_reset" && attempts.length === 1) {
+    request.socket.destroy();
+    return;
+  }
   if (scenario.startsWith("retry_after") && attempts.length === 1) {
     status = 429;
     if (scenario.endsWith("seconds")) {
@@ -108,7 +115,7 @@ for (const attempt of attempts) {
   assert.equal(attempt.body.messages[1].reasoning, "prior reasoning");
   assert.equal(attempt.body.chat_template_kwargs.reasoning_effort, "xhigh");
 }
-if (scenario.startsWith("recover") || scenario.startsWith("retry_after")) {
+if (["recover", "retry_after", "transient"].some(prefix => scenario.startsWith(prefix))) {
   assert.equal(failure, undefined);
   assert.equal(attempts.length, scenario.startsWith("recover") ? 3 : 2);
   assert.equal(result.payload.max_tokens, kind === "compaction" ? 7 : 262144 - 123);
@@ -156,6 +163,7 @@ console.log(JSON.stringify({ scenario, calls: attempts.length, elapsed_ms: Math.
         set(record)
         == {
             "kind",
+            "failure",
             "attempt",
             "max_attempts",
             "retry_planned",
@@ -167,5 +175,9 @@ console.log(JSON.stringify({ scenario, calls: attempts.length, elapsed_ms: Math.
     assert "fixture-only-key" not in completed.stderr
     assert "127.0.0.1" not in completed.stderr
     assert "count this exact payload" not in completed.stderr
+    if scenario == "transient_502":
+        assert [record["failure"] for record in records] == ["HTTP 502"]
+    if scenario == "transient_reset":
+        assert [record["failure"] for record in records] == ["connection error"]
     if scenario == "persistent":
         assert len(records) == 4 and records[-1]["retry_planned"] is False

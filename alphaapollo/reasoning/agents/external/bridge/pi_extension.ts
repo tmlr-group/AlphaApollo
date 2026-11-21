@@ -155,22 +155,34 @@ export async function fitContext(
   while (true) {
     requestSignal.throwIfAborted();
     attempts += 1;
-    response = await fetch(url, { method: "POST", headers, body, signal: requestSignal });
-    if (response.status !== 429) break;
+    // Transient gateway/replica failures (429, 502-504, connection reset) share one
+    // bounded backoff inside the tokenize deadline; a deadline or cancel is never retried.
+    let attempt: Response | undefined;
+    try {
+      attempt = await fetch(url, { method: "POST", headers, body, signal: requestSignal });
+    } catch (error) {
+      requestSignal.throwIfAborted();
+      if (!(error instanceof TypeError)) throw error;
+    }
+    if (attempt !== undefined && ![429, 502, 503, 504].includes(attempt.status)) {
+      response = attempt;
+      break;
+    }
     // Release the rejected connection before waiting; never replay generation.
-    await response.body?.cancel();
+    await attempt?.body?.cancel();
+    const failure = attempt === undefined ? "connection error" : `HTTP ${attempt.status}`;
+    const retryAfter = attempt?.headers.get("Retry-After") ?? null;
     requestSignal.throwIfAborted();
-    const retryAfter = response.headers.get("Retry-After");
     const seconds = retryAfter === null || retryAfter.trim() === "" ? NaN : Number(retryAfter);
     const afterMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 :
       Math.max(0, Date.parse(retryAfter ?? "") - Date.now()) || 0;
     const baseMs = 250 * 2 ** (attempts - 1);
     const waitMs = Math.min(timeoutMs, Math.max(baseMs, afterMs) + Math.random() * baseMs / 2);
     console.error(TOKENIZE_RETRY_PREFIX + JSON.stringify({ kind, attempt: attempts,
-      max_attempts: maxAttempts, retry_planned: attempts < maxAttempts,
+      failure, max_attempts: maxAttempts, retry_planned: attempts < maxAttempts,
       wait_ms: attempts < maxAttempts ? Math.ceil(waitMs) : 0,
       elapsed_ms: Math.ceil(performance.now() - started) }));
-    if (attempts === maxAttempts) throw new Error("context_limit tokenize failed: HTTP 429");
+    if (attempts === maxAttempts) throw new Error(`context_limit tokenize failed: ${failure}`);
     const waiting = performance.now();
     try {
       await delay(waitMs, undefined, { signal: requestSignal });

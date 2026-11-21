@@ -468,13 +468,13 @@ Explicit deadlines and measured counting durations appear in `context_budgets`
 as `tokenize_timeout_ms` and `tokenize_elapsed_ms`. A counting timeout still stops
 before generation without trimming history or changing the output-token budget.
 
-A `429` from `/tokenize` receives at most three retries with exponential backoff
-and jitter. `Retry-After` seconds and dates are respected within the same original
+A transient `/tokenize` failure (`429`, `502`, `503`, `504` or a connection error
+such as a reset) receives at most three retries with exponential backoff and jitter. `Retry-After` seconds and dates are respected within the same original
 counting deadline; waiting does not reset it or the outer session deadline.
 Cancellation interrupts both requests and waits. Other counting errors fail
 immediately, and this recovery never replays chat generation. Retried counts add
 `tokenize_attempts` and `tokenize_retry_wait_ms` to `context_budgets`; numeric
-attempt/wait diagnostics also appear in native stderr, without request bodies,
+attempt/wait/failure diagnostics also appear in native stderr, without request bodies,
 headers, credentials or endpoint URLs.
 
 An explicit `session.timeout_s: null` removes the native CLI wall deadline; omission
