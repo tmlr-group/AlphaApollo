@@ -458,23 +458,31 @@ Native compaction summaries retain their explicit reserve-based output budget,
 fitted to the remaining context. Invalid counts, a smaller server context and
 counting failures stop execution before generation; history is never trimmed.
 `context_budgets` retains the actual counts and limits for generation and summaries.
+When a session declares an enabled `compaction` and a counted prompt still does not
+fit `context_limit`, PiSession raises `PiContextExhausted`, whose `context_exhaustion`
+records the prompt count, the limit and the compaction settings. A robotics episode
+scores it as a valid failure: a `context_tokens` method budget, agent termination
+`context_exhausted_after_compaction` (AlphaDiana-dev#332). Without declared compaction
+the same stop remains a plain error and the episode is system-invalid.
 
-With `context_limit`, `session.tokenize_timeout_s` may set a longer counting-request
-deadline for large image histories or remote services (for example, `300`). Omit
-it to retain the 10-second default. It must be finite, positive, fit the Node timer
-range, and not exceed a finite `session.timeout_s`. It applies to both generation and
-compaction counting; the outer session deadline and cancellation still apply.
-Explicit deadlines and measured counting durations appear in `context_budgets`
-as `tokenize_timeout_ms` and `tokenize_elapsed_ms`. A counting timeout still stops
-before generation without trimming history or changing the output-token budget.
+With `context_limit`, `session.tokenize_timeout_s` sets the timeout of each counting
+attempt (default 60 seconds; for example, `300` for very large image histories). All
+attempts and their backoff share one counting deadline of four attempt timeouts. The
+value must be finite, positive, fit the Node timer range, and not exceed a finite
+`session.timeout_s`. It applies to both generation and compaction counting; the outer
+session deadline and cancellation still apply. Explicit attempt timeouts and measured
+counting durations appear in `context_budgets` as `tokenize_timeout_ms` and
+`tokenize_elapsed_ms`. An exhausted counting deadline still stops before generation
+without trimming history or changing the output-token budget.
 
-A `429` from `/tokenize` receives at most three retries with exponential backoff
-and jitter. `Retry-After` seconds and dates are respected within the same original
+A transient `/tokenize` failure (`429`, `502`, `503`, `504`, a connection error such
+as a reset, or an attempt timeout) receives at most three retries with exponential
+backoff and jitter. `Retry-After` seconds and dates are respected within the same
 counting deadline; waiting does not reset it or the outer session deadline.
 Cancellation interrupts both requests and waits. Other counting errors fail
 immediately, and this recovery never replays chat generation. Retried counts add
 `tokenize_attempts` and `tokenize_retry_wait_ms` to `context_budgets`; numeric
-attempt/wait diagnostics also appear in native stderr, without request bodies,
+attempt/wait/failure diagnostics also appear in native stderr, without request bodies,
 headers, credentials or endpoint URLs.
 
 An explicit `session.timeout_s: null` removes the native CLI wall deadline; omission

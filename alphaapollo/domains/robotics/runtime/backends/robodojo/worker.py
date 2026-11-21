@@ -20,15 +20,79 @@ from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import PRO
 from alphadiana.data_preprocess.robotics.protocols.robodojo_memory import (
     TASK_HORIZONS as MEMORY_HORIZONS,
 )
+from alphadiana.data_preprocess.robotics.protocols.robodojo_official import (
+    PROTOCOL as OFFICIAL_PROTOCOL,
+)
+from alphadiana.data_preprocess.robotics.protocols.robodojo_official import (
+    TASK_HORIZONS as OFFICIAL_HORIZONS,
+)
 from alphadiana.data_preprocess.robotics.protocols.robodojo_panel import case_identity, native_panel
 
 from alphaapollo.domains.robotics.runtime.backends import harness
 from alphaapollo.domains.robotics.runtime.backends.robodojo import protocol
 from alphaapollo.domains.robotics.runtime.backends.robodojo.control import Control
 
+# Diana's robodojo_fast5x50 PROTOCOL (named so older Diana installs still import):
+# the official streams of the Fast tasks, scored with the official exclusion rule.
+FAST_OFFICIAL_LOOP_PROTOCOL = "robodojo_fast5x50_officialloop_v1"
+OFFICIAL_EXCLUSION_PANELS = {OFFICIAL_PROTOCOL, FAST_OFFICIAL_LOOP_PROTOCOL}
+
 
 def _write(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+
+
+# Measured robot and object state after reset and after each step, so two replays
+# of one trace can be compared step by step. The reply to the evaluator keeps its
+# original fields.
+_TRACE_STATE = ("states", "eef_positions", "eef_quaternions_wxyz", "finger_joint_positions_m")
+_ENV_ROOT = "/World/envs/env_0"
+
+
+def _rigid_body_paths():
+    """Rigid-body prims of env 0, listed once per reset as rdsim_agent_check lists them."""
+    import omni.usd
+    from pxr import Usd, UsdPhysics
+
+    prim = omni.usd.get_context().get_stage().GetPrimAtPath(_ENV_ROOT)
+    if not prim or not prim.IsValid():
+        raise RuntimeError(f"RoboDojo stage has no {_ENV_ROOT}")
+    return [str(p.GetPath()) for p in Usd.PrimRange(prim) if p.HasAPI(UsdPhysics.RigidBodyAPI)]
+
+
+def _body_poses(env, paths):
+    """Rigid-body poses in the environment frame (world minus the env origin)."""
+    from omni.physx import get_physx_interface
+
+    physx = get_physx_interface()
+    origin = env.env_origins[0]
+    origin = np.asarray(origin.detach().cpu().numpy() if hasattr(origin, "detach") else origin)
+    poses = {}
+    for path in paths:
+        pose = physx.get_rigidbody_transformation(path)
+        if pose and pose.get("ret_val", True):
+            poses[path[len(_ENV_ROOT) :]] = {
+                "pos": (np.asarray(pose["position"], dtype=np.float64) - origin).tolist(),
+                "quat_xyzw": np.asarray(pose["rotation"], dtype=np.float64).tolist(),
+            }
+    return poses
+
+
+def _observed_state(observation, bodies):
+    state = {
+        name: np.asarray(observation[name], dtype=np.float64).tolist()
+        for name in _TRACE_STATE
+        if observation.get(name) is not None
+    }
+    numbers = list(state.values())
+    numbers += [[*b["pos"], *b["quat_xyzw"]] for b in (bodies or {}).values()]
+    if not all(np.isfinite(np.asarray(value, dtype=np.float64)).all() for value in numbers):
+        return None
+    return {**state, "bodies": bodies}
+
+
+def _trace_row(row, observation, bodies=None):
+    return {**row, "observed_state": _observed_state(observation, bodies)}
 
 
 class NativeWorker:
@@ -91,7 +155,9 @@ class NativeWorker:
         self.observation = None
         self.depth_frames = {}
         self.kinematics = None
-        self.native_horizon = {**TASK_HORIZONS, **MEMORY_HORIZONS}[case["task"]]
+        self.native_horizon = {**TASK_HORIZONS, **MEMORY_HORIZONS, **OFFICIAL_HORIZONS}[
+            case["task"]
+        ]
         self.horizon = self.native_horizon + extra_steps
         self.metadata = dict(
             simulator="RoboDojo",
@@ -244,6 +310,14 @@ class NativeWorker:
             ),
         )
         _write(self.output / "reset.json", result)
+        try:
+            self._body_paths = _rigid_body_paths()
+        except Exception:  # Outside Isaac, or a stage without env_0: record no bodies.
+            self._body_paths = None
+        _write(
+            self.output / "initial_state.json",
+            {"observed_state": _observed_state(self.observation, self._bodies())},
+        )
         _write(
             self.output / "initial_observation_fingerprint.json",
             {
@@ -253,6 +327,15 @@ class NativeWorker:
             },
         )
         return result
+
+    def _bodies(self):
+        """Object poses for the trace; a probe failure records none, never fails a step."""
+        if getattr(self, "_body_paths", None) is None:
+            return None
+        try:
+            return _body_poses(self.benchmark._env, self._body_paths)
+        except Exception:
+            return None
 
     def _step(self, args):
         if self.done or len(args["actions"]) != 1:
@@ -276,18 +359,35 @@ class NativeWorker:
             score=self.score,
         )
         with (self.output / "actions.jsonl").open("a") as stream:
-            stream.write(json.dumps(row, allow_nan=False) + "\n")
+            stream.write(
+                json.dumps(_trace_row(row, self.observation, self._bodies()), allow_nan=False)
+                + "\n"
+            )
         return dict(episode_id=self.episode_id, step_id=self.steps, steps=[row])
 
     def _finish(self, reason):
         self.finished = True
+        # The native official evaluator excludes support-arm instability from
+        # the score denominator. Other runtime errors remain errors, not exclusions.
+        unstable = (
+            self.done
+            and not self.poisoned
+            and self.panel["panel_id"] in OFFICIAL_EXCLUSION_PANELS
+            and 0 in getattr(self.benchmark._env, "unstable_envs", set())
+        )
+        # A clean stop before native termination keeps the native success and
+        # score read at that step; Apollo decides whether that stop is a
+        # protocol stop (scored) or a censored budget (excluded).
         outcome = dict(
-            status="native_completed" if self.done else "incomplete",
+            status="native_unstable_excluded"
+            if unstable
+            else "native_completed"
+            if self.done
+            else "native_stopped"
+            if not self.poisoned
+            else "incomplete",
             complete=self.done,
-            valid_for_success_rate=self.done and not self.poisoned,
-            # False only when every executed step is confirmed, so a stop before
-            # native termination can be scored as an ordinary failure.
-            state_uncertain=self.poisoned,
+            valid_for_success_rate=self.done and not self.poisoned and not unstable,
             native_control_steps=self.steps,
             native_step_limit=self.horizon,
             native_success=self.success,
@@ -297,6 +397,8 @@ class NativeWorker:
             metric_authority="vla-evaluation-harness",
             harness_revision=harness.REVISION,
         )
+        if self.panel["panel_id"] in OFFICIAL_EXCLUSION_PANELS:
+            outcome["native_unstable"] = unstable
         _write(self.output / "evaluation_outcome.json", outcome)
         return outcome
 
@@ -385,7 +487,10 @@ class NativeWorker:
                         self.kinematics = DualKinematics(self.benchmark._env)
                     planned = self.kinematics.plan(args["arm"], args["waypoints"])
                 except Exception as error:  # noqa: BLE001
-                    return {"step_id": self.steps, "error": f"reach check failed: {type(error).__name__}"}
+                    return {
+                        "step_id": self.steps,
+                        "error": f"reach check failed: {type(error).__name__}",
+                    }
                 return {"step_id": self.steps, **planned}
             if op == "finish_pilot":
                 return self._finish(args["reason"])
@@ -414,6 +519,30 @@ def _prepare_native_imports(native_checkout):
     # The SDK uses a namespace package. Loading it only after Kit starts lets a
     # later regular `utils` package replace its resolution, despite root order.
     importlib.import_module("utils.load_file")
+
+
+def serve_connection(connection, worker):
+    """Negotiate transport over metadata; never replay a simulator operation."""
+    allow_msgpack = False
+    while True:
+        try:
+            request, codec = protocol.receive_frame(connection, allow_msgpack=allow_msgpack)
+        except EOFError:
+            return
+        reply = dict(version=protocol.VERSION, id=request.get("id"))
+        try:
+            if request.get("version") != protocol.VERSION:
+                raise ValueError("Worker RPC version mismatch")
+            result = worker.dispatch(request["op"], request["args"])
+            if request["op"] == "metadata":
+                result = {**result, "rpc_codecs": protocol.available_codecs()}
+                allow_msgpack = protocol.MSGPACK in result["rpc_codecs"]
+            reply.update(ok=True, result=result)
+        except Exception as error:
+            reply.update(ok=False, error=f"{type(error).__name__}: {error}")
+            protocol.send(connection, reply, codec=codec)
+            raise
+        protocol.send(connection, reply, codec=codec)
 
 
 def main():
@@ -490,23 +619,7 @@ def main():
             listener.listen(1)
             connection, _ = listener.accept()
             with connection:
-                while True:
-                    try:
-                        request = protocol.receive(connection)
-                    except EOFError:
-                        break
-                    reply = dict(version=protocol.VERSION, id=request.get("id"))
-                    try:
-                        if request.get("version") != protocol.VERSION:
-                            raise ValueError("Worker RPC version mismatch")
-                        reply.update(
-                            ok=True, result=worker.dispatch(request["op"], request["args"])
-                        )
-                    except Exception as error:
-                        reply.update(ok=False, error=f"{type(error).__name__}: {error}")
-                        protocol.send(connection, reply)
-                        raise
-                    protocol.send(connection, reply)
+                serve_connection(connection, worker)
     finally:
         benchmark.cleanup()
 

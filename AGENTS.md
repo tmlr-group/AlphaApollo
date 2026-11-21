@@ -46,6 +46,12 @@ Do not describe disabled CI or skipped runtime checks as passing.
 
 Component schema changes must include regenerated adjacent JSON Schema artifacts. Changes that touch optional GPU, environment, or training integrations should document any checks that could not run locally.
 
+## Robotics simulation
+
+- Start every RoboDojo simulator through `rd-sim` from a machine whose `rd-setup` verdict is `usable`; never run Isaac Sim directly, through Docker/enroot, or from the official `install.sh` environment for results you compare, pool, or report. Commands and the `rd-setup` verdicts: [robodojo-sim-env.md](docs/domains/robotics/robodojo-sim-env.md#2-how-to-use-it).
+- The AlphaApollo harness worker starts RoboDojo through `rd-sim` only in its opt-in rd-sim launch mode. Until that mode is the default, record each harness run's launch mode and never pool or compare runs launched without `rd-sim` with `rd-sim` runs.
+- Release roots are read-only; keep caches and outputs under your own `RD_CACHE`/`RD_OUT`. Use only idle GPUs and never stop another user's process.
+
 ## Main integration policy
 
 - Follow `DEVELOPMENT.md` for A/B classification, validation, review deadlines, branch cleanup, and cross-repository dependencies. Classify the entire pending range from target main to candidate head by semantics, not filenames or the last commit.

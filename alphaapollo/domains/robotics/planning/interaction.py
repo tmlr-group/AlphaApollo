@@ -19,6 +19,7 @@ the reverse dependency would create a cycle at the composition boundary.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from inspect import getattr_static
@@ -62,6 +63,8 @@ __all__ = [
 
 _MISSING = object()
 _HORIZON_REASON = "policy_horizon_exhausted"
+# Bounds how long the controller waits for an in-flight native step at close.
+_ACTION_WINDOW_DRAIN_S = 120.0
 
 
 class _EpisodeDeadline(BaseException):
@@ -197,6 +200,11 @@ class EpisodeInteraction:
         self._fatal: BaseException | None = None
         self._proxy_claimed = False
         self._proxy: ControllerBackendProxy | None = None
+        # A tool-loop or served agent steps from its bridge thread while the
+        # controller's thread waits; the controller must not freeze or finish
+        # the Episode while a native step is in flight.
+        self._dispatch_lock = threading.RLock()
+        self._action_window_closed = False
 
     @property
     def supports_action_capabilities(self) -> bool:
@@ -306,11 +314,30 @@ class EpisodeInteraction:
         self._proxy = proxy
         return proxy
 
+    def close_action_window(self) -> bool:
+        """Refuse later actions once any in-flight one returns; False if it never does."""
+
+        if not self._dispatch_lock.acquire(timeout=_ACTION_WINDOW_DRAIN_S):
+            return False
+        try:
+            self._action_window_closed = True
+        finally:
+            self._dispatch_lock.release()
+        return True
+
     def execute_policy(
         self, action: RobotAction, *, before_dispatch: Callable[[], None] | None = None
     ) -> RobotTransition:
         """Execute one raw action and append a complete policy ledger entry."""
 
+        with self._dispatch_lock:
+            if self._action_window_closed:
+                raise ActionDispatchExpired("the controller has closed this Episode's actions")
+            return self._execute_policy_locked(action, before_dispatch=before_dispatch)
+
+    def _execute_policy_locked(
+        self, action: RobotAction, *, before_dispatch: Callable[[], None] | None
+    ) -> RobotTransition:
         self.raise_if_fatal()
         if not isinstance(action, RobotAction):
             raise TypeError("action must be a RobotAction")

@@ -95,6 +95,41 @@ def test_observations_are_also_evicted_by_file_count(tmp_path, monkeypatch):
     ]
 
 
+def _obs_calls(area):
+    return sorted({int(p[9:13]) for p in area.manifest() if p.startswith("obs/call_")})
+
+
+def test_key_frames_are_evicted_last(tmp_path, monkeypatch):
+    monkeypatch.setattr(_harness_area, "OBS_EVICT_BYTES", 35)
+    cited = {2, 9}  # call 9 never exists; it takes no place among the kept.
+    area = HarnessArea(tmp_path / "harness", cited_calls=lambda: cited)
+    for call in range(6):
+        area.put(f"obs/call_{call:04d}/head.jpg", b"x" * 10)
+        area.append("obs/index.jsonl", {"seq": call, "dir": f"obs/call_{call:04d}"})
+    # The initial and the cited frames stay; the others go oldest first.
+    assert area.evicted_calls == [1, 3, 4] and _obs_calls(area) == [0, 2, 5]
+    index = [json.loads(line)["seq"] for line in area.read("obs/index.jsonl").splitlines()]
+    assert index == [0, 2, 5]
+    # Citations are read again at each eviction.
+    cited.clear()
+    area.put("obs/call_0006/head.jpg", b"x" * 10)
+    assert area.evicted_calls == [1, 3, 4, 2] and _obs_calls(area) == [0, 5, 6]
+
+
+def test_kept_key_frames_are_bounded(tmp_path, monkeypatch):
+    monkeypatch.setattr(_harness_area, "MAX_CITED_KEY_FRAMES", 1)
+    monkeypatch.setattr(_harness_area, "OBS_EVICT_BYTES", 35)
+    area = HarnessArea(tmp_path / "harness", cited_calls=lambda: {0, 2, 3})
+    for call in range(5):
+        area.put(f"obs/call_{call:04d}/head.jpg", b"x" * 10)
+    # Call 0 is always kept and is not counted; only the earliest other citation is.
+    assert area.evicted_calls == [1, 3] and _obs_calls(area) == [0, 2, 4]
+    # When key frames alone exceed the bound, they go too, but the newest frames stay.
+    monkeypatch.setattr(_harness_area, "OBS_EVICT_BYTES", 15)
+    area.put("obs/call_0005/head.jpg", b"x" * 10)
+    assert area.evicted_calls == [1, 3, 4, 0, 2] and _obs_calls(area) == [5]
+
+
 def test_appended_lines_keep_the_manifest_equal_to_the_file(tmp_path, monkeypatch):
     monkeypatch.setattr(_harness_area, "OBS_EVICT_BYTES", 15)
     area = HarnessArea(tmp_path / "harness")
@@ -129,6 +164,22 @@ def test_interface_digest_follows_the_granted_contract():
     digest = episode_workspace.interface_sha256(("read", "ls"))
     assert digest == episode_workspace.interface_sha256(["ls", "read"])
     assert digest != episode_workspace.interface_sha256(("read", "ls", "write"))
+    # The facts guide is part of what the agent is told.
+    assert digest == episode_workspace.interface_sha256(("read", "ls"), facts_guide=False)
+    assert digest != episode_workspace.interface_sha256(("read", "ls"), facts_guide=True)
+
+
+def test_facts_guide_extends_the_same_readme_for_every_task():
+    from alphaapollo.tool_execution.tools.episode_workspace import (
+        FACTS_GUIDE,
+        WORKSPACE_README,
+        workspace_readme,
+    )
+
+    assert workspace_readme() == WORKSPACE_README
+    guided = workspace_readme(facts_guide=True)
+    assert guided.startswith(WORKSPACE_README) and guided.endswith(FACTS_GUIDE)
+    assert "notes/facts.md" in FACTS_GUIDE and "[obs/call_N]" in FACTS_GUIDE
 
 
 real = pytest.mark.skipif(
@@ -181,6 +232,26 @@ def test_closed_workspace_takes_no_more_harness_writes(tmp_path):
     with pytest.raises(FileNotFoundError):
         HarnessArea.put(w._harness, "obs/call_0002/head.png", b"x")
     assert not (tmp_path / "run").exists()
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_notes_choose_the_key_frames_only_when_enabled(tmp_path, monkeypatch, keep):
+    monkeypatch.setattr(_harness_area, "OBS_EVICT_BYTES", 45)
+    w = workspace(tmp_path / "kit", keep_key_frames=keep)
+    w._temporary = tmp_path / "run"
+    w._temporary.mkdir()
+    (tmp_path / "reader.py").write_bytes(b"")
+    w._configure_mounts(tmp_path / "kit", tmp_path / "reader.py", tmp_path / "meta.json")
+    w._files["notes/facts.md"] = "- [obs/call_0001] red block left | cup covers it\n"
+    w._files["notes/plan.md"] = "compare with /workspace/obs/call_0002/head.png"
+    w._files["scripts/check.py"] = "# obs/call_0003"  # Only notes/ choose key frames.
+    assert w._cited_calls() == {1, 2}
+    for call in range(5):
+        w.put(f"obs/call_{call:04d}/head.jpg", b"x" * 10)
+    kept = [0, 1, 2, 4] if keep else [1, 2, 3, 4]
+    assert _obs_calls(w._harness) == kept
+    with pytest.raises(TypeError):
+        workspace(tmp_path / "kit2", keep_key_frames="yes")
 
 
 def test_summary_write_never_raises():

@@ -63,6 +63,7 @@ _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES = MappingProxyType(
         "libero_lifelong_v1": ("robotics/profiles/libero/libero_lifelong_v1.yaml"),
         "robocasa365_v1": ("robotics/profiles/robocasa/robocasa365_v1.yaml"),
         "robodojo_panel60_v1": ("robotics/profiles/robodojo/panel60_v1.yaml"),
+        "robodojo_official_v1": ("robotics/profiles/robodojo/official_v1.yaml"),
         "vlabench_track1_openpi_v1": ("robotics/profiles/vlabench/track1_openpi_v1.yaml"),
     }
 )
@@ -329,9 +330,33 @@ class RoboticsExecutionConfig:
     scope: str
     concurrency: int = 1
     resume: bool = False
+    task_timeout_s: float | None = None
+    parallel_unit: str = "task"
+    worker_timeout_s: float | None = None
+    episode_assignment: str = "contiguous"
+    engine: str = "alphaapollo"
+    harness_endpoint: str | None = None
 
     def __post_init__(self) -> None:
         _require_non_empty_string(self.run_id, "execution.run_id")
+        if self.engine not in {"harness", "alphaapollo"}:
+            raise ConfigError("execution.engine must be 'harness' or 'alphaapollo'")
+        if self.harness_endpoint is not None:
+            from urllib.parse import urlparse
+
+            _require_non_empty_string(self.harness_endpoint, "execution.harness_endpoint")
+            try:
+                endpoint = urlparse(self.harness_endpoint)
+                valid = (
+                    endpoint.scheme in {"ws", "wss"} and endpoint.hostname and not endpoint.fragment
+                )
+                _ = endpoint.port  # Validate malformed or out-of-range ports during preflight.
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ConfigError("execution.harness_endpoint must be a ws:// or wss:// URL")
+            if self.engine != "harness":
+                raise ConfigError("execution.harness_endpoint requires engine='harness'")
         if self.scope not in _ROBOTICS_EXECUTION_SCOPES:
             raise ConfigError("execution requires scope='diagnostic' or 'formal'")
         if not isinstance(self.coverage, CoverageConfig):
@@ -339,6 +364,32 @@ class RoboticsExecutionConfig:
         _require_positive_int(self.concurrency, "execution.concurrency")
         if not isinstance(self.resume, bool):
             raise ConfigError("execution.resume must be a bool")
+        if self.parallel_unit not in {"task", "episode"}:
+            raise ConfigError("execution.parallel_unit must be 'task' or 'episode'")
+        if self.parallel_unit == "episode" and self.concurrency == 1:
+            raise ConfigError("execution.parallel_unit='episode' requires concurrency>1")
+        if self.episode_assignment not in {"contiguous", "shuffled"}:
+            raise ConfigError("execution.episode_assignment must be 'contiguous' or 'shuffled'")
+        if self.episode_assignment != "contiguous" and self.parallel_unit != "episode":
+            raise ConfigError(
+                "execution.episode_assignment='shuffled' requires parallel_unit='episode'"
+            )
+        for unit, field in (("task", "task_timeout_s"), ("episode", "worker_timeout_s")):
+            timeout = getattr(self, field)
+            if timeout is None:
+                continue
+            import math
+
+            if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+                raise ConfigError(f"execution.{field} must be finite and positive")
+            if self.concurrency == 1:
+                raise ConfigError(f"execution.{field} requires execution.concurrency>1")
+            if self.parallel_unit != unit:
+                raise ConfigError(f"execution.{field} requires parallel_unit='{unit}'")
+
+    @property
+    def job_timeout_s(self) -> float | None:
+        return self.task_timeout_s if self.parallel_unit == "task" else self.worker_timeout_s
 
 
 @dataclass(frozen=True, slots=True)
@@ -427,9 +478,9 @@ class RoboticsRunConfig:
                 "robotics_evaluation execution requires scoring.type='robotics_episode'"
             )
         driver_type = self.driver.type
-        if driver_type not in {"fake", "direct", "agent"}:
+        if driver_type not in {"fake", "direct", "agent", "replay"}:
             raise ConfigError(
-                "robotics_evaluation driver.type must be 'fake', 'direct', or 'agent'"
+                "robotics_evaluation driver.type must be 'fake', 'direct', 'agent', or 'replay'"
             )
         if self.workflow is not None:
             if driver_type != "agent":
@@ -446,13 +497,17 @@ class RoboticsRunConfig:
                     f"driver.options fields: {sorted(conflicts)}"
                 )
             _require_positive_int(self.driver.options.get("max_turns"), "driver.options.max_turns")
-        if driver_type in {"fake", "direct"} and runtimes:
+        if driver_type in {"fake", "direct", "replay"} and runtimes:
             raise ConfigError(f"robotics_evaluation {driver_type} driver requires runtimes: {{}}")
         if driver_type == "direct" and self.deployment is None and self.policy is None:
             raise ConfigError("direct driver requires deployment or policy")
+        if self.execution.engine == "harness" and driver_type != "direct":
+            raise ConfigError("execution.engine='harness' supports Direct VLA only")
         if driver_type == "fake":
             if self.deployment is not None or self.policy is not None:
                 raise ConfigError("robotics_evaluation fake driver rejects deployment or policy")
+        if driver_type == "replay" and self.execution.scope != "diagnostic":
+            raise ConfigError("robotics_evaluation replay driver is diagnostic-only")
         if driver_type == "agent" and self.workflow is None:
             runtime = self.driver.options.get("runtime")
             _require_non_empty_string(runtime, "driver.options.runtime")
@@ -560,6 +615,7 @@ def parse_robotics_run_config(
     if scoring_raw is not None:
         _reject_in_loop_grading(top.get("environment"))
 
+    driver = _parse_resource(top["driver"], "run.driver") if top.get("driver") is not None else None
     return RoboticsRunConfig(
         version=_raw_int(top["version"], "run.version"),
         workflow=workflow,
@@ -583,9 +639,7 @@ def parse_robotics_run_config(
             if top.get("deployment") is not None
             else None
         ),
-        driver=(
-            _parse_resource(top["driver"], "run.driver") if top.get("driver") is not None else None
-        ),
+        driver=driver,
         memory=_parse_memory(top.get("memory"), root),
     )
 
@@ -614,7 +668,23 @@ def _parse_robotics_execution(value: Any) -> RoboticsExecutionConfig:
     raw = _mapping(value, where)
     if raw.get("scope") not in _ROBOTICS_EXECUTION_SCOPES:
         raise ConfigError("execution requires scope='diagnostic' or 'formal'")
-    _reject_unknown(raw, {"scope", "concurrency", "resume", "run_id", "coverage"}, where)
+    _reject_unknown(
+        raw,
+        {
+            "scope",
+            "concurrency",
+            "resume",
+            "run_id",
+            "coverage",
+            "task_timeout_s",
+            "parallel_unit",
+            "worker_timeout_s",
+            "episode_assignment",
+            "engine",
+            "harness_endpoint",
+        },
+        where,
+    )
     coverage = None
     if raw.get("coverage") is not None:
         coverage_raw = _mapping(raw["coverage"], f"{where}.coverage")
@@ -647,6 +717,19 @@ def _parse_robotics_execution(value: Any) -> RoboticsExecutionConfig:
         scope=_raw_string(raw.get("scope", "diagnostic"), "execution.scope"),
         concurrency=_raw_int(raw.get("concurrency", 1), "execution.concurrency"),
         resume=raw.get("resume", False),
+        engine=_raw_string(
+            raw.get(
+                "engine", "harness" if raw.get("harness_endpoint") is not None else "alphaapollo"
+            ),
+            "execution.engine",
+        ),
+        harness_endpoint=raw.get("harness_endpoint"),
+        task_timeout_s=raw.get("task_timeout_s"),
+        parallel_unit=_raw_string(raw.get("parallel_unit", "task"), "execution.parallel_unit"),
+        worker_timeout_s=raw.get("worker_timeout_s"),
+        episode_assignment=_raw_string(
+            raw.get("episode_assignment", "contiguous"), "execution.episode_assignment"
+        ),
     )
 
 
@@ -664,7 +747,16 @@ def robotics_config_digest(config: RoboticsRunConfig | object) -> str:
     payload.pop("output", None)
     for key in ("path", "task_payload_path"):
         payload["dataset"].pop(key, None)
-    for key in ("concurrency", "resume"):
+    for key in (
+        "concurrency",
+        "resume",
+        "task_timeout_s",
+        "parallel_unit",
+        "worker_timeout_s",
+        "episode_assignment",
+        "engine",
+        "harness_endpoint",
+    ):
         payload["execution"].pop(key, None)
     for resource in payload["runtimes"].values():
         options = resource.get("options", {}).get("backend", {}).get("options", {})

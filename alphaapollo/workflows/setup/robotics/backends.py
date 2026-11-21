@@ -221,6 +221,7 @@ def _validate_libero_backend_options(value: object) -> None:
             "camera_width",
             "environment_version",
             "asset_root",
+            "render_mode",
             "record_dir",
             "record_fps",
             "enable_depth",
@@ -229,6 +230,15 @@ def _validate_libero_backend_options(value: object) -> None:
         where="environment.options.backend.options",
     )
     _validate_enable_depth(options)
+    if "render_mode" in options:
+        from alphaapollo.domains.robotics.runtime.backends.libero.validation import (
+            validate_render_mode,
+        )
+
+        try:
+            validate_render_mode(options["render_mode"])
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
     for name in ("camera_height", "camera_width", "record_fps"):
         if name in options:
             candidate = options[name]
@@ -420,6 +430,7 @@ def _libero_robot_backend(
         camera_width=(options.get("camera_width", 256) if camera_width is None else camera_width),
         environment_version=options.get("environment_version"),
         asset_root=options.get("asset_root"),
+        render_mode=options.get("render_mode", "native"),
         record_dir=options.get("record_dir"),
         record_fps=options.get("record_fps", 20),
         enable_depth=options.get("enable_depth", False),

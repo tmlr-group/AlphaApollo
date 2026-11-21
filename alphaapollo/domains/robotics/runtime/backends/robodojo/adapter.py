@@ -13,10 +13,18 @@ from alphadiana.data_preprocess.robotics.protocols.robodojo_contracts import (
 from alphadiana.data_preprocess.robotics.protocols.robodojo_memory import (
     PROTOCOL as MEMORY_PROTOCOL,
 )
+from alphadiana.data_preprocess.robotics.protocols.robodojo_official import (
+    PROTOCOL as OFFICIAL_PROTOCOL,
+)
 
 from alphaapollo.domains.robotics.runtime.backends.robodojo.control import Control
 from alphaapollo.domains.robotics.runtime.backends.robodojo.observation import Observation
 from alphaapollo.domains.robotics.runtime.backends.robodojo.rpc import _PROTOCOL_SHA256
+
+# Diana's robodojo_fast10 and robodojo_fast5x50 PROTOCOLs, named here so older
+# Diana installs still import. Only fast10 requires each case's exact layout.
+FAST_PROTOCOL = "robodojo_fast10_v1"
+FAST_OFFICIAL_LOOP_PROTOCOL = "robodojo_fast5x50_officialloop_v1"
 
 
 class RoboDojoBackend(Control, Observation):
@@ -96,7 +104,13 @@ class RoboDojoBackend(Control, Observation):
             }
             if any(meta.get(k) != v for k, v in expected.items()):
                 raise ValueError("RoboDojo worker task/embodiment metadata does not match")
-            evaluated = task.backend_metadata.get("protocol") in {PROTOCOL, MEMORY_PROTOCOL}
+            evaluated = task.backend_metadata.get("protocol") in {
+                PROTOCOL,
+                MEMORY_PROTOCOL,
+                OFFICIAL_PROTOCOL,
+                FAST_PROTOCOL,
+                FAST_OFFICIAL_LOOP_PROTOCOL,
+            }
             if self._expected_harness_revision is not None and (
                 meta.get("harness_revision") != self._expected_harness_revision
                 or meta.get("episode_lifecycle") != "task"
@@ -136,7 +150,11 @@ class RoboDojoBackend(Control, Observation):
                 )
             if reset_meta.get("eval_seed") != context.simulator_seed or not layout_matches:
                 raise ValueError("RoboDojo eval_seed/layout_id differs from the prepared task")
-            if self._require_exact_layout and (
+            # A Fast case names one exact scene; a replacement layout is a different one.
+            exact = self._require_exact_layout or (
+                task.backend_metadata.get("protocol") == FAST_PROTOCOL
+            )
+            if exact and (
                 type(reset_meta.get("layout_id")) is not int
                 or reset_meta["layout_id"] != context.initial_state_index
             ):

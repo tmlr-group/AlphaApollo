@@ -178,7 +178,7 @@ class AgentEpisodeSession:
         }
         self._identify_regions = identify_regions
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
-        # Opt-in per-episode workspace (image, python, timeout_s, archive_dir).
+        # Opt-in per-episode workspace (image, python, timeout_s, archive_dir, memory_aids).
         self._workspace = dict(workspace) if workspace is not None else None
         self._prompt_layers = None
         if prompt_layers is not None:
@@ -490,18 +490,24 @@ class AgentEpisode:
         self.task: AgentTask
         self._task_key: str
 
+    def _planner_instruction(self) -> str:
+        """Current official task description without requiring prepare()."""
+
+        task = self.interaction.task
+        if task.benchmark == "robodojo":
+            from alphaapollo.domains.robotics.robodojo_requirements import planner_instruction
+
+            return planner_instruction(
+                task.backend_metadata.get("native_task"),
+                self.interaction.observation.backend_metadata.get("detailed_instruction"),
+            )
+        return task.instruction
+
     def prepare(self) -> None:
         interaction = self.interaction
 
         task = interaction.task
-        instruction = task.instruction
-        if task.benchmark == "robodojo":
-            from alphaapollo.domains.robotics.robodojo_requirements import planner_instruction
-
-            instruction = planner_instruction(
-                task.backend_metadata.get("native_task"),
-                interaction.observation.backend_metadata.get("detailed_instruction"),
-            )
+        instruction = self._planner_instruction()
         metadata = dict(task.backend_metadata)
         metadata.pop("initial_state_index", None)
         payload = {
@@ -721,12 +727,12 @@ class AgentEpisode:
             )
             if self._session._require_original_vla_instruction:
                 parameters = thaw_json(narrowed.parameters)
-                parameters["properties"]["instruction"]["enum"] = [self.task.prompt]
+                parameters["properties"]["instruction"]["enum"] = [self._planner_instruction()]
                 narrowed = replace(narrowed, parameters=parameters)
             tool_specs = [narrowed if spec.tool_id == "vla_act" else spec for spec in tool_specs]
         environment = RobotEnvironment(
             episode=episode,
-            instruction=self.task.prompt,
+            instruction=self._planner_instruction(),
             task_id=interaction.task.task_id,
             benchmark=interaction.task.benchmark,
             tool_bridge=bridge,
@@ -776,25 +782,32 @@ class AgentEpisode:
         from pathlib import Path
 
         from alphaapollo.tool_execution.tools.episode_workspace import (
-            WORKSPACE_README,
             PodmanEpisodeWorkspaceExecutor,
+            workspace_readme,
         )
 
+        aids = set(options.get("memory_aids", ()))
+        readme = workspace_readme(facts_guide="facts_guide" in aids)
         kit = Path(tempfile.mkdtemp(prefix="apollo-robokit-"))
         try:
             (kit / "robokit").mkdir()
-            (kit / "robokit/README.md").write_text(WORKSPACE_README, encoding="utf-8")
+            (kit / "robokit/README.md").write_text(readme, encoding="utf-8")
             # The executor keeps the registered text; the directory is not needed after.
             workspace = PodmanEpisodeWorkspaceExecutor(
                 str(kit),
-                {"robokit/README.md": hashlib.sha256(WORKSPACE_README.encode()).hexdigest()},
+                {"robokit/README.md": hashlib.sha256(readme.encode()).hexdigest()},
                 image=options["image"],
                 python_executable=options.get("python", "/usr/local/bin/python"),
                 timeout_s=options.get("timeout_s", 20),
+                keep_key_frames="protect_key_frames" in aids,
             )
         finally:
             shutil.rmtree(kit)
-        return {"workspace": workspace, "workspace_archive_dir": options.get("archive_dir")}
+        return {
+            "workspace": workspace,
+            "workspace_archive_dir": options.get("archive_dir"),
+            "workspace_image_pointers": "image_pointers" in aids,
+        }
 
     def completed_evidence(self) -> dict[str, Any]:
         from alphaapollo.reasoning.agents.evidence import agent_trajectory_record

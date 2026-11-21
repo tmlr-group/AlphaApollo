@@ -44,6 +44,7 @@ from alphaapollo.workflows.setup.robotics import backends, methods, providers
 from alphaapollo.workflows.setup.robotics import deployment as deployment_resources
 from alphaapollo.workflows.setup.robotics import verification as robotics_verification
 from alphaapollo.workflows.setup.robotics.config import RoboticsRunConfig
+from alphaapollo.workflows.setup.robotics.robodojo import RoboDojoWorkerAssignment
 
 
 def _validate_evaluation_profile_ownership(config: RoboticsRunConfig) -> None:
@@ -145,6 +146,15 @@ def _validate_robotics_evaluation_config(config: RoboticsRunConfig) -> _Robotics
     if (profile.benchmark == "vlabench") != (backend.type == "vlabench") and backend.type != "fake":
         raise ConfigError("VLABench Profile and Backend must be selected together")
     if (
+        backend.type == "libero"
+        and backend.options.get("render_mode", "native") != "native"
+        and config.execution.scope != "diagnostic"
+    ):
+        raise ConfigError("LIBERO alternate render_mode requires diagnostic scope")
+    from alphaapollo.workflows.setup.robotics.jobs import validate_parallel_config
+
+    validate_parallel_config(config)
+    if (
         profile.benchmark == "robodojo" or backend.type == "robodojo"
     ) and "worker_command" in backend.options:
         from alphaapollo.workflows.setup.robotics.robodojo import validate_config
@@ -164,6 +174,11 @@ def _validate_robotics_evaluation_config(config: RoboticsRunConfig) -> _Robotics
             "harness-backed LIBERO evaluations require "
             "evaluation_profile.initial_state_selection='task_stream'"
         )
+    if driver_type == "replay":
+        replay = methods._replay_method_spec(config.driver)
+        if backend.type != "fake":
+            raise ConfigError("replay supports the RoboDojo worker backend or a fake Backend")
+        return _RoboticsEvaluationSpec(backend=backend, method=replay)
     if driver_type == "fake":
         methods._fake_evaluation_method_spec(config.driver)
         if backend.type != "fake":
@@ -213,8 +228,6 @@ def _validate_robotics_evaluation_config(config: RoboticsRunConfig) -> _Robotics
         )
     if options.get("artifact_root") is None:
         raise ConfigError("real robotics evaluation requires environment.options.artifact_root")
-    if config.execution.concurrency != 1:
-        raise ConfigError("real robotics evaluation requires execution.concurrency=1")
     if config.execution.resume:
         raise ConfigError("real robotics evaluation requires execution.resume=false")
     coverage = config.execution.coverage
@@ -259,7 +272,9 @@ def _validate_robotics_evaluation_config(config: RoboticsRunConfig) -> _Robotics
             method = methods._validate_agent_method_options(config)
         return _RoboticsEvaluationSpec(backend=backend, method=method)
     deployment = deployment_resources._openpi_deployment_spec(
-        config.deployment, adapter_identity=adapter_identity
+        config.deployment,
+        adapter_identity=adapter_identity,
+        benchmark=config.evaluation_profile.benchmark,
     )
 
     if driver_type == "direct":
@@ -427,6 +442,8 @@ def _native_backend_binding(
             assets_verified=False,
             verification_stage="reset",
         )
+        if backend.options.get("render_mode", "native") != "native":
+            identity.update(render_mode=backend.options["render_mode"], diagnostic_only=True)
     elif backend.type == "vlabench":
         from alphaapollo.domains.robotics.runtime.backends.harness import REVISION
 
@@ -523,6 +540,7 @@ def _bind_managed_robodojo_resources(
     services: tuple[dict[str, Any], dict[str, Any]],
     root: Path | None,
     owned: list[object],
+    robodojo_worker: RoboDojoWorkerAssignment | None = None,
 ) -> _ResourceBinding:
     """Bind the task-scoped worker/policy pair and native episode finalization."""
 
@@ -543,27 +561,43 @@ def _bind_managed_robodojo_resources(
 
     worker, policy_options = services
     store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
-    policy = RoboDojoPolicy(options=policy_options, load_artifact=store.get)
+    shared = {"server_id": robodojo_worker.server_id} if robodojo_worker else {}
+    policy = RoboDojoPolicy(options=policy_options, load_artifact=store.get, **shared)
     owned.append(policy)
     backend = ManagedRoboDojoBackend(
-        worker=worker,
+        worker={**worker, "port": robodojo_worker.port} if robodojo_worker else worker,
         policy=policy,
         root=root or config.output.directory,
         artifact_root=config.environment.options["artifact_root"],
         eval_seed=config.evaluation_profile.simulator_seed,
+        **({"isolate_processes": False} if robodojo_worker else {}),
     )
     owned.append(backend)
-    backend_factory = lambda: backend  # noqa: E731
+
+    def backend_factory():
+        if policy_options.get("shared") and robodojo_worker is None:
+            raise RuntimeError("Parallel RoboDojo backend requires a scheduler worker assignment")
+        return backend
+
     fatal_adapter = RunScopedVLAAdapter(policy, close_policy=policy.close_transport)
     adapter_identity_dict = {
         "type": "robodojo_native",
         "action_layout": ACTION_LAYOUT.to_dict(),
         "openpi_source_revision": OPENPI_REVISION,
     }
+    lifecycle = "task_worker_episode_policy"
+    if policy_options.get("lifecycle") == "external":
+        lifecycle = "task_worker_shared_policy"
+    elif policy_options.get("shared"):
+        lifecycle = (
+            "task_worker_shared_task_policy"
+            if policy_options.get("reuse_for_task")
+            else "task_worker_shared_batch_policy"
+        )
+    elif policy_options.get("reuse_for_task"):
+        lifecycle = "task_worker_task_policy"
     deployment_identity = {
-        "type": "task_worker_task_policy"
-        if policy_options.get("reuse_for_task")
-        else "task_worker_episode_policy",
+        "type": lifecycle,
         "checkpoint_sha256": policy_options["checkpoint_sha256"],
         "checkpoint_identity_verified": False,
         "policy_rng_seed": 0,
@@ -683,6 +717,7 @@ def _compose_resources(
     root: Path | None = None,
     workflow_replica_index: int | None = None,
     verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
+    robodojo_worker: RoboDojoWorkerAssignment | None = None,
 ) -> RobotEvaluationResources:
     """Acquire a validated run-scoped method without resetting the simulator.
 
@@ -700,8 +735,12 @@ def _compose_resources(
     pi_configured_default, pi_runner_version = methods._probe_agent_runtime(
         method_spec.single_agent if isinstance(method_spec, methods._WorkflowMethodSpec) else None
     )
-    if config.driver.type == "fake":
-        evaluation_method, method_identity = methods._build_fake_evaluation_method(config.driver)
+    if config.driver.type in {"fake", "replay"} and backend_resource.type == "fake":
+        evaluation_method, method_identity = (
+            methods._build_fake_evaluation_method(config.driver)
+            if config.driver.type == "fake"
+            else methods._build_replay_evaluation_method(method_spec)
+        )
         backend_options = _thaw_json(backend_resource.options)
         return RobotEvaluationResources(
             evaluation_method=evaluation_method,
@@ -734,7 +773,11 @@ def _compose_resources(
             )
         elif spec.robodojo_services is not None:
             binding = _bind_managed_robodojo_resources(
-                config, services=spec.robodojo_services, root=root, owned=owned
+                config,
+                services=spec.robodojo_services,
+                root=root,
+                owned=owned,
+                robodojo_worker=robodojo_worker,
             )
         else:
             assert spec.deployment is not None
@@ -797,6 +840,7 @@ def compose_robotics_evaluation_resources(
     *,
     root: Path | None = None,
     workflow_replica_index: int | None = None,
+    robodojo_worker: RoboDojoWorkerAssignment | None = None,
 ) -> RobotEvaluationResources:
     """Acquire one run-scoped robotics method without resetting the simulator.
 
@@ -824,12 +868,25 @@ def compose_robotics_evaluation_resources(
         raise ConfigError("workflow_replica_index must select a configured ensemble replica")
 
     resolved, verifier_specs = _resolve_composition_config(config)
+    if robodojo_worker is not None:
+        services = resolved.robodojo_services
+        if services is None or not services[1].get("shared"):
+            raise ConfigError("Worker assignment requires shared RoboDojo deployment")
+        first_port = services[0]["port"]
+        if (
+            type(robodojo_worker.port) is not int
+            or not first_port <= robodojo_worker.port < first_port + config.execution.concurrency
+            or not isinstance(robodojo_worker.server_id, str)
+            or not robodojo_worker.server_id
+        ):
+            raise ConfigError("Invalid RoboDojo worker assignment")
     return _compose_resources(
         config,
         spec=resolved,
         verifier_specs=verifier_specs,
         root=root,
         workflow_replica_index=workflow_replica_index,
+        robodojo_worker=robodojo_worker,
     )
 
 

@@ -482,7 +482,12 @@ def test_setup_requires_the_cli_in_the_selected_environment(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     ("name", "version"),
-    [("unrelated", "0.1.0"), ("alphacore-cli", "0.1.0"), ("alphacore-cli", "9.0")],
+    [
+        ("unrelated", "0.1.0"),
+        ("alphacore-cli", "0.1.0"),
+        ("alphacore-cli", "0.2.0"),
+        ("alphacore-cli", "9.0"),
+    ],
 )
 def test_setup_rejects_a_wrong_local_distribution_before_install(
     tmp_path: Path,
@@ -567,3 +572,38 @@ def test_openpi_parser_bootstraps_installed_cli_without_site(tmp_path: Path) -> 
     )
     assert result.returncode == 0, result.stderr
     assert "--checkpoint-identity" in result.stdout
+
+
+def test_setup_rejects_an_installed_legacy_cli_before_serving(tmp_path: Path) -> None:
+    _require_openpi_source()
+    environment = tmp_path / "isolated"
+    site_packages = _create_offline_venv(environment)
+    metadata = next(site_packages.glob("alphacore_cli-*.dist-info/METADATA"))
+    content = metadata.read_text()
+    content = content.replace(
+        f"Version: {importlib.metadata.version('alphacore-cli')}", "Version: 0.2.0"
+    )
+    metadata.write_text(content)
+    result, log = _setup_with_existing_environment(tmp_path, environment)
+    assert result.returncode != 0
+    assert "Unsupported alphacore-cli version" in result.stderr
+    assert "set ALPHAAPOLLO_CORE_CLI_WHEEL" in result.stderr
+    assert log.read_bytes().split(b"\0") == [b"sync", b"--frozen", b"--no-dev", b""]
+
+
+def test_setup_rejects_a_parser_that_drops_explicit_rng_options(tmp_path: Path) -> None:
+    _require_openpi_source()
+    environment = tmp_path / "isolated"
+    site_packages = _create_offline_venv(environment)
+    (site_packages / "alphacore_cli/openpi_server.py").write_text(
+        "import argparse\n"
+        "def parse_args(argv, *, validate):\n"
+        "    values = dict(checkpoint='local', checkpoint_identity='setup-check', "
+        "host='127.0.0.1', port=8000)\n"
+        "    validate(**values)\n"
+        "    return argparse.Namespace(**values)\n",
+    )
+    result, _ = _setup_with_existing_environment(tmp_path, environment)
+    assert result.returncode != 0
+    assert "must preserve explicit policy RNG options" in result.stderr
+    assert "set ALPHAAPOLLO_CORE_CLI_WHEEL" in result.stderr

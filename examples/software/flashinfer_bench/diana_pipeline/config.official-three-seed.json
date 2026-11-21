@@ -1,0 +1,57 @@
+{
+  "run_id": "official-three-seed",
+  "tasks": 3,
+  "rounds": 10,
+  "concurrency": 9,
+  "output_directory": "/output/official-three-seed",
+  "queue_directory": "/scoring-queue",
+  "bridge_directory": "/opt/diana/alphadiana/harness/_native/deploy",
+  "data": {
+    "dataset_root": "/dataset",
+    "manifest_path": "/dataset/inventory-three.json",
+    "stage": "full",
+    "language": "triton"
+  },
+  "pi": {
+    "model": "qwen3.8-27b-fp8",
+    "api_base": "http://127.0.0.1:19460/v1",
+    "api_key": "keyless",
+    "timeout": null,
+    "context_window": 131072,
+    "max_turns": 128,
+    "reasoning": "medium",
+    "system_prompt": "Implement the GPU kernel in main.py. Use your tools to inspect and edit that file. Follow the task interface exactly. Official evaluation consumes a frozen snapshot of main.py, not your final reply. Do not access benchmark files, optimized solutions, evaluator artifacts or run GPU timing yourself. Your file and shell tools run in a CPU-only sandbox. CUDA devices are deliberately unavailable there; do not probe devices, use sudo, install GPU packages, or try to change the sandbox. Write the kernel without local GPU execution and submit it for the external official GPU evaluator; its feedback arrives between revisions. Leave the complete source in main.py and reply with a brief status.",
+    "runtime_settings": {
+      "context_window": 131072,
+      "output_budget": "remaining_context",
+      "sampling": {
+        "temperature": 1,
+        "top_p": 0.95,
+        "seed": 0
+      },
+      "reasoning": "medium",
+      "compaction": {
+        "enabled": true,
+        "reserve_tokens": 16384,
+        "keep_recent_tokens": 20000
+      },
+      "transient_retries": 2
+    }
+  },
+  "transport_sampling": {
+    "top_k": 20,
+    "reasoning_effort": "medium"
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "prompt_profile": "official-baseline-pi-3x100x5-v1",
+  "timing_protocol": {
+    "warmup_runs": 3,
+    "iterations": 100,
+    "num_trials": 5
+  },
+  "evidence_encoding": "ieee754_nonfinite_strings_v1"
+}

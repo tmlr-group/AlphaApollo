@@ -57,13 +57,15 @@ def main():
     response = AgentResponse(
         answer=job["answer"], raw_output=job["answer"], wall_time_sec=job["wall_time_sec"]
     )
-    scorer = FlashInferScorer()
+    from nonfinite_evidence import scorer_type
+
+    scorer = scorer_type(FlashInferScorer, job.get("evidence_encoding"))()
     scorer.setup({"allow_execution": True})
     try:
         scorer.validate_task(task)
         from evaluation_policy import apply_policy
 
-        policy = apply_policy(scorer._runtime)
+        policy = apply_policy(scorer._runtime, job)
         Path("/output/evaluation-policy.json").write_text(json.dumps(policy, indent=2))
         result = scorer.score(task, response)
         result.metadata["reference_timing_policy"] = {

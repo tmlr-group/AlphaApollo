@@ -24,6 +24,7 @@
 |---|---|
 | [readonly-workspace.md](components/readonly-workspace.md) | Optional read-only Podman episode workspace (`read`, `ls`, `grep`, `find`) |
 | [bounded-workspace-write.md](components/bounded-workspace-write.md) | Opt-in bounded text writes and script-request routing on top of the read-only workspace |
+| [rdsim-worker.md](components/rdsim-worker.md) | Opt-in RoboDojo worker launch in the verified rd-sim image: config, harness host env recipe and preflight, Qwen endpoint per host class |
 
 ## plans/
 

@@ -281,12 +281,19 @@ def _resolve_agent_capabilities(
     )
 
 
+# Opt-in in-episode memory aids, each switchable for ablations:
+# image_pointers names the workspace copy of each new observation's frames;
+# protect_key_frames removes the initial and note-cited frames last;
+# facts_guide adds the same note-taking guide to the README for every task.
+WORKSPACE_MEMORY_AIDS = ("image_pointers", "protect_key_frames", "facts_guide")
+
+
 def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]:
     """Validate the opt-in episode workspace before any resource is built."""
 
     options = _closed_options(
         value,
-        allowed={"image", "python", "timeout_s", "archive_dir"},
+        allowed={"image", "python", "timeout_s", "archive_dir", "memory_aids"},
         required={"image"},
         where="driver.options.workspace",
     )
@@ -304,9 +311,20 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
     archive = options.get("archive_dir")
     if archive is not None and (not isinstance(archive, str) or not Path(archive).is_absolute()):
         raise ConfigError("driver.options.workspace.archive_dir must be an absolute path")
+    aids = _closed_options(
+        options.get("memory_aids", {}),
+        allowed=set(WORKSPACE_MEMORY_AIDS),
+        required=set(),
+        where="driver.options.workspace.memory_aids",
+    )
+    if any(type(flag) is not bool for flag in aids.values()):
+        raise ConfigError("driver.options.workspace.memory_aids values must be booleans")
     resolved = {"image": image, "python": python, "timeout_s": timeout}
     if archive is not None:
         resolved["archive_dir"] = archive
+    enabled = [name for name in WORKSPACE_MEMORY_AIDS if aids.get(name)]
+    if enabled:
+        resolved["memory_aids"] = enabled
     return resolved
 
 
@@ -602,10 +620,16 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
                 "configured-default Pi robotics requires session.configured_default=true"
             )
         if not configured_default:
-            if runtime_options["agent"] not in {"claude_code", "codex", "codex_app_server", "pi"}:
+            if runtime_options["agent"] not in {
+                "claude_code",
+                "codex",
+                "codex_app_server",
+                "pi",
+                "served",
+            }:
                 raise ConfigError(
                     "external robotics requires agent 'claude_code', 'codex', "
-                    "'codex_app_server' or 'pi'"
+                    "'codex_app_server', 'pi' or 'served'"
                 )
             if config.execution.scope != "diagnostic":
                 raise ConfigError("external robotics runs are diagnostic-only")
@@ -881,6 +905,37 @@ def _build_fake_evaluation_method(
     }
 
 
+def _replay_method_spec(resource: ResourceConfig) -> object:
+    """Load and verify the replay file once at the composition boundary."""
+
+    from alphaapollo.domains.robotics.planning.methods.replay import load_replay_actions
+
+    options = _closed_options(
+        _thaw_json(resource.options),
+        allowed={"actions", "actions_sha256"},
+        required={"actions", "actions_sha256"},
+        where="driver.options",
+    )
+    path = _non_empty_string_value(options["actions"], "driver.options.actions")
+    if not Path(path).is_absolute():
+        raise ConfigError("driver.options.actions must be an absolute path")
+    digest = options["actions_sha256"]
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ConfigError("driver.options.actions_sha256 must be a SHA-256 digest")
+    try:
+        return load_replay_actions(path, expected_sha256=digest)
+    except (OSError, ValueError, TypeError) as exc:
+        raise ConfigError(f"invalid replay actions: {exc}") from exc
+
+
+def _build_replay_evaluation_method(
+    replay: object,
+) -> tuple[InteractiveRoboticsEvaluationMethod, Mapping[str, Any]]:
+    from alphaapollo.domains.robotics.planning.methods.replay import ReplayEvaluationMethod
+
+    return ReplayEvaluationMethod(replay), {"driver": "replay", **replay.identity()}
+
+
 def _probe_agent_runtime(spec: _AgentMethodSpec | None) -> tuple[bool, str | None]:
     """Resolve configured Pi identity before policy or simulator acquisition."""
 
@@ -925,6 +980,8 @@ def _build_evaluation_method(
     """Assemble a method using already validated configuration and live policy."""
 
     assert config.driver is not None
+    if config.driver.type == "replay":
+        return _build_replay_evaluation_method(method_spec)
     if config.driver.type == "direct":
         from alphaapollo.domains.robotics.planning import DirectEvaluationMethod
 
@@ -998,6 +1055,8 @@ def _agent_method_identity(
                 "session_timeout_s": session["timeout_s"],
                 "post_termination_grace_s": runtime_options["post_termination_grace_s"],
                 "thinking": session.get("thinking"),
+                "context_limit": session.get("context_limit"),
+                "compaction": session.get("compaction"),
                 "sandbox": session["sandbox"] if runtime_options["agent"] == "codex" else None,
                 "session_config_sha256": hashlib.sha256(
                     json.dumps(raw_session, sort_keys=True, separators=(",", ":")).encode()
@@ -1038,6 +1097,7 @@ def _agent_method_identity(
                 "identity_verified": False,
                 "config": {
                     "max_retries": generation_options["max_retries"],
+                    "transient_retries": generation_options.get("transient_retries", 0),
                     "timeout": generation_options["timeout"],
                     "return_token_ids": generation_options["return_token_ids"],
                     **(
@@ -1180,12 +1240,18 @@ def _agent_method_identity(
         # What the agent can read and write changes the method. Locations
         # (archive, interpreter path) do not; the image ID pins the interpreter.
         # The interface digest changes whenever the README or a tool spec does.
+        aids = spec.workspace.get("memory_aids", [])
         method_identity["workspace"] = {
             "layout": "episode_workspace_v1",
             "image": spec.workspace["image"],
             "tools": list(spec.capabilities.workspace_tool_ids),
-            "interface_sha256": workspace_interface_sha256(spec.capabilities.workspace_tool_ids),
+            "interface_sha256": workspace_interface_sha256(
+                spec.capabilities.workspace_tool_ids, facts_guide="facts_guide" in aids
+            ),
         }
+        if aids:
+            # Absent when none is enabled, so earlier identities stay unchanged.
+            method_identity["workspace"]["memory_aids"] = list(aids)
     if pi_configured_default:
         method_identity.update(
             agent="pi",

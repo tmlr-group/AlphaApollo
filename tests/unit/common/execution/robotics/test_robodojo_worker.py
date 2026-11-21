@@ -191,6 +191,9 @@ def test_worker_exposes_physical_fingers_only_with_diagnostic_depth(
 
 def test_native_termination_partial_score_and_task_cursor_preserved(worker, tmp_path):
     worker.dispatch("reset", {"seed": 0})
+    # Outside Isaac there is no stage to probe: the initial state carries no bodies.
+    initial = json.loads((worker.output / "initial_state.json").read_text())["observed_state"]
+    assert initial["bodies"] is None and len(initial["states"]) == 14
     reply = active(worker, "chunk_step", actions=[[0] * 14])
     assert reply["steps"][0]["score"] == 0.25
     assert [e[0] for e in worker.test_events][-3:] == ["action", "termination", "observe"]

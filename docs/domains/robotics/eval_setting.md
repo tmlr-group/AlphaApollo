@@ -39,19 +39,37 @@ Formal Subset includes scenes used during development. Keep any reserved scenes 
 | Time limit per episode | **100 min** | **100 min** | **180 min** | **180 min**, proposed |
 | Step budget | Native | Native | Native **+1,000** | Native **+1,000** |
 
-| ID | Task | Native steps |
-|---|---|---:|
-| T1 | `classify_objects_by_language` | 1,100 |
-| T3 | `arrange_largest_number` | 1,050 |
-| T5 | `classify_objects` | 1,100 |
-| T6 | `build_tower` | 1,050 |
-| T8 | `fold_clothes` | 500 |
+| ID | Task | Dimension | Native steps |
+|---|---|---|---:|
+| T3 | `arrange_largest_number` | Generalization | 1,050 |
+| T5 | `classify_objects` | Long-Horizon | 1,100 |
+| T6 | `build_tower` | Precision | 1,050 |
+| T8 | `fold_clothes` | Generalization | 500 |
+| T10 | `cover_blocks` | Memory | 800 |
 
-A **group** is a scene bank; a **layout** is one scene within it. Initial simulator seed = **0**; reset seed = layout ID; policy seed = **0**. Keep group 2 out of daily iteration.
-
-Single/Fast/Formal use standard layouts. Full Set uses **25 standard + 25 randomized episodes** per group for each of the 12 Generalization tasks, and 50 for each other task: **42 × 50 × 3 = 6,300**. [Official coverage](https://robodojo-benchmark.com/doc/usage/quick-evaluation/#complete-evaluation)
+T10 replaces T1 (`classify_objects_by_language`, Open), which does not count toward Agent Track averages. T0–T9 keep their earlier meanings in past experiment records. Dimensions follow `DIMENSIONS` in [`summarize_result.py`](https://github.com/RoboDojo-Benchmark/RoboDojo/blob/fbfbbcb3801397fa00dcffaef3ca64d97c3fe76f/scripts/internal/summarize_result.py).
 
 Each Fast episode has its own **100-minute clock starting before initialization**, including simulator reset, model queueing/calls, tool execution, retries and compaction. Concurrency does not share or defer these episode clocks. Record post-episode artifact finalization and cleanup separately. The extra 1,000 steps in Formal/Full are our custom budget, so report their results separately from Fast.
+
+### How layouts and seeds work
+
+- **Tasks and configs.** 42 tasks in 5 dimensions; 54 configs = 30 regular tasks + 12 Generalization tasks + their 12 `_random` variants. Full Set per group = 30 × 50 + 12 × (25 + 25) = **2,100** episodes; × 3 groups = **6,300** ([official coverage](https://robodojo-benchmark.com/doc/usage/quick-evaluation/#complete-evaluation)).
+- **Layouts** are pre-generated, frozen JSON files at `Assets/Eval_Layout/RoboDojo/arx_x5/<group>/<config>_<id>.json`: 3 groups (0, 1, 2), 2,690 per group, 8,070 in total. Each config has 30–75 per group (32 configs have 55, 14 have 30). Layouts beyond the episode count are spares that replace, in order, layouts abandoned as physically unstable.
+- **Seeds.** Randomness was fixed when the layouts were generated, which makes runs reproducible.
+
+  | Seed | Meaning | Our setting |
+  |---|---|---|
+  | Eval seed | Layout group. The official `--seed` selects the group and also sets the policy seed | 0, 1 or 2 |
+  | Episode (reset) seed | Layout ID, taken in order 0, 1, 2, … in batches of `num_envs` | Per tier |
+  | Simulator and policy seeds | | 0 |
+
+- **`num_envs`** is the number of environments, each a copy of the robot and table, inside **one** simulator process. They share one physics step and one render pass, and each holds its own episode and layout. Episodes running at once = simulator processes × `num_envs`.
+  - **Direct VLA uses 10.** The policy answers all 10 observations in one batched call, so one process runs 10 episodes per batch and moves through the config's batches in sequence. A 50-episode config is one process with 5 batches.
+  - **An agent uses 1.** Envs in one scene must step together, but each agent pauses for a different time while the LLM plans. With `num_envs` > 1, a waiting env would keep stepping with hold actions while simulated time advances. That changes time-dependent tasks such as conveyors and demonstrator arms, muddles the step budget, and forces fast episodes to wait for the slowest before a batch reset. With 1, the simulator stands still while the agent thinks. The official client does the same: `main.py` forces `num_envs=1` when the policy's `deploy.yml` sets `eval_batch: false`. Agents scale by running more processes.
+  - **Effect on results.** `num_envs` does not change which layout an episode gets, except for the refill order after unstable layouts. It may still change outcomes: policy sampling noise is drawn per batch, and batched physics can differ numerically. Per-episode outcomes also change across reruns at equal `num_envs`: 5–18 of 50 layouts flipped on the same hardware. Compare methods on the same named scenes with equal `num_envs`, by success rate rather than per episode. Agent-vs-VLA comparisons should use a VLA-only baseline run through the same harness at `num_envs=1`, not the official 10-env numbers.
+  - **Memory per process** (RTX 4090/A100, approximate): about 6 GB at `num_envs=1` versus about 16–18 GB at 10, excluding the policy server.
+- **Tier notation.** "Group 1 / layouts 0, 1" = group directory 1 (eval seed 1), layout IDs 0 and 1. Single = 1 episode; Fast = 5 tasks × 2 layouts = 10; Formal = 5 tasks × groups 0/1/2 × layouts 0/1 = 30. Single/Fast/Formal use standard layouts only (no `_random`). Group 2 stays out of daily iteration as a held-out set, mirroring the official hidden-layout check.
+- **Scoring.** Agent Track averages exclude the Open dimension ([protocol](https://robodojo-benchmark.com/leaderboard/protocol)). Report **Avg. (w/o Open)** when comparing with the leaderboard.
 
 ### Simulator version
 

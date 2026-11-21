@@ -53,14 +53,27 @@ class DirectEvaluationMethod:
         require_action_capabilities(self._action_requirements, capabilities)
 
     def decide(self, request: DriverRequest) -> DriverDecision:
-        from alphaapollo.domains.robotics.tools.vla import VLAResult
-
         if not isinstance(request, DriverRequest):
             raise TypeError("request must be a DriverRequest")
         result = self._adapter.infer(
             observation=request.observation,
             prompt=request.instruction,
         )
+        return self._decision(request, result)
+
+    def iter_decide(self, request: DriverRequest):
+        """Let the harness connection perform inference between projection and validation."""
+        if not isinstance(request, DriverRequest):
+            raise TypeError("request must be a DriverRequest")
+        result = yield from self._adapter.iter_infer(
+            observation=request.observation, prompt=request.instruction
+        )
+        return self._decision(request, result)
+
+    @staticmethod
+    def _decision(request, result):
+        from alphaapollo.domains.robotics.tools.vla import VLAResult
+
         if not isinstance(result, VLAResult):
             raise TypeError("adapter.infer() must return VLAResult")
         if len(result.actions) != request.prediction_horizon:

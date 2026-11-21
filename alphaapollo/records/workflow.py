@@ -510,11 +510,17 @@ def _write_result(
     _write_json(path, payload)
 
 
-def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
+def _write_json(path: Path, payload: Mapping[str, Any], *, indent: int | None = 2) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     temporary.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False),
+        json.dumps(
+            payload,
+            indent=indent,
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":") if indent is None else None,
+        ),
         encoding="utf-8",
     )
     os.replace(temporary, path)

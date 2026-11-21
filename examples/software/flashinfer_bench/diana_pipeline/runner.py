@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import hashlib
 import json
 import math
@@ -151,6 +152,9 @@ def evaluate(config, task, source, folder, generation):
         "wall_time_sec": generation["seconds"],
         "metadata": task.metadata,
     }
+    for field in ("timing_protocol", "evidence_encoding"):
+        if field in config:
+            payload[field] = config[field]
     key = digest(payload)
     queue = Path(config["queue_directory"])
     inbox, outbox = queue / "inbox" / f"{key}.json", queue / "outbox" / f"{key}.json"
@@ -195,6 +199,7 @@ def summarize(result, folder):
         "geometric_mean_speedup": reward if correct else None,
         "candidate_error": report.get("candidate_error"),
         "statuses": [row["status"] for row in report.get("workloads", [])],
+        "workload_metrics": report.get("workloads", []),
     }
     if failure:
         feedback.update(failure)
@@ -213,6 +218,7 @@ def run_task(config, root, task, generate_fn=generate, evaluate_fn=evaluate):
     work = directory / "workspace"
     work.mkdir()
     previous, feedback, records = "", "", []
+    history = []
     try:
         for number in range(1, config["rounds"] + 1):
             if (root / "STOP").exists():
@@ -228,6 +234,15 @@ def run_task(config, root, task, generate_fn=generate, evaluate_fn=evaluate):
                     "\n\nPrevious candidate:\n" + previous + "\n\nOfficial feedback:\n" + feedback
                 )
                 prompt += "\nRevise main.py using this feedback; leave the complete source file."
+            if "prompt_profile" in config:
+                from prompt_profile import render
+
+                prompt = render(config, task, number, history)
+                task = copy.deepcopy(task)
+                task.metadata["flashinfer"]["prompt_version"] = config["prompt_profile"]
+                task.metadata["flashinfer"]["prompt_sha256"] = hashlib.sha256(
+                    prompt.encode()
+                ).hexdigest()
             atomic(
                 folder / "input.json",
                 {
@@ -246,11 +261,16 @@ def run_task(config, root, task, generate_fn=generate, evaluate_fn=evaluate):
                 "round": number,
                 "source_sha256": source_hash,
                 "generation": generation,
+                "unchanged_from_parent": number > 1 and source == previous,
                 **summarize(result, folder),
             }
             atomic(folder / "result.json", record)
             records.append(record)
             previous, feedback = source, json.dumps(record["feedback"])
+            history.append(
+                f"### {number}-th attempt:\n```python\n{source}\n```\n"
+                f"### Runtime Metrics:\n{feedback}"
+            )
             atomic(directory / "status.json", {"stage": "round_completed", "completed": number})
         best = max(records, key=lambda r: (r["search_reward"], r["official_valid"]))
         summary = {
@@ -270,6 +290,29 @@ def run_task(config, root, task, generate_fn=generate, evaluate_fn=evaluate):
         raise
 
 
+def seed_runs(config, root):
+    """Separate output, seed and queue identities; retain the legacy single-seed path."""
+    if "seeds" not in config:
+        return [(config, root, "")]
+    seeds = config["seeds"]
+    if (
+        not seeds
+        or any(type(s) is not int or s < 0 for s in seeds)
+        or len(set(seeds)) != len(seeds)
+    ):
+        raise ValueError("seeds must be distinct nonnegative integers")
+    runs = []
+    for seed in seeds:
+        child = copy.deepcopy(config)
+        sampling = child["pi"]["runtime_settings"]["sampling"]
+        sampling["seed"] = seed
+        child["run_id"] = f"{config['run_id']}/seed-{seed}"
+        path = root / f"seed-{seed}"
+        path.mkdir()
+        runs.append((child, path, f"seed-{seed}/"))
+    return runs
+
+
 def main():
     from alphaapollo.domains.software.flashinfer import load_tasks
 
@@ -283,10 +326,16 @@ def main():
     atomic(root / "manifest.json", {"config": config, "tasks": [t.task_id for t in tasks]})
     failures, completed = {}, []
     with concurrent.futures.ThreadPoolExecutor(max_workers=config["concurrency"]) as pool:
-        jobs = {pool.submit(run_task, config, root, task): task.task_id for task in tasks}
+        jobs = {}
+        for run_config, run_root, label in seed_runs(config, root):
+            for task in tasks:
+                jobs[pool.submit(run_task, run_config, run_root, copy.deepcopy(task))] = (
+                    label + task.task_id
+                )
         for job in concurrent.futures.as_completed(jobs):
             try:
-                completed.append(job.result()["task_id"])
+                job.result()
+                completed.append(jobs[job])
             except Exception as error:
                 failures[jobs[job]] = str(error)
             atomic(root / "status.json", {"completed_tasks": completed, "failures": failures})

@@ -11,10 +11,10 @@ episode.
 
 ```
 /workspace/                 harness area, mounted read-only into the container
-  CONTEXT.md                task text, written once at init
+  CONTEXT.md                task text and prompt layers, written once at init
   receipts.jsonl            one line per tool call
   summary.md                the agent's context summary, after each compaction
-  entities.jsonl            reserved for the object registry (written by locate, not yet wired)
+  entities.jsonl            object registry: one line per measured locate result
   obs/index.jsonl           one line per new observation
   obs/call_NNNN/            frames of the call that produced a new observation
     <camera>.png|jpg        the frames exactly as the planner received them
@@ -45,7 +45,12 @@ directory; file tools and rejected calls do not. The initial observation is
 Everything comes from what the model already received, so the workspace adds
 no information channel:
 
-- `CONTEXT.md`: `## Task` and the instruction given to the planner.
+- `CONTEXT.md`: `## Task` with the instruction given to the planner (for
+  RoboDojo, the official Detail Description verbatim), then `## Prompt layers`
+  with the prompt layers the planner received in its first observation, as
+  indented JSON with the same content, when `prompt_layers` is enabled (L1
+  robot card, L2 task requirements, L4 skill summaries).
+  `obs/call_0000/state.json` leaves the prompt layers out.
 - `receipts.jsonl`: `seq`, `sim_step` (cumulative simulator steps after the
   call), `call_id`, `tool`, `args`, `disposition`, `result` (the public tool
   projection the model saw), `done`, `obs_before`, `obs_after`. For workspace
@@ -62,6 +67,15 @@ no information channel:
   endpoint file advertises `compaction_summary: true`, which the socket writes
   only for an Environment with an episode workspace; other runs make no extra
   connection.
+- `entities.jsonl`: one line per `locate` call whose public result is
+  `measured`: `seq`, `sim_step`, `call_id`, `query` (segment queries),
+  `obs` (the `obs/call_N` the frames came from), and the public SceneRef fields
+  `ref_id`, `frame`, `point_m`, `uncertainty_m`, `cameras`, `method`,
+  `issued_step`. `obs` (and a receipt's `obs_before`) is null when the robot
+  has moved since the last frames were stored; the directory it names may later
+  be removed when space runs out. Ambiguous and rejected results
+  are not registered. The registry is written by the harness only;
+  corrections belong in `notes/`.
 
 No reward, score, success verdict or simulator state is read. Harness write
 failures never end the episode. They are reported in
@@ -106,7 +120,7 @@ of the last step stay in the planner's image history instead of being repeated.
 | Item | Bound |
 |---|---|
 | Harness area | 128 MiB in total |
-| `obs/` | above 96 MiB or 2048 files, the oldest `call_N/` directories are removed, dropped from `obs/index.jsonl` and listed in `evicted_observation_calls`; the file bound keeps the harness below the worker's 4096-entry walk bound |
+| `obs/` | above 96 MiB or 2048 files, the oldest `call_N/` directories are removed (key frames last when `protect_key_frames` is enabled), dropped from `obs/index.jsonl` and listed in `evicted_observation_calls`; the file bound keeps the harness below the worker's 4096-entry walk bound |
 | One text file | 4 MiB; one `.jsonl` line 16 KiB. `receipts.jsonl` stops growing at 4 MiB; later receipts are counted in `harness_errors` |
 | One frame | 2 MiB |
 
@@ -142,11 +156,40 @@ With `archive_dir`, the Environment copies the harness files and agent notes to
 `<archive_dir>/<environment_execution_id>/` just before the workspace is
 removed. These archives are the M1 episode records of the memory design.
 
+## Memory aids (opt-in)
+
+The planner keeps text in its context much longer than images: the external Pi
+runtime keeps only the most recent image messages and replaces older images
+with a placeholder, the initial observation included. Tasks that need something
+seen early (what a cover hides, an order of events, an earlier layout) then
+depend on the agent finding the frames again or having written the fact down.
+Three aids help with this. Each is off by default and can be enabled on its own
+for ablations:
+
+```yaml
+driver:
+  options:
+    workspace:
+      memory_aids: {image_pointers: true, protect_key_frames: true, facts_guide: true}
+```
+
+| Aid | Effect |
+|---|---|
+| `image_pointers` | The images of each new observation, the initial one included, are preceded by one text block that names the files the harness wrote for them, for example `These camera frames are saved as obs/call_0012/head_camera.png, obs/call_0012/wrist_camera.png.` When the runtime drops the images, this text stays, so the agent can `read` them again. Only files that were actually written are named. |
+| `protect_key_frames` | When `obs/` must shrink, `obs/call_0000` and the earliest 16 other `obs/call_N` directories cited anywhere in `notes/` are removed after all other directories, and the directory just written is removed last. Citations are read again at every removal. Key frames still count toward the bounds, so they are removed when nothing else is left. |
+| `facts_guide` | Appends one paragraph, the same for every task, to `robokit/README.md`: write what may later become hidden, leave the view or change to `notes/facts.md` when it is seen, one line per fact as `- [obs/call_N] <what you saw> \| <what could make it stop being true>`, and progress as `- [progress] <what is done and what remains>`. |
+
+The method identity lists the enabled aids under `workspace.memory_aids`, and
+`facts_guide` also changes `interface_sha256`. Without `memory_aids`, the
+identity, the README and the observations are unchanged. The aids add no
+information: the pointers name files built from frames the planner already
+received, and the key frames are chosen only by the agent's own notes.
+
 ## Compliance
 
 The layout follows the Agent Track constraints in the
 [compliance review](evaluation/robodojo-agent-track-compliance.md): one fresh workspace per
 episode with no sharing between concurrent episodes, only model-visible content,
 and `robokit/README.md` identical for every task. `CONTEXT.md` contains exactly
-the instruction the planner receives; switching that instruction to the official
-Detail Description is tracked separately.
+the task text and prompt layers the planner receives; for RoboDojo the task text
+is the official Detail Description.
