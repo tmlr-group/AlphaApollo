@@ -1057,6 +1057,7 @@ def _agent_method_identity(
                 "identity_verified": False,
                 "config": {
                     "max_retries": generation_options["max_retries"],
+                    "transient_retries": generation_options.get("transient_retries", 0),
                     "timeout": generation_options["timeout"],
                     "return_token_ids": generation_options["return_token_ids"],
                     **(

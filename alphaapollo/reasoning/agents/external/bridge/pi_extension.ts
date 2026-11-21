@@ -144,33 +144,57 @@ export async function fitContext(
   headers.set("Content-Type", "application/json");
   if (auth.apiKey && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${auth.apiKey}`);
   const started = performance.now();
-  const timeoutMs = tokenizeTimeoutMs ?? 10000;
-  const deadline = AbortSignal.timeout(timeoutMs);
+  // tokenize_timeout_s bounds each counting attempt; all attempts and their backoff
+  // share one deadline of maxAttempts attempt timeouts, inside the outer session clock.
+  const maxAttempts = 4;
+  const timeoutMs = tokenizeTimeoutMs ?? 60000;
+  const deadlineMs = Math.min(2147483647, timeoutMs * maxAttempts);
+  const deadline = AbortSignal.timeout(deadlineMs);
   const requestSignal = signal === undefined ? deadline : AbortSignal.any([deadline, signal]);
   const body = JSON.stringify(countedPayload);
-  const maxAttempts = 4;
   let attempts = 0;
   let retryWaitMs = 0;
   let response: Response;
+  let counted: { count?: unknown; max_model_len?: unknown } | undefined;
   while (true) {
     requestSignal.throwIfAborted();
     attempts += 1;
-    response = await fetch(url, { method: "POST", headers, body, signal: requestSignal });
-    if (response.status !== 429) break;
+    // Transient gateway/replica failures (429, 502-504, connection reset, attempt
+    // timeout) share one bounded backoff; the deadline or a caller cancel is never retried.
+    const attemptSignal = AbortSignal.any([requestSignal, AbortSignal.timeout(timeoutMs)]);
+    let attempt: Response | undefined;
+    let failure = "attempt timeout";
+    try {
+      attempt = await fetch(url, { method: "POST", headers, body, signal: attemptSignal });
+      if (![429, 502, 503, 504].includes(attempt.status)) {
+        if (attempt.ok) counted = await attempt.json();
+        response = attempt;
+        break;
+      }
+      failure = `HTTP ${attempt.status}`;
+    } catch (error) {
+      requestSignal.throwIfAborted();
+      if (!attemptSignal.aborted) {
+        if (!(error instanceof TypeError)) throw error;
+        failure = "connection error";
+      }
+      attempt = undefined;
+    }
     // Release the rejected connection before waiting; never replay generation.
-    await response.body?.cancel();
+    await attempt?.body?.cancel();
+    const retryAfter = attempt?.headers.get("Retry-After") ?? null;
     requestSignal.throwIfAborted();
-    const retryAfter = response.headers.get("Retry-After");
     const seconds = retryAfter === null || retryAfter.trim() === "" ? NaN : Number(retryAfter);
     const afterMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 :
       Math.max(0, Date.parse(retryAfter ?? "") - Date.now()) || 0;
     const baseMs = 250 * 2 ** (attempts - 1);
-    const waitMs = Math.min(timeoutMs, Math.max(baseMs, afterMs) + Math.random() * baseMs / 2);
+    const waitMs = Math.min(Math.max(0, deadlineMs - (performance.now() - started)),
+      Math.max(baseMs, afterMs) + Math.random() * baseMs / 2);
     console.error(TOKENIZE_RETRY_PREFIX + JSON.stringify({ kind, attempt: attempts,
-      max_attempts: maxAttempts, retry_planned: attempts < maxAttempts,
+      failure, max_attempts: maxAttempts, retry_planned: attempts < maxAttempts,
       wait_ms: attempts < maxAttempts ? Math.ceil(waitMs) : 0,
       elapsed_ms: Math.ceil(performance.now() - started) }));
-    if (attempts === maxAttempts) throw new Error("context_limit tokenize failed: HTTP 429");
+    if (attempts === maxAttempts) throw new Error(`context_limit tokenize failed: ${failure}`);
     const waiting = performance.now();
     try {
       await delay(waitMs, undefined, { signal: requestSignal });
@@ -184,7 +208,6 @@ export async function fitContext(
     await response.body?.cancel();
     throw new Error(`context_limit tokenize failed: HTTP ${response.status}`);
   }
-  const counted = await response.json() as { count?: unknown; max_model_len?: unknown };
   const count = counted?.count;
   const serverLimit = counted?.max_model_len;
   if (!Number.isSafeInteger(count) || (count as number) < 1 ||
