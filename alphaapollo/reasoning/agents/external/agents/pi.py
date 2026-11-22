@@ -78,6 +78,8 @@ __all__ = [
     "AUDIT_ENV",
     "MODEL_CALLS_ENV",
     "RUN_ID_ENV",
+    "CONVERSATION_ID_ENV",
+    "CONVERSATION_HEADER",
     "SERVERS_ENV",
     "CodexViaPiSession",
     "PiConfiguredDefaultIdentity",
@@ -117,6 +119,12 @@ EXACT_SYSTEM_ENV = "ALPHAAPOLLO_PI_EXACT_SYSTEM_PROMPT"
 
 #: Opaque per-invocation identifier available to operator-configured model headers.
 RUN_ID_ENV = "ALPHAAPOLLO_PI_RUN_ID"
+#: Gateway routing ID the bundled extension sends as ``CONVERSATION_HEADER`` with each
+#: OpenAI-compatible model request, so one conversation keeps reusing one replica's
+#: prefix cache. Transport only: the model never sees it.
+CONVERSATION_ID_ENV = "ALPHAAPOLLO_PI_CONVERSATION_ID"
+CONVERSATION_HEADER = "X-Conversation-ID"
+_CONVERSATION_HEADER_PREFIX = "ALPHAAPOLLO_PI_CONVERSATION_HEADER:"
 _TURN_LIMIT_ENV = "ALPHAAPOLLO_PI_MAX_TURNS"
 _TURN_BUDGET_PREFIX = "ALPHAAPOLLO_PI_TURN_BUDGET:"
 _PUBLIC_LIFECYCLE_ENV = "ALPHAAPOLLO_PI_PUBLIC_LIFECYCLE"
@@ -148,6 +156,7 @@ _SESSION_ENV_KEYS = (
     MODEL_CALLS_ENV,
     EXACT_SYSTEM_ENV,
     RUN_ID_ENV,
+    CONVERSATION_ID_ENV,
     _TURN_LIMIT_ENV,
     _PUBLIC_LIFECYCLE_ENV,
 )
@@ -421,6 +430,7 @@ class PiSession:
         audit_directory: str | Path | None = None,
         experimental_public_lifecycle_continuation: bool = False,
         continuation: bool = False,
+        conversation_header: bool = True,
         max_turns: int | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
@@ -442,6 +452,10 @@ class PiSession:
             )
         if not isinstance(continuation, bool):
             raise TypeError("continuation must be a bool")
+        if not isinstance(conversation_header, bool):
+            raise TypeError("conversation_header must be a bool")
+        self._conversation_header = conversation_header
+        self._routing_id: str | None = None
         if max_turns is not None and (
             type(max_turns) is not int or not 1 <= max_turns <= 2**53 - 1
         ):
@@ -723,6 +737,13 @@ class PiSession:
             else _clean_session_environment(os.environ)
         )
         run_env[RUN_ID_ENV] = run_id
+        routing_id = run_id
+        if self._continuation:
+            # Rounds of one continued conversation resend the same prefix: keep
+            # their routing ID so they reach the replica that already cached it.
+            routing_id = self._routing_id = self._routing_id or run_id
+        if self._conversation_header:
+            run_env[CONVERSATION_ID_ENV] = routing_id
         compaction = pi_compaction_settings(run_env)
         if self._compaction is not None and compaction != self._compaction:
             raise RuntimeError(
@@ -852,6 +873,23 @@ class PiSession:
         outcome = replace(
             outcome, provider_metadata={**outcome.provider_metadata, "pi_run_id": run_id}
         )
+        if self._conversation_header:
+            # ``requests`` counts the model requests the extension acknowledged
+            # sending the header with; 0 means none carried it.
+            outcome = replace(
+                outcome,
+                provider_metadata={
+                    **outcome.provider_metadata,
+                    "conversation_header": {
+                        "name": CONVERSATION_HEADER,
+                        "id": routing_id,
+                        "requests": sum(
+                            line.startswith(_CONVERSATION_HEADER_PREFIX)
+                            for line in run.stderr.splitlines()
+                        ),
+                    },
+                },
+            )
         if audit is not None:
             if not (audit / "events.jsonl").stat().st_size and not (
                 run.timed_out or run.cancelled or run.returncode != 0
