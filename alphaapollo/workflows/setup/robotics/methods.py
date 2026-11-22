@@ -1392,8 +1392,13 @@ def _agent_method_identity(
     spec: _AgentMethodSpec,
     pi_configured_default: bool,
     pi_runner_version: str | None,
+    locate_service_identity: Mapping[str, str] | None = None,
 ) -> Mapping[str, Any]:
-    """Record method-affecting options without deployment locations or credentials."""
+    """Record method-affecting options without deployment locations or credentials.
+
+    ``locate_service_identity`` is what a single-view locate service reported at
+    ``/health`` (model, weight and code digests); it is required with a locate service.
+    """
 
     runtime_resource = spec.runtime
     runtime_options = _thaw_json(spec.runtime_spec.options)
@@ -1606,6 +1611,11 @@ def _agent_method_identity(
             general_tools=bool(spec.capabilities.workspace_tool_ids),
             skills=spec.toolset_skills,
         )
+    if spec.locate_service is not None:
+        # The model and code that answer single-view locate, not where they run.
+        if locate_service_identity is None:
+            raise ValueError("a locate service needs the identity its /health reported")
+        method_identity["locate_service"] = dict(locate_service_identity)
     if spec.task_requirements:
         method_identity["task_requirements"] = {
             name: list(lines) for name, lines in spec.task_requirements.items()
@@ -1736,6 +1746,12 @@ def _build_robotics_workflow_method(
     memory = build_robotics_episode_memory(config, root=root)
     if memory is not None:
         owned.append(memory)
+    locate_service_identity = None
+    if single_agent is not None and single_agent.locate_service is not None:
+        from alphaapollo.domains.robotics.tools.default_toolset import SingleViewClient
+
+        # Before any episode: a run against a dead or malformed service does not start.
+        locate_service_identity = SingleViewClient(single_agent.locate_service).health()
     session = session_type(
         adapter=adapter,
         load_artifact=load_artifact,
@@ -1753,6 +1769,7 @@ def _build_robotics_workflow_method(
         task_requirements=single_agent.task_requirements if single_agent else None,
         toolset=single_agent.toolset if single_agent else None,
         locate_service=single_agent.locate_service if single_agent else None,
+        locate_service_identity=locate_service_identity,
         action_feedback=single_agent.action_feedback if single_agent else False,
         act_motion_policies=single_agent.act_motion_policies if single_agent else False,
         vla_action_receipts=single_agent.vla_action_receipts if single_agent else False,
@@ -1868,6 +1885,7 @@ def _build_robotics_workflow_method(
                 spec=single_agent,
                 pi_configured_default=pi_configured_default,
                 pi_runner_version=pi_runner_version,
+                locate_service_identity=locate_service_identity,
             )
         )
         method_identity.update(

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -170,6 +171,7 @@ class AgentEpisodeSession:
         task_requirements: Mapping[str, Sequence[str]] | None = None,
         toolset: str | None = None,
         locate_service: str | None = None,
+        locate_service_identity: Mapping[str, str] | None = None,
     ) -> None:
         # Declared per-task requirement lines (by native task name), appended to the
         # system prompt as their own section. An opt-in observation condition: the
@@ -182,6 +184,10 @@ class AgentEpisodeSession:
         # An opt-in toolset brings its own tools, descriptions and system prompt.
         self._toolset = toolset
         self._locate_service = locate_service
+        # What the service reported at run start; every episode start must see the same.
+        self._locate_service_identity = (
+            dict(locate_service_identity) if locate_service_identity is not None else None
+        )
         if toolset is not None:
             from alphaapollo.domains.robotics.tools import default_toolset
 
@@ -191,6 +197,8 @@ class AgentEpisodeSession:
                 raise ValueError(
                     "locate_service is required by, and only allowed with, single view"
                 )
+            if (locate_service is None) != (locate_service_identity is None):
+                raise ValueError("locate_service needs the identity its /health reported")
             self._tool_ids = default_toolset.validate_tool_ids(tool_ids, toolset)
             if toolset in default_toolset.V1_FAMILY_TOOLSET_IDS:
                 # A v1 prompt depends on the grant (general tools, skills), which the
@@ -522,6 +530,7 @@ class AgentEpisode:
         self._provider: AgenticVLAProvider | None = None
         self._evidence_environment: RobotEnvironment | None = None
         self._idle_fallback: IdleFallbackEnvironment | None = None
+        self._toolset: Any = None
         self._result: AgentResult | None = None
         self._closed = False
         self._completed = False
@@ -548,6 +557,7 @@ class AgentEpisode:
 
     def prepare(self) -> None:
         interaction = self.interaction
+        self._check_locate_service()
 
         task = interaction.task
         instruction = self._planner_instruction()
@@ -608,6 +618,28 @@ class AgentEpisode:
             metadata=task_metadata,
             task_payload=payload,
         )
+
+    def _check_locate_service(self) -> None:
+        """Refuse to start against a dead or different single-view locate service.
+
+        Raised before the model sees the task, so the episode is infrastructure-invalid
+        (retried or recorded as missing), never a model failure or a silent two-view run.
+        """
+
+        url = self._session._locate_service
+        if url is None:
+            return
+        from alphaapollo.domains.robotics.tools.default_toolset import (
+            SingleViewClient,
+            SingleViewServiceError,
+        )
+
+        identity = SingleViewClient(url).health()
+        if identity != self._session._locate_service_identity:
+            raise SingleViewServiceError(
+                f"single-view locate service {url} now reports {identity}, not the "
+                f"{self._session._locate_service_identity} this run started with"
+            )
 
     def environment_factory(self, _task: object) -> object:
         robot = self._build_environment()
@@ -737,6 +769,7 @@ class AgentEpisode:
             toolset_executors = {
                 tool_id: toolset for tool_id in self._session._tool_ids if tool_id != "finish"
             }
+            self._toolset = toolset
         executors = (
             toolset_executors
             if toolset is not None
@@ -940,6 +973,7 @@ class AgentEpisode:
             evidence["robotics_execution"] = self._evidence_environment.execution_evidence
         if self._idle_fallback is not None:
             evidence["idle_fallback"] = self._idle_fallback.audit
+        evidence.update(self._locate_service_evidence())
         if self._result is not None:
             workflow = self._result.metadata.get("workflow")
             if workflow is not None:
@@ -954,6 +988,22 @@ class AgentEpisode:
                     "message": str(exc),
                 }
         return evidence
+
+    def _locate_service_evidence(self) -> dict[str, Any]:
+        """The service identity and this episode's single-view calls, when it has them.
+
+        ``locate_service.service_faults > 0`` marks an episode in which single-view
+        locate failed for a service reason at least once.
+        """
+
+        if self._session._locate_service is None or self._toolset is None:
+            return {}
+        return {
+            "locate_service": {
+                **self._session._locate_service_identity,
+                **deepcopy(self._toolset.single_view_audit),
+            }
+        }
 
     def complete(self, result: AgentResult) -> AgenticRunOutcome:
         if self._closed or self._completed:
@@ -1016,6 +1066,7 @@ class AgentEpisode:
                 # inference snapshot, even if the failure carries an older one.
                 evidence["vla_inferences"] = list(self._provider.evidence)
             evidence["robotics_execution"] = self._evidence_environment.execution_evidence
+            evidence.update(self._locate_service_evidence())
             return AgenticRunFailure(
                 str(exc),
                 evidence=evidence,

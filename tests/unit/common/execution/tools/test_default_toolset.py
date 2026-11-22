@@ -440,19 +440,6 @@ def _refused(**kwargs):
 @pytest.mark.parametrize(
     ("client", "fragment"),
     [
-        (_refused, "single-view depth is unavailable (OSError); use two cameras"),
-        # Valid JSON that is not an object (an HTTP 200 with body null, a proxy page ...).
-        (lambda **kwargs: None, "unusable reply; use two cameras"),
-        (lambda **kwargs: [], "unusable reply; use two cameras"),
-        (lambda **kwargs: "oops", "unusable reply; use two cameras"),
-        (lambda **kwargs: 3, "unusable reply; use two cameras"),
-        # An object that claims a measurement it does not carry.
-        (lambda **kwargs: {"valid": True}, "unusable point"),
-        (lambda **kwargs: {"valid": True, "point": "abc"}, "unusable point"),
-        (lambda **kwargs: {"valid": True, "point": [math.nan, 0, 0.8]}, "unusable point"),
-        (lambda **kwargs: {"valid": True, "point": [0.1, 0.2, True]}, "unusable point"),
-        (lambda **kwargs: {"valid": "yes", "point": [0.1, 0.2, 0.8]}, "no depth at this pixel"),
-        (lambda **kwargs: {}, "no depth at this pixel"),
         (lambda **kwargs: {"valid": False, "reason": "pixel outside"}, "pixel outside"),
         # Finite numbers far from the table are a broken depth, not a point.
         (lambda **kwargs: {"valid": True, "point": [1e30, 0, 0]}, "outside the workspace"),
@@ -466,7 +453,63 @@ def test_single_view_failure_is_a_measurement_not_an_episode_error(
     response, receipt = call(tools, "locate", points=_ONE_MARK)
     assert response.exit_code == 0 and receipt["valid"] is False
     assert receipt["method"] == "single_view" and "point" not in receipt
-    assert fragment in receipt["reason"]
+    assert fragment in receipt["reason"] and "error" not in receipt
+    audit = tools.single_view_audit
+    assert (audit["calls"], audit["not_measured"], audit["service_faults"]) == (1, 1, 0)
+
+
+def _http_500(**kwargs):
+    import urllib.error
+
+    raise urllib.error.HTTPError("http://127.0.0.1:1/locate", 500, "boom", {}, None)
+
+
+@pytest.mark.parametrize(
+    ("client", "fault"),
+    [
+        (_refused, "no usable answer (OSError)"),
+        (_http_500, "HTTP status 500"),
+        # Valid JSON that is not an object (an HTTP 200 with body null, a proxy page ...).
+        (lambda **kwargs: None, "not a JSON object"),
+        (lambda **kwargs: [], "not a JSON object"),
+        (lambda **kwargs: "oops", "not a JSON object"),
+        (lambda **kwargs: 3, "not a JSON object"),
+        # An object that claims a measurement it does not carry.
+        (lambda **kwargs: {"valid": True}, "without a finite 3D point"),
+        (lambda **kwargs: {"valid": True, "point": "abc"}, "without a finite 3D point"),
+        (lambda **kwargs: {"valid": True, "point": [math.nan, 0, 0.8]}, "finite 3D point"),
+        (lambda **kwargs: {"valid": True, "point": [0.1, 0.2, True]}, "finite 3D point"),
+        (lambda **kwargs: {"valid": "yes", "point": [0.1, 0.2, 0.8]}, "without valid true"),
+        (lambda **kwargs: {}, "without valid true or false"),
+        (lambda **kwargs: {"valid": False}, "failed measurement without a reason"),
+    ],
+)
+def test_single_view_service_fault_is_reported_and_recorded_never_silent(
+    rig, monkeypatch, client, fault
+):
+    tools = _single_view_rig(rig, monkeypatch, client)
+    response, receipt = call(tools, "locate", points=_ONE_MARK)
+    # The model gets a clear failed call (no episode error, no point) that names the
+    # service as the cause, and the episode's audit counts it.
+    assert response.exit_code == 0 and receipt["valid"] is False and "point" not in receipt
+    assert receipt["method"] == "single_view" and receipt["error"] == "service_fault"
+    assert receipt["reason"].startswith("the single-view depth service failed: ")
+    assert fault in receipt["reason"] and "not caused by your mark" in receipt["reason"]
+    audit = tools.single_view_audit
+    assert (audit["calls"], audit["measured"], audit["service_faults"]) == (1, 0, 1)
+    ((entry),) = audit["faults"]
+    assert entry["camera"] == "head" and fault in entry["fault"]
+    assert entry["step"] == tools._steps_used() and entry["timeout_s"] > 0
+
+
+def test_single_view_audit_counts_every_call_and_keeps_the_first_faults(rig, monkeypatch):
+    replies = iter([{"valid": True, "point": [0.01, 0.12, 0.78]}] + [None] * 7)
+    tools = _single_view_rig(rig, monkeypatch, lambda **kwargs: next(replies))
+    for _ in range(8):
+        call(tools, "locate", points=_ONE_MARK)
+    audit = tools.single_view_audit
+    assert (audit["calls"], audit["measured"], audit["service_faults"]) == (8, 1, 7)
+    assert len(audit["faults"]) == dt.SINGLE_VIEW_FAULTS_KEPT
 
 
 @pytest.mark.parametrize(
@@ -495,9 +538,16 @@ def locate_service():
     import time
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    state = {"body": b"null", "delay_s": 0.0, "requests": []}
+    state = {"body": b"null", "get": b"null", "delay_s": 0.0, "requests": []}
 
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            state["requests"].append((self.path, None))
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(state["get"])))
+            self.end_headers()
+            self.wfile.write(state["get"])
+
         def do_POST(self):
             sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state["requests"].append((self.path, sent))
@@ -538,11 +588,52 @@ def test_single_view_client_goes_straight_to_the_service(rig, monkeypatch, locat
         "table_height_m",
         "cache_key",
     }
-    # HTTP 200 with a JSON body that is not an object is a failed measurement.
+    # HTTP 200 with a JSON body that is not an object is a service fault.
     locate_service["body"] = b"null"
     response, receipt = call(tools, "locate", points=_ONE_MARK)
     assert response.exit_code == 0 and receipt["valid"] is False
-    assert "unusable reply" in receipt["reason"]
+    assert receipt["error"] == "service_fault" and "not a JSON object" in receipt["reason"]
+
+
+_HEALTHY = {
+    "ok": True,
+    "model": "MoGe-2 ViT-L (normal)",
+    "weights_sha256": "a" * 64,
+    "code_sha256": "b" * 64,
+}
+
+
+def test_single_view_health_returns_the_identity_without_the_url(locate_service):
+    locate_service["get"] = json.dumps(_HEALTHY).encode()
+    identity = dt.SingleViewClient(locate_service["url"]).health()
+    assert identity == {k: v for k, v in _HEALTHY.items() if k != "ok"}
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        None,
+        [],
+        {},
+        {**_HEALTHY, "ok": False},
+        {**_HEALTHY, "model": ""},
+        {k: v for k, v in _HEALTHY.items() if k != "weights_sha256"},
+        {**_HEALTHY, "weights_sha256": "A" * 64},
+        {**_HEALTHY, "code_sha256": "b" * 63},
+    ],
+)
+def test_single_view_health_refuses_a_reply_outside_the_protocol(locate_service, reply):
+    locate_service["get"] = json.dumps(reply).encode()
+    with pytest.raises(dt.SingleViewServiceError):
+        dt.SingleViewClient(locate_service["url"]).health()
+
+
+def test_single_view_health_refuses_an_unreachable_or_broken_service(locate_service):
+    locate_service["get"] = b"<html>proxy</html>"
+    with pytest.raises(dt.SingleViewServiceError, match="did not answer /health"):
+        dt.SingleViewClient(locate_service["url"]).health()
+    with pytest.raises(dt.SingleViewServiceError, match="did not answer /health"):
+        dt.SingleViewClient("http://127.0.0.1:9").health(timeout_s=2)
 
 
 def test_single_view_client_timeout_follows_the_caller(locate_service):

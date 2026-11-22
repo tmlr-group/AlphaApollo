@@ -167,6 +167,10 @@ SINGLE_VIEW_Z_RANGE_M = (0.0, 2.0)
 # (but long enough for one reply when almost no time is left).
 SINGLE_VIEW_TIMEOUT_S = 60.0
 SINGLE_VIEW_MIN_TIMEOUT_S = 1.0
+# The service's /health answer (run and episode start): at most this long.
+SINGLE_VIEW_HEALTH_TIMEOUT_S = 10.0
+# Service faults recorded per episode with their message (the count has no limit).
+SINGLE_VIEW_FAULTS_KEPT = 5
 
 
 def _fmt(value: float) -> str:
@@ -1344,6 +1348,16 @@ class DefaultToolset:
         self._delivered: dict[str, int] = {}
         # (step, marks) of the last locate call and how often it was repeated unchanged.
         self._last_locate: tuple[Any, int] | None = None
+        # Single-view calls of this episode. A service fault (no answer, or an answer
+        # that is not the protocol) is not a measurement: it is counted here so that the
+        # episode can be found and judged, never passed off as a two-view episode.
+        self.single_view_audit: dict[str, Any] = {
+            "calls": 0,
+            "measured": 0,
+            "not_measured": 0,
+            "service_faults": 0,
+            "faults": [],
+        }
         self._closed_flag = False
 
     def _start(self) -> None:
@@ -1587,10 +1601,11 @@ class DefaultToolset:
         timeout_s = SINGLE_VIEW_TIMEOUT_S
         if deadline is not None:
             timeout_s = max(SINGLE_VIEW_MIN_TIMEOUT_S, min(timeout_s, deadline - time.monotonic()))
+        image_png = self._load_artifact(view.artifact_ref)
         try:
             # The stored image and pixel, with the calibration of the stored frame.
             result = self._single_view(
-                image_png=self._load_artifact(view.artifact_ref),
+                image_png=image_png,
                 intrinsics=meta["intrinsics"],
                 extrinsics=meta["extrinsics"],
                 pixel=[int(stored[0]), int(stored[1])],
@@ -1598,18 +1613,42 @@ class DefaultToolset:
                 cache_key=f"{mark.camera}@{step}",
                 timeout_s=timeout_s,
             )
-        except Exception as error:  # noqa: BLE001 - reported to the model as a failed measurement
-            result = {
-                "valid": False,
-                "reason": f"single-view depth is unavailable ({type(error).__name__}); "
-                "use two cameras",
-            }
-        point, reason = _single_view_point(result)
+        except Exception as error:  # noqa: BLE001 - a service fault, reported and recorded
+            status = getattr(error, "code", None)
+            point, reason = None, ""
+            fault = (
+                f"HTTP status {status}"
+                if isinstance(status, int)
+                else f"no usable answer ({type(error).__name__})"
+            )
+        else:
+            point, reason, fault = _single_view_point(result)
+        audit = self.single_view_audit
+        audit["calls"] += 1
         receipt["valid"] = point is not None
         if point is not None:
+            audit["measured"] += 1
             receipt["point"] = _rounded(point, 4)
-        else:
+        elif fault is None:
+            audit["not_measured"] += 1
             receipt["reason"] = reason
+        else:
+            audit["service_faults"] += 1
+            if len(audit["faults"]) < SINGLE_VIEW_FAULTS_KEPT:
+                audit["faults"].append(
+                    {
+                        "step": step,
+                        "camera": mark.camera,
+                        "fault": fault,
+                        "timeout_s": round(timeout_s, 1),
+                    }
+                )
+            receipt["error"] = "service_fault"
+            receipt["reason"] = (
+                f"the single-view depth service failed: {fault}. No measurement was made; "
+                "this is not caused by your mark. Mark the same point in two cameras to "
+                "locate it now."
+            )
         if repeats:
             receipt["repeated"] = repeats
             receipt["note"] = (
@@ -2315,18 +2354,27 @@ def _visible_pixel(
     return int(vx), int(vy)
 
 
-def _single_view_point(result: Any) -> tuple[list[float] | None, str]:
-    """The usable point of a single-view service reply, or why there is none.
+def _single_view_point(result: Any) -> tuple[list[float] | None, str, str | None]:
+    """``(point, reason, fault)`` of a single-view service reply.
 
-    The reply comes from another process: anything but an object with ``valid`` true
-    and three finite coordinates inside the workspace box is a failed measurement.
+    The reply comes from another process. An object with ``valid`` true and three
+    finite coordinates inside the workspace box is a point; ``valid`` false with a
+    reason, or a point outside the box, is a measurement that failed (``reason``).
+    Anything else breaks the protocol: ``fault`` says how, and the call is a service
+    fault, not a measurement.
     """
 
     if not isinstance(result, Mapping):
-        return None, "single-view depth returned an unusable reply; use two cameras"
+        return None, "", "a reply that is not a JSON object"
+    valid = result.get("valid")
+    if valid is False:
+        reason = result.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            return None, "", "a failed measurement without a reason"
+        return None, reason, None
+    if valid is not True:
+        return None, "", "a reply without valid true or false"
     point = result.get("point")
-    if result.get("valid") is not True:
-        return None, str(result.get("reason") or "no depth at this pixel")
     if (
         not isinstance(point, (list, tuple))
         or len(point) != 3
@@ -2335,14 +2383,16 @@ def _single_view_point(result: Any) -> tuple[list[float] | None, str]:
             for v in point
         )
     ):
-        return None, "single-view depth returned an unusable point; use two cameras"
+        return None, "", "a valid reply without a finite 3D point"
     low, high = SINGLE_VIEW_Z_RANGE_M
     if max(abs(point[0]), abs(point[1])) > SINGLE_VIEW_MAX_XY_M or not low <= point[2] <= high:
-        return None, (
+        return (
+            None,
             "the single-view depth result lies outside the workspace, so it is not a "
-            "measurement of this point; use two cameras"
+            "measurement of this point; use two cameras",
+            None,
         )
-    return [float(v) for v in point], ""
+    return [float(v) for v in point], "", None
 
 
 def triangulate_marks(calibrations, pixels, ray, project) -> dict[str, Any]:
@@ -2481,3 +2531,48 @@ class SingleViewClient:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(request, timeout=timeout) as response:
             return json.loads(response.read())
+
+    def health(self, *, timeout_s: float = SINGLE_VIEW_HEALTH_TIMEOUT_S) -> dict[str, str]:
+        """The service's model identity from ``GET /health``; raise if it has none.
+
+        Checked at run start (the identity goes into the method identity, the URL does
+        not) and at every episode start (an episode against a dead or swapped service is
+        infrastructure-invalid, not a model failure).
+        """
+
+        import urllib.request
+
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(self.url + "/health", timeout=timeout_s) as response:
+                reply = json.loads(response.read())
+        except Exception as error:
+            raise SingleViewServiceError(
+                f"single-view locate service {self.url} did not answer /health: "
+                f"{type(error).__name__}: {error}"
+            ) from error
+        return service_identity(reply, url=self.url)
+
+
+class SingleViewServiceError(RuntimeError):
+    """The single-view locate service is unreachable or does not speak its protocol."""
+
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def service_identity(reply: Any, *, url: str = "the single-view locate service") -> dict[str, str]:
+    """``{model, weights_sha256, code_sha256}`` of a ``/health`` reply, or raise."""
+
+    if not isinstance(reply, Mapping) or reply.get("ok") is not True:
+        raise SingleViewServiceError(f"{url} /health is not ok: {reply!r:.200}")
+    model = reply.get("model")
+    if not isinstance(model, str) or not model.strip():
+        raise SingleViewServiceError(f"{url} /health names no model")
+    identity = {"model": model}
+    for key in ("weights_sha256", "code_sha256"):
+        value = reply.get(key)
+        if not isinstance(value, str) or not _SHA256.fullmatch(value):
+            raise SingleViewServiceError(f"{url} /health has no {key} (64 hex digits)")
+        identity[key] = value
+    return identity

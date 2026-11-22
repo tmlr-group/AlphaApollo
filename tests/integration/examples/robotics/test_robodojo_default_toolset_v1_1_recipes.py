@@ -120,9 +120,22 @@ def test_v1_1_recipe_method_follows_the_grant(prepared, monkeypatch, tmp_path, i
     sampling = spec.runtime_spec.session_options.get("sampling")
     assert (sampling or {}).get("thinking_token_budget") == (None if "gpt" in name else 1536)
     monkeypatch.setattr(methods, "workspace_interface_sha256", lambda *args, **kwargs: kwargs)
+    service = {"model": "MoGe-2", "weights_sha256": "a" * 64, "code_sha256": "b" * 64}
+    if single_view:
+        with pytest.raises(ValueError, match="identity its /health reported"):
+            methods._agent_method_identity(
+                config, spec=spec, pi_configured_default=False, pi_runner_version=None
+            )
     identity = methods._agent_method_identity(
-        config, spec=spec, pi_configured_default=False, pi_runner_version=None
+        config,
+        spec=spec,
+        pi_configured_default=False,
+        pi_runner_version=None,
+        locate_service_identity=service if single_view else None,
     )
+    # The service is named by its model and digests; where it runs is not the method.
+    assert identity.get("locate_service") == (service if single_view else None)
+    assert "18990" not in repr(identity)
     assert identity["toolset"] == default_toolset.toolset_identity(spec.toolset, skills=skills)
     assert identity["toolset"]["version"] == "v1.1"
     assert identity["workspace"]["interface_sha256"]["robot_cli"]["stop_after_failure"] is True
