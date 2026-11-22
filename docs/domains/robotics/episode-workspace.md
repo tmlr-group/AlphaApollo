@@ -266,6 +266,37 @@ frames the planner already received, the key frames are chosen only by the
 agent's own notes, and the compaction guide is the same text for every task and
 only shapes the summary of what the agent already saw.
 
+## Skills (opt-in)
+
+A skill is a task-independent procedure the agent can run or adapt: a directory
+with a `SKILL.md` (frontmatter `name` and `description`, then when to use it, how
+to run it, what its output means and what it does not prove) and `scripts/*.py`
+built on the in-container `robot` module. The source is
+`alphaapollo/domains/robotics/skills/<name>/`.
+
+```yaml
+driver:
+  options:
+    workspace:
+      skills: {enabled: true}   # requires shell.enabled and robot_cli.enabled
+```
+
+| With skills enabled | |
+|---|---|
+| Mount | Every skill's `SKILL.md` and `scripts/*.py` are registered as public files and mounted read-only at `/workspace/skills/<name>/`, like `robokit/`. |
+| Prompt | The system prompt lists each skill's name and one-line description (`discover_skills()`); the agent reads `skills/<name>/SKILL.md` with `read` when it needs the skill. Pi's own skill loader stays off (`--no-skills`). |
+| Use | `python skills/<name>/scripts/<script>.py ...` through `bash`, or copy the script to `scripts/` and edit the copy. |
+| Identity | `workspace.skills` in the method identity holds the skill names and a SHA-256 over every mounted file, so a changed skill is a different method. |
+
+Off (the default), nothing is mounted and the options, mounts and method identity
+are unchanged. The skill files count toward the public snapshot limits (32 files,
+64 KiB each, 256 KiB in total).
+
+The first skill is `pick_and_place`: `scripts/pick_place.py` runs open, approach,
+descend, grasp, lift check, carry, place, release and retreat with one arm, checks
+each result before the next stage, and stops with the stage and the reason at the
+first result it did not expect.
+
 ## Compliance
 
 The layout follows the Agent Track constraints in the
