@@ -1,0 +1,30 @@
+# Ablation 6 of the RoboDojo default toolset: the opt-in episode workspace (Pi file tools
+# read, ls, grep, find, write over this episode's record) with all four memory aids. The
+# seven toolset tools, the system prompt, the observations and the budgets are those of
+# robodojo_default_toolset_v0.yaml. The image (a local Podman image ID with Python), Node
+# and the Pi package are host locations and come from the environment.
+defaults:
+  - robodojo_default_toolset_v0
+  - _self_
+
+runtimes:
+  robot_agent:
+    options:
+      tools: [observe, locate, move, grasp, release, wait, finish, read, ls, grep, find, write]
+driver:
+  options:
+    workspace:
+      image: ${oc.env:ALPHAAPOLLO_WORKSPACE_IMAGE}
+      python: /usr/local/bin/python
+      timeout_s: 20
+      archive_dir: ${oc.env:ALPHAAPOLLO_ROBOTICS_RUN_DIR}/workspace-archive
+      file_tools: pi
+      node: ${oc.env:ALPHAAPOLLO_WORKSPACE_NODE}
+      pi_package: ${oc.env:ALPHAAPOLLO_WORKSPACE_PI_PACKAGE}
+      memory_aids:
+        image_pointers: true
+        protect_key_frames: true
+        facts_guide: true
+        compaction_guide: true
+execution:
+  run_id: robodojo-default-toolset-v0-workspace

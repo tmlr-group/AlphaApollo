@@ -164,3 +164,32 @@ def test_pick_place_ablation_adds_one_tool_and_one_prompt_line(prepared, monkeyp
         side["driver"]["options"].pop("toolset")
         side["runtimes"]["robot_agent"]["options"].pop("tools")
     assert trimmed[0] == trimmed[1]
+
+
+def test_workspace_ablation_adds_only_the_workspace(prepared, monkeypatch, tmp_path):
+    from alphaapollo.workflows.setup.robotics import methods
+
+    # The Pi package itself is checked on the host that runs the episodes.
+    monkeypatch.setattr(methods, "PiFileTools", lambda node, package: None)
+    package = tmp_path / "pi-coding-agent"
+    package.mkdir()
+    monkeypatch.setenv("ALPHAAPOLLO_WORKSPACE_IMAGE", "sha256:" + "a" * 64)
+    monkeypatch.setenv("ALPHAAPOLLO_WORKSPACE_NODE", "/usr/bin/node")
+    monkeypatch.setenv("ALPHAAPOLLO_WORKSPACE_PI_PACKAGE", str(package))
+    monkeypatch.setenv("ALPHAAPOLLO_ROBOTICS_RUN_DIR", str(tmp_path / "run"))
+    raw, config = _compose(monkeypatch, tmp_path, "robodojo_default_toolset_v0_workspace.yaml")
+    base, _ = _compose(monkeypatch, tmp_path, "robodojo_default_toolset_v0.yaml")
+    spec = _validate_agent_method_options(config)
+    assert spec.toolset == default_toolset.TOOLSET_ID
+    assert spec.system_prompt == default_toolset.SYSTEM_PROMPT
+    assert spec.capabilities.tool_ids == default_toolset.TOOL_IDS
+    assert spec.capabilities.workspace_tool_ids == ("read", "ls", "grep", "find", "write")
+    workspace = raw["driver"]["options"]["workspace"]
+    assert workspace["file_tools"] == "pi"
+    assert all(workspace["memory_aids"].values()) and len(workspace["memory_aids"]) == 4
+    trimmed = [deepcopy(x) for x in (raw, base)]
+    for side in trimmed:
+        side["execution"].pop("run_id")
+        side["driver"]["options"].pop("workspace", None)
+        side["runtimes"]["robot_agent"]["options"].pop("tools")
+    assert trimmed[0] == trimmed[1]
