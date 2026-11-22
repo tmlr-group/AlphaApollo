@@ -1,0 +1,23 @@
+# RoboDojo default toolset v1 with GPT through Pi (provider openai, the official
+# ChatGPT login of the Pi on the run host). Tools, system prompt, task text,
+# observations, workspace and budgets are those of robodojo_default_toolset_v1.yaml;
+# only the model side of the runtime differs. With this provider Pi's extension
+# accepts no sampling, context_limit or audit_directory, so the three are null and Pi
+# manages the context window itself.
+defaults:
+  - robodojo_default_toolset_v1
+  - _self_
+
+runtimes:
+  robot_agent:
+    options:
+      model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL,gpt-6.1-terra}
+      session:
+        model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL,gpt-6.1-terra}
+        provider: openai
+        thinking: ${oc.env:ALPHAAPOLLO_AGENT_EFFORT,low}
+        context_limit: null
+        sampling: null
+        audit_directory: null
+execution:
+  run_id: robodojo-default-toolset-v1-gpt
