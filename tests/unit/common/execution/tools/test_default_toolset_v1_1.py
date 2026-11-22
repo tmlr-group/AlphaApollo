@@ -7,7 +7,7 @@ import pytest
 from alphaapollo.domains.robotics.tools import default_toolset as dt
 from tests.unit.common.execution.tools.test_default_toolset import SKILLS
 
-# The rule as decided for v1.1 (E1 analysis), before it is wrapped to the prompt's width.
+# The rule as decided for v1.1 (E1 analysis, stall tolerance added), before wrapping.
 PROGRAM_RULE = (
     "Write a program only for three or more robot operations whose targets all come from "
     "locate results you already have, for example the same pick and place for several "
@@ -15,8 +15,9 @@ PROGRAM_RULE = (
     "a turn like a tool call. Never put coordinates estimated from an image, or a search "
     "over guessed positions, into a program. Results are the same dicts as the tool "
     'results, for example r["stop_reason"] and r["arms"]["left"]["contact"]. A program is '
-    "stopped after the first grasp without contact or the first move that ends stalled or "
-    "unreachable; then look at the images and measure again before you continue."
+    "stopped after the first grasp without contact or the first move that ends unreachable "
+    "or stalled more than 1.5 cm from its target; then look at the images and measure again "
+    "before you continue."
 )
 REMOVED = (
     """- One of your turns takes far longer than one robot operation, and the episode has
@@ -81,7 +82,7 @@ def test_v1_1_identity_is_pinned():
     assert identity == {
         "toolset": "robodojo_default_v1_1",
         "version": "v1.1",
-        "sha256": "80ed1f634d2ff567c1a929d893c51551b3ca8512c40eb4421a9dd05f7dba4963",
+        "sha256": "f22d7b62a79e9fed5f0052d5c578ae360bf7a24c9cfa01cc6eab043c6f80396e",
         "general_tools": ["read", "bash", "edit", "write"],
         "skills": [],
     }
@@ -98,16 +99,16 @@ def test_v1_1_identity_is_pinned():
             "8a402cd2991f6b79d628cbddc8dfd263f73d8d16895223fb3b668f869f4b026f"
         ),
         (dt.TOOLSET_V1_1_ID, True, SKILLS): (
-            "e249abd7532792401678eafcfe6c59f0580ae49ccb844ff8364340ded5691855"
+            "46e29dcada95232d43f821dbcbbeba75babac3680f0e234575cdb94718c3b13c"
         ),
         (dt.TOOLSET_V1_1_SINGLE_VIEW_ID, True, None): (
-            "c25c771a1a00da97390f890484970ebbc57773cfc69516b43ab36e628f1ec77e"
+            "330f8f9516f230b184ac5666ac3c46b060966176ac470a0f475c943181137bbe"
         ),
         (dt.TOOLSET_V1_1_SINGLE_VIEW_ID, False, None): (
             "3ca5a0ea69c63fa3eb900535fbd87b8de743906651631c2965bd4375bb1806f2"
         ),
         (dt.TOOLSET_V1_1_SINGLE_VIEW_ID, True, SKILLS): (
-            "ae163071acecd637a197a8e1c8ef0795fd1af06f6cef81cf0bcdeb232745ddd4"
+            "3c736bb6ba313474696b30009f7dc58e428e6bbf9a155f769097b9e52fdb7368"
         ),
     }
     v1 = {

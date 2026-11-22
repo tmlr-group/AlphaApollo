@@ -921,8 +921,8 @@ _V1_1_PROGRAMS = """- Write a program only for three or more robot operations wh
   image, or a search over guessed positions, into a program. Results are the same
   dicts as the tool results, for example r["stop_reason"] and
   r["arms"]["left"]["contact"]. A program is stopped after the first grasp without
-  contact or the first move that ends stalled or unreachable; then look at the
-  images and measure again before you continue.
+  contact or the first move that ends unreachable or stalled more than 1.5 cm from
+  its target; then look at the images and measure again before you continue.
 """
 _V1_1_WORKSPACE = (
     _V1_WORKSPACE[: _V1_WORKSPACE.index("- One of your turns")]

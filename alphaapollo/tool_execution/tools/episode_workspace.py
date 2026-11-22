@@ -322,15 +322,24 @@ call `finish`. Results that come with camera images list the saved files under "
 result is the program's output followed by the current camera images. A program is
 stopped when the episode ends or after the robot actions allowed in one `bash` call.
 """
+# With robot_cli.stop_after_failure only (the relay's rule; its help text says the same).
+ROBOT_STOP_GUIDE = """A program is also stopped after its first grasp without contact or its first
+move that ends unreachable or stalled more than 1.5 cm from its target; before that
+it may still make up to two release or move calls to open and lift clear.
+"""
 
 
 def workspace_readme(
-    *, facts_guide: bool = False, shell: PiShellTools | None = None, robot_cli: bool = False
+    *,
+    facts_guide: bool = False,
+    shell: PiShellTools | None = None,
+    robot_cli: bool = False,
+    robot_stop: bool = False,
 ) -> str:
     """The README the agent reads, with the opt-in guides.
 
     Without the shell and the robot module it is byte-identical to the README
-    of earlier methods.
+    of earlier methods; ``robot_stop`` adds the stop-after-failure rule.
     """
 
     readme = WORKSPACE_README
@@ -346,6 +355,8 @@ def workspace_readme(
             raise RuntimeError("the workspace README lost its writing rule")
         readme = readme.replace(_WRITE_RULE, guide)
     readme = readme + FACTS_GUIDE if facts_guide else readme
+    if robot_cli and robot_stop:
+        return readme + ROBOT_MODULE_GUIDE + ROBOT_STOP_GUIDE
     return readme + ROBOT_MODULE_GUIDE if robot_cli else readme
 
 
@@ -373,7 +384,10 @@ def interface_sha256(
     tools = [spec.to_openai_tool() for spec in specs if spec.tool_id in granted]
     contract: dict = {
         "readme": workspace_readme(
-            facts_guide=facts_guide, shell=shell, robot_cli=robot_cli is not None
+            facts_guide=facts_guide,
+            shell=shell,
+            robot_cli=robot_cli is not None,
+            robot_stop=bool(robot_cli and robot_cli.get("stop_after_failure")),
         ),
         "tools": tools,
     }

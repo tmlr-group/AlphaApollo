@@ -140,7 +140,53 @@ def test_a_lingering_program_is_stopped_after_the_refusal(rigs):
         ("grasp", {"arms": {"left": {"contact": True}, "right": {"contact": False}}}, True),
         ("grasp", {"arms": {"left": {"contact": True}}}, False),
         ("grasp", {"stop_reason": "episode_ended"}, False),
-        ("move", {"stop_reason": "stalled"}, True),
+        ("move", {"stop_reason": "stalled"}, True),  # no error reported: counted
+        (
+            "move",
+            {
+                "stop_reason": "stalled",
+                "arms": {"left": {"pose_reached": False, "position_error_m": 0.015}},
+            },
+            False,
+        ),
+        (
+            "move",
+            {
+                "stop_reason": "stalled",
+                "arms": {
+                    "left": {"pose_reached": False, "position_error_m": 0.004},
+                    "right": {"pose": [0] * 6},
+                },
+            },
+            False,
+        ),
+        (
+            "move",
+            {
+                "stop_reason": "stalled",
+                "arms": {"left": {"pose_reached": False, "position_error_m": 0.016}},
+            },
+            True,
+        ),
+        (
+            "move",
+            {
+                "stop_reason": "stalled",
+                "arms": {
+                    "left": {"pose_reached": False, "position_error_m": 0.01},
+                    "right": {"pose_reached": False, "position_error_m": 0.03},
+                },
+            },
+            True,
+        ),
+        (
+            "move",
+            {
+                "stop_reason": "stalled",
+                "arms": {"left": {"pose_reached": False, "position_error_m": None}},
+            },
+            True,
+        ),
         ("move", {"stop_reason": "unreachable"}, True),
         ("move", {"stop_reason": "reached"}, False),
         ("move", {"stop_reason": "max_steps"}, False),
@@ -150,6 +196,48 @@ def test_a_lingering_program_is_stopped_after_the_refusal(rigs):
 )
 def test_what_counts_as_a_failure(tool, result, failed):
     assert _failed_action(tool, result) is failed
+
+
+def test_the_stall_tolerance_is_the_pick_and_place_skills():
+    import ast
+    from pathlib import Path
+
+    robotics = Path(robot_relay.__file__).parents[1]
+    script = robotics / "skills/pick_and_place/scripts/pick_place.py"
+    values = {
+        node.targets[0].id: ast.literal_eval(node.value)
+        for node in ast.parse(script.read_text()).body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == "DESCEND_TOLERANCE_M"
+    }
+    assert values == {"DESCEND_TOLERANCE_M": robot_relay.STALL_TOLERANCE_M}
+    # The prompt, README and help text state the same distance.
+    from alphaapollo.domains.robotics.tools import default_toolset as dt
+    from alphaapollo.tool_execution.tools.episode_workspace import ROBOT_STOP_GUIDE
+
+    distance = f"{robot_relay.STALL_TOLERANCE_M * 100:g} cm"
+    assert distance == "1.5 cm"
+    assert f"stalled more than {distance} from" in " ".join(ROBOT_STOP_GUIDE.split())
+    assert f"stalled more than {distance} from" in " ".join(dt.build_system_prompt_v1_1().split())
+
+
+def test_help_and_readme_state_the_rule_only_when_it_is_on(rigs):
+    from alphaapollo.tool_execution.tools import episode_workspace as ew
+
+    on, off = rigs("on"), rigs("off", stop_after_failure=False)
+    help_text = {}
+    for name, rig in (("on", on), ("off", off)):
+        rig.bash("import robot\nprint(robot.__doc__)")
+        help_text[name] = rig.outputs[-1].stdout
+    rule = " ".join(ew.ROBOT_STOP_GUIDE.split())
+    assert rule in " ".join(help_text["on"].split())
+    assert "stalled more than" not in help_text["off"]
+    assert help_text["on"].replace(ew.ROBOT_STOP_GUIDE.strip() + "\n\n", "") == help_text["off"]
+    assert not (off.relay.mounts[base.CONTAINER_MODULE_DIR] / "rules.txt").exists()
+    plain = ew.workspace_readme(robot_cli=True)
+    assert ew.workspace_readme(robot_cli=True, robot_stop=True) == plain + ew.ROBOT_STOP_GUIDE
+    assert ew.workspace_readme(robot_stop=True) == ew.workspace_readme()
 
 
 def test_the_option_is_a_boolean():

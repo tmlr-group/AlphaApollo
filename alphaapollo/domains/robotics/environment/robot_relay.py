@@ -98,18 +98,34 @@ _FINAL_REFUSALS = frozenset({"episode_ended", "action_limit", "stopped_after_fai
 # stalled or unreachable, a program may still open and lift clear, then it is stopped.
 _RECOVERY_TOOLS = frozenset({"release", "move"})
 _RECOVERY_ACTIONS = 2
+# A move that stalls this close to its target is a normal touch-down, not a failure. The
+# pick_and_place skill uses the same value (DESCEND_TOLERANCE_M); a test keeps them equal.
+STALL_TOLERANCE_M = 0.015
 _FAILURE_STOP = "program stopped after a failed grasp or move; look at the images and measure again"
 
 
 def _failed_action(tool: str, result: Mapping[str, Any]) -> bool:
-    """A grasp that left an arm without contact, or a move that ended stalled or unreachable."""
+    """A grasp that left an arm without contact, or a move that ended unreachable or
+    stalled more than STALL_TOLERANCE_M from its target (or with no error reported)."""
 
+    arms = result.get("arms")
+    arms = (
+        [arm for arm in arms.values() if isinstance(arm, Mapping)]
+        if isinstance(arms, Mapping)
+        else []
+    )
     if tool == "grasp":
-        arms = result.get("arms")
-        return isinstance(arms, Mapping) and any(
-            isinstance(arm, Mapping) and arm.get("contact") is False for arm in arms.values()
-        )
-    return tool == "move" and result.get("stop_reason") in ("stalled", "unreachable")
+        return any(arm.get("contact") is False for arm in arms)
+    if tool != "move":
+        return False
+    if result.get("stop_reason") == "unreachable":
+        return True
+    if result.get("stop_reason") != "stalled":
+        return False
+    errors = [arm.get("position_error_m") for arm in arms if "pose_reached" in arm]
+    if not errors or any(not isinstance(error, (int, float)) for error in errors):
+        return True
+    return max(errors) > STALL_TOLERANCE_M
 
 
 def _terminated_guidance() -> str:
@@ -243,6 +259,12 @@ class RobotRelay:
             (module / "robot.py").chmod(0o444)
             self._tools_file = module / "tools.json"
             self._tools_file.write_text("[]", encoding="utf-8")
+            if stop_after_failure:
+                # help(robot) states the rule (the module reads this file if present).
+                from alphaapollo.tool_execution.tools.episode_workspace import ROBOT_STOP_GUIDE
+
+                (module / "rules.txt").write_text(ROBOT_STOP_GUIDE, encoding="utf-8")
+                (module / "rules.txt").chmod(0o444)
             self._socket_path = self._directory / "robot.sock"
             if len(os.fsencode(self._socket_path)) > MAX_SOCKET_PATH_BYTES:
                 raise RuntimeError(

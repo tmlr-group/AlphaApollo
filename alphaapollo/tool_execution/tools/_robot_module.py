@@ -32,7 +32,21 @@ _TOOLS_PATH = os.environ.get("ROBOT_TOOLS") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "tools.json"
 )
 _MAX_REPLY_BYTES = 1 << 20
-_HEADER = __doc__
+_RULES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules.txt")
+
+
+def _header():
+    """This docstring, plus the rules the harness enforces in this episode (none by default)."""
+
+    try:
+        with open(_RULES_PATH, encoding="utf-8") as handle:
+            rules = handle.read().strip()
+    except OSError:
+        return __doc__
+    return __doc__.rstrip() + "\n\n" + rules + "\n"
+
+
+_HEADER = _header()
 # Refusals after which a program cannot do anything useful with the robot.
 _STOP_CODES = frozenset(
     {

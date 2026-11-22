@@ -883,7 +883,10 @@ class AgentEpisode:
         )
         robot_cli = options.get("robot_cli")
         readme = workspace_readme(
-            facts_guide="facts_guide" in aids, shell=shell, robot_cli=robot_cli is not None
+            facts_guide="facts_guide" in aids,
+            shell=shell,
+            robot_cli=robot_cli is not None,
+            robot_stop=bool(robot_cli and robot_cli.get("stop_after_failure")),
         )
         kit = Path(tempfile.mkdtemp(prefix="apollo-robokit-"))
         try:
