@@ -70,7 +70,11 @@ driver:
   options:
     runtime: robot_agent
     toolset: robodojo_default_v1
-    tool_timeout_s: null
+    # Each robot action, called directly or from a program, may take this long. A bash
+    # command is not bound by it: it runs up to workspace.shell.timeout_s, or up to
+    # robot_cli.bash_timeout_s once its program has acted on the robot; a program's
+    # actions are admitted while at least tool_timeout_s of that time is left.
+    tool_timeout_s: 120
     image_frame: upright
     workspace:
       image: ${oc.env:ALPHAAPOLLO_WORKSPACE_IMAGE,sha256:84fe93d4ba808ed65ec0fb10ce15d82c271ee2cffa87ec640009e4948901afb2}
@@ -81,12 +85,15 @@ driver:
       file_tools: pi
       node: ${oc.env:ALPHAAPOLLO_WORKSPACE_NODE}
       pi_package: ${oc.env:ALPHAAPOLLO_WORKSPACE_PI_PACKAGE}
-      # bash and edit in the container, with the workspace's default limits.
+      # bash and edit in the container (128 processes, 2 GB memory, 2 CPUs by default).
       shell:
         enabled: true
-      # The robot module that programs import.
+        timeout_s: 120
+      # The robot module that programs import; a command whose program has acted on
+      # the robot may run this long (the one limit for such a command).
       robot_cli:
         enabled: true
+        bash_timeout_s: 600
 execution:
   engine: alphaapollo
   scope: diagnostic

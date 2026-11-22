@@ -240,11 +240,11 @@ def test_workspace_ablation_adds_only_the_workspace(prepared, monkeypatch, tmp_p
 # ---------------------------------------------------------------------------
 # Three groups of tests:
 # * composition and the toolset's own rules run on any build;
-# * `integrated` stands in for the container shell, the robot module and the skills
-#   that other changes add to the episode workspace, so the toolset's side of the
-#   v1 method (grant, prompt, identity inputs) is tested without them;
-# * `test_v1_recipe_validates_end_to_end` uses the real workspace validation and is
-#   skipped until the build has what the recipe needs (see _needs).
+# * `integrated` uses the real workspace validation (shell, robot module, skills) with
+#   a fixed list of skills, so the toolset's side of the v1 method (grant, prompt,
+#   identity inputs) does not depend on which skills the package ships;
+# * `test_v1_recipe_validates_end_to_end` uses the real skills too, and is skipped
+#   only on a build that lacks what the recipe needs (see _needs).
 
 V1 = "robodojo_default_toolset_v1.yaml"
 V1_IMAGE = "sha256:84fe93d4ba808ed65ec0fb10ce15d82c271ee2cffa87ec640009e4948901afb2"
@@ -335,26 +335,21 @@ def _needs(*keys):
 
 @pytest.fixture
 def integrated(monkeypatch):
-    """The workspace side of v1 (shell, robot module, skills) as the toolset expects it."""
+    """The real workspace side of v1 (shell, robot module) with a fixed list of skills."""
 
     import sys
     import types
 
-    from alphaapollo.tool_execution.tools.episode_workspace import WORKSPACE_TOOL_IDS
     from alphaapollo.workflows.setup.robotics import methods
 
-    def workspace_options(value, runtime):
-        resolved = {"image": value["image"], "timeout_s": value["timeout_s"]}
-        if (value.get("skills") or {}).get("enabled"):
-            resolved["skills"] = True
-        return resolved
-
-    tools = (*WORKSPACE_TOOL_IDS, *(t for t in ("bash", "edit") if t not in WORKSPACE_TOOL_IDS))
-    monkeypatch.setattr(methods, "WORKSPACE_TOOL_IDS", tools)
-    monkeypatch.setattr(methods, "_workspace_options", workspace_options)
+    # The real workspace validation; the Pi package itself is checked on the run host.
+    monkeypatch.setattr(methods, "PiFileTools", lambda node, package: None)
     skills = types.ModuleType("alphaapollo.domains.robotics.skills")
     skills.discover_skills = lambda: list(FAKE_SKILLS)
-    skills.skills_identity = lambda: {"names": [name for name, _ in FAKE_SKILLS], "sha256": "0" * 64}
+    skills.skills_identity = lambda: {
+        "names": [name for name, _ in FAKE_SKILLS],
+        "sha256": "0" * 64,
+    }
     monkeypatch.setitem(sys.modules, "alphaapollo.domains.robotics.skills", skills)
 
 
@@ -384,8 +379,10 @@ def test_v1_recipe_is_the_default_system(prepared, monkeypatch, tmp_path):
     workspace = driver["workspace"]
     assert workspace["image"] == V1_IMAGE
     assert workspace["file_tools"] == "pi" and workspace["timeout_s"] == 30
-    assert workspace["shell"] == {"enabled": True}
-    assert workspace["robot_cli"] == {"enabled": True}
+    assert workspace["shell"] == {"enabled": True, "timeout_s": 120}
+    assert workspace["robot_cli"] == {"enabled": True, "bash_timeout_s": 600}
+    # A robot action has its own bound; programs act while one is left of the 600 s.
+    assert driver["tool_timeout_s"] == 120
     assert "skills" not in workspace and "memory_aids" not in workspace
     backend = raw["environment"]["options"]["backend"]["options"]
     assert backend["enable_calibration"] is True and not backend.get("enable_depth")
@@ -517,7 +514,7 @@ def test_v1_refuses_grants_and_prompts_the_toolset_does_not_own(
     # v0 has no skills section to list them in.
     v0 = changed(("driver", "options", "workspace", "skills"), {"enabled": True})
     v0["driver"]["options"]["toolset"] = default_toolset.TOOLSET_ID
-    v0["runtimes"]["robot_agent"]["options"]["tools"] = [*default_toolset.TOOL_IDS, "read"]
+    v0["runtimes"]["robot_agent"]["options"]["tools"] = [*default_toolset.TOOL_IDS, "read", "bash"]
     with pytest.raises(ConfigError, match="has no skills"):
         _validate(v0)
 

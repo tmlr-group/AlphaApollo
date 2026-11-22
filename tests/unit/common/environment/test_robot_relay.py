@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import time
+import types
 
 import pytest
 
@@ -36,6 +37,7 @@ from alphaapollo.tool_execution.environments.base import EnvironmentState
 from alphaapollo.tool_execution.environments.default import ExecutorToolBridge
 from alphaapollo.tool_execution.tools import ToolCatalog
 from alphaapollo.tool_execution.tools import episode_workspace as ew
+from alphaapollo.tool_execution.tools.pi_shell_tools import ShellOptions
 from tests.unit.common.execution.tools.test_default_toolset import _png, _scripted
 
 README = "robokit/README.md"
@@ -435,7 +437,9 @@ def test_the_container_gets_the_module_and_the_socket_and_nothing_else(rigs, tmp
     assert workspace._mounts[CONTAINER_SOCKET] == relay.socket_path
     assert workspace._mounts[CONTAINER_MODULE_DIR] == relay.socket_path.parent / "module"
     assert set(relay.mounts) <= set(workspace._mounts) - workspace._writable_mounts
-    assert "--env=PYTHONPATH=/opt/robot" in workspace._extra_container_arguments()
+    # PYTHONPATH reaches commands through the shell runner's fixed environment.
+    assert workspace._shell_environment() == {"PYTHONPATH": "/opt/robot"}
+    assert not [a for a in workspace._extra_container_arguments() if a.startswith("--env")]
     files = sorted(p.name for p in relay.socket_path.parent.rglob("*") if not p.is_dir())
     assert files == ["robot.py", "robot.sock", "tools.json"]
     assert relay.socket_path.parent.stat().st_mode & 0o077 == 0
@@ -455,6 +459,7 @@ def test_without_the_option_the_workspace_and_its_identity_are_unchanged(rigs):
     assert rig.workspace.robot_relay is None
     assert not set(rig.workspace._mounts) & {CONTAINER_SOCKET, CONTAINER_MODULE_DIR}
     assert not [a for a in rig.workspace._extra_container_arguments() if a.startswith("--env")]
+    assert rig.workspace._shell_environment() == {}
     rig.step("wait", {"steps": 1})
     evidence = rig.env.execution_evidence
     assert "robot_relay" not in evidence and "program_actions" not in evidence["turns"][0]
@@ -464,7 +469,11 @@ def test_without_the_option_the_workspace_and_its_identity_are_unchanged(rigs):
     assert ew.interface_sha256(tools) == ew.interface_sha256(tools, robot_cli=None)
     identity = module_identity(max_actions_per_call=64, bash_timeout_s=600)
     assert ew.interface_sha256(tools, robot_cli=identity) != ew.interface_sha256(tools)
-    assert ew.ROBOT_MODULE_GUIDE in ew.workspace_readme(robot_cli=True)
+    shell = types.SimpleNamespace(options=ShellOptions(timeout_s=120, robot_timeout_s=600))
+    with_robot = ew.workspace_readme(shell=shell, robot_cli=True)
+    assert with_robot.endswith(ew.ROBOT_MODULE_GUIDE)
+    assert "stopped after 120 seconds, or after 600 seconds when a program" in with_robot
+    assert "after 600" not in ew.workspace_readme(shell=shell)
     other = module_identity(max_actions_per_call=32, bash_timeout_s=600)
     assert ew.interface_sha256(tools, robot_cli=other) != ew.interface_sha256(
         tools, robot_cli=identity
@@ -574,9 +583,18 @@ def test_real_container_program_drives_the_robot_without_network_or_credentials(
     read_worker = workspace._read_worker
 
     def run(arguments):
-        # What the container bash does: start the program with the engine's exec.
+        # Start the program with the engine's exec and the variable the container bash
+        # adds to its fixed environment (test_real_bash_runs_a_program_... uses bash).
+        environment = [f"--env={k}={v}" for k, v in workspace._shell_environment().items()]
         completed = subprocess.run(  # noqa: S603 - fixed engine command
-            [*workspace._engine, "exec", workspace._container, workspace._python, *arguments],
+            [
+                *workspace._engine,
+                "exec",
+                *environment,
+                workspace._container,
+                workspace._python,
+                *arguments,
+            ],
             env=workspace._env,
             capture_output=True,
             text=True,
@@ -696,3 +714,206 @@ def test_real_container_program_drives_the_robot_without_network_or_credentials(
         episode.close()
     assert workspace.execution_evidence["container_removed"] is True
     assert not relay.socket_path.exists() and container is not None
+
+
+# -- the integrated path: Pi's bash in the container drives the robot -------------
+_PROGRAM = """
+import json
+import numpy
+from robot import grasp, observe, wait
+print(json.dumps({"numpy": numpy.__version__, "wait": wait(steps=2)["steps_used"],
+                  "grasp": grasp(arms=["left"])["arms"]["left"]["contact"],
+                  "images": observe(cameras=["head"])["images"]}))
+"""
+_ACTIVE = """
+import sys, time
+from robot import wait
+wait(steps=1)
+time.sleep(float(sys.argv[1]))
+wait(steps=1)
+print("active program done")
+"""
+
+
+def _last_json_line(text):
+    return [line for line in text.splitlines() if line.startswith("{")][-1]
+
+
+@pytest.mark.skipif(
+    __import__("os").getenv("ALPHAAPOLLO_RUN_REAL_PODMAN") != "1"
+    or __import__("shutil").which("node") is None
+    or not __import__("os").getenv("ALPHAAPOLLO_PI_PACKAGE"),
+    reason="explicit real Podman opt-in, node and ALPHAAPOLLO_PI_PACKAGE required",
+)
+def test_real_bash_runs_a_program_that_drives_the_robot(tmp_path):
+    """The real pieces without a simulator: Pi's ``bash`` in the episode container runs
+    a program whose ``robot`` calls are Environment steps of a scripted episode.
+
+    The limits are those of the v1 recipes (120 s, 600 s) unless
+    ALPHAAPOLLO_TEST_SHELL_TIMEOUTS="<timeout_s>,<bash_timeout_s>" shortens them.
+    """
+
+    import os
+    import shutil
+
+    from alphaapollo.domains.robotics.skills import skill_files
+    from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
+        RuntimeEnvironmentSocket,
+    )
+    from alphaapollo.tool_execution.tools.pi_file_tools import PiFileTools
+    from alphaapollo.tool_execution.tools.pi_shell_tools import PiShellTools
+
+    plain_s, robot_s = (
+        float(v) for v in os.getenv("ALPHAAPOLLO_TEST_SHELL_TIMEOUTS", "120,600").split(",")
+    )
+    tool_timeout_s = min(30.0, robot_s / 4)
+    rpc, episode = _scripted(tmp_path)
+    relay = RobotRelay(max_actions_per_call=64, bash_timeout_s=robot_s)
+    pi = PiFileTools(shutil.which("node"), os.environ["ALPHAAPOLLO_PI_PACKAGE"])
+    shell = PiShellTools(pi, ShellOptions(timeout_s=plain_s, robot_timeout_s=robot_s))
+    readme = ew.workspace_readme(shell=shell, robot_cli=True)
+    files = {README: readme, **skill_files()}
+    for name, text in files.items():
+        (tmp_path / "kit" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "kit" / name).write_text(text)
+    workspace = ew.PodmanEpisodeWorkspaceExecutor(
+        str(tmp_path / "kit"),
+        {name: hashlib.sha256(text.encode()).hexdigest() for name, text in files.items()},
+        image=os.environ["ALPHAAPOLLO_READONLY_PODMAN_IMAGE"],
+        python_executable=os.getenv("ALPHAAPOLLO_READONLY_PODMAN_PYTHON", "/usr/bin/python3"),
+        timeout_s=30,
+        pi_tools=pi,
+        shell=shell,
+    )
+    workspace.attach_robot(relay)
+    toolset = dt.DefaultToolset(episode)
+    executors = {tool_id: toolset for tool_id in dt.EXECUTABLE_TOOL_IDS}
+    png = _png()
+    env = RobotEnvironment(
+        episode=episode,
+        instruction=dt.task_message("Stack the blocks."),
+        task_id="tower-3",
+        benchmark="robodojo",
+        tool_bridge=ExecutorToolBridge(
+            RoboticsToolExecutor(executors), allowed_tool_ids=tuple(executors)
+        ),
+        catalog=ToolCatalog((*dt.TOOL_SPECS, dt.FINISH_SPEC)),
+        max_episode_steps=200,
+        deadline_monotonic=time.monotonic() + 3 * robot_s + 600,
+        tool_timeout_s=tool_timeout_s,
+        load_artifact=lambda ref: png,
+        toolset=toolset,
+        toolset_finish_spec=dt.FINISH_SPEC,
+        workspace=workspace,
+    )
+    calls = iter(range(1000))
+
+    def step(name, arguments):
+        return env.step(
+            {
+                "id": f"{name}-{next(calls)}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }
+        )
+
+    def bash(command):
+        started = time.monotonic()
+        transition = step("bash", {"command": command})
+        payload = json.loads(transition.observation)
+        return transition, payload, time.monotonic() - started
+
+    def turns_since(count):
+        return env.execution_evidence["turns"][count:]
+
+    gateway = None
+    try:
+        env.init(
+            EnvironmentContext(
+                session_id="toolset",
+                actor="solver",
+                task_id="tower-3",
+                user_prompt=dt.task_message("Stack the blocks."),
+                task_payload={},
+            )
+        )
+        gateway = RuntimeEnvironmentSocket(env, tmp_path / ".alphaapollo-environment.json")
+        endpoint = json.loads((tmp_path / ".alphaapollo-environment.json").read_text())
+        for name, source in (("p.py", _PROGRAM), ("scan.py", _SCAN), ("active.py", _ACTIVE)):
+            written = step("write", {"path": f"scripts/{name}", "content": source})
+            assert "error" not in json.loads(written.observation), written.observation
+
+        # 1. A program imports numpy and the robot module; its actions are steps.
+        before, tick = len(env.execution_evidence["turns"]), rpc.tick
+        transition, payload, _ = bash("python scripts/p.py")
+        assert not transition.done, transition.observation
+        output = json.loads(_last_json_line(payload["result"]))
+        assert output["numpy"] and output["wait"] == 2 and output["grasp"] is True, output
+        assert output["images"][0].startswith("/workspace/obs/call_")
+        rows = turns_since(before)
+        assert [row["request"]["tool_id"] for row in rows] == ["bash", "wait", "grasp", "observe"]
+        bash_call = rows[0]["request"]["call_id"]
+        assert rows[0]["program_actions"] == 3
+        for row in rows[1:]:
+            assert row["scope"]["origin"] == {"via": "bash", "call_id": bash_call}
+        assert rpc.tick > tick
+        # The bash result carries the program output and the current camera images.
+        labels = [b["text"] for b in env.last_image_blocks() if b["type"] == "text"]
+        images = [b for b in env.last_image_blocks() if b["type"] == "image_url"]
+        assert labels == ["HEAD", "LEFT_WRIST", "RIGHT_WRIST"] and len(images) == 3
+        receipts = [
+            json.loads(line)
+            for line in workspace._harness.read("receipts.jsonl").decode().splitlines()
+        ]
+        relayed = [r for r in receipts if r.get("origin")]
+        assert [r["tool"] for r in relayed] == ["wait", "grasp", "observe"]
+        assert all(r["origin"]["call_id"] == bash_call for r in relayed)
+
+        # 2. No gateway token or endpoint is visible in the container.
+        transition, payload, _ = bash(
+            f"python scripts/scan.py {endpoint['token']} {endpoint['port']}"
+        )
+        scan = json.loads(_last_json_line(payload["result"]))
+        assert scan["files"] > 1000 and scan["hits"] == [] and scan["environment"] == []
+        assert scan["reachable"] is False and scan["in_reply"] is False
+        assert scan["interfaces"] == ["lo"] and scan["uid"] == 65532
+        assert scan["pythonpath"] == "/opt/robot"
+
+        # 3. A skill script runs through bash against the same Environment.
+        before = len(env.execution_evidence["turns"])
+        transition, payload, _ = bash(
+            "python /workspace/skills/pick_and_place/scripts/pick_place.py --arm left"
+            " --pick -0.12 0.05 0.79 --place -0.20 0.10 0.80 --yaw 0 | tail -n 1"
+        )
+        rows = turns_since(before)
+        assert rows[0]["request"]["tool_id"] == "bash" and rows[0]["program_actions"] >= 1
+        summary = json.loads(_last_json_line(payload.get("result") or payload.get("error")))
+        assert isinstance(summary, dict), payload
+
+        # 4. Active on the robot: allowed past the plain limit, up to the robot limit.
+        transition, payload, elapsed = bash(f"python scripts/active.py {plain_s + 5:g}")
+        assert "active program done" in payload.get("result", ""), payload
+        assert elapsed > plain_s
+        assert workspace.execution_evidence["calls"][-1]["shell"]["timeout_extended"] is True
+
+        # 5. Idle: stopped at the plain limit; the episode and the workspace go on.
+        transition, payload, elapsed = bash(f"sleep {plain_s + 30:g}; echo late")
+        assert f"Command timed out after {plain_s:g} seconds" in json.dumps(payload), payload
+        assert plain_s <= elapsed < plain_s + 25 and not transition.done
+        assert workspace.execution_evidence["calls"][-1]["shell"]["timeout_extended"] is False
+
+        # 6. Active, but past the robot limit: stopped there (short timers only).
+        if robot_s <= 120:
+            transition, payload, elapsed = bash(f"python scripts/active.py {robot_s + 30:g}")
+            assert f"Command timed out after {robot_s:g} seconds" in json.dumps(payload)
+            assert robot_s <= elapsed < robot_s + 25 and not transition.done
+
+        transition, payload, _ = bash("echo still here")
+        assert "still here" in payload.get("result", ""), payload
+    finally:
+        if gateway is not None:
+            gateway.close()
+        env.close()
+        episode.close()
+    assert workspace.execution_evidence["container_removed"] is True
+    assert not relay.socket_path.exists()

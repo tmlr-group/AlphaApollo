@@ -376,6 +376,11 @@ class RobotRelay:
             or environment.state is not EnvironmentState.ACTIVE
         ):
             return refuse("episode_ended", _terminated_guidance())
+        # The command may now run up to the robot limit (bash_timeout_s) instead of
+        # the shell's plain limit; noted before the step, which may itself be long.
+        note = getattr(self._workspace, "note_robot_activity", None)
+        if callable(note):
+            note()
         sequence = call.sequence + 1
         try:
             envelope = json.dumps(

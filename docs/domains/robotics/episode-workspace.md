@@ -188,7 +188,7 @@ What bounds a command:
 
 | Bound | Default | How |
 |---|---|---|
-| Time | `timeout_s: 120` | The model may pass a smaller `timeout`, never a larger one. A call during which the robot relay reported activity (`note_robot_activity()`) may run up to `robot_timeout_s` (default: `timeout_s`). Pi's text `Command timed out after N seconds` is returned. |
+| Time | `timeout_s: 120` | The model may pass a smaller `timeout`, never a larger one. With `robot_cli` enabled, a call whose program has acted on the robot by the time `timeout_s` runs out (the relay calls `note_robot_activity()` before each action) may run up to `robot_cli.bash_timeout_s`; there is no separate shell key for that limit. Pi's text `Command timed out after N seconds` is returned. |
 | Processes | `pids_limit: 128` | `--pids-limit` where the engine can set cgroup limits; otherwise `RLIMIT_NPROC`, set by the runner. |
 | Memory | `memory: 2g` | `--memory` (and no swap) with cgroup limits; otherwise `RLIMIT_AS`, which bounds each process, not their sum. |
 | CPU | `cpus: 2` | `--cpus` with cgroup limits; otherwise CPU affinity to that many cores, which a process could widen again. |
@@ -259,7 +259,6 @@ driver:
       # shell:                        # Pi's bash and edit; requires file_tools: pi
       #   enabled: true
       #   timeout_s: 120              # per bash call, within (0, 1800]
-      #   robot_timeout_s: 600        # optional, for a call that drove the robot
       #   pids_limit: 128
       #   memory: 2g
       #   cpus: 2
@@ -383,14 +382,15 @@ built on the in-container `robot` module. The source is
 ```yaml
 driver:
   options:
-    tool_timeout_s: 120          # required: bounds every relayed action
+    tool_timeout_s: 120          # required, < bash_timeout_s: bounds every robot action
     workspace:
       shell: {enabled: true}     # required
       robot_cli: {enabled: true, bash_timeout_s: 600, max_actions_per_call: 64}
 ```
 
 - `robot` is one fixed, standard-library file (`_robot_module.py`), mounted
-  read-only at `/opt/robot/robot.py` with `PYTHONPATH=/opt/robot`. Its functions
+  read-only at `/opt/robot/robot.py`; every `bash` command gets `PYTHONPATH=/opt/robot`
+  in its fixed environment (`_shell_environment()`). Its functions
   are the robot tools this episode grants (never `finish`, `bash` or a workspace
   tool), with the tools' own arguments; they return the result the model would
   read, as a dict. `help(robot)`, `python -m robot --help` and `python -m robot
@@ -404,6 +404,14 @@ driver:
   existing `ScriptRequestBroker`, so the action is an ordinary
   `RobotEnvironment.step` with the frozen grant set. The gateway endpoint file,
   port and bearer token are not mounted, exported or sent.
+- Time (one rule): a `bash` command runs up to `shell.timeout_s` (120 s); once its
+  program has acted on the robot it may run up to `robot_cli.bash_timeout_s` (600 s),
+  which also sets `shell.robot_timeout_s` in the resolved options. The Environment
+  gives a `bash` call that limit plus 30 s instead of `tool_timeout_s`; every robot
+  action, direct or relayed, keeps `tool_timeout_s`, and the relay admits an action
+  only while at least `tool_timeout_s` of the call's limit is left. Other workspace
+  calls keep the workspace `timeout_s`. The Pi-to-Environment socket has no call
+  timeout of its own; the Pi session timeout bounds the episode.
 - Requests are answered only while a `bash` call is running, one at a time, on
   that call's own thread. Each action is one environment step and uses the
   episode's native steps and turns exactly like a direct call. Its record is the

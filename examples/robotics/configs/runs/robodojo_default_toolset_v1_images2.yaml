@@ -1,7 +1,7 @@
 # Ablation of the RoboDojo default toolset v1: only the two most recent tool results
 # keep their images (the v0 setting) instead of every image staying in the context.
-# The system prompt is that of robodojo_default_toolset_v1.yaml and still says that
-# earlier images stay; everything else is identical.
+# The system prompt is that of robodojo_default_toolset_v1.yaml (it says earlier images
+# may remain, which holds for both settings); everything else is identical.
 defaults:
   - robodojo_default_toolset_v1
   - _self_

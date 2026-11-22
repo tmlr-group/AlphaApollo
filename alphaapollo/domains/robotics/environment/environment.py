@@ -1444,6 +1444,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
 
             dispatched_request = without_expect(request)
         timeout_s = self._tool_timeout_s
+        # A workspace tool that sets its own limit (a container ``bash`` command,
+        # which may drive the robot for longer than one action) gets that limit
+        # instead of the per-action tool timeout.
+        own_limit = getattr(self._readonly_workspace, "call_timeout_s", None)
+        own_timeout_s = own_limit(request.tool_id) if callable(own_limit) else None
+        if own_timeout_s is not None:
+            timeout_s = own_timeout_s
         if self._deadline_monotonic is not None:
             remaining = max(1.0, self._deadline_monotonic - time.monotonic() - _DEADLINE_MARGIN_S)
             timeout_s = remaining if timeout_s is None else min(timeout_s, remaining)
