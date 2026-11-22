@@ -189,7 +189,7 @@ class AgentEpisodeSession:
                 raise ValueError(f"unknown robotics toolset {toolset!r}")
             if (toolset == default_toolset.TOOLSET_SINGLE_VIEW_ID) != (locate_service is not None):
                 raise ValueError("locate_service is required by, and only allowed with, single view")
-            self._tool_ids = default_toolset.validate_tool_ids(tool_ids)
+            self._tool_ids = default_toolset.validate_tool_ids(tool_ids, toolset)
             system_prompt = default_toolset.SYSTEM_PROMPT_BY_TOOLSET[toolset]
             public_time_budget = True
         else:

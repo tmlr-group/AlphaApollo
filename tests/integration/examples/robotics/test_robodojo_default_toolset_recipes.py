@@ -140,3 +140,27 @@ def test_single_view_ablation_adds_only_the_locate_service(prepared, monkeypatch
     extra["driver"]["options"]["locate_service"] = "http://127.0.0.1:1"
     with pytest.raises(ConfigError, match="locate_service"):
         _validate_agent_method_options(parse_robotics_run_config(extra))
+
+
+@pytest.mark.parametrize(
+    "name",
+    ("robodojo_default_toolset_v0_pick_place.yaml", "robodojo_default_toolset_v0_pick_place_gpt.yaml"),
+)
+def test_pick_place_ablation_adds_one_tool_and_one_prompt_line(prepared, monkeypatch, tmp_path, name):
+    raw, config = _compose(monkeypatch, tmp_path, name)
+    base, _ = _compose(monkeypatch, tmp_path, name.replace("_pick_place", ""))
+    spec = _validate_agent_method_options(config)
+    assert spec.toolset == default_toolset.TOOLSET_PICK_PLACE_ID
+    assert "pick_and_place" in spec.capabilities.tool_ids
+    assert spec.system_prompt != default_toolset.SYSTEM_PROMPT
+    assert spec.system_prompt.replace(
+        "pick_and_place runs steps 1 to 6 in one call for an ordinary pick-and-place; use\n"
+        "move, grasp and release yourself when it fails or the motion is different.\n",
+        "",
+    ) == default_toolset.SYSTEM_PROMPT
+    trimmed = [deepcopy(x) for x in (raw, base)]
+    for side in trimmed:
+        side["execution"].pop("run_id")
+        side["driver"]["options"].pop("toolset")
+        side["runtimes"]["robot_agent"]["options"].pop("tools")
+    assert trimmed[0] == trimmed[1]

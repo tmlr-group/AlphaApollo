@@ -380,6 +380,60 @@ def test_one_mark_is_refused_without_single_view(rig):
     assert receipt["error"] == "bad_argument: points must list exactly two marks"
 
 
+def _pick_place_tools(rig):
+    _, episode, _ = rig
+    tools = dt.DefaultToolset(episode)
+    tools._start()
+    return tools
+
+
+def test_pick_and_place_runs_every_stage_and_counts_steps(rig):
+    rpc, episode, _ = rig
+    tools = _pick_place_tools(rig)
+    rpc.object_width_m["left"] = 0.04
+    _, start = call(tools, "observe")
+    x, y, z = start["arms"]["left"]["pose"][:3]
+    before = episode.status().episode_steps_used
+    response, receipt = call(
+        tools,
+        "pick_and_place",
+        arm="left",
+        pick=[x, y, z - 0.10],
+        place=[x + 0.05, y, z - 0.10],
+        yaw=0.0,
+        object_height_m=0.04,
+    )
+    assert response.exit_code == 0
+    assert receipt["result"] == "placed", receipt
+    assert receipt["contact_at_grasp"] is True
+    stages = [stage["stage"] for stage in receipt["stages"]]
+    assert stages[:4] == ["open", "approach_pick", "descend_pick", "grasp"]
+    assert stages[-2:] == ["release", "retreat"]
+    assert receipt["steps_used"] == episode.status().episode_steps_used - before
+    assert list(response.cameras) == ["head", "left_wrist"]
+
+
+def test_pick_and_place_without_contact_opens_and_rises(rig):
+    _, _, _ = rig
+    tools = _pick_place_tools(rig)
+    _, start = call(tools, "observe")
+    x, y, z = start["arms"]["left"]["pose"][:3]
+    _, receipt = call(tools, "pick_and_place", arm="left", pick=[x, y, z - 0.10], place=[x, y + 0.05, z - 0.10], yaw=0.0)
+    assert receipt["result"] == "grasp" and receipt["contact_at_grasp"] is False
+    assert [stage["stage"] for stage in receipt["stages"]][-2:] == ["recover_open", "recover_rise"]
+
+
+def test_pick_and_place_refuses_bad_arguments_and_is_not_in_the_default_grant(rig):
+    tools = _pick_place_tools(rig)
+    _, receipt = call(tools, "pick_and_place", arm="left", pick=[0, 0], place=[0, 0, 0.8], yaw=0.0)
+    assert receipt["error"] == "bad_argument: pick must be three numbers [x, y, z] in metres"
+    _, receipt = call(tools, "pick_and_place", arm="left", pick=[0, 0, 0.8], place=[0, 0, 0.8], yaw=0.0, grasp_depth_m=0.5)
+    assert receipt["error"].startswith("bad_argument: grasp_depth_m = 0.5")
+    with pytest.raises(ValueError, match="pick_and_place"):
+        dt.validate_tool_ids([*dt.TOOL_IDS, "pick_and_place"])
+    assert dt.validate_tool_ids([*dt.TOOL_IDS, "pick_and_place"], dt.TOOLSET_PICK_PLACE_ID)
+
+
 def test_locate_refuses_stale_wrist_image(rig):
     _, _, tools = rig
     tools._start()

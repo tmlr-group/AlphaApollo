@@ -330,7 +330,7 @@ def _resolve_toolset_capabilities(
     if clashing:
         raise ConfigError(f"driver.options.toolset owns its prompt and tools; remove {clashing}")
     try:
-        granted = default_toolset.validate_tool_ids(tools)
+        granted = default_toolset.validate_tool_ids(tools, options["toolset"])
     except ValueError as exc:
         raise ConfigError(f"{where} is invalid: {exc}") from exc
     backend_options = config.environment.options.get("backend", {}).get("options", {})

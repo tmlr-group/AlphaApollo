@@ -41,10 +41,19 @@ TOOLSET_ID = "robodojo_default_v0"
 # Ablation: locate also measures one marked pixel from a single camera (monocular metric
 # depth from RGB, scaled by the table plane). Everything else is the default toolset.
 TOOLSET_SINGLE_VIEW_ID = "robodojo_default_v0_single_view"
-TOOLSET_IDS = (TOOLSET_ID, TOOLSET_SINGLE_VIEW_ID)
-TOOLSET_VERSION = "v0"
+# Ablation: one pick_and_place call runs approach, descent, grasp, lift check, carry,
+# placement and release with the same motion and gripper handlers.
+TOOLSET_PICK_PLACE_ID = "robodojo_default_v0_pick_place"
+TOOLSET_IDS = (TOOLSET_ID, TOOLSET_SINGLE_VIEW_ID, TOOLSET_PICK_PLACE_ID)
 TOOL_IDS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
-EXECUTABLE_TOOL_IDS = TOOL_IDS[:-1]
+PICK_PLACE_TOOL_ID = "pick_and_place"
+TOOL_IDS_BY_TOOLSET = {
+    TOOLSET_ID: TOOL_IDS,
+    TOOLSET_SINGLE_VIEW_ID: TOOL_IDS,
+    TOOLSET_PICK_PLACE_ID: (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, "finish"),
+}
+EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID)
+TOOLSET_VERSION = "v0"
 
 # Public camera names and the environment views they read.
 CAMERAS = {
@@ -87,6 +96,11 @@ GRIPPER_MAX_STEPS = 12
 # A gripper that stops above this measured gap has something between the pads.
 CONTACT_MIN_OPENING_M = 0.004
 WAIT_MAX_STEPS = 40
+PICK_CLEARANCE_M = 0.10  # approach and retreat height above the pick and place points
+PICK_DEFAULT_DEPTH_M = 0.02  # grasp site below the measured top surface
+PICK_MAX_DEPTH_M = 0.08
+PICK_LIFT_M = 0.05
+PICK_MOVE_CALLS = 3  # move calls per stage while it stops at max_steps
 LOCATE_MAX_REPROJECTION_PX = 3.0
 # Reported poses within this angle of fingers-straight-down/up use the vertical form.
 VERTICAL_SNAP_RAD = PROFILES["precision"]["tol_rad"]
@@ -266,6 +280,29 @@ Call: {{"steps": 20}}. 1 to {WAIT_MAX_STEPS} control steps.
 
 Returns the head image after waiting, steps_used and stop_reason."""
 
+PICK_PLACE_DESCRIPTION = f"""Pick up one object and put it down somewhere else in a single call, with one arm.
+The fingers point straight down for the whole call.
+
+Call: {{"arm": "left", "pick": [x, y, z], "place": [x, y, z], "yaw": 1.57}}
+- pick: a measured point on the top surface of the object (from locate).
+- place: a measured point on the surface the object should stand on (from locate).
+- yaw: the gripper heading in radians; the fingers close along the gripper's local y,
+  so choose the yaw that closes them across the object's narrow side.
+- Optional: grasp_depth_m (default {_fmt(PICK_DEFAULT_DEPTH_M)}, at most {_fmt(PICK_MAX_DEPTH_M)}): how far below the
+  pick point to hold the object. object_height_m: height of the object; by default the
+  pick point's height above the table. place_yaw: heading at the destination
+  (default yaw).
+
+What it does: open; move {_fmt(PICK_CLEARANCE_M)} m above the pick point; descend; close; lift {_fmt(PICK_LIFT_M)} m and
+check that the fingers still hold something; carry {_fmt(PICK_CLEARANCE_M)} m above the place point; descend
+until the object would touch the surface; open; rise {_fmt(PICK_CLEARANCE_M)} m.
+
+Returns: result ("placed" or the stage that failed: approach_pick, descend_pick,
+grasp, lift, carry, descend_place, release, retreat), reason, each stage's stop_reason
+and steps, steps_used, the measured arm state, and current images of the head and that
+arm's wrist camera. On a failed grasp or lift it opens the gripper and rises again
+before returning. It does not check where the object ended up: look at the images."""
+
 FINISH_DESCRIPTION = """End the episode.
 
 When to use: only after every requirement in the task description is confirmed by
@@ -409,9 +446,29 @@ def _single_view_locate_spec() -> ToolSpec:
     )
 
 
+_POINT = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+PICK_PLACE_SPEC = ToolSpec(
+    tool_id=PICK_PLACE_TOOL_ID,
+    description=PICK_PLACE_DESCRIPTION,
+    parameters=_schema(
+        {
+            "arm": _ARM,
+            "pick": _POINT,
+            "place": _POINT,
+            "yaw": {"type": "number"},
+            "place_yaw": {"type": "number"},
+            "grasp_depth_m": {"type": "number"},
+            "object_height_m": {"type": "number"},
+        },
+        ("arm", "pick", "place", "yaw"),
+    ),
+    source=_SOURCE,
+)
+
 SPECS_BY_TOOLSET = {
     TOOLSET_ID: SPECS_BY_ID,
     TOOLSET_SINGLE_VIEW_ID: {**SPECS_BY_ID, "locate": _single_view_locate_spec()},
+    TOOLSET_PICK_PLACE_ID: {**SPECS_BY_ID, PICK_PLACE_TOOL_ID: PICK_PLACE_SPEC},
 }
 
 # ---------------------------------------------------------------------------
@@ -494,6 +551,13 @@ SYSTEM_PROMPT_BY_TOOLSET = {
     TOOLSET_ID: SYSTEM_PROMPT,
     # The prompt is unchanged; only the locate description differs.
     TOOLSET_SINGLE_VIEW_ID: SYSTEM_PROMPT,
+    # One added line: the macro is the default for ordinary pick-and-place.
+    TOOLSET_PICK_PLACE_ID: SYSTEM_PROMPT.replace(
+        "Pushing, pressing and folding do not follow these steps.",
+        "pick_and_place runs steps 1 to 6 in one call for an ordinary pick-and-place; use\n"
+        "move, grasp and release yourself when it fails or the motion is different.\n"
+        "Pushing, pressing and folding do not follow these steps.",
+    ),
 }
 
 
@@ -505,14 +569,15 @@ def task_message(official_description: str) -> str:
     return TASK_PREFIX + official_description
 
 
-def validate_tool_ids(tool_ids: Sequence[str]) -> tuple[str, ...]:
+def validate_tool_ids(tool_ids: Sequence[str], toolset: str = TOOLSET_ID) -> tuple[str, ...]:
     selected = tuple(tool_ids)
     if not selected or len(set(selected)) != len(selected):
         raise ValueError("the default toolset grant must be a non-empty list without duplicates")
-    unknown = sorted(set(selected) - set(TOOL_IDS))
+    allowed = TOOL_IDS_BY_TOOLSET[toolset]
+    unknown = sorted(set(selected) - set(allowed))
     if unknown:
         raise ValueError(
-            f"the default toolset has no tools {unknown}; choose from {list(TOOL_IDS)}"
+            f"the default toolset has no tools {unknown}; choose from {list(allowed)}"
         )
     return selected
 
@@ -683,6 +748,7 @@ class DefaultToolset:
             "grasp": self._grasp,
             "release": self._release,
             "wait": self._wait,
+            PICK_PLACE_TOOL_ID: self._pick_and_place,
         }.get(request.tool_id)
         if handler is None:
             raise ValueError(f"the default toolset does not serve {request.tool_id!r}")
@@ -1255,6 +1321,132 @@ class DefaultToolset:
             observation, executed=used > 0, stop_reason=stop_reason, steps_used=used
         )
         return ToolsetResponse(request, receipt, cameras=self._action_cameras(arms))
+
+    def _pick_and_place(self, request, *, deadline, remaining_steps):
+        args = request.arguments
+        arm = args.get("arm")
+        if arm not in ARMS:
+            raise _ModelError("bad_argument", "arm must be left or right")
+        points = {}
+        for key in ("pick", "place"):
+            value = args.get(key)
+            if (
+                not isinstance(value, list)
+                or len(value) != 3
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in value)
+            ):
+                raise _ModelError("bad_argument", f"{key} must be three numbers [x, y, z] in metres")
+            points[key] = [float(v) for v in value]
+        numbers = {}
+        for key, default, low, high in (
+            ("yaw", None, -2 * math.pi, 2 * math.pi),
+            ("place_yaw", args.get("yaw"), -2 * math.pi, 2 * math.pi),
+            ("grasp_depth_m", PICK_DEFAULT_DEPTH_M, 0.0, PICK_MAX_DEPTH_M),
+            ("object_height_m", max(0.01, points["pick"][2] - TABLE_HEIGHT_M), 0.005, 0.5),
+        ):
+            value = args.get(key, default)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
+                raise _ModelError("bad_argument", f"{key} = {value!r} must be a number from {_fmt(low)} to {_fmt(high)}")
+            numbers[key] = float(value)
+        px, py, pz = points["pick"]
+        qx, qy, qz = points["place"]
+        yaw, place_yaw = numbers["yaw"], numbers["place_yaw"]
+        grasp_z = pz - numbers["grasp_depth_m"]
+        # Grasp site height when the held object's bottom rests on the place surface.
+        set_z = qz + numbers["object_height_m"] - numbers["grasp_depth_m"]
+        carry_z = max(grasp_z + PICK_LIFT_M, set_z) + PICK_CLEARANCE_M
+        handlers = {"move": self._move, "grasp": self._grasp, "release": self._release}
+        stages: list[dict[str, Any]] = []
+        used = 0
+
+        def run(stage, tool, arguments, calls=1):
+            nonlocal used
+            receipt: Mapping[str, Any] = {}
+            for _ in range(calls):
+                left = None if remaining_steps is None else remaining_steps - used
+                if left is not None and left <= 0:
+                    receipt = {"stop_reason": "step_budget_exhausted", "steps_used": 0}
+                    break
+                sub = ToolRequest(call_id=f"{request.call_id}:{stage}", tool_id=tool, arguments=arguments)
+                try:
+                    receipt = handlers[tool](sub, deadline=deadline, remaining_steps=left).public_receipt
+                except _ModelError as error:
+                    receipt = {"stop_reason": "refused", "error": str(error), "steps_used": 0}
+                used += int(receipt.get("steps_used") or 0)
+                if receipt.get("stop_reason") != "max_steps":
+                    break
+            stages.append({"stage": stage, "stop_reason": receipt.get("stop_reason"), "steps": int(receipt.get("steps_used") or 0)})
+            return receipt
+
+        def move(stage, x, y, z, heading, profile="approach"):
+            return run(
+                stage,
+                "move",
+                {"targets": [{"arm": arm, "pose": [x, y, z, 0.0, math.pi / 2, heading]}], "profile": profile},
+                calls=PICK_MOVE_CALLS,
+            )
+
+        def near(receipt, tolerance):
+            error = receipt.get("arms", {}).get(arm, {}).get("position_error_m")
+            return receipt.get("stop_reason") == "reached" or (
+                receipt.get("stop_reason") == "stalled" and error is not None and error <= tolerance
+            )
+
+        def back_off(z):
+            run("recover_open", "release", {"arms": [arm]})
+            pose = self._arm_pose(self.episode.observe(), arm)
+            move("recover_rise", pose[0], pose[1], z, pose[5])
+
+        result, reason, contact = "placed", "", None
+        run("open", "release", {"arms": [arm]})
+        approach = move("approach_pick", px, py, pz + PICK_CLEARANCE_M, yaw)
+        if approach.get("stop_reason") != "reached":
+            result, reason = "approach_pick", str(approach.get("error") or approach.get("stop_reason"))
+        else:
+            descend = move("descend_pick", px, py, grasp_z, yaw, "precision")
+            if not near(descend, 0.015):
+                result, reason = "descend_pick", str(descend.get("error") or descend.get("stop_reason"))
+                back_off(pz + PICK_CLEARANCE_M)
+            else:
+                grasp = run("grasp", "grasp", {"arms": [arm]})
+                contact = bool(grasp.get("arms", {}).get(arm, {}).get("contact"))
+                if not contact:
+                    result, reason = "grasp", "no contact: the fingers closed on nothing"
+                    back_off(pz + PICK_CLEARANCE_M)
+                else:
+                    move("lift", px, py, grasp_z + PICK_LIFT_M, yaw, "precision")
+                    if self._opening(self.episode.observe(), arm) <= CONTACT_MIN_OPENING_M:
+                        result, reason = "lift", "the object slipped out during the lift"
+                        back_off(pz + PICK_CLEARANCE_M)
+                    else:
+                        rise = move("carry", px, py, carry_z, yaw)
+                        over = move("carry", qx, qy, carry_z, place_yaw) if rise.get("stop_reason") == "reached" else rise
+                        if over.get("stop_reason") != "reached":
+                            result, reason = "carry", str(over.get("error") or over.get("stop_reason"))
+                        else:
+                            down = move("descend_place", qx, qy, set_z + 0.005, place_yaw, "precision")
+                            if down.get("stop_reason") not in {"reached", "stalled"}:
+                                result, reason = "descend_place", str(down.get("error") or down.get("stop_reason"))
+                            else:
+                                opened = run("release", "release", {"arms": [arm]})
+                                if opened.get("stop_reason") != "completed":
+                                    result, reason = "release", str(opened.get("stop_reason"))
+                                else:
+                                    away = move("retreat", qx, qy, set_z + PICK_CLEARANCE_M, place_yaw)
+                                    if away.get("stop_reason") != "reached":
+                                        result, reason = "retreat", str(away.get("stop_reason"))
+        observation = self.episode.observe()
+        receipt: dict[str, Any] = {
+            "result": result,
+            "stages": stages,
+            "steps_used": used,
+            "arms": self._arms_block(observation),
+        }
+        if reason:
+            receipt["reason"] = reason
+        if contact is not None:
+            receipt["contact_at_grasp"] = contact
+        return ToolsetResponse(request, receipt, cameras=("head", f"{arm}_wrist"))
 
     def _wait(self, request, *, deadline, remaining_steps):
         steps = request.arguments.get("steps")
