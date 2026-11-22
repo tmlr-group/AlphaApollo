@@ -43,7 +43,11 @@ FACTS = {
 # Stands in for `podman exec <container> python /opt/workspace-reader.py <payload>`:
 # the same container-side operations, over a host directory.
 FAKE_ENGINE = """
-import json, os, sys
+import json, os, sys, time
+if sys.argv[1] in ("stop", "start"):  # restarting the container after a timed-out call
+    sys.exit(0)
+if os.path.exists(os.environ["FAKE_WORKSPACE"] + "/.slow"):
+    time.sleep(60)
 sys.path.insert(0, {repo!r})
 from alphaapollo.tool_execution.tools import _pi_operations as ops
 from alphaapollo.tool_execution.tools._bounded_write_worker import write_file, writable_path
@@ -202,6 +206,10 @@ def executor(area, tmp_path, monkeypatch):
     w._engine = [sys.executable, str(engine)]
     w._env = {"FAKE_WORKSPACE": str(area), "PATH": os.environ.get("PATH", "")}
     w._container = "f" * 64
+    # The agent's directories as the host sees them (bind-mount sources).
+    (tmp_path / "host").mkdir()
+    (tmp_path / "host/agent").symlink_to(area)
+    w._temporary = tmp_path / "host"
     yield w
     w._closed = True
 
@@ -256,6 +264,26 @@ def test_pi_tools_run_against_the_workspace(executor):
     assert code == 1 and "notes/name or scripts/name" in text
     assert run(executor, "ls", "c12", path="notes")[0] == 0
     assert not executor._failed
+
+
+@needs_pi
+def test_a_timed_out_call_fails_alone_and_the_workspace_stays_usable(executor, area):
+    assert run(executor, "write", "t1", path="notes/plan.md", content="left arm")[0] == 0
+    executor._timeout = 2
+    (area / ".slow").write_text("")
+    # A write the stopped call left behind, and an entry the write rules forbid.
+    (area / "notes/late.md").write_text("late")
+    (area / "notes/sub").mkdir()
+    code, text = run(executor, "read", "t2", path="notes/plan.md")
+    assert code == 1 and "timed out after 2 seconds" in text
+    assert not executor._failed
+    row = executor.execution_evidence["calls"][-1]
+    assert row["timed_out"] is True and row["completed"] is False
+    (area / ".slow").unlink()
+    executor._timeout = 20
+    assert run(executor, "read", "t3", path="notes/late.md") == (0, "late")
+    assert sorted(executor._written) == ["notes/late.md", "notes/plan.md"]
+    assert not (area / "notes/sub").exists()
 
 
 @needs_pi

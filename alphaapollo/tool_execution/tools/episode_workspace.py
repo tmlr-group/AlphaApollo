@@ -18,14 +18,21 @@ import base64
 import dataclasses
 import hashlib
 import json
+import os
 import re
+import shutil
 import threading
 import time
 from collections.abc import Iterable
 from pathlib import Path
 
 from alphaapollo.tool_execution.tools import ToolCatalog
-from alphaapollo.tool_execution.tools._bounded_write_worker import MAX_WRITE_BYTES, writable_path
+from alphaapollo.tool_execution.tools._bounded_write_worker import (
+    MAX_WRITE_BYTES,
+    MAX_WRITTEN_BYTES,
+    MAX_WRITTEN_FILES,
+    writable_path,
+)
 from alphaapollo.tool_execution.tools._harness_area import MAX_OBS_FILE_BYTES, HarnessArea, is_image
 from alphaapollo.tool_execution.tools._readonly_worker import normalized_path
 from alphaapollo.tool_execution.tools.base import ToolSpec
@@ -188,6 +195,7 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
     """One episode's workspace: harness files, agent notes, public snapshots."""
 
     _kind = "rootless_podman_episode_workspace"
+    _survives_timeout = True
     _writable_mounts = frozenset({"/workspace/notes", "/workspace/scripts"})
     _public_prefixes = ("robokit/", "skills/", "memory/")
     _output_bytes = 8192 + 128
@@ -335,6 +343,65 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             or facts["network_interfaces"] != ["lo"]
         ):
             raise RuntimeError("episode workspace kernel isolation check failed")
+
+    # -- agent files ----------------------------------------------------------
+    def _recover(self):
+        super()._recover()
+        # The stopped call may have been in the middle of a write.
+        self._resync()
+
+    def _resync(self):
+        """Make the record of the agent's files match notes/ and scripts/ again.
+
+        The fixed worker refuses to run when the two differ. Entries that break
+        the write rules (a name other than notes/<name> or scripts/<name>, not
+        a plain UTF-8 text file, over 16 KiB, over the episode quota) are
+        removed; the result lists them as ``(path, reason)``.
+        """
+
+        kept, removed, total = {}, [], 0
+        entries = []
+        for directory in ("notes", "scripts"):
+            base = self._temporary / "agent" / directory
+            entries += [(f"{directory}/{name}", base / name) for name in os.listdir(base)]
+        # Files the harness already knows keep their place in the quota.
+        for path, source in sorted(entries, key=lambda e: (e[0] not in self._written, e[0])):
+            reason, text = None, None
+            try:
+                writable_path(path)
+                info = source.lstat()
+                if not source.is_file() or source.is_symlink() or info.st_nlink != 1:
+                    reason = "not a plain file"
+                elif info.st_size > MAX_WRITE_BYTES:
+                    reason = "larger than 16 KiB"
+                elif len(kept) >= MAX_WRITTEN_FILES or total + info.st_size > MAX_WRITTEN_BYTES:
+                    reason = "over the episode quota"
+                else:
+                    source.chmod(0o600)
+                    text = source.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                reason = "not UTF-8 text"
+            except ValueError:
+                reason = "not named notes/<name> or scripts/<name>"
+            if reason is None:
+                kept[path] = text
+                total += len(text.encode("utf-8"))
+                continue
+            if source.is_dir() and not source.is_symlink():
+                for directory in [source, *(d for d in source.rglob("*") if d.is_dir())]:
+                    if not directory.is_symlink():
+                        directory.chmod(0o700)
+                shutil.rmtree(source)
+            else:
+                source.unlink()
+            removed.append((path, reason))
+        for path in [name for name in self._files if name.startswith(("notes/", "scripts/"))]:
+            del self._files[path]
+        self._files.update(kept)
+        self._written = {
+            path: hashlib.sha256(text.encode("utf-8")).hexdigest() for path, text in kept.items()
+        }
+        return removed
 
     # -- requests ------------------------------------------------------------
     def _preflight(self, request, context):
