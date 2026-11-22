@@ -726,7 +726,10 @@ class DefaultToolset:
         receipt: dict[str, Any] = {"valid": result["valid"]}
         if result["valid"]:
             receipt["point"] = _rounded(result["point"], 4)
-        receipt["reprojection_error_px"] = [round(v, 1) for v in result["reprojection_error_px"]]
+        errors = result["reprojection_error_px"]
+        # Tool results must be finite JSON; a ray that misses a camera has no pixel error.
+        if all(math.isfinite(v) for v in errors):
+            receipt["reprojection_error_px"] = [round(v, 1) for v in errors]
         suggestion = None
         if not result["valid"]:
             receipt["reason"] = result["reason"]

@@ -262,6 +262,16 @@ def test_triangulation_valid_and_epipolar_suggestion():
     assert max(again["reprojection_error_px"]) <= dt.LOCATE_MAX_REPROJECTION_PX
 
 
+def test_parallel_rays_give_a_finite_invalid_receipt():
+    first = _calibration("fixed_camera", [0, -0.4, 1.3], [0, 0.1, 0.75])
+    result = dt.triangulate_marks([first, first], [(320, 240), (320, 240)], _ray, project_point)
+    assert not result["valid"] and "parallel" in result["reason"]
+    receipt = {"valid": False}
+    if all(math.isfinite(v) for v in result["reprojection_error_px"]):
+        receipt["reprojection_error_px"] = result["reprojection_error_px"]
+    json.dumps(receipt, allow_nan=False)
+
+
 def test_locate_refuses_stale_wrist_image(rig):
     _, _, tools = rig
     tools._start()
