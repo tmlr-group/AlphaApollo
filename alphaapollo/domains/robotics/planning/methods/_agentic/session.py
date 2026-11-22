@@ -169,6 +169,7 @@ class AgentEpisodeSession:
         identify_regions: Callable[[str], Mapping[int, str] | None] | None = None,
         task_requirements: Mapping[str, Sequence[str]] | None = None,
         toolset: str | None = None,
+        locate_service: str | None = None,
     ) -> None:
         # Declared per-task requirement lines (by native task name), appended to the
         # system prompt as their own section. An opt-in observation condition: the
@@ -180,13 +181,16 @@ class AgentEpisodeSession:
         self._identify_regions = identify_regions
         # An opt-in toolset brings its own tools, descriptions and system prompt.
         self._toolset = toolset
+        self._locate_service = locate_service
         if toolset is not None:
             from alphaapollo.domains.robotics.tools import default_toolset
 
-            if toolset != default_toolset.TOOLSET_ID:
+            if toolset not in default_toolset.TOOLSET_IDS:
                 raise ValueError(f"unknown robotics toolset {toolset!r}")
+            if (toolset == default_toolset.TOOLSET_SINGLE_VIEW_ID) != (locate_service is not None):
+                raise ValueError("locate_service is required by, and only allowed with, single view")
             self._tool_ids = default_toolset.validate_tool_ids(tool_ids)
-            system_prompt = default_toolset.SYSTEM_PROMPT
+            system_prompt = default_toolset.SYSTEM_PROMPT_BY_TOOLSET[toolset]
             public_time_budget = True
         else:
             self._tool_ids = validate_evaluation_tool_ids(tool_ids)
@@ -351,9 +355,9 @@ class AgentEpisodeSession:
 
     def tool_spec_by_id(self, tool_id: str) -> Any:
         if self._toolset is not None:
-            from alphaapollo.domains.robotics.tools.default_toolset import SPECS_BY_ID
+            from alphaapollo.domains.robotics.tools.default_toolset import SPECS_BY_TOOLSET
 
-            return SPECS_BY_ID[tool_id]
+            return SPECS_BY_TOOLSET[self._toolset][tool_id]
         return None
 
     def tool_specs(self) -> tuple[Any, ...]:
@@ -363,9 +367,10 @@ class AgentEpisodeSession:
 
     def _resolve_tool_specs(self) -> tuple[Any, ...]:
         if self._toolset is not None:
-            from alphaapollo.domains.robotics.tools.default_toolset import SPECS_BY_ID
+            from alphaapollo.domains.robotics.tools.default_toolset import SPECS_BY_TOOLSET
 
-            return tuple(SPECS_BY_ID[tool_id] for tool_id in self._tool_ids)
+            specs = SPECS_BY_TOOLSET[self._toolset]
+            return tuple(specs[tool_id] for tool_id in self._tool_ids)
         if self._vla_review:
             from alphaapollo.domains.robotics.tools.review import (
                 reviewed_control_specs,
@@ -703,9 +708,15 @@ class AgentEpisode:
                 overrides["control_body"] = reviewed
         toolset = None
         if self._session._toolset is not None:
-            from alphaapollo.domains.robotics.tools.default_toolset import DefaultToolset
+            from alphaapollo.domains.robotics.tools.default_toolset import (
+                DefaultToolset,
+                SingleViewClient,
+            )
 
-            toolset = DefaultToolset(episode)
+            service = self._session._locate_service
+            toolset = DefaultToolset(
+                episode, single_view=SingleViewClient(service) if service else None
+            )
             toolset_executors = {
                 tool_id: toolset for tool_id in self._session._tool_ids if tool_id != "finish"
             }

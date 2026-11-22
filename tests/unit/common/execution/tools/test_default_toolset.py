@@ -325,6 +325,61 @@ def test_locate_names_an_unseen_point_and_flags_repeats(rig, monkeypatch):
     assert "repeated" not in third
 
 
+def _single_view_rig(rig, monkeypatch, client):
+    from types import SimpleNamespace
+
+    _, episode, _ = rig
+    tools = dt.DefaultToolset(episode, single_view=client)
+    tools._start()
+    head = _calibration("fixed_camera", [0, -0.4, 1.3], [0, 0.1, 0.75])
+    meta = {
+        "fixed_camera": {
+            "width": 640,
+            "height": 480,
+            "intrinsics": [[500.0, 0, 320], [0, 500.0, 240], [0, 0, 1]],
+            "extrinsics": np.asarray(head.camera_to_world).tolist(),
+        }
+    }
+    view = SimpleNamespace(name="fixed_camera", orientation="upright", artifact_ref="png")
+    monkeypatch.setattr(type(episode), "camera_metadata", lambda self: meta)
+    monkeypatch.setattr(type(episode), "observe", lambda self: SimpleNamespace(rgb_views=[view]))
+    tools.bind_artifact_loader(lambda ref: _png())
+    tools._delivered = {"head": tools._steps_used()}
+    return tools
+
+
+def test_single_view_locate_sends_only_image_calibration_pixel_and_table(rig, monkeypatch):
+    seen = {}
+
+    def client(**kwargs):
+        seen.update(kwargs)
+        return {"valid": True, "point": [0.01, 0.12, 0.78]}
+
+    tools = _single_view_rig(rig, monkeypatch, client)
+    _, receipt = call(tools, "locate", points=[{"camera": "head", "x": 300, "y": 200}])
+    assert receipt["valid"] is True and receipt["method"] == "single_view"
+    assert receipt["point"] == [0.01, 0.12, 0.78]
+    assert set(seen) == {"image_png", "intrinsics", "extrinsics", "pixel", "table_height_m", "cache_key"}
+    assert seen["pixel"] == [300, 200] and seen["table_height_m"] == dt.TABLE_HEIGHT_M
+
+
+def test_single_view_failure_is_a_measurement_not_an_episode_error(rig, monkeypatch):
+    def client(**kwargs):
+        raise OSError("connection refused")
+
+    tools = _single_view_rig(rig, monkeypatch, client)
+    response, receipt = call(tools, "locate", points=[{"camera": "head", "x": 300, "y": 200}])
+    assert response.exit_code == 0 and receipt["valid"] is False
+    assert "use two cameras" in receipt["reason"]
+
+
+def test_one_mark_is_refused_without_single_view(rig):
+    _, _, tools = rig
+    tools._start()
+    _, receipt = call(tools, "locate", points=[{"camera": "head", "x": 300, "y": 200}])
+    assert receipt["error"] == "bad_argument: points must list exactly two marks"
+
+
 def test_locate_refuses_stale_wrist_image(rig):
     _, _, tools = rig
     tools._start()

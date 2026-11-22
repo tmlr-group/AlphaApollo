@@ -23,7 +23,7 @@ import io
 import json
 import math
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,6 +38,10 @@ from alphaapollo.tool_execution.tools.base import (
 )
 
 TOOLSET_ID = "robodojo_default_v0"
+# Ablation: locate also measures one marked pixel from a single camera (monocular metric
+# depth from RGB, scaled by the table plane). Everything else is the default toolset.
+TOOLSET_SINGLE_VIEW_ID = "robodojo_default_v0_single_view"
+TOOLSET_IDS = (TOOLSET_ID, TOOLSET_SINGLE_VIEW_ID)
 TOOLSET_VERSION = "v0"
 TOOL_IDS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
 EXECUTABLE_TOOL_IDS = TOOL_IDS[:-1]
@@ -60,6 +64,9 @@ IMAGE_HEIGHT = 480
 # GRASP_SITE_LOCAL_M from the link6 origin (runtime/backends/robodojo/grasp_geometry.py).
 GRIPPER_MAX_OPENING_M = 0.088
 ARM_BASE_X_M = {"left": -0.30, "right": 0.30}
+# The arm bases stand on the table top (dual_x5.yml z = 0.765): the table height is a
+# robot-configuration constant, used only to fix the scale of single-view depth.
+TABLE_HEIGHT_M = 0.765
 GRASP_SITE_LOCAL_M = (0.1493, 0.0, -0.00085)
 
 # Motion profiles: largest commanded change per control step and arrival tolerance.
@@ -148,6 +155,34 @@ Returns:
   suggestion and the reason says so: use a camera that sees the point.
 - The same marks on the same images always give the same result; such a repeat is
   reported with repeated and a note.
+
+The point lies on a visible surface. It is not the centre of the object and it is not
+a grasp pose. Add your own offset for the size of the object."""
+
+LOCATE_SINGLE_VIEW_DESCRIPTION = f"""Measure the 3D world position of one physical point. Mark it in one camera, or in
+two cameras for a triangulated measurement. No control steps are used.
+
+When to use: before any move that depends on where something is. Never estimate
+coordinates from an image by eye.
+
+One camera: {{"points": [{{"camera": "head", "x": 430, "y": 290}}]}}
+- The depth along that pixel comes from a monocular depth model on the RGB image,
+  scaled so that the table top lies at its known height. Typical error is about 1 cm,
+  a few cm at object edges and on thin or tall objects.
+- Mark the middle of the object's visible top surface, not an edge.
+Two cameras: {{"points": [{{"camera": "head", "x": 430, "y": 290}},
+                         {{"camera": "left_wrist", "x": 185, "y": 400}}]}}
+- Both marks must be on the SAME physical point (a corner, an edge crossing or a
+  printed mark). Use this when the one-camera result looks wrong.
+- x is the column (0 to {IMAGE_WIDTH - 1}, left to right), y is the row (0 to {IMAGE_HEIGHT - 1}, top to bottom).
+- Images must be from the latest result for that camera.
+
+Returns:
+- valid: true or false; method: "single_view" or "two_view".
+- point: [x, y, z] in metres. Present only when valid is true.
+- Two cameras: reprojection_error_px (valid needs at most {_fmt(LOCATE_MAX_REPROJECTION_PX)} px in both) and,
+  when valid is false, a suggestion in the second camera, as before.
+- The marked image(s). Check that each mark sits on the feature you meant.
 
 The point lies on a visible surface. It is not the centre of the object and it is not
 a grasp pose. Add your own offset for the size of the object."""
@@ -354,6 +389,31 @@ FINISH_SPEC = ToolSpec(
 )
 SPECS_BY_ID = {spec.tool_id: spec for spec in (*TOOL_SPECS, FINISH_SPEC)}
 
+
+def _single_view_locate_spec() -> ToolSpec:
+    base = SPECS_BY_ID["locate"]
+    def thaw(value):
+        if isinstance(value, Mapping):
+            return {key: thaw(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [thaw(item) for item in value]
+        return value
+
+    parameters = thaw(base.parameters)
+    parameters["properties"]["points"]["minItems"] = 1
+    return ToolSpec(
+        tool_id="locate",
+        description=LOCATE_SINGLE_VIEW_DESCRIPTION,
+        parameters=parameters,
+        source=_SOURCE,
+    )
+
+
+SPECS_BY_TOOLSET = {
+    TOOLSET_ID: SPECS_BY_ID,
+    TOOLSET_SINGLE_VIEW_ID: {**SPECS_BY_ID, "locate": _single_view_locate_spec()},
+}
+
 # ---------------------------------------------------------------------------
 # System prompt (identical for every task)
 # ---------------------------------------------------------------------------
@@ -430,6 +490,12 @@ asks for.
 
 TASK_PREFIX = "Task (official description):\n"
 
+SYSTEM_PROMPT_BY_TOOLSET = {
+    TOOLSET_ID: SYSTEM_PROMPT,
+    # The prompt is unchanged; only the locate description differs.
+    TOOLSET_SINGLE_VIEW_ID: SYSTEM_PROMPT,
+}
+
 
 def task_message(official_description: str) -> str:
     """The one user message: the official Detail Description, unmodified."""
@@ -451,15 +517,17 @@ def validate_tool_ids(tool_ids: Sequence[str]) -> tuple[str, ...]:
     return selected
 
 
-def toolset_identity() -> dict[str, Any]:
+def toolset_identity(toolset: str = TOOLSET_ID) -> dict[str, Any]:
     """Method identity: the exact descriptions, prompt and constants a run used."""
 
     import hashlib
 
-    texts = {spec.tool_id: spec.description for spec in (*TOOL_SPECS, FINISH_SPEC)}
-    blob = json.dumps({"tools": texts, "system_prompt": SYSTEM_PROMPT}, sort_keys=True)
+    texts = {tool_id: spec.description for tool_id, spec in SPECS_BY_TOOLSET[toolset].items()}
+    blob = json.dumps(
+        {"tools": texts, "system_prompt": SYSTEM_PROMPT_BY_TOOLSET[toolset]}, sort_keys=True
+    )
     return {
-        "toolset": TOOLSET_ID,
+        "toolset": toolset,
         "version": TOOLSET_VERSION,
         "sha256": hashlib.sha256(blob.encode()).hexdigest(),
     }
@@ -575,9 +643,17 @@ class _Marked:
 class DefaultToolset:
     """One episode's tool handler, turn projection and image selection."""
 
-    def __init__(self, episode: Any, *, frame: str = "environment_origin") -> None:
+    def __init__(
+        self,
+        episode: Any,
+        *,
+        frame: str = "environment_origin",
+        single_view: Callable[..., Mapping[str, Any]] | None = None,
+    ) -> None:
         self.episode = episode
         self.frame = frame
+        # Single-view depth client (ablation); None keeps locate two-view only.
+        self._single_view = single_view
         self._home: dict[str, list[float]] = {}
         self._closed: dict[str, bool] = {}
         # Episode step at which each camera's image last reached the model.
@@ -672,8 +748,14 @@ class DefaultToolset:
         )
 
         points = request.arguments.get("points")
-        if not isinstance(points, list) or len(points) != 2:
-            raise _ModelError("bad_argument", "points must list exactly two marks")
+        allowed = (1, 2) if self._single_view is not None else (2,)
+        if not isinstance(points, list) or len(points) not in allowed:
+            raise _ModelError(
+                "bad_argument",
+                "points must list one or two marks"
+                if self._single_view is not None
+                else "points must list exactly two marks",
+            )
         marks = []
         for index, point in enumerate(points):
             if not isinstance(point, Mapping):
@@ -695,7 +777,7 @@ class DefaultToolset:
                         f"(0 to {size - 1}).",
                     )
             marks.append(_Marked(camera, (point["x"], point["y"])))
-        if marks[0].camera == marks[1].camera:
+        if len(marks) == 2 and marks[0].camera == marks[1].camera:
             raise _ModelError("bad_argument", "the two marks must be in two different cameras")
         step = self._steps_used()
         for mark in marks:
@@ -711,6 +793,8 @@ class DefaultToolset:
         observation = self.episode.observe()
         views = {view.name: view for view in observation.rgb_views}
         metadata = self.episode.camera_metadata()
+        if len(marks) == 1:
+            return self._locate_single_view(request, marks[0], views, metadata, step, repeats)
         calibrations, stored = [], []
         for mark in marks:
             view_name = CAMERAS[mark.camera]
@@ -767,6 +851,8 @@ class DefaultToolset:
                     f"so the {second} camera cannot see that point. Mark it in a camera that sees "
                     "it, or move an arm so that its wrist camera sees it, then observe."
                 )
+        if self._single_view is not None:
+            receipt["method"] = "two_view"
         if repeats:
             receipt["repeated"] = repeats
             receipt["note"] = (
@@ -783,6 +869,53 @@ class DefaultToolset:
                     _mark_image(self._load_view(view), mark.pixel, extra),
                 )
             )
+        return ToolsetResponse(request, receipt, annotated=annotated)
+
+    def _locate_single_view(self, request, mark, views, metadata, step, repeats):
+        from alphacore.environments.robotics.orientation import transform_stored_visible_pixel
+
+        view_name = CAMERAS[mark.camera]
+        if view_name not in views or view_name not in metadata:
+            raise RuntimeError(f"camera {mark.camera} has no current calibrated image")
+        view, meta = views[view_name], metadata[view_name]
+        stored = transform_stored_visible_pixel(
+            pixel_x=mark.pixel[0],
+            pixel_y=mark.pixel[1],
+            image_width=meta["width"],
+            image_height=meta["height"],
+            orientation=view.orientation,
+        )
+        if self._load_artifact is None:
+            raise RuntimeError("locate needs the episode artifact loader")
+        receipt: dict[str, Any] = {"method": "single_view"}
+        try:
+            # The stored image and pixel, with the calibration of the stored frame.
+            result = self._single_view(
+                image_png=self._load_artifact(view.artifact_ref),
+                intrinsics=meta["intrinsics"],
+                extrinsics=meta["extrinsics"],
+                pixel=[int(stored[0]), int(stored[1])],
+                table_height_m=TABLE_HEIGHT_M,
+                cache_key=f"{mark.camera}@{step}",
+            )
+        except Exception as error:  # noqa: BLE001 - reported to the model as a failed measurement
+            result = {"valid": False, "reason": f"single-view depth is unavailable ({type(error).__name__}); use two cameras"}
+        point = result.get("point")
+        valid = bool(result.get("valid")) and isinstance(point, list) and len(point) == 3 and all(
+            isinstance(v, (int, float)) and math.isfinite(v) for v in point
+        )
+        receipt["valid"] = valid
+        if valid:
+            receipt["point"] = _rounded(point, 4)
+        else:
+            receipt["reason"] = str(result.get("reason") or "no depth at this pixel")
+        if repeats:
+            receipt["repeated"] = repeats
+            receipt["note"] = (
+                "Same mark on the same image as your previous locate call, so the result is "
+                "the same. Change the mark or the camera, or act and observe first."
+            )
+        annotated = [(f"{mark.camera.upper()} (MARKED)", _mark_image(self._load_view(view), mark.pixel, None))]
         return ToolsetResponse(request, receipt, annotated=annotated)
 
     _load_artifact = None
@@ -1329,3 +1462,37 @@ def _mark_image(png: bytes, pixel: tuple[int, int], suggestion: tuple[int, int] 
     out = io.BytesIO()
     image.save(out, format="PNG")
     return out.getvalue()
+
+
+class SingleViewClient:
+    """HTTP client of a single-view locate service (``examples/robotics/services``).
+
+    The service receives one RGB image with its calibration, one pixel and the table
+    height, and returns the world point on the line of sight of that pixel. It sees
+    nothing else of the episode.
+    """
+
+    def __init__(self, url: str, *, timeout_s: float = 60.0) -> None:
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            raise ValueError("the single-view locate service needs an http(s) URL")
+        self.url = url.rstrip("/")
+        self.timeout_s = timeout_s
+
+    def __call__(self, *, image_png, intrinsics, extrinsics, pixel, table_height_m, cache_key):
+        import urllib.request
+
+        body = json.dumps(
+            {
+                "image_png_b64": base64.b64encode(image_png).decode("ascii"),
+                "intrinsics": np.asarray(intrinsics, dtype=float).tolist(),
+                "extrinsics": np.asarray(extrinsics, dtype=float).tolist(),
+                "pixel": list(pixel),
+                "table_height_m": float(table_height_m),
+                "cache_key": cache_key,
+            }
+        ).encode()
+        request = urllib.request.Request(
+            self.url + "/locate", data=body, headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+            return json.loads(response.read())

@@ -109,3 +109,34 @@ def test_vla_free_agent_composes_without_a_policy_service(prepared, monkeypatch)
     raw["runtimes"]["robot_agent"]["options"]["tools"].append("vla_act")
     with pytest.raises(ConfigError):
         validate_composition_config(parse_robotics_run_config(raw))
+
+
+@pytest.mark.parametrize(
+    "name",
+    ("robodojo_default_toolset_v0_single_view.yaml", "robodojo_default_toolset_v0_single_view_gpt.yaml"),
+)
+def test_single_view_ablation_adds_only_the_locate_service(prepared, monkeypatch, tmp_path, name):
+    monkeypatch.setenv("ALPHAAPOLLO_LOCATE_SERVICE_URL", "http://127.0.0.1:18990")
+    raw, config = _compose(monkeypatch, tmp_path, name)
+    base, _ = _compose(monkeypatch, tmp_path, name.replace("_single_view", ""))
+    assert not raw["environment"]["options"]["backend"]["options"].get("enable_depth")
+    spec = _validate_agent_method_options(config)
+    assert spec.toolset == default_toolset.TOOLSET_SINGLE_VIEW_ID
+    assert spec.locate_service == "http://127.0.0.1:18990"
+    assert spec.system_prompt == default_toolset.SYSTEM_PROMPT
+    locate = default_toolset.SPECS_BY_TOOLSET[spec.toolset]["locate"]
+    assert locate.parameters["properties"]["points"]["minItems"] == 1
+    trimmed = [deepcopy(x) for x in (raw, base)]
+    for side in trimmed:
+        side["execution"].pop("run_id")
+        side["driver"]["options"].pop("locate_service", None)
+        side["driver"]["options"].pop("toolset")
+    assert trimmed[0] == trimmed[1]
+    missing = deepcopy(raw)
+    missing["driver"]["options"].pop("locate_service")
+    with pytest.raises(ConfigError, match="locate_service"):
+        _validate_agent_method_options(parse_robotics_run_config(missing))
+    extra = deepcopy(base)
+    extra["driver"]["options"]["locate_service"] = "http://127.0.0.1:1"
+    with pytest.raises(ConfigError, match="locate_service"):
+        _validate_agent_method_options(parse_robotics_run_config(extra))
