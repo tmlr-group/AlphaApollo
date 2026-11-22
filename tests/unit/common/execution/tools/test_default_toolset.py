@@ -1232,7 +1232,9 @@ def test_v1_keeps_the_seven_tools_and_their_schemas():
         for tool_id in dt.TOOL_IDS:
             assert specs[tool_id].parameters == v0[tool_id].parameters, tool_id
             assert specs[tool_id].adaptations == v0[tool_id].adaptations
-            assert specs[tool_id].description != v0[tool_id].description
+            # finish repeats v0's condition on purpose (see FINISH_V1_DESCRIPTION).
+            if tool_id != "finish":
+                assert specs[tool_id].description != v0[tool_id].description
     single = dt.SPECS_BY_TOOLSET[dt.TOOLSET_V1_SINGLE_VIEW_ID]
     assert single["locate"].parameters["properties"]["points"]["minItems"] == 1
     assert {k: v for k, v in single.items() if k != "locate"} == {
@@ -1247,8 +1249,10 @@ def test_v1_descriptions_state_one_tool_contract_generated_from_constants():
     for spec in (*specs.values(), single):
         text = spec.description
         assert "{" not in text.replace('{"', "").replace("{'", ""), spec.tool_id
-        # No cross-tool procedure: the v0 "When to use" paragraphs are gone.
-        assert "When to use" not in text, spec.tool_id
+        # No cross-tool procedure: the v0 "When to use" paragraphs are gone, except
+        # finish's, a deliberate repeat of the prompt's Finish rule (early termination
+        # was a frequent failure).
+        assert ("When to use" in text) == (spec.tool_id == "finish"), spec.tool_id
         assert "Call: " in text or "One camera: " in text
     move = specs["move"].description
     assert f"1 to {dt.MOVE_MAX_STEPS} control steps" in move
@@ -1262,7 +1266,9 @@ def test_v1_descriptions_state_one_tool_contract_generated_from_constants():
     for procedure in ("Move back to clear space", "Try the other arm", "return home"):
         assert procedure not in move
     assert "locate the object again" not in specs["grasp"].description
-    assert "home_pose" not in specs["finish"].description
+    # The one deliberate duplicate: finish states the prompt's Finish rule again.
+    assert "confirmed by\ncurrent observations" in specs["finish"].description
+    assert "home_pose" in specs["finish"].description
     assert "Add your own offset" not in specs["locate"].description
     total = sum(len(spec.description) for spec in specs.values())
     assert total < sum(len(spec.description) for spec in dt.SPECS_BY_ID.values())
@@ -1323,7 +1329,8 @@ def test_v1_prompt_variants_follow_the_grant():
         assert f"Use {tool_id} " in full
     assert "from robot import observe, locate, move, grasp, release, wait" in full
     assert "Keep a short record in notes/ as you go" in full
-    assert "Images from earlier turns stay in your context" in full
+    # True with every image kept and with a window of the latest images.
+    assert "Images from earlier turns may remain in your context" in full
     assert "0.765" not in full and "table height" not in full.lower()
 
     with_skills = dt.build_system_prompt(SKILLS)
@@ -1436,16 +1443,16 @@ def test_v1_identity_differs_per_variant_and_covers_the_grant():
     assert identities[dt.TOOLSET_V1_ID, True, None] == {
         "toolset": "robodojo_default_v1",
         "version": "v1",
-        "sha256": "fa09bb2629f9c59575ee6cca61948e9364be0693a1543c5e04d0a6ef79a1845e",
+        "sha256": "69028d771470b637c578d93862bce7c4363fa2eb6e71c876d87b914249c8620e",
         "general_tools": ["read", "bash", "edit", "write"],
         "skills": [],
     }
     # A new hash is a new method: these texts are what the v1 runs measure.
     assert hashes[dt.TOOLSET_V1_SINGLE_VIEW_ID, True, None] == (
-        "cafde487b2e612659106f756ea46b0672b90a06cd24debdea47722aec4f35559"
+        "e5d7b24fd14393156e6939e083f4182ea861910eafc32851462a3a5ac06aa23a"
     )
     assert hashes[dt.TOOLSET_V1_ID, False, None] == (
-        "8d0751f6f69871e18844a4d27b6ce5403ca6fe2a760283bccfe5d5276621df4a"
+        "d4ec70071842cc33b292a8bf29e1ae67a5605655915107c632d44b1663fe422d"
     )
     assert identities[dt.TOOLSET_V1_ID, False, None]["general_tools"] == []
     assert identities[dt.TOOLSET_V1_ID, True, SKILLS]["skills"] == ["pick_and_place"]

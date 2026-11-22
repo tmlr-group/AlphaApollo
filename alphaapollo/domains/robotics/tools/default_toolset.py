@@ -658,7 +658,13 @@ Call: {{"steps": 20}}. 1 to {WAIT_MAX_STEPS} control steps.
 
 Returns the head image after waiting, steps_used and stop_reason."""
 
+# The one deliberate duplicate in v1: the condition for finish repeats the prompt's
+# Finish rule, because ending the episode early was a frequent failure.
 FINISH_V1_DESCRIPTION = """End the episode.
+
+When to use: only after every requirement in the task description is confirmed by
+current observations, the grippers are open and each arm is back at its home_pose.
+Difficulty, partial completion and failed attempts are not reasons to finish.
 
 Call: {"status": "success", "summary": "<the observations that confirm completion>"}.
 status is "success", "failure" or "stuck".
@@ -821,8 +827,8 @@ _V1_ROBOT_AND_SCENE = f"""## Robot and scene
 - The gripper opens to {_fmt(GRIPPER_MAX_OPENING_M)} m.
 - Cameras: head is fixed and looks down at the table from the robot's side.
   left_wrist and right_wrist move with their arms. Images are {IMAGE_WIDTH}x{IMAGE_HEIGHT}.
-- Images from earlier turns stay in your context. Each one shows the scene at the
-  moment it was taken; after any action only the newest images are current."""
+- Images from earlier turns may remain in your context. Each one shows the scene
+  at the moment it was taken; after any action only the newest images are current."""
 
 _V1_EVIDENCE = {
     True: """## Work from evidence
