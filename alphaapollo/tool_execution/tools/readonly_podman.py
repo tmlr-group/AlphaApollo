@@ -69,7 +69,19 @@ def _inspection(raw):
     }
 
 
-_IDLE = "import signal,sys;signal.signal(signal.SIGTERM,lambda *_:sys.exit(0));signal.pause()"
+# PID 1 of the container: idle until stopped, and it reaps every orphan re-parented
+# to it, so an orphan never stays behind as a zombie that counts toward the
+# process limit.
+_IDLE = (
+    "import os,signal,sys\n"
+    "signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))\n"
+    "signal.pthread_sigmask(signal.SIG_BLOCK,[signal.SIGCHLD])\n"
+    "while True:\n"
+    " try:\n"
+    "  while os.waitpid(-1,os.WNOHANG)[0]:pass\n"
+    " except ChildProcessError:pass\n"
+    " signal.sigtimedwait([signal.SIGCHLD],60)\n"
+)
 
 
 def _digest(value):

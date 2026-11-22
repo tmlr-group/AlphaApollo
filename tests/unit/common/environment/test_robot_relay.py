@@ -908,6 +908,27 @@ def test_real_bash_runs_a_program_that_drives_the_robot(tmp_path):
             assert f"Command timed out after {robot_s:g} seconds" in json.dumps(payload)
             assert robot_s <= elapsed < robot_s + 25 and not transition.done
 
+        # 7. Orphans re-parented to the container's PID 1 are reaped, not left as zombies.
+        for _ in range(5):
+            subprocess.run(  # noqa: S603 - fixed engine command
+                [
+                    *workspace._engine,
+                    "exec",
+                    workspace._container,
+                    "sh",
+                    "-c",
+                    "sleep 0.2 & exit 0",
+                ],
+                env=workspace._env,
+                check=True,
+                timeout=30,
+            )
+        time.sleep(2)
+        transition, payload, _ = bash(
+            "grep -l '^State:.*Z' /proc/[0-9]*/status 2>/dev/null | wc -l"
+        )
+        assert payload["result"].strip().splitlines()[0] == "0", payload
+
         transition, payload, _ = bash("echo still here")
         assert "still here" in payload.get("result", ""), payload
     finally:

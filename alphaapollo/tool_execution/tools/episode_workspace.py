@@ -107,6 +107,10 @@ EPISODE_SPECS = (
 )
 # ``edit`` and ``bash`` exist only with the opt-in shell (pi_shell_tools.py).
 WORKSPACE_TOOL_IDS = ("read", "ls", "grep", "find", "write", *SHELL_TOOL_IDS)
+# Shell limits and the cgroup controller each needs, and what stands in for a
+# limit whose controller the engine cannot use (see _extra_container_arguments).
+_CGROUP_CONTROLLERS = {"pids_limit": "pids", "memory": "memory", "cpus": "cpu"}
+_LIMIT_FALLBACKS = {"pids_limit": "rlimit", "memory": "rlimit", "cpus": "cpu_affinity"}
 # The same text for every task; it describes the layout, never the task.
 WORKSPACE_README = """# Episode workspace
 
@@ -314,8 +318,9 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         self._shell = shell
         specs = EPISODE_SPECS if pi_tools is None else pi_tools.specs
         self.catalog = ToolCatalog(specs if shell is None else (*specs, *shell.specs))
-        # None until the container exists; then whether the engine enforces cgroup limits.
-        self._cgroup_limits: bool | None = None
+        # None until the container exists; then the limits the engine enforces as cgroup
+        # limits (a subset of _CGROUP_CONTROLLERS); runner rlimits cover the rest.
+        self._cgroup_limits: frozenset[str] | None = None
         self._shell_observed: dict = {}
         self._shell_receipts: dict[str, dict] = {}
         self._keep_key_frames = keep_key_frames
@@ -407,15 +412,16 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         options = self._shell.options
         if self._cgroup_limits is None:
             enforcement, scope = None, "shell enabled; the container was not created"
-        elif self._cgroup_limits:
-            enforcement = "cgroup"
-            scope = "cgroup limits on the container: pids, memory (no swap), cpus"
         else:
-            enforcement = "rlimit"
+            # Per limit: a cgroup limit on the container, or the runner's fallback.
+            enforcement = {
+                name: "cgroup" if name in self._cgroup_limits else fallback
+                for name, fallback in _LIMIT_FALLBACKS.items()
+            }
             scope = (
-                "this engine cannot set cgroup limits (rootless without cgroup v2 controllers): "
-                "per-user process count, per-process address space and CPU affinity instead; "
-                "no aggregate memory or CPU quota"
+                "per limit: cgroup = enforced on the container (memory without swap); "
+                "rlimit = per-user process count or per-process address space; "
+                "cpu_affinity = CPUs the command may run on, no CPU quota"
             )
         return {
             "fixed_file_operations_only": False,
@@ -515,19 +521,23 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         if self._shell is None:
             return arguments
         options = self._shell.options
+        # Each limit is passed only when its controller is delegated to this engine:
+        # rootless cgroup v1 ignores all of them, and a cgroup v2 host may delegate
+        # only some (Podman refuses to start a container with --cpus and no cpu).
         host = self._engine_info.get("host", {})
-        self._cgroup_limits = host.get("cgroupVersion") == "v2" and {
-            "cpu",
-            "memory",
-            "pids",
-        }.issubset(host.get("cgroupControllers") or ())
-        if self._cgroup_limits:
-            arguments += [
-                f"--pids-limit={options.pids_limit}",
-                f"--memory={options.memory}",
-                f"--memory-swap={options.memory}",
-                f"--cpus={options.cpus:g}",
-            ]
+        controllers = (
+            set(host.get("cgroupControllers") or ()) if host.get("cgroupVersion") == "v2" else set()
+        )
+        self._cgroup_limits = frozenset(
+            name for name, controller in _CGROUP_CONTROLLERS.items() if controller in controllers
+        )
+        if "pids_limit" in self._cgroup_limits:
+            arguments.append(f"--pids-limit={options.pids_limit}")
+        if "memory" in self._cgroup_limits:
+            # Without --memory-swap the container may use as much swap again.
+            arguments += [f"--memory={options.memory}", f"--memory-swap={options.memory}"]
+        if "cpus" in self._cgroup_limits:
+            arguments.append(f"--cpus={options.cpus:g}")
         # Scratch space for commands; the root file system stays read-only.
         return [*arguments, f"--tmpfs=/tmp:rw,noexec,nosuid,nodev,size={TMP_SIZE}"]
 
@@ -805,10 +815,13 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         activity = self._temporary / "robot-activity"
         activity.unlink(missing_ok=True)
         limits = {"file_size": FILE_SIZE_LIMIT_BYTES}
-        if not self._cgroup_limits:
+        enforced = self._cgroup_limits or frozenset()
+        if "pids_limit" not in enforced:
+            limits["processes"] = options.pids_limit
+        if "memory" not in enforced:
+            limits["address_space"] = memory_bytes(options.memory)
+        if "cpus" not in enforced:
             limits.update(
-                processes=options.pids_limit,
-                address_space=memory_bytes(options.memory),
                 cpu_affinity=max(1, math.ceil(options.cpus)),
                 cpu_offset=int(self._nonce[:8], 16),
             )

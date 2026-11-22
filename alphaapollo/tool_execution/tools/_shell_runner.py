@@ -37,7 +37,15 @@ BASE_ENVIRONMENT = {
     "PYTHONDONTWRITEBYTECODE": "1",
     "PYTHONUNBUFFERED": "1",
 }
-_THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+# Thread pools of numpy, OpenCV and numexpr: without a cap one import of numpy, cv2
+# and scipy starts hundreds of threads and fails under the process limit.
+_THREAD_VARIABLES = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "OPENCV_FOR_THREADS_NUM",
+    "NUMEXPR_NUM_THREADS",
+)
 _REAP_SECONDS = 5.0
 
 

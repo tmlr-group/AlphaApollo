@@ -156,7 +156,8 @@ def make_executor(area, tmp_path, **options):
     w._engine = [sys.executable, str(engine)]
     w._env = {"FAKE_WORKSPACE": str(area), "PATH": os.environ.get("PATH", "")}
     w._container = "f" * 64
-    w._cgroup_limits = True  # No rlimits on the test process tree.
+    # No rlimits on the test process tree.
+    w._cgroup_limits = frozenset({"pids_limit", "memory", "cpus"})
     (tmp_path / "host").mkdir()
     (tmp_path / "host/agent").symlink_to(area)
     w._temporary = tmp_path / "host"
@@ -205,6 +206,54 @@ def test_shell_options_are_bounded():
     ):
         with pytest.raises(ValueError):
             ShellOptions(**bad)
+
+
+@needs_pi
+@pytest.mark.parametrize(
+    ("host", "cgroup", "rlimits"),
+    [
+        # gpu-host: cgroup v2 with every controller delegated.
+        ({"cgroupVersion": "v2", "cgroupControllers": ["cpu", "memory", "pids"]}, 3, set()),
+        # A100-1/A100-2: only memory and pids delegated; --cpus would stop the start.
+        (
+            {"cgroupVersion": "v2", "cgroupControllers": ["memory", "pids"]},
+            2,
+            {"cpu_affinity", "cpu_offset"},
+        ),
+        # gpu-host/gpu-host: rootless cgroup v1 ignores every limit.
+        (
+            {"cgroupVersion": "v1", "cgroupControllers": ["cpu", "memory", "pids"]},
+            0,
+            {"processes", "address_space", "cpu_affinity", "cpu_offset"},
+        ),
+    ],
+)
+def test_each_limit_is_a_cgroup_limit_only_where_its_controller_is_delegated(
+    area, tmp_path, host, cgroup, rlimits
+):
+    w = make_executor(area, tmp_path, pids_limit=64, memory="512m", cpus=2)
+    try:
+        w._engine_info = {"host": host}
+        w._nonce = "0" * 32
+        arguments = w._extra_container_arguments()
+        passed = {a.split("=")[0] for a in arguments if a.startswith("--")}
+        controllers = set(host["cgroupControllers"]) if host["cgroupVersion"] == "v2" else set()
+        assert ("--pids-limit" in passed) == ("pids" in controllers)
+        assert ("--memory" in passed) == ("--memory-swap" in passed) == ("memory" in controllers)
+        assert ("--cpus" in passed) == ("cpu" in controllers)
+        if "memory" in controllers:
+            assert "--memory=512m" in arguments and "--memory-swap=512m" in arguments
+        assert len(w._cgroup_limits) == cgroup
+        request = w._shell_request(time.monotonic() + 100)
+        assert set(request["limits"]) - {"file_size"} == rlimits
+        enforcement = w.execution_evidence["resource_limits"]["enforcement"]
+        assert enforcement == {
+            "pids_limit": "cgroup" if "pids" in controllers else "rlimit",
+            "memory": "cgroup" if "memory" in controllers else "rlimit",
+            "cpus": "cgroup" if "cpu" in controllers else "cpu_affinity",
+        }
+    finally:
+        w._closed = True
 
 
 def test_the_readme_changes_only_with_the_shell():
@@ -260,8 +309,10 @@ def test_bash_runs_in_the_workspace_with_a_fixed_environment(executor, area, mon
         "HOME",
         "LANG",
         "MKL_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
         "OMP_NUM_THREADS",
         "OPENBLAS_NUM_THREADS",
+        "OPENCV_FOR_THREADS_NUM",
         "PATH",
         "PYTHONDONTWRITEBYTECODE",
         "PYTHONUNBUFFERED",
@@ -290,7 +341,11 @@ def test_bash_runs_in_the_workspace_with_a_fixed_environment(executor, area, mon
         "memory": "2g",
         "cpus": 2,
     }
-    assert evidence["resource_limits"]["enforcement"] == "cgroup"
+    assert evidence["resource_limits"]["enforcement"] == {
+        "pids_limit": "cgroup",
+        "memory": "cgroup",
+        "cpus": "cgroup",
+    }
 
 
 @needs_pi
@@ -674,14 +729,23 @@ def test_real_bash_is_bounded_and_leaves_no_process_behind(tmp_path):
         assert " 67108864 " in text or " 0 " in text  # At most the 64 MiB limit was written.
         limits = w.execution_evidence["resource_limits"]
         assert limits["requested"] == {"pids_limit": 64, "memory": "512m", "cpus": 2}
-        if limits["enforcement"] == "cgroup":
-            assert limits["observed"]["cgroup"]["pids.max"] == "64"
-            assert limits["observed"]["cgroup"]["memory.max"] == str(512 * 1024**2)
+        enforcement = limits["enforcement"]
+        observed = limits["observed"]
+        if enforcement["pids_limit"] == "cgroup":
+            assert observed["cgroup"]["pids.max"] == "64"
         else:
-            assert limits["enforcement"] == "rlimit"
-            assert limits["observed"]["limits"]["processes"] == 64
-            assert limits["observed"]["limits"]["address_space"] == 512 * 1024**2
-            assert len(limits["observed"]["limits"]["cpu_affinity"]) == 2
+            assert enforcement["pids_limit"] == "rlimit"
+            assert observed["limits"]["processes"] == 64
+        if enforcement["memory"] == "cgroup":
+            assert observed["cgroup"]["memory.max"] == str(512 * 1024**2)
+        else:
+            assert enforcement["memory"] == "rlimit"
+            assert observed["limits"]["address_space"] == 512 * 1024**2
+        if enforcement["cpus"] == "cgroup":
+            assert observed["cgroup"]["cpu.max"] == "200000 100000"
+        else:
+            assert enforcement["cpus"] == "cpu_affinity"
+            assert len(observed["limits"]["cpu_affinity"]) == 2
         assert all(not row.get("failure_type") for row in w.execution_evidence["calls"])
         assert not w._failed
     finally:
@@ -793,3 +857,18 @@ def test_real_workspace_without_the_shell_is_as_before(tmp_path):
         assert not w._failed
     finally:
         w.close()
+
+
+def test_commands_get_thread_caps_for_numerical_libraries():
+    from alphaapollo.tool_execution.tools import _shell_runner
+
+    env = _shell_runner.environment({"PYTHONPATH": "/opt/robot"}, 2)
+    for name in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "OPENCV_FOR_THREADS_NUM",
+        "NUMEXPR_NUM_THREADS",
+    ):
+        assert env[name] == "2", name
+    assert env["PYTHONPATH"] == "/opt/robot"
