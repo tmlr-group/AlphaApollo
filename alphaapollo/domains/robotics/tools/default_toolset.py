@@ -1483,6 +1483,14 @@ class DefaultToolset:
             text.update(outcome.public_receipt)
         elif isinstance(tool, Mapping) and tool.get("advisory"):
             text["finish"] = "recorded"
+        elif (
+            isinstance(tool, Mapping)
+            and not tool.get("isError")
+            and isinstance(tool.get("result"), Mapping)
+            and "text" in tool["result"]
+        ):
+            # An episode-workspace file tool (read, ls, grep, find, write) answered.
+            text["result"] = tool["result"]["text"]
         elif outcome is not None:
             text["executed"] = False
             message = getattr(outcome, "message", None)

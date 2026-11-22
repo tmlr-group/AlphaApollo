@@ -434,6 +434,21 @@ def test_pick_and_place_refuses_bad_arguments_and_is_not_in_the_default_grant(ri
     assert dt.validate_tool_ids([*dt.TOOL_IDS, "pick_and_place"], dt.TOOLSET_PICK_PLACE_ID)
 
 
+def test_projection_keeps_workspace_file_text(rig):
+    from alphaapollo.tool_execution.tools import ToolResponse
+
+    _, _, tools = rig
+    tools._start()
+    outcome = ToolResponse(call_id="w", tool_id="read", stdout="cup at [0.1, 0.2, 0.8]", exit_code=0)
+    text = tools.project(
+        {"tool": {"result": {"text": "cup at [0.1, 0.2, 0.8]"}}, "remaining_steps": 9, "remaining_time_s": 30},
+        outcome,
+    )
+    assert text["result"] == "cup at [0.1, 0.2, 0.8]" and "error" not in text
+    failed = tools.project({"tool": {"error": "no such file", "isError": True}}, outcome)
+    assert failed["error"] == "no such file"
+
+
 def test_locate_refuses_stale_wrist_image(rig):
     _, _, tools = rig
     tools._start()

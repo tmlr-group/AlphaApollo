@@ -319,7 +319,6 @@ def _resolve_toolset_capabilities(
             "system_prompt",
             "perception",
             "locate_policy",
-            "workspace",
             "prompt_layers",
             "task_requirements",
             "action_feedback",
@@ -329,8 +328,17 @@ def _resolve_toolset_capabilities(
     )
     if clashing:
         raise ConfigError(f"driver.options.toolset owns its prompt and tools; remove {clashing}")
+    # The episode workspace (opt-in, Pi only) adds its own file tools next to the toolset's.
+    workspace_tools = tuple(t for t in WORKSPACE_TOOL_IDS if t in set(tools))
+    if bool(workspace_tools) != (options.get("workspace") is not None):
+        raise ConfigError(
+            "the toolset grants workspace file tools only together with driver.options.workspace "
+            f"(tools {list(workspace_tools)})"
+        )
     try:
-        granted = default_toolset.validate_tool_ids(tools, options["toolset"])
+        granted = default_toolset.validate_tool_ids(
+            [t for t in tools if t not in workspace_tools], options["toolset"]
+        )
     except ValueError as exc:
         raise ConfigError(f"{where} is invalid: {exc}") from exc
     backend_options = config.environment.options.get("backend", {}).get("options", {})
@@ -342,7 +350,12 @@ def _resolve_toolset_capabilities(
         raise ConfigError(
             "the default toolset uses RGB and calibration only; disable simulator depth"
         )
-    return _AgentCapabilities(tool_ids=granted, perception=None, arm_names=("left", "right"))
+    return _AgentCapabilities(
+        tool_ids=granted,
+        perception=None,
+        arm_names=("left", "right"),
+        workspace_tool_ids=workspace_tools,
+    )
 
 
 # Opt-in in-episode memory aids, each switchable for ablations:
