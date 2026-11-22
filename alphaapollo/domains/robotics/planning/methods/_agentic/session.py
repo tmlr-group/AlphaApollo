@@ -192,7 +192,7 @@ class AgentEpisodeSession:
                     "locate_service is required by, and only allowed with, single view"
                 )
             self._tool_ids = default_toolset.validate_tool_ids(tool_ids, toolset)
-            if toolset in default_toolset.V1_TOOLSET_IDS:
+            if toolset in default_toolset.V1_FAMILY_TOOLSET_IDS:
                 # A v1 prompt depends on the grant (general tools, skills), which the
                 # caller knows; it must still be one the toolset builds.
                 if not default_toolset.is_system_prompt(toolset, system_prompt):
@@ -721,7 +721,7 @@ class AgentEpisode:
             from alphaapollo.domains.robotics.tools.default_toolset import (
                 TOOLSET_ID,
                 TOOLSET_V1_ID,
-                V1_TOOLSET_IDS,
+                V1_FAMILY_TOOLSET_IDS,
                 DefaultToolset,
                 SingleViewClient,
             )
@@ -730,7 +730,9 @@ class AgentEpisode:
             toolset = DefaultToolset(
                 episode,
                 single_view=SingleViewClient(service) if service else None,
-                provider=TOOLSET_V1_ID if self._session._toolset in V1_TOOLSET_IDS else TOOLSET_ID,
+                provider=(
+                    TOOLSET_V1_ID if self._session._toolset in V1_FAMILY_TOOLSET_IDS else TOOLSET_ID
+                ),
             )
             toolset_executors = {
                 tool_id: toolset for tool_id in self._session._tool_ids if tool_id != "finish"

@@ -62,8 +62,20 @@ V0_TOOLSET_IDS = (TOOLSET_ID, TOOLSET_SINGLE_VIEW_ID, TOOLSET_PICK_PLACE_ID)
 TOOLSET_V1_ID = "robodojo_default_v1"
 TOOLSET_V1_SINGLE_VIEW_ID = "robodojo_default_v1_single_view"
 V1_TOOLSET_IDS = (TOOLSET_V1_ID, TOOLSET_V1_SINGLE_VIEW_ID)
-SINGLE_VIEW_TOOLSET_IDS = (TOOLSET_SINGLE_VIEW_ID, TOOLSET_V1_SINGLE_VIEW_ID)
-TOOLSET_IDS = (*V0_TOOLSET_IDS, *V1_TOOLSET_IDS)
+# v1.1: v1's tools and descriptions; its prompt writes a program only for operations
+# on measured targets, says that a program is stopped at its first failed grasp or
+# move (the relay's robot_cli.stop_after_failure), and drops the notes/ line.
+TOOLSET_V1_1_ID = "robodojo_default_v1_1"
+TOOLSET_V1_1_SINGLE_VIEW_ID = "robodojo_default_v1_1_single_view"
+V1_1_TOOLSET_IDS = (TOOLSET_V1_1_ID, TOOLSET_V1_1_SINGLE_VIEW_ID)
+# Toolsets whose prompt is built from the grant (general tools, skills).
+V1_FAMILY_TOOLSET_IDS = (*V1_TOOLSET_IDS, *V1_1_TOOLSET_IDS)
+SINGLE_VIEW_TOOLSET_IDS = (
+    TOOLSET_SINGLE_VIEW_ID,
+    TOOLSET_V1_SINGLE_VIEW_ID,
+    TOOLSET_V1_1_SINGLE_VIEW_ID,
+)
+TOOLSET_IDS = (*V0_TOOLSET_IDS, *V1_TOOLSET_IDS, *V1_1_TOOLSET_IDS)
 TOOL_IDS = ("observe", "locate", "move", "grasp", "release", "wait", "finish")
 PICK_PLACE_TOOL_ID = "pick_and_place"
 # General tools of v1: Pi's own four, served by the episode workspace (which owns their
@@ -77,6 +89,8 @@ TOOL_IDS_BY_TOOLSET = {
     TOOLSET_PICK_PLACE_ID: (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID, "finish"),
     TOOLSET_V1_ID: TOOL_IDS,
     TOOLSET_V1_SINGLE_VIEW_ID: TOOL_IDS,
+    TOOLSET_V1_1_ID: TOOL_IDS,
+    TOOLSET_V1_1_SINGLE_VIEW_ID: TOOL_IDS,
 }
 EXECUTABLE_TOOL_IDS = (*TOOL_IDS[:-1], PICK_PLACE_TOOL_ID)
 # The tool an ablation is about. Its variant cannot be granted without it: the prompt and
@@ -87,9 +101,12 @@ REQUIRED_TOOL_IDS_BY_TOOLSET = {
     TOOLSET_PICK_PLACE_ID: (PICK_PLACE_TOOL_ID,),
     TOOLSET_V1_ID: (),
     TOOLSET_V1_SINGLE_VIEW_ID: ("locate",),
+    TOOLSET_V1_1_ID: (),
+    TOOLSET_V1_1_SINGLE_VIEW_ID: ("locate",),
 }
 TOOLSET_VERSION = "v0"
 TOOLSET_V1_VERSION = "v1"
+TOOLSET_V1_1_VERSION = "v1.1"
 
 # Public camera names and the environment views they read.
 CAMERAS = {
@@ -705,6 +722,9 @@ SPECS_BY_TOOLSET = {
         "locate": _v1_spec(_single_view_locate_spec(), LOCATE_V1_SINGLE_VIEW_DESCRIPTION),
     },
 }
+# v1.1 keeps v1's tools and descriptions.
+SPECS_BY_TOOLSET[TOOLSET_V1_1_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_ID]
+SPECS_BY_TOOLSET[TOOLSET_V1_1_SINGLE_VIEW_ID] = SPECS_BY_TOOLSET[TOOLSET_V1_SINGLE_VIEW_ID]
 
 # ---------------------------------------------------------------------------
 # System prompt (identical for every task)
@@ -892,6 +912,28 @@ _V1_WORKSPACE = """## Workspace and programs
 - Keep a short record in notes/ as you go: each object, where it must end up,
   whether that is confirmed, and the last measured positions."""
 
+# v1.1: the two paragraphs on when and how to write a program become one rule that
+# matches the relay's stop after a failed grasp or move, and the notes/ line goes.
+_V1_1_PROGRAMS = """- Write a program only for three or more robot operations whose targets all come
+  from locate results you already have, for example the same pick and place for
+  several measured objects. For one or two operations, call the tools directly; a
+  program costs a turn like a tool call. Never put coordinates estimated from an
+  image, or a search over guessed positions, into a program. Results are the same
+  dicts as the tool results, for example r["stop_reason"] and
+  r["arms"]["left"]["contact"]. A program is stopped after the first grasp without
+  contact or the first move that ends stalled or unreachable; then look at the
+  images and measure again before you continue.
+"""
+_V1_1_WORKSPACE = (
+    _V1_WORKSPACE[: _V1_WORKSPACE.index("- One of your turns")]
+    + _V1_1_PROGRAMS
+    + _V1_WORKSPACE[
+        _V1_WORKSPACE.index("- Call the tools directly") : _V1_WORKSPACE.index(
+            "\n- Keep a short record in notes/"
+        )
+    ]
+)
+
 _V1_SKILLS = """## Skills
 Skills are task-independent procedures with scripts that you can run or adapt.
 Read a skill's SKILL.md before you use it for the first time."""
@@ -980,6 +1022,23 @@ def build_system_prompt(
     programs" section is left out and nothing else mentions programs or files.
     """
 
+    return _build_prompt(_V1_WORKSPACE, skills, general_tools)
+
+
+def build_system_prompt_v1_1(
+    skills: Sequence[tuple[str, str]] | None = None, *, general_tools: bool = True
+) -> str:
+    """The v1.1 system prompt: v1's with the v1.1 "Workspace and programs" section.
+
+    Without the general tools it is v1's prompt (that section is left out).
+    """
+
+    return _build_prompt(_V1_1_WORKSPACE, skills, general_tools)
+
+
+def _build_prompt(
+    workspace: str, skills: Sequence[tuple[str, str]] | None, general_tools: bool
+) -> str:
     if type(general_tools) is not bool:
         raise TypeError("general_tools must be a boolean")
     listed = skills_text(skills or ())
@@ -995,7 +1054,7 @@ def build_system_prompt(
         f"{_V1_LOCATE[general_tools]}\n{_V1_LOCATE_RULES}",
     ]
     if general_tools:
-        sections.append(_V1_WORKSPACE)
+        sections.append(workspace)
     if listed:
         sections.append(f"{_V1_SKILLS}\n{listed}")
     sections += [_V1_PICK, _V1_RECOVER, _V1_FINISH]
@@ -1011,11 +1070,14 @@ def system_prompt(
     """The system prompt of one toolset under one grant.
 
     The v0 prompts are fixed texts: the grant does not change them and they have no
-    skills. A v1 prompt is ``build_system_prompt`` for this grant.
+    skills. A v1 prompt is ``build_system_prompt`` for this grant, a v1.1 prompt
+    ``build_system_prompt_v1_1``.
     """
 
     if toolset in V1_TOOLSET_IDS:
         return build_system_prompt(skills, general_tools=general_tools)
+    if toolset in V1_1_TOOLSET_IDS:
+        return build_system_prompt_v1_1(skills, general_tools=general_tools)
     if skills:
         raise ValueError(f"toolset {toolset!r} has no skills; use {TOOLSET_V1_ID!r}")
     return SYSTEM_PROMPT_BY_TOOLSET[toolset]
@@ -1031,12 +1093,13 @@ def is_system_prompt(toolset: str, text: str) -> bool:
     configuration; this check is how it refuses any other text.
     """
 
-    if toolset not in V1_TOOLSET_IDS:
+    if toolset not in V1_FAMILY_TOOLSET_IDS:
         return text == SYSTEM_PROMPT_BY_TOOLSET[toolset]
-    if text == build_system_prompt(general_tools=False):
+    build = build_system_prompt if toolset in V1_TOOLSET_IDS else build_system_prompt_v1_1
+    if text == build(general_tools=False):
         return True
     # Any skill list is accepted: the skills are installed outside this module.
-    return _SKILLS_SECTION.sub("", text, count=1) == build_system_prompt()
+    return _SKILLS_SECTION.sub("", text, count=1) == build()
 
 
 def validate_general_tool_ids(
@@ -1049,7 +1112,7 @@ def validate_general_tool_ids(
     partial grant, or one the workspace cannot serve, is refused by name.
     """
 
-    if toolset not in V1_TOOLSET_IDS:
+    if toolset not in V1_FAMILY_TOOLSET_IDS:
         raise ValueError(f"toolset {toolset!r} does not own general tools")
     selected = set(tool_ids)
     ungranted = [tool_id for tool_id in UNGRANTED_GENERAL_TOOL_IDS if tool_id in selected]
@@ -1109,13 +1172,15 @@ def toolset_identity(
     A v0 identity covers its fixed texts only, whatever the grant. A v1 identity also
     covers the grant: whether the general tools are granted and which skills the
     prompt lists (the workspace identity covers the general tools' own descriptions).
+    A v1.1 identity is built like a v1 one and also names its version, so it differs
+    from v1 even where the texts agree (without the general tools).
     """
 
     import hashlib
 
     texts = {tool_id: spec.description for tool_id, spec in SPECS_BY_TOOLSET[toolset].items()}
     prompt = system_prompt(toolset, general_tools=general_tools, skills=skills)
-    if toolset not in V1_TOOLSET_IDS:
+    if toolset not in V1_FAMILY_TOOLSET_IDS:
         blob = json.dumps({"tools": texts, "system_prompt": prompt}, sort_keys=True)
         return {
             "toolset": toolset,
@@ -1124,13 +1189,14 @@ def toolset_identity(
         }
     granted = list(GENERAL_TOOL_IDS) if general_tools else []
     listed = [list(pair) for pair in normalize_skills(skills)]
-    blob = json.dumps(
-        {"tools": texts, "system_prompt": prompt, "general_tools": granted, "skills": listed},
-        sort_keys=True,
-    )
+    version = TOOLSET_V1_VERSION if toolset in V1_TOOLSET_IDS else TOOLSET_V1_1_VERSION
+    content = {"tools": texts, "system_prompt": prompt, "general_tools": granted, "skills": listed}
+    if version != TOOLSET_V1_VERSION:
+        content["version"] = version
+    blob = json.dumps(content, sort_keys=True)
     return {
         "toolset": toolset,
-        "version": TOOLSET_V1_VERSION,
+        "version": version,
         "sha256": hashlib.sha256(blob.encode()).hexdigest(),
         "general_tools": granted,
         "skills": [name for name, _ in listed],

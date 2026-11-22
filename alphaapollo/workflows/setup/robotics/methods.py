@@ -341,7 +341,7 @@ def _resolve_toolset_capabilities(
             "remove cross-episode memory"
         )
     # The episode workspace (opt-in, Pi only) adds its own file tools next to the toolset's.
-    v1 = options["toolset"] in default_toolset.V1_TOOLSET_IDS
+    v1 = options["toolset"] in default_toolset.V1_FAMILY_TOOLSET_IDS
     if v1:
         # v1 owns its general tools: Pi's read, bash, edit and write, all or none.
         try:
@@ -367,6 +367,15 @@ def _resolve_toolset_capabilities(
                     f"toolset {options['toolset']!r} with general tools requires "
                     f"driver.options.workspace.{name}.enabled"
                 )
+        # The v1.1 prompt says a program stops at its first failed grasp or move.
+        if (
+            options["toolset"] in default_toolset.V1_1_TOOLSET_IDS
+            and workspace["robot_cli"].get("stop_after_failure") is not True
+        ):
+            raise ConfigError(
+                f"toolset {options['toolset']!r} with general tools requires "
+                "driver.options.workspace.robot_cli.stop_after_failure: true"
+            )
     try:
         granted = default_toolset.validate_tool_ids(
             [t for t in tools if t not in workspace_tools], options["toolset"]

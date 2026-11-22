@@ -1,0 +1,15 @@
+# Ablation of the RoboDojo default toolset v1.1: locate also measures one marked pixel
+# from a single camera (MoGe-2 metric depth served by
+# examples/robotics/services/single_view_locate.py, scaled by the table plane), as in
+# robodojo_default_toolset_v1_single_view.yaml. Everything else is
+# robodojo_default_toolset_v1_1.yaml.
+defaults:
+  - robodojo_default_toolset_v1_1
+  - _self_
+
+driver:
+  options:
+    toolset: robodojo_default_v1_1_single_view
+    locate_service: ${oc.env:ALPHAAPOLLO_LOCATE_SERVICE_URL,http://127.0.0.1:18990}
+execution:
+  run_id: robodojo-default-toolset-v1-1-single-view
