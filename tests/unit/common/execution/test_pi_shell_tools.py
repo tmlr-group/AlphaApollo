@@ -669,9 +669,9 @@ def test_real_bash_cannot_leave_the_episode_container(tmp_path):
         code, text = run(w, "bash", "s5", command="env | sort")
         names = {line.split("=", 1)[0] for line in text.splitlines()}
         assert code == 0 and names <= {
-            "HOME", "LANG", "MKL_NUM_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "PATH",
-            "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "TERM", "TMPDIR", "PWD", "SHLVL", "_",
-            "OLDPWD",
+            "HOME", "LANG", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "OMP_NUM_THREADS",
+            "OPENBLAS_NUM_THREADS", "OPENCV_FOR_THREADS_NUM", "PATH", "PYTHONDONTWRITEBYTECODE",
+            "PYTHONUNBUFFERED", "TERM", "TMPDIR", "PWD", "SHLVL", "_", "OLDPWD",
         }  # fmt: skip
         if os.getenv("ALPHAAPOLLO_WORKSPACE_IMAGE_HAS_NUMPY") == "1":
             command = (
