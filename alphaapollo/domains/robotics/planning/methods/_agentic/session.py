@@ -864,11 +864,24 @@ class AgentEpisode:
             workspace_readme,
         )
         from alphaapollo.tool_execution.tools.pi_file_tools import PiFileTools
+        from alphaapollo.tool_execution.tools.pi_shell_tools import PiShellTools, ShellOptions
 
         aids = set(options.get("memory_aids", ()))
+        pi_tools = (
+            PiFileTools(options["node"], options["pi_package"])
+            if options.get("file_tools") == "pi"
+            else None
+        )
+        # Validated options: with the robot module, shell.robot_timeout_s is
+        # robot_cli.bash_timeout_s (one value for the relay and the command limit).
+        shell = (
+            PiShellTools(pi_tools, ShellOptions(**options["shell"]))
+            if options.get("shell") is not None
+            else None
+        )
         robot_cli = options.get("robot_cli")
         readme = workspace_readme(
-            facts_guide="facts_guide" in aids, robot_cli=robot_cli is not None
+            facts_guide="facts_guide" in aids, shell=shell, robot_cli=robot_cli is not None
         )
         kit = Path(tempfile.mkdtemp(prefix="apollo-robokit-"))
         try:
@@ -891,11 +904,8 @@ class AgentEpisode:
                 python_executable=options.get("python", "/usr/local/bin/python"),
                 timeout_s=options.get("timeout_s", 20),
                 keep_key_frames="protect_key_frames" in aids,
-                pi_tools=(
-                    PiFileTools(options["node"], options["pi_package"])
-                    if options.get("file_tools") == "pi"
-                    else None
-                ),
+                pi_tools=pi_tools,
+                shell=shell,
             )
             if robot_cli is not None:
                 # Programs run by the container bash reach the robot through this relay.

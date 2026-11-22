@@ -151,6 +151,84 @@ Each call starts Node once (about 0.25 s) and makes 2 to 3 container
 operations (about 0.15 s each). `prepare` runs Pi's `ls` once, so a missing
 Node or Pi package fails the episode before the model is called.
 
+A workspace call that runs past its deadline (`timeout_s`, per call) fails
+alone: the container is stopped and started again, which ends whatever the
+call left running, the record of the agent's files is read back from `notes/`
+and `scripts/`, and the model gets a failed tool call. The episode continues.
+
+### Shell (`bash`/`edit`)
+
+With `shell.enabled: true` (which requires `file_tools: pi`) the model can
+also be granted Pi's own `bash` and `edit`, with Pi's descriptions, schemas,
+output truncation (the last 2000 lines or 50 KB) and exit-code texts. Pi's
+tool code runs with Node on the host (`pi_shell_tools.mjs`), as for the file
+tools; nothing it does runs on, reads or writes the host:
+
+- `edit` reads and writes through the same container operations as `read`
+  and `write`, so it keeps the write rules: only `notes/<name>` and
+  `scripts/<name>`, 16 KiB per file, 32 files and 256 KiB per episode.
+- `bash` runs the command in the episode container with `podman exec`, under
+  the fixed runner `_shell_runner.py` (`/opt/shell-runner.py`). The command
+  starts in `/workspace` with a fixed environment (`PATH`, `HOME=/tmp`,
+  `TMPDIR=/tmp`, `LANG`, `TERM`, `PYTHONDONTWRITEBYTECODE`,
+  `PYTHONUNBUFFERED` and thread counts equal to `cpus`); no variable of the
+  host or of the Pi process reaches it. Programs it starts use the image's
+  ordinary `python` (with site-packages), not the `-I -S` interpreter of the
+  fixed worker.
+
+The isolation of the container is unchanged: no network, read-only root file
+system, user 65532, all capabilities dropped, `no-new-privileges`, and every
+mount `noexec`. A command can therefore write only `notes/`, `scripts/` and
+`/tmp` (a 64 MB `noexec` tmpfs that exists only with the shell), and cannot
+execute a file it wrote: scripts run as `python scripts/x.py` or
+`sh scripts/x.sh`, not `./scripts/x.py`. The workspace README tells the model
+this.
+
+What bounds a command:
+
+| Bound | Default | How |
+|---|---|---|
+| Time | `timeout_s: 120` | The model may pass a smaller `timeout`, never a larger one. A call during which the robot relay reported activity (`note_robot_activity()`) may run up to `robot_timeout_s` (default: `timeout_s`). Pi's text `Command timed out after N seconds` is returned. |
+| Processes | `pids_limit: 128` | `--pids-limit` where the engine can set cgroup limits; otherwise `RLIMIT_NPROC`, set by the runner. |
+| Memory | `memory: 2g` | `--memory` (and no swap) with cgroup limits; otherwise `RLIMIT_AS`, which bounds each process, not their sum. |
+| CPU | `cpus: 2` | `--cpus` with cgroup limits; otherwise CPU affinity to that many cores, which a process could widen again. |
+| File size | 64 MiB | `RLIMIT_FSIZE`, always. |
+| Output | 4 MiB | Beyond it the command is stopped; the result ends with a notice and Pi's exit-code text. |
+
+Rootless Podman can set cgroup limits only on a cgroup v2 host whose user
+session has the `cpu`, `memory` and `pids` controllers. On other hosts
+(for example cgroups v1) Podman ignores the three options, so the executor
+does not pass them and the runner applies the per-process limits instead.
+`execution_evidence.resource_limits` records which of the two was in force
+(`enforcement: cgroup` or `rlimit`), the requested values and the limits the
+runner saw from inside; `resource_scope` says the same in words.
+
+When a command ends, is stopped or times out, the runner kills every other
+process in the container (`kill(-1)` inside its PID namespace) and reaps it,
+so nothing a command started runs between calls, including processes that
+left its process group. If the runner itself is lost (for example killed by
+the kernel for memory), the container is stopped and started again; the model
+gets Pi's `Command terminated without an exit code`.
+
+After each `bash` call the executor reads `notes/` and `scripts/` again, so
+files a command wrote are visible to `read`, `edit`, the key-frame rule and
+the archive. Entries that break the write rules (a subdirectory, a link, a
+file that is not UTF-8 text, over 16 KiB, or over the episode quota) are
+removed and listed at the end of the tool result.
+
+Each `bash` or `edit` call is one Environment step and counts toward the 256
+workspace calls. A `bash` call adds a `shell` object to its line in
+`receipts.jsonl` and to its row in `execution_evidence.calls`: `exit_code`,
+`duration_s`, `timeout_s`, `timed_out`, `timeout_extended`, `output_bytes`
+(what the command wrote), `returned_bytes` (what the model received after
+truncation), `output_capped`, `command_bytes`, `container_restarted` and
+`removed_files`. The command itself is the call's `args`.
+
+Known limits: the "Full output" file Pi names in a truncated result is a
+host file that is removed with the call, and the README tells the model to
+filter the output instead. The number of files a command can create inside
+one call is not bounded on a bind mount; the quota is applied after the call.
+
 ## Limits
 
 | Item | Bound |
@@ -178,11 +256,24 @@ driver:
       file_tools: apollo              # or pi, with node and pi_package (see above)
       # node: /abs/path/bin/node
       # pi_package: /abs/path/node_modules/@earendil-works/pi-coding-agent
+      # shell:                        # Pi's bash and edit; requires file_tools: pi
+      #   enabled: true
+      #   timeout_s: 120              # per bash call, within (0, 1800]
+      #   robot_timeout_s: 600        # optional, for a call that drove the robot
+      #   pids_limit: 128
+      #   memory: 2g
+      #   cpus: 2
 runtimes:
   robot_agent:
     options:
-      tools: [vla_act, ..., read, ls, grep, find, write]
+      tools: [vla_act, ..., read, ls, grep, find, write]   # with the shell also: edit, bash
 ```
+
+Any subset of the workspace tools can be granted, for example only `read`,
+`bash`, `edit` and `write`. Granting `bash` or `edit` without
+`shell.enabled: true`, enabling the shell without granting either, or enabling
+it without `file_tools: pi` is a configuration error. The image must contain
+a shell (`/bin/bash`, or `/bin/sh`).
 
 Granting a workspace tool without the option, or the option without a tool, is
 a configuration error. The method identity records the layout version, the
@@ -190,8 +281,13 @@ image ID, the granted workspace tools and `interface_sha256`, a digest of the
 workspace README and the granted tool specs, so a change to what the agent is
 told changes the identity. With `file_tools: pi`, `interface_sha256` covers
 Pi's tool specs, and `workspace.file_tools` records the Pi version and a digest
-of the adapter (`pi_file_tools.mjs`, `_pi_operations.py`). The archive,
-interpreter, Node and Pi package paths are locations and stay out of it.
+of the adapter (`pi_file_tools.mjs`, `_pi_operations.py`). With the shell,
+`interface_sha256` also covers the specs of `bash` and `edit`, the shell
+paragraph of the README and `workspace.shell`, which records a digest of the
+shell adapter (`pi_shell_tools.mjs`, `_shell_runner.py`) and every limit
+above. Without the shell none of this is present and the identity is the one
+from before. The archive, interpreter, Node and Pi package paths are
+locations and stay out of it.
 
 With `archive_dir`, the Environment copies the harness files and agent notes to
 `<archive_dir>/<environment_execution_id>/` just before the workspace is

@@ -529,7 +529,7 @@ MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
 # Episode-workspace pages are at most 8 KiB of UTF-8 text, or 50 KB with Pi's own
 # file tools (pi_file_tools.py); the bound is measured on that text.
 MAX_WORKSPACE_RESULT_BYTES = 64 * 1024
-_WORKSPACE_TOOL_IDS = frozenset({"read", "ls", "grep", "find", "write"})
+_WORKSPACE_TOOL_IDS = frozenset({"read", "ls", "grep", "find", "write", "edit", "bash"})
 # Workspace executor preflight codes whose messages are fixed strings.
 _WORKSPACE_REFUSAL_CODES = frozenset(
     {
@@ -1143,6 +1143,10 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 # ASCII-escaped JSON instead would cut a non-ASCII page and
                 # lose its next-offset marker.
                 text = value["text"]
+        elif key == "error" and payload.get("tool_id") == "bash":
+            # A failing command's output is what the agent asked for: Pi's own
+            # 50 KB bound applies to it, not the 1 KiB of an error message.
+            limit = MAX_WORKSPACE_RESULT_BYTES
         elif key == "result" and payload.get("tool_id") == "act":
             # At most sixteen resolved waypoints plus their measured receipts.
             limit = 16 * 1024

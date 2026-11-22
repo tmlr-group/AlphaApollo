@@ -14,6 +14,7 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -102,6 +103,9 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
 
     _kind = "rootless_podman_readonly"
     _writable_mounts = frozenset()
+    # Whether a call that runs out of time fails alone (see _recover) or, as
+    # for this fixed reader, ends the workspace.
+    _survives_timeout = False
     _output_bytes = 1024
     _capture_bytes = 8192
 
@@ -259,7 +263,9 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
             max_capture_bytes=capture,
         )
         try:
-            if result.timed_out or result.cancelled or result.output_limit_exceeded:
+            if result.timed_out:
+                raise TimeoutError("workspace engine operation timed out")
+            if result.cancelled or result.output_limit_exceeded:
                 raise RuntimeError(
                     "workspace engine operation was interrupted or exceeded its bound"
                 )
@@ -288,6 +294,20 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
     def _worker_payload(self, tool, arguments):
         return json.dumps({"tool": tool, "arguments": dict(arguments)})
 
+    def _call_timeout_s(self, request):
+        """The time one call may take; each call has its own deadline."""
+        return self._timeout
+
+    def _recover(self):
+        """Stop whatever a timed-out call left running; the workspace stays usable.
+
+        Killing the container's init ends every process in it. The container,
+        its mounts and the files in them are kept and it is started again.
+        """
+        deadline = time.monotonic() + 30
+        self._run(["stop", "--time", "0", self._container], deadline, cleanup=True)
+        self._checked(["start", self._container], deadline)
+
     def _prepare(self, deadline):
         if sys.platform != "linux" or os.geteuid() == 0:
             raise RuntimeError("workspace requires a local Linux rootless Podman engine")
@@ -299,7 +319,9 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
         runtime = os.environ.get("XDG_RUNTIME_DIR")
         if runtime:
             self._env["XDG_RUNTIME_DIR"] = runtime
-        info = json.loads(self._checked(["info", "--format=json"], deadline, capture=131072))
+        info = self._engine_info = json.loads(
+            self._checked(["info", "--format=json"], deadline, capture=131072)
+        )
         if info.get("host", {}).get("security", {}).get("rootless") is not True:
             raise RuntimeError("workspace refuses a non-rootless Podman engine")
         image = self._checked(["image", "inspect", "--format", "{{.Id}}", self.image], deadline)
@@ -456,7 +478,7 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
                 raise
 
     def execute(self, request, context):
-        timeout = context.effective_timeout_s(self._timeout)
+        timeout = context.effective_timeout_s(self._call_timeout_s(request))
         started = time.monotonic()
         deadline = started + timeout
         if not self._lock.acquire(blocking=False):
@@ -484,7 +506,22 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
             try:
                 if self._container is None:
                     self._prepare(deadline)
-                output = self._read_worker(request.tool_id, request.arguments, deadline)
+                try:
+                    output = self._read_worker(request.tool_id, request.arguments, deadline)
+                except (TimeoutError, subprocess.TimeoutExpired):
+                    if not self._survives_timeout:
+                        raise
+                    # A slow call fails alone: it is stopped and reported to the
+                    # agent as a failed call, and the episode goes on.
+                    self._recover()
+                    row["timed_out"] = True
+                    return ToolResponse(
+                        request.call_id,
+                        request.tool_id,
+                        stderr=f"Workspace call timed out after {timeout:g} seconds and was "
+                        "stopped; the workspace is still available.",
+                        exit_code=1,
+                    )
                 row["completed"] = True
                 return ToolResponse(request.call_id, request.tool_id, stdout=output)
             except WorkspaceRefusal as refusal:

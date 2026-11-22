@@ -49,6 +49,11 @@ from alphaapollo.tool_execution.tools.episode_workspace import (
     interface_sha256 as workspace_interface_sha256,
 )
 from alphaapollo.tool_execution.tools.pi_file_tools import PiFileTools
+from alphaapollo.tool_execution.tools.pi_shell_tools import (
+    SHELL_TOOL_IDS,
+    PiShellTools,
+    ShellOptions,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     MemoryConfig,
@@ -393,8 +398,14 @@ def _resolve_toolset_capabilities(
 WORKSPACE_MEMORY_AIDS = ("image_pointers", "protect_key_frames", "facts_guide", "compaction_guide")
 
 
-def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]:
-    """Validate the opt-in episode workspace before any resource is built."""
+def _workspace_options(
+    value: object, runtime: ResourceConfig, tools: Sequence[str] | None = None
+) -> dict[str, Any]:
+    """Validate the opt-in episode workspace before any resource is built.
+
+    ``tools`` are the granted workspace tools: ``bash`` and ``edit`` are
+    granted exactly when the shell is enabled.
+    """
 
     options = _closed_options(
         value,
@@ -407,8 +418,9 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
             "file_tools",
             "node",
             "pi_package",
-            "skills",
+            "shell",
             "robot_cli",
+            "skills",
         },
         required={"image"},
         where="driver.options.workspace",
@@ -463,12 +475,66 @@ def _workspace_options(value: object, runtime: ResourceConfig) -> dict[str, Any]
         resolved.update(file_tools="pi", node=options["node"], pi_package=options["pi_package"])
     elif "node" in options or "pi_package" in options:
         raise ConfigError("driver.options.workspace.node and pi_package require file_tools: pi")
+    shell = _shell_options(options.get("shell"), file_tools)
     robot_cli = _robot_cli_options(options)
     if robot_cli is not None:
+        # One limit for a command that drove the robot: robot_cli.bash_timeout_s is
+        # both the relay's admission window and the shell's extended command limit.
+        try:
+            shell = asdict(
+                ShellOptions(**{**shell, "robot_timeout_s": robot_cli["bash_timeout_s"]})
+            )
+        except ValueError as exc:
+            raise ConfigError(
+                "driver.options.workspace.robot_cli.bash_timeout_s must be within "
+                "[driver.options.workspace.shell.timeout_s, 1800]"
+            ) from exc
         resolved["robot_cli"] = robot_cli
+    if shell is not None:
+        resolved["shell"] = shell
     if _workspace_skills(options):
         # Absent when off, so earlier configurations resolve exactly as before.
         resolved["skills"] = True
+    if tools is not None:
+        granted = [tool for tool in SHELL_TOOL_IDS if tool in set(tools)]
+        if granted and shell is None:
+            raise ConfigError(
+                f"granting {granted} requires driver.options.workspace.shell.enabled: true"
+            )
+        if shell is not None and not granted:
+            raise ConfigError(
+                "driver.options.workspace.shell is enabled but neither bash nor edit is granted"
+            )
+    return resolved
+
+
+def _shell_options(value: object, file_tools: str) -> dict[str, Any] | None:
+    """Validate ``workspace.shell``; ``None`` unless it is enabled.
+
+    The longer limit of a command that drove the robot is not a shell key: it is
+    ``robot_cli.bash_timeout_s`` (see :func:`_workspace_options`).
+    """
+
+    where = "driver.options.workspace.shell"
+    if value is None:
+        return None
+    options = _closed_options(
+        value,
+        allowed={"enabled", "timeout_s", "pids_limit", "memory", "cpus"},
+        required={"enabled"},
+        where=where,
+    )
+    if type(options["enabled"]) is not bool:
+        raise ConfigError(f"{where}.enabled must be a boolean")
+    limits = {key: value for key, value in options.items() if key != "enabled"}
+    try:
+        resolved = asdict(ShellOptions(**limits))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{where}: {str(exc).removeprefix('shell.')}") from exc
+    if not options["enabled"]:
+        return None
+    if file_tools != "pi":
+        raise ConfigError(f"{where} requires driver.options.workspace.file_tools: pi")
     return resolved
 
 
@@ -497,7 +563,6 @@ def _workspace_skills(options: Mapping[str, Any]) -> bool:
     return enabled
 
 
-
 def _robot_cli_options(workspace: Mapping[str, Any]) -> dict[str, Any] | None:
     """The opt-in ``robot`` module for programs run by the container ``bash``."""
 
@@ -516,9 +581,9 @@ def _robot_cli_options(workspace: Mapping[str, Any]) -> dict[str, Any] | None:
     if (
         isinstance(timeout, bool)
         or not isinstance(timeout, (int, float))
-        or not 0 < timeout <= 3600
+        or not 0 < timeout <= 1800
     ):
-        raise ConfigError(f"{where}.bash_timeout_s must be within (0, 3600]")
+        raise ConfigError(f"{where}.bash_timeout_s must be within (0, 1800]")
     actions = options.get("max_actions_per_call", 64)
     if type(actions) is not int or not 1 <= actions <= 128:
         raise ConfigError(f"{where}.max_actions_per_call must be an integer within 1..128")
@@ -555,6 +620,15 @@ def _toolset_skills(workspace: Mapping[str, Any] | None) -> tuple[tuple[str, str
             "alphaapollo.domains.robotics.skills.discover_skills to list them"
         ) from exc
     return tuple((str(name), str(description)) for name, description in discover_skills())
+
+
+def workspace_shell_tools(workspace: Mapping[str, Any] | None) -> PiShellTools | None:
+    """Pi's bash and edit, when a validated workspace option enables the shell."""
+
+    pi_tools = workspace_pi_tools(workspace)
+    if pi_tools is None or workspace.get("shell") is None:
+        return None
+    return PiShellTools(pi_tools, ShellOptions(**workspace["shell"]))
 
 
 def _grounded_grasp_identity(tool_ids: Sequence[str]) -> dict[str, Any]:
@@ -806,7 +880,7 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         and runtime_resources._uses_pi_configured_default(runtime_options)
     )
     workspace = (
-        _workspace_options(driver_options["workspace"], runtime)
+        _workspace_options(driver_options["workspace"], runtime, capabilities.workspace_tool_ids)
         if "workspace" in driver_options
         else None
     )
@@ -814,6 +888,17 @@ def _validate_agent_method_options(config: RoboticsRunConfig) -> _AgentMethodSpe
         # Every action a program relays is bounded by the Environment's tool timeout.
         raise ConfigError(
             "driver.options.workspace.robot_cli requires driver.options.tool_timeout_s"
+        )
+    if (
+        workspace is not None
+        and "robot_cli" in workspace
+        and tool_timeout >= workspace["robot_cli"]["bash_timeout_s"]
+    ):
+        # The relay admits an action only while a whole tool timeout is left in
+        # the bash call; programs act during bash_timeout_s - tool_timeout_s.
+        raise ConfigError(
+            "driver.options.tool_timeout_s must be smaller than "
+            "driver.options.workspace.robot_cli.bash_timeout_s"
         )
     runtime_spec = runtime_resources._bind_runtime_tools(
         runtime_name, runtime_spec, capabilities.runtime_tool_ids, environment_backed=True
@@ -1511,6 +1596,7 @@ def _agent_method_identity(
         # The interface digest changes whenever the README or a tool spec does.
         aids = spec.workspace.get("memory_aids", [])
         pi_tools = workspace_pi_tools(spec.workspace)
+        shell_tools = workspace_shell_tools(spec.workspace)
         robot_cli = None
         if spec.workspace.get("robot_cli") is not None:
             from alphaapollo.domains.robotics.environment.robot_relay import module_identity
@@ -1525,6 +1611,7 @@ def _agent_method_identity(
                 pi_tools,
                 facts_guide="facts_guide" in aids,
                 compaction="compaction_guide" in aids,
+                **({} if shell_tools is None else {"shell": shell_tools}),
                 **({} if robot_cli is None else {"robot_cli": robot_cli}),
             ),
         }
@@ -1533,6 +1620,9 @@ def _agent_method_identity(
             method_identity["workspace"]["memory_aids"] = list(aids)
         if pi_tools is not None:
             method_identity["workspace"]["file_tools"] = {"kind": "pi", **pi_tools.identity()}
+        if shell_tools is not None:
+            # Absent without the shell, so earlier identities stay unchanged.
+            method_identity["workspace"]["shell"] = shell_tools.identity()
         if robot_cli is not None:
             # Programs can act on the robot: a different method from the same tools.
             method_identity["workspace"]["robot_cli"] = robot_cli
@@ -1653,9 +1743,15 @@ def _build_robotics_workflow_method(
     )
     specs = {spec.tool_id: spec for spec in session.tool_specs()}
     pi_tools = workspace_pi_tools(single_agent.workspace if single_agent is not None else None)
+    shell_tools = workspace_shell_tools(
+        single_agent.workspace if single_agent is not None else None
+    )
     specs.update(
         (workspace_spec.tool_id, workspace_spec)
-        for workspace_spec in (EPISODE_SPECS if pi_tools is None else pi_tools.specs)
+        for workspace_spec in (
+            *(EPISODE_SPECS if pi_tools is None else pi_tools.specs),
+            *(() if shell_tools is None else shell_tools.specs),
+        )
         if workspace_spec.tool_id in capabilities.workspace_tool_ids
     )
     runtimes: dict[str, Any] = {}
