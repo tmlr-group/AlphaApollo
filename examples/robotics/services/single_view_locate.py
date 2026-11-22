@@ -12,7 +12,8 @@ horizontal surface (the table top) lies at the given height, which removes the
 network's scale error. The point is the marked pixel back-projected at that depth.
 
 Run next to the agent (one process per GPU):
-  python single_view_locate.py --moge-code <MoGe checkout> --weights <moge-2-vitl/model.pt> --port 18990
+  python single_view_locate.py --moge-code <MoGe checkout>
+      --weights <moge-2-vitl/model.pt> --port 18990
 """
 
 from __future__ import annotations
@@ -113,7 +114,11 @@ def locate(model: Model, request: dict) -> dict:
         return {"valid": False, "reason": "pixel outside the image"}
     scale = plane_scale(depth, intrinsics, extrinsics, height)
     if scale is None:
-        return {"valid": False, "reason": "no table surface in this view to fix the depth scale; use two cameras or another camera"}
+        return {
+            "valid": False,
+            "reason": "no table surface in this view to fix the depth scale; "
+            "use two cameras or another camera",
+        }
     patch = depth[max(v - 1, 0) : v + 2, max(u - 1, 0) : u + 2]
     patch = patch[np.isfinite(patch) & (patch > 0)]
     if patch.size == 0:

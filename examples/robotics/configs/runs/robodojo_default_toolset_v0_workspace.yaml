@@ -16,7 +16,8 @@ driver:
     workspace:
       image: ${oc.env:ALPHAAPOLLO_WORKSPACE_IMAGE}
       python: /usr/local/bin/python
-      timeout_s: 20
+      # The largest allowed value: creating the container and the first ls share it.
+      timeout_s: 30
       archive_dir: ${oc.env:ALPHAAPOLLO_ROBOTICS_RUN_DIR}/workspace-archive
       file_tools: pi
       node: ${oc.env:ALPHAAPOLLO_WORKSPACE_NODE}
