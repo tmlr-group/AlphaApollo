@@ -844,7 +844,10 @@ def test_real_workspace_without_the_shell_is_as_before(tmp_path):
             check=True,
         )
         host = json.loads(inspected.stdout)[0]["HostConfig"]
-        assert not host.get("Tmpfs") and not host.get("PidsLimit") and not host.get("Memory")
+        # No limit of ours; on cgroup v2 the engine applies its own default pids limit
+        # (containers.conf pids_limit, 2048) to every container, as on main.
+        assert not host.get("Tmpfs") and not host.get("Memory")
+        assert host.get("PidsLimit") in (None, 0, 2048)
         assert "/opt/shell-runner.py" not in w._mounts
         # A call that runs out of time fails alone; the container is restarted and goes on.
         w._timeout = 0.05
