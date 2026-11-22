@@ -267,23 +267,19 @@ def test_pi_tools_run_against_the_workspace(executor):
 
 
 @needs_pi
-def test_a_timed_out_call_fails_alone_and_the_workspace_stays_usable(executor, area):
+def test_without_the_shell_a_timed_out_call_ends_the_workspace_as_before(executor, area):
+    """Only the opt-in shell lets a slow call fail alone; here it is main's behaviour."""
+
     assert run(executor, "write", "t1", path="notes/plan.md", content="left arm")[0] == 0
     executor._timeout = 2
     (area / ".slow").write_text("")
-    # A write the stopped call left behind, and an entry the write rules forbid.
-    (area / "notes/late.md").write_text("late")
-    (area / "notes/sub").mkdir()
     code, text = run(executor, "read", "t2", path="notes/plan.md")
-    assert code == 1 and "timed out after 2 seconds" in text
-    assert not executor._failed
+    assert (code, text) == (1, "Read-only workspace failed; this call must not be replayed.")
+    assert executor._failed
     row = executor.execution_evidence["calls"][-1]
-    assert row["timed_out"] is True and row["completed"] is False
+    assert row["failure_type"] == "TimeoutExpired" and "timed_out" not in row
+    assert row["completed"] is False
     (area / ".slow").unlink()
-    executor._timeout = 20
-    assert run(executor, "read", "t3", path="notes/late.md") == (0, "late")
-    assert sorted(executor._written) == ["notes/late.md", "notes/plan.md"]
-    assert not (area / "notes/sub").exists()
 
 
 @needs_pi

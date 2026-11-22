@@ -20,6 +20,7 @@ import os
 import re
 import signal
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -38,8 +39,10 @@ SHELL_TOOL_IDS = ("bash", "edit")
 # last 50 KB; the rest only costs host memory and disk.
 OUTPUT_LIMIT_BYTES = 4 * 1024 * 1024
 MAX_COMMAND_BYTES = 32 * 1024
-# A file a command writes cannot grow past this, on /tmp or in notes/ and scripts/.
-FILE_SIZE_LIMIT_BYTES = 64 * 1024 * 1024
+# A file a command writes cannot grow past this, on /tmp or in notes/ and scripts/;
+# well below the bound the host watches notes/ and scripts/ against during a command
+# (episode_workspace.AGENT_AREA_MAX_BYTES).
+FILE_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
 TMP_SIZE = "64m"
 # Node start-up, engine round trips and stopping a command, on top of its own limit.
 CALL_OVERHEAD_S = 30
@@ -139,8 +142,18 @@ class PiShellTools:
             **self.options.identity(),
         }
 
-    def call(self, request: dict[str, Any], *, timeout_s: float) -> dict[str, Any]:
-        """Run one tool call; raise on anything but a complete, well-formed result."""
+    def call(
+        self,
+        request: dict[str, Any],
+        *,
+        timeout_s: float,
+        stop: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Run one tool call; raise on anything but a complete, well-formed result.
+
+        Setting ``stop`` asks the adapter to stop a running command, the same way
+        a timeout does; the call then returns its result as usual.
+        """
 
         process = subprocess.Popen(
             [self.pi.node, str(RUNNER), "call", self.pi.package],
@@ -150,11 +163,26 @@ class PiShellTools:
             env=_node_environment(),
             start_new_session=True,
         )
+        finished = threading.Event()
+
+        def forward_stop() -> None:
+            while not finished.is_set():
+                if stop.wait(0.1):
+                    if not finished.is_set():
+                        try:
+                            process.send_signal(signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
+                    return
+
+        if stop is not None:
+            threading.Thread(target=forward_stop, name="pi-shell-stop", daemon=True).start()
         try:
             stdout, stderr = process.communicate(
                 json.dumps(request, ensure_ascii=False).encode("utf-8"), timeout=timeout_s
             )
         except BaseException:
+            finished.set()
             # Node and its engine clients; the container side is stopped by the caller.
             try:
                 os.killpg(process.pid, signal.SIGKILL)
@@ -162,6 +190,7 @@ class PiShellTools:
                 pass
             process.communicate()
             raise
+        finished.set()
         if process.returncode != 0 or len(stdout) > MAX_RESULT_BYTES:
             raise RuntimeError("Pi shell tool failed: " + stderr.decode()[-500:].strip())
         result = json.loads(stdout)

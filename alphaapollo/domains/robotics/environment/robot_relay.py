@@ -89,6 +89,13 @@ def _socket_parent() -> str:
     return "/tmp"
 
 
+# After the episode ended or the call's actions ran out, how long the program may
+# still print before it is stopped.
+_STOP_GRACE_S = 1.0
+# Refusals after which a program can do nothing more on the robot in this call.
+_FINAL_REFUSALS = frozenset({"episode_ended", "action_limit"})
+
+
 def _terminated_guidance() -> str:
     # The same text a direct tool call receives after the episode has ended.
     from alphaapollo.reasoning.agents.external.bridge.environment_socket import (
@@ -164,6 +171,7 @@ class _Call:
         self.refused: dict[str, int] = {}
         self.terminal: Any = None
         self.broken = False
+        self.stopped = False
 
 
 class RobotRelay:
@@ -300,13 +308,21 @@ class RobotRelay:
 
     # -- the bash call -----------------------------------------------------
     def during_bash(
-        self, call_id: str, run: Callable[[], Any], *, timeout_s: float | None = None
+        self,
+        call_id: str,
+        run: Callable[[], Any],
+        *,
+        timeout_s: float | None = None,
+        stop: Callable[[], None] | None = None,
     ) -> Any:
         """Run ``run`` (the blocking container command) and serve its program meanwhile.
 
         ``run`` executes on a helper thread; requests from the program are stepped
         on the calling thread, which is the thread of the enclosing ``bash`` step.
-        Returns what ``run`` returns, or raises what it raises.
+        Returns what ``run`` returns, or raises what it raises. ``stop`` (which
+        must make ``run`` return soon) is called once the program can do nothing
+        more on the robot in this call: an action ended the episode, or a request
+        was refused because the episode ended or the call's actions are used up.
         """
 
         if not isinstance(call_id, str) or not call_id:
@@ -346,10 +362,20 @@ class RobotRelay:
 
         worker = threading.Thread(target=work, name="robot-relay-bash", daemon=True)
         started = time.monotonic()
+        stop_at: float | None = None
         try:
             worker.start()
             while True:
-                pending = call.requests.get()
+                try:
+                    pending = call.requests.get(
+                        timeout=None if stop_at is None else max(0.0, stop_at - time.monotonic())
+                    )
+                except queue.Empty:
+                    # The program had its moment to print; it is stopped now.
+                    stop_at = math.inf
+                    call.stopped = True
+                    stop()
+                    continue
                 if pending is _ENDED:
                     break
                 try:
@@ -360,6 +386,16 @@ class RobotRelay:
                     )
                 finally:
                     pending.done.set()
+                if (
+                    stop is not None
+                    and stop_at is None
+                    and (
+                        call.terminal is not None
+                        or call.broken
+                        or pending.reply.get("code") in _FINAL_REFUSALS
+                    )
+                ):
+                    stop_at = time.monotonic() + _STOP_GRACE_S
         finally:
             with self._lock:
                 self._call = None
@@ -376,6 +412,7 @@ class RobotRelay:
                     "actions": call.actions,
                     "refused": dict(call.refused),
                     "ended_episode": call.terminal is not None,
+                    "program_stopped": call.stopped,
                     "elapsed_s": time.monotonic() - started,
                 }
                 if broker is not None:

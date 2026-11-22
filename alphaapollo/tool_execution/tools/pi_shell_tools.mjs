@@ -27,6 +27,15 @@ const STOP_GRACE_MS = 10_000;
 
 class WorkspaceFailure extends Error {}
 
+// SIGTERM from the host (pi_shell_tools.py) stops the running command through the
+// same path as a timeout: the runner kills it and everything it started.
+const hostStops = new Set();
+let hostStopRequested = false;
+function onHostStop() {
+  hostStopRequested = true;
+  for (const stop of hostStops) stop();
+}
+
 async function readStdin() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
@@ -82,8 +91,10 @@ function bashOperations(request, receipt) {
         reject(new Error("Invalid timeout: must be a finite number of seconds"));
         return;
       }
-      // The model may ask for less than the configured limit, never for more.
-      let limit = Math.min(timeout ?? shell.timeout_s, shell.timeout_s);
+      // The model may ask for less than the configured limit, never for more; a
+      // smaller value it asked for also bounds a call that drove the robot.
+      const requested = timeout ?? Infinity;
+      let limit = Math.min(requested, shell.timeout_s);
       const started = Date.now();
       const child = spawn(request.engine[0], [...request.engine.slice(1), "exec", "--interactive",
         request.container, request.python, "-I", "-S", "-B", "-u", "/opt/shell-runner.py"],
@@ -92,17 +103,23 @@ function bashOperations(request, receipt) {
       let timedOut = false;
       let capped = false;
       let extended = false;
+      let stoppedByHost = false;
       let received = 0;
       let errors = Buffer.alloc(0);
       const stop = () => {
         child.stdin.end(); // The runner kills the command and everything it started.
         stopTimer ??= setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
       };
+      const stopByHost = () => {
+        stoppedByHost = true;
+        stop();
+      };
       const expire = () => {
         // A call that drove the robot may run longer (shell.robot_timeout_s).
-        if (!extended && shell.activity_file && shell.robot_timeout_s > limit && existsSync(shell.activity_file)) {
+        const robotLimit = Math.min(requested, shell.robot_timeout_s);
+        if (!extended && shell.activity_file && robotLimit > limit && existsSync(shell.activity_file)) {
           extended = true;
-          limit = shell.robot_timeout_s;
+          limit = robotLimit;
           timer = setTimeout(expire, Math.max(0, limit * 1000 - (Date.now() - started)));
           return;
         }
@@ -110,6 +127,8 @@ function bashOperations(request, receipt) {
         stop();
       };
       timer = setTimeout(expire, limit * 1000);
+      hostStops.add(stopByHost);
+      if (hostStopRequested) stopByHost();
       child.stdin.on("error", () => {});
       child.stdin.write(`${JSON.stringify({ command, env: shell.env, limits: shell.limits, threads: shell.threads })}\n`);
       child.stdout.on("data", (chunk) => {
@@ -132,6 +151,7 @@ function bashOperations(request, receipt) {
       child.on("close", () => {
         clearTimeout(timer);
         clearTimeout(stopTimer);
+        hostStops.delete(stopByHost);
         let status = null;
         for (const line of errors.toString("utf8").split("\n")) {
           if (!line.startsWith(STATUS_PREFIX)) continue;
@@ -146,6 +166,7 @@ function bashOperations(request, receipt) {
           timeout_extended: extended,
           output_bytes: received,
           output_capped: capped,
+          stopped_by_host: stoppedByHost,
           // Without a status the runner itself was lost; the harness restarts the container.
           lost: status === null,
           runner: status,
@@ -182,6 +203,7 @@ async function loadPi(pkg) {
 
 async function main() {
   const [mode, pkg] = process.argv.slice(2);
+  if (mode === "call") process.on("SIGTERM", onHostStop);
   const agentDir = mkdtempSync(join(tmpdir(), "apollo-pi-shell-"));
   // Pi reads these when its modules load: keep it offline and in this directory.
   process.env.PI_CODING_AGENT_DIR = agentDir;

@@ -15,13 +15,14 @@ the host, which owns them, and returned through :meth:`take_image`.
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import hashlib
 import json
 import math
 import os
 import re
-import shutil
+import stat
 import threading
 import time
 from collections.abc import Iterable
@@ -53,7 +54,11 @@ from alphaapollo.tool_execution.tools.pi_shell_tools import (
     PiShellTools,
     memory_bytes,
 )
-from alphaapollo.tool_execution.tools.readonly_podman import WorkspaceRefusal
+from alphaapollo.tool_execution.tools.readonly_podman import (
+    _IDLE,
+    REAPING_IDLE,
+    WorkspaceRefusal,
+)
 
 _PATH = {"type": "string", "description": "Workspace path; /workspace is the root."}
 EPISODE_SPECS = (
@@ -110,7 +115,114 @@ WORKSPACE_TOOL_IDS = ("read", "ls", "grep", "find", "write", *SHELL_TOOL_IDS)
 # Shell limits and the cgroup controller each needs, and what stands in for a
 # limit whose controller the engine cannot use (see _extra_container_arguments).
 _CGROUP_CONTROLLERS = {"pids_limit": "pids", "memory": "memory", "cpus": "cpu"}
-_LIMIT_FALLBACKS = {"pids_limit": "rlimit", "memory": "rlimit", "cpus": "cpu_affinity"}
+# Without its cgroup controller: RLIMIT_NPROC bounds the container user's process
+# count (per user namespace on Linux >= 5.14); RLIMIT_AS bounds each process, not the
+# container ("best_effort"); CPU affinity can be widened by the command ("none").
+_LIMIT_FALLBACKS = {"pids_limit": "rlimit", "memory": "best_effort", "cpus": "none"}
+# While a command runs the host samples notes/ and scripts/ (host-backed bind mounts)
+# and stops the command when they exceed either bound, far above the write quota;
+# the quota itself is applied after the call (_resync).
+AGENT_AREA_MAX_BYTES = 64 * 1024 * 1024
+AGENT_AREA_MAX_ENTRIES = 2000
+# ... or when the file system holding them falls below this much free space during
+# the call (a file a command deleted but keeps open is not in the walk).
+AGENT_AREA_MIN_FREE_BYTES = 1024**3
+_WATCH_INTERVAL_S = 0.5
+# After asking the command to stop, how long before the container itself is stopped.
+_HARD_STOP_S = 3.0
+# PID 1 with the shell: an init that reaps orphans, undumpable so that a command (same
+# user) can neither ptrace it nor write its memory to keep code running between calls.
+_IDLE_UNDUMPABLE = (
+    "import ctypes\nif ctypes.CDLL(None).prctl(4,0,0,0,0):raise SystemExit(1)\n" + REAPING_IDLE
+)
+_O_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _open_directory(parent_fd: int, name: str) -> int | None:
+    """Open ``name`` under ``parent_fd`` as a directory, never through a symlink.
+
+    A directory the owner cannot list (``chmod 000``) is made 0700 first, through
+    an O_PATH descriptor of that very inode. ``None`` when it is not a directory.
+    """
+
+    handle = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent_fd)
+    try:
+        info = os.fstat(handle)
+        if not stat.S_ISDIR(info.st_mode):
+            return None
+        if info.st_mode & 0o700 != 0o700:
+            os.chmod(f"/proc/self/fd/{handle}", 0o700)
+        return os.open(f"/proc/self/fd/{handle}", _O_DIRECTORY & ~os.O_NOFOLLOW)
+    finally:
+        os.close(handle)
+
+
+def remove_entry(parent_fd: int, name: str) -> None:
+    """Remove ``name`` under ``parent_fd`` with everything below it.
+
+    Top-down: each directory is made listable before it is read, so ``chmod 000``
+    on nested directories cannot stop the removal; symlinks are removed, never
+    followed. Iterative, so depth is bounded only by open descriptors.
+    """
+
+    pending = [(parent_fd, name)]
+    directories: list[tuple[int, str]] = []
+    opened: list[int] = []
+    try:
+        while pending:
+            directory_fd, entry = pending.pop()
+            inner = _open_directory(directory_fd, entry)
+            if inner is None:
+                os.unlink(entry, dir_fd=directory_fd)
+                continue
+            opened.append(inner)
+            directories.append((directory_fd, entry))
+            pending.extend((inner, child) for child in os.listdir(inner))
+        for directory_fd, entry in reversed(directories):
+            os.rmdir(entry, dir_fd=directory_fd)
+    finally:
+        for descriptor in opened:
+            os.close(descriptor)
+
+
+def agent_area_usage(directories: Iterable[Path], *, max_entries: int) -> tuple[int, int]:
+    """Bytes on disk and entries below ``directories``; stops counting past ``max_entries``.
+
+    Descriptor-based and never follows a symlink; unlistable directories are
+    made listable (see :func:`_open_directory`). Entries removed while the walk
+    runs are skipped.
+    """
+
+    total = entries = 0
+    stack: list[int] = []
+    try:
+        for directory in directories:
+            stack.append(os.open(directory, _O_DIRECTORY))
+        while stack and entries <= max_entries:
+            descriptor = stack.pop()
+            try:
+                with os.scandir(descriptor) as listing:
+                    for entry in listing:
+                        entries += 1
+                        if entries > max_entries:
+                            break
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                            total += max(info.st_size, info.st_blocks * 512)
+                            if stat.S_ISDIR(info.st_mode):
+                                inner = _open_directory(descriptor, entry.name)
+                                if inner is not None:
+                                    stack.append(inner)
+                        except (FileNotFoundError, NotADirectoryError):
+                            continue
+            finally:
+                os.close(descriptor)
+    finally:
+        for descriptor in stack:
+            os.close(descriptor)
+    return total, entries
+
+
 # The same text for every task; it describes the layout, never the task.
 WORKSPACE_README = """# Episode workspace
 
@@ -290,7 +402,6 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
     """One episode's workspace: harness files, agent notes, public snapshots."""
 
     _kind = "rootless_podman_episode_workspace"
-    _survives_timeout = True
     _writable_mounts = frozenset({"/workspace/notes", "/workspace/scripts"})
     _public_prefixes = ("robokit/", "skills/", "memory/")
     _output_bytes = 8192 + 128
@@ -329,6 +440,16 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         self._current_call: str | None = None
         self._export_digest: str | None = None
         self._image_lock = threading.Lock()
+
+    @property
+    def _survives_timeout(self):
+        """With the shell a call that runs out of time fails alone; without it, as
+        on earlier methods, it ends the workspace."""
+
+        return self._shell is not None
+
+    def _init_program(self):
+        return _IDLE if self._shell is None else _IDLE_UNDUMPABLE
 
     # -- harness interface (host side) -----------------------------------
     def put(self, path: str, data: bytes) -> dict:
@@ -420,8 +541,9 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             }
             scope = (
                 "per limit: cgroup = enforced on the container (memory without swap); "
-                "rlimit = per-user process count or per-process address space; "
-                "cpu_affinity = CPUs the command may run on, no CPU quota"
+                "rlimit = RLIMIT_NPROC on the container user (per user namespace); "
+                "best_effort = RLIMIT_AS per process only, the container is not contained; "
+                "none = not contained (CPU affinity is set but the command can widen it)"
             )
         return {
             "fixed_file_operations_only": False,
@@ -438,6 +560,13 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
                 "observed": dict(self._shell_observed),
                 "file_size_bytes": FILE_SIZE_LIMIT_BYTES,
                 "tmp_size": TMP_SIZE,
+                # Host-side watch of notes/ and scripts/ while a command runs.
+                "agent_area_watch": {
+                    "max_bytes": AGENT_AREA_MAX_BYTES,
+                    "max_entries": AGENT_AREA_MAX_ENTRIES,
+                    "min_free_bytes": AGENT_AREA_MIN_FREE_BYTES,
+                    "interval_s": _WATCH_INTERVAL_S,
+                },
             },
         }
 
@@ -598,40 +727,40 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
 
         kept, removed, total = {}, [], 0
         entries = []
-        for directory in ("notes", "scripts"):
-            base = self._temporary / "agent" / directory
-            entries += [(f"{directory}/{name}", base / name) for name in os.listdir(base)]
-        # Files the harness already knows keep their place in the quota.
-        for path, source in sorted(entries, key=lambda e: (e[0] not in self._written, e[0])):
-            reason, text = None, None
-            try:
-                writable_path(path)
-                info = source.lstat()
-                if not source.is_file() or source.is_symlink() or info.st_nlink != 1:
-                    reason = "not a plain file"
-                elif info.st_size > MAX_WRITE_BYTES:
-                    reason = "larger than 16 KiB"
-                elif len(kept) >= MAX_WRITTEN_FILES or total + info.st_size > MAX_WRITTEN_BYTES:
-                    reason = "over the episode quota"
-                else:
-                    source.chmod(0o600)
-                    text = source.read_bytes().decode("utf-8")
-            except UnicodeDecodeError:
-                reason = "not UTF-8 text"
-            except ValueError:
-                reason = "not named notes/<name> or scripts/<name>"
-            if reason is None:
-                kept[path] = text
-                total += len(text.encode("utf-8"))
-                continue
-            if source.is_dir() and not source.is_symlink():
-                for directory in [source, *(d for d in source.rglob("*") if d.is_dir())]:
-                    if not directory.is_symlink():
-                        directory.chmod(0o700)
-                shutil.rmtree(source)
-            else:
-                source.unlink()
-            removed.append((path, reason))
+        bases = {}
+        try:
+            for directory in ("notes", "scripts"):
+                bases[directory] = os.open(self._temporary / "agent" / directory, _O_DIRECTORY)
+                entries += [
+                    (f"{directory}/{name}", directory, name)
+                    for name in os.listdir(bases[directory])
+                ]
+            # Files the harness already knows keep their place in the quota.
+            for path, directory, name in sorted(
+                entries, key=lambda e: (e[0] not in self._written, e[0])
+            ):
+                reason, text = None, None
+                try:
+                    writable_path(path)
+                    reason, text = self._read_agent_file(
+                        bases[directory], name, files=len(kept), total=total
+                    )
+                except UnicodeDecodeError:
+                    reason = "not UTF-8 text"
+                except ValueError:
+                    reason = "not named notes/<name> or scripts/<name>"
+                if reason is None:
+                    kept[path] = text
+                    total += len(text.encode("utf-8"))
+                    continue
+                try:
+                    remove_entry(bases[directory], name)
+                except FileNotFoundError:
+                    pass
+                removed.append((path, reason))
+        finally:
+            for descriptor in bases.values():
+                os.close(descriptor)
         for path in [name for name in self._files if name.startswith(("notes/", "scripts/"))]:
             del self._files[path]
         self._files.update(kept)
@@ -639,6 +768,37 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             path: hashlib.sha256(text.encode("utf-8")).hexdigest() for path, text in kept.items()
         }
         return removed
+
+    @staticmethod
+    def _read_agent_file(base_fd, name, *, files, total):
+        """``(reason, None)`` for an entry the rules remove, else ``(None, text)``.
+
+        Opened once, without following a symlink or blocking on a FIFO; the type,
+        size, mode and content all come from that one descriptor, so an entry
+        swapped while this runs is never read or changed through its name.
+        """
+
+        try:
+            descriptor = os.open(
+                name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=base_fd
+            )
+        except OSError:
+            return "not a plain file", None  # a symlink, socket, unreadable entry
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return "not a plain file", None
+            if info.st_size > MAX_WRITE_BYTES:
+                return "larger than 16 KiB", None
+            if files >= MAX_WRITTEN_FILES or total + info.st_size > MAX_WRITTEN_BYTES:
+                return "over the episode quota", None
+            os.fchmod(descriptor, 0o600)
+            data = os.read(descriptor, MAX_WRITE_BYTES + 1)
+            if len(data) > MAX_WRITE_BYTES or len(data) != info.st_size:
+                return "not a plain file", None  # still being written
+            return None, data.decode("utf-8")
+        finally:
+            os.close(descriptor)
 
     # -- requests ------------------------------------------------------------
     def _preflight(self, request, context):
@@ -753,12 +913,28 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         def call():
             return tools.call(request, timeout_s=max(0.001, deadline - time.monotonic()))
 
+        watch: dict = {}
+        if tool == "bash":
+            # Set by the area watch or the robot relay: the command is stopped like
+            # at a timeout (pi_shell_tools.mjs), and the container restarted after.
+            stop = threading.Event()
+
+            def call():  # noqa: F811 - a bash call can be stopped while it runs
+                with self._watching_agent_area(stop, watch):
+                    return tools.call(
+                        request, timeout_s=max(0.001, deadline - time.monotonic()), stop=stop
+                    )
+
         if self._robot is not None and tool == "bash":
             # The command runs on a helper thread while the robot actions of its
             # program are stepped here, on the thread of this bash step. Actions are
-            # admitted until the longest time this command may run.
+            # admitted until the longest time this command may run; the relay stops
+            # the program when the episode ends or the call's actions are used up.
             result = self._robot.during_bash(
-                self._current_call, call, timeout_s=request["shell"]["robot_timeout_s"]
+                self._current_call,
+                call,
+                timeout_s=request["shell"]["robot_timeout_s"],
+                stop=stop.set,
             )
         else:
             result = call()
@@ -792,7 +968,7 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
         images = [b for b in result["content"] if b.get("type") == "image"]
         text = "\n".join(t for t in texts if isinstance(t, str))
         if tool == "bash":
-            text = self._finish_bash(result["shell"], text)
+            text = self._finish_bash(result["shell"], text, watch)
         if len(images) > 1 or len(text.encode("utf-8")) > _PI_OUTPUT_BYTES:
             raise RuntimeError("Pi file tool returned an oversized result")
         if result["isError"]:
@@ -835,14 +1011,114 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             "env": self._shell_environment(),
         }
 
-    def _finish_bash(self, facts, text):
+    @contextlib.contextmanager
+    def _watching_agent_area(self, stop, verdict):
+        """Watch notes/ and scripts/ while a command runs; stop it past the bounds.
+
+        They are host directories (bind mounts) whose quota is applied only after
+        the call, so a command could otherwise fill the host file system until
+        its time limit. Past a bound ``stop`` is set (the command is stopped like
+        at a timeout) and, if the call has not ended ``_HARD_STOP_S`` later, the
+        container is stopped. ``verdict`` then holds what was seen.
+        """
+
+        agent = self._temporary / "agent"
+        directories = (agent / "notes", agent / "scripts")
+        finished = threading.Event()
+
+        def free_bytes():
+            info = os.statvfs(agent)
+            return info.f_bavail * info.f_frsize
+
+        def watch():
+            try:
+                free_at_start = free_bytes()
+                while not finished.wait(_WATCH_INTERVAL_S):
+                    size, entries = agent_area_usage(
+                        directories, max_entries=AGENT_AREA_MAX_ENTRIES
+                    )
+                    free = free_bytes()
+                    if (
+                        size > AGENT_AREA_MAX_BYTES
+                        or entries > AGENT_AREA_MAX_ENTRIES
+                        or (free < AGENT_AREA_MIN_FREE_BYTES and free < free_at_start)
+                    ):
+                        verdict.update(bytes=size, entries=entries, free_bytes=free)
+                        break
+                else:
+                    return
+            except Exception as error:  # noqa: BLE001 - an unreadable area stops the command
+                verdict.update(error=type(error).__name__)
+            stop.set()
+            if not finished.wait(_HARD_STOP_S):
+                verdict["container_stopped"] = True
+                try:
+                    self._run(
+                        ["stop", "--time", "0", self._container],
+                        time.monotonic() + 30,
+                        cleanup=True,
+                    )
+                except Exception:  # noqa: BLE001 - the lost runner then restarts it again
+                    pass
+
+        watcher = threading.Thread(target=watch, name="agent-area-watch", daemon=True)
+        watcher.start()
+        try:
+            yield
+        finally:
+            finished.set()
+            watcher.join()
+
+    def _container_is_idle(self):
+        """True when, seen from the engine, only the container's init is running.
+
+        Checked from the host after each command, independently of what the
+        runner inside reported. A process that is still exiting gets a moment.
+        """
+
+        for attempt in range(5):
+            if attempt:
+                time.sleep(0.2)
+            try:
+                code, output = self._run(
+                    ["top", self._container, "pid"], time.monotonic() + 30, cleanup=True
+                )
+            except Exception:  # noqa: BLE001 - unknown means not idle
+                return False
+            if code:
+                return False
+            if output.split() == ["PID", "1"]:
+                return True
+        return False
+
+    def _finish_bash(self, facts, text, watch=None):
         """Record what the command did and bring the agent's files back under the rules."""
 
         runner = facts.get("runner") or {}
-        restarted = bool(facts.get("lost") or runner.get("processes_left"))
+        watch = watch or {}
+        # The runner's status is trusted only for a command that ended by itself
+        # and was not stopped; otherwise, or when the engine shows any process
+        # besides init, the container is restarted: that ends everything in it.
+        doubt = bool(
+            facts.get("lost")
+            or facts.get("timed_out")
+            or facts.get("output_capped")
+            or facts.get("stopped_by_host")
+            or watch
+            or not isinstance(runner.get("exit_code"), int)
+            or runner.get("stopped") is not False
+            or runner.get("processes_left")
+        )
+        restarted = doubt or not self._container_is_idle()
         if restarted:
             # Nothing confirmed that the command and its children ended.
             super()._recover()
+        if watch:
+            text += (
+                "\n\n[The command was stopped: while it ran, notes/ and scripts/ grew past "
+                f"{AGENT_AREA_MAX_BYTES // (1024 * 1024)} MiB or {AGENT_AREA_MAX_ENTRIES} "
+                "entries, or the host disk ran low. Use /tmp for large or many files.]"
+            )
         self._shell_observed = {
             key: runner[key] for key in ("limits", "cgroup", "shell") if key in runner
         }
@@ -872,7 +1148,10 @@ class PodmanEpisodeWorkspaceExecutor(PodmanBoundedWorkspaceExecutor):
             returned_bytes=len(text.encode("utf-8")),
             container_restarted=restarted,
             removed_files=[path for path, _ in removed],
+            stopped_by_host=bool(facts.get("stopped_by_host")),
         )
+        if watch:
+            receipt["agent_area_exceeded"] = dict(watch)
         self._calls[-1]["shell"] = receipt
         with self._image_lock:
             self._shell_receipts[self._current_call] = receipt

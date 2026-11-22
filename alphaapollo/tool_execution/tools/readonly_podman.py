@@ -69,10 +69,11 @@ def _inspection(raw):
     }
 
 
-# PID 1 of the container: idle until stopped, and it reaps every orphan re-parented
-# to it, so an orphan never stays behind as a zombie that counts toward the
-# process limit.
-_IDLE = (
+_IDLE = "import signal,sys;signal.signal(signal.SIGTERM,lambda *_:sys.exit(0));signal.pause()"
+# PID 1 of a container that runs commands (the episode workspace's opt-in shell):
+# idle until stopped, and it reaps every orphan re-parented to it, so an orphan never
+# stays behind as a zombie that counts toward the process limit.
+REAPING_IDLE = (
     "import os,signal,sys\n"
     "signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))\n"
     "signal.pthread_sigmask(signal.SIG_BLOCK,[signal.SIGCHLD])\n"
@@ -275,9 +276,9 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
             max_capture_bytes=capture,
         )
         try:
-            if result.timed_out:
+            if result.timed_out and self._survives_timeout:
                 raise TimeoutError("workspace engine operation timed out")
-            if result.cancelled or result.output_limit_exceeded:
+            if result.timed_out or result.cancelled or result.output_limit_exceeded:
                 raise RuntimeError(
                     "workspace engine operation was interrupted or exceeded its bound"
                 )
@@ -309,6 +310,10 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
     def _call_timeout_s(self, request):
         """The time one call may take; each call has its own deadline."""
         return self._timeout
+
+    def _init_program(self):
+        """The program PID 1 of the container runs (``python -c``)."""
+        return _IDLE
 
     def _recover(self):
         """Stop whatever a timed-out call left running; the workspace stays usable.
@@ -396,7 +401,7 @@ class PodmanReadOnlyWorkspaceExecutor(ReadOnlyWorkspaceExecutor):
                 "--volume",
                 str(source) + ":" + target + ":" + mode + ",noexec,nosuid,nodev",
             ]
-        command += [self.image, "-I", "-S", "-B", "-u", "-c", _IDLE]
+        command += [self.image, "-I", "-S", "-B", "-u", "-c", self._init_program()]
         self._attempted_create = True
         identifier = self._checked(command, deadline)
         if not _CID.fullmatch(identifier):

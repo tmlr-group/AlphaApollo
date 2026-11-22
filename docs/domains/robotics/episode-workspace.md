@@ -188,11 +188,12 @@ What bounds a command:
 
 | Bound | Default | How |
 |---|---|---|
-| Time | `timeout_s: 120` | The model may pass a smaller `timeout`, never a larger one. With `robot_cli` enabled, a call whose program has acted on the robot by the time `timeout_s` runs out (the relay calls `note_robot_activity()` before each action) may run up to `robot_cli.bash_timeout_s`; there is no separate shell key for that limit. Pi's text `Command timed out after N seconds` is returned. |
-| Processes | `pids_limit: 128` | `--pids-limit` where the engine can set cgroup limits; otherwise `RLIMIT_NPROC`, set by the runner. |
-| Memory | `memory: 2g` | `--memory` (and no swap) with cgroup limits; otherwise `RLIMIT_AS`, which bounds each process, not their sum. |
-| CPU | `cpus: 2` | `--cpus` with cgroup limits; otherwise CPU affinity to that many cores, which a process could widen again. |
-| File size | 64 MiB | `RLIMIT_FSIZE`, always. |
+| Time | `timeout_s: 120` | The model may pass a smaller `timeout`, never a larger one; a smaller one also bounds a call that drove the robot. With `robot_cli` enabled, a call whose program has acted on the robot by the time `timeout_s` runs out (the relay calls `note_robot_activity()` before each action) may run up to `robot_cli.bash_timeout_s`; there is no separate shell key for that limit. Pi's text `Command timed out after N seconds` is returned. |
+| Processes | `pids_limit: 128` | `--pids-limit` where the engine can set cgroup limits; otherwise `RLIMIT_NPROC`, set by the runner (counted per user namespace on Linux >= 5.14, so only the container's processes count; every run host has 5.15 or newer). |
+| Memory | `memory: 2g` | `--memory` (and no swap) with cgroup limits; otherwise only `RLIMIT_AS`, which bounds each process, not their sum: recorded as `best_effort`, not contained. |
+| CPU | `cpus: 2` | `--cpus` with cgroup limits; otherwise CPU affinity to that many cores, which a process can widen again: recorded as `none`, not contained. |
+| File size | 16 MiB | `RLIMIT_FSIZE`, always. |
+| `notes/` + `scripts/` while a command runs | 64 MiB or 2000 entries | The host samples both bind mounts every 0.5 s (descriptor-based, never following a link) and stops the command past either bound, or when the host file system they are on falls below 1 GiB free during the call; the container is restarted and the result ends with a notice. |
 | Output | 4 MiB | Beyond it the command is stopped; the result ends with a notice and Pi's exit-code text. |
 
 Rootless Podman can set cgroup limits only on a cgroup v2 host whose user
@@ -200,21 +201,33 @@ session has the `cpu`, `memory` and `pids` controllers. On other hosts
 (for example cgroups v1) Podman ignores the three options, so the executor
 does not pass them and the runner applies the per-process limits instead.
 `execution_evidence.resource_limits` records which of the two was in force
-(`enforcement: cgroup` or `rlimit`), the requested values and the limits the
+per limit (`cgroup`, `rlimit`, `best_effort` or `none`), the requested values, the
+bounds of the `notes/`/`scripts/` watch and the limits the
 runner saw from inside; `resource_scope` says the same in words.
 
 When a command ends, is stopped or times out, the runner kills every other
 process in the container (`kill(-1)` inside its PID namespace) and reaps it,
 so nothing a command started runs between calls, including processes that
-left its process group. If the runner itself is lost (for example killed by
-the kernel for memory), the container is stopped and started again; the model
-gets Pi's `Command terminated without an exit code`.
+left its process group. The runner makes itself undumpable before the command
+starts, so the command (same user) cannot reach the runner's stderr through
+`/proc` to forge its status, and the container's init is undumpable too. The
+host trusts the runner's status only for a command that ended by itself; after
+a timeout, the output limit, a stop by the host (the `notes/` watch, or the
+robot relay when the program can act no more) or a lost runner (for example
+killed by the kernel for memory, or by the command), and whenever
+`podman top` shows any process besides init after the call, the container is
+stopped and started again. A lost runner gives Pi's `Command terminated
+without an exit code`.
 
 After each `bash` call the executor reads `notes/` and `scripts/` again, so
 files a command wrote are visible to `read`, `edit`, the key-frame rule and
 the archive. Entries that break the write rules (a subdirectory, a link, a
 file that is not UTF-8 text, over 16 KiB, or over the episode quota) are
-removed and listed at the end of the tool result.
+removed and listed at the end of the tool result. Each entry is opened once
+(`O_NOFOLLOW|O_NONBLOCK`) and its type, size, mode and text come from that
+descriptor, so a link or FIFO swapped in is neither followed, read nor waited
+on; directories are removed top-down, made listable first, so `chmod 000` on
+nested directories does not stop the removal.
 
 Each `bash` or `edit` call is one Environment step and counts toward the 256
 workspace calls. A `bash` call adds a `shell` object to its line in
@@ -222,12 +235,15 @@ workspace calls. A `bash` call adds a `shell` object to its line in
 `duration_s`, `timeout_s`, `timed_out`, `timeout_extended`, `output_bytes`
 (what the command wrote), `returned_bytes` (what the model received after
 truncation), `output_capped`, `command_bytes`, `container_restarted` and
-`removed_files`. The command itself is the call's `args`.
+`removed_files`, `stopped_by_host` and, after a stop by the watch,
+`agent_area_exceeded`. The command itself is the call's `args`.
 
 Known limits: the "Full output" file Pi names in a truncated result is a
 host file that is removed with the call, and the README tells the model to
-filter the output instead. The number of files a command can create inside
-one call is not bounded on a bind mount; the quota is applied after the call.
+filter the output instead. The write quota is applied after the call; during
+it only the watch above bounds `notes/` and `scripts/`, so a command can exceed
+the quota for up to one sampling interval plus the stop, and a file it deletes
+but keeps open is seen only through the free-space floor.
 
 ## Limits
 

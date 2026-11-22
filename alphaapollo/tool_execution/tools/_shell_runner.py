@@ -4,7 +4,10 @@
 
 The host starts this fixed program with ``podman exec -i``. The command's
 stdout and stderr share this process's stdout; the last line this process
-writes to stderr is the status record. stdin stays open after the request
+writes to stderr is the status record. This process is undumpable, so the
+command (same user) cannot reach its stderr through /proc; the host still
+trusts the record only for a call that ended normally and checks from outside
+that nothing survived (episode_workspace._finish_bash). stdin stays open after the request
 line: when the host closes it (timeout, output limit, cancellation) the
 command is stopped.
 
@@ -97,6 +100,21 @@ def cgroup_limits():
     return found
 
 
+def become_undumpable():
+    """Keep the command away from this process: no /proc/<runner>/fd, no ptrace.
+
+    The command runs as the same user; without this it could write a status
+    line of its own to this process's stderr. Its own execve makes it dumpable
+    again, so only this runner is affected. Refuses to run without it.
+    """
+
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(4, 0, 0, 0, 0) != 0 or libc.prctl(3, 0, 0, 0, 0) != 0:  # PR_SET/GET_DUMPABLE
+        raise RuntimeError("the shell runner cannot make itself undumpable")
+
+
 def become_subreaper():
     """Orphans of the command are re-parented to this process, which reaps them."""
 
@@ -139,6 +157,7 @@ def exit_code(status):
 
 def run(request):
     started = time.monotonic()
+    become_undumpable()
     limits = apply_limits(request.get("limits", {}))
     subreaper = become_subreaper()
     wake_read, wake_write = os.pipe()

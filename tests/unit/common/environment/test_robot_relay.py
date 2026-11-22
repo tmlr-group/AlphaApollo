@@ -46,7 +46,9 @@ README = "robokit/README.md"
 class Rig:
     """One episode: default toolset, fake native RPC, workspace without an engine."""
 
-    def __init__(self, tmp_path, monkeypatch, *, relay=64, max_episode_steps=60, **script):
+    def __init__(
+        self, tmp_path, monkeypatch, *, relay=64, max_episode_steps=60, stoppable=False, **script
+    ):
         self.rpc, self.episode = _scripted(tmp_path, **script)
         self.sink = RecordingEnvironmentEventSink()
         self.relay = RobotRelay(max_actions_per_call=relay, bash_timeout_s=120) if relay else None
@@ -78,7 +80,19 @@ class Rig:
             if tool != "read" or not self._programs:
                 return "layout"
             source = self._programs.pop(0)
-            return self.relay.during_bash(workspace._current_call, lambda: self._run(source))
+            if not stoppable:
+                return self.relay.during_bash(workspace._current_call, lambda: self._run(source))
+            # Like the workspace's bash: the relay's stop ends the running command.
+            running = {}
+            self.stops = []
+
+            def stop():
+                self.stops.append(time.monotonic())
+                running["process"].kill()
+
+            return self.relay.during_bash(
+                workspace._current_call, lambda: self._run(source, running), stop=stop
+            )
 
         self._programs = []
         monkeypatch.setattr(workspace, "_prepare", prepare)
@@ -115,17 +129,21 @@ class Rig:
             )
         )
 
-    def _run(self, source):
-        completed = subprocess.run(  # noqa: S603 - the test's own program
+    def _run(self, source, running=None):
+        process = subprocess.Popen(  # noqa: S603 - the test's own program
             [sys.executable, "-c", source],
             env={
                 "PYTHONPATH": str(self.relay.mounts[CONTAINER_MODULE_DIR]),
                 "ROBOT_SOCKET": str(self.relay.socket_path),
             },
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=60,
         )
+        if running is not None:
+            running["process"] = process
+        stdout, stderr = process.communicate(timeout=60)
+        completed = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
         self.outputs.append(completed)
         return f"exit {completed.returncode}"
 
@@ -334,6 +352,48 @@ def test_the_step_limit_ends_the_episode_and_stops_the_program(rigs):
     turns = rig.env.execution_evidence["turns"]
     assert turns[0]["program_actions"] == 3 and turns[0]["completion"] == "returned"
     assert rig.env.execution_evidence["robot_relay"]["calls"][0]["ended_episode"] is True
+
+
+# A program that ignores the end of its robot access and would keep the step busy.
+LINGERING = """
+import time
+from robot import RobotStop, wait
+try:
+    for _ in range(4):
+        print(wait(steps=2).get("episode_ended", False), flush=True)
+except RobotStop:
+    print("stopped", flush=True)
+time.sleep(30)
+"""
+
+
+@pytest.mark.parametrize("ending", ["episode", "action_limit"])
+def test_a_program_that_can_act_no_more_is_stopped_promptly(rigs, ending):
+    if ending == "episode":
+        rig = rigs(max_episode_steps=5, stoppable=True)
+    else:
+        rig = rigs(relay=2, stoppable=True)
+    started = time.monotonic()
+    rig.bash(LINGERING)
+    elapsed = time.monotonic() - started
+    program = rig.outputs[0]
+    assert elapsed < 10 and program.returncode == -9  # killed, not the 30 s sleep
+    assert len(rig.stops) == 1
+    if ending == "episode":
+        # The third action ended the episode; a fourth is refused, then the program stops.
+        assert program.stdout.split() == ["False", "False", "True", "stopped"]
+        assert rig.env.state is EnvironmentState.TERMINATED
+    else:
+        assert program.stdout.split() == ["False", "False", "stopped"]
+    row = rig.env.execution_evidence["robot_relay"]["calls"][0]
+    assert row["program_stopped"] is True
+
+
+def test_a_program_that_still_may_act_is_not_stopped(rigs):
+    rig = rigs(stoppable=True)
+    rig.bash("from robot import wait\nprint(wait(steps=1)['steps_used'])")
+    assert rig.outputs[0].returncode == 0 and rig.stops == []
+    assert rig.env.execution_evidence["robot_relay"]["calls"][0]["program_stopped"] is False
 
 
 def test_a_success_inside_a_program_is_the_result_of_the_bash_call(rigs):

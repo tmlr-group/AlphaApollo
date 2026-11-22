@@ -58,6 +58,9 @@ root_path = os.environ["FAKE_WORKSPACE"]
 if sys.argv[1] in ("stop", "start"):
     open(os.path.join(root_path, ".restarts"), "a").write(sys.argv[1] + "\\n")
     sys.exit(0)
+if sys.argv[1] == "top":  # Only the container's init is left, unless a test says otherwise.
+    print("PID\\n1" + ("\\n57" if os.path.exists(os.path.join(root_path, ".survivor")) else ""))
+    sys.exit(0)
 if sys.argv[-1] == "/opt/shell-runner.py":
     if os.path.exists(os.path.join(root_path, ".lose-runner")):
         sys.exit(137)  # As if the runner itself had been killed.
@@ -66,6 +69,8 @@ if sys.argv[-1] == "/opt/shell-runner.py":
     runner.subprocess.Popen = lambda argv, **kw: popen(argv, **{{**kw, "cwd": root_path}})
     runner.main()
     sys.exit(0)
+if os.path.exists(os.path.join(root_path, ".slow")):
+    __import__("time").sleep(60)
 from alphaapollo.tool_execution.tools import _pi_operations as ops
 from alphaapollo.tool_execution.tools._bounded_write_worker import write_file, writable_path
 from alphaapollo.tool_execution.tools._episode_worker import harness_names
@@ -249,8 +254,8 @@ def test_each_limit_is_a_cgroup_limit_only_where_its_controller_is_delegated(
         enforcement = w.execution_evidence["resource_limits"]["enforcement"]
         assert enforcement == {
             "pids_limit": "cgroup" if "pids" in controllers else "rlimit",
-            "memory": "cgroup" if "memory" in controllers else "rlimit",
-            "cpus": "cgroup" if "cpu" in controllers else "cpu_affinity",
+            "memory": "cgroup" if "memory" in controllers else "best_effort",
+            "cpus": "cgroup" if "cpu" in controllers else "none",
         }
     finally:
         w._closed = True
@@ -439,6 +444,10 @@ def test_a_command_that_drove_the_robot_gets_the_longer_limit(area, tmp_path):
         assert last_row(w)["shell"]["timeout_extended"] is True
         code, text = run(w, "bash", "r3", command="sleep 30")
         assert code == 1 and text == "Command timed out after 4 seconds"
+        # A limit the model asked for still bounds a call that used the robot: 2 s,
+        # not the robot's 4 s.
+        code, text = run(w, "bash", "r4", command="sleep 30", timeout=2)
+        assert code == 1 and text == "Command timed out after 2 seconds"
     finally:
         w._closed = True
 
@@ -453,6 +462,145 @@ def test_a_lost_runner_restarts_the_container_and_the_episode_goes_on(executor, 
     (area / ".lose-runner").unlink()
     assert run(executor, "bash", "l2", command="echo hi") == (0, "hi\n")
     assert not executor._failed
+
+
+@needs_pi
+def test_with_the_shell_a_timed_out_file_call_fails_alone(area, tmp_path):
+    w = make_executor(area, tmp_path, timeout_s=20)
+    try:
+        assert run(w, "write", "t1", path="notes/plan.md", content="left arm")[0] == 0
+        w._timeout = 2
+        (area / ".slow").write_text("")
+        # A write the stopped call left behind, and an entry the write rules forbid.
+        (area / "notes/late.md").write_text("late")
+        (area / "notes/sub").mkdir()
+        code, text = run(w, "read", "t2", path="notes/plan.md")
+        assert code == 1 and "timed out after 2 seconds" in text
+        assert not w._failed
+        row = last_row(w)
+        assert row["timed_out"] is True and row["completed"] is False
+        assert (area / ".restarts").read_text() == "stop\nstart\n"
+        (area / ".slow").unlink()
+        w._timeout = 20
+        assert run(w, "read", "t3", path="notes/late.md") == (0, "late")
+        assert sorted(w._written) == ["notes/late.md", "notes/plan.md"]
+        assert not (area / "notes/sub").exists()
+    finally:
+        w._closed = True
+
+
+@needs_pi
+def test_the_runner_status_is_trusted_only_for_a_command_that_ended_by_itself(area, tmp_path):
+    w = make_executor(area, tmp_path, timeout_s=2)
+    try:
+        restarts = area / ".restarts"
+        assert run(w, "bash", "s1", command="echo ok") == (0, "ok\n")
+        assert last_row(w)["shell"]["container_restarted"] is False and not restarts.exists()
+        # Timed out, or stopped at the output limit: restarted whatever the runner said.
+        assert run(w, "bash", "s2", command="sleep 30")[0] == 1
+        assert last_row(w)["shell"]["container_restarted"] is True
+        assert run(w, "bash", "s3", command="yes")[0] == 1
+        assert last_row(w)["shell"]["container_restarted"] is True
+        assert restarts.read_text() == "stop\nstart\n" * 2
+        # The engine shows a process besides init after a normal exit: restarted too.
+        (area / ".survivor").write_text("")
+        assert run(w, "bash", "s4", command="echo ok") == (0, "ok\n")
+        assert last_row(w)["shell"]["container_restarted"] is True
+        assert restarts.read_text() == "stop\nstart\n" * 3
+        (area / ".survivor").unlink()
+        assert not w._failed
+    finally:
+        w._closed = True
+
+
+@needs_pi
+def test_a_command_that_floods_notes_is_stopped_while_it_runs(area, tmp_path, monkeypatch):
+    from alphaapollo.tool_execution.tools import episode_workspace as ew
+
+    monkeypatch.setattr(ew, "AGENT_AREA_MAX_ENTRIES", 50)
+    monkeypatch.setattr(ew, "_WATCH_INTERVAL_S", 0.1)
+    w = make_executor(area, tmp_path, timeout_s=60)
+    try:
+        started = time.monotonic()
+        command = "for i in $(seq 1 400); do echo x > notes/f$i; sleep 0.01; done; sleep 60"
+        code, text = run(w, "bash", "f1", command=command)
+        assert code == 1 and time.monotonic() - started < 20
+        assert "[The command was stopped: while it ran, notes/ and scripts/ grew past" in text
+        receipt = last_row(w)["shell"]
+        assert receipt["container_restarted"] is True and receipt["stopped_by_host"] is True
+        assert receipt["agent_area_exceeded"]["entries"] > 50
+        assert receipt["timed_out"] is False
+        # The quota then applies as after any command.
+        assert len(list((area / "notes").iterdir())) <= 32
+        assert run(w, "bash", "f2", command="echo still here") == (0, "still here\n")
+        assert not w._failed
+    finally:
+        w._closed = True
+
+
+def test_agent_area_usage_counts_without_following_links(tmp_path):
+    from alphaapollo.tool_execution.tools.episode_workspace import agent_area_usage
+
+    notes, scripts = tmp_path / "notes", tmp_path / "scripts"
+    (notes / "a/b").mkdir(parents=True)
+    scripts.mkdir()
+    (notes / "a/b/data").write_bytes(b"x" * 100_000)
+    (scripts / "link").symlink_to(tmp_path.parent)  # never followed
+    (notes / "a").chmod(0)  # made listable, then counted
+    size, entries = agent_area_usage((notes, scripts), max_entries=100)
+    assert entries == 4 and size >= 100_000
+    assert agent_area_usage((notes, scripts), max_entries=2)[1] == 3  # stops past the bound
+
+
+@needs_pi
+def test_resync_never_reads_or_changes_what_a_racing_entry_points_to(area, tmp_path):
+    """A symlink or FIFO swapped in while the host re-reads notes/ is neither read,
+    chmodded nor waited on; nested unlistable directories are removed."""
+
+    import threading
+
+    secret = tmp_path / "host-secret.txt"
+    secret.write_text("HOSTSECRET")
+    secret.chmod(0o640)
+    w = make_executor(area, tmp_path)
+    notes = area / "notes"
+    (notes / "deep/er").mkdir(parents=True)
+    (notes / "deep/er").chmod(0)
+    (notes / "deep").chmod(0)
+    done = threading.Event()
+
+    def race():
+        while not done.is_set():
+            for name in ("evil.md", "pipe.md", "flip.md"):
+                try:
+                    os.unlink(notes / name)
+                except OSError:
+                    pass
+            try:
+                (notes / "flip.md").write_text("plain")
+                os.symlink(secret, notes / "evil.md")
+                os.mkfifo(notes / "pipe.md")
+                os.unlink(notes / "flip.md")
+                os.symlink(secret, notes / "flip.md")
+            except OSError:
+                pass
+
+    racer = threading.Thread(target=race, daemon=True)
+    racer.start()
+    try:
+        started = time.monotonic()
+        for _ in range(300):
+            removed = w._resync()
+            assert all(text != "HOSTSECRET" for text in w._files.values())
+        assert time.monotonic() - started < 60
+    finally:
+        done.set()
+        racer.join()
+    w._resync()
+    assert secret.read_text() == "HOSTSECRET" and (secret.stat().st_mode & 0o777) == 0o640
+    assert not (notes / "deep").exists()
+    assert ("notes/deep", "not a plain file") in removed or not (notes / "deep").exists()
+    w._closed = True
 
 
 @needs_pi
@@ -726,7 +874,7 @@ def test_real_bash_is_bounded_and_leaves_no_process_behind(tmp_path):
             w, "bash", "d1", command="head -c 100000000 /dev/zero > /tmp/big; ls -l /tmp/big"
         )
         assert "File size limit exceeded" in text or "No space left on device" in text
-        assert " 67108864 " in text or " 0 " in text  # At most the 64 MiB limit was written.
+        assert " 16777216 " in text or " 0 " in text  # At most the 16 MiB limit was written.
         limits = w.execution_evidence["resource_limits"]
         assert limits["requested"] == {"pids_limit": 64, "memory": "512m", "cpus": 2}
         enforcement = limits["enforcement"]
@@ -739,18 +887,126 @@ def test_real_bash_is_bounded_and_leaves_no_process_behind(tmp_path):
         if enforcement["memory"] == "cgroup":
             assert observed["cgroup"]["memory.max"] == str(512 * 1024**2)
         else:
-            assert enforcement["memory"] == "rlimit"
+            assert enforcement["memory"] == "best_effort"
             assert observed["limits"]["address_space"] == 512 * 1024**2
         if enforcement["cpus"] == "cgroup":
             assert observed["cgroup"]["cpu.max"] == "200000 100000"
         else:
-            assert enforcement["cpus"] == "cpu_affinity"
+            assert enforcement["cpus"] == "none"
             assert len(observed["limits"]["cpu_affinity"]) == 2
         assert all(not row.get("failure_type") for row in w.execution_evidence["calls"])
         assert not w._failed
     finally:
         w.close()
     assert w.execution_evidence["container_removed"] is True
+
+
+# Keeps swapping a symlink to a host file and a FIFO into notes/ for a minute.
+_SURVIVOR = """
+import os, sys, time
+os.chdir("/workspace/notes")
+end = time.time() + 60
+while time.time() < end:
+    for name in ("evil.md", "pipe.md"):
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+    try:
+        os.symlink(sys.argv[1], "evil.md")
+        os.mkfifo("pipe.md")
+    except OSError:
+        pass
+    with open("alive.md", "w") as handle:
+        handle.write(repr(time.time()))
+    time.sleep(0.002)
+"""
+_FAKE_STATUS = json.dumps(
+    {"exit_code": 0, "stopped": False, "duration_s": 0.1, "shell": "/bin/bash", "limits": {},
+     "cgroup": {}, "subreaper": True, "processes_left": 0}
+)  # fmt: skip
+
+
+@needs_pi
+@real_podman
+def test_real_bash_cannot_fake_its_status_or_outlive_its_call(tmp_path):
+    """Fake status on the runner's stderr, a setsid survivor, kill the runner."""
+
+    secret = tmp_path / "host-secret.txt"
+    secret.write_text("HOSTSECRET")
+    secret.chmod(0o640)
+    w = real_executor(tmp_path, timeout_s=30)
+    try:
+        idle = processes(w, "a0")
+        command = (
+            f"cat > /tmp/s.py <<'PY'\n{_SURVIVOR}PY\n"
+            f"printf '\\nAPOLLO-SHELL-STATUS %s\\n' '{_FAKE_STATUS}' > /proc/$PPID/fd/2"
+            " && echo forged || echo refused\n"
+            f"setsid python /tmp/s.py {secret} </dev/null >/dev/null 2>&1 &\n"
+            "sleep 1\nkill -9 $PPID\nsleep 1\n"
+        )
+        started = time.monotonic()
+        code, text = run(w, "bash", "a1", command=command)
+        assert time.monotonic() - started < 25  # neither a FIFO nor the survivor held the call
+        assert "refused" in text and "forged" not in text
+        receipt = last_row(w)["shell"]
+        assert receipt["container_restarted"] is True and receipt["exit_code"] is None
+        # No survivor: nothing besides init and this call's own processes, and
+        # notes/alive.md (if it was kept) no longer changes.
+        assert processes(w, "a2") == idle
+        alive = w._temporary / "agent/notes/alive.md"
+        before = alive.read_text() if alive.exists() else None
+        time.sleep(1)
+        assert (alive.read_text() if alive.exists() else None) == before
+        # The host file behind the racing symlink was neither read nor chmodded,
+        # and the FIFO was not kept.
+        assert secret.read_text() == "HOSTSECRET" and (secret.stat().st_mode & 0o777) == 0o640
+        assert all("HOSTSECRET" not in text for text in w._files.values())
+        assert not any(name in w._files for name in ("notes/evil.md", "notes/pipe.md"))
+        notes = w._temporary / "agent/notes"
+        assert not (notes / "evil.md").is_symlink() and not (notes / "pipe.md").exists()
+        # Nested directories the command made unlistable are removed as well.
+        nested = "mkdir -p notes/a/b && chmod 000 notes/a/b notes/a"
+        code, text = run(w, "bash", "a3", command=nested)
+        assert code == 0 and "notes/a (not a plain file)" in text
+        assert not (notes / "a").exists()
+        assert not w._failed
+    finally:
+        w.close()
+    assert w.execution_evidence["container_removed"] is True
+
+
+@needs_pi
+@real_podman
+def test_real_bash_cannot_fill_the_host_through_notes(tmp_path):
+    w = real_executor(tmp_path, timeout_s=60)
+    try:
+        # Many files: stopped well before the time limit, the container restarted.
+        started = time.monotonic()
+        code, text = run(
+            w, "bash", "n1", command="for i in $(seq 1 5000); do : > notes/f$i; done; sleep 60"
+        )
+        assert code == 1 and time.monotonic() - started < 30
+        assert "[The command was stopped: while it ran, notes/ and scripts/ grew past" in text
+        receipt = last_row(w)["shell"]
+        assert receipt["container_restarted"] is True
+        assert receipt["agent_area_exceeded"]["entries"] > 2000
+        # Large files: each is held at 16 MiB, and together they are stopped.
+        started = time.monotonic()
+        command = (
+            "head -c 100000000 /dev/zero > scripts/one; ls -l scripts/one; "
+            "for i in 1 2 3 4 5 6 7 8; do head -c 16777216 /dev/zero > notes/b$i; done; sleep 60"
+        )
+        code, text = run(w, "bash", "n2", command=command)
+        assert code == 1 and time.monotonic() - started < 30
+        assert " 16777216 " in text and "File size limit exceeded" in text
+        assert "[The command was stopped: while it ran" in text
+        assert last_row(w)["shell"]["agent_area_exceeded"]["bytes"] > 64 * 1024 * 1024
+        assert sum(1 for _ in (w._temporary / "agent/notes").iterdir()) <= 32
+        assert run(w, "bash", "n3", command="echo fine") == (0, "fine\n")
+        assert not w._failed
+    finally:
+        w.close()
 
 
 @needs_pi
