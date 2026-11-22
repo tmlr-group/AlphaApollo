@@ -287,6 +287,44 @@ def test_parallel_rays_give_a_finite_invalid_receipt():
     json.dumps(receipt, allow_nan=False)
 
 
+def test_locate_names_an_unseen_point_and_flags_repeats(rig, monkeypatch):
+    from types import SimpleNamespace
+
+    _, episode, tools = rig
+    tools._start()
+    head = _calibration("fixed_camera", [0, -0.4, 1.3], [0, 0.1, 0.75])
+    # The wrist camera looks away to the left: the head ray through the image centre
+    # never crosses its image, so there is no epipolar suggestion.
+    wrist = _calibration("left_wrist_camera", [-0.3, -0.1, 1.0], [-0.9, -0.1, 0.9])
+    meta = {
+        c.camera: {
+            "width": 640,
+            "height": 480,
+            "intrinsics": [[500.0, 0, 320], [0, 500.0, 240], [0, 0, 1]],
+            "extrinsics": np.asarray(c.camera_to_world).tolist(),
+        }
+        for c in (head, wrist)
+    }
+    views = [
+        SimpleNamespace(name=name, orientation="upright", artifact_ref=None) for name in meta
+    ]
+    monkeypatch.setattr(type(episode), "camera_metadata", lambda self: meta)
+    monkeypatch.setattr(type(episode), "observe", lambda self: SimpleNamespace(rgb_views=views))
+    monkeypatch.setattr(tools, "_load_view", lambda view: _png())
+    step = tools._steps_used()
+    tools._delivered = {"head": step, "left_wrist": step}
+    marks = [{"camera": "head", "x": 320, "y": 240}, {"camera": "left_wrist", "x": 320, "y": 240}]
+    _, first = call(tools, "locate", points=marks)
+    assert first["valid"] is False and "suggestion" not in first
+    assert "the left_wrist camera cannot see that point" in first["reason"]
+    assert "repeated" not in first
+    _, second = call(tools, "locate", points=marks)
+    assert second["repeated"] == 1 and second["note"].startswith("Same marks")
+    moved = [marks[0], {"camera": "left_wrist", "x": 300, "y": 240}]
+    _, third = call(tools, "locate", points=moved)
+    assert "repeated" not in third
+
+
 def test_locate_refuses_stale_wrist_image(rig):
     _, _, tools = rig
     tools._start()

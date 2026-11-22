@@ -144,6 +144,10 @@ Returns:
   your first mark and is closest to your second mark. Look at that pixel in the
   marked image. If it lies on the same feature, call locate again with it. If it does
   not, the first mark is on something else: choose another feature.
+- When the second camera cannot see the first mark's point at all, there is no
+  suggestion and the reason says so: use a camera that sees the point.
+- The same marks on the same images always give the same result; such a repeat is
+  reported with repeated and a note.
 
 The point lies on a visible surface. It is not the centre of the object and it is not
 a grasp pose. Add your own offset for the size of the object."""
@@ -578,6 +582,8 @@ class DefaultToolset:
         self._closed: dict[str, bool] = {}
         # Episode step at which each camera's image last reached the model.
         self._delivered: dict[str, int] = {}
+        # (step, marks) of the last locate call and how often it was repeated unchanged.
+        self._last_locate: tuple[Any, int] | None = None
         self._closed_flag = False
 
     def _start(self) -> None:
@@ -699,6 +705,9 @@ class DefaultToolset:
                     f"the {mark.camera} image is from before the last action. Call observe, "
                     "then mark the point in the new image.",
                 )
+        key = (step, tuple((mark.camera, mark.pixel) for mark in marks))
+        repeats = self._last_locate[1] + 1 if self._last_locate and self._last_locate[0] == key else 0
+        self._last_locate = (key, repeats)
         observation = self.episode.observe()
         views = {view.name: view for view in observation.rgb_views}
         metadata = self.episode.camera_metadata()
@@ -751,6 +760,19 @@ class DefaultToolset:
                     "x": suggestion[0],
                     "y": suggestion[1],
                 }
+            else:
+                first, second = marks[0].camera, marks[1].camera
+                receipt["reason"] += (
+                    f"; the line of sight of the {first} mark does not cross the {second} image, "
+                    f"so the {second} camera cannot see that point. Mark it in a camera that sees "
+                    "it, or move an arm so that its wrist camera sees it, then observe."
+                )
+        if repeats:
+            receipt["repeated"] = repeats
+            receipt["note"] = (
+                "Same marks on the same images as your previous locate call, so the result is "
+                "the same. Change a mark or the camera, or act and observe first."
+            )
         annotated = []
         for index, mark in enumerate(marks):
             view = views[CAMERAS[mark.camera]]
