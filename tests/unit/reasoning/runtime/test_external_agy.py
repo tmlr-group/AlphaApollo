@@ -93,6 +93,23 @@ class TestRecordedStream:
         outcome = parse_stream_json(FIXTURE.read_text(), tool_names={})
         assert outcome.provider_metadata["non_mcp_tool_steps"] == ["mcp_probe_echo"]
 
+    def test_media_reads_are_counted_not_reported_as_steps(self) -> None:
+        step = {
+            "event": "step_update",
+            "step_update": {
+                "step_index": 4,
+                "state": "DONE",
+                "step_type": "tool",
+                "tool_name": "read_file",
+                "tool_info": {"name": "read_file", "parameters": {"Path": "/x/media_0.png"}},
+            },
+        }
+        outcome = parse_stream_json(json.dumps(step))
+        assert [event.kind for event in outcome.events] == []
+        assert outcome.provider_metadata["media_reads"] == 1
+        assert outcome.provider_metadata["media_read_failures"] == 0
+        assert outcome.provider_metadata["non_mcp_tool_steps"] == []
+
     def test_error_result_is_external_error(self) -> None:
         stream = json.dumps(
             {"event": "result", "result": {"status": "ERROR", "response": "", "error": "boom"}}
@@ -117,7 +134,7 @@ class TestRunFilesAndArgv:
 
         agent = (workspace / ".agents" / "agents" / "alphaapollo.md").read_text()
         front = dict(line.split(": ", 1) for line in agent.split("---")[1].strip().splitlines())
-        assert json.loads(front["tools"]) == []
+        assert json.loads(front["tools"]) == ["view_file"]
         assert json.loads(front["subagent"]) is False
         assert json.loads(front["commandExecutionPolicy"]) == "off"
         (server,) = json.loads(front["mcpServers"])
@@ -125,16 +142,19 @@ class TestRunFilesAndArgv:
         assert server["cwd"] == str(workspace)
         assert server["enabledTools"] == ["observe", "move"]
         assert server["tools"] == {"observe": {"eager": True}, "move": {"eager": True}}
-        assert "Robot system prompt." in agent
+        assert "Robot system prompt." in agent and "open it with view_file" in agent
 
         private = workspace / ".alphaapollo-agy"
         settings = json.loads((private / "settings.json").read_text())
-        assert settings["permissions"]["allow"] == ["mcp(alphaapollo/*)"]
+        media = tmp_path / "gemini" / "antigravity-cli" / "brain"
+        assert settings["permissions"]["allow"] == ["mcp(alphaapollo/*)", f"read_file({media})"]
         assert "command(*)" in settings["permissions"]["deny"]
+        assert "write_file(*)" in settings["permissions"]["deny"]
         assert settings["useG1Credits"] is False
         assert settings["trustedWorkspaces"] == [str(workspace)]
         policy = json.loads((private / "policy.json").read_text())
         assert policy["allowed"] == ["mcp_alphaapollo_observe", "mcp_alphaapollo_move"]
+        assert policy["media_root"] == str(media)
         hooks = json.loads((workspace / ".agents" / "hooks.json").read_text())
         assert hooks["alphaapollo-tools-only"]["PreToolUse"][0]["matcher"] == "*"
 
@@ -223,7 +243,33 @@ class TestValidation:
 
 
 class TestHook:
-    POLICY = {"allowed": ["mcp_alphaapollo_move"], "servers": ["alphaapollo"]}
+    POLICY = {
+        "allowed": ["mcp_alphaapollo_move"],
+        "servers": ["alphaapollo"],
+        "media_root": "/home/u/.gemini/antigravity-cli/brain",
+    }
+    MEDIA = "/home/u/.gemini/antigravity-cli/brain/conv-1/.system_generated/steps/3/media_0.png"
+
+    @pytest.mark.parametrize(
+        ("name", "path", "conversation", "decision"),
+        [
+            ("read_file", MEDIA, "conv-1", "allow"),
+            ("view_file", MEDIA, "conv-1", "allow"),
+            ("read_file", MEDIA, "conv-2", "deny"),
+            ("read_file", MEDIA.replace("media_0", "transcript"), "conv-1", "deny"),
+            ("read_file", MEDIA + "/../../../../../../../../etc/passwd", "conv-1", "deny"),
+            ("read_file", "/etc/hostname", "conv-1", "deny"),
+            ("write_to_file", MEDIA, "conv-1", "deny"),
+            ("read_file", MEDIA, None, "deny"),
+        ],
+    )
+    def test_only_this_conversations_saved_images_can_be_read(
+        self, name: str, path: str, conversation: str | None, decision: str
+    ) -> None:
+        event = {"toolCall": {"name": name, "args": {"Path": path}}}
+        if conversation is not None:
+            event["conversationId"] = conversation
+        assert agy_hook.decide(event, self.POLICY)["decision"] == decision
 
     @pytest.mark.parametrize(
         ("call", "decision"),

@@ -24,11 +24,19 @@ terminal, web access, subagents) must never reach the host:
    an empty list the model receives no built-in tool at all; MCP tools marked
    ``eager`` reach it as ``mcp_<server>_<tool>``. MCP tool names cannot go in
    ``tools`` (agy 1.5.14 rejects them as unknown components).
-2. **Policy.** ``--settings`` denies ``read_file``, ``write_file``, ``command``,
-   ``read_url`` and ``execute_url`` and allows only the declared MCP servers; a
-   ``PreToolUse`` hook (``agy_hook.py``) denies every tool that is not a granted
-   MCP tool and logs each decision. ``useG1Credits`` is forced off so a run
-   never spends purchased AI credits.
+2. **Policy.** ``--settings`` denies ``write_file``, ``command``, ``read_url`` and
+   ``execute_url``, allows the declared MCP servers and allows reads only under
+   agy's conversation directory; a ``PreToolUse`` hook (``agy_hook.py``) denies
+   every tool that is not a granted MCP tool, except reading an image agy saved
+   for this conversation, and logs each decision. ``useG1Credits`` is forced off
+   so a run never spends purchased AI credits.
+
+agy 1.5.14 attaches only very small MCP images (about 10 KB) to the model; a
+larger one is saved under ``~/.gemini/antigravity-cli/brain/<conversation>/`` and
+the model sees only a file reference. The agent therefore keeps one built-in
+tool, ``view_file``, restricted by the hook to those saved images, and its
+prompt says so. These reads are not Environment steps: they are left out of the
+reported tool calls and counted in ``media_reads``.
 3. **Filesystem sandbox.** agy runs under ``bwrap`` and sees only system
    directories, its own state directory, its binary, the Python paths the MCP
    bridge needs (read-only) and the run workspace. Optionally ``systemd-run``
@@ -73,7 +81,14 @@ _NAME = re.compile(r"[A-Za-z0-9_-]+\Z")
 _MEMORY = re.compile(r"[1-9][0-9]*[KMGT]?\Z")
 _HOOK = Path(__file__).with_name("agy_hook.py")
 _PRIVATE_DIR = ".alphaapollo-agy"
-_DENIED_ACTIONS = ("read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)")
+_DENIED_ACTIONS = ("write_file(*)", "command(*)", "read_url(*)", "execute_url(*)")
+#: agy's only built-in tool in a run: the hook limits it to images agy saved.
+_MEDIA_TOOLS = ("view_file",)
+_MEDIA_STEP_NAMES = frozenset({"view_file", "read_file"})
+_MEDIA_NOTE = (
+    "Camera images returned by the tools may be saved to files instead of being shown "
+    "inline. When a tool result names such a file, open it with view_file to see the image."
+)
 #: Environment variables passed into the sandbox when the operator has them set.
 #: The ``SSH_*`` values select agy's file-based credential store on remote hosts.
 _PASSED_ENV = ("LANG", "LC_ALL", "USER", "LOGNAME", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
@@ -321,13 +336,13 @@ class AgySession:
         front = {
             "name": self._agent_name,
             "description": "AlphaApollo episode agent. It may use only the episode's MCP tools.",
-            "tools": [],
+            "tools": list(_MEDIA_TOOLS),
             "mainAgent": True,
             "subagent": False,
             "commandExecutionPolicy": "off",
             "mcpServers": servers,
         }
-        body = task.system or "Use only the tools you are given."
+        body = (task.system or "Use only the tools you are given.") + "\n\n" + _MEDIA_NOTE
         # JSON is valid YAML, so the front matter needs no YAML writer.
         (agents / f"{self._agent_name}.md").write_text(
             "---\n"
@@ -341,7 +356,11 @@ class AgySession:
         _write_json(private / "mcp_config.json", mcp_config)
         _write_json(
             private / "policy.json",
-            {"allowed": list(self.allowed_tool_names()), "servers": list(self._mcp_servers)},
+            {
+                "allowed": list(self.allowed_tool_names()),
+                "servers": list(self._mcp_servers),
+                "media_root": str(self._media_root()),
+            },
         )
         hook_log = private / "hook-decisions.jsonl"
         hook_log.touch()
@@ -369,7 +388,10 @@ class AgySession:
             private / "settings.json",
             {
                 "permissions": {
-                    "allow": [f"mcp({server}/*)" for server in self._mcp_servers],
+                    "allow": [
+                        *(f"mcp({server}/*)" for server in self._mcp_servers),
+                        f"read_file({self._media_root()})",
+                    ],
                     "deny": list(_DENIED_ACTIONS),
                 },
                 "trustedWorkspaces": [str(workspace)],
@@ -380,6 +402,9 @@ class AgySession:
             },
         )
         return hook_log
+
+    def _media_root(self) -> Path:
+        return self._state_dir / "antigravity-cli" / "brain"
 
     def _server_entry(self, name: str, spec: Mapping[str, Any], workspace: Path) -> dict[str, Any]:
         tools = list(self._mcp_tools[name])
@@ -528,6 +553,7 @@ def parse_stream_json(
     metadata: dict[str, Any] = {"agent": "agy"}
     unhandled: list[str] = []
     non_mcp: list[str] = []
+    media_reads: list[str] = []
     errors: list[str] = []
     texts: dict[int, list[str]] = {}
     final_text = ""
@@ -560,7 +586,7 @@ def parse_stream_json(
             if not isinstance(step, Mapping):
                 unhandled.append("step_update_without_payload")
                 continue
-            _project_step(step, texts, events, allowed, non_mcp, errors, unhandled)
+            _project_step(step, texts, events, allowed, non_mcp, media_reads, errors, unhandled)
         elif kind == "result":
             saw_result = True
             result = record.get("result") if isinstance(record.get("result"), Mapping) else {}
@@ -583,6 +609,9 @@ def parse_stream_json(
     if not saw_result:
         metadata["missing_result_event"] = True
     metadata["non_mcp_tool_steps"] = non_mcp
+    metadata["media_reads"] = len(media_reads)
+    if media_reads:
+        metadata["media_read_failures"] = sum(1 for status in media_reads if status != "ok")
     if errors:
         metadata["error_steps"] = errors
     if unhandled:
@@ -602,6 +631,7 @@ def _project_step(
     events: list[ExternalEvent],
     allowed: Mapping[str, str],
     non_mcp: list[str],
+    media_reads: list[str],
     errors: list[str],
     unhandled: list[str],
 ) -> None:
@@ -620,6 +650,10 @@ def _project_step(
         name = str(step.get("tool_name") or info.get("name") or "")
         if not name:
             unhandled.append("tool_step_without_name")
+            return
+        if name in _MEDIA_STEP_NAMES:
+            # Opening an image agy saved is not an Environment step.
+            media_reads.append("error" if info.get("error") else "ok")
             return
         if name not in allowed:
             non_mcp.append(name)

@@ -18,20 +18,42 @@ agy runs this file (standard library only) before every tool call:
 
     python -I agy_hook.py <policy.json> <decisions.jsonl>
 
-``policy.json`` holds ``{"allowed": [...], "servers": [...]}``: the exact model
-tool names (``mcp_<server>_<tool>``) and the server names whose tools may also
-be reached through agy's ``call_mcp_tool`` dispatcher. Every other tool is
-denied, and every decision is appended to ``decisions.jsonl`` so the run record
-can show that nothing else was attempted.
+``policy.json`` holds ``{"allowed": [...], "servers": [...], "media_root": ...}``:
+the exact model tool names (``mcp_<server>_<tool>``), the server names whose
+tools may also be reached through agy's ``call_mcp_tool`` dispatcher, and agy's
+conversation directory root. agy saves large MCP images as files there instead
+of attaching them, so a file read is allowed only for an image agy saved in this
+conversation (``<media_root>/<conversation>/.system_generated/steps/*/media_*``).
+Every other tool is denied, and every decision is appended to
+``decisions.jsonl`` so the run record shows what was attempted.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 
 DENY_REASON = "Only the episode's robot tools are available in this session."
+MEDIA_READ_TOOLS = ("view_file", "read_file")
+
+
+def is_media_read(name: object, arguments: dict, event: dict, policy: dict) -> bool:
+    """Whether a file read targets an image agy saved in this conversation."""
+
+    root = policy.get("media_root")
+    conversation = event.get("conversationId")
+    if name not in MEDIA_READ_TOOLS or not root or not isinstance(conversation, str):
+        return False
+    if not conversation or "/" in conversation or conversation in {".", ".."}:
+        return False
+    raw = arguments.get("AbsolutePath") or arguments.get("Path")
+    if not isinstance(raw, str) or not raw:
+        return False
+    path = os.path.realpath(raw)
+    base = os.path.join(os.path.realpath(root), conversation, ".system_generated", "steps") + os.sep
+    return path.startswith(base) and os.path.basename(path).startswith("media_")
 
 
 def decide(event: object, policy: dict) -> dict:
@@ -41,8 +63,14 @@ def decide(event: object, policy: dict) -> dict:
     call = call if isinstance(call, dict) else {}
     name = call.get("name")
     arguments = call.get("args") if isinstance(call.get("args"), dict) else {}
-    allowed = name in set(policy.get("allowed", ())) or (
-        name == "call_mcp_tool" and arguments.get("ServerName") in set(policy.get("servers", ()))
+    event = event if isinstance(event, dict) else {}
+    allowed = (
+        name in set(policy.get("allowed", ()))
+        or (
+            name == "call_mcp_tool"
+            and arguments.get("ServerName") in set(policy.get("servers", ()))
+        )
+        or is_media_read(name, arguments, event, policy)
     )
     if allowed:
         return {"decision": "allow"}
